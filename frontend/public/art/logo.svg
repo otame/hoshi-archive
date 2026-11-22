@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">星轨片库</title>
+  <defs>
+    <linearGradient id="disc" x1="31" y1="34" x2="84" y2="107" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#91D9FF"/>
+      <stop offset=".42" stop-color="#549EFF"/>
+      <stop offset="1" stop-color="#335ADE"/>
+    </linearGradient>
+    <linearGradient id="trail" x1="17" y1="104" x2="114" y2="25" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#457DF2"/>
+      <stop offset=".52" stop-color="#79C4FF"/>
+      <stop offset="1" stop-color="#B6EAFF"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1="58" y1="64" x2="38" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C6F0FF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#C6F0FF" stop-opacity=".42"/>
+    </linearGradient>
+    <path id="disc-shape" fill-rule="evenodd" clip-rule="evenodd" transform="rotate(-24 61 66)" d="M100 65A39 37 0 1 1 22 65A39 37 0 1 1 100 65ZM68 65A7 6.5 0 1 0 54 65A7 6.5 0 1 0 68 65Z"/>
+    <clipPath id="disc-edge"><use href="#disc-shape"/></clipPath>
+    <mask id="crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="white"/>
+      <path stroke="black" stroke-width="6" d="M17 96C22 100 43 93.6 65 81C86 69 101 56 105 44L110 45C105 63 88 79 65 92C43 105 20 111 14 103Z"/>
+    </mask>
+  </defs>
+  <path fill="url(#trail)" d="M30 70C16 79 7.6 94.3 12 101C18.7 112 43 104.7 65 91.7C87.7 78.4 101 63.3 107.4 47.3C110 40.9 114.3 37.3 122.1 35.5C112.9 33.5 109.6 30.8 111.3 17.1C106.9 29.6 103.3 33.5 91.5 36.6C102 38.3 105.5 40.5 104.6 44.6C101.2 57.1 78.7 74.6 55.6 85.9C34.1 96.6 21.9 98.7 19.9 94.2C17.6 89.3 22.3 77.6 30 70Z"/>
+  <g mask="url(#crossing)">
+    <use href="#disc-shape" fill="url(#disc)"/>
+    <path clip-path="url(#disc-edge)" fill="url(#reflection)" d="M60.6 65.1L22 38L41 21Z"/>
+  </g>
+</svg>

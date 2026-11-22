@@ -1,0 +1,295 @@
+"""Media identities, local-container inspection and Plex paths."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import unicodedata
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
+
+from ..bd_structure import (
+    bonus_material,
+    episode_evidence,
+    episode_title_conflicts,
+    fold_title,
+    work_names,
+)
+
+
+class MediaError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+    def issue(self, **context):
+        return {"code": self.code, "message": self.message, **context}
+
+
+def token(value):
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def stamp(path):
+    st = Path(path).stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def digest(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def confined(path, roots):
+    resolved = Path(path).resolve()
+    if not any(resolved.is_relative_to(Path(r).resolve()) for r in roots if r):
+        raise MediaError("PATH_ESCAPE", "文件位于已配置的目录之外")
+    return resolved
+
+
+def clean_segment(name):
+    name = unicodedata.normalize("NFC", str(name))
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(". ")
+    if not name or name in (".", ".."):
+        raise MediaError("INVALID_NAME", "文件名为空")
+    if re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", name, re.IGNORECASE):
+        name = "_" + name
+    # Reserve room for the year, provider ID, episode and extension.
+    while len(name.encode("utf-8")) > 170:
+        name = name[:-1]
+    return name
+
+
+def episode_key(season, number):
+    return f"S{int(season):02d}E{int(number):02d}"
+
+
+VIDEO_SUFFIXES = (".mkv", ".mp4", ".m4v", ".avi", ".m2ts", ".ts", ".webm", ".mov")
+# Downloaded media must be self-contained. Playlist/concat demuxers can follow
+# filesystem references even when the only enabled protocol is "file".
+NATIVE_MEDIA_FORMATS = (
+    "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpeg,mpegts,flv,asf,"
+    "aac,ac3,eac3,dts,truehd,mlp,flac,wav,w64,mp3,ape,tak,wv,ogg"
+)
+AUDIO_SUFFIXES = frozenset(
+    {
+        ".mka",
+        ".ac3",
+        ".eac3",
+        ".ec3",
+        ".ddp",
+        ".dts",
+        ".dtshd",
+        ".dtsma",
+        ".dts-hd",
+        ".thd",
+        ".truehd",
+        ".flac",
+        ".aac",
+        ".m4a",
+        ".wav",
+        ".w64",
+        ".mp3",
+        ".ape",
+        ".tak",
+        ".wv",
+        ".ogg",
+        ".opus",
+        ".wma",
+    }
+)
+
+
+def classify(relative, season=None):
+    rel = unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
+    suffix = PurePosixPath(rel).suffix.lower()
+    if re.search(r"(?:^|/)BDMV(?:/|$)", rel, re.IGNORECASE) or suffix == ".iso":
+        return "disc"
+    # Playable material takes precedence over incidental parent labels.
+    if suffix in VIDEO_SUFFIXES:
+        return "extra" if bonus_material(rel, season) else "video"
+    if suffix in (".ttf", ".ttc", ".otf", ".otc", ".woff", ".woff2"):
+        return "fonts"
+    if suffix in AUDIO_SUFFIXES:
+        return "audio"
+    if suffix in (
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".avif",
+    ) or re.search(
+        r"(?:^|/)(?:scans?|screenshots?|booklets?|artwork|扫图|掃圖)(?:[ /._-]|$)",
+        rel,
+        re.IGNORECASE,
+    ):
+        return "scans"
+    if re.search(r"(?:^|[ /._\[(-])fonts?(?:$|[ /._\])\-])", rel, re.IGNORECASE):
+        return "fonts"
+    return "auxiliary"
+
+
+def infer_keys(relative):
+    evidence = episode_evidence(relative)
+    if evidence.season is None or not evidence.numbers:
+        return [], evidence.reason if evidence.reason.startswith(
+            "MAPPING"
+        ) else "MAPPING_REQUIRED"
+    return [episode_key(evidence.season, e) for e in evidence.numbers], evidence.reason
+
+
+def _title_matches(work, value):
+    src = fold_title(value)
+    return any(
+        len(n) >= 2 and n in src for n in (fold_title(v) for v in work_names(work) if v)
+    )
+
+
+def film_matches(work, path):
+    # Do not run Path.stem over an already extracted title: e.g. "Dr. STONE".
+    return _title_matches(work, str(path).replace("\\", "/").rsplit("/", 1)[-1])
+
+
+def episode_identity_conflicts(work, relative):
+    return episode_title_conflicts(
+        work, episode_evidence(relative).title_prefix, relative=relative
+    )
+
+
+def source_keys(relative, collection, *, release=""):
+    """Map a selected release member to the provider's saved season/episode numbering."""
+    work = collection["work"]
+    path = PurePosixPath(str(relative).replace("\\", "/"))
+    if work["kind"] == "movie":
+        # A generic feature inside a folder bearing the verified movie title is common on BD.
+        generic = re.fullmatch(
+            r"(?:movie|main[ ._-]*feature|feature|本編|正片|\d{1,3})",
+            path.stem,
+            re.IGNORECASE,
+        )
+        if (
+            film_matches(work, path.name)
+            or generic
+            and any(_title_matches(work, part) for part in (*path.parts[:-1], release))
+        ):
+            return ["movie"], "movie_identity"
+        return [], "MAPPING_REQUIRED"
+    seasons = {t["season"] for t in collection["targets"]}
+    default = next(iter(seasons)) if len(seasons) == 1 else None
+    evidence = episode_evidence(relative, release, default, work=work)
+    if evidence.season is None or not evidence.numbers:
+        return [], evidence.reason if evidence.reason.startswith(
+            "MAPPING"
+        ) else "MAPPING_REQUIRED"
+    if episode_title_conflicts(work, evidence.title_prefix, release, relative):
+        return [], "MAPPING_CONFLICT"
+    return [episode_key(evidence.season, n) for n in evidence.numbers], evidence.reason
+
+
+def plex_path(root, work, targets, suffix):
+    title = clean_segment(work.get("title") or work.get("original_title"))
+    year = str(work.get("year") or "")
+    stem = f"{title} ({year})" if re.fullmatch(r"\d{4}", year) else title
+    provider = work["provider"]
+    ext_ids = work.get("external_ids") or {}
+    movie = work["kind"] == "movie"
+    tag = None
+    if provider == "tmdb" or (provider == "tvdb" and not movie):
+        tag = f"{provider}-{clean_segment(work['source_id'])}"
+    elif str(ext_ids.get("tmdb") or ext_ids.get("tmdb_id") or "").isdigit():
+        tag = f"tmdb-{ext_ids.get('tmdb') or ext_ids['tmdb_id']}"
+    elif re.fullmatch(
+        r"tt\d+", str(ext_ids.get("imdb") or ext_ids.get("imdb_id") or "")
+    ):
+        tag = f"imdb-{ext_ids.get('imdb') or ext_ids['imdb_id']}"
+    folder = stem + (" {" + tag + "}" if tag else "")
+    if movie:
+        return Path(root) / folder / (stem + suffix.lower())
+    series = sorted((int(t["season"]), int(t["episode"])) for t in targets)
+    season, first = series[0]
+    if series != [(season, first + i) for i in range(len(series))]:
+        raise MediaError("MAPPING_CONFLICT", "合并集只支持同一季内的连续剧集")
+    key = episode_key(season, first)
+    if len(series) > 1:
+        key += f"-E{series[-1][1]:02d}"
+    return (
+        Path(root) / folder / f"S{season:02d}" / (key + " - " + stem + suffix.lower())
+    )
+
+
+def media_executable(name, config):
+    exe = config.get(name) or os.environ.get(name.upper() + "_PATH")
+    if not exe and name == "ffmpeg":
+        probe_exe = config.get("ffprobe") or os.environ.get("FFPROBE_PATH")
+        if probe_exe:
+            sibling = Path(probe_exe).with_name("ffmpeg" + Path(probe_exe).suffix)
+            if sibling.is_file():
+                exe = str(sibling)
+    exe = exe or shutil.which(name)
+    if not exe and os.name == "nt":
+        candidate = (
+            Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+            / "Topaz Labs LLC/Topaz Video AI"
+            / (name + ".exe")
+        )
+        if candidate.is_file():
+            exe = str(candidate)
+    if not exe:
+        raise MediaError(
+            "PROBE_UNAVAILABLE" if name == "ffprobe" else "AUDIO_MUX_UNAVAILABLE",
+            f"没有找到 {name}，请配置 {name.upper()}_PATH",
+        )
+    return str(exe)
+
+
+def probe(path, config, *, require_video=True):
+    value = _cached_probe(
+        str(path), tuple(stamp(path)), media_executable("ffprobe", config)
+    )
+    if require_video and not any(
+        s.get("codec_type") == "video" for s in value["streams"]
+    ):
+        raise MediaError("PROBE_FAILED", "ffprobe 未能读取有效的视频轨")
+    return value
+
+
+@lru_cache(maxsize=512)
+def _cached_probe(path, signature, exe):
+    try:
+        result = subprocess.run(
+            [
+                exe,
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                NATIVE_MEDIA_FORMATS,
+                "-show_streams",
+                "-show_format",
+                "-show_chapters",
+                "-show_data_hash",
+                "sha256",
+                "-of",
+                "json",
+                str(Path(path).resolve()),
+            ],
+            capture_output=True,
+            timeout=30,
+            check=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        value = json.loads(result.stdout)
+        if not value["streams"]:
+            raise ValueError("missing streams")
+        return value
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        raise MediaError("PROBE_FAILED", "ffprobe 未能读取媒体轨道") from exc

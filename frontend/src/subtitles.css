@@ -1,0 +1,118 @@
+.season-packs > .toolbar button[aria-pressed="true"] {
+  border-color: var(--blue, #789cff);
+  color: #abc3ff;
+}
+.pack-search,
+.pack-option,
+.pack-review header,
+.pack-confirm {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.pack-search {
+  margin-top: 0.9rem;
+  max-width: 42rem;
+}
+.pack-search input {
+  flex: 1;
+  min-width: 0;
+}
+.pack-link {
+  margin: 1rem 0;
+}
+.pack-source,
+.pack-review {
+  border-top: 1px solid var(--line, #363e47);
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+.pack-source h3,
+.pack-review h3 {
+  margin: 0;
+}
+.pack-source h3 small {
+  margin-left: 0.65rem;
+  font-weight: 400;
+}
+.pack-source small,
+.pack-review small,
+.pack-review p {
+  color: var(--muted, #b1bac6);
+}
+.pack-option {
+  justify-content: space-between;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line, #363e47);
+}
+.pack-option > div,
+.pack-episode,
+.pack-match,
+.pack-upload {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+.pack-option strong,
+.pack-match span,
+.pack-review p {
+  overflow-wrap: anywhere;
+}
+.pack-option button,
+.pack-row button,
+.pack-confirm button {
+  flex: none;
+}
+.pack-upload {
+  padding: 1.1rem 0;
+}
+.pack-review header {
+  justify-content: space-between;
+}
+.pack-review header b {
+  white-space: nowrap;
+}
+.pack-review header p {
+  margin: 0.3rem 0 0.9rem;
+}
+.pack-rows {
+  border-top: 1px solid var(--line, #363e47);
+}
+.pack-row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 1fr) minmax(7rem, 3fr) auto;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--line, #363e47);
+}
+.pack-match select {
+  max-width: 100%;
+  min-width: 0;
+}
+.pack-confirm {
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+@media (max-width: 600px) {
+  .pack-row {
+    grid-template-columns: 1fr auto;
+    gap: 0.4rem;
+  }
+  .pack-match {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .pack-row button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .pack-option {
+    gap: 0.4rem;
+  }
+  .pack-episode {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+}

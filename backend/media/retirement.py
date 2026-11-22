@@ -1,0 +1,499 @@
+"""Retire a completed torrent only after its library outputs are independently usable."""
+
+import zipfile
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
+
+from ..transfers import controls
+from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
+from ..transfers.service import client_key, list_transfers
+from ..transfers.store import db as transfer_db
+from ..transfers.store import load
+from ..transfers.torrents import TransferError
+from .cleanup import _receipt, _unlink_recorded
+from .core import AUDIO_SUFFIXES, VIDEO_SUFFIXES, MediaError, stamp, token
+from .episode_audio import collectible_audio
+from .publish import _path_key, same_content
+from .release_assets import SIDECARS
+from .subtitles import database
+
+ARCHIVES = {".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz"}
+
+
+def include_existing(library, ids):
+    """Opt explicitly named, already-published pre-upgrade orders into normal retirement."""
+    with library.guard, library.store.tx() as run:
+        for cid in ids:
+            order = library.collection(cid)
+            if not order["report"].get("complete"):
+                raise MediaError("CLEANUP_PENDING", "旧下载单尚未完成入库")
+            run("DELETE FROM retained_downloads WHERE collection=?", (cid,))
+            run("UPDATE collections SET next_run=0 WHERE id=?", (cid,))
+    library.changed.set()
+
+
+def _flag(message, code="CLEANUP_PROTECTED"):
+    raise MediaError(code, message)
+
+
+def _snapshot(path):
+    if path.is_symlink() or path != path.resolve() or not path.is_file():
+        _flag("已登记文件缺失、经链接重定向或不是普通文件")
+    return stamp(path)
+
+
+@lru_cache(maxsize=32)
+def _archive_files(path, identity):
+    """Read member names only, including large archives which the importer skipped."""
+    from py7zr import SevenZipFile
+    from py7zr.exceptions import ArchiveError
+
+    try:
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                return tuple(f.filename for f in archive.infolist() if not f.is_dir())
+        if path.suffix.lower() == ".7z":
+            with SevenZipFile(path) as archive:
+                return tuple(f.filename for f in archive.list() if not f.is_directory)
+    except (ArchiveError, OSError, ValueError, zipfile.BadZipFile, EOFError):
+        pass
+    _flag("尚未读取压缩包清单，已保留下载源：" + path.name)
+
+
+def _archive_covered(folder, collection, tid, asset, plan):
+    path = Path(asset["path"])
+    signature = _snapshot(path)
+    names = _archive_files(path, tuple(signature))
+    subtitles = []
+    for name in names:
+        suffix = PurePosixPath(name).suffix.lower()
+        if suffix in SIDECARS:
+            subtitles.append(name)
+        if (
+            suffix in ARCHIVES
+            or suffix in VIDEO_SUFFIXES
+            or (
+                suffix in AUDIO_SUFFIXES
+                and not collectible_audio(asset["relative"] + "/" + name)
+            )
+        ):
+            _flag("压缩包含有未整理的影音或嵌套压缩包：" + path.name)
+    if subtitles:
+        key = "bundle-v2:" + token([str(path), signature, tid])
+        status, result = _receipt(folder, collection["id"], key)
+        operations = {f["source"] for f in plan["files"] if f["mode"] == "existing"}
+        if (
+            status != "done"
+            or result["issues"]
+            or len(result["items"]) != len(subtitles)
+            or any(item["path"] not in operations for item in result["items"])
+        ):
+            _flag("压缩包中的字幕尚未全部核验入库：" + path.name)
+    return signature
+
+
+def _proof(folder, collection, plan, assets, tid):
+    """Bind source identities to verified destinations while the download still exists."""
+    members = {a["path"] for a in assets if a.get("transfer_id") == tid}
+    if not members:
+        return None
+    outputs, covered, destinations = {}, {}, {}
+    with database(folder) as db:
+        registered = {
+            r["dest"]
+            for r in db.execute(
+                "SELECT dest FROM published WHERE collection=?", (collection["id"],)
+            )
+        }
+        for op in plan["files"]:
+            dst, src = Path(op["destination"]), Path(op["source"])
+            if op.get("mode") != "existing" or not dst.is_relative_to(
+                Path(collection["library_root"]).resolve()
+            ):
+                _flag("媒体库尚有文件待入库", "CLEANUP_PENDING")
+            identity = _snapshot(dst)
+            if op["kind"] == "video" and str(dst) not in registered:
+                _flag("正片缺少本单入库回执", "CLEANUP_PENDING")
+            # The plan has verified byte equality (or a completed FFmpeg remux receipt).
+            if src != dst:
+                writer = db.execute(
+                    "SELECT phase FROM writes WHERE dest=?", (_path_key(dst),)
+                ).fetchone()
+                if (
+                    not writer
+                    or writer["phase"] != "done"
+                    or _snapshot(src) != op["stamp"]
+                ):
+                    _flag("媒体库成品或下载源缺少有效回执")
+            outputs[str(dst)] = identity
+            if str(src) in members:
+                covered[str(src)] = op["stamp"]
+                destinations.setdefault(str(src), []).append(str(dst))
+            for sound in op.get("audio", []):
+                if sound["path"] in members:
+                    covered[sound["path"]] = sound["stamp"]
+                    destinations.setdefault(sound["path"], []).append(str(dst))
+    for asset in assets:
+        if asset["path"] in members and Path(asset["path"]).suffix.lower() in ARCHIVES:
+            covered[asset["path"]] = _archive_covered(
+                folder, collection, tid, asset, plan
+            )
+    return {
+        "outputs": outputs,
+        "covered": covered,
+        "destinations": destinations,
+        "library": collection["library_root"],
+        "extras": [
+            x
+            for x in plan["extras"]
+            if x.get("published")
+            and (
+                x.get("transfer_id") == tid
+                or (not x.get("transfer_id") and x.get("destination") in outputs)
+            )
+        ],
+        "keys": [r["key"] for r in plan["rows"] if tid in r["covering_transfers"]],
+    }
+
+
+def _check_outputs(proofs):
+    for proof in proofs:
+        for name, identity in proof["outputs"].items():
+            if _snapshot(Path(name)) != identity:
+                _flag("已入库成品发生变化，下载源文件已保留")
+
+
+def _check_member_outputs(proofs, source):
+    for proof in proofs:
+        targets = proof["destinations"].get(source)
+        if targets:
+            for name in targets:
+                if _snapshot(Path(name)) != proof["outputs"][name]:
+                    _flag("对应的入库成品已变化，已保留下载源文件")
+        elif Path(source).suffix.lower() in SIDECARS | ARCHIVES:
+            _check_outputs([proof])
+
+
+def _check_scope(config, content, remote_hash, torrents):
+    base = Path(config["download_root"]).resolve()
+    pack = map_path(str(content), config, lexical=True)
+    if not pack.is_relative_to(base) or pack == base or pack.resolve() != pack:
+        _flag("下载内容位于配置的下载目录之外，或与下载根目录重合")
+    for remote in torrents:
+        if remote.get("hash") == remote_hash:
+            continue
+        other = pure_path(
+            str(remote.get("content_path") or remote.get("save_path") or "")
+        )
+        if (
+            not other.is_absolute()
+            or other.is_relative_to(content)
+            or content.is_relative_to(other)
+        ):
+            _flag("另一下载任务也在使用此目录")
+        try:
+            local = map_path(str(other), config)
+        except TransferError as exc:
+            if exc.code != "PATH_UNMAPPED":
+                raise
+        else:
+            if pack.is_relative_to(local) or local.is_relative_to(pack):
+                _flag("另一下载任务映射到相同目录")
+    return base, pack
+
+
+def _manifest(config, row, remote, files, torrents, proofs):
+    if not controls.owned_remote(row, [remote]) or row["client"] != client_key(config):
+        _flag("种子由其他工具或下载器管理，已保留源文件")
+    if (
+        remote.get("progress", 0) < 1
+        or remote.get("state") in {"moving", "error", "missingFiles", "unknown"}
+        or str(remote.get("state", "")).startswith("checking")
+    ):
+        _flag("正在等待下载器完成校验", "CLEANUP_PENDING")
+    content = pure_path(str(remote.get("content_path") or ""))
+    base, pack = _check_scope(config, content, remote["hash"], torrents)
+    for proof in proofs:
+        library_root = Path(proof["library"]).resolve()
+        if pack.is_relative_to(library_root) or library_root.is_relative_to(pack):
+            _flag("下载包与媒体库重叠，已保留所有文件")
+    save = pure_path(str(remote["save_path"]))
+    covered = {p: sig for proof in proofs for p, sig in proof["covered"].items()}
+    if not files or not covered:
+        _flag("清单中缺少与入库成品对应的下载文件")
+    selected = actual_files(remote, files, config, row)
+    selected_names = {a["relative"]: a["path"] for a in selected}
+    records = {}
+    for item in files:
+        name = item["name"].replace("\\", "/")
+        rel = PurePosixPath(name)
+        if (
+            not rel.parts
+            or rel.is_absolute()
+            or ".." in rel.parts
+            or any(":" in part for part in rel.parts)
+        ):
+            _flag("种子文件清单含有无效路径")
+        place = save.joinpath(*rel.parts)
+        if len(files) == 1 and content.name == rel.name:
+            place = content
+        if not place.is_relative_to(content):
+            _flag("种子文件清单超出对应的下载目录")
+        path = map_path(str(place), config, lexical=True)
+        if path != pack.joinpath(*place.relative_to(content).parts):
+            _flag("清单路径与当前目录映射不符")
+        if name not in selected_names:
+            # Previous versions removed deselected collectibles. Never infer that
+            # unrelated user data with the same filename is a torrent member.
+            if path.exists() or path.is_symlink():
+                _flag("有未选中但仍存在的下载文件，等待核对")
+            continue
+        identity = _snapshot(path)
+        if (
+            identity[2] != item["size"]
+            or selected_names[name] != str(path)
+            or str(path) in records
+        ):
+            _flag("下载器清单与磁盘文件不一致")
+        suffix = path.suffix.lower()
+        if (
+            suffix in VIDEO_SUFFIXES
+            or suffix in SIDECARS
+            or suffix in ARCHIVES
+            or (suffix in AUDIO_SUFFIXES and not collectible_audio(name))
+        ) and covered.get(str(path)) != identity:
+            # Identical subtitle editions can be deduplicated by the publisher.
+            equivalent = suffix in SIDECARS and any(
+                Path(dst).suffix.lower() == suffix
+                and info[2] == identity[2]
+                and same_content(path, Path(dst))
+                for proof in proofs
+                for dst, info in proof["outputs"].items()
+            )
+            if not equivalent:
+                _flag("下载内容中存在尚未核验入库的影音或字幕文件：" + name)
+        records[str(path)] = identity
+    return {
+        "remote_hash": remote["hash"],
+        "content": str(content),
+        "pack": str(pack),
+        "base": str(base),
+        "records": records,
+    }
+
+
+def _owners(folder, tid):
+    with transfer_db(folder, "live") as db:
+        return sorted(
+            r[0]
+            for r in db.execute(
+                "SELECT collection FROM links WHERE transfer_id=?", (tid,)
+            )
+        )
+
+
+def _remove(library, cfg, row, qb, torrents, proofs, journal):
+    tid = row["id"]
+    h = journal["remote_hash"]
+    current = lookup(torrents, load(row["hashes"]), row["tag"])
+    if row["client"] != client_key(cfg):
+        _flag("下载器连接已更改")
+    base, pack = _check_scope(cfg, pure_path(journal["content"]), h, torrents)
+    if str(base) != journal["base"] or str(pack) != journal["pack"]:
+        _flag("下载目录映射发生变化")
+    _check_outputs(proofs)
+    # Reject a changed member before removing any files, including after retries.
+    for name, sig in journal["records"].items():
+        path = Path(name)
+        if not path.is_relative_to(pack) or path.is_symlink() or path.resolve() != path:
+            _flag("下载源路径发生变化")
+        if path.exists() and _snapshot(path) != sig:
+            _flag("下载文件在入库后被替换，已保留更改后的文件")
+    if current:
+        if not controls.owned_remote(row, [current]) or current["hash"] != h:
+            _flag("下载器中的任务所有者已变化")
+        if _manifest(cfg, row, current, qb.files(h), torrents, proofs) != journal:
+            _flag("当前种子清单与入库核验时不一致")
+        # Remove the torrent only. Local unlink uses exactly the verified inode
+        # list and cannot remove files the user placed beside their download.
+        qb.control("delete", h)
+        torrents = qb.torrents()
+        if lookup(torrents, load(row["hashes"]), row["tag"]):
+            _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
+        _check_scope(cfg, pure_path(journal["content"]), h, torrents)
+    _check_outputs(proofs)
+    directories = set()
+    for name, sig in journal["records"].items():
+        path = Path(name)
+        _check_member_outputs(proofs, name)
+        try:
+            _unlink_recorded(base, path, sig)
+        except FileNotFoundError:
+            pass
+        directories.update(
+            parent for parent in path.parents if parent.is_relative_to(pack)
+        )
+    for path in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        if path.resolve() == path:
+            try:
+                path.rmdir()
+            except OSError:
+                pass  # nonempty directories may contain a user's own files
+    with transfer_db(library.folder, "live") as db:
+        db.execute(
+            "UPDATE transfers SET status='retired',progress=1,message='已入库并清理下载源文件' WHERE id=?",
+            (tid,),
+        )
+        db.execute("DELETE FROM identities WHERE transfer_id=?", (tid,))
+
+
+def _result(status, message="", records=None):
+    records = records or {}
+    return {
+        "status": status,
+        "message": message,
+        "files": len(records),
+        "bytes": sum(v[2] for v in records.values()),
+    }
+
+
+def process(library, config, collection, assets, plan, report):
+    if library.store.one(
+        "SELECT 1 FROM retained_downloads WHERE collection=?", (collection["id"],)
+    ):
+        return _result("legacy", "已保留升级前完成的下载任务")
+    results = []
+    qb = None
+    for row in list_transfers(library.folder, config, collection["id"]):
+        tid = row["id"]
+        try:
+            _, journal = _receipt(library.folder, "source-cleanup", tid)
+            if row["status"] == "retired":
+                results.append(_result("completed", records=journal["records"]))
+                continue
+            if row["status"] not in {"retiring", "ready"} or not report["complete"]:
+                results.append(_result("pending", "等待本单所有成品入库"))
+                continue
+            owners = _owners(library.folder, tid)
+            if row["status"] != "retiring":
+                proof = _proof(library.folder, collection, plan, assets, tid)
+                if not proof:
+                    _flag("等待本单文件清单", "CLEANUP_PENDING")
+                _receipt(
+                    library.folder,
+                    collection["id"],
+                    "source-proof:" + tid,
+                    proof,
+                    "done",
+                )
+            proofs = [
+                _receipt(library.folder, cid, "source-proof:" + tid)[1]
+                for cid in owners
+            ]
+            if not all(proofs):
+                _flag("等待共用种子的下载单全部完成入库", "CLEANUP_PENDING")
+            if qb is None:
+                qb = QBittorrent(config)
+            torrents = qb.torrents()
+            if row["status"] != "retiring":
+                remote = controls.owned_remote(row, torrents)
+                if not remote:
+                    _flag("此种子由其他工具管理或已手动移除")
+                _check_outputs(proofs)
+                journal = _manifest(
+                    config, row, remote, qb.files(remote["hash"]), torrents, proofs
+                )
+                with transfer_db(library.folder, "live") as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    current = sorted(
+                        r[0]
+                        for r in db.execute(
+                            "SELECT collection FROM links WHERE transfer_id=?", (tid,)
+                        )
+                    )
+                    if owners != current:
+                        _flag("种子的关联下载单发生变化", "CLEANUP_PENDING")
+                    _receipt(library.folder, "source-cleanup", tid, journal)
+                    db.execute(
+                        "UPDATE transfers SET status='retiring',message='正在清理下载源文件' WHERE id=?",
+                        (tid,),
+                    )
+            _remove(library, config, row, qb, torrents, proofs, journal)
+            for transfer in report["transfers"]:
+                if transfer["id"] == tid:
+                    transfer.update(status="retired", message="已入库并清理下载源文件")
+            results.append(_result("completed", records=journal["records"]))
+        except (OSError, TransferError, MediaError) as exc:
+            status = (
+                "protected"
+                if getattr(exc, "code", "") == "CLEANUP_PROTECTED"
+                else "pending"
+            )
+            results.append(
+                _result(
+                    status, getattr(exc, "message", "请检查下载目录及文件的写入权限")
+                )
+            )
+    if results:
+        summary = next(
+            (r.copy() for r in results if r["status"] != "completed"),
+            _result("completed", "已停止做种并清理下载源文件"),
+        )
+        summary["files"] = sum(r["files"] for r in results)
+        summary["bytes"] = sum(r["bytes"] for r in results)
+        return summary
+
+
+def restore_report(folder, cid, report):
+    for transfer in report["transfers"]:
+        if transfer["status"] not in {"retired", "retiring"}:
+            continue
+        _, proof = _receipt(folder, cid, "source-proof:" + transfer["id"])
+        if not proof:
+            continue
+        transfer["verified_keys"] = proof["keys"]
+        for key in proof["keys"]:
+            row = next((row for row in report["rows"] if row["key"] == key), None)
+            if row and transfer["id"] not in row["covering_transfers"]:
+                row["covering_transfers"].append(transfer["id"])
+        known = {item.get("destination") for item in report["extras"]}
+        for extra in proof["extras"]:
+            if extra["destination"] not in known:
+                report["extras"].append(
+                    {**extra, "published": Path(extra["destination"]).is_file()}
+                )
+                if not report["extras"][-1]["published"]:
+                    report["complete"] = False
+
+
+def preview_existing(library, ids):
+    """Read-only qBittorrent and source inspection. Use a copied SQLite state for a deployment dry run."""
+    from .workflow import build_plan
+
+    summaries = {}
+    for cid in ids:
+        c = library.collection(cid)
+        cfg = library._config_for(c)
+        qb = QBittorrent(cfg)
+        torrents = qb.torrents()
+        rows = list_transfers(library.folder, cfg, cid)
+        assets, jobs = [], []
+        for row in rows:
+            remote = controls.owned_remote(row, torrents)
+            if not remote or _owners(library.folder, row["id"]) != [cid]:
+                _flag("这张旧单不是独占下载任务")
+            files = qb.files(remote["hash"])
+            assets.extend(actual_files(remote, files, cfg, row))
+            jobs.append((row, remote, files))
+        plan = build_plan(library.folder, cfg, c, assets, c["decisions"])
+        _, complete = library._record(c, {"transfers": []}, plan, [])
+        if not complete or not jobs:
+            _flag("这张旧单缺少已入库的成品或下载器任务")
+        records = {}
+        for row, remote, files in jobs:
+            proof = _proof(library.folder, c, plan, assets, row["id"])
+            _check_outputs([proof])
+            journal = _manifest(cfg, row, remote, files, torrents, [proof])
+            records.update(journal["records"])
+        summaries[cid] = _result("ready", records=records)
+    return summaries

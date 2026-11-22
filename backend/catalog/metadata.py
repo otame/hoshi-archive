@@ -1,0 +1,450 @@
+"""Metadata adapters. Episode keys always belong to the requested provider/order."""
+
+import hashlib
+import json
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+
+from . import fixtures
+from .common import CatalogError, compact, db_at, http_json, namespace, numeric_id
+
+_tokens = {}
+_lock = threading.Lock()
+_tmdb = "https://api.themoviedb.org/3"
+_tvdb = "https://api4.thetvdb.com/v4"
+
+
+def validate(provider, kind=None, order=None):
+    if provider not in ("tmdb", "tvdb") or kind not in (None, "", "tv", "movie"):
+        raise CatalogError("不支持的元数据来源或作品类型")
+    if order and order not in (
+        ["aired", "dvd"] if provider == "tvdb" and kind == "tv" else ["aired"]
+    ):
+        raise CatalogError("当前来源或类型不支持该集序")
+
+
+def memo(config, key, fetch, ttl=6 * 3600):
+    path = config.get("data_dir")
+    if not path or namespace(config) == "demo":
+        return fetch()
+    # Credentials scope cache entries so newly removed credentials cannot read a previous profile.
+    credential_hash = hashlib.sha256(
+        compact(
+            [config.get(k) for k in ("tmdb_token", "tvdb_key", "tvdb_pin")]
+        ).encode()
+    ).hexdigest()[:24]
+    cache_key = compact(key)
+    with db_at(path) as con:
+        row = con.execute(
+            "SELECT value,updated FROM metadata_cache WHERE namespace=? AND cache_key=?",
+            (credential_hash, cache_key),
+        ).fetchone()
+    if row and row["updated"] + ttl > time.time():
+        return json.loads(row["value"])
+    result = fetch()
+    with db_at(path) as con:
+        con.execute(
+            "INSERT OR REPLACE INTO metadata_cache VALUES(?,?,?,?)",
+            (credential_hash, cache_key, compact(result), time.time()),
+        )
+    return result
+
+
+def tmdb(config, path, **params):
+    token = (config.get("tmdb_token") or "").strip()
+    if token[:7].lower() == "bearer ":
+        token = token[7:].strip()
+    if not token:
+        raise CatalogError("请填写 TMDB API Key 或 Read Access Token", 409)
+    if (
+        not token.isascii()
+        or not token.isprintable()
+        or any(c.isspace() for c in token)
+    ):
+        raise CatalogError("TMDB 凭据含有无效字符，请重新粘贴完整 Key 或 Token", 422)
+    headers = {}
+    if re.fullmatch(r"[a-fA-F0-9]{32}", token):
+        params["api_key"] = token
+    else:
+        headers["Authorization"] = "Bearer " + token
+    return http_json(
+        _tmdb + path,
+        {"language": "zh-CN", **params},
+        headers=headers,
+        config=config,
+        timeout=config.get("probe_timeout", 15),
+    )
+
+
+def tvdb(config, path, **params):
+    key = config.get("tvdb_key")
+    if not key:
+        raise CatalogError("请在设置中配置 TVDB API key 及适用的 PIN", 409)
+    pin = config.get("tvdb_pin")
+    cred = hashlib.sha256(compact([key, pin]).encode()).hexdigest()
+    for attempt in range(2):
+        with _lock:
+            token, expires = _tokens.get(cred, ("", 0))
+            if not token or expires <= time.time():
+                login = {"apikey": key}
+                if pin:
+                    login["pin"] = pin
+                resp = http_json(
+                    _tvdb + "/login",
+                    data=login,
+                    config=config,
+                    timeout=config.get("probe_timeout", 15),
+                )
+                token = (resp.get("data") or {}).get("token")
+                if not token:
+                    raise CatalogError("TVDB 登录失败，请检查授权", 401)
+                _tokens[cred] = (token, time.time() + 24 * 3600)
+        try:
+            return http_json(
+                _tvdb + path,
+                params,
+                headers={"Authorization": "Bearer " + token},
+                config=config,
+                timeout=config.get("probe_timeout", 15),
+            )
+        except CatalogError as exc:
+            if exc.status != 401 or attempt:
+                raise
+            with _lock:
+                if _tokens.get(cred, ("",))[0] == token:
+                    _tokens.pop(cred, None)
+
+
+def _tvdb_artwork(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    if value.startswith(("/banners/", "banners/")):
+        return "https://artworks.thetvdb.com/" + value.lstrip("/")
+    if value.startswith(("v4/", "posters/")):
+        return "https://artworks.thetvdb.com/banners/" + value
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        url.scheme in {"http", "https"}
+        and url.hostname
+        and not url.username
+        and not url.password
+    ):
+        return (
+            value if url.scheme == "https" else "https://" + value.partition("://")[2]
+        )
+    return None
+
+
+def metadata_row(provider, kind, raw):
+    fallback = None
+    overview = raw.get("overview") or ""
+    english_title = ""
+    romanized = []
+    if provider == "tmdb":
+        source_id = raw["id"]
+        title = raw.get("title") or raw.get("name") or ""
+        original = raw.get("original_title") or raw.get("original_name") or title
+        published = raw.get("release_date") or raw.get("first_air_date") or ""
+        alternatives = (raw.get("alternative_titles") or {}).get(
+            "titles" if kind == "movie" else "results", []
+        )
+        aliases = [e.get("title", "") for e in alternatives]
+        translations = (raw.get("translations") or {}).get("translations", [])
+        for translation in translations:
+            if translation.get("iso_639_1") == "en":
+                data = translation.get("data") or {}
+                title_en = data.get("title") or data.get("name")
+                if title_en and (
+                    not english_title or translation.get("iso_3166_1") == "US"
+                ):
+                    english_title = title_en
+        if not english_title:
+            english_title = next(
+                (
+                    e["title"]
+                    for e in alternatives
+                    if e.get("title") and e.get("iso_3166_1") in {"US", "GB"}
+                ),
+                "",
+            )
+        romanized = [
+            e["title"]
+            for e in alternatives
+            if e.get("title") and e.get("iso_3166_1") == "JP"
+        ]
+        image = raw.get("poster_path")
+        poster = (
+            f"https://image.tmdb.org/t/p/w342{image}"
+            if image and image.startswith("/")
+            else None
+        )
+        ids = {
+            k.replace("_id", ""): str(v)
+            for k, v in (raw.get("external_ids") or {}).items()
+            if k in ("tvdb_id", "imdb_id") and v
+        }
+        orders = ["aired"]
+    else:
+        source_id = raw.get("tvdb_id") or raw.get("id")
+        if isinstance(source_id, str):
+            source_id = source_id.removeprefix("series-" if kind == "tv" else "movie-")
+        original = raw.get("name") or ""
+        translated = raw.get("translations") or {}
+        # Search and expanded detail endpoints use different translation shapes.
+        names = dict(translated) if isinstance(translated, dict) else {}
+        for tr in names.get("nameTranslations") or (
+            translated if isinstance(translated, list) else []
+        ):
+            if isinstance(tr, dict) and tr.get("name") and tr.get("language"):
+                names.setdefault(tr["language"], tr["name"])
+        english_title = names.get("eng") or ""
+        title = names.get("zho") or names.get("zhs") or original
+        overviews = raw.get("overviews")
+        if isinstance(overviews, dict):
+            overview = (
+                overviews.get("zho")
+                or overviews.get("zhs")
+                or overview
+                or overviews.get("eng")
+                or ""
+            )
+        published = (
+            raw.get("firstAired")
+            or raw.get("first_air_time")
+            or raw.get("year")
+            or raw.get("releaseDate")
+            or ""
+        )
+        if not published and raw.get("releases"):
+            published = min(
+                (r["date"] for r in raw["releases"] if r.get("date")), default=""
+            )
+        aliases = [
+            a.get("name", "") if isinstance(a, dict) else a
+            for a in (raw.get("aliases") or [])
+        ]
+        posters = raw.get("posters")
+        images = (
+            raw.get("image_url"),
+            raw.get("image"),
+            raw.get("thumbnail"),
+            *(posters if isinstance(posters, list) else []),
+        )
+        artwork = list(
+            dict.fromkeys(link for value in images if (link := _tvdb_artwork(value)))
+        )
+        poster = artwork[0] if artwork else None
+        fallback = artwork[1] if len(artwork) > 1 else None
+        ids = {}
+        for external in raw.get("remoteIds", []):
+            source = (external.get("sourceName") or "").lower()
+            if (
+                "imdb" in source
+                or "themoviedb" in source.replace(" ", "")
+                or "tmdb" in source
+            ):
+                ids["imdb" if "imdb" in source else "tmdb"] = str(external["id"])
+        types = {
+            str((s.get("type") or {}).get("type", "")).lower()
+            for s in raw.get("seasons", [])
+            if isinstance(s.get("type"), dict)
+        }
+        orders = ["aired"] + (["dvd"] if "dvd" in types else [])
+    published = str(published)
+    return dict(
+        provider=provider,
+        kind=kind,
+        source_id=numeric_id(source_id),
+        title=title,
+        original_title=original,
+        english_title=english_title,
+        romanized_titles=romanized,
+        year=int(published[:4]) if published[:4].isdigit() else None,
+        date=published,
+        aliases=list(dict.fromkeys(a for a in aliases if isinstance(a, str) and a)),
+        poster=poster,
+        poster_fallback=fallback,
+        overview=overview if isinstance(overview, str) else "",
+        orders=orders,
+        external_ids=ids,
+    )
+
+
+def get_work(config, provider, kind, source_id):
+    validate(provider, kind)
+    source_id = numeric_id(source_id)
+    if namespace(config) == "demo":
+        for row in fixtures.works(provider):
+            if row["kind"] == kind and row["source_id"] == source_id:
+                return row
+        raise CatalogError("演示目录中没有此作品", 404)
+
+    def fetch():
+        if provider == "tmdb":
+            raw = tmdb(
+                config,
+                f"/{kind}/{source_id}",
+                append_to_response="external_ids,alternative_titles,translations",
+            )
+        else:
+            part = "series" if kind == "tv" else "movies"
+            raw = tvdb(config, f"/{part}/{source_id}/extended", meta="translations")[
+                "data"
+            ]
+        return metadata_row(provider, kind, raw)
+
+    return memo(config, ["work:titles-art-v3", provider, kind, source_id], fetch)
+
+
+def search_page(config, provider, query, kind=None, year=None, page=1):
+    validate(provider, kind)
+    query = query.strip()
+    if not query:
+        return {"items": [], "has_more": False, "page": page}
+    if namespace(config) == "demo":
+        items = fixtures.find_works(provider, query, kind, year) if page == 1 else []
+        return {"items": items, "has_more": False, "page": page}
+    kinds = [kind] if kind else ["tv", "movie"]
+    if query.isascii() and query.isdigit():
+        if page != 1:
+            return {"items": [], "has_more": False, "page": page}
+        found = []
+        for k in kinds:
+            try:
+                found.append(get_work(config, provider, k, query))
+            except CatalogError as exc:
+                if exc.status != 404:
+                    raise
+        return {"items": found, "has_more": False, "page": page}
+
+    def fetch():
+        items = []
+        more = False
+        for k in kinds:
+            if provider == "tmdb":
+                key = "first_air_date_year" if k == "tv" else "primary_release_year"
+                response = tmdb(
+                    config, f"/search/{k}", query=query, page=page, **{key: year}
+                )
+                rows = response["results"]
+                more = more or page < min(response.get("total_pages", 0), 500)
+            else:
+                response = tvdb(
+                    config,
+                    "/search",
+                    query=query,
+                    type="series" if k == "tv" else "movie",
+                    year=year,
+                    offset=(page - 1) * 20,
+                    limit=20,
+                )
+                rows = response["data"]
+                links = response.get("links") or {}
+                more = more or (
+                    bool(links.get("next")) if "next" in links else len(rows) == 20
+                )
+            items.extend(metadata_row(provider, k, r) for r in rows)
+        return {"items": items, "has_more": more, "page": page}
+
+    return memo(
+        config,
+        ["search:page-art-v2", provider, query, kind, year, page],
+        fetch,
+        ttl=1800,
+    )
+
+
+def search_works(config, provider, query, kind=None, year=None, page=1):
+    return search_page(config, provider, query, kind, year, page)["items"]
+
+
+def episode_row(season, number, epid, title, aired):
+    return dict(
+        key=f"S{season:02}E{number:02}",
+        season=season,
+        episode=number,
+        provider_episode_id=str(epid),
+        title=title or f"第 {number} 集",
+        date=aired or "",
+    )
+
+
+def get_episodes(config, provider, kind, source_id, order="aired"):
+    validate(provider, kind, order)
+    work = get_work(config, provider, kind, source_id)
+    if namespace(config) == "demo":
+        return fixtures.targets(work, order)
+    if kind == "movie":
+        return [
+            dict(
+                key="movie",
+                title=work["title"],
+                season=None,
+                episode=None,
+                provider_episode_id=str(source_id),
+                date=work["date"],
+            )
+        ]
+
+    def fetch():
+        result = []
+        if provider == "tmdb":
+            seasons = tmdb(config, f"/tv/{source_id}").get("seasons", [])
+
+            def load(season):
+                num = int(season["season_number"])
+                rows = tmdb(config, f"/tv/{source_id}/season/{num}").get("episodes", [])
+                return [
+                    episode_row(
+                        num,
+                        int(e["episode_number"]),
+                        e["id"],
+                        e.get("name"),
+                        e.get("air_date"),
+                    )
+                    for e in rows
+                ]
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for rows in pool.map(load, seasons):
+                    result.extend(rows)
+        else:
+            season_type = {"aired": "official", "dvd": "dvd"}[order]
+            if order not in work["orders"]:
+                raise CatalogError("该剧未提供所选 TVDB 集序", 409)
+            page = 0
+            previous = set()
+            while True:
+                response = tvdb(
+                    config, f"/series/{source_id}/episodes/{season_type}", page=page
+                )
+                rows = (response.get("data") or {}).get("episodes") or []
+                page_key = tuple(e["id"] for e in rows)
+                if page_key in previous and rows:
+                    raise CatalogError("TVDB 重复返回相同页，集表未完成", 502)
+                previous.add(page_key)
+                for e in rows:
+                    result.append(
+                        episode_row(
+                            int(e["seasonNumber"]),
+                            int(e["number"]),
+                            e["id"],
+                            e.get("name"),
+                            e.get("aired"),
+                        )
+                    )
+                if not (response.get("links") or {}).get("next"):
+                    break
+                page += 1
+        if len({r["key"] for r in result}) != len(result):
+            raise CatalogError("所选集序包含重复季集号，请复核来源", 409)
+        return sorted(result, key=lambda r: (r["season"], r["episode"]))
+
+    return memo(config, ["episodes", provider, kind, str(source_id), order], fetch)

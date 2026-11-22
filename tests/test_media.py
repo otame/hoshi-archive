@@ -1,0 +1,956 @@
+import errno
+import io
+import json
+import multiprocessing
+import os
+import shutil
+import subprocess
+import threading
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from backend.media import (
+    MediaError,
+    apply_plan,
+    build_plan,
+    import_subtitles,
+    search_online,
+)
+from backend.media import network
+from backend.media.core import (
+    classify,
+    infer_keys,
+    media_executable,
+    plex_path,
+    probe,
+    stamp,
+)
+from backend.media.subtitles import allowed, inspect_text, pool
+
+
+MOVIE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
+SRT = "1\n00:00:00,100 --> 00:00:01,600\n测试对白。\n".encode()
+
+
+@pytest.fixture
+def library(tmp_path):
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    config = {
+        "mode": "demo",
+        "download_root": str(downloads),
+        "tv_root": str(tmp_path / "TV"),
+        "movie_root": str(tmp_path / "Movies"),
+        "publish_mode": "auto",
+    }
+    work = {
+        "title": "星轨档案",
+        "provider": "tmdb",
+        "kind": "tv",
+        "source_id": "900001",
+        "year": 2023,
+    }
+    collection = {
+        "id": "c1",
+        "work": work,
+        "order": "aired",
+        "policy": {},
+        "targets": [],
+    }
+
+    def video(n, sub=None, *, name=None):
+        key = f"S01E{n:02d}"
+        path = downloads / (name or f"[Orbit] 星轨档案 - {key} [BD 1080p].mkv")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(MOVIE, path)
+        if sub:
+            if sub == ".chs.srt":
+                sub = ".chs.full.srt"
+            path.with_name(path.stem + sub).write_bytes(SRT)
+        collection["targets"].append(
+            {"key": key, "season": 1, "episode": n, "title": key}
+        )
+        return {
+            "path": str(path),
+            "relative": str(path.relative_to(downloads)),
+            "release": "Orbit 星轨档案",
+            "transfer_id": "torrent",
+        }
+
+    return tmp_path, config, collection, video
+
+
+def test_a01_download_probe_subtitle_preview_publish_and_resume(library):
+    data, config, coll, video = library
+    assets = [
+        video(i, ".chs.srt" if i <= 10 else ".en.srt" if i == 11 else ".zh.forced.srt")
+        for i in range(1, 13)
+    ]
+    assert "video" in {
+        t["codec_type"] for t in probe(assets[0]["path"], config)["streams"]
+    }
+    first = build_plan(data, config, coll, assets)
+    assert first["progress"] == dict(
+        total=12, downloaded=12, subtitled=10, published=0, waived=0
+    )
+    assert not Path(config["tv_root"]).exists()
+    got = search_online(data, config, coll, assets)
+    assert [s["key"] for s in got["items"]] == ["S01E11", "S01E12"]
+    plan = build_plan(data, config, coll, assets)
+    assert len(apply_plan(data, config, coll, plan)["published"]) == 12
+    partial = build_plan(data, config, coll, assets)
+    assert partial["progress"]["published"] == 12
+    assert partial["progress"]["subtitled"] == 11
+    added = import_subtitles(data, coll, "verified.chs.srt", SRT)["items"][0]
+    d = {"subtitles": {"S01E12": added["id"]}}
+    final = build_plan(data, config, coll, assets, d)
+    assert not apply_plan(data, config, coll, final)["issues"]
+    assert build_plan(data, config, coll, assets, d)["progress"]["published"] == 12
+    for file in [f for f in final["files"] if f["kind"] == "video"]:
+        assert Path(file["source"]).samefile(file["destination"])
+    assert len(list(Path(config["tv_root"]).rglob("*.mkv"))) == 12
+
+
+def _surround_asset(config, episode, layout="5.1"):
+    path = Path(episode["path"]).with_suffix(".mka")
+    subprocess.run(
+        [
+            media_executable("ffmpeg", config),
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"anullsrc=r=48000:cl={layout}",
+            "-t",
+            "4",
+            "-c:a",
+            "flac",
+            str(path),
+        ],
+        check=True,
+    )
+    return {
+        **episode,
+        "relative": str(Path(episode["relative"]).with_suffix(".mka")),
+        "path": str(path),
+    }
+
+
+@pytest.mark.parametrize("suffix", [".mkv", ".mp4"])
+def test_late_audio_replaces_owned_library_copy_and_resumes(
+    library, monkeypatch, suffix
+):
+    data, config, coll, video = library
+    entry = video(1, ".chs.srt", name="Pack/S01E01" + suffix)
+    source = Path(entry["path"])
+    if suffix == ".mp4":
+        subprocess.run(
+            [
+                media_executable("ffmpeg", config),
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(MOVIE),
+                "-c:v",
+                "mpeg4",
+                str(source),
+            ],
+            check=True,
+        )
+    source_signature = stamp(source)
+    plain = build_plan(data, config, coll, [entry])
+    old = Path(plain["rows"][0]["destination"])
+    assert not apply_plan(data, config, coll, plain)["issues"]
+    assert old.samefile(source)
+
+    audio = _surround_asset(config, entry)
+    assets = [entry, audio]
+    plan = build_plan(data, config, coll, assets)
+    op = next(f for f in plan["files"] if f["kind"] == "video")
+    assert op["mode"] == "mux"
+    assert (
+        plan["required_bytes"]
+        == source.stat().st_size + Path(audio["path"]).stat().st_size
+    )
+    assert plan["progress"]["published"] == 0
+    assert not apply_plan(data, config, coll, plan)["issues"]
+    dest = Path(op["destination"])
+    assert dest.suffix == ".mkv" and not dest.samefile(source)
+    assert dest.with_suffix(".zh.srt").exists() and (old == dest or not old.exists())
+    assert stamp(source) == source_signature
+    tracks = [s for s in probe(dest, config)["streams"] if s["codec_type"] == "audio"]
+    assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [(6, 1)]
+    published_stamp = stamp(dest)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "backend.media.mux_publish.mux_episode",
+            lambda *args: pytest.fail("duplicate remux"),
+        )
+        for inputs in (assets, [entry], [], assets):
+            resume = build_plan(data, config, coll, inputs)
+            assert resume["rows"][0]["audio_mux"] == {
+                "channels": 6,
+                "track": 1,
+                "added": 1,
+            }
+            assert resume["progress"]["published"] == 1
+            assert all(f["mode"] == "existing" for f in resume["files"])
+            assert not apply_plan(data, config, coll, resume)["issues"]
+            assert stamp(dest) == published_stamp
+
+    # The same pathname now carries a changed track. Failure must leave the previous
+    # playable output intact, including when FFmpeg has already written partial bytes.
+    _surround_asset(config, entry, "7.1")
+    upgrade = build_plan(data, config, coll, assets)
+
+    def fail_mux(video, audio, part, config):
+        part.write_bytes(b"partial")
+        raise MediaError("AUDIO_MUX_FAILED", "模拟短写")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.media.mux_publish.mux_episode", fail_mux)
+        assert (
+            apply_plan(data, config, coll, upgrade)["issues"][0]["code"]
+            == "AUDIO_MUX_FAILED"
+        )
+    assert stamp(dest) == published_stamp and stamp(source) == source_signature
+    assert not list(Path(config["tv_root"]).rglob("*.mux.part"))
+    assert not apply_plan(data, config, coll, upgrade)["issues"]
+    assert (
+        build_plan(data, config, coll, assets)["rows"][0]["audio_mux"]["channels"] == 8
+    )
+
+
+def test_audio_stale_manifest_and_foreign_files_are_preserved(library):
+    data, config, coll, video = library
+    entry = video(1)
+    audio = _surround_asset(config, entry)
+    incomplete = build_plan(data, config, coll, [entry, {**audio, "complete": False}])
+    assert not incomplete["files"]
+    assert {i["code"] for i in incomplete["issues"]} == {"AUDIO_FILE_UNAVAILABLE"}
+    assets = [entry, audio]
+    plan = build_plan(data, config, coll, assets)
+    dest = Path(plan["rows"][0]["destination"])
+    _surround_asset(config, entry, "stereo")
+    assert apply_plan(data, config, coll, plan)["issues"][0]["code"] == "STALE_PLAN"
+    assert not dest.exists()
+    current = build_plan(data, config, coll, assets)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(entry["path"], dest)
+    before = stamp(dest)
+    assert (
+        apply_plan(data, config, coll, current)["issues"][0]["code"]
+        == "TARGET_CONFLICT"
+    )
+    assert (
+        build_plan(data, config, coll, assets)["rows"][0]["status"] == "target_conflict"
+    )
+    assert before == stamp(dest)
+
+
+def test_two_workers_install_only_one_remux(library, monkeypatch):
+    from backend.media import mux_publish
+
+    data, config, coll, video = library
+    episode = video(1)
+    assets = [episode, _surround_asset(config, episode)]
+    plan = build_plan(data, config, coll, assets)
+    started, resume, calls = threading.Event(), threading.Event(), []
+    real = mux_publish.mux_episode
+
+    def slower(*args):
+        calls.append(1)
+        started.set()
+        assert resume.wait(10)
+        return real(*args)
+
+    monkeypatch.setattr(mux_publish, "mux_episode", slower)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        active = pool.submit(apply_plan, data, config, coll, plan)
+        try:
+            assert started.wait(10)
+            other = apply_plan(data, config, coll, plan)
+            assert other["issues"][0]["code"] == "MUX_IN_PROGRESS"
+        finally:
+            resume.set()
+        assert not active.result()["issues"]
+    assert not apply_plan(data, config, coll, plan)["issues"]
+    assert calls == [1]
+
+
+def _crash_during_audio_install(data, config, coll, plan, old, point):
+    from unittest.mock import patch
+
+    real_unlink = Path.unlink
+
+    def interrupted(path, *args, **kwargs):
+        if point == "linked" and path.name.endswith(".mux.part") and path.is_file():
+            if Path(plan["rows"][0]["destination"]).exists():
+                os._exit(71)
+        result = real_unlink(path, *args, **kwargs)
+        if point == "retired" and path == old:
+            os._exit(71)
+        return result
+
+    with patch.object(Path, "unlink", interrupted):
+        apply_plan(data, config, coll, plan)
+
+
+@pytest.mark.parametrize("point", ["linked", "retired"])
+def test_interrupt_after_output_install_recovers_staging_and_old_receipts(
+    library, point
+):
+    from backend.media.publish import _path_key
+    from backend.media.subtitles import database
+
+    data, config, coll, video = library
+    config["staging_root"] = str(data / "private-staging")
+    source = video(1, name="Pack/S01E01.mp4")
+    plain = build_plan(data, config, coll, [source])
+    assert not apply_plan(data, config, coll, plain)["issues"]
+    old = Path(plain["rows"][0]["destination"])
+    assets = [source, _surround_asset(config, source)]
+    upgrade = build_plan(data, config, coll, assets)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_crash_during_audio_install,
+        args=(data, config, coll, upgrade, old, point),
+    )
+    child.start()
+    child.join(timeout=20)
+    if child.is_alive():
+        child.kill()
+        child.join()
+    assert child.exitcode == 71
+    dst = old.with_suffix(".mkv")
+    installed = stamp(dst)
+    assert not apply_plan(data, config, coll, build_plan(data, config, coll, assets))[
+        "issues"
+    ]
+    assert stamp(dst) == installed and not old.exists()
+    assert not list(Path(config["staging_root"]).glob("*.mux.part"))
+    with database(data) as db:
+        assert not db.execute(
+            "SELECT 1 FROM writes WHERE dest=?", (_path_key(old),)
+        ).fetchone()
+        assert db.execute(
+            "SELECT dest FROM published WHERE collection=?", (coll["id"],)
+        ).fetchone()[0] == str(dst)
+
+
+def test_a08_mapping_and_extras(library):
+    data, cfg, c, video = library
+    assert classify("Disc01/BDMV/STREAM/001.m2ts") == "disc"
+    assert classify("S01/NCOP01.mkv") == "extra"
+    assert infer_keys("Vol.02/raw [01].mkv")[0] == []
+    assert infer_keys("Season 02/foo [03].mkv")[0] == ["S02E03"]
+    assert infer_keys("Season 02/foo S01E03.mkv")[1] == "MAPPING_CONFLICT"
+    first = video(1, ".chs.srt", name="S01E01-E02.mkv")
+    c["targets"].append(dict(key="S01E02", season=1, episode=2))
+    plan = build_plan(data, cfg, c, [first])
+    assert [r["mapping"] for r in plan["rows"]] == ["explicit", "explicit"]
+    assert {
+        Path(f["destination"]).name for f in plan["files"] if f["kind"] == "video"
+    } == {"S01E01-E02 - 星轨档案 (2023).mkv"}
+    assert len(apply_plan(data, cfg, c, plan)["published"]) == 2
+
+
+@pytest.mark.parametrize("second_season", [1, 2])
+def test_season_extras_keep_their_own_same_named_subtitles(library, second_season):
+    data, cfg, collection, video = library
+    work = collection["work"]
+    special = plex_path(cfg["tv_root"], work, [{"season": 0, "episode": 9}], ".MKV")
+    assert special.parts[-2:] == ("S00", "S00E09 - 星轨档案 (2023).mkv")
+
+    def release(season, group):
+        key = f"S{season:02}E01"
+        order = {
+            **collection,
+            "id": group,
+            "targets": [{"season": season, "episode": 1, "key": key}],
+        }
+        feature = video(1, name=f"{group}/Season {season:02}/{key}.mkv")
+        pack = Path(feature["path"]).parent
+        feature["transfer_id"] = key
+        assets = [feature]
+        for name, contents in (
+            ("NCOP.mkv", MOVIE.read_bytes()),
+            ("NCOP.chs.srt", SRT + str(season).encode()),
+        ):
+            path = pack / name
+            path.write_bytes(contents)
+            assets.append(
+                {
+                    "relative": f"{pack.name}/{name}",
+                    "path": str(path),
+                    "transfer_id": key,
+                }
+            )
+        return order, assets, build_plan(data, cfg, order, assets)
+
+    first, _, first_plan = release(1, "one")
+    second, second_assets, stale = release(second_season, "two")
+    assert not apply_plan(data, cfg, first, first_plan)["issues"]
+    # A second worker planned an identical basename before the first worker published.
+    problems = {i["code"] for i in apply_plan(data, cfg, second, stale)["issues"]}
+    if second_season == 1:
+        assert problems == {"TARGET_CONFLICT"}
+        Path(second_assets[-1]["path"]).write_bytes(SRT + b"2")
+    else:
+        assert not problems
+    recent = build_plan(data, cfg, second, second_assets)
+    assert not recent["issues"]
+    assert not apply_plan(data, cfg, second, recent)["issues"]
+    paths = [
+        Path(next(f["destination"] for f in p["files"] if f["kind"] == "extra"))
+        for p in (first_plan, recent)
+    ]
+    assert paths[0] != paths[1]
+    assert paths[0].parent == special.parents[1] / "S01" / "Other"
+    assert paths[1].parent == special.parents[1] / f"S{second_season:02}" / "Other"
+    assert paths[0].name == "NCOP.mkv"
+    if second_season == 1:
+        assert paths[1].name.startswith("NCOP - S01-")
+    else:
+        assert paths[1].name == "NCOP.mkv"
+    for season, path in enumerate(paths, 1):
+        assert path.with_suffix(".zh.srt").read_bytes() == SRT + str(season).encode()
+    again = build_plan(data, cfg, second, second_assets)
+    assert all(f["mode"] == "existing" for f in again["files"])
+
+
+def test_bd_sidecar_languages_extras_and_late_subtitles(library):
+    data, cfg, collection, video = library
+    root = data / "downloads"
+    files = [video(1), video(2)]
+
+    def companion(rel, contents):
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(contents)
+        files.append({"path": str(f), "relative": rel, "transfer_id": "torrent"})
+        return f
+
+    sc = companion("Subs/简体中文/01.srt", SRT)
+    tc = companion("Subs/繁體中文/01.srt", SRT.replace(b"1,600", b"1,700"))
+    eng = companion("Subs/English/01.srt", SRT.replace(b"1,600", b"1,800"))
+    op = companion("SPs/NCOP01.mkv", MOVIE.read_bytes())
+    op_sub = companion("SPs/NCOP01.chs.srt", SRT)
+    companion("Subs/Season 02/01.chs.srt", SRT)
+    plan = build_plan(data, cfg, collection, files)
+    assert [r.get("local_simplified") for r in plan["rows"]] == [True, False]
+    assert plan["issues"] == []
+    assert apply_plan(data, cfg, collection, plan)["issues"] == []
+    by_source = {Path(f["source"]): Path(f["destination"]) for f in plan["files"]}
+    assert {by_source[src].suffixes[-2] for src in (sc, tc, eng)} == {
+        ".zh",
+        ".chi",
+        ".en",
+    }
+    assert (
+        by_source[op]
+        == by_source[Path(files[0]["path"])].parent / "Other" / "NCOP01.mkv"
+    )
+    assert by_source[op_sub].parent == by_source[op].parent
+    assert all(src.read_bytes() == dst.read_bytes() for src, dst in by_source.items())
+    assert not [
+        f
+        for f in build_plan(data, cfg, collection, files)["files"]
+        if f["mode"] != "existing"
+    ]
+    late = companion("Subs/简体中文/02.srt", SRT)
+    retry = build_plan(data, cfg, collection, files)
+    assert [f["source"] for f in retry["files"] if f["mode"] != "existing"] == [
+        str(late)
+    ]
+    assert all(r["local_simplified"] for r in retry["rows"])
+    assert apply_plan(data, cfg, collection, retry)["issues"] == []
+    retired = build_plan(data, cfg, collection, [])
+    assert all(r["published"] and r["local_simplified"] for r in retired["rows"])
+    assert not [f for f in retired["files"] if f["mode"] != "existing"]
+
+
+def test_multi_season_pack_routes_each_extra_and_its_subtitles(library):
+    data, cfg, c, video = library
+    assets = []
+    for season in (0, 1, 2):
+        key = f"S{season:02d}E01"
+        feature = video(1, name=f"Show S00-S02/Season {season:02d}/{key}.mkv")
+        c["targets"][-1] = {"key": key, "season": season, "episode": 1}
+        assets.append(feature)
+
+    def add(relative, contents):
+        path = Path(cfg["download_root"]) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+        assets.append(
+            {"relative": relative, "path": str(path), "transfer_id": "torrent"}
+        )
+        return path
+
+    extras = {}
+    for season in (0, 1, 2):
+        folder = f"Show S00-S02/Season {season:02d}"
+        op = add(f"{folder}/Extras/NCOP.mkv", MOVIE.read_bytes())
+        sub = add(f"{folder}/Subs/NCOP.en.srt", SRT + str(season).encode())
+        extras[season] = op, sub
+    series_op = add("Show S00-S02/Extras/Trailer.mkv", MOVIE.read_bytes())
+    plan = build_plan(data, cfg, c, assets)
+    assert not plan["issues"]
+    assert not apply_plan(data, cfg, c, plan)["issues"]
+    outputs = {Path(f["source"]): Path(f["destination"]) for f in plan["files"]}
+    show = Path(plan["rows"][0]["destination"]).parents[1]
+    for season, (op, sub) in extras.items():
+        assert outputs[op] == show / f"S{season:02d}" / "Other/NCOP.mkv"
+        assert outputs[sub] == outputs[op].with_suffix(".en.srt")
+        assert outputs[sub].read_bytes() == sub.read_bytes()
+    assert outputs[series_op] == show / "Other/Trailer.mkv"
+    assert all("extra_season" in r for r in plan["extras"] if r.get("destination"))
+    again = build_plan(data, cfg, c, assets)
+    assert all(f["mode"] == "existing" for f in again["files"])
+    # Selecting just one season of the same pack does not turn its shared trailer
+    # into a season-specific extra.
+    partial = {**c, "targets": [t for t in c["targets"] if t["season"] == 1]}
+    partial_plan = build_plan(data, cfg, partial, assets)
+    assert next(
+        item["destination"]
+        for item in partial_plan["extras"]
+        if item["relative"].endswith("Extras/Trailer.mkv")
+    ) == str(outputs[series_op])
+    # Another order sees these same source paths without the original season folders.
+    # Neither an inferred season nor a missing one should produce an additional copy.
+    original_op = extras[2][0]
+    simplified = [a for a in assets if Path(a["path"]) in (series_op, original_op)]
+    simplified = [
+        {**a, "relative": "Extras/" + Path(a["path"]).name} for a in simplified
+    ]
+    repeated = build_plan(data, cfg, partial, [assets[1], *simplified])
+    retained = {
+        Path(f["source"]): Path(f["destination"])
+        for f in repeated["files"]
+        if f["kind"] == "extra"
+    }
+    assert retained == {
+        series_op: outputs[series_op],
+        original_op: outputs[original_op],
+    }
+    assert {r["extra_season"] for r in repeated["extras"] if r.get("destination")} == {
+        None,
+        2,
+    }
+
+
+def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
+    data, cfg, c, video = library
+    feature = video(1)
+    archive = data / "downloads" / "字幕.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("SC/01.srt", SRT)
+        z.writestr("TC/01.srt", SRT)
+        z.writestr("English/different.srt", SRT)
+    assets = [
+        feature,
+        {"path": str(archive), "relative": archive.name, "transfer_id": "torrent"},
+    ]
+    plan = build_plan(data, cfg, c, assets)
+    assert plan["rows"][0]["local_simplified"]
+    assert apply_plan(data, cfg, c, plan)["issues"] == []
+    dst = Path(plan["rows"][0]["destination"])
+    assert (
+        dst.with_suffix(".zh.srt").read_bytes()
+        == dst.with_suffix(".chi.srt").read_bytes()
+        == SRT
+    )
+    assert len(list((dst.parent / "Other" / "Subtitles").glob("different-*.srt"))) == 1
+
+
+def test_a09_embedded_coverage():
+    from backend.media.workflow import _embedded
+
+    tracks = _embedded(
+        [
+            {
+                "codec_type": "subtitle",
+                "index": 1,
+                "tags": {"language": "zho", "title": "简中完整对白"},
+                "codec_name": "hdmv_pgs_subtitle",
+            },
+            {
+                "codec_type": "subtitle",
+                "index": 2,
+                "tags": {"language": "zh", "title": "简中对白"},
+                "disposition": {"forced": 1},
+            },
+            {"codec_type": "subtitle", "index": 3, "tags": {"language": "und"}},
+            {
+                "codec_type": "subtitle",
+                "index": 4,
+                "tags": {"language": "eng", "title": "Full"},
+            },
+        ]
+    )
+    assert [allowed(t, {}) for t in tracks] == [True, False, False, False]
+    assert not allowed(tracks[0], {"text_only": True})
+    assert not allowed(
+        {"language": "zh", "purpose": "dialogue"}, {"strict_simplified": True}
+    )
+    assert inspect_text("unknown.chs.srt", SRT)["purpose"] == "unknown"
+    assert inspect_text("known.chs.full.srt", SRT)["purpose"] == "dialogue"
+
+
+def test_a09_hardsubs_bound_to_inspected_edition(library):
+    data, cfg, c, video = library
+    a = video(1)
+    initial = build_plan(data, cfg, c, [a])["rows"][0]
+    d = {"hardsubs": {"S01E01": initial["source_identity"]}}
+    assert build_plan(data, cfg, c, [a], d)["rows"][0]["subtitle_satisfied"]
+    newer = {**a, "transfer_id": "different-release"}
+    assert not build_plan(data, cfg, c, [newer], d)["rows"][0]["subtitle_satisfied"]
+    assert not build_plan(data, cfg, c, [a], {"hardsubs": ["S01E01"]})["rows"][0][
+        "subtitle_satisfied"
+    ]
+
+
+def test_a10_weak_timing_wrong_episode_and_waiver(library):
+    data, cfg, c, video = library
+    a = video(12)
+    wrong = import_subtitles(data, c, "S01E06.chs.srt", SRT)["items"][0]
+    bad = import_subtitles(
+        data, c, "S01E12.chs.srt", SRT.replace(b"01,600", b"59,600")
+    )["items"][0]
+    assert not build_plan(data, cfg, c, [a], {"subtitles": {"S01E12": wrong["id"]}})[
+        "rows"
+    ][0]["subtitle_satisfied"]
+    assert not build_plan(data, cfg, c, [a], {"subtitles": {"S01E12": bad["id"]}})[
+        "rows"
+    ][0]["subtitle_satisfied"]
+    imp = search_online(data, cfg, c, [a])
+    assert not imp["items"][0]["trusted"]
+    p = build_plan(data, cfg, c, [a], {"waivers": ["S01E12"]})
+    assert p["progress"]["waived"] == 1 and not p["progress"]["subtitled"]
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E12"]
+
+
+def test_a11_zip_7z_and_forum_import(library, monkeypatch):
+    import py7zr
+
+    data, cfg, c, video = library
+    a = video(1)
+    for filename in ["../escape.srt", "C:/outside.srt", "a/../../evil.srt", "a.zip"]:
+        raw = io.BytesIO()
+        with zipfile.ZipFile(raw, "w") as z:
+            z.writestr(filename, SRT)
+        assert (
+            import_subtitles(data, c, "test.zip", raw.getvalue())["issues"][0]["code"]
+            == "ARCHIVE_UNSAFE"
+        )
+    raw = io.BytesIO()
+    with py7zr.SevenZipFile(raw, "w") as z:
+        z.writestr(SRT, "[Orbit] 星轨档案 - S01E01 [BD 1080p].chs.full.srt")
+    files = {
+        "forum-37-1.html": '<a class="s xst" href="thread-1-1-1.html">星轨档案 BD</a>'.encode(),
+        "thread-1-1-1.html": '<h1 id="thread_subject">适配 Orbit 版</h1><a href="attachment.php?id=2">全季.7z</a>'.encode(),
+        "attachment.php?id=2": raw.getvalue(),
+    }
+
+    def read(url, *args):
+        return files[url.rsplit("/", 1)[-1]]
+
+    monkeypatch.setattr(network, "_read", read)
+    post = network.search_forum(data, c)["items"][0]
+    result = network.import_forum(data, c, post["url"])
+    assert result["items"] and not result["issues"]
+    assert result["items"][0]["post"].endswith("thread-1-1-1.html")
+    assert build_plan(data, cfg, c, [a])["rows"][0]["subtitle_satisfied"]
+
+
+def test_a11_discuz_rotates_attachment_links(library, monkeypatch):
+    import base64
+    from urllib.parse import quote
+
+    data, _, c, _ = library
+    post = "https://bbs.acgrip.com/thread-88-1-1.html"
+
+    def link(identifier, generation):
+        aid = quote(
+            base64.b64encode(f"{identifier}|test-{generation}".encode()).decode(),
+            safe="",
+        )
+        return f"https://bbs.acgrip.com/forum.php?mod=attachment&aid={aid}"
+
+    reads = []
+    generation = 0
+
+    def read(address, *args):
+        nonlocal generation
+        if address == post:
+            generation += 1
+            return (
+                f'<h1 id="thread_subject">适配 Orbit 版</h1><a href="{link(12, generation)}">S01E01.chs.full.srt</a>'
+            ).encode()
+        assert address == link(12, generation), (
+            "must use the fresh link on the verified post"
+        )
+        reads.append(address)
+        return SRT
+
+    monkeypatch.setattr(network, "_read", read)
+    stale = network._forum_post(post)["items"][0]["url"]
+    answer = network.fetch_forum(data, c, post, stale)
+    assert len(answer["items"]) == 1 and not answer["issues"] and reads == [link(12, 2)]
+    assert (
+        network.fetch_forum(data, c, post, link(13, 1))["issues"][0]["code"]
+        == "FORUM_ATTACHMENT"
+    )
+    assert (
+        network.fetch_forum(data, c, post, "https://elsewhere.invalid/file")["issues"][
+            0
+        ]["code"]
+        == "SUBTITLE_HOST"
+    )
+    before = generation
+    second = network.import_forum(data, {**c, "id": "second"}, post)
+    assert (
+        len(second["items"]) == 1 and not second["issues"] and generation == before + 1
+    )
+    assert len(reads) == 2
+
+
+def test_a11_unseasoned_forum_subtitle_scopes_candidate_without_assuming_sync(library):
+    data, cfg, c, video = library
+    assets = [video(1), video(2)]
+    item = import_subtitles(data, c, "[Group] 星轨档案 [01].JPSC.srt", SRT, "vcb")[
+        "items"
+    ][0]
+    assert item["language"] == "zh-Hans" and item["episode_hint"] == 1
+    first, second = build_plan(data, cfg, c, assets)["rows"]
+    assert [opt["id"] for opt in first["candidates"]] == [item["id"]]
+    assert not first["subtitle_satisfied"] and not second["candidates"]
+
+
+def test_a12_movie_tag_templates_and_raw_title():
+    ref = {
+        "kind": "movie",
+        "provider": "tvdb",
+        "source_id": "8123",
+        "year": 2025,
+        "title": "CON:作品",
+    }
+    assert str(plex_path("Movies", ref, [], ".mkv")).endswith("CON_作品 (2025).mkv")
+    assert "{tvdb-" not in str(plex_path("Movies", ref, [], ".mkv"))
+    ref["external_ids"] = {"imdb_id": "tt123456"}
+    assert "{imdb-tt123456}" in str(plex_path("Movies", ref, [], ".mkv"))
+
+
+def test_a13_copy_fallback_conflict_and_preserve(library, monkeypatch):
+    data, cfg, c, video = library
+    a = video(1, ".chs.srt")
+    plan = build_plan(data, cfg, c, [a])
+    real = os.link
+
+    def exdev(src, dst):
+        if Path(src).is_relative_to(data / "downloads"):
+            raise OSError(errno.EXDEV, "test")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "link", exdev)
+    strict = {**cfg, "publish_mode": "hardlink"}
+    p = build_plan(data, strict, c, [a])
+    assert apply_plan(data, strict, c, p)["issues"][0]["code"] == "HARDLINK_UNAVAILABLE"
+    assert apply_plan(data, cfg, c, plan)["published"] == ["S01E01"]
+    dest = Path(plan["rows"][0]["destination"])
+    assert not dest.samefile(a["path"]) and dest.read_bytes() == MOVIE.read_bytes()
+    dest.write_bytes(b"x" * dest.stat().st_size)
+    assert (
+        build_plan(data, cfg, c, [a])["rows"][0]["issues"][0]["code"]
+        == "TARGET_CONFLICT"
+    )
+    assert Path(a["path"]).read_bytes() == MOVIE.read_bytes()
+
+
+def test_a14_stale_and_recovery(library, monkeypatch):
+    from backend.media import publish
+
+    data, cfg, c, video = library
+    a = video(1, ".chs.srt")
+    cfg["publish_mode"] = "copy"
+    p = build_plan(data, cfg, c, [a])
+    raw = publish._write
+
+    def stop_at_video(data_dir, config, root, src, dst, expected, mode):
+        if src.suffix == ".mkv":
+            raise OSError(errno.EIO, "interrupted")
+        return raw(data_dir, config, root, src, dst, expected, mode)
+
+    monkeypatch.setattr(publish, "_write", stop_at_video)
+    assert apply_plan(data, cfg, c, p)["issues"]
+    dest = Path(p["rows"][0]["destination"])
+    assert not dest.exists() and dest.with_suffix(".zh.srt").exists()
+    monkeypatch.setattr(publish, "_write", raw)
+    assert apply_plan(data, cfg, c, p)["published"]
+    Path(a["path"]).write_bytes(b"changed")
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "STALE_PLAN"
+
+
+def test_a17_unknown_download_result_is_not_charged_twice(library):
+    data, _, c, _ = library
+    calls = []
+
+    def lost():
+        calls.append(1)
+        raise network.requests.Timeout()
+
+    for expected in ("SUBTITLE_NETWORK", "SUBTITLE_REQUEST_PENDING"):
+        with pytest.raises(MediaError) as err:
+            network._once(data, c, "paid:123", lost, charge=True)
+        assert err.value.code == expected
+    assert len(calls) == 1
+
+
+def test_a10_live_protocol_selects_hash_and_does_not_translate_dvd_numbers(
+    library, monkeypatch
+):
+    data, cfg, c, video = library
+    asset = video(3)
+    calls = []
+    monkeypatch.setattr(network, "moviehash", lambda p: "filefingerprint")
+
+    def mock_json(method, path, config, **kw):
+        calls.append((method, path, kw))
+        return {
+            "data": [
+                {
+                    "attributes": {
+                        "foreign_parts_only": False,
+                        "language": "zh-cn",
+                        "moviehash_match": True,
+                        "feature_details": {
+                            "feature_type": "Episode",
+                            "parent_tmdb_id": 900001,
+                            "season_number": 1,
+                            "episode_number": 3,
+                        },
+                        "files": [{"file_id": 987, "file_name": "对话字幕.srt"}],
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr(network, "_os_json", mock_json)
+    row = dict(source=asset["path"], key="S01E03")
+    assert network._os_candidates(cfg, c, row, c["targets"][0])[0]["trusted"]
+    assert calls[-1][2]["params"]["parent_tmdb_id"] == "900001"
+    c["work"].update(provider="tvdb", source_id="810001")
+    c["order"] = "dvd"
+    assert not network._os_candidates(cfg, c, row, c["targets"][0])[0]["trusted"]
+    assert "episode_number" not in calls[-1][2]["params"]
+    assert "parent_tmdb_id" not in calls[-1][2]["params"]
+
+
+def test_a13_space_and_concurrent_collision(library, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.media import publish
+
+    data, cfg, c, video = library
+    a = video(1)
+    cfg["publish_mode"] = "copy"
+    d = {"waivers": ["S01E01"]}
+    p = build_plan(data, cfg, c, [a], d)
+    assert (
+        p["required_bytes"] == MOVIE.stat().st_size and p["files"][0]["mode"] == "copy"
+    )
+    usage = shutil.disk_usage(data)
+    original = shutil.disk_usage
+    monkeypatch.setattr(publish.shutil, "disk_usage", lambda _: usage._replace(free=0))
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "NO_SPACE"
+    assert not Path(p["rows"][0]["destination"]).exists()
+    monkeypatch.setattr(publish.shutil, "disk_usage", original)
+    c2 = {**c, "id": "second"}
+    src = Path(a["path"])
+    alt = src.parent / "other" / src.name
+    alt.parent.mkdir()
+    alt.write_bytes(src.read_bytes() + b"alternate content")
+    p2 = build_plan(data, cfg, c2, [{**a, "path": str(alt)}], d)
+    with ThreadPoolExecutor(2) as executor:
+        jobs = [
+            executor.submit(apply_plan, data, cfg, collection, plan)
+            for collection, plan in [(c, p), (c2, p2)]
+        ]
+        results = [j.result() for j in jobs]
+    assert sum(len(r["published"]) for r in results) == 1
+    assert [i["code"] for r in results for i in r["issues"]] == ["TARGET_CONFLICT"]
+    assert Path(p["rows"][0]["destination"]).read_bytes() in (
+        src.read_bytes(),
+        alt.read_bytes(),
+    )
+
+
+def test_a14_partial_copy_is_not_visible(library, monkeypatch):
+    from backend.media import publish
+
+    data, cfg, c, video = library
+    a = video(1)
+    cfg["publish_mode"] = "copy"
+    d = {"waivers": ["S01E01"]}
+    p = build_plan(data, cfg, c, [a], d)
+    raw = shutil.copyfileobj
+
+    def interrupt(src, out, size):
+        out.write(src.read(16))
+        raise OSError(errno.EIO, "test interruption")
+
+    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
+    assert not Path(p["rows"][0]["destination"]).exists()
+    monkeypatch.setattr(publish.shutil, "copyfileobj", raw)
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    # Simulate a crash after link/rename, before recording the owning collection.
+    from backend.media.subtitles import database
+
+    with database(data) as db:
+        db.execute("DELETE FROM published")
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    assert len(list(Path(cfg["tv_root"]).rglob("*.mkv"))) == 1
+
+
+def test_a03_same_plex_work_order_conflict(library):
+    data, cfg, c, video = library
+    a = video(3, ".chs.srt")
+    assert apply_plan(data, cfg, c, build_plan(data, cfg, c, [a]))["published"]
+    dvd = {
+        **c,
+        "id": "second",
+        "order": "dvd",
+        "work": {
+            **c["work"],
+            "provider": "tvdb",
+            "source_id": "810001",
+            "external_ids": {"tmdb": "900001"},
+        },
+    }
+    plan = build_plan(data, cfg, dvd, [a], {"mappings": {a["relative"]: ["S01E03"]}})
+    assert plan["issues"][0]["code"] == "ORDER_CONFLICT" and plan["files"] == []
+
+
+def test_a17_quota_and_auth_are_distinct(library, monkeypatch):
+    data, cfg, c, video = library
+    cfg["opensubtitles_key"] = "example"
+
+    class Reply:
+        status_code = 429
+        headers = {"Retry-After": "720"}
+
+    monkeypatch.setattr(network.requests, "request", lambda *a, **k: Reply())
+    with pytest.raises(MediaError) as limited:
+        network._os_json("GET", "subtitles", cfg)
+    assert limited.value.code == "SUBTITLE_QUOTA" and limited.value.delay == 720
+    Reply.status_code = 401
+    with pytest.raises(MediaError) as auth:
+        network._os_json("GET", "subtitles", cfg)
+    assert auth.value.code == "SUBTITLE_AUTH"

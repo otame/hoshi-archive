@@ -1,0 +1,149 @@
+"""Release discovery, persistent submission intents and downloader reconciliation."""
+
+from contextlib import nullcontext
+
+from fastapi import APIRouter, Body, HTTPException, Request
+
+from . import search, service, work_search
+from .service import poll_assets, test_connection
+from .store import public_transfer
+from .torrents import TransferError
+
+__all__ = ["router", "poll_assets", "test_connection", "TransferError"]
+
+router = APIRouter()
+
+
+def call(function, *args):
+    try:
+        return function(*args)
+    except TransferError as exc:
+        raise HTTPException(
+            exc.status, detail={"code": exc.code, "message": exc.message}
+        ) from None
+
+
+def context(request):
+    return request.app.state.data_dir, request.app.state.config()
+
+
+def transfer_guard(request):
+    library = getattr(request.app.state, "library", None)
+    return library.guard if library else nullcontext()
+
+
+def owner_context(request, config, owner):
+    if owner.startswith("draft-"):
+        return work_search.search_owner(request.app.state.library, config, owner)
+    return request.app.state.collection(owner)
+
+
+@router.post("/collections/{cid}/searches")
+def create_search(cid: str, request: Request, body: dict = Body(default={})):
+    return call(
+        search.start, *context(request), request.app.state.collection(cid), body
+    )
+
+
+@router.get("/searches/{sid}")
+def show_search(sid: str, request: Request):
+    root, config = context(request)
+    owner = call(work_search.owner_id, root, config, sid)
+    return call(
+        search.get,
+        root,
+        config,
+        sid,
+        owner_context(request, config, owner),
+    )
+
+
+@router.post("/searches/{sid}/more")
+def more_results(sid: str, request: Request, body: dict = Body(default={})):
+    root, config = context(request)
+    cid = call(work_search.owner_id, root, config, sid)
+    return call(
+        search.more,
+        root,
+        config,
+        sid,
+        body.get("source"),
+        owner_context(request, config, cid),
+    )
+
+
+@router.post("/work-searches")
+def search_before_download(request: Request, body: dict = Body(...)):
+    return call(work_search.start, request.app.state.library, body)
+
+
+@router.post("/work-searches/{sid}/download", status_code=202)
+def download_from_work(sid: str, request: Request, body: dict = Body(...)):
+    with transfer_guard(request):
+        return call(work_search.download, request.app.state.library, sid, body)
+
+
+@router.post("/collections/{cid}/transfers", status_code=202)
+def create_transfer(cid: str, request: Request, body: dict = Body(...)):
+    payload = {**body}
+    if request.headers.get("idempotency-key"):
+        payload["idempotency_key"] = request.headers["idempotency-key"]
+    with transfer_guard(request):
+        row = call(
+            service.submit,
+            *context(request),
+            request.app.state.collection(cid),
+            payload,
+        )
+        request.app.state.wake_collection(cid)
+        return row
+
+
+@router.get("/collections/{cid}/transfers")
+def show_transfers(cid: str, request: Request):
+    request.app.state.collection(cid)
+    return {
+        "items": [
+            public_transfer(t)
+            for t in call(service.list_transfers, *context(request), cid)
+        ]
+    }
+
+
+@router.post("/collections/{cid}/transfers/{tid}/reconcile")
+def manual_reconcile(cid: str, tid: str, request: Request, body: dict = Body(...)):
+    with transfer_guard(request):
+        c = request.app.state.collection(cid)
+        if c.get("state", "active") != "active":
+            raise HTTPException(409, "请先恢复下载单")
+        message = call(
+            service.reconcile,
+            *context(request),
+            c,
+            tid,
+            body.get("remote_hash"),
+            body.get("confirm_resubmit") is True,
+        )
+        library = getattr(request.app.state, "library", None)
+        if library:
+            library.wake(cid, audit=("reconcile", message))
+        else:
+            request.app.state.wake_collection(cid)
+        return {"ok": True}
+
+
+@router.post("/collections/{cid}/transfers/{tid}/confirm-season")
+def confirm_season_manifest(
+    cid: str, tid: str, request: Request, body: dict = Body(...)
+):
+    if body.get("confirm_season_pack") is not True:
+        raise HTTPException(422, "请核对文件后确认整季覆盖")
+    with transfer_guard(request):
+        call(
+            service.confirm_manifest,
+            *context(request),
+            request.app.state.collection(cid),
+            tid,
+        )
+        request.app.state.wake_collection(cid)
+    return {"ok": True}

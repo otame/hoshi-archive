@@ -1,0 +1,233 @@
+import re
+import uuid
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlencode
+
+from .torrents import TransferError
+from .transport import Http, base_url, json_data
+
+
+class QBittorrent:
+    def __init__(self, config):
+        self.base = base_url(config.get("qb_url")) + "/api/v2/"
+        self.http = Http(direct=True)
+        self.headers = {"Referer": self.base.removesuffix("api/v2/")}
+        username, password = config.get("qb_username"), config.get("qb_password")
+        key = (config.get("qb_api_key") or "").strip()
+        if key:
+            if not re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key):
+                raise TransferError(
+                    "INVALID_KEY", "请输入 WebUI 生成的 qbt_ 开头的 32 位 API Key", 422
+                )
+            self.headers["Authorization"] = "Bearer " + key
+        elif username or password:
+            raw = self.http.send(
+                self.base + "auth/login",
+                urlencode(
+                    {"username": username or "", "password": password or ""}
+                ).encode(),
+                self.headers,
+            )
+            if raw.strip().lower() == b"fails.":
+                raise TransferError("AUTH_REQUIRED", "qBittorrent 账号或密码无效", 502)
+            if raw.strip() != b"Ok.":
+                # Recent 5.x releases report login via HTTP status. Verify that the
+                # resulting session can read the version before accepting it.
+                self.version()
+        elif "qb_api_key" in config:
+            raise TransferError(
+                "CONFIG_REQUIRED", "请填写 qBittorrent WebUI 的 API Key", 409
+            )
+
+    def version(self):
+        version = (
+            self.http.get(self.base + "app/version", headers=self.headers)
+            .decode()
+            .strip()
+        )
+        match = re.match(r"v?(\d+)\.(\d+)", version)
+        if (
+            match
+            and "Authorization" in self.headers
+            and tuple(map(int, match.groups())) < (5, 2)
+        ):
+            raise TransferError(
+                "CLIENT_VERSION", "API Key 需要 qBittorrent 5.2 或以上版本", 502
+            )
+        if not match or int(match[1]) < 5:
+            raise TransferError("CLIENT_VERSION", "需要 qBittorrent 5.x 客户端", 502)
+        return version
+
+    def torrents(self):
+        rows = json_data(
+            self.http.get(self.base + "torrents/info", headers=self.headers)
+        )
+        if not isinstance(rows, list):
+            raise TransferError(
+                "INVALID_RESPONSE", "qBittorrent 返回了异常任务清单", 502
+            )
+        return rows
+
+    def control(self, command, ident):
+        if command not in {"stop", "start", "delete"} or not re.fullmatch(
+            r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident
+        ):
+            raise TransferError("INVALID_ACTION", "下载器操作或任务标识无效")
+        fields = {"hashes": ident}
+        if command == "delete":
+            fields["deleteFiles"] = "false"
+        self.http.send(
+            self.base + "torrents/" + command,
+            urlencode(fields).encode(),
+            {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+    def files(self, ident):
+        rows = json_data(
+            self.http.get(
+                self.base + "torrents/files",
+                params={"hash": ident},
+                headers=self.headers,
+            )
+        )
+        if not isinstance(rows, list):
+            raise TransferError("INVALID_RESPONSE", "qBittorrent 文件清单暂不可用", 502)
+        return rows
+
+    def add(self, payload, tag):
+        boundary = "bd-" + uuid.uuid4().hex
+        fields = [('form-data; name="tags"', tag.encode())]
+        if payload.start_stopped:
+            fields.append(('form-data; name="stopped"', b"true"))
+        if payload.raw:
+            fields.append(
+                ('form-data; name="torrents"; filename="original.torrent"', payload.raw)
+            )
+        else:
+            fields.append(('form-data; name="urls"', payload.magnet.encode()))
+            if payload.stop_at_metadata:
+                fields.append(('form-data; name="stopCondition"', b"MetadataReceived"))
+        data = bytearray()
+        for name, value in fields:
+            data.extend(
+                (f"--{boundary}\r\nContent-Disposition: {name}\r\n\r\n").encode()
+                + value
+                + b"\r\n"
+            )
+        data.extend(f"--{boundary}--\r\n".encode())
+        reply = self.http.send(
+            self.base + "torrents/add",
+            bytes(data),
+            {
+                **self.headers,
+                "Content-Type": "multipart/form-data; boundary=" + boundary,
+            },
+        )
+        if reply.strip() == b"Fails.":
+            raise TransferError(
+                "CLIENT_REJECTED", "qBittorrent 拒绝了种子，请检查原始输入", 422
+            )
+
+
+def torrent_identity(torrent):
+    return {
+        str(torrent[k]).lower()
+        for k in ("hash", "infohash_v1", "infohash_v2")
+        if torrent.get(k) and str(torrent[k]).strip("0")
+    }
+
+
+def lookup(torrents, hashes, tag):
+    return next(
+        (
+            t
+            for t in torrents
+            if set(hashes) & torrent_identity(t)
+            or tag in [s.strip() for s in str(t.get("tags", "")).split(",")]
+        ),
+        None,
+    )
+
+
+def pure_path(text):
+    return (
+        PureWindowsPath(text)
+        if re.match(r"^[A-Za-z]:|^\\\\", text)
+        else PurePosixPath(text)
+    )
+
+
+def map_path(remote, config, *, lexical=False):
+    path = pure_path(str(remote))
+    if not path.is_absolute() or ".." in path.parts:
+        raise TransferError("PATH_UNMAPPED", "下载器返回了无效的绝对路径")
+    mappings = list(config.get("path_mappings") or [])
+    root = config.get("download_root")
+    if root and Path(root).is_absolute():
+        mappings.append({"remote": str(root), "local": str(root)})
+    matches = []
+    for row in mappings:
+        if not isinstance(row, dict) or not row.get("remote") or not row.get("local"):
+            continue
+        prefix, dest = pure_path(str(row["remote"])), Path(row["local"])
+        if (
+            not prefix.is_absolute()
+            or not dest.is_absolute()
+            or not path.is_relative_to(prefix)
+        ):
+            continue
+        matches.append((len(prefix.parts), prefix, dest))
+    if not matches:
+        raise TransferError("PATH_UNMAPPED", f"没有配置下载器路径 {remote} 的本地映射")
+    _, prefix, dest = max(matches, key=lambda m: m[0])
+    dest = dest.resolve()
+    local = dest.joinpath(*path.relative_to(prefix).parts)
+    resolved = local.resolve()
+    if not resolved.is_relative_to(dest):
+        raise TransferError("PATH_UNMAPPED", "解析后的文件路径越过下载根目录")
+    return local if lexical else resolved
+
+
+def actual_files(info, files, config, transfer):
+    """Use actual save_path / file names; qB may omit the root for single-file mode."""
+    assets = []
+    save = pure_path(str(info.get("save_path", "")))
+    content = pure_path(str(info.get("content_path", "")))
+    for file in files:
+        if file.get("priority", 1) == 0:
+            continue
+        name = str(file["name"]).replace("\\", "/")
+        rel = PurePosixPath(name)
+        if (
+            rel.is_absolute()
+            or ".." in rel.parts
+            or not rel.parts
+            or any(":" in p for p in rel.parts)
+        ):
+            raise TransferError("INVALID_PATH", "下载器返回了不安全的文件名")
+        if file.get("progress", 0) < 1:
+            raise TransferError("WAIT_FILES", "等待下载器完成所有已选择的文件")
+        remote = save.joinpath(*rel.parts)
+        if len(files) == 1 and content.is_absolute() and content.name == rel.name:
+            remote = content
+        path = map_path(str(remote), config)
+        try:
+            if not path.is_file() or path.stat().st_size != file["size"]:
+                raise OSError
+            with path.open("rb") as fp:
+                fp.read(1)
+        except OSError:
+            raise TransferError(
+                "WAIT_FILES", f"等待读取完整文件：{remote} → {path}"
+            ) from None
+        assets.append(
+            {
+                "path": str(path),
+                "relative": name,
+                "size": file["size"],
+                "release": transfer["title"],
+                "transfer_id": transfer["id"],
+                "index": file.get("index"),
+            }
+        )
+    return assets

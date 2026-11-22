@@ -1,0 +1,196 @@
+import base64
+import io
+import json
+import zipfile
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
+
+from backend import media
+from backend.app import create_app
+from backend.media import network
+from backend.media.subtitles import database, import_subtitles, pool
+from backend.media.workflow import _collect_candidates, _select
+
+
+def series(season=1):
+    return {
+        "id": "subtitle-test",
+        "order": "aired",
+        "work": {
+            "kind": "tv",
+            "title": "魔王2099",
+            "original_title": "魔王2099",
+            "romanized_titles": ["Maou 2099"],
+        },
+        "targets": [
+            {"key": f"S{season:02d}E{i:02d}", "season": season, "episode": i}
+            for i in range(1, 13)
+        ],
+    }
+
+
+def episode(number):
+    def mark(seconds):
+        return f"00:{seconds // 60:02d}:{seconds % 60:02d},000"
+
+    return "\n\n".join(
+        f"{i}\n{mark(i * 25)} --> {mark(i * 25 + 2)}\n第{number}集的第{i}句对白。"
+        for i in range(1, 51)
+    ).encode()
+
+
+def packed(prefix="Maou 2099 - ", files=None):
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as z:
+        for name, data in files or [
+            (f"{prefix}{i:02d} [BD].srt", episode(i)) for i in range(1, 13)
+        ]:
+            z.writestr(name, data)
+    return result.getvalue()
+
+
+def test_public_keyword_search_and_one_simplified_attachment_cover_the_season(
+    tmp_path, monkeypatch
+):
+    c = series()
+    path = "https://bbs.acgrip.com/thread-12814-1-1.html"
+    searches, downloads = [], []
+
+    def get(url, *args):
+        if "forum-37" in url:
+            return b"<a class='xst' href='thread-92-1-1.html'>Other work</a>"
+        if "search.php" in url:
+            searches.append(parse_qs(urlsplit(url).query)["srchtxt"][0])
+            return "<h3 class='xs3'><a href='forum.php?mod=viewthread&amp;tid=12814'>魔王 2099 / Maou 2099</a></h3>".encode()
+        if url == path:
+            return """<h1 id='thread_subject'>魔王 2099 / Maou 2099</h1>
+            <a href='attachment.php?id=1'>全季繁體.7z</a>
+            <a href='attachment.php?id=2'>魔王2099 SC.zip</a>
+            <a href='attachment.php?id=3'>精修簡繁字幕.7z</a>""".encode()
+        downloads.append(url)
+        return packed()
+
+    monkeypatch.setattr(network, "_read", get)
+    for _ in range(2):
+        result = media.complete_forum_season(tmp_path, c)
+        assert result["season"] == {
+            "matched": [t["key"] for t in c["targets"]],
+            "unresolved": [],
+        }
+        assert result["issues"] == [] and len(result["items"]) == 12
+        assert {m["language"] for m in result["items"]} == {"zh-Hans"}
+    assert searches == ["魔王 2099"] and downloads == [
+        "https://bbs.acgrip.com/attachment.php?id=2"
+    ]
+    imported = pool(tmp_path, c)
+    for t in c["targets"]:
+        key = t["key"]
+
+        def options(duration):
+            return _collect_candidates(
+                key,
+                Path(tmp_path) / (key + ".mkv"),
+                {},
+                {"streams": [], "format": {"duration": duration}},
+                imported,
+                [tmp_path],
+                {},
+                c,
+            )
+
+        assert _select(options(1440), key, {}, {})["key"] == key
+        assert _select(options(12), key, {}, {}) is None
+
+
+def test_unrelated_season_ambiguous_versions_and_incomplete_unseasoned_pack(tmp_path):
+    c = series()
+    info = {"attribution": "魔王 2099 / Maou 2099", "package_script": "zh-Hans"}
+    names = [(f"Maou 2099 - {i:02d}.srt", episode(i)) for i in range(1, 13)]
+    for coll, files, matched in [
+        (series(2), names, set()),
+        (c, names[:6], set()),
+        (c, [("Other Series - %02d.srt" % i, episode(i)) for i in range(1, 13)], set()),
+        (
+            c,
+            names + [("Maou 2099 - 01 alternate.srt", episode(42))],
+            {t["key"] for t in c["targets"][1:]},
+        ),
+    ]:
+        output = import_subtitles(
+            tmp_path, coll, "魔王2099 SC.zip", packed(files=files), "vcb", info
+        )
+        assert {
+            item["key"] for item in output["items"] if item.get("season_matched")
+        } == matched
+
+
+def test_multiple_matching_posts_are_offered_once_per_season(tmp_path, monkeypatch):
+    listing = "<a class='xst' href='thread-1-1-1.html'>Maou 2099 A组</a><a class='xst' href='thread-2-1-1.html'>魔王 2099 B组</a>"
+    monkeypatch.setattr(network, "_read", lambda *_: listing.encode())
+    result = media.complete_forum_season(tmp_path, series())
+    assert result["issues"][0]["code"] == "FORUM_CHOOSE_POST"
+    assert len(result["posts"]) == 2 and not result["items"]
+
+
+def test_rar_only_thread_explains_manual_extraction_without_downloading(
+    tmp_path, monkeypatch
+):
+    post = "https://bbs.acgrip.com/thread-15-1-1.html"
+
+    def read(url, *_):
+        assert url == post
+        return b"<a href='attachment.php?id=10'>Maou 2099 SC.rar</a>"
+
+    monkeypatch.setattr(network, "_read", read)
+    result = network.import_forum(tmp_path, series(), post)
+    assert result["issues"][0]["code"] == "SUBTITLE_ARCHIVE_UNSUPPORTED"
+    assert not result["attachments"][0]["supported"]
+    assert not result["season"]["matched"]
+
+
+def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(
+    tmp_path,
+):
+    app = create_app(tmp_path, "demo", start_worker=False)
+    client = TestClient(app)
+    c = client.post(
+        "/api/collections",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "keys": [t["key"] for t in series()["targets"]],
+        },
+    ).json()
+    upload = f"/api/collections/{c['id']}/subtitle-inputs"
+    decide = f"/api/issues/{c['id']}.manual/resolve"
+    payload = {"content_base64": base64.b64encode(episode(12)).decode()}
+    item = client.post(
+        upload, json={**payload, "filename": "S01E12.BD.chs.srt"}
+    ).json()["items"][0]
+    assert item["key"] == "S01E12"
+    selection = {"action": "subtitle", "candidate_id": item["id"]}
+    assert client.post(decide, json={**selection, "key": "S01E11"}).status_code == 422
+    assert client.post(decide, json={**selection, "key": "S01E12"}).is_success
+
+    # Pre-upgrade uploads persisted only the filename and remain protected.
+    item.pop("key")
+    with database(tmp_path) as db:
+        db.execute(
+            "UPDATE subtitles SET item=? WHERE collection=? AND id=?",
+            (json.dumps(item), c["id"], item["id"]),
+        )
+    assert client.post(decide, json={**selection, "key": "S01E11"}).status_code == 422
+
+    unnamed = client.post(
+        upload, json={**payload, "filename": "manual.chs.srt"}
+    ).json()["items"][0]
+    assert not unnamed.get("key")
+    chosen = client.post(
+        decide,
+        json={"action": "subtitle", "candidate_id": unnamed["id"], "key": "S01E11"},
+    ).json()
+    assert chosen["decisions"]["subtitles"] == {
+        "S01E11": unnamed["id"],
+        "S01E12": item["id"],
+    }

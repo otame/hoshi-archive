@@ -1,0 +1,602 @@
+"""Bangumi yearly snapshots: incomplete imports never replace a published archive."""
+
+import base64
+import hashlib
+import json
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
+from uuid import uuid4
+
+from . import archive as bundled
+from . import fixtures
+from .common import CatalogError, compact, db_at, http_json, namespace
+from .cover_cache import wall_poster
+
+_active = {}
+_state_lock = threading.Lock()
+_year_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bangumi-year")
+_page_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="bangumi-page")
+_page_size = 100
+_snapshot_prefix = "regions1-"
+_formats = {
+    "TV": "TV",
+    "WEB": "WEB",
+    "OVA": "OVA",
+    "剧场版": "Movie",
+    "劇場版": "Movie",
+    "Movie": "Movie",
+    1: "TV",
+    2: "OVA",
+    3: "Movie",
+    5: "WEB",
+}
+
+_area_names = {
+    "JP": ("日本", "日本国", "日本國", "japan", "jp"),
+    "CN": ("中国", "中國", "中国大陆", "中國大陸", "大陆", "china", "cn"),
+    "HK": ("香港", "中国香港", "中國香港", "hong kong", "hk"),
+    "TW": ("台湾", "臺灣", "台灣", "中国台湾", "中國臺灣", "taiwan", "tw"),
+    "KR": ("韩国", "韓國", "韓国", "南韩", "大韩民国", "south korea", "korea", "kr"),
+    "US": (
+        "美国",
+        "美國",
+        "美国动画",
+        "united states",
+        "united states of america",
+        "usa",
+        "us",
+    ),
+    "GB": ("英国", "英國", "united kingdom", "britain", "uk", "gb"),
+    "FR": ("法国", "法國", "france", "fr"),
+    "CA": ("加拿大", "canada", "ca"),
+    "OTHER": (
+        "德国",
+        "德國",
+        "意大利",
+        "西班牙",
+        "比利时",
+        "比利時",
+        "印度",
+        "印度尼西亚",
+        "巴西",
+        "俄罗斯",
+        "俄羅斯",
+        "苏联",
+        "蘇聯",
+        "澳大利亚",
+        "澳大利亞",
+        "澳洲",
+        "新西兰",
+        "捷克",
+        "墨西哥",
+        "爱尔兰",
+        "波兰",
+        "荷兰",
+        "瑞典",
+        "丹麦",
+        "芬兰",
+        "泰国",
+        "马来西亚",
+        "新加坡",
+        "germany",
+        "italy",
+        "spain",
+        "belgium",
+        "india",
+        "indonesia",
+        "brazil",
+        "russia",
+        "australia",
+        "new zealand",
+        "czechia",
+        "mexico",
+        "ireland",
+        "poland",
+        "netherlands",
+        "sweden",
+        "denmark",
+        "finland",
+        "thailand",
+        "malaysia",
+        "singapore",
+    ),
+}
+_region_codes = {name: code for code, names in _area_names.items() for name in names}
+_country_fields = {
+    "制片国家/地区",
+    "製片國家/地區",
+    "国家/地区",
+    "國家/地區",
+    "制作国家",
+    "制作国家/地区",
+    "製作國家/地區",
+    "制作地区",
+    "製作國家",
+    "製作地區",
+    "地区",
+    "地區",
+    "製作国",
+    "制作国",
+    "country of origin",
+    "country",
+    "countries of origin",
+}
+
+
+def production_regions(raw):
+    """Use production-country fields first, then Bangumi's curated public tags."""
+    regions = set()
+    for field in raw.get("infobox") or []:
+        if str(field.get("key", "")).strip().casefold() not in _country_fields:
+            continue
+        values = field.get("value") or []
+        for value in values if isinstance(values, list) else [values]:
+            text = value.get("v", "") if isinstance(value, dict) else value
+            if isinstance(text, str):
+                for word in re.split(r"[/／、,，;；&＆+・|]", text):
+                    name = word.strip().casefold()
+                    if name in _region_codes:
+                        regions.add(_region_codes[name])
+    if not regions:
+        regions = {
+            _region_codes[tag]
+            for value in raw.get("meta_tags") or []
+            if isinstance(value, str)
+            and (tag := value.strip().casefold()) in _region_codes
+        }
+        if not regions and any(
+            tag in ("欧美", "歐美", "欧洲", "歐洲")
+            for tag in raw.get("meta_tags") or []
+        ):
+            regions.add("OTHER")
+    return sorted(regions)
+
+
+def to_card(raw):
+    if raw.get("type") != 2 or raw.get("nsfw"):
+        return None
+    kind = _formats.get(raw.get("platform")) or _formats.get(raw.get("cat"))
+    if not kind:
+        return None
+    rate = raw.get("rating") or {}
+    votes = int(rate.get("total") or 0)
+    score = rate.get("score") if votes else None
+    images = raw.get("images") or {}
+    image = images.get("common") or images.get("medium")
+    if image and not image.startswith(("https://", "http://")):
+        image = None
+    alias = []
+    for field in raw.get("infobox") or []:
+        if field.get("key") not in ("别名", "別名", "英文名"):
+            continue
+        value = field.get("value", [])
+        if isinstance(value, str):
+            alias.append(value)
+        elif isinstance(value, list):
+            alias.extend(
+                a["v"]
+                for a in value
+                if isinstance(a, dict) and isinstance(a.get("v"), str)
+            )
+    return dict(
+        subject_id=int(raw["id"]),
+        title=raw.get("name_cn") or raw.get("name") or str(raw["id"]),
+        original_title=raw.get("name") or "",
+        date=raw.get("date") or "",
+        type=kind,
+        regions=production_regions(raw),
+        poster=image,
+        score=float(score)
+        if isinstance(score, (float, int)) and 0 < score <= 10
+        else None,
+        votes=votes,
+        url=f"https://bgm.tv/subject/{int(raw['id'])}",
+        aliases=alias,
+        summary=raw.get("summary") or "",
+        episode_count=raw.get("eps") or raw.get("total_episodes") or None,
+    )
+
+
+def year_page(config, year, offset):
+    if namespace(config) == "demo":
+        entries = fixtures.cards(year)
+        return (
+            entries[offset : offset + 50],
+            len(entries),
+            min(50, max(0, len(entries) - offset)),
+        )
+    result = http_json(
+        "https://api.bgm.tv/v0/subjects",
+        dict(type=2, year=year, limit=_page_size, offset=offset, sort="date"),
+        config=config,
+    )
+    rows = result.get("data")
+    if not isinstance(rows, list) or not isinstance(result.get("total"), int):
+        raise CatalogError("Bangumi 年度条目响应格式有误", 502)
+    parsed = [to_card(item) for item in rows]
+    return (
+        [card for card in parsed if card and card["date"][:4] == str(year)],
+        result["total"],
+        len(rows),
+    )
+
+
+def _pages(config, year, offset):
+    # Commit contiguous results even when later pages finish out of order. A
+    # short page or a changing total reanchors offsets to the actual response.
+    pending = {}
+    try:
+        while True:
+            future = pending.pop(offset, None)
+            page = future.result() if future else year_page(config, year, offset)
+            yield page
+            _, total, count = page
+            offset += count
+            if offset >= total:
+                return
+            if not count:
+                raise CatalogError("年度目录在分页完成前返回空页", 502)
+            if count == _page_size and namespace(config) == "live":
+                for page_offset in range(
+                    offset, min(total, offset + 3 * _page_size), _page_size
+                ):
+                    if page_offset not in pending:
+                        pending[page_offset] = _page_workers.submit(
+                            year_page, config, year, page_offset
+                        )
+    finally:
+        for future in pending.values():
+            future.cancel()
+
+
+def sync_year(root, config, year, stop_event=None):
+    ns = namespace(config)
+    with db_at(root) as con:
+        prior = con.execute(
+            "SELECT * FROM imports WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone()
+    resumable = prior and prior["offset"] and prior["attempted"] > time.time() - 86400
+    offset = prior["offset"] if resumable else 0
+    total = prior["total"] if resumable else 0
+    draft = json.loads(prior["draft"]) if resumable else {}
+    if any("regions" not in card for card in draft.values()):
+        offset, total, draft = 0, 0, {}
+    try:
+        for cards, total, count in _pages(config, year, offset):
+            if stop_event is not None and stop_event.is_set():
+                return
+            for card in cards:
+                draft[str(card["subject_id"])] = card
+            offset += count
+            if offset >= total:
+                break
+            if not count:
+                raise CatalogError("年度目录在分页完成前返回空页", 502)
+            with db_at(root) as con:
+                con.execute(
+                    "INSERT OR REPLACE INTO imports VALUES(?,?,?,?,?,?,?)",
+                    (ns, year, offset, total, compact(draft), "", time.time()),
+                )
+        with db_at(root) as con:
+            con.execute(
+                "INSERT OR REPLACE INTO years VALUES(?,?,?,?,?)",
+                (
+                    ns,
+                    year,
+                    _snapshot_prefix + uuid4().hex,
+                    time.time(),
+                    compact(list(draft.values())),
+                ),
+            )
+            con.execute("DELETE FROM imports WHERE namespace=? AND year=?", (ns, year))
+    except Exception as exc:
+        message = (
+            str(exc) if isinstance(exc, CatalogError) else "年度目录未完成，请稍后刷新"
+        )
+        with db_at(root) as con:
+            con.execute(
+                "INSERT OR REPLACE INTO imports VALUES(?,?,?,?,?,?,?)",
+                (ns, year, offset, total, compact(draft), message, time.time()),
+            )
+
+
+def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
+    ns = namespace(config)
+    now = time.time()
+    with db_at(root) as con:
+        row = con.execute(
+            "SELECT updated,version FROM years WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone()
+        job = con.execute(
+            "SELECT error,attempted FROM imports WHERE namespace=? AND year=?",
+            (ns, year),
+        ).fetchone()
+        schedule = con.execute(
+            "SELECT interval_days FROM catalog_schedule WHERE namespace=?", (ns,)
+        ).fetchone()
+    ttl = (schedule["interval_days"] if schedule else 7) * 86400
+    if not force and (
+        bundled_updated + ttl > now
+        or (
+            row
+            and row["version"].startswith(_snapshot_prefix)
+            and row["updated"] + ttl > now
+        )
+        or (job and job["error"] and job["attempted"] + 60 > now)
+    ):
+        return
+    key = (str(root), ns, year)
+    with _state_lock:
+        if key in _active:
+            return _active[key]
+        done = _active[key] = threading.Event()
+
+    def run():
+        try:
+            if stop_event is None:
+                sync_year(root, config, year)
+            else:
+                sync_year(root, config, year, stop_event=stop_event)
+        finally:
+            with _state_lock:
+                _active.pop(key, None)
+                done.set()
+
+    if ns == "demo":
+        run()
+    else:
+        _year_workers.submit(run)
+    return done
+
+
+def subject(root, config, subject_id):
+    with db_at(root) as con:
+        row = con.execute(
+            """
+          SELECT j.value FROM years, json_each(years.cards) j
+          WHERE namespace=? AND json_extract(j.value,'$.subject_id')=? ORDER BY updated DESC LIMIT 1
+        """,
+            (namespace(config), subject_id),
+        ).fetchone()
+        if not row:
+            row = con.execute(
+                """SELECT j.value FROM imports, json_each(imports.draft) j
+                   WHERE namespace=? AND j.key=? ORDER BY attempted DESC LIMIT 1""",
+                (namespace(config), str(subject_id)),
+            ).fetchone()
+    if row:
+        return json.loads(row[0])
+    if namespace(config) == "demo":
+        for year in {2026, 2025, 2023, 2001, date.today().year}:
+            for card in fixtures.cards(year):
+                if card["subject_id"] == subject_id:
+                    return card
+        raise CatalogError("找不到演示条目", 404)
+    local = bundled.subject(subject_id)
+    if local is not None:
+        return local
+    card = to_card(
+        http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
+    )
+    if not card:
+        raise CatalogError("该条目不属于可浏览的动画类型", 404)
+    return card
+
+
+def listed(
+    root,
+    config,
+    *,
+    year,
+    months,
+    types,
+    score_min,
+    score_max,
+    votes_min,
+    sort,
+    limit,
+    cursor,
+    force,
+    region="JP",
+    page=1,
+    downloaded="all",
+    activity=None,
+):
+    if downloaded not in ("all", "yes", "no"):
+        raise CatalogError("Plex 下载状态筛选无效")
+    try:
+        picked = {int(m) for m in months.split(",") if m}
+    except ValueError:
+        raise CatalogError("月份必须为 1 至 12 的整数") from None
+    categories = {v.strip().lower() for v in types.split(",") if v.strip()}
+    region = region.upper()
+    if region not in {*_area_names, "ALL", "UNKNOWN"}:
+        raise CatalogError("动画地区无效")
+    if not picked.issubset(range(1, 13)) or not categories.issubset(
+        {"tv", "web", "movie", "ova"}
+    ):
+        raise CatalogError("月份或动画类型无效")
+    if score_max is not None and score_min is not None and score_min > score_max:
+        raise CatalogError("最低评分不能高于最高评分")
+    if sort not in ("score_desc", "score_asc", "date_desc", "date_asc", "votes_desc"):
+        raise CatalogError("排序方式无效")
+    if page < 1 or (cursor and page != 1):
+        raise CatalogError("页码必须为正数，且不能与游标同时指定")
+    ns = namespace(config)
+    seed = bundled.year(year) if ns == "live" else None
+    refresh(root, config, year, force, seed["updated"] if seed else 0)
+    with db_at(root) as con:
+        if not con.execute(
+            "SELECT 1 FROM catalog_watched WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone():
+            con.execute("INSERT OR IGNORE INTO catalog_watched VALUES(?,?)", (ns, year))
+        archive = con.execute(
+            "SELECT * FROM years WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone()
+        job = con.execute(
+            "SELECT * FROM imports WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone()
+    with _state_lock:
+        active = (str(root), ns, year) in _active
+    error = (job["error"] if job else "") or ""
+    if seed and (
+        not archive
+        or not archive["version"].startswith(_snapshot_prefix)
+        or seed["updated"] > archive["updated"]
+    ):
+        archive = seed
+    version = archive["version"] if archive else None
+    status = (
+        ("stale" if error or active else "ready")
+        if archive
+        else ("syncing" if active or not error else "error")
+    )
+    legacy = bool(archive and not version.startswith(_snapshot_prefix))
+    region_refresh = legacy and region != "ALL"
+    if region_refresh:
+        status = "stale" if error else "syncing"
+    # Retain the old archive for “全部”; legacy rows have no region evidence.
+    complete = bool(archive and not region_refresh)
+    rows = (
+        (archive["rows"] if archive is seed else json.loads(archive["cards"]))
+        if complete
+        else []
+    )
+    preview = (
+        (not archive or region_refresh)
+        and active
+        and bool(job and job["offset"] and not error)
+    )
+    if preview:
+        rows = [card for card in json.loads(job["draft"]).values() if "regions" in card]
+    filtered = []
+    for card in rows:
+        when, score = card["date"], card["score"]
+        if picked and (
+            not re.match(r"^\d{4}-\d{2}", when) or int(when[5:7]) not in picked
+        ):
+            continue
+        if categories and card["type"].lower() not in categories:
+            continue
+        areas = card.get("regions", [])
+        if region != "ALL" and not (
+            region in areas or region == "UNKNOWN" and not areas
+        ):
+            continue
+        if (score_min is not None and (score is None or score < score_min)) or (
+            score_max is not None and (score is None or score > score_max)
+        ):
+            continue
+        if card["votes"] < votes_min:
+            continue
+        filtered.append(card)
+
+    from .plex_matches import annotate
+
+    plex_status, filtered = annotate(root, config, filtered, activity)
+    if downloaded != "all":
+        filtered = [
+            card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
+        ]
+
+    def key(c):
+        if sort.startswith("score"):
+            sign = -1 if sort == "score_desc" else 1
+            return (
+                c["score"] is None,
+                sign * (c["score"] or 0),
+                -c["votes"],
+                c["subject_id"],
+            )
+        if sort == "votes_desc":
+            return (-c["votes"], c["subject_id"])
+        numeric_date = int(c["date"].replace("-", "").ljust(8, "0")[:8])
+        return (-numeric_date if sort == "date_desc" else numeric_date, c["subject_id"])
+
+    filtered.sort(key=key)
+    signature = hashlib.sha256(
+        compact(
+            [
+                year,
+                sorted(picked),
+                sorted(categories),
+                region,
+                score_min,
+                score_max,
+                votes_min,
+                sort,
+                version,
+                downloaded,
+                plex_status.get("updated") if downloaded != "all" else None,
+            ]
+        ).encode()
+    ).hexdigest()
+    total_pages = (len(filtered) + limit - 1) // limit if complete else None
+    page_number = min(page, max(1, total_pages or 1))
+    index = (page_number - 1) * limit
+    if cursor:
+        try:
+            token = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+            if token["signature"] != signature:
+                raise ValueError
+            index = next(
+                i + 1 for i, c in enumerate(filtered) if list(key(c)) == token["key"]
+            )
+            page_number = index // limit + 1
+        except (ValueError, KeyError, TypeError, StopIteration, UnicodeError):
+            raise CatalogError("快照或筛选条件已改变，请从第一页继续", 409) from None
+    page_cards = filtered[index : index + limit]
+    next_cursor = None
+    if not preview and page_cards and index + len(page_cards) < len(filtered):
+        next_cursor = base64.urlsafe_b64encode(
+            compact(dict(signature=signature, key=key(page_cards[-1]))).encode()
+        ).decode()
+    visible = [
+        {
+            k: v
+            for k, v in card.items()
+            if k
+            in (
+                "subject_id",
+                "title",
+                "original_title",
+                "date",
+                "type",
+                "score",
+                "votes",
+                "regions",
+                "plex_downloaded",
+                "plex_count",
+            )
+        }
+        | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
+        for card in page_cards
+    ]
+    return dict(
+        items=[] if preview else visible,
+        preview_items=visible if preview else [],
+        complete=complete,
+        page=page_number,
+        total_pages=total_pages,
+        total=0 if preview else len(filtered),
+        next_cursor=next_cursor,
+        snapshot=version,
+        status=status,
+        plex=plex_status,
+        updated_at=datetime.fromtimestamp(archive["updated"], timezone.utc).isoformat()
+        if archive
+        else None,
+        syncing=active,
+        message=error
+        or (
+            "正在补全年度地区资料"
+            if region_refresh and active
+            else "正在同步年度目录"
+            if active
+            else ""
+        ),
+        progress={"read": job["offset"], "total": job["total"]} if job else None,
+    )

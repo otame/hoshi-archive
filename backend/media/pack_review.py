@@ -1,0 +1,287 @@
+"""Preview a package outside the live candidate pool and commit one reviewed season."""
+
+import json
+import re
+import time
+import unicodedata
+from collections import defaultdict
+from pathlib import PurePosixPath
+
+from fastapi import HTTPException
+
+from ..storage import utcnow
+from ..transfers.season_pack import bonus_material, seasons_in
+from .core import infer_keys, token
+from .season_subtitles import numbered_member, pack_script
+from .subtitles import database, purpose
+
+RECEIPT = "season-package-preview-v1"
+
+
+def staged_collection(collection, identity):
+    return {
+        **collection,
+        "subtitle_preview": True,
+        "id": "preview:"
+        + token(
+            [collection["id"], identity, collection["targets"], collection["order"]]
+        ),
+    }
+
+
+def _episode_hint(item, collection):
+    key = item.get("key")
+    if key:
+        return key
+    named, reason = infer_keys(item["label"])
+    if len(named) == 1:
+        return named[0]
+    if named or reason == "MAPPING_CONFLICT":
+        return None
+    if collection["work"]["kind"] == "movie":
+        return "movie"
+    number = numbered_member(item["label"])
+    matches = [t["key"] for t in collection["targets"] if t.get("episode") == number]
+    if len(matches) == 1 and collection["order"] == "aired":
+        return matches[0]
+    return None
+
+
+def _review_reason(archive, label, collection):
+    """Intersect the scopes of a multi-season package, its subfolders and its member."""
+    wanted = {t.get("season") for t in collection["targets"]}
+    season = next(iter(wanted)) if len(wanted) == 1 else None
+    member = PurePosixPath(unicodedata.normalize("NFKC", label).replace("\\", "/"))
+    archive = unicodedata.normalize("NFKC", archive)
+    # A complete pack can explicitly include bonus material alongside the main series.
+    mixed_bonus = re.search(r"[+&]|含|附带|附帶|\b(?:with|and)\b", archive, re.I)
+    if bonus_material(str(member), season) or (
+        bonus_material(archive, season) and not mixed_bonus
+    ):
+        return "片头、片尾或特典，需手动核对"
+    scopes = [s for part in (archive, *member.parts) if (s := seasons_in(part))]
+    if not scopes:
+        return ""
+    common = set.intersection(*scopes)
+    if not common:
+        return "包名、目录与文件的季号不一致"
+    if len(common) != 1:
+        return "包含多个季度，文件未标明所属季"
+    if not common <= wanted:
+        return "该文件的季号不属于当前下载单"
+    return ""
+
+
+def _disallowed(item, policy):
+    lang = item["language"]
+    if item.get("invalid") or item["purpose"] == "partial":
+        return "非完整对白或字幕内容无效"
+    if lang in ("en", "ja") or (
+        lang == "zh-Hant" and not policy.get("allow_traditional", True)
+    ):
+        return "字幕语言与下载单要求不符"
+    if policy.get("strict_simplified") and lang != "zh-Hans":
+        return "下载单要求简体中文"
+    return ""
+
+
+def _too_long(item, row):
+    try:
+        duration = float(row.get("duration_seconds") or 0)
+    except (TypeError, ValueError):
+        return False
+    return bool(duration and item["end"] > duration + max(2, duration * 0.005))
+
+
+def make_draft(library, collection, name, result):
+    items = []
+    grouped = defaultdict(list)
+    for original in result["items"]:
+        item = dict(original)
+        if purpose(name) == "partial":
+            item["purpose"] = "partial"
+        script = item.get("package_script") or pack_script(name)
+        if item["language"] in ("und", "zh") and script in ("zh-Hans", "zh-Hant"):
+            item["language"] = script
+        item["hint"] = _episode_hint(item, collection)
+        item["review_reason"] = _review_reason(name, item["label"], collection)
+        item["unavailable"] = _disallowed(item, collection.get("policy") or {})
+        items.append(item)
+        if item["hint"] and not item["unavailable"] and not item["review_reason"]:
+            grouped[item["hint"]].append(item)
+    if not items:
+        raise HTTPException(
+            422,
+            "。".join(dict.fromkeys(i["message"] for i in result["issues"]))
+            or "压缩包中未找到可读取的字幕",
+        )
+    current_rows = {r["key"]: r for r in collection["report"].get("rows", [])}
+    decisions = collection["decisions"].get("subtitles", {})
+    rows = []
+    for target in collection["targets"]:
+        key = target["key"]
+        current = current_rows.get(key, {})
+        keep = bool(decisions.get(key) or current.get("subtitle_satisfied"))
+        candidates = [item for item in grouped[key] if not _too_long(item, current)]
+        rank = lambda item: (
+            {"zh-Hans": 0, "zh": 1, "zh-Hant": 2}.get(item["language"], 3),
+            not item.get("season_matched"),
+        )
+        if candidates:
+            best_rank = min(map(rank, candidates))
+            candidates = [item for item in candidates if rank(item) == best_rank]
+        selected = (
+            candidates[0]["id"]
+            if not keep and len({i["sha256"] for i in candidates}) == 1
+            else ""
+        )
+        rows.append(
+            {
+                "key": key,
+                "title": target.get("title", ""),
+                "keep": keep,
+                "selected": selected,
+                "duration": current.get("duration_seconds"),
+                "existing": (current.get("subtitle") or {}).get("label", ""),
+            }
+        )
+    draft = {
+        "id": token(
+            [collection["id"], name, [(i["id"], i["hint"]) for i in items], decisions]
+        )[:32],
+        "name": name,
+        "items": items,
+        "rows": rows,
+        "baseline": dict(decisions),
+        "issues": result["issues"],
+        "confirmed": False,
+    }
+    with database(library.folder) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO requests VALUES(?,?,'preview',?,?)",
+            (
+                collection["id"],
+                RECEIPT,
+                json.dumps(draft, ensure_ascii=False),
+                time.time(),
+            ),
+        )
+    return public(draft)
+
+
+def latest(folder, cid):
+    with database(folder) as db:
+        row = db.execute(
+            "SELECT result FROM requests WHERE collection=? AND id=?", (cid, RECEIPT)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+
+def public(draft):
+    if not draft:
+        return None
+    return {
+        k: v for k, v in draft.items() if k not in ("items", "baseline", "applied")
+    } | {
+        "items": [
+            {
+                k: v
+                for k, v in item.items()
+                if k
+                in (
+                    "id",
+                    "label",
+                    "source",
+                    "attribution",
+                    "post",
+                    "language",
+                    "purpose",
+                    "end",
+                    "preview",
+                    "hint",
+                    "review_reason",
+                    "unavailable",
+                )
+            }
+            for item in draft["items"]
+        ]
+    }
+
+
+def confirm(library, cid, draft_id, choices, overrides):
+    with library.guard:
+        c = library.collection(cid)
+        if c["cancelled"] or c.get("state") != "active":
+            raise HTTPException(409, "请先恢复下载单")
+        draft = latest(library.folder, cid)
+        if not draft or draft["id"] != draft_id:
+            raise HTTPException(409, "预览已更换，请重新打开当前匹配结果")
+        if (
+            not isinstance(choices, dict)
+            or not choices
+            or not isinstance(overrides, list)
+        ):
+            raise HTTPException(422, "请至少选中一条集数匹配")
+        targets = {t["key"] for t in c["targets"]}
+        if (
+            not all(isinstance(i, str) for i in overrides)
+            or not set(choices) <= targets
+            or not set(overrides) <= choices.keys()
+        ):
+            raise HTTPException(422, "所选集数超出当前下载单")
+        fingerprint = token(choices)
+        if draft["confirmed"]:
+            if draft.get("applied") == fingerprint:
+                return {"confirmed": len(choices)}
+            raise HTTPException(409, "此预览已确认，请重新选择字幕包")
+        existing = c["decisions"].setdefault("subtitles", {})
+        assets = {item["id"]: item for item in draft["items"]}
+        reports = {r["key"]: r for r in c["report"].get("rows", [])}
+        writes = []
+        applied = {}
+        used = set()
+        for key, aid in choices.items():
+            item = assets.get(aid) if isinstance(aid, str) else None
+            if (
+                not item
+                or aid in used
+                or item["unavailable"]
+                or _too_long(item, reports.get(key, {}))
+            ):
+                raise HTTPException(
+                    422, "匹配中有重复、不可用或时间轴超长的字幕，请核对"
+                )
+            if (
+                item.get("review_reason") or item["hint"] and item["hint"] != key
+            ) and key not in overrides:
+                raise HTTPException(422, "字幕文件名与集号不一致，请在预览中手动指定")
+            new_id = token(["review", draft_id, key, aid])[:24]
+            if existing.get(key) not in (draft["baseline"].get(key), new_id):
+                raise HTTPException(409, "该集的字幕选择已在别处更新，请重新预览")
+            used.add(aid)
+            chosen = {**item, "id": new_id, "key": key, "reviewed_for": key}
+            writes.append((cid, new_id, json.dumps(chosen, ensure_ascii=False)))
+            applied[key] = new_id
+        # These candidates are invisible to the worker until the core transaction
+        # explicitly selects their per-episode IDs. Either write can be retried.
+        with database(library.folder) as db:
+            db.executemany("INSERT OR REPLACE INTO subtitles VALUES (?,?,?)", writes)
+        existing.update(applied)
+        with library.store.tx() as run:
+            run(
+                "UPDATE collections SET decisions=?,updated=?,next_run=0 WHERE id=?",
+                (json.dumps(c["decisions"], ensure_ascii=False), utcnow(), cid),
+            )
+            library.log(
+                run, cid, "subtitle_confirm", f"已确认 {len(applied)} 集字幕匹配"
+            )
+        draft.update(confirmed=True, applied=fingerprint)
+        for row in draft["rows"]:
+            row["selected"] = choices.get(row["key"], "")
+        with database(library.folder) as db:
+            db.execute(
+                "UPDATE requests SET result=?,updated=? WHERE collection=? AND id=?",
+                (json.dumps(draft, ensure_ascii=False), time.time(), cid, RECEIPT),
+            )
+        library.changed.set()
+        return {"confirmed": len(applied)}

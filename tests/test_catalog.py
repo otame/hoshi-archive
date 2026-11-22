@@ -1,0 +1,402 @@
+import hashlib
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.catalog import discovery, matching, metadata, router
+from backend.catalog.common import CatalogError, db_at
+
+
+@pytest.fixture
+def client(tmp_path):
+    app = FastAPI()
+    app.state.data_dir = tmp_path
+    app.state.config = lambda: {"mode": "demo"}
+    app.include_router(router, prefix="/api")
+    return TestClient(app)
+
+
+def test_dual_metadata_and_same_name(client):
+    for provider, expected in (("tmdb", "900001"), ("tvdb", "810001")):
+        response = client.get(
+            "/api/works", params={"provider": provider, "q": "星轨档案"}
+        )
+        assert response.status_code == 200
+        assert {(w["kind"], w["year"]) for w in response.json()["items"]} == {
+            ("tv", 2023),
+            ("tv", 2001),
+            ("movie", 2025),
+        }
+        items = client.get(
+            "/api/works",
+            params={"q": "Hoshi Kiroku", "year": 2023, "provider": provider},
+        ).json()["items"]
+        assert [w["source_id"] for w in items] == [expected]
+        assert (
+            client.get(
+                "/api/works", params={"q": expected, "provider": provider}
+            ).json()["items"][0]["source_id"]
+            == expected
+        )
+    aired = client.get("/api/works/tvdb/tv/810001/episodes").json()
+    dvd = client.get(
+        "/api/works/tvdb/tv/810001/episodes", params={"order": "dvd"}
+    ).json()
+    assert aired["orders"] == ["aired", "dvd"]
+    e3 = next(r for r in aired["items"] if r["key"] == "S01E03")
+    assert (
+        next(
+            r
+            for r in dvd["items"]
+            if r["provider_episode_id"] == e3["provider_episode_id"]
+        )["key"]
+        == "S01E04"
+    )
+    assert client.get("/api/works/tmdb/tv/900001/episodes?order=dvd").status_code == 422
+
+
+def test_tvdb_auth_paging_real_schema(monkeypatch):
+    metadata._tokens.clear()
+    seen = []
+
+    def fake(url, params=None, **kwargs):
+        seen.append((url, params, kwargs))
+        if url.endswith("/login"):
+            return {"data": {"token": "issued-" + str(len(seen))}}
+        if len(seen) == 2:
+            raise CatalogError("expired", 401)
+        if url.endswith("/extended"):
+            return {
+                "data": {
+                    "id": 123,
+                    "name": "冬航",
+                    "firstAired": "2012-01-02",
+                    "seasons": [{"type": {"type": "dvd"}}],
+                }
+            }
+        assert url.endswith("/series/123/episodes/dvd")
+        page = params["page"]
+        return {
+            "data": {
+                "episodes": [
+                    {
+                        "id": 888 + page,
+                        "number": 4 + page,
+                        "seasonNumber": 1,
+                        "name": "起行",
+                    }
+                ]
+            },
+            "links": {"next": "next-url" if page == 0 else None},
+        }
+
+    monkeypatch.setattr(metadata, "http_json", fake)
+    conf = {"mode": "live", "tvdb_key": "local-test", "tvdb_pin": "demo"}
+    result = metadata.get_episodes(conf, "tvdb", "tv", "123", "dvd")
+    assert [r["key"] for r in result] == ["S01E04", "S01E05"]
+    assert [entry[2]["data"] for entry in seen if entry[0].endswith("/login")] == [
+        {"apikey": "local-test", "pin": "demo"}
+    ] * 2
+    assert [entry[1]["page"] for entry in seen if "/episodes/dvd" in entry[0]] == [0, 1]
+    with pytest.raises(CatalogError) as err:
+        metadata.get_work({"mode": "live"}, "tmdb", "tv", "123")
+    assert err.value.status == 409
+
+
+def test_a18_a19_year_filter_vote_sort_and_cursor(client):
+    p = {
+        "year": 2026,
+        "months": "10",
+        "types": "TV,WEB",
+        "sort": "score_desc",
+        "limit": 2,
+    }
+    pages = []
+    while True:
+        r = client.get("/api/discovery", params=p)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["status"] == "ready"
+        pages.extend(x["subject_id"] for x in body["items"])
+        if not body["next_cursor"]:
+            break
+        p["cursor"] = body["next_cursor"]
+    assert pages == [3103, 3102, 3104, 3101, 3106, 3105]
+    p.pop("cursor")
+    p.update(limit=20, score_min=8.4, score_max=9.1, votes_min=100)
+    assert [
+        r["subject_id"] for r in client.get("/api/discovery", params=p).json()["items"]
+    ] == [3102, 3104, 3101]
+    p["votes_min"] = 80
+    assert [
+        r["subject_id"] for r in client.get("/api/discovery", params=p).json()["items"]
+    ][0] == 3103
+    for sort, first, last in (("score_asc", 3106, 3105), ("votes_desc", 3106, 3105)):
+        rows = client.get(
+            "/api/discovery",
+            params=dict(year=2026, months="10", types="TV,WEB", sort=sort),
+        ).json()["items"]
+        assert (rows[0]["subject_id"], rows[-1]["subject_id"]) == (first, last)
+    assert client.get("/api/discovery?year=2026&types=OVA").json()["total"] == 1
+    assert (
+        client.get("/api/discovery?year=2026&types=OVA&months=1").json()["total"] == 0
+    )
+    assert (
+        client.get("/api/discovery?year=2025&months=12").json()["items"][0]["date"]
+        == "2025-12-31"
+    )
+    token = client.get("/api/discovery?year=2026&months=10&limit=1").json()[
+        "next_cursor"
+    ]
+    assert (
+        client.get(
+            "/api/discovery", params={"year": 2026, "months": "9", "cursor": token}
+        ).status_code
+        == 409
+    )
+
+
+def test_a20_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
+    cfg = {"mode": "demo"}
+    original = discovery.year_page
+    discovery.sync_year(tmp_path, cfg, 2026)
+    with db_at(tmp_path) as db:
+        before = dict(db.execute("SELECT * FROM years").fetchone())
+
+    def broken(config, year, offset):
+        if offset:
+            raise CatalogError("上游不可用", 503)
+        return original(config, year, 0)[0][:1], 2, 1
+
+    monkeypatch.setattr(discovery, "year_page", broken)
+    discovery.sync_year(tmp_path, cfg, 2026)
+    with db_at(tmp_path) as db:
+        assert before == dict(db.execute("SELECT * FROM years").fetchone())
+        stage = db.execute("SELECT * FROM imports").fetchone()
+        assert stage["offset"] == 1 and stage["error"]
+    offsets = []
+
+    def recovered(config, year, offset):
+        offsets.append(offset)
+        return original(config, year, 0)[0][1:2], 2, 1
+
+    monkeypatch.setattr(discovery, "year_page", recovered)
+    discovery.sync_year(tmp_path, cfg, 2026)
+    assert offsets == [1]
+    with db_at(tmp_path) as db:
+        assert len(json.loads(db.execute("SELECT cards FROM years").fetchone()[0])) == 2
+        assert not db.execute("SELECT * FROM imports").fetchall()
+
+
+def test_a21_a24_scoped_decisions_and_rejections(client):
+    def get(s, **kwargs):
+        r = client.get(f"/api/discovery/{s}/matches", params=kwargs)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    first, second = get(3303), get(3304)
+    assert first["subject"]["score"] != second["subject"]["score"]
+    assert first["subject"]["votes"] != second["subject"]["votes"]
+    for response, start in [(first, 1), (second, 7)]:
+        item = response["items"][0]
+        assert item["status"] == "verified" and item["work"]["source_id"] == "900001"
+        assert item["keys"] == [f"S01E{i:02}" for i in range(start, start + 6)]
+    tvdb = get(3101, provider="tvdb", order="dvd")["items"][0]
+    assert tvdb["work"]["source_id"] == "810001" and tvdb["order"] == "dvd"
+    body = dict(
+        provider="tmdb",
+        kind="tv",
+        source_id="900001",
+        order="aired",
+        action="confirm",
+        keys=["S01E01"],
+    )
+    assert client.put("/api/discovery/3101/matches", json=body).status_code == 200
+    assert get(3101)["items"][0]["status"] == "locked"
+    assert get(3101, provider="tvdb")["items"][0]["status"] == "verified"
+    assert (
+        client.put(
+            "/api/discovery/3101/matches", json={**body, "keys": ["S01E99"]}
+        ).status_code
+        == 409
+    )
+    ambiguous = get(3103, q="星轨档案")["items"]
+    assert len(ambiguous) == 3 and all(
+        item["status"] == "suggested" for item in ambiguous
+    )
+    assert (
+        client.put(
+            "/api/discovery/3103/matches", json={**body, "keys": [], "action": "reject"}
+        ).status_code
+        == 200
+    )
+    assert all(
+        item["work"]["source_id"] != "900001"
+        for item in get(3103, q="星轨档案")["items"]
+    )
+
+
+def test_crosswalk_checksums_are_atomic(tmp_path):
+    documents = {
+        "subjects.json": {
+            "schemaVersion": 1,
+            "subjects": [{"bangumiId": 123, "targets": [{"type": "movie", "id": 99}]}],
+        },
+        "episodes.json": {"schemaVersion": 1, "episodes": []},
+    }
+    assets = {name: json.dumps(value).encode() for name, value in documents.items()}
+    manifest = {
+        "schemaVersion": 1,
+        "sourceCommit": "a" * 40,
+        "files": {
+            name: {"sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in assets.items()
+        },
+    }
+    matching.import_release(tmp_path, manifest, lambda _, name: assets[name])
+    with pytest.raises(CatalogError):
+        matching.import_release(
+            tmp_path,
+            {**manifest, "sourceCommit": "b" * 40},
+            lambda _, name: assets[name] + b"!",
+        )
+    with db_at(tmp_path) as con:
+        assert (
+            con.execute("SELECT version FROM mapping_version").fetchone()[0] == "a" * 40
+        )
+        assert (
+            json.loads(
+                con.execute(
+                    "SELECT payload FROM community WHERE subject=123"
+                ).fetchone()[0]
+            )["targets"][0]["id"]
+            == 99
+        )
+
+
+def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkeypatch):
+    from backend.catalog import fixtures
+
+    def get():
+        return client.get("/api/discovery/3303/matches").json()["items"][0]
+
+    assert get()["preselected_keys"] == [f"S01E{i:02}" for i in range(1, 7)]
+    body = dict(
+        provider="tmdb",
+        kind="tv",
+        source_id="900001",
+        order="aired",
+        action="confirm",
+        keys=["S01E01"],
+    )
+    assert client.put("/api/discovery/3303/matches", json=body).status_code == 200
+    monkeypatch.setattr(
+        fixtures,
+        "fixture_map",
+        lambda subject: [
+            {"type": "tv", "id": 900001, "season": 1, "episode": 7, "episodeEnd": 12}
+        ],
+    )
+    changed = get()
+    assert (
+        changed["status"] == "review"
+        and changed["keys"] == ["S01E01"]
+        and changed["preselected_keys"] == []
+    )
+    fresh = client.get("/api/discovery/3301/matches").json()["items"][0]
+    assert (
+        fresh["status"] == "suggested"
+        and fresh["keys"]
+        and not fresh["preselected_keys"]
+    )
+
+
+def test_active_search_returns_usable_pagination(monkeypatch):
+    def fake(config, path, **args):
+        return {
+            "results": [
+                {
+                    "id": 123,
+                    "title": "月影",
+                    "original_title": "月の影",
+                    "release_date": "1990-02-01",
+                }
+            ],
+            "total_pages": 2,
+        }
+
+    monkeypatch.setattr(metadata, "tmdb", fake)
+    cfg = {"mode": "live", "tmdb_token": "test"}
+    first = metadata.search_page(cfg, "tmdb", "月影", "movie", page=1)
+    assert first["has_more"] and first["items"][0]["year"] == 1990
+    assert not metadata.search_page(cfg, "tmdb", "月影", "movie", page=2)["has_more"]
+
+
+def test_configured_proxy_only_routes_the_bangumi_api(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from backend.catalog import common
+
+    routes = []
+
+    def direct(request, timeout):
+        routes.append(("direct", request.host))
+        return BytesIO(b"{}")
+
+    def proxy(handler):
+        assert handler.proxies == {"https": "http://proxy.invalid:8080"}
+
+        def fetch(request, timeout):
+            routes.append(("proxy", request.host))
+            return BytesIO(b"{}")
+
+        return SimpleNamespace(open=fetch)
+
+    monkeypatch.delenv("ANIMEBD_BANGUMI_PROXY", raising=False)
+    monkeypatch.setattr(common, "urlopen", direct)
+    monkeypatch.setattr(common, "build_opener", proxy)
+    common.read_url("https://api.bgm.tv/v0/subjects")
+    monkeypatch.setenv("ANIMEBD_BANGUMI_PROXY", "http://proxy.invalid:8080")
+    common.read_url("https://api.bgm.tv/v0/subjects/10404")
+    common.read_url("https://api.themoviedb.org/3/search/tv")
+    common.read_url("https://api.bgm.tv.example.org/")
+    assert routes == [
+        ("direct", "api.bgm.tv"),
+        ("proxy", "api.bgm.tv"),
+        ("direct", "api.themoviedb.org"),
+        ("direct", "api.bgm.tv.example.org"),
+    ]
+
+
+def test_tvdb_search_uses_poster_thumbnail_and_translated_summary():
+    raw = {
+        "id": "series-432847",
+        "name": "Demon Lord 2099",
+        "first_air_time": "2024-10-13",
+        "overviews": {"zho": "未来都市的故事。"},
+        "overview": "Future city.",
+        "image_url": "https://artworks.thetvdb.com/banners/v4/series/432847/posters/show.jpg",
+        "thumbnail": "/banners/v4/series/432847/posters/show_t.jpg",
+        "translations": {"zho": "魔王2099"},
+    }
+    result = metadata.metadata_row("tvdb", "tv", raw)
+    assert result["poster"] == raw["image_url"]
+    assert (
+        result["poster_fallback"] == "https://artworks.thetvdb.com" + raw["thumbnail"]
+    )
+    assert (
+        result["source_id"] == "432847"
+        and result["overview"] == raw["overviews"]["zho"]
+    )
+    assert (
+        metadata.metadata_row("tvdb", "tv", {**raw, "image_url": ""})["poster"]
+        == result["poster_fallback"]
+    )
+    assert (
+        metadata.metadata_row(
+            "tvdb", "tv", {**raw, "image_url": None, "thumbnail": None}
+        )["poster"]
+        is None
+    )

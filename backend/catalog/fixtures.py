@@ -1,0 +1,326 @@
+"""Fictional demo records. Their IDs are never issued to a live service."""
+
+from datetime import date, timedelta
+
+from .common import fold
+
+
+def targets(work, order="aired"):
+    if work["kind"] == "movie":
+        return [
+            {
+                "key": "movie",
+                "title": work["title"],
+                "season": None,
+                "episode": None,
+                "provider_episode_id": work["source_id"],
+                "date": work["date"],
+            }
+        ]
+    rows = []
+    if work["source_id"] in ("900013", "810013"):
+        counts = (0, 13)
+    else:
+        counts = (2, 12, 2) if work["year"] == 2023 else (0, 6)
+    for season, count in enumerate(counts):
+        for number in range(1, count + 1):
+            content = (
+                {3: 4, 4: 3}.get(number, number)
+                if season == 1 and order == "dvd"
+                else number
+            )
+            aired = date.fromisoformat(work["date"]) + timedelta(
+                days=(content - 1) * 7 + (season - 1) * 365
+            )
+            rows.append(
+                {
+                    "key": f"S{season:02}E{number:02}",
+                    "season": season,
+                    "episode": number,
+                    "provider_episode_id": f"{work['source_id']}-{season}-{content}",
+                    "title": f"航海日志 {content:02}"
+                    if season
+                    else f"特别篇 {content}",
+                    "date": aired.isoformat(),
+                    "fixture_content": f"{season}-{content}",
+                }
+            )
+    return rows
+
+
+def works(provider):
+    ids = (
+        ["900001", "900002", "900003", "900013"]
+        if provider == "tmdb"
+        else ["810001", "810002", "810003", "810013"]
+    )
+    core = [
+        {
+            "provider": provider,
+            "kind": kind,
+            "source_id": wid,
+            "title": title,
+            "original_title": original,
+            "year": year,
+            "aliases": aliases,
+            "date": f"{year}-04-01",
+            "poster": f"/art/cover-{index + 1}.jpg",
+            "overview": text,
+            "orders": ["aired", "dvd"]
+            if provider == "tvdb" and kind == "tv"
+            else ["aired"],
+            "external_ids": {"tvdb": "810001", "tmdb": "900001"}
+            if year == 2023
+            else {},
+        }
+        for index, (wid, (kind, title, original, year, aliases, text)) in enumerate(
+            zip(
+                ids,
+                [
+                    (
+                        "tv",
+                        "星轨档案",
+                        "星軌の記録",
+                        2023,
+                        ["Hoshi Kiroku", "星軌檔案", "星路观察局", "轨道来信"],
+                        "观测员从一段旧电波开始，追寻失落星港的航行档案。",
+                    ),
+                    (
+                        "movie",
+                        "星轨档案 剧场版",
+                        "星軌の記録 劇場版",
+                        2025,
+                        ["Hoshi Kiroku Movie"],
+                        "一封来自旧星港的电报，带来一次新的出航。",
+                    ),
+                    (
+                        "tv",
+                        "星轨档案",
+                        "星軌日誌",
+                        2001,
+                        ["Hoshi Kiroku Classic"],
+                        "同名旧作，讲述沿岸铁路的四季。",
+                    ),
+                    (
+                        "tv",
+                        "轨道补录",
+                        "軌道追録",
+                        2024,
+                        ["Orbit Supplement"],
+                        "十三集独立样本，可用两份发行包补齐。",
+                    ),
+                ],
+            )
+        )
+    ]
+    for index in (2, 3, 5):
+        title, original, *_ = TITLES[index]
+        tmdb_id, tvdb_id = str(900020 + index), str(810020 + index)
+        core.append(
+            dict(
+                provider=provider,
+                kind="tv",
+                source_id=tmdb_id if provider == "tmdb" else tvdb_id,
+                title=title,
+                original_title=original,
+                year=2026,
+                aliases=[],
+                date=f"2026-10-{index + 1:02}",
+                poster=f"/art/cover-{index + 1}.jpg",
+                overview="",
+                orders=["aired", "dvd"] if provider == "tvdb" else ["aired"],
+                external_ids={"tmdb": tmdb_id, "tvdb": tvdb_id},
+            )
+        )
+    return core
+
+
+def find_works(provider, query, kind=None, year=None):
+    q = fold(query)
+    return [
+        w
+        for w in works(provider)
+        if (not kind or w["kind"] == kind)
+        and (not year or w["year"] == year)
+        and any(
+            q in fold(v)
+            for v in [w["source_id"], w["title"], w["original_title"], *w["aliases"]]
+        )
+    ]
+
+
+# Six records in the same October archive, intentionally unrelated to real anime.
+TITLES = [
+    ("星路观察局", "軌道の観測者", 8.4, 700, "TV"),
+    ("轨道来信", "軌道からの手紙", 8.4, 900, "TV"),
+    ("潮汐电台", "潮騒ラジオ", 9.1, 80, "WEB"),
+    ("群青列车", "群青列車", 8.4, 900, "TV"),
+    ("雨后长街", "雨上がりの街", None, 0, "WEB"),
+    ("零号天文台", "第零天文台", 7.5, 2000, "TV"),
+]
+
+
+def cards(year):
+    def one(sid, title, original, when, score, votes, kind, art):
+        return dict(
+            subject_id=sid,
+            title=title,
+            original_title=original,
+            date=when,
+            type=kind,
+            regions=["JP"],
+            poster=f"/art/cover-{art}.jpg",
+            score=score,
+            votes=votes,
+            url=None,
+            aliases=[],
+            summary="离线演示使用的虚构动画条目。",
+            episode_count=6,
+        )
+
+    current = date.today().year
+    if year in (2026, current):
+        start = 3101 if year == 2026 else year * 100
+        out = [
+            one(start + i, *pair[:2], f"{year}-10-{i + 1:02}", *pair[2:], i + 1)
+            for i, pair in enumerate(TITLES)
+        ]
+        out.extend(
+            [
+                one(
+                    start + 6,
+                    "春日环线",
+                    "春の環状線",
+                    f"{year}-01-01",
+                    9.8,
+                    42,
+                    "TV",
+                    1,
+                ),
+                one(
+                    start + 7,
+                    "海边的夏末",
+                    "海辺にて",
+                    f"{year}-09-30",
+                    7.6,
+                    610,
+                    "TV",
+                    3,
+                ),
+                one(
+                    start + 8,
+                    "漂流电影院",
+                    "映画館",
+                    f"{year}-10-02",
+                    8.1,
+                    123,
+                    "Movie",
+                    4,
+                ),
+                one(start + 9, "北国序曲", "北国の序曲", str(year), None, 0, "OVA", 5),
+            ]
+        )
+        out.extend(
+            [
+                {
+                    **one(
+                        start + 10,
+                        "南海风帆",
+                        "南海风帆",
+                        f"{year}-10-15",
+                        8.0,
+                        80,
+                        "WEB",
+                        3,
+                    ),
+                    "regions": ["CN"],
+                },
+                {
+                    **one(
+                        start + 11,
+                        "西岸航线",
+                        "Coastal Passage",
+                        f"{year}-10-19",
+                        7.4,
+                        22,
+                        "TV",
+                        2,
+                    ),
+                    "regions": ["CA", "US"],
+                },
+                {
+                    **one(
+                        start + 12,
+                        "远方的庭院",
+                        "The Hidden Garden",
+                        f"{year}-10-20",
+                        None,
+                        0,
+                        "TV",
+                        1,
+                    ),
+                    "regions": [],
+                },
+            ]
+        )
+        return out
+    if year == 2025:
+        return [
+            one(3201, "雪夜档案", "雪の夜", "2025-12-31", 8.0, 133, "TV", 4),
+            one(
+                3202,
+                "星轨档案 剧场版",
+                "星軌の記録 劇場版",
+                "2025-04-01",
+                7.9,
+                206,
+                "Movie",
+                2,
+            ),
+        ]
+    if year == 2023:
+        return [
+            one(3301, "星轨档案", "星軌の記録", "2023-04-01", 8.2, 1430, "TV", 1),
+            one(3303, "星路观察局", "軌道の観測者", "2023-04-01", 8.1, 820, "TV", 1),
+            one(3304, "轨道来信", "軌道からの手紙", "2023-05-13", 8.7, 391, "TV", 2),
+        ]
+    if year == 2001:
+        return [
+            one(
+                3301 if year == 2023 else 3302,
+                "星轨档案",
+                "星軌の記録",
+                f"{year}-04-01",
+                8.2,
+                1430,
+                "TV",
+                1,
+            )
+        ]
+    return []
+
+
+def fixture_map(subject):
+    ident = subject["subject_id"]
+    first_parts = {3101, 3303, date.today().year * 100}
+    second_parts = {3102, 3304, date.today().year * 100 + 1}
+    if ident in first_parts | second_parts:
+        start = 1 if ident in first_parts else 7
+        return [
+            {
+                "type": "tv",
+                "id": 900001,
+                "season": 1,
+                "episode": start,
+                "episodeEnd": start + 5,
+            }
+        ]
+    if ident in (3202, 3301):
+        return (
+            [{"type": "movie", "id": 900002}]
+            if ident == 3202
+            else [{"type": "tv", "id": 900001, "season": 1}]
+        )
+    if ident in (3103, 3104, 3106):
+        return [{"type": "tv", "id": 900020 + ident - 3101, "season": 1}]
+    return []

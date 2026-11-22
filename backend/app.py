@@ -1,0 +1,394 @@
+import base64
+import binascii
+import json
+import os
+import ssl
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from .auth import install_auth
+from .activity import description, router as activity_router
+from .directory_probe import probe_directory
+from .library import Library
+from .settings import public_settings
+
+
+def create_app(data_dir=None, mode=None, start_worker=True):
+    from . import catalog, media, transfers
+    from .catalog import scheduler
+
+    published_bind = os.environ.get("ANIMEBD_BIND")
+    mode = mode or os.environ.get("ANIMEBD_MODE", "demo")
+    if mode not in ("demo", "live"):
+        raise ValueError("ANIMEBD_MODE must be demo or live")
+    state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
+    library = Library(state, mode)
+    schedule = scheduler.RefreshSchedule(library, mode)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if start_worker:
+            library.start()
+            schedule.start()
+        try:
+            yield
+        finally:
+            schedule.close()
+            library.close()
+
+    app = FastAPI(
+        title="星轨片库", version="0.1.0", lifespan=lifespan, docs_url="/api/docs"
+    )
+    app.state.data_dir = library.folder
+    app.state.config = library.config
+    app.state.collection = library.collection
+    app.state.wake_collection = library.wake
+    app.state.library = library
+    app.state.catalog_schedule = schedule
+
+    install_auth(
+        app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
+    )
+
+    app.include_router(catalog.router, prefix="/api")
+    app.include_router(scheduler.router, prefix="/api")
+    app.include_router(activity_router, prefix="/api")
+    app.include_router(transfers.router, prefix="/api")
+    from .media.pack_routes import router as subtitle_pack_router
+
+    app.include_router(subtitle_pack_router, prefix="/api")
+    from . import plex
+
+    app.include_router(plex.router, prefix="/api")
+
+    @app.get("/api/auth/wallpapers")
+    def login_wallpapers():
+        from .catalog.wallpaper import wallpaper_choices
+
+        return {"items": wallpaper_choices(library.folder, mode)}
+
+    @app.exception_handler(catalog.CatalogError)
+    async def catalog_error(_, exc):
+        return JSONResponse({"detail": str(exc)}, exc.status)
+
+    @app.exception_handler(transfers.TransferError)
+    async def transfer_error(_, exc):
+        return JSONResponse({"detail": exc.message, "code": exc.code}, exc.status)
+
+    @app.exception_handler(media.MediaError)
+    async def media_error(_, exc):
+        return JSONResponse(
+            {"detail": getattr(exc, "message", str(exc)), "code": exc.code}, 409
+        )
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "mode": mode}
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz():
+        return {"status": "ok"}
+
+    @app.get("/api/settings")
+    def settings():
+        return public_settings(library.config())
+
+    @app.put("/api/settings")
+    def configure(body: dict = Body(...)):
+        config = library.configure(body)
+        if "plex_url" in body or "plex_token" in body:
+            plex.snapshot(library.folder, config, force=True, activity=getattr(library, "record_activity", None))
+        return public_settings(config)
+
+    @app.post("/api/settings/test")
+    def test_config(body: dict = Body(...)):
+        from .settings import validated
+        from .catalog import common, metadata
+
+        service = body.get("service")
+        patch = body.get("draft", {})
+        if not isinstance(patch, dict):
+            raise HTTPException(422, "连接草稿需要是设置字段")
+        config = validated(library.config(), patch)
+        config["probe_timeout"] = 8
+        if service == "plex":
+            return plex.test_connection(config)
+        if service == "proxy":
+            try:
+                # Exercise the chosen proxy even when the user selected TMDB alone.
+                row = common.http_json(
+                    "https://api.bgm.tv/v0/subjects/10404",
+                    config={**config, "proxy_services": ["bangumi"]},
+                    timeout=8,
+                )
+                ok = row.get("id") == 10404
+                return {
+                    "ok": ok,
+                    "message": "Bangumi 连通" if ok else "上游返回了未知结果",
+                }
+            except common.CatalogError as exc:
+                return {"ok": False, "message": str(exc)}
+        if service in ("qb", "qbittorrent", "u2", "prowlarr", "nyaa", "dmhy"):
+            return transfers.test_connection(config, service)
+        if service in ("tmdb", "tvdb"):
+            if mode == "demo":
+                return {
+                    "ok": True,
+                    "message": "本地演示连接正常；真实凭据在在线部署中验证",
+                }
+            try:
+                if service == "tmdb":
+                    ok = metadata.tmdb(config, "/authentication").get("success") is True
+                else:
+                    ok = bool(metadata.tvdb(config, "/series/424536").get("data"))
+                return {"ok": ok, "message": "授权有效" if ok else "上游未确认授权"}
+            except common.CatalogError as exc:
+                return {"ok": False, "message": str(exc)}
+        if service in ("download_root", "tv_root", "movie_root"):
+            return probe_directory(config[service], writable=service != "download_root")
+        raise HTTPException(422, "未知连接")
+
+    @app.get("/api/collections")
+    def collections():
+        from .transfers import controls
+
+        rows = library.store.all(
+            "SELECT * FROM collections WHERE state<>'deleted' ORDER BY created DESC"
+        )
+        sizes = controls.summaries(library.folder, mode)
+        empty = controls.summary([])
+        return {
+            "items": [
+                {
+                    **library.from_row(row),
+                    "download_progress": sizes.get(row["id"], empty),
+                }
+                for row in rows
+            ]
+        }
+
+    @app.post("/api/collections/{cid}/pause")
+    def pause_download(cid: str):
+        return library.control_download(cid, "pause")
+
+    @app.post("/api/collections/{cid}/resume")
+    def resume_download(cid: str):
+        return library.control_download(cid, "resume")
+
+    @app.delete("/api/collections/{cid}")
+    def delete_download(cid: str):
+        return library.control_download(cid, "delete")
+
+    @app.get("/api/collections/scopes")
+    def collection_scopes(provider: str, kind: str, source_id: str, order: str):
+        config = library.config()
+        root = config["movie_root" if kind == "movie" else "tv_root"]
+        rows = library.store.all(
+            "SELECT id, work, targets FROM collections WHERE library_root=? AND ordering=? AND cancelled=0 AND state NOT IN ('deleting','deleted')",
+            (root, order),
+        )
+        scopes = []
+        for row in rows:
+            work = json.loads(row["work"])
+            if (work["provider"], work["kind"], str(work["source_id"])) == (
+                provider,
+                kind,
+                source_id,
+            ):
+                scopes.append(
+                    {
+                        "id": row["id"],
+                        "keys": [t["key"] for t in json.loads(row["targets"])],
+                    }
+                )
+        return {"items": scopes}
+
+    @app.post("/api/collections")
+    def create_collection(body: dict = Body(...)):
+        from .selection import resolve
+
+        return library.create(**resolve(library, body))
+
+    @app.get("/api/collections/{cid}")
+    def detail(cid: str):
+        from .transfers import controls
+
+        c = library.collection(cid)
+        c["download_progress"] = controls.summaries(library.folder, mode, cid).get(
+            cid, controls.summary([])
+        )
+        c["history"] = [
+            {**r, **description(r)}
+            for r in library.store.all(
+                "SELECT time,action,detail FROM audit WHERE collection_id=? ORDER BY seq DESC LIMIT 50",
+                (cid,),
+            )
+        ]
+        return c
+
+    @app.get("/api/collections/{cid}/issues")
+    def issues(cid: str):
+        return {"items": library.collection(cid)["report"].get("issues", [])}
+
+    @app.post("/api/collections/{cid}/compare-order")
+    def compare_order(cid: str, body: dict = Body(...)):
+        """Dry run against a new provider/order; prior collection snapshots stay addressable."""
+        c = library.collection(cid)
+        old = c["work"]
+        provider = body.get("provider", old["provider"])
+        sid = str(
+            body.get(
+                "source_id", old["source_id"] if provider == old["provider"] else ""
+            )
+        )
+        order = body.get("order", "aired")
+        if (
+            provider not in ("tmdb", "tvdb")
+            or not sid.isdecimal()
+            or order not in ("aired", "dvd")
+        ):
+            raise HTTPException(422, "请先指定正确的目标库作品 ID 与集序")
+        config = {**library.config(), "data_dir": library.folder}
+        new_work = catalog.get_work(config, provider, old["kind"], sid)
+        available = catalog.get_episodes(config, provider, old["kind"], sid, order)
+        old_files = {
+            r["key"]: r.get("destination")
+            for r in c["report"].get("rows", [])
+            if r.get("published")
+        }
+        same_work = (provider, sid) == (old["provider"], str(old["source_id"]))
+        changes = []
+        for t in c["targets"]:
+            real_id = (
+                t.get("provider_episode_id")
+                if same_work
+                else (t.get("external_ids") or {}).get(provider)
+            )
+            exact = [
+                e
+                for e in available
+                if real_id and str(e.get("provider_episode_id")) == str(real_id)
+            ]
+            guesses = [
+                e
+                for e in available
+                if t.get("date")
+                and e.get("date") == t["date"]
+                and e.get("title") == t["title"]
+            ]
+            confirmed = len(exact) == 1
+            matched = (
+                exact[0] if confirmed else guesses[0] if len(guesses) == 1 else None
+            )
+            changes.append(
+                {
+                    "from": t["key"],
+                    "to": matched["key"] if matched else None,
+                    "evidence": "相同剧集条目标识"
+                    if confirmed
+                    else "标题与日期相符，需确认"
+                    if matched
+                    else "尚无可靠对应",
+                    "confirmed": confirmed,
+                    "existing_path": old_files.get(t["key"]),
+                }
+            )
+        return {
+            "work": new_work,
+            "order": order,
+            "changes": changes,
+            "verified_keys": [r["to"] for r in changes if r["confirmed"]],
+        }
+
+    @app.post("/api/issues/{issue_id}/resolve")
+    def resolve(issue_id: str, body: dict = Body(...)):
+        cid = issue_id.split(".", 1)[0]
+        return library.decide(cid, body.get("action"), body)
+
+    @app.post("/api/collections/{cid}/retry")
+    def retry(cid: str):
+        with library.guard:
+            c = library.collection(cid)
+            if c["cancelled"] or c["state"] != "active":
+                raise HTTPException(409, "请先恢复下载单，再重新检查")
+            library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
+        return {"accepted": True}
+
+    @app.post("/api/collections/{cid}/cancel")
+    def cancel(cid: str):
+        library.stop_collection(cid)
+        return library.collection(cid)
+
+    @app.post("/api/collections/{cid}/plans")
+    def preview(cid: str):
+        return library.preview(cid)
+
+    @app.post("/api/plans/{pid}/apply")
+    def apply(pid: str, body: dict = Body(...)):
+        return library.apply(pid, body.get("plan_version"))
+
+    @app.post("/api/collections/{cid}/subtitle-inputs")
+    def subtitles(cid: str, body: dict = Body(...)):
+        c = library.collection(cid)
+        if c["cancelled"]:
+            raise HTTPException(409, "下载单已停止跟踪")
+        if body.get("forum_season") or body.get("url") or body.get("attachment_url") or (
+            isinstance(body.get("filename"), str) and Path(body["filename"]).suffix.lower() in {".zip", ".7z", ".rar"}
+        ):
+            raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
+        if body.get("renew_candidate_id"):
+            result = media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
+        elif body.get("search_forum"):
+            result = media.search_forum(
+                library.folder, c, max(1, int(body.get("page", 1)))
+            )
+        else:
+            content = body.get("content_base64", "")
+            if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
+                raise HTTPException(413, "单次上传上限为 36 MiB")
+            try:
+                raw = base64.b64decode(content, validate=True)
+            except (ValueError, binascii.Error):
+                raise HTTPException(422, "字幕内容编码无效")
+            result = media.import_subtitles(
+                library.folder, c, body.get("filename", ""), raw
+            )
+        library.wake(cid)
+        return result
+
+    @app.get("/tls/ca.crt", include_in_schema=False)
+    def tls_authority():
+        # Return only the public X.509 certificate, even for a misconfigured PEM bundle.
+        name = os.environ.get("ANIMEBD_TLS_CA_CERTFILE")
+        if not name:
+            raise HTTPException(404, "未配置局域网 CA 证书")
+        try:
+            raw = Path(name).read_text(encoding="ascii")
+            begin = raw.index(ssl.PEM_HEADER)
+            end = raw.index(ssl.PEM_FOOTER, begin) + len(ssl.PEM_FOOTER)
+            certificate = ssl.PEM_cert_to_DER_cert(raw[begin:end])
+        except (OSError, ValueError):
+            raise HTTPException(404, "局域网 CA 证书不可用")
+        return Response(certificate, media_type="application/pkix-cert",
+                        headers={"Content-Disposition": 'attachment; filename="Hoshi-Archive-LAN-CA.crt"'})
+
+    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
+    else:
+
+        @app.get("/")
+        def build_required():
+            return JSONResponse(
+                {
+                    "detail": "请先在 frontend 目录运行 npm ci 和 npm run build",
+                    "api": "/api/docs",
+                },
+                503,
+            )
+
+    return app

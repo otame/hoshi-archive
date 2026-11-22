@@ -1,0 +1,162 @@
+from datetime import date
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from . import discovery, matching
+from .common import CatalogError
+from .metadata import get_episodes, get_work, search_page
+
+router = APIRouter()
+
+
+def _state(request):
+    root = request.app.state.data_dir
+    config = {**request.app.state.config(), "data_dir": root}
+    return root, config
+
+
+def _call(func, *args, **kwargs):
+    try:
+        return func(*args, **kwargs)
+    except CatalogError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    except (KeyError, TypeError):
+        raise HTTPException(status_code=502, detail="上游元数据格式有误") from None
+
+
+@router.get("/works")
+def works(
+    request: Request,
+    q: str = "",
+    provider: str = "tmdb",
+    kind: str | None = None,
+    year: int | None = None,
+    page: int = Query(1, ge=1, le=500),
+):
+    _, config = _state(request)
+    return _call(search_page, config, provider, q, kind or None, year, page)
+
+
+@router.get("/works/{provider}/{kind}/{source_id}/episodes")
+def episodes(
+    request: Request,
+    provider: str,
+    kind: str,
+    source_id: str,
+    order: str = "aired",
+    subject_id: int | None = None,
+):
+    root, config = _state(request)
+    work = _call(get_work, config, provider, kind, source_id)
+    items = _call(get_episodes, config, provider, kind, source_id, order)
+    mapped, mapping_notice = [], ""
+    if subject_id and kind == "tv":
+        try:
+            mapped = matching.season_mapping(
+                root, config, subject_id, provider, kind, source_id, order
+            )
+        except CatalogError:
+            mapping_notice = "暂时无法核实该番的独立播出季，可选择元数据来源的完整季。"
+    return {
+        "work": work,
+        "orders": work["orders"],
+        "items": items,
+        "mapped_season_keys": mapped,
+        "mapping_notice": mapping_notice,
+    }
+
+
+@router.get("/discovery")
+def catalog(
+    request: Request,
+    year: int | None = Query(None, ge=1850, le=2200),
+    months: str | None = None,
+    types: str = "TV",
+    region: str = "JP",
+    score_min: float | None = Query(None, ge=0, le=10),
+    score_max: float | None = Query(None, ge=0, le=10),
+    votes_min: int = Query(0, ge=0),
+    sort: str = "date_desc",
+    limit: int = Query(24, ge=1, le=100),
+    cursor: str | None = None,
+    page: int = Query(1, ge=1),
+    refresh: bool = False,
+    downloaded: str = "all",
+):
+    root, config = _state(request)
+    today = date.today()
+    if months is None and year is None:
+        start = ((today.month - 1) // 3) * 3 + 1
+        months = ",".join(str(m) for m in range(start, start + 3))
+    return _call(
+        discovery.listed,
+        root,
+        config,
+        year=year or today.year,
+        months=months or "",
+        types=types,
+        region=region,
+        score_min=score_min,
+        score_max=score_max,
+        votes_min=votes_min,
+        sort=sort,
+        limit=limit,
+        cursor=cursor,
+        page=page,
+        force=refresh,
+        downloaded=downloaded,
+        activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
+    )
+
+
+@router.get("/discovery/{subject_id}")
+def detail(request: Request, subject_id: int):
+    return _call(discovery.subject, *_state(request), subject_id)
+
+
+@router.get("/discovery/{subject_id}/matches")
+def matches(
+    request: Request,
+    subject_id: int,
+    provider: str = "tmdb",
+    order: str = "aired",
+    q: str | None = None,
+    kind: str | None = None,
+    source_id: str | None = None,
+):
+    return _call(
+        matching.choices,
+        *_state(request),
+        subject_id,
+        provider,
+        order,
+        q,
+        kind,
+        source_id,
+    )
+
+
+class MatchDecision(BaseModel):
+    provider: Literal["tmdb", "tvdb"]
+    kind: Literal["tv", "movie"]
+    source_id: str
+    order: Literal["aired", "dvd"] = "aired"
+    keys: list[str] = Field(default_factory=list)
+    action: Literal["confirm", "reject"]
+
+
+@router.put("/discovery/{subject_id}/matches")
+def decision(request: Request, subject_id: int, body: MatchDecision):
+    return _call(
+        matching.decide,
+        *_state(request),
+        subject_id,
+        body.provider,
+        body.kind,
+        body.source_id,
+        body.order,
+        body.keys,
+        body.action,
+    )

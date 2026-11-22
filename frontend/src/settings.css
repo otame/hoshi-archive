@@ -1,0 +1,89 @@
+.settings-panel .inline {
+  align-items: flex-start;
+}
+.account-form {
+  display: grid;
+  gap: 0.85rem;
+  max-width: 26rem;
+}
+.account-form input {
+  min-width: 0;
+  width: 100%;
+}
+.account-form button {
+  justify-self: start;
+}
+.settings-field {
+  display: grid;
+  flex: 1 1 210px;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.settings-field label {
+  font-weight: 550;
+}
+.settings-entry {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.settings-entry input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+.settings-entry input.masked-secret {
+  -webkit-text-security: disc;
+}
+.settings-entry .key-visibility {
+  flex: none;
+  padding-inline: 0.75rem;
+}
+.settings-field .clear-secret {
+  justify-self: start;
+  font-size: 0.82rem;
+}
+.settings-panel .settings-field {
+  max-width: 46rem;
+}
+.settings-panel .settings-field + .settings-test {
+  margin-top: 1rem;
+}
+.settings-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.settings-panel .settings-test {
+  margin-top: 1rem;
+}
+.settings-test [role="status"] {
+  font-size: 0.88rem;
+}
+.probe-ok {
+  color: #6ad6a7;
+}
+.probe-failed {
+  color: #ffaba5;
+}
+.proxy-scopes {
+  margin: 1.2rem 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  border: 0;
+}
+.proxy-scopes legend {
+  padding-bottom: 0.65rem;
+}
+.proxy-scopes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.proxy-scopes input {
+  width: auto;
+}

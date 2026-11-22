@@ -1,0 +1,164 @@
+"""Translate historical audit rows into the user-facing activity feed."""
+
+import json
+import re
+
+from fastapi import APIRouter, Query, Request
+
+router = APIRouter()
+
+LABELS = {
+    "startup": "服务启动",
+    "settings": "设置已保存",
+    "created": "创建下载单",
+    "cancelled": "停止跟踪",
+    "paused": "暂停下载",
+    "active": "继续下载",
+    "deleted": "删除下载单",
+    "progress": "处理进度",
+    "local_subtitles": "发现已有简中字幕",
+    "cleanup": "清理下载附件",
+    "source_cleanup": "清理下载源文件",
+    "transfer": "下载器状态",
+    "issue": "下载单待处理",
+    "retry": "重新检查下载单",
+    "reconcile": "核对下载器任务",
+    "worker_error": "处理失败",
+    "waive": "放行字幕要求",
+    "hard_sub": "确认硬字幕",
+    "subtitle": "选定字幕",
+    "map": "调整文件集号",
+    "subtitle_preview": "生成字幕预览",
+    "subtitle_confirm": "确认整季字幕",
+    "subtitle_error": "字幕处理失败",
+    "plex_sync": "Plex 媒体库同步",
+    "plex_error": "Plex 同步失败",
+    "catalog_sync": "海报墙更新",
+    "catalog_error": "海报墙更新失败",
+}
+
+TRANSFER_STATES = {
+    "queued": "等待提交",
+    "submitting": "正在提交",
+    "uncertain": "尚未查到下载器记录",
+    "metadata": "正在获取种子元数据",
+    "downloading": "正在下载",
+    "paused_remote": "下载器已暂停",
+    "checking": "正在校验文件",
+    "waiting_files": "等待文件",
+    "ready": "下载完成，可整理",
+    "retiring": "正在清理下载源文件",
+    "retired": "已入库并清理下载源文件",
+    "conflict": "下载来源有冲突",
+    "rejected": "下载器拒绝了任务",
+    "blocked": "任务需要处理",
+    "demo_manual": "演示模式已登记种子",
+    "bound": "已绑定已有任务",
+    "pack_review": "整季文件需要核对",
+    "pack_incomplete": "正片未覆盖整季",
+}
+
+
+def description(row):
+    action = row["action"]
+    detail = row["detail"]
+    if action == "progress":
+        try:
+            p = json.loads(detail)
+            total = int(p["total"])
+            detail = " · ".join(
+                f"{label} {int(p.get(key, 0))}/{total}"
+                for key, label in (
+                    ("downloaded", "已下载"),
+                    ("subtitled", "字幕齐备"),
+                    ("published", "已入库"),
+                )
+            )
+        except (ValueError, TypeError, KeyError):
+            detail = "下载单进度已更新"
+    elif action in {"subtitle", "hard_sub", "waive"}:
+        detail = detail if re.fullmatch(r"(?:S\d+E\d+|movie)", detail) else ""
+        if detail == "movie":
+            detail = "电影"
+    elif action == "map":
+        detail = "已保存文件与集号的对应关系"
+    elif action not in LABELS:
+        detail = ""
+    return {"label": LABELS.get(action, "片库活动"), "message": detail}
+
+
+def event(row):
+    text = description(row)
+    return {
+        "id": row["seq"],
+        "time": row["time"],
+        "label": text["label"],
+        "detail": text["message"],
+        "title": row["title"],
+        "collection_id": row["collection_id"] if row["state"] != "deleted" else None,
+        "attention": row["action"]
+        in {"issue", "worker_error", "plex_error", "catalog_error", "subtitle_error"},
+    }
+
+
+@router.get("/activity")
+def activity(
+    request: Request,
+    before: int | None = Query(None, ge=1),
+    limit: int = Query(50, ge=1, le=100),
+):
+    store = request.app.state.library.store
+    rows = store.all(
+        """SELECT a.seq,a.time,a.action,a.detail,a.collection_id,
+                  json_extract(c.work, '$.title') AS title,c.state
+           FROM audit a LEFT JOIN collections c ON c.id=a.collection_id """
+        + ("WHERE a.seq < ? " if before is not None else "")
+        + "ORDER BY a.seq DESC LIMIT ?",
+        ((before,) if before is not None else ()) + (limit + 1,),
+    )
+    return {
+        "items": [event(r) for r in rows[:limit]],
+        "next_before": rows[limit - 1]["seq"] if len(rows) > limit else None,
+    }
+
+
+def log_changes(log, run, cid, old, new):
+    cleanup = new.get("source_cleanup") or {}
+    previous_cleanup = old.get("source_cleanup") or {}
+    if cleanup.get("status") == "completed" and cleanup != previous_cleanup:
+        log(
+            run,
+            cid,
+            "source_cleanup",
+            f"已停止做种并清理 {cleanup['files']} 个下载源文件",
+        )
+    if new.get("removed_collectibles", 0) > old.get("removed_collectibles", 0):
+        log(
+            run,
+            cid,
+            "cleanup",
+            f"已从下载目录清理 {new['removed_collectibles']} 个扫图、音频等收藏附件",
+        )
+    previous_subs = {r["key"] for r in old.get("rows", []) if r.get("local_simplified")}
+    present_subs = {r["key"] for r in new.get("rows", []) if r.get("local_simplified")}
+    if present_subs - previous_subs:
+        log(
+            run,
+            cid,
+            "local_subtitles",
+            f"已有 {len(present_subs)} 集带简中对白字幕，可直接播放",
+        )
+    previous = {t["id"]: t.get("status") for t in old.get("transfers", [])}
+    for transfer in new["transfers"]:
+        status = transfer.get("status")
+        if previous.get(transfer["id"]) != status and status in TRANSFER_STATES:
+            log(run, cid, "transfer", TRANSFER_STATES[status])
+    old_codes = {i.get("code") for i in old.get("issues", [])}
+    codes = {i.get("code") for i in new["issues"]}
+    if codes - old_codes:
+        log(run, cid, "issue", "有新的待处理事项，可打开下载单查看详情")
+    if old.get("progress") != new["progress"] and (
+        old.get("progress")
+        or any(new["progress"].get(k) for k in ("published", "downloaded", "subtitled"))
+    ):
+        log(run, cid, "progress", json.dumps(new["progress"]))

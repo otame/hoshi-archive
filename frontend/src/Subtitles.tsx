@@ -1,0 +1,509 @@
+import React, { useEffect, useState } from "react";
+import { api, Data, file64, Notice, useAction } from "./ui";
+import "./subtitles.css";
+
+type Props = { collection: Data; onChange: () => void };
+const sources = { vcb: "VCB 字幕论坛", nekomoe: "喵萌奶茶屋" } as const;
+const scripts: Record<string, string> = {
+  "zh-Hans": "简体中文",
+  "zh-Hant": "繁体中文",
+  mixed: "简繁中文",
+  zh: "中文",
+  en: "英语",
+  ja: "日语",
+  und: "未标注语言",
+};
+type Source = keyof typeof sources;
+
+function Online({
+  base,
+  select,
+  disabled,
+}: {
+  base: string;
+  select: (pack: Data) => void;
+  disabled: boolean;
+}) {
+  const [keyword, setKeyword] = useState("");
+  const [query, setQuery] = useState({ keyword: "", retry: 0, post: "" });
+  const [address, setAddress] = useState("");
+  const [results, setResults] = useState<Partial<Record<Source, Data>>>({});
+  useEffect(() => {
+    const cancel = new AbortController();
+    setResults({});
+    for (const site of Object.keys(sources) as Source[]) {
+      if (query.post && site !== "vcb") continue;
+      const params = new URLSearchParams({
+        source: site,
+        keyword: query.keyword,
+        post: query.post,
+      });
+      api(base + "?" + params, "GET", undefined, cancel.signal)
+        .then((data) => {
+          if (!cancel.signal.aborted)
+            setResults((old) => ({ ...old, [site]: data }));
+        })
+        .catch((err: Error) => {
+          if (!cancel.signal.aborted)
+            setResults((old) => ({
+              ...old,
+              [site]: { items: [], issues: [{ message: err.message }] },
+            }));
+        });
+    }
+    return () => cancel.abort();
+  }, [base, query]);
+  return (
+    <>
+      <form
+        className="pack-search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setQuery({
+            keyword: keyword.trim(),
+            retry: query.retry + 1,
+            post: "",
+          });
+        }}
+      >
+        <input
+          aria-label="字幕搜索片名"
+          placeholder="作品名或别名"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          maxLength={120}
+        />
+        <button>搜索字幕包</button>
+      </form>
+      <details className="pack-link">
+        <summary>从 VCB 原帖读取附件</summary>
+        <form
+          className="pack-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setQuery({
+              keyword: "",
+              retry: query.retry + 1,
+              post: address.trim(),
+            });
+          }}
+        >
+          <input
+            aria-label="字幕帖地址"
+            type="url"
+            required
+            placeholder="https://bbs.acgrip.com/…"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+          />
+          <button>读取附件</button>
+        </form>
+      </details>
+      <div aria-live="polite">
+        {(Object.entries(sources) as [Source, string][])
+          .filter(([site]) => !query.post || site === "vcb")
+          .map(([site, label]) => {
+            const data = results[site];
+            return (
+              <section className="pack-source" key={site}>
+                <h3>
+                  {label}
+                  {data && <small>{data.items.length} 个字幕包</small>}
+                </h3>
+                {!data && <p className="muted">正在检索…</p>}
+                {data && !data.items.length && !data.issues?.length && (
+                  <p className="muted">未找到匹配的字幕包</p>
+                )}
+                {data?.issues?.map((issue: Data, i: number) => (
+                  <p className="muted" key={i}>
+                    {issue.message}
+                  </p>
+                ))}
+                {data?.items.map((pack: Data) => (
+                  <div className="pack-option" key={pack.url}>
+                    <div>
+                      <strong>{pack.label}</strong>
+                      <small>
+                        {scripts[pack.script] || "未标注语言"}
+                        {pack.post && (
+                          <>
+                            {" "}
+                            ·{" "}
+                            <a
+                              href={pack.post}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {pack.title || "来源帖"}
+                            </a>
+                          </>
+                        )}
+                      </small>
+                    </div>
+                    <button
+                      disabled={disabled || !pack.supported}
+                      onClick={() => select(pack)}
+                    >
+                      {pack.supported ? "预览匹配" : "RAR 需手动解压"}
+                    </button>
+                  </div>
+                ))}
+              </section>
+            );
+          })}
+      </div>
+    </>
+  );
+}
+
+function withinDuration(item: Data, row: Data) {
+  const duration = Number(row.duration || 0);
+  return !duration || item.end <= duration + Math.max(2, duration * 0.005);
+}
+
+function Review({
+  draft,
+  confirm,
+  busy,
+}: {
+  draft: Data;
+  confirm: (choices: Record<string, string>, overrides: string[]) => void;
+  busy: boolean;
+}) {
+  const [choices, setChoices] = useState<Record<string, string>>(() =>
+    Object.fromEntries(draft.rows.map((row: Data) => [row.key, row.selected])),
+  );
+  const [adjust, setAdjust] = useState<string>("");
+  const assignments = Object.fromEntries(
+    Object.entries(choices).filter(([, v]) => v),
+  );
+  const count = Object.keys(assignments).length;
+  const overrides = Object.keys(assignments).filter((key) => {
+    const item = draft.items.find((i: Data) => i.id === choices[key]);
+    return item?.review_reason || (item?.hint && item.hint !== key);
+  });
+  const readonly = !!draft.confirmed;
+  return (
+    <section className="pack-review" aria-label="整季匹配预览">
+      <header>
+        <div>
+          <h3>{readonly ? "已确认的匹配" : "整季匹配预览"}</h3>
+          <p>{draft.name}</p>
+        </div>
+        <b>
+          {count} / {draft.rows.length} 集
+        </b>
+      </header>
+      {!!draft.issues?.length && (
+        <Notice>{draft.issues.map((i: Data) => i.message).join("。")}</Notice>
+      )}
+      <div className="pack-rows">
+        {draft.rows.map((row: Data) => {
+          const chosen = draft.items.find(
+            (i: Data) => i.id === choices[row.key],
+          );
+          return (
+            <div className="pack-row" key={row.key}>
+              <div className="pack-episode">
+                <b>{row.key === "movie" ? "电影" : row.key}</b>
+                <small>{row.title}</small>
+              </div>
+              <div className="pack-match">
+                {adjust === row.key && !readonly ? (
+                  <>
+                    <select
+                      autoFocus
+                      aria-label={row.key + " 的字幕文件"}
+                      value={choices[row.key] || ""}
+                      onChange={(e) =>
+                        setChoices({ ...choices, [row.key]: e.target.value })
+                      }
+                    >
+                      <option value="">
+                        {row.keep ? "保留已有选择" : "暂不指定"}
+                      </option>
+                      {draft.items.map((i: Data) => (
+                        <option
+                          key={i.id}
+                          value={i.id}
+                          disabled={
+                            !!i.unavailable ||
+                            !withinDuration(i, row) ||
+                            Object.entries(choices).some(
+                              ([k, v]) => k !== row.key && v === i.id,
+                            )
+                          }
+                        >
+                          {i.label}
+                          {i.unavailable
+                            ? " · " + i.unavailable
+                            : !withinDuration(i, row)
+                              ? " · 时间轴超长"
+                              : i.review_reason
+                                ? " · " + i.review_reason
+                                : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {chosen?.preview?.length > 0 && (
+                      <details>
+                        <summary>预览字幕文本</summary>
+                        <p>{chosen.preview.join(" / ")}</p>
+                      </details>
+                    )}
+                  </>
+                ) : (
+                  <span>
+                    {chosen?.label ||
+                      (row.keep ? row.existing || "保留已有选择" : "尚未匹配")}
+                  </span>
+                )}
+                {overrides.includes(row.key) && (
+                  <small>
+                    已手动指定 ·{" "}
+                    {chosen?.review_reason || "文件标注 " + chosen?.hint}
+                  </small>
+                )}
+              </div>
+              {!readonly && (
+                <button
+                  disabled={busy}
+                  onClick={() => setAdjust(adjust === row.key ? "" : row.key)}
+                  aria-label={
+                    (adjust === row.key ? "收起 " : "调整 ") + row.key
+                  }
+                >
+                  {adjust === row.key ? "收起" : "调整"}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {!readonly && (
+        <div className="pack-confirm">
+          <button
+            className="primary"
+            disabled={busy || count === 0}
+            onClick={() => confirm(assignments, overrides)}
+          >
+            确认匹配{count > 0 ? "（" + count + " 集）" : ""}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RemoteEpisodes({
+  collection,
+  base,
+  changed,
+}: {
+  collection: Data;
+  base: string;
+  changed: () => void;
+}) {
+  const action = useAction();
+  const rows = (collection.report?.rows || []).filter((row: Data) =>
+    row.candidates?.some((i: Data) => i.source === "opensubtitles"),
+  );
+  if (!rows.length) return null;
+  return (
+    <details>
+      <summary>OpenSubtitles 已发现的单集字幕</summary>
+      {rows.map((row: Data) => (
+        <div key={row.key}>
+          <b>{row.key}</b>
+          {row.candidates
+            .filter((i: Data) => i.source === "opensubtitles")
+            .map((i: Data) => (
+              <div className="pack-option" key={i.id}>
+                <span>{i.label}</span>
+                <button
+                  disabled={
+                    action.busy || !!i.invalid || i.purpose === "partial"
+                  }
+                  onClick={() =>
+                    action.run(async () => {
+                      await api(
+                        "/issues/" + collection.id + ".manual/resolve",
+                        "POST",
+                        {
+                          action: "subtitle",
+                          key: row.key,
+                          candidate_id: i.id,
+                        },
+                      );
+                      changed();
+                    })
+                  }
+                >
+                  采用
+                </button>
+                {collection.report?.issues?.some(
+                  (v: Data) =>
+                    v.key === row.key &&
+                    [
+                      "SUBTITLE_REQUEST_PENDING",
+                      "SUBTITLE_LINK_EXPIRED",
+                    ].includes(v.code),
+                ) && (
+                  <button
+                    disabled={action.busy}
+                    onClick={() =>
+                      action.run(async () => {
+                        await api(
+                          base.replace(/subtitle-packs$/, "subtitle-inputs"),
+                          "POST",
+                          { renew_candidate_id: i.id },
+                        );
+                        changed();
+                      })
+                    }
+                  >
+                    重新获取授权（可能计入额度）
+                  </button>
+                )}
+              </div>
+            ))}
+        </div>
+      ))}
+      <Notice>{action.message}</Notice>
+    </details>
+  );
+}
+
+export default function Subtitles(props: Props) {
+  return <SeasonPacks {...props} key={props.collection.id} />;
+}
+function SeasonPacks({ collection, onChange }: Props) {
+  const base =
+    "/collections/" + encodeURIComponent(collection.id) + "/subtitle-packs";
+  const [mode, setMode] = useState<"online" | "upload">("online");
+  const [draft, setDraft] = useState<Data | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [showOnline, setShowOnline] = useState(false);
+  const rows: Data[] = collection.report?.rows || [];
+  const allLocal = rows.length > 0 && rows.every((r) => r.local_simplified && r.subtitle_satisfied);
+  const action = useAction();
+  useEffect(() => {
+    const cancel = new AbortController();
+    api(base + "/preview", "GET", undefined, cancel.signal)
+      .then((d) => {
+        if (!cancel.signal.aborted) setDraft(d.draft);
+      })
+      .catch((e: Error) => {
+        if (!cancel.signal.aborted) setNotice(e.message);
+      })
+      .finally(() => {
+        if (!cancel.signal.aborted) setLoading(false);
+      });
+    return () => cancel.abort();
+  }, [base]);
+  const disabled =
+    action.busy ||
+    loading ||
+    collection.cancelled ||
+    collection.state !== "active";
+  const read = (getInput: () => Promise<Data>) =>
+    action.run(async () => {
+      setNotice("正在解包并匹配集数…");
+      try {
+        const d = await api(base + "/preview", "POST", await getInput());
+        setDraft(d);
+        setGeneration((g) => g + 1);
+      } finally {
+        setNotice("");
+      }
+    });
+  return (
+    <section className="panel season-packs" aria-label="字幕补全">
+      <h2>字幕补全</h2>
+      <div className="toolbar" role="group" aria-label="字幕来源">
+        <button
+          aria-pressed={mode === "online"}
+          onClick={() => setMode("online")}
+        >
+          在线搜索
+        </button>
+        <button
+          aria-pressed={mode === "upload"}
+          onClick={() => setMode("upload")}
+        >
+          上传字幕包
+        </button>
+      </div>
+      {mode === "online" && allLocal && !showOnline ? (
+        <button onClick={() => setShowOnline(true)}>搜索其他版本的字幕</button>
+      ) : mode === "online" ? (
+        <>
+          <Online
+            base={base}
+            disabled={disabled}
+            select={(pack) =>
+              read(async () => ({
+                source: pack.source,
+                post: pack.post,
+                url: pack.url,
+              }))
+            }
+          />
+          <RemoteEpisodes
+            collection={collection}
+            base={base}
+            changed={onChange}
+          />
+        </>
+      ) : (
+        <label className="pack-upload">
+          选择 ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕
+          <input
+            type="file"
+            accept=".zip,.7z,.srt,.ass,.ssa"
+            disabled={disabled}
+            onChange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (f)
+                void read(async () => ({
+                  source: "upload",
+                  filename: f.name,
+                  content_base64: await file64(f),
+                }));
+            }}
+          />
+        </label>
+      )}
+      <Notice>{action.message || notice}</Notice>
+      {draft && (
+        <Review
+          key={draft.id + "-" + draft.confirmed + "-" + generation}
+          draft={draft}
+          busy={disabled}
+          confirm={(choices, overrides) =>
+            action.run(async () => {
+              const result = await api(base + "/confirm", "POST", {
+                id: draft.id,
+                choices,
+                overrides,
+              });
+              setDraft({
+                ...draft,
+                confirmed: true,
+                rows: draft.rows.map((r: Data) => ({
+                  ...r,
+                  selected: choices[r.key] || "",
+                })),
+              });
+              setNotice("已确认 " + result.confirmed + " 集字幕匹配");
+              onChange();
+            })
+          }
+        />
+      )}
+    </section>
+  );
+}

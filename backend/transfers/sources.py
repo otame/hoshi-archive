@@ -1,0 +1,436 @@
+import hashlib
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+from xml.etree import ElementTree
+
+from ..release_groups import credited_groups
+from ..settings import proxy_address
+from .torrents import TransferError, magnet_payload
+from .transport import Http, base_url, origin
+
+BASES = {"nyaa": "https://nyaa.si", "dmhy": "https://share.dmhy.org"}
+SOURCES = (*BASES, "u2")
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def integer(value):
+    try:
+        return int(str(value).replace(",", ""))
+    except (ValueError, TypeError):
+        return None
+
+
+def size_bytes(value):
+    if value is None:
+        return None
+    match = re.fullmatch(r"\s*([\d.]+)\s*([kmgt]?)(i?)(?:b)?\s*", str(value), re.I)
+    if not match:
+        return None
+    try:
+        return int(
+            float(match[1])
+            * (1024 if match[3] else 1000)
+            ** ("kmgt".find(match[2].lower()) + 1 if match[2] else 0)
+        )
+    except (ValueError, OverflowError):
+        return None
+
+
+def timestamp(text):
+    if not text:
+        return None
+    try:
+        date = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        try:
+            date = datetime.fromisoformat(text.strip().replace("/", "-"))
+        except (TypeError, ValueError):
+            return None
+    return date.replace(tzinfo=date.tzinfo or timezone.utc).isoformat()
+
+
+def classify(title):
+    title = title.replace("_", " ")
+    blu_ray = re.search(r"(?<![a-z\d])(?:BD|Blu[- .]?ray)(?![a-z\d])", title, re.I)
+    if re.search(r"BD(?:MV|[- .]?ISO)|Blu[- ]?ray\s*ISO|原[盤盘]", title, re.I) or (
+        blu_ray and re.search(r"\bISO\b", title, re.I)
+    ):
+        return "disc"
+    if re.search(r"WEB[- .]?(?:DL|Rip)|TVRip", title, re.I):
+        return "web"
+    if (blu_ray and re.search(r"\bRemux\b", title, re.I)) or re.search(
+        r"(?:BD|Blu[- ]?ray)Remux|Remux(?:BD|Blu[- ]?ray)", title, re.I
+    ):
+        return "remux"
+    if re.search(r"BD[- .]?Rip|Blu[- ]?ray[- .]?Rip|[\[【(]BD(?:\s|\])", title, re.I):
+        return "bdrip"
+    if blu_ray and re.search(
+        r"\d{3,4}[pi]|\d{3,4}x\d{3,4}|\b(?:AV1|HEVC|[xh]\.?26[45]|Hi10P)\b", title, re.I
+    ):
+        return "bdrip"
+    return "unknown"
+
+
+def safe_link(source, url, config, *, detail=False):
+    if not url:
+        return ""
+    if source == "u2":
+        try:
+            # Details can carry private tracker tokens. Expose only the origin label.
+            return (
+                ""
+                if detail or origin(url) != origin(base_url(config.get("prowlarr_url")))
+                else url
+            )
+        except (ValueError, TransferError):
+            return ""
+    if not detail and url.startswith("magnet:?"):
+        return url
+    url = urljoin(BASES[source], url)
+    p = urlsplit(url)
+    allowed = (
+        {"nyaa.si", "www.nyaa.si"}
+        if source == "nyaa"
+        else {"share.dmhy.org", "www.dmhy.org", "dmhy.org"}
+    )
+    if (
+        p.scheme not in ("http", "https")
+        or p.hostname not in allowed
+        or p.username
+        or p.password
+        or p.port not in (None, 80, 443)
+    ):
+        return ""
+    if detail and p.query:
+        return p._replace(query="", fragment="").geturl()
+    return url
+
+
+def make_item(
+    source,
+    title,
+    detail,
+    download,
+    infohash="",
+    size=None,
+    seeds=None,
+    published=None,
+    config=None,
+):
+    config = config or {}
+    detail = safe_link(source, detail, config, detail=True)
+    download = safe_link(source, download, config)
+    if not download or not title.strip():
+        return None
+    if download.startswith("magnet:"):
+        try:
+            infohash = magnet_payload(download).hashes[0]
+        except TransferError:
+            return None
+    infohash = (infohash or "").lower()
+    if not re.fullmatch(r"[a-f\d]{40}|[a-f\d]{64}", infohash):
+        infohash = ""
+    origin_id = digest(source + "|" + (detail or download))
+    identity = "p:" + infohash if infohash and source != "u2" else "o:" + origin_id
+    groups = credited_groups(title)
+    resolution = re.search(r"(?<!\d)(2160|1080|720|480)[pPiI]", title)
+    span = re.search(
+        r"(?i)(?:\[|\bE)(\d{1,3})\s*[-~～]\s*(?:E)?(\d{1,3})(?:\]|\b)", title
+    )
+    coverage = (str(int(span[1])) + "–" + str(int(span[2]))) if span else None
+    return {
+        "id": digest(identity),
+        "title": title.strip(),
+        "type": classify(title),
+        "group": " / ".join(groups) or None,
+        "groups": groups,
+        "resolution": resolution[0].lower() if resolution else None,
+        "size_bytes": size,
+        "seeders": seeds,
+        "published": published,
+        "coverage": coverage,
+        "codec": next(
+            (
+                x
+                for x in ("AV1", "HEVC", "AVC", "x265", "x264")
+                if x.lower() in title.lower()
+            ),
+            None,
+        ),
+        "bit_depth": 10 if re.search(r"10[- ]?bit|Hi10P", title, re.I) else None,
+        "coverage_verified": False,
+        "origins": [
+            {
+                "id": origin_id,
+                "source": source,
+                "detail_url": detail,
+                "_download": download,
+                "_hash": infohash,
+            }
+        ],
+        "sources": [source],
+    }
+
+
+def parse_feed(body, source, config):
+    try:
+        if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
+            raise ValueError
+        root = ElementTree.fromstring(body)
+        if local(root.tag) != "rss" or root.find("channel") is None:
+            raise ValueError
+    except (ElementTree.ParseError, ValueError):
+        raise TransferError("PARSE_FAILED", "无法识别来源的 RSS 内容", 502) from None
+    result = []
+    for item in root.findall("./channel/item"):
+        tags = {local(i.tag): (i.text or "").strip() for i in item}
+        attrs = {
+            i.get("name"): i.get("value", "") for i in item if local(i.tag) == "attr"
+        }
+        enc = item.find("enclosure")
+        links = [
+            enc.get("url") if enc is not None else "",
+            attrs.get("magneturl"),
+            tags.get("link"),
+        ]
+        download = next(
+            (
+                u
+                for u in links
+                if u and (source == "u2" or u.startswith("magnet:") or ".torrent" in u)
+            ),
+            "",
+        )
+        details = tags.get("comments") or tags.get("guid") or tags.get("link")
+        rec = make_item(
+            source,
+            tags.get("title", ""),
+            details,
+            download,
+            tags.get("infohash") or attrs.get("infohash"),
+            size_bytes(
+                tags.get("size") or (enc.get("length") if enc is not None else None)
+            ),
+            integer(tags.get("seeders") or attrs.get("seeders")),
+            timestamp(tags.get("pubdate")),
+            config,
+        )
+        if rec:
+            result.append(rec)
+    return result
+
+
+class SearchTable(HTMLParser):
+    """Record links and text from result rows in the two public search formats."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.row = self.cell = self.anchor = None
+        self.next = False
+        self.has_table = False
+        self.has_results = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "table":
+            self.has_table = True
+            self.has_results |= (
+                a.get("id") == "topic_list"
+                or "torrent-list" in a.get("class", "").split()
+            )
+        if tag == "tr":
+            self.row = []
+        if tag == "td" and self.row is not None:
+            self.cell = {"text": "", "links": []}
+            self.row.append(self.cell)
+        if tag == "a":
+            self.anchor = {
+                "href": a.get("href", ""),
+                "text": "",
+                "title": a.get("title", ""),
+            }
+            if self.cell is not None:
+                self.cell["links"].append(self.anchor)
+            if "next" in a.get("rel", "").split():
+                self.next = True
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell["text"] += data
+        if self.anchor is not None:
+            self.anchor["text"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "tr" and self.row:
+            self.rows.append(self.row)
+            self.row = None
+        if tag == "td":
+            self.cell = None
+        if tag == "a" and self.anchor:
+            if self.anchor["text"].strip() in (
+                "›",
+                "下頁",
+                "下一頁",
+                "下一页",
+                "下页",
+                "下一頁 →",
+                "Next",
+            ):
+                self.next = True
+            self.anchor = None
+
+
+def parse_history(body, source, config):
+    page = SearchTable()
+    page.feed(body.decode("utf-8", "replace"))
+    if not page.has_results:
+        raise TransferError("PARSE_FAILED", "无法识别来源的历史搜索页面", 502)
+    items = []
+    for row in page.rows:
+        links = [x for cell in row for x in cell["links"]]
+        details = [
+            x
+            for x in links
+            if re.search(r"/view/\d+|/topics?/view/", x["href"])
+            and "#" not in x["href"]
+        ]
+        magnet = next((x["href"] for x in links if x["href"].startswith("magnet:")), "")
+        torrent = next((x["href"] for x in links if ".torrent" in x["href"]), "")
+        if details and (magnet or torrent):
+            link = max(details, key=lambda x: len(x["text"].strip()))
+            size = next(
+                (
+                    size_bytes(x["text"])
+                    for x in row
+                    if re.fullmatch(r"\s*[\d.]+\s*[kmgt]i?b\s*", x["text"], re.I)
+                ),
+                None,
+            )
+            seeds_at = 5
+            seeds = (
+                integer(row[seeds_at]["text"].strip()) if len(row) > seeds_at else None
+            )
+            date_cell = 4 if source == "nyaa" else 0
+            date_text = row[date_cell]["text"].strip() if len(row) > date_cell else ""
+            rec = make_item(
+                source,
+                link["text"].strip() or link["title"],
+                link["href"],
+                magnet or torrent,
+                size=size,
+                seeds=seeds,
+                published=timestamp(date_text),
+                config=config,
+            )
+            if rec:
+                items.append(rec)
+    return items, page.next
+
+
+def source_http(source, config):
+    proxy = ""
+    if source in BASES and source in config.get("proxy_services", []):
+        proxy = proxy_address(config)
+    return Http(direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12))
+
+
+def public_page(http, source, config, url, params):
+    try:
+        return http.get(url, params=params)
+    except TransferError as exc:
+        name = "Nyaa" if source == "nyaa" else "动漫花园"
+        if exc.code in {"UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE"}:
+            proxy = source in config.get("proxy_services", []) and proxy_address(config)
+            route = (
+                "已使用代理，请检查代理连通性"
+                if proxy
+                else "正在直连，可在“设置 → 网络代理”中为此来源启用代理"
+            )
+            reason = "请求超时" if exc.code == "UPSTREAM_TIMEOUT" else "连接失败"
+            message = f"{name} {reason}。{route}"
+        elif exc.code == "AUTH_REQUIRED":
+            message = f"{name} 拒绝本次公开请求，请检查来源的访问限制或代理出口"
+        else:
+            message = f"{name}：{exc.message}"
+        raise TransferError(exc.code, message, exc.status) from None
+
+
+def query_source(source, query, config, page=0):
+    http = source_http(source, config)
+    if source == "u2":
+        url, key, index = (
+            config.get("prowlarr_url"),
+            config.get("prowlarr_key"),
+            str(config.get("u2_indexer") or ""),
+        )
+        if not url or not key or not index.isdecimal():
+            raise TransferError(
+                "CONFIG_REQUIRED", "请配置 Prowlarr 和 U2 索引器，也可以上传原始种子"
+            )
+        api = base_url(url) + "/" + index + "/api"
+        body = http.get(
+            api,
+            params={"t": "search", "q": query, "limit": 100, "offset": page * 100},
+            headers={"X-Api-Key": key},
+        )
+        if b"<error " in body[:2048].lower():
+            raise TransferError(
+                "INDEXER_ERROR", "U2 搜索失败，请在 Prowlarr 检查索引器及登录状态", 502
+            )
+        items = parse_feed(body, source, config)
+        return items, len(items) >= 100
+    if page == 0:
+        if source == "nyaa":
+            url, params = BASES[source] + "/", {"page": "rss", "q": query, "c": "1_0"}
+        else:
+            url, params = BASES[source] + "/topics/rss/rss.xml", {"keyword": query}
+        return parse_feed(
+            public_page(http, source, config, url, params), source, config
+        ), True
+    if source == "nyaa":
+        url, params = BASES[source] + "/", {"q": query, "c": "1_0", "p": page}
+    else:
+        url, params = (
+            BASES[source] + "/topics/list/page/" + str(page),
+            {"keyword": query},
+        )
+    return parse_history(public_page(http, source, config, url, params), source, config)
+
+
+def merge_items(items):
+    merged = {}
+    for i in items:
+        # Re-read earlier saved searches, which stored only the first bracket.
+        groups = i.get("groups") or credited_groups(i["title"])
+        previous = merged.get(i["id"])
+        if not previous:
+            merged[i["id"]] = {
+                **i,
+                "type": classify(i["title"]) if i["type"] == "unknown" else i["type"],
+                "groups": list(groups),
+                "group": " / ".join(groups) or None,
+                "origins": list(i["origins"]),
+                "sources": list(i["sources"]),
+            }
+            continue
+        previous["groups"] = list(dict.fromkeys([*previous["groups"], *groups]))
+        previous["group"] = " / ".join(previous["groups"]) or None
+        existing = {x["id"] for x in previous["origins"]}
+        previous["origins"].extend(x for x in i["origins"] if x["id"] not in existing)
+        previous["sources"] = sorted(set(previous["sources"] + i["sources"]))
+        known = [
+            x for x in (previous.get("seeders"), i.get("seeders")) if x is not None
+        ]
+        previous["seeders"] = max(known) if known else None
+    return list(merged.values())

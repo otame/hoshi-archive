@@ -1,0 +1,216 @@
+"""Associate a torrent's subtitle files to its videos and plan Plex companion assets."""
+
+from collections import defaultdict
+from pathlib import Path, PurePosixPath
+import re
+import unicodedata
+
+from .core import (
+    MediaError,
+    classify,
+    clean_segment,
+    confined,
+    plex_path,
+    source_keys,
+    stamp,
+    token,
+)
+from ..bd_structure import seasons_in
+
+
+SIDECARS = {".ass", ".ssa", ".srt", ".vtt", ".smi", ".sup", ".idx", ".sub"}
+
+
+def same_video_name(name, video):
+    value, stem = Path(name).stem.casefold(), video.stem.casefold()
+    return value == stem or value.startswith(stem + ".")
+
+
+def association(label, videos, collection, *, release=""):
+    """Use only the videos in this transfer, with explicit season/episode scope."""
+    rel = PurePosixPath(label.replace("\\", "/"))
+    season_hints = [hints for part in rel.parts if (hints := seasons_in(part))]
+    seasons = set.intersection(*season_hints) if season_hints else set()
+    if season_hints and not seasons:
+        return None
+    include_specials = any(t.get("season") == 0 for t in collection["targets"])
+    subtitle_as_video = str(rel.with_suffix(".mkv"))
+    is_extra = (
+        classify(subtitle_as_video, season=0 if include_specials else None) == "extra"
+    )
+    special_only = (
+        include_specials and not is_extra and classify(subtitle_as_video) == "extra"
+    )
+    candidates = [
+        (path, key, name)
+        for path, key, name in videos
+        if (key is None) == is_extra
+        and (not special_only or key and key.startswith("S00"))
+        and (
+            not seasons
+            or (key is None and extra_season(collection, name, release) in seasons)
+            or (
+                key is None
+                and len(seasons) > 1
+                and PurePosixPath(name).parent == rel.parent
+            )
+            or key == "movie"
+            or (key is not None and int(key[1:].split("E")[0]) in seasons)
+        )
+    ]
+    exact = {
+        path
+        for path, _, name in candidates
+        if same_video_name(rel.name, PurePosixPath(name))
+    }
+    if len(exact) > 1:
+        neighbors = {
+            path
+            for path, _, name in candidates
+            if path in exact and PurePosixPath(name).parent == rel.parent
+        }
+        exact = neighbors or exact
+    if exact:
+        return next(iter(exact)) if len(exact) == 1 else None
+    if is_extra:
+        return None
+    keys, _ = source_keys(rel, collection, release=release)
+    options = {path for path, key, _ in candidates if key in keys}
+    return next(iter(options)) if len(options) == 1 else None
+
+
+def indexed_subtitles(assets, found, roots, collection):
+    videos = defaultdict(list)
+    include_specials = any(t.get("season") == 0 for t in collection["targets"])
+    for key, items in found.items():
+        for item in items:
+            videos[item["asset"].get("transfer_id")].append(
+                (item["path"], key, item["relative"])
+            )
+    for a in assets:
+        rel = a.get("relative") or Path(a["path"]).name
+        if classify(rel, season=0 if include_specials else None) == "extra":
+            videos[a.get("transfer_id")].append((Path(a["path"]), None, rel))
+    assigned = defaultdict(dict)
+    for a in assets:
+        path = Path(a["path"])
+        if path.suffix.lower() not in SIDECARS or not a.get("complete", True):
+            continue
+        rel = a.get("relative") or path.name
+        dest = association(
+            rel, videos[a.get("transfer_id")], collection, release=a.get("release", "")
+        )
+        if dest is not None:
+            try:
+                path = confined(path, roots)
+            except MediaError:
+                continue
+            if path.is_file() and (
+                a.get("size") is None or path.stat().st_size == a["size"]
+            ):
+                assigned[dest][path] = rel
+    return assigned, videos
+
+
+def file_operation(key, kind, src, dst):
+    return dict(
+        key=key, kind=kind, source=str(src), destination=str(dst), stamp=stamp(src)
+    )
+
+
+def sidecar_files(dest, key, options, chosen, kind="subtitle"):
+    """Keep the preferred legacy .zh path and give every additional language its own file."""
+    source = [
+        o
+        for o in options
+        if o.get("path")
+        and o.get("source") in {"sidecar", "bundled"}
+        and not o.get("needs_assignment")
+        and o.get("trusted")
+    ]
+    if chosen and chosen.get("path"):
+        source.insert(0, chosen)
+    seen, taken = set(), set()
+    files = []
+    for item in source:
+        path = Path(item["path"])
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        lang = item.get("language", "und")
+        label = item.get("label", "")
+        code = {"zh-Hans": "zh", "zh-Hant": "chi", "zh": "zho"}.get(lang, lang)
+        if chosen and item["id"] == chosen["id"] and lang.startswith("zh"):
+            code = "zh"
+        label_type = ".forced" if re.search(r"forced|强制|強制", label, re.I) else ""
+        if not label_type and re.search(r"\b(SDH|CC)\b", label, re.I):
+            label_type = ".sdh"
+        end = f".{code}{label_type}{path.suffix.lower()}"
+        side = dest.with_name(dest.stem + end)
+        if side in taken:
+            side = dest.parent / "Subs" / side.name
+        if side in taken:
+            # Additional same-language editions still belong to this episode.
+            side = (
+                dest.parent
+                / "Subtitles"
+                / (dest.stem + "." + token(item["id"])[:8] + end)
+            )
+        taken.add(side)
+        files.append(file_operation(key, kind, path, side))
+    return files
+
+
+def extra_season(collection, relative="", release="", transfer_seasons=None):
+    """Return a proven target season, including zero; shared extras have no season."""
+    if collection["work"]["kind"] != "tv":
+        return None
+    selected = {
+        t["season"] for t in collection["targets"] if t.get("season") is not None
+    }
+    parts = PurePosixPath(str(relative).replace("\\", "/")).parts
+    scopes = [
+        hints
+        for part in (*parts, release or "")
+        if (hints := seasons_in(unicodedata.normalize("NFKC", part)))
+    ]
+    # An S01-S02 pack with one selected season still contains show-level extras.
+    possible = set.intersection(*scopes) if scopes else (transfer_seasons or selected)
+    if len(possible) == 1:
+        season = next(iter(possible))
+        if season in selected:
+            return season
+    return None
+
+
+def other_folder(root, collection, season):
+    targets = collection["targets"]
+    if not targets:
+        raise MediaError("TARGET_OUTSIDE", "下载单没有目标剧集")
+    sample = plex_path(root, collection["work"], targets[:1], ".mkv")
+    if collection["work"]["kind"] == "movie":
+        return sample.parent / "Other"
+    show = sample.parent.parent
+    return (show / f"S{season:02d}" if season is not None else show) / "Other"
+
+
+def colliding_extra_path(destination, season, source):
+    label = f"S{season:02d}" if season is not None else "Extra"
+    return destination.with_name(
+        f"{destination.stem} - {label}-{token(str(source))[:10]}{destination.suffix}"
+    )
+
+
+def extra_destination(folder, season, rel, source, owners, previous):
+    if source in previous:
+        return previous[source]
+    path = PurePosixPath(rel.replace("\\", "/"))
+    dest = folder / (clean_segment(path.stem) + path.suffix.lower())
+    stem = dest.stem.casefold()
+    if stem in owners and owners[stem] != source:
+        dest = colliding_extra_path(dest, season, source)
+        stem = dest.stem.casefold()
+        if stem in owners and owners[stem] != source:
+            raise MediaError("TARGET_CONFLICT", "特典的备用名称已被其他文件占用")
+    owners[stem] = source
+    return dest

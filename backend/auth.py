@@ -1,0 +1,332 @@
+"""LAN administrator authentication and revocable browser sessions."""
+
+import base64
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+from collections import deque
+from urllib.parse import urlsplit
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+COOKIE = "hoshi_session"
+SESSION_SECONDS = 7 * 24 * 60 * 60
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+PASSWORD_ITERATIONS = 600_000
+LIMIT_WINDOW = 60
+
+
+def _json(data, status=200, headers=None):
+    return JSONResponse(
+        data, status, headers={"Cache-Control": "no-store", **(headers or {})}
+    )
+
+
+def _foreign_write(request):
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return False
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        return True
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        return not (
+            parsed.scheme == request.url.scheme
+            and parsed.netloc.lower() == request.url.netloc.lower()
+        )
+    except ValueError:
+        return True
+
+
+class AttemptLimit(Exception):
+    def response(self):
+        return _json(
+            {"detail": "密码尝试次数过多，请在一分钟后重试"},
+            429,
+            {"Retry-After": str(LIMIT_WINDOW)},
+        )
+
+
+async def _password_body(request):
+    # Keep FastAPI validation errors from echoing a malformed credential payload.
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+class AdminSessions:
+    def __init__(self, store, password):
+        self.store = store
+        self.bootstrap = password.encode()
+        self.attempts = deque()
+        self.lock = threading.Lock()
+
+    def credential(self):
+        return self.store.one(
+            "SELECT salt,iterations,verifier FROM admin_password WHERE id=1"
+        )
+
+    def verify(self, request, secret, credential):
+        peer = request.client.host if request.client else ""
+        with self.lock:
+            now = time.monotonic()
+            while self.attempts and self.attempts[0][0] <= now - LIMIT_WINDOW:
+                self.attempts.popleft()
+            if (
+                len(self.attempts) >= 1024
+                or sum(item[1] == peer for item in self.attempts) >= 8
+            ):
+                raise AttemptLimit()
+            ticket = (now, peer, object())
+            self.attempts.append(ticket)
+        valid = False
+        if secret is not None:
+            if credential is None:
+                valid = bool(self.bootstrap) and hmac.compare_digest(
+                    secret, self.bootstrap
+                )
+            else:
+                digest = hashlib.pbkdf2_hmac(
+                    "sha256", secret, credential["salt"], credential["iterations"]
+                )
+                valid = hmac.compare_digest(digest, credential["verifier"])
+        if valid:
+            with self.lock:
+                if ticket in self.attempts:
+                    self.attempts.remove(ticket)
+        return valid
+
+    def basic(self, request):
+        # An existing browser may still send credentials cached by a previous deployment.
+        if request.headers.get("X-Hoshi-Client") == "browser":
+            return False
+        scheme, _, encoded = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            credentials = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return False
+        name, sep, secret = credentials.partition(b":")
+        return self.verify(
+            request, secret if sep and name == b"admin" else None, self.credential()
+        )
+
+    def token_key(self, token, credential):
+        if token and len(token) == 43 and token.isascii():
+            key = self.bootstrap if credential is None else credential["verifier"]
+            return hmac.digest(key, token.encode("ascii"), "sha256").hex()
+        return ""
+
+    def active(self, request):
+        token = request.cookies.get(COOKIE)
+        if not token:
+            return False
+        key = self.token_key(token, self.credential())
+        return bool(
+            key
+            and self.store.one(
+                "SELECT 1 FROM browser_sessions WHERE token_key=? AND expires>?",
+                (key, time.time()),
+            )
+        )
+
+    def create(self, request, credential, replacement=None):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with self.store.tx() as run:
+            # Serialize credential changes and session issuance across app workers.
+            run("BEGIN IMMEDIATE")
+            latest = (
+                run("SELECT salt,iterations,verifier FROM admin_password WHERE id=1")
+                .mappings()
+                .first()
+            )
+            if latest != credential:
+                return _json(
+                    {"detail": "密码刚刚已更改，请重新登录"},
+                    401,
+                    {"X-Hoshi-Auth": "required"},
+                )
+            if replacement is not None:
+                run(
+                    "INSERT OR REPLACE INTO admin_password(id,salt,iterations,verifier) VALUES(1,?,?,?)",
+                    (
+                        replacement["salt"],
+                        replacement["iterations"],
+                        replacement["verifier"],
+                    ),
+                )
+                run("DELETE FROM browser_sessions")
+                credential = replacement
+            else:
+                run(
+                    "DELETE FROM browser_sessions WHERE expires<=? OR token_key=?",
+                    (now, self.token_key(request.cookies.get(COOKIE), credential)),
+                )
+            run(
+                "INSERT INTO browser_sessions(token_key,expires) VALUES(?,?)",
+                (self.token_key(token, credential), now + SESSION_SECONDS),
+            )
+        response = _json({"authenticated": True, "required": True})
+        response.set_cookie(
+            COOKIE,
+            token,
+            max_age=SESSION_SECONDS,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+            path="/",
+        )
+        return response
+
+
+def install_auth(app, store, password, published_bind):
+    sessions = AdminSessions(store, password)
+    required = bool(password) or sessions.credential() is not None
+    if published_bind and published_bind not in LOCAL_HOSTS and not required:
+        raise ValueError("局域网监听需要设置 ANIMEBD_ADMIN_PASSWORD")
+
+    @app.exception_handler(AttemptLimit)
+    async def limited(_, exc):
+        return exc.response()
+
+    @app.middleware("http")
+    async def local_access(request: Request, next_handler):
+        if _foreign_write(request):
+            return _json({"detail": "请从本应用页面提交操作"}, 403)
+        path = request.url.path
+        if not required:
+            peer = request.client.host if request.client else ""
+            # A loopback-published Compose port arrives here from the container bridge.
+            trusted = (
+                peer in LOCAL_HOSTS | {"testclient"} or published_bind in LOCAL_HOSTS
+            )
+            if not trusted or request.url.hostname not in LOCAL_HOSTS | {"testserver"}:
+                return _json({"detail": "局域网访问需要先设置管理员密码"}, 403)
+        elif not (
+            (
+                request.method in {"GET", "HEAD"}
+                and (
+                    path
+                    in {
+                        "/",
+                        "/index.html",
+                        "/favicon.ico",
+                        "/api/auth/wallpapers",
+                        "/healthz",
+                        "/tls/ca.crt",
+                    }
+                    or path.startswith(("/assets/", "/art/"))
+                )
+            )
+            or path in {"/api/auth/session", "/api/auth/login", "/api/auth/logout"}
+            or await run_in_threadpool(sessions.active, request)
+        ):
+            try:
+                basic = await run_in_threadpool(sessions.basic, request)
+            except AttemptLimit as exc:
+                return exc.response()
+            if not basic:
+                return _json(
+                    {"detail": "请先登录星轨片库"},
+                    401,
+                    {"X-Hoshi-Auth": "required"},
+                )
+        response = await next_handler(request)
+        if required and path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/auth/session")
+    def session(request: Request):
+        return _json(
+            {
+                "required": required,
+                "authenticated": not required or sessions.active(request),
+            }
+        )
+
+    @app.post("/api/auth/login")
+    async def login(request: Request):
+        if not required:
+            return _json({"authenticated": True, "required": False})
+        body = await _password_body(request)
+        name, secret = body.get("username"), body.get("password")
+        candidate = (
+            secret.encode("utf-8", errors="surrogatepass")
+            if name == "admin" and isinstance(secret, str)
+            else None
+        )
+        credential = await run_in_threadpool(sessions.credential)
+        if not await run_in_threadpool(sessions.verify, request, candidate, credential):
+            return _json({"detail": "用户名或密码不正确"}, 401)
+        return await run_in_threadpool(sessions.create, request, credential)
+
+    @app.post("/api/auth/password")
+    async def change_password(request: Request):
+        if not required:
+            return _json({"detail": "请先在容器中配置初始管理员密码"}, 409)
+        body = await _password_body(request)
+        current, new, confirm = (
+            body.get(key)
+            for key in ("current_password", "new_password", "confirm_password")
+        )
+        if not isinstance(current, str) or not current:
+            return _json({"detail": "请输入当前密码"}, 422)
+        if not isinstance(new, str) or not 8 <= len(new) <= 128:
+            return _json({"detail": "新密码须为 8 至 128 个字符"}, 422)
+        if new != confirm:
+            return _json({"detail": "两次输入的新密码不一致"}, 422)
+        if new == current:
+            return _json({"detail": "请使用不同于当前密码的新密码"}, 422)
+        credential = await run_in_threadpool(sessions.credential)
+        if not await run_in_threadpool(
+            sessions.verify,
+            request,
+            current.encode("utf-8", "surrogatepass"),
+            credential,
+        ):
+            return _json({"detail": "当前密码不正确"}, 400)
+        salt = secrets.token_bytes(16)
+        verifier = await run_in_threadpool(
+            hashlib.pbkdf2_hmac,
+            "sha256",
+            new.encode("utf-8", "surrogatepass"),
+            salt,
+            PASSWORD_ITERATIONS,
+        )
+        return await run_in_threadpool(
+            sessions.create,
+            request,
+            credential,
+            {
+                "salt": salt,
+                "iterations": PASSWORD_ITERATIONS,
+                "verifier": verifier,
+            },
+        )
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request):
+        key = sessions.token_key(request.cookies.get(COOKIE), sessions.credential())
+        if key:
+            with store.tx() as run:
+                run("DELETE FROM browser_sessions WHERE token_key=?", (key,))
+        response = _json({"authenticated": not required, "required": required})
+        response.delete_cookie(
+            COOKIE,
+            path="/",
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+        )
+        return response

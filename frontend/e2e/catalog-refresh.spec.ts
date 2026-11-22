@@ -1,0 +1,63 @@
+import { expect, test } from "@playwright/test";
+
+test("自动更新计划可保存，点击立即更新会发布并保留结果", async ({ page }) => {
+  await page.goto("/#/settings");
+  await page.getByRole("button", { name: "海报墙更新" }).click();
+  const days = page.getByRole("spinbutton", { name: "更新间隔（天）" });
+  await expect(days).toHaveValue("7");
+  await days.fill("3");
+  await page.getByRole("button", { name: "保存间隔" }).click();
+  const run = page.getByRole("button", { name: "立即更新", exact: true });
+  await run.click();
+  await expect(page.getByText(/上次更新完成于/)).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "海报墙更新" }).click();
+  await expect(days).toHaveValue("3");
+  await expect(page.getByText(/上次更新完成于/)).toBeVisible();
+});
+
+test("普通页根据实际列数填满末行，最后一页只显示剩余条目", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const data = Array.from({ length: 61 }, (_, i) => ({
+    subject_id: i + 1,
+    title: `演示 ${i + 1}`,
+    type: "TV",
+    date: "2026-10-01",
+    votes: 0,
+  }));
+  await page.route("**/api/discovery?**", async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const size = Number(q.get("limit")),
+      current = Number(q.get("page"));
+    await route.fulfill({
+      json: {
+        items: data.slice((current - 1) * size, current * size),
+        total: data.length,
+        page: current,
+        total_pages: Math.ceil(data.length / size),
+        complete: true,
+        status: "ready",
+      },
+    });
+  });
+  await page.goto("/#/wall");
+  const cards = page.locator(".wall-posters .poster");
+  await expect(cards.first()).toBeVisible();
+  const columns = await cards
+    .first()
+    .evaluate(
+      (el) =>
+        getComputedStyle(el.parentElement!).gridTemplateColumns.split(/\s+/)
+          .length,
+    );
+  expect(columns).toBe(7);
+  const size = Math.ceil(24 / columns) * columns;
+  await expect(cards).toHaveCount(size);
+  const next = page.getByRole("button", { name: "下一页" });
+  await next.click();
+  await expect(cards.first()).toHaveAttribute("title", `演示 ${size + 1}`);
+  await expect(cards).toHaveCount(size);
+  await page.getByRole("button", { name: "最后一页" }).click();
+  await expect(cards).toHaveCount(data.length % size);
+  await expect(cards.last()).toHaveAttribute("title", "演示 61");
+});

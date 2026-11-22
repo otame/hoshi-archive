@@ -1,0 +1,20 @@
+services:
+  archive:
+    build: .
+    ports:
+      - "${ANIMEBD_BIND:-127.0.0.1}:${ANIMEBD_PORT:-8787}:8787"
+    environment:
+      ANIMEBD_BIND: ${ANIMEBD_BIND:-127.0.0.1}
+      ANIMEBD_MODE: ${ANIMEBD_MODE:-demo}
+      ANIMEBD_ADMIN_PASSWORD: ${ANIMEBD_ADMIN_PASSWORD:-}
+      ANIMEBD_BANGUMI_PROXY: ${ANIMEBD_BANGUMI_PROXY:-}
+      ANIMEBD_STATE: /state
+      ANIMEBD_MEDIA_DIR: /data
+      ANIMEBD_TLS_CERTFILE: ${ANIMEBD_TLS_CERTFILE:-}
+      ANIMEBD_TLS_KEYFILE: ${ANIMEBD_TLS_KEYFILE:-}
+      ANIMEBD_TLS_CA_CERTFILE: ${ANIMEBD_TLS_CA_CERTFILE:-}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+    volumes:
+      - ${ANIMEBD_STATE_VOLUME:-./.state/container}:/state
+      - ${ANIMEBD_DATA_VOLUME:-./.state/media}:/data
+    restart: unless-stopped

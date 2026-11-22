@@ -1,0 +1,1018 @@
+"""Compute a side-effect-free library plan from individually mapped source files."""
+
+import os
+import re
+import unicodedata
+from collections import defaultdict
+from contextlib import nullcontext
+from functools import lru_cache
+from pathlib import Path
+
+from ..bd_structure import seasons_in
+from .episode_audio import indexed_audio
+from .mux_publish import mux_status
+from .core import (
+    MediaError,
+    VIDEO_SUFFIXES,
+    classify,
+    clean_segment,
+    confined,
+    film_matches,
+    infer_keys,
+    plex_path,
+    probe,
+    source_keys,
+    stamp,
+    token,
+)
+from .publish import (
+    _path_key,
+    _validate_destination,
+    library_root,
+    order_allowed,
+    plan_version,
+    same_content,
+    settings_stamp,
+    source_roots,
+)
+from .release_assets import (
+    SIDECARS,
+    association,
+    extra_destination,
+    extra_season,
+    file_operation,
+    indexed_subtitles,
+    other_folder,
+    same_video_name,
+    sidecar_files,
+)
+from .subtitles import (
+    LIMIT_FILE,
+    TEXT,
+    allowed,
+    database,
+    fits_episode,
+    import_subtitles,
+    inspect_text,
+    language,
+    pool,
+    purpose,
+)
+
+
+def issue(code, message, **context):
+    return {"code": code, "message": message, **context}
+
+
+@lru_cache(maxsize=1024)
+def _text_candidate(name, path, signature):
+    if signature[2] > LIMIT_FILE:
+        raise MediaError("SUBTITLE_LIMIT", "单个字幕超过大小限制")
+    return inspect_text(name, Path(path).read_bytes())
+
+
+def _embedded(streams):
+    options = []
+    for s in streams:
+        if s.get("codec_type") != "subtitle":
+            continue
+        tags = {k.lower(): str(v) for k, v in (s.get("tags") or {}).items()}
+        title = tags.get("title", "")
+        lang = language(title)
+        if lang == "und":
+            lang = language(
+                tags.get("language_ietf")
+                or tags.get("language-ietf")
+                or tags.get("language", "")
+            )
+        kind = (
+            "partial" if (s.get("disposition") or {}).get("forced") else purpose(title)
+        )
+        if kind == "unknown" and lang in ("zh-Hans", "zh-Hant"):
+            kind = "dialogue"
+        idx = str(s.get("index", ""))
+        options.append(
+            {
+                "id": "track:" + idx,
+                "source": "embedded",
+                "label": title or f"内封轨 {idx}",
+                "language": lang,
+                "purpose": kind,
+                "trusted": True,
+                "format": s.get("codec_name"),
+                "bitmap": s.get("codec_name")
+                in {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"},
+            }
+        )
+    return options
+
+
+def _nearby(path, roots, indexed=None, published_db=None):
+    entries = dict(indexed or {})
+    for folder in [path.parent, path.parent / "Subs", path.parent / "Subtitles"]:
+        if not folder.is_dir() or not any(
+            folder.resolve().is_relative_to(Path(r).resolve()) for r in roots if r
+        ):
+            continue
+        for entry in folder.iterdir():
+            if entry.suffix.lower() not in SIDECARS:
+                continue
+            if not same_video_name(entry.name, path):
+                continue
+            entry = confined(entry, roots)
+            entries.setdefault(entry, entry.name)
+    for entry, label in sorted(entries.items()):
+        if not entry.is_file():
+            continue
+        if published_db:
+            record = published_db.execute(
+                "SELECT source FROM writes WHERE dest=? AND phase='done'",
+                (_path_key(entry),),
+            ).fetchone()
+            if record and Path(record["source"]) != entry:
+                label = "/".join(Path(record["source"]).parts[-2:])
+        item = {"language": language(label), "purpose": purpose(label)}
+        ext = entry.suffix.lower()
+        if ext in TEXT:
+            try:
+                item.update(_text_candidate(label, str(entry), tuple(stamp(entry))))
+            except MediaError as exc:
+                item["invalid"] = exc.message
+        else:
+            with entry.open("rb") as stream:
+                head = stream.read(16384)
+            if ext in {".idx", ".sub", ".sup"}:
+                item["bitmap"] = True
+                if (
+                    ext in {".idx", ".sub"}
+                    and not entry.with_suffix(
+                        ".sub" if ext == ".idx" else ".idx"
+                    ).is_file()
+                ):
+                    item["invalid"] = "缺少配套的 VobSub 文件"
+            if not head or ext == ".sup" and not head.startswith(b"PG"):
+                item["invalid"] = "字幕格式不符或文件为空"
+            elif ext == ".vtt" and not head.lstrip(b"\xef\xbb\xbf").startswith(
+                b"WEBVTT"
+            ):
+                item["invalid"] = "WebVTT 字幕缺少文件头"
+        for part in reversed(Path(label.replace("\\", "/")).parts):
+            script = language(part)
+            if script != "und":
+                item["language"] = script
+                break
+        if item["purpose"] == "unknown" and (
+            item["language"] in ("zh-Hans", "zh-Hant") or item.get("dialogue_timeline")
+        ):
+            item["purpose"] = "dialogue"
+        yield {
+            **item,
+            "id": "sidecar:" + token(str(entry))[:20],
+            "source": "sidecar",
+            "label": label,
+            "path": str(entry),
+            "format": ext[1:],
+            "trusted": True,
+        }
+
+
+def _collect_candidates(
+    key,
+    path,
+    asset,
+    media,
+    loaded,
+    roots,
+    decisions,
+    collection,
+    indexed=None,
+    published_db=None,
+):
+    options = [
+        *_embedded(media["streams"]),
+        *_nearby(path, roots, indexed, published_db),
+    ]
+    seen = {o["id"] for o in options}
+    for original in loaded:
+        if original["source"] == "bundled" and "bundle_transfer" in original:
+            original = {**original, "trusted": True, "key": key}
+            if original["purpose"] == "unknown" and (
+                original["language"] in ("zh-Hans", "zh-Hant")
+                or original.get("dialogue_timeline")
+            ):
+                original["purpose"] = "dialogue"
+        reviewed = original.get("reviewed_for")
+        if reviewed and (
+            reviewed != key
+            or (decisions.get("subtitles") or {}).get(key) != original["id"]
+        ):
+            continue
+        bag_keys, _ = infer_keys(original["label"])
+        if reviewed:
+            bag_keys = [key]
+        number_hint = original.get("episode_hint")
+        if (
+            not bag_keys
+            and number_hint is not None
+            and collection["work"]["kind"] == "tv"
+            and collection["order"] == "aired"
+        ):
+            seasons = {
+                t.get("season")
+                for t in collection["targets"]
+                if t.get("season") not in (None, 0)
+            }
+            if len(seasons) == 1 and film_matches(
+                collection["work"], original["label"]
+            ):
+                # Scope candidate display to the matching episode. A number from
+                # the archive alone never proves that two BD editions are timed alike.
+                if key != f"S{next(iter(seasons)):02d}E{number_hint:02d}":
+                    continue
+        manual = original["id"] == (decisions.get("subtitles") or {}).get(key)
+        # Generic uploads are available for explicit assignment. Named episodes
+        # and candidates scoped by a remote lookup cannot bleed into other rows.
+        if (
+            original.get("key")
+            and original["key"] != key
+            or bag_keys
+            and key not in bag_keys
+        ):
+            continue
+        if original["id"] in seen:
+            continue
+        item = dict(original)
+        if item.get("remote_id"):
+            options = [o for o in options if o["id"] != item["remote_id"]]
+        elif any(o.get("remote_id") == item["id"] for o in options):
+            continue
+        basename = Path(item["label"]).name.casefold()
+        same_release = basename.startswith(path.stem.casefold() + ".")
+        group = re.match(r"\[([^\]]+)\]", path.stem)
+        publisher = str(item.get("attribution", ""))
+        explicit_release = group and bool(
+            re.search(
+                r"(?:适配|对应|匹配|timed\s+for)\s*[:：]?\s*"
+                + re.escape(group[1])
+                + r"(?:\s*版|\b)",
+                publisher,
+                re.I,
+            )
+        )
+        item["trusted"] = bool(
+            item.get("trusted")
+            or item.get("season_matched")
+            or same_release
+            or (bag_keys and explicit_release)
+        )
+        if not bag_keys and not item.get("key") and not same_release:
+            item["needs_assignment"] = not manual
+        options.append(item)
+        seen.add(item["id"])
+    try:
+        duration = float(media["format"].get("duration") or 0)
+    except (KeyError, ValueError):
+        duration = 0
+    for item in options:
+        if duration and item.get("end", 0) > duration + max(2, duration * 0.005):
+            item["invalid"] = "字幕时间轴超出视频"
+    return options
+
+
+def _select(options, key, decisions, policy):
+    selected = (decisions.get("subtitles") or {}).get(key)
+    if selected:
+        item = next(
+            (o for o in options if selected in (o["id"], o.get("remote_id"))), None
+        )
+        if (
+            item
+            and not item.get("invalid")
+            and item.get("purpose") != "partial"
+            and item.get("language") not in ("en", "ja")
+        ):
+            if not policy.get("text_only") or not item.get("bitmap"):
+                if (
+                    item.get("language") != "zh-Hant"
+                    or not policy.get("strict_simplified")
+                    and policy.get("allow_traditional", True)
+                ):
+                    return (
+                        item
+                        if item.get("path") or item["source"] == "embedded"
+                        else None
+                    )
+        # A previously chosen remote file may have expired. A suitable local
+        # dialogue track can still satisfy the collection's policy.
+        options = [
+            o for o in options if o["source"] in {"embedded", "sidecar", "bundled"}
+        ]
+    eligible = [
+        c
+        for c in options
+        if allowed(c, policy)
+        and c.get("trusted")
+        and not c.get("needs_assignment")
+        and (c.get("path") or c["source"] == "embedded")
+    ]
+
+    def rank(c):
+        origin = 0 if c["source"] in ("embedded", "sidecar", "bundled") else 1
+        return (
+            origin,
+            not c.get("preferred_pack"),
+            {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(c["language"], 3),
+            c.get("attachment_priority", 4000),
+        )
+
+    if eligible:
+        best = min(map(rank, eligible))
+        choices = [c for c in eligible if rank(c) == best]
+        if len(choices) == 1 or all(
+            c["source"] in ("sidecar", "embedded", "bundled") for c in choices
+        ):
+            return choices[0]
+    return None
+
+
+def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
+    found, issues, extras = defaultdict(list), [], []
+    roots = source_roots(data_dir, config)
+    include_specials = any(k.startswith("S00") for k in all_keys)
+    for a in assets:
+        rel = str(a.get("relative") or Path(a["path"]).name)
+        category = classify(rel, season=0 if include_specials else None)
+        if category != "video":
+            extras.append(
+                {"relative": rel, "type": category, "transfer_id": a.get("transfer_id")}
+            )
+            if category == "disc":
+                issues.append(issue("DISC_UNSUPPORTED", "原盘待处理", relative=rel))
+            if category == "auxiliary" and Path(rel).suffix.lower() in (".zip", ".7z"):
+                try:
+                    path = confined(a["path"], roots)
+                    if not path.is_file() or path.stat().st_size > 96 * 1024**2:
+                        continue
+                    from .network import _once
+
+                    result = _once(
+                        data_dir,
+                        collection,
+                        "bundle-v2:"
+                        + token([str(path), stamp(path), a.get("transfer_id")]),
+                        lambda: import_subtitles(
+                            data_dir,
+                            collection,
+                            path.name,
+                            path.read_bytes(),
+                            "bundled",
+                            {
+                                "bundle_label": rel,
+                                "bundle_transfer": a.get("transfer_id"),
+                            },
+                        ),
+                    )
+                    issues.extend(result["issues"])
+                except (MediaError, OSError):
+                    issues.append(
+                        issue("SUBTITLE_ARCHIVE", "同包字幕归档无法读取", relative=rel)
+                    )
+            continue
+        try:
+            path = confined(a["path"], roots)
+        except MediaError as exc:
+            issues.append(exc.issue(relative=rel))
+            continue
+        if (
+            not path.is_file()
+            or a.get("complete") is False
+            or a.get("size") is not None
+            and path.stat().st_size != a["size"]
+        ):
+            issues.append(issue("FILE_UNAVAILABLE", "等待下载文件就绪", relative=rel))
+            continue
+        manual_map = decisions.get("mappings") or {}
+        asset_id = str(a.get("transfer_id", "")) + ":" + rel
+        manual = asset_id in manual_map or rel in manual_map
+        if manual:
+            keys = manual_map.get(asset_id, manual_map.get(rel)) or []
+            if isinstance(keys, str):
+                keys = [keys]
+            if not keys:  # explicit ignore
+                continue
+            reason = "manual"
+        else:
+            keys, reason = source_keys(rel, collection, release=a.get("release", ""))
+            if keys and (
+                collection.get("order") == "dvd"
+                and a.get("order") != "dvd"
+                and not re.search(
+                    r"DVD[ ._-]*order", rel + " " + str(a.get("release", "")), re.I
+                )
+            ):
+                keys, reason = [], "MAPPING_REQUIRED"
+            if (
+                keys
+                and include_specials
+                and any(not k.startswith("S00") for k in keys)
+                and classify(rel) == "extra"
+            ):
+                keys, reason = [], "MAPPING_REQUIRED"
+        if not keys:
+            issues.append(
+                issue(
+                    reason
+                    if not keys and reason.startswith("MAPPING")
+                    else "MAPPING_REQUIRED",
+                    "请确认该文件的季集范围",
+                    relative=rel,
+                    asset_id=asset_id,
+                    suggested=keys,
+                )
+            )
+            continue
+        if not set(keys).issubset(all_keys):
+            if manual or len(keys) > 1:
+                issues.append(
+                    issue(
+                        "TARGET_OUTSIDE",
+                        "选择范围中含有未收藏的集",
+                        relative=rel,
+                        asset_id=asset_id,
+                    )
+                )
+            continue
+        item = {
+            "asset": a,
+            "path": path,
+            "keys": keys,
+            "reason": reason,
+            "relative": rel,
+            "asset_id": asset_id,
+        }
+        for key in keys:
+            if all(existing["path"] != path for existing in found[key]):
+                found[key].append(item)
+    return found, issues, extras
+
+
+def _extra_names(data_dir, folder):
+    # Keep reservations as well as the exact casing of already published names.
+    prefix = _path_key(folder) + os.sep
+    with database(data_dir) as db:
+        written = {
+            path: Path(source)
+            for path, source in db.execute(
+                "SELECT dest,source FROM writes WHERE dest>=? AND dest<?",
+                (prefix, prefix + "\U0010ffff"),
+            )
+        }
+    owners = {
+        Path(path).stem: source
+        for path, source in written.items()
+        if Path(path).parent == Path(prefix) and Path(path).suffix in VIDEO_SUFFIXES
+    }
+    previous = {}
+    if folder.is_dir():
+        for path in folder.iterdir():
+            owner = written.get(_path_key(path))
+            if path.suffix.lower() in VIDEO_SUFFIXES:
+                owners[unicodedata.normalize("NFC", path.stem).casefold()] = owner
+            if owner is not None and not path.is_symlink() and path.is_file():
+                previous[owner] = path
+        loose = folder / "Subtitles"
+        if loose.is_dir() and not loose.is_symlink():
+            for path in loose.iterdir():
+                owner = written.get(_path_key(path))
+                if owner is not None and not path.is_symlink() and path.is_file():
+                    previous[owner] = path
+    return owners, previous
+
+
+def _plan_extras(
+    data_dir, assets, extras, collection, roots, root, indexed, bundles, files, issues
+):
+    if not extras and not bundles.get(None):
+        return
+    by_rel = defaultdict(list)
+    transfer_seasons = defaultdict(set)
+    releases = {}
+    for a in assets:
+        transfer = a.get("transfer_id")
+        relative = a.get("relative") or Path(a["path"]).name
+        by_rel[(transfer, relative)].append(a)
+        if transfer is not None:
+            if a.get("release"):
+                releases[transfer] = a["release"]
+            if classify(relative) == "video":
+                transfer_seasons[transfer].update(seasons_in(relative))
+    folders = {}
+    published_seasons = defaultdict(set)
+
+    def location(season):
+        if season not in folders:
+            folder = other_folder(root, collection, season)
+            _validate_destination(folder, root)
+            folders[season] = (folder, *_extra_names(data_dir, folder))
+            for source in folders[season][2]:
+                published_seasons[source].add(season)
+        return folders[season]
+
+    # A shared transfer can belong to several orders. A previously registered
+    # source must not be written again just because another order implies a season.
+    series_other = other_folder(root, collection, None)
+    if not series_other.is_symlink() and series_other.is_dir():
+        location(None)
+    if collection["work"]["kind"] == "tv" and series_other.parent.is_dir():
+        _validate_destination(series_other.parent, root)
+        for child in series_other.parent.iterdir():
+            other = child / "Other"
+            if (
+                re.fullmatch(r"S(?:\d{2}|[1-9]\d{2,})", child.name)
+                and not child.is_symlink()
+                and not other.is_symlink()
+                and other.is_dir()
+            ):
+                location(int(child.name[1:]))
+
+    def destination_season(source, relative, transfer, release):
+        requested = extra_season(
+            collection, relative, release, transfer_seasons.get(transfer)
+        )
+        already = published_seasons.get(source)
+        if not already or requested in already:
+            return requested
+        if len(already) == 1:
+            return next(iter(already))
+        raise MediaError("TARGET_CONFLICT", "该附属文件已有多个入库位置，请核对媒体库")
+
+    matched_subs = {p for group in indexed.values() for p in group}
+    loose_subtitles = {}
+
+    def loose_destination(folder, name, src):
+        dst = folder / "Subtitles" / name
+        other = loose_subtitles.get(_path_key(dst))
+        if (other is not None and other != src) or (
+            dst.exists() and not same_content(src, dst)
+        ):
+            # The .idx and .sub files of a VobSub pair must still have the same stem.
+            suffix = token(str(src.with_suffix("")))[:10]
+            dst = dst.with_name(f"{dst.stem}-{suffix}{dst.suffix}")
+        loose_subtitles[_path_key(dst)] = src
+        return dst
+
+    for info in extras:
+        rel = info["relative"]
+        for asset in by_rel.get((info.get("transfer_id"), rel), []):
+            raw = Path(asset["path"])
+            ext = raw.suffix.lower()
+            if info["type"] != "extra" and ext not in SIDECARS:
+                continue
+            try:
+                src = confined(raw, roots)
+                if src in matched_subs:
+                    continue
+                if (
+                    not src.is_file()
+                    or asset.get("complete") is False
+                    or (
+                        asset.get("size") is not None
+                        and src.stat().st_size != asset["size"]
+                    )
+                ):
+                    raise MediaError("FILE_UNAVAILABLE", "等待下载附属文件就绪")
+                key = "extra:" + token([asset.get("transfer_id"), rel])[:24]
+                transfer = asset.get("transfer_id")
+                season = destination_season(
+                    src, rel, transfer, asset.get("release") or releases.get(transfer)
+                )
+                folder, owners, previous = location(season)
+                if info["type"] == "extra":
+                    dst = extra_destination(folder, season, rel, src, owners, previous)
+                    extrasubs = [
+                        *list(_nearby(src, roots, indexed.get(src))),
+                        *({**s, "trusted": True} for s in bundles.get(src, [])),
+                    ]
+                    entries = [
+                        *sidecar_files(dst, key, extrasubs, None, "extra_subtitle"),
+                        file_operation(key, "extra", src, dst),
+                    ]
+                else:
+                    # Keep unassigned subtitles away from the episode sidecars.
+                    name = (
+                        clean_segment(src.stem)
+                        + "-"
+                        + token(str(Path(rel).with_suffix("")))[:8]
+                        + ext
+                    )
+                    dst = previous.get(src) or loose_destination(folder, name, src)
+                    entries = [file_operation(key, "extra_subtitle", src, dst)]
+                info.update(destination=str(dst), published=False, extra_season=season)
+                for entry in entries:
+                    target = Path(entry["destination"])
+                    if target.exists() and not same_content(
+                        Path(entry["source"]), target
+                    ):
+                        raise MediaError(
+                            "TARGET_CONFLICT", "附属文件的目标位置已有其他内容"
+                        )
+                info["published"] = all(
+                    Path(e["destination"]).is_file() for e in entries
+                )
+                files.extend(entries)
+            except (MediaError, OSError) as exc:
+                error = (
+                    exc
+                    if isinstance(exc, MediaError)
+                    else MediaError("FILE_UNAVAILABLE", "附属文件读取失败")
+                )
+                issues.append(error.issue(relative=rel))
+    for item in bundles.get(None, []):
+        member = Path(item["label"])
+        origin = item["bundle_label"] + "/" + str(member.with_suffix(""))
+        src = Path(item["path"])
+        name = (
+            clean_segment(member.stem) + "-" + token(origin)[:8] + member.suffix.lower()
+        )
+        transfer = item.get("bundle_transfer")
+        season = destination_season(src, origin, transfer, releases.get(transfer))
+        folder, _, previous = location(season)
+        dst = previous.get(src) or loose_destination(folder, name, src)
+        entries = file_operation("extra:" + item["id"], "extra_subtitle", src, dst)
+        extras.append(
+            {
+                "relative": origin + member.suffix,
+                "type": "subtitle",
+                "extra_season": season,
+                "published": same_content(src, dst),
+                "destination": str(dst),
+            }
+        )
+        files.append(entries)
+
+
+def build_plan(data_dir, config, collection, assets, decisions=None):
+    decisions = decisions or {}
+    cid = str(collection["id"])
+    targets = {t["key"]: t for t in collection["targets"]}
+    root = library_root(config, collection)
+    roots = source_roots(data_dir, config)
+    found, issues, extras = _source_entries(
+        data_dir, config, collection, assets, decisions, targets
+    )
+    indexed, videos = indexed_subtitles(assets, found, roots, collection)
+    audio_index = (
+        indexed_audio(assets, found, roots, collection)
+        if collection["work"]["kind"] == "tv"
+        else {}
+    )
+    with database(data_dir) as db:
+        prior = {
+            r["target"]: r
+            for r in db.execute("SELECT * FROM published WHERE collection=?", (cid,))
+        }
+    loaded = pool(data_dir, collection)
+    if selected := decisions.get("subtitles"):
+        # Older clients could save an upload against a different episode during a refresh.
+        saved = {c["id"]: c for c in loaded}
+        decisions = {
+            **decisions,
+            "subtitles": {
+                key: ident
+                for key, ident in selected.items()
+                if ident not in saved or fits_episode(saved[ident], key)
+            },
+        }
+    # Resolve each bundled member once, scoped to the torrent it came from.
+    bundles = defaultdict(list)
+    archived = [
+        o for o in loaded if o["source"] == "bundled" and "bundle_transfer" in o
+    ]
+    replaced = {(item["label"], item.get("sha256")) for item in archived}
+    loaded = [
+        o
+        for o in loaded
+        if o["source"] != "bundled"
+        or (
+            "bundle_transfer" not in o and (o["label"], o.get("sha256")) not in replaced
+        )
+    ]
+    for item in archived:
+        if item["bundle_transfer"] in videos:
+            member = item["bundle_label"] + "/" + item["label"]
+            matched = association(member, videos[item["bundle_transfer"]], collection)
+            bundles[matched].append(item)
+    rows, files = [], []
+    ordering_issue = None
+    try:
+        order_allowed(data_dir, root, collection)
+    except MediaError as exc:
+        ordering_issue = exc.issue()
+    for key, target in targets.items():
+        waived = key in (decisions.get("waivers") or [])
+        row = {
+            "key": key,
+            "title": target.get("title", ""),
+            "downloaded": False,
+            "subtitle_satisfied": False,
+            "subtitle_published": False,
+            "waived": waived,
+            "published": False,
+            "status": "missing",
+            "source": None,
+            "destination": None,
+            "subtitle": None,
+            "issues": [],
+            "candidates": [],
+        }
+        rows.append(row)
+        options = found.get(key, [])
+        row["covering_transfers"] = sorted(
+            {
+                item["asset"]["transfer_id"]
+                for item in options
+                if item["asset"].get("transfer_id")
+            }
+        )
+        previous = prior.get(key)
+        if previous and len(options) > 1:
+            existing = [o for o in options if str(o["path"]) == previous["source"]]
+            if existing:
+                options = existing
+        if previous and not options:
+            # Persist completed state when a user subsequently retires a torrent.
+            dest = confined(previous["dest"], [root])
+            if dest.is_file():
+                options = [
+                    {
+                        "path": dest,
+                        "keys": [key],
+                        "relative": dest.name,
+                        "asset": {},
+                        "reason": "previous",
+                        "asset_id": "library:" + key,
+                    }
+                ]
+        if not options:
+            continue
+        if len(options) > 1:
+            row.update(downloaded=True, status="mapping_conflict")
+            row["issues"].append(
+                issue(
+                    "MAPPING_CONFLICT",
+                    "多个文件对应同一集，请确认或忽略其中一个",
+                    key=key,
+                    assets=[
+                        {"relative": o["relative"], "asset_id": o["asset_id"]}
+                        for o in options
+                    ],
+                )
+            )
+            continue
+        item = options[0]
+        path = item["path"]
+        row.update(
+            downloaded=True,
+            source=str(path),
+            relative=item["relative"],
+            mapping=item["reason"],
+            source_identity=token([item["asset_id"], str(path), stamp(path)]),
+        )
+        try:
+            audio = audio_index.get(path, [])
+            retired = item["reason"] == "previous"
+            if audio:
+                row["external_audio"] = [a["relative"] for a in audio]
+                if any(a.get("error") or not a.get("stamp") for a in audio):
+                    raise MediaError(
+                        "AUDIO_FILE_UNAVAILABLE",
+                        "请等待本集外挂音频下载完整或检查文件路径",
+                    )
+            suffix = ".mkv" if audio else path.suffix
+            if (
+                previous
+                and Path(previous["dest"]).suffix.lower() == ".mkv"
+                and (retired or previous["source"] == str(path))
+            ):
+                suffix = ".mkv"
+            dest = plex_path(
+                root,
+                collection["work"],
+                [targets[k] for k in item["keys"]],
+                suffix,
+            )
+            if retired:
+                dest = Path(previous["dest"])
+            row["destination"] = str(dest)
+            known_mux = False
+            if previous and not audio:
+                with database(data_dir) as db:
+                    known_mux = (
+                        db.execute(
+                            "SELECT 1 FROM episode_mux WHERE dest=? LIMIT 1",
+                            (_path_key(dest),),
+                        ).fetchone()
+                        is not None
+                    )
+            mux = bool(audio) or known_mux
+            prior_video = None
+            if mux and previous:
+                old = Path(previous["dest"])
+                if old != dest and old.with_suffix(".mkv") == dest:
+                    prior_video = {
+                        "path": str(old),
+                        "stamp": stamp(old) if old.exists() else None,
+                    }
+            if mux:
+                _validate_destination(dest, root)
+                if dest.exists():
+                    with database(data_dir) as db:
+                        summary = mux_status(db, cid, path, dest, audio)
+                    if summary:
+                        row["audio_mux"] = summary
+                        row["published"] = not prior_video
+                elif not audio:
+                    raise MediaError(
+                        "AUDIO_FILE_UNAVAILABLE", "需要原有外挂音频才能重新生成此集"
+                    )
+            elif dest.exists():
+                if not same_content(path, dest):
+                    raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+                row["published"] = True
+            media = probe(path, config)
+            if path.suffix.lower() == ".mkv":
+                from .matroska import external_segments
+
+                linked = external_segments(str(path), tuple(stamp(path)))
+                if linked:
+                    row["dependencies"] = [
+                        {"kind": "matroska_segment", "uid": uid} for uid in linked
+                    ]
+                    raise MediaError(
+                        "EXTERNAL_SEGMENTS",
+                        "该 MKV 引用了外部片段，需保留原包结构并人工核对",
+                    )
+            with database(data_dir) if retired else nullcontext() as provenance:
+                options = _collect_candidates(
+                    key,
+                    path,
+                    item["asset"],
+                    media,
+                    [*loaded, *bundles.get(path, [])],
+                    [*roots, root],
+                    decisions,
+                    collection,
+                    indexed.get(path),
+                    provenance,
+                )
+            row["duration_seconds"] = media.get("format", {}).get("duration")
+            chosen = _select(options, key, decisions, collection.get("policy") or {})
+            row["candidates"] = [
+                {k: v for k, v in o.items() if k != "path"} for o in options
+            ]
+            hardsubs = decisions.get("hardsubs") or {}
+            # A manual burned-in subtitle decision belongs to the inspected video
+            # version. A legacy bare episode key has no evidence of that version.
+            hard_confirmed = (
+                isinstance(hardsubs, dict)
+                and hardsubs.get(key) == row["source_identity"]
+            )
+            row["subtitle_satisfied"] = bool(chosen or hard_confirmed)
+            row["local_simplified"] = any(
+                o["source"] in {"embedded", "sidecar", "bundled"}
+                and o.get("trusted")
+                and o.get("language") == "zh-Hans"
+                and allowed(o, {})
+                and not o.get("needs_assignment")
+                for o in options
+            )
+            row["subtitle_published"] = bool(
+                row["published"]
+                and (hard_confirmed or chosen and chosen["source"] == "embedded")
+            )
+            if chosen:
+                row["subtitle"] = {k: v for k, v in chosen.items() if k != "path"}
+            if ordering_issue:
+                raise MediaError(ordering_issue["code"], ordering_issue["message"])
+            companions = sidecar_files(dest, key, options, chosen)
+            if retired:
+                if (
+                    chosen
+                    and chosen.get("path")
+                    and Path(chosen["path"]).is_relative_to(root)
+                ):
+                    row["subtitle_published"] = True
+                companions = [
+                    f for f in companions if not Path(f["source"]).is_relative_to(root)
+                ]
+            for entry in companions:
+                side, sub = Path(entry["destination"]), Path(entry["source"])
+                if side.exists() and not same_content(sub, side):
+                    raise MediaError("TARGET_CONFLICT", "媒体库已有其他版本的同名字幕")
+                if chosen and chosen.get("path") == str(sub):
+                    row["subtitle_published"] = row["published"] and side.is_file()
+            files.extend(companions)
+            row["status"] = "published" if row["published"] else "ready"
+            files.append(
+                {
+                    "key": key,
+                    "kind": "video",
+                    "source": str(path),
+                    "destination": str(dest),
+                    "stamp": stamp(path),
+                    **(
+                        {
+                            "audio": audio,
+                            "mode": "existing" if row["published"] else "mux",
+                        }
+                        if mux
+                        else {}
+                    ),
+                    **({"prior_video": prior_video} if prior_video else {}),
+                }
+            )
+        except (MediaError, OSError) as exc:
+            error = (
+                exc
+                if isinstance(exc, MediaError)
+                else MediaError("FILE_UNAVAILABLE", "源文件或目标目录不可读")
+            )
+            row["status"] = error.code.lower()
+            row["issues"].append(error.issue(key=key))
+    # A merged MKV and its sidecars must represent one complete, approved unit.
+    blocked = {
+        r["source"]
+        for r in rows
+        if r["source"] and r["status"] not in ("ready", "published")
+    }
+    files = [
+        f
+        for f in files
+        if not any(r["key"] == f["key"] and r["source"] in blocked for r in rows)
+    ]
+    for row in rows:
+        issues.extend(row["issues"])
+    if not ordering_issue and any(row["destination"] for row in rows):
+        try:
+            _plan_extras(
+                data_dir,
+                assets,
+                extras,
+                collection,
+                roots,
+                root,
+                indexed,
+                bundles,
+                files,
+                issues,
+            )
+        except (MediaError, OSError) as exc:
+            issues.append(
+                exc.issue()
+                if isinstance(exc, MediaError)
+                else issue("FILE_UNAVAILABLE", "特典目录读取失败")
+            )
+    # Estimate the bytes that would need a copy using the closest existing parent.
+    # The actual link operation can still discover a mount boundary (EXDEV).
+    ancestor = root
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    target_device = ancestor.stat().st_dev
+    for f in files:
+        dest = Path(f["destination"])
+        if "audio" in f:
+            f["size"] = f["stamp"][2] + sum(a["stamp"][2] for a in f["audio"])
+            continue
+        if dest.exists():
+            f["mode"] = "existing"
+        elif (
+            config.get("publish_mode") == "copy"
+            or f["stamp"][0] != target_device
+            and config.get("publish_mode") != "hardlink"
+        ):
+            f["mode"] = "copy"
+        else:
+            f["mode"] = "hardlink"
+        f["size"] = f["stamp"][2]
+    bytes_by_path = {
+        f["destination"]: f["size"] for f in files if f["mode"] in {"copy", "mux"}
+    }
+    plan = {
+        "collection_id": cid,
+        "rows": rows,
+        "issues": issues,
+        "files": files,
+        "extras": extras,
+        "required_bytes": sum(bytes_by_path.values()),
+        "settings_stamp": settings_stamp(config, collection),
+        "decision_stamp": token(decisions),
+    }
+    plan["progress"] = {
+        "total": len(rows),
+        "downloaded": sum(r["downloaded"] for r in rows),
+        "subtitled": sum(r["subtitle_satisfied"] for r in rows),
+        "published": sum(r["published"] for r in rows),
+        "waived": sum(r["waived"] for r in rows),
+    }
+    plan["id"] = plan["plan_version"] = plan_version(plan)
+    return plan

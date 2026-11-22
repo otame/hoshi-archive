@@ -1,0 +1,159 @@
+"""Match a forum season pack against the selected provider's actual episode keys."""
+
+import re
+import unicodedata
+from collections import defaultdict
+from pathlib import PurePosixPath
+
+from .core import episode_identity_conflicts, infer_keys
+
+
+def normalized(title):
+    return "".join(
+        c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum()
+    )
+
+
+def title_terms(work):
+    names = [
+        work.get("title"),
+        work.get("original_title"),
+        *work.get("romanized_titles", []),
+        work.get("english_title"),
+        *work.get("aliases", []),
+    ]
+    variants = []
+    for name in names:
+        if isinstance(name, str) and name.strip():
+            name = unicodedata.normalize("NFKC", name).strip()
+            spaced = re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", name)
+            for value in (spaced, name):
+                if value not in variants:
+                    variants.append(value)
+    return variants
+
+
+def title_matches(names, title):
+    text = normalized(title)
+    return any(
+        len(term) >= 2 and term in text for name in names if (term := normalized(name))
+    )
+
+
+def pack_script(label):
+    simple = re.search(
+        r"简体|簡體|简中|簡中|简日|簡日|\bchs\b|\bsc\b|zh[-_]?(?:hans|cn)", label, re.I
+    )
+    traditional = re.search(
+        r"繁体|繁體|繁中|繁日|\bcht\b|\btc\b|zh[-_]?(?:hant|tw)", label, re.I
+    )
+    if re.search(r"简繁|簡繁|繁简|繁簡", label) or simple and traditional:
+        return "mixed"
+    return "zh-Hans" if simple else "zh-Hant" if traditional else ""
+
+
+def numbered_member(name):
+    stem = PurePosixPath(name.replace("\\", "/")).stem
+    if re.search(
+        r"(?:^|[ ._\[(-])(?:SP|special|OVA|OAD|NCOP|NCED|ED|OP|PV)\d*(?![a-z])",
+        stem,
+        re.I,
+    ):
+        return None
+    hints = re.findall(
+        r"(?:\[(\d{1,3})(?:v\d+)?\]|\b(?:EP?|episode)\s*(\d{1,3})\b|第\s*(\d{1,3})\s*[话話集]|\s-\s*(\d{1,3})(?![\d-])|^(\d{1,3})(?=$|[ ._-]))",
+        stem,
+        re.I,
+    )
+    values = {int(number) for match in hints for number in match if number}
+    values -= {360, 480, 576, 720}
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def _seasons(text):
+    values = set()
+    numerals = dict(zip("一二三四五六七八九十", range(1, 11)))
+    for m in re.finditer(
+        r"(?:\bseason\s*|\bS)(\d{1,2})(?:\b|E\d)|第\s*(\d{1,2}|[一二三四五六七八九十])\s*季",
+        text,
+        re.I,
+    ):
+        v = m[1] or m[2]
+        values.add(int(v) if v.isdecimal() else numerals[v])
+    return values
+
+
+def match_season(collection, archive_name, context, items, allowed):
+    work = collection.get("work", {})
+    targets = collection.get("targets") or []
+    seasons = {t.get("season") for t in targets}
+    if work.get("kind") != "tv" or len(seasons) != 1 or len(targets) < 2:
+        return
+    season = next(iter(seasons))
+    if not season or collection.get("order", "aired") != "aired":
+        return
+    post = context.get("attribution", "")
+    names = title_terms(work)
+    if not (title_matches(names, post) or title_matches(names, archive_name)):
+        return
+    season_hint = _seasons(post + " " + archive_name)
+    if season_hint and season_hint != {season}:
+        return
+    # An authenticated title match supplies the aliases printed in this particular thread.
+    aliases = [*names, *(s.strip() for s in re.split(r"\s[/／]\s", post) if s.strip())]
+    known_work = {**work, "aliases": aliases}
+    targets_by_number = {
+        t["episode"]: t["key"] for t in targets if t.get("episode") is not None
+    }
+    target_keys = set(targets_by_number.values())
+    grouped = defaultdict(list)
+    explicit_keys = set()
+    for item in items:
+        keys, reason = infer_keys(item["label"])
+        if reason == "MAPPING_CONFLICT" or len(keys) > 1:
+            continue
+        if keys:
+            key = keys[0]
+            if episode_identity_conflicts(known_work, item["label"]):
+                continue
+            explicit_keys.add(key)
+        else:
+            number = numbered_member(item["label"])
+            if number is None or season > 1 and season_hint != {season}:
+                continue
+            filename = PurePosixPath(item["label"].replace("\\", "/")).stem
+            prefix = re.split(
+                r"\s-\s*\d|\[\d|\b(?:EP?|episode)\s*\d|第\s*\d",
+                filename,
+                maxsplit=1,
+                flags=re.I,
+            )[0]
+            prefix = re.sub(r"\[[^\]]*\]", "", prefix).strip(" ._-")
+            if (
+                prefix != filename
+                and len(normalized(prefix)) >= 2
+                and not title_matches(aliases, prefix)
+            ):
+                continue
+            key = targets_by_number.get(number)
+        if key not in target_keys:
+            continue
+        item["key"] = key
+        script = context.get("package_script")
+        if item["language"] in {"zh", "und"} and script in {"zh-Hans", "zh-Hant"}:
+            item["language"] = script
+        if item["purpose"] == "unknown" and item.get("dialogue_timeline"):
+            item["purpose"] = "dialogue"
+        if allowed(item, collection.get("policy") or {}):
+            grouped[key].append(item)
+    # Bare numbering needs the complete pack as corroboration. A partially valid
+    # package still offers the correctly scoped candidates for explicit review.
+    complete = target_keys.issubset(grouped)
+    order = {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}
+    for key, choices in grouped.items():
+        if not complete and key not in explicit_keys:
+            continue
+        rank = min(order.get(c["language"], 3) for c in choices)
+        best = [c for c in choices if order.get(c["language"], 3) == rank]
+        if len({c["sha256"] for c in best}) == 1:
+            best[0]["season_matched"] = True

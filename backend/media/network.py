@@ -1,0 +1,857 @@
+"""Source-specific subtitle acquisition. Quota-consuming requests have a durable receipt."""
+
+import base64
+import binascii
+import json
+import re
+import struct
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
+
+import requests
+from bs4 import BeautifulSoup
+
+from ..settings import proxy_address
+from .core import MediaError, stamp, token
+from .season_subtitles import pack_script, title_matches, title_terms
+from .subtitles import (
+    LIMIT_FILE,
+    allowed,
+    database,
+    import_subtitles,
+    language,
+    purpose,
+)
+
+FORUM = "https://bbs.acgrip.com/"
+OS_API = "https://api.opensubtitles.com/api/v1/"
+UA = "AnimeBD/1.0"
+_routing = ContextVar("subtitle_network", default=None)
+
+
+@contextmanager
+def online_routes(config):
+    handle = _routing.set(config)
+    try:
+        yield
+    finally:
+        _routing.reset(handle)
+
+
+def _public(address, hosts):
+    try:
+        u = urlsplit(address)
+        port = u.port
+    except (TypeError, ValueError):
+        raise MediaError("SUBTITLE_HOST", "此来源不支持该附件地址") from None
+    if (
+        u.scheme != "https"
+        or not u.hostname
+        or u.hostname.lower() not in hosts
+        or u.username
+        or u.password
+        or port not in (None, 443)
+    ):
+        raise MediaError("SUBTITLE_HOST", "此来源不支持该附件地址")
+    return address
+
+
+def _read(url, hosts, limit, allowed_types=None):
+    config = _routing.get()
+    proxy = (
+        proxy_address(config)
+        if config and "subtitles" in config.get("proxy_services", [])
+        else ""
+    )
+    with requests.Session() as session:
+        if config is not None:
+            session.trust_env = False
+        if proxy:
+            session.proxies.update({"https": proxy})
+        try:
+            return _read_response(session, url, hosts, limit, allowed_types)
+        except requests.Timeout:
+            raise MediaError(
+                "SUBTITLE_TIMEOUT",
+                "字幕站点响应超时，可重试或在设置中为在线字幕启用代理",
+            ) from None
+        except requests.exceptions.SSLError:
+            raise MediaError(
+                "SUBTITLE_TLS", "字幕站点的 HTTPS 证书校验失败，请检查系统时间与代理"
+            ) from None
+        except requests.ConnectionError:
+            raise MediaError(
+                "SUBTITLE_CONNECTION", "无法连接字幕站点，请检查网络与在线字幕代理设置"
+            ) from None
+        except requests.RequestException:
+            raise MediaError(
+                "SUBTITLE_NETWORK", "字幕站点连接中断，请重试当前来源或上传字幕包"
+            ) from None
+
+
+def _read_response(session, url, hosts, limit, allowed_types):
+    for _ in range(5):
+        with session.get(
+            _public(url, hosts),
+            headers={"User-Agent": UA},
+            stream=True,
+            timeout=(4, 18 if allowed_types == "attachment" else 7),
+            allow_redirects=False,
+        ) as response:
+            if response.is_redirect:
+                url = urljoin(url, response.headers["Location"])
+                continue
+            if response.status_code in (401, 403):
+                raise MediaError("SUBTITLE_AUTH", "来源要求登录，请打开原帖或上传字幕")
+            if response.status_code >= 400:
+                raise MediaError(
+                    "SUBTITLE_SOURCE_UNAVAILABLE",
+                    f"字幕站点返回 HTTP {response.status_code}，可稍后重试或选择其他来源",
+                )
+            mime = response.headers.get("Content-Type", "").lower()
+            if allowed_types == "attachment" and "html" in mime:
+                raise MediaError("SUBTITLE_AUTH", "附件返回了网页，请打开原帖确认权限")
+            buf = bytearray()
+            for chunk in response.iter_content(65536):
+                buf.extend(chunk)
+                if len(buf) > limit:
+                    raise MediaError("SUBTITLE_LIMIT", "来源文件超过大小限制")
+            return bytes(buf)
+    raise MediaError("SUBTITLE_REDIRECT", "来源重定向过多")
+
+
+def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
+    ident = str(collection["id"])
+    now = time.time()
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT * FROM requests WHERE collection=? AND id=?", (ident, key)
+        ).fetchone()
+        if row:
+            if row["state"] == "done" and (ttl is None or now - row["updated"] < ttl):
+                return json.loads(row["result"])
+            if row["state"] == "pending" and (charge or now - row["updated"] < 120):
+                raise MediaError("SUBTITLE_REQUEST_PENDING", "已提交请求，结果待核对")
+            if row["state"] == "failed" and now < row["updated"]:
+                issue = json.loads(row["result"])
+                raise MediaError(issue["code"], issue["message"])
+        db.execute(
+            "INSERT OR REPLACE INTO requests VALUES(?,?,'pending','{}',?)",
+            (ident, key, now),
+        )
+    try:
+        result = run()
+    except (requests.RequestException, MediaError, ValueError) as exc:
+        error = (
+            exc
+            if isinstance(exc, MediaError)
+            else MediaError("SUBTITLE_NETWORK", "字幕服务暂不可用")
+        )
+        # A lost response after requesting a paid URL needs reconciliation, not a second debit.
+        if (
+            not charge
+            or isinstance(exc, MediaError)
+            and error.code in {"SUBTITLE_AUTH", "SUBTITLE_QUOTA"}
+        ):
+            delay = getattr(error, "delay", 15 if not charge else 300)
+            with database(data_dir) as db:
+                db.execute(
+                    "UPDATE requests SET state='failed',result=?,updated=? WHERE collection=? AND id=?",
+                    (json.dumps(error.issue()), now + delay, ident, key),
+                )
+        raise error
+    with database(data_dir) as db:
+        db.execute(
+            "UPDATE requests SET state='done',result=?,updated=? WHERE collection=? AND id=?",
+            (json.dumps(result, ensure_ascii=False), time.time(), ident, key),
+        )
+    return result
+
+
+def search_forum(data_dir, collection, page=1):
+    try:
+        page = int(page)
+        if not 1 <= page <= 10000:
+            raise MediaError("FORUM_PAGE", "无效的版面页码")
+
+        def scan():
+            html = _read(
+                urljoin(FORUM, f"forum-37-{page}.html"), {"bbs.acgrip.com"}, 3 * 1024**2
+            )
+            doc = BeautifulSoup(html, "html.parser")
+            links = []
+            for a in doc.select("a.s.xst, a.xst, th.common a[href*='thread-']"):
+                url = urljoin(FORUM, a.get("href", ""))
+                if urlsplit(url).hostname == "bbs.acgrip.com":
+                    links.append({"label": a.get_text(" ", strip=True), "url": url})
+            return links
+
+        shared = {"id": "__forum__"}
+        terms = title_terms(collection["work"])
+        issues = []
+        try:
+            links = _once(data_dir, shared, f"page:{page}", scan, ttl=3600)
+        except (MediaError, requests.RequestException) as exc:
+            issues.append(_issue(exc))
+            links = []
+        matches = [v for v in links if title_matches(terms, v["label"])]
+        tried = []
+        if page == 1 and not matches:
+            # The public Discuz results endpoint searches the entire board,
+            # including posts that have aged off the current listing.
+            for term in terms[:5]:
+
+                def keyword():
+                    address = (
+                        urljoin(FORUM, "search.php")
+                        + "?"
+                        + urlencode(
+                            {
+                                "mod": "forum",
+                                "searchsubmit": "yes",
+                                "srchtxt": term,
+                                "srchfid[]": "37",
+                            }
+                        )
+                    )
+                    page_html = _read(address, {"bbs.acgrip.com"}, 3 * 1024**2)
+                    doc = BeautifulSoup(page_html, "html.parser")
+                    message = doc.select_one("#messagetext")
+                    if message is not None:
+                        raise MediaError(
+                            "FORUM_SEARCH_LIMIT",
+                            "论坛当前限制搜索，请稍后再试或粘贴字幕帖地址",
+                        )
+                    found = {}
+                    for link in doc.select("h3.xs3 a[href], #threadlist h3 a[href]"):
+                        label = link.get_text(" ", strip=True)
+                        if not title_matches(terms, label):
+                            continue
+                        href = _public(urljoin(FORUM, link["href"]), {"bbs.acgrip.com"})
+                        parsed = urlsplit(href)
+                        ident = parse_qs(parsed.query).get("tid", [""])[0]
+                        slug = re.fullmatch(r"/thread-(\d+)-\d+-\d+.html", parsed.path)
+                        if slug:
+                            ident = slug[1]
+                        if ident.isdecimal():
+                            found[ident] = {
+                                "label": label,
+                                "url": urljoin(FORUM, f"thread-{ident}-1-1.html"),
+                            }
+                    return list(found.values())
+
+                tried.append(term)
+                try:
+                    candidates = _once(
+                        data_dir, shared, "title:" + token(term), keyword, ttl=3600
+                    )
+                except (MediaError, requests.RequestException) as exc:
+                    issues.append(_issue(exc))
+                    break
+                matches.extend(
+                    v for v in candidates if title_matches(terms, v["label"])
+                )
+                if matches:
+                    break
+        return {
+            "items": matches,
+            "page": page,
+            "terms": tried or terms,
+            "issues": [] if matches else issues,
+        }
+    except (requests.RequestException, ValueError, MediaError) as exc:
+        return {"items": [], "issues": [_issue(exc)], "page": page}
+
+
+def _forum_post(url):
+    html = _read(url, {"bbs.acgrip.com"}, 3 * 1024**2)
+    doc = BeautifulSoup(html, "html.parser")
+    items = []
+    for a in doc.select("a[href]"):
+        href = urljoin(url, a["href"])
+        name = a.get_text(" ", strip=True)
+        if ("attachment" in href or "/data/attachment/" in href) and Path(
+            name
+        ).suffix.lower() in {".srt", ".ass", ".ssa", ".zip", ".7z", ".rar"}:
+            if urlsplit(href).hostname == "bbs.acgrip.com":
+                reply = a.find_parent(id=re.compile(r"^post_\d+$"))
+                message = reply.select_one(".t_f") if reply else None
+                body = (
+                    " ".join(s.strip() for s in message.stripped_strings)
+                    if message
+                    else ""
+                )
+                if re.search(
+                    r"传个字体包|傳個字體包|(?:^|[【\[ ])(?:字体包|字體包|fonts?)(?:$|[】\] .])",
+                    name + " " + body[-120:],
+                    re.I,
+                ):
+                    continue
+                description = a.find_parent("dl")
+                note = (
+                    description.get_text(" ", strip=True)[-80:] if description else ""
+                )
+                explicit = pack_script(name)
+                script = explicit or pack_script(note) or pack_script(body[:500])
+                priority = (
+                    0
+                    if explicit == "zh-Hans"
+                    else 1
+                    if script == "zh-Hans"
+                    else 2
+                    if script == "mixed"
+                    else 5
+                    if script == "zh-Hant"
+                    else 3
+                )
+                items.append(
+                    {
+                        "label": name,
+                        "url": href,
+                        "script": script,
+                        "priority": priority,
+                        "supported": Path(name).suffix.lower() != ".rar",
+                    }
+                )
+    if not items:
+        raise MediaError(
+            "FORUM_MANUAL", "未发现可直接读取的字幕附件，请打开原帖或上传字幕"
+        )
+    title = doc.select_one("#thread_subject") or doc.title
+    items.sort(key=lambda i: (not i["supported"], i["priority"]))
+    for index, item in enumerate(items):
+        item["priority"] = 1000 * item["priority"] + index
+    return {"title": title.get_text(" ", strip=True) if title else "", "items": items}
+
+
+def _safe_origin(url):
+    u = urlsplit(url)
+    tid = parse_qs(u.query).get("tid", [""])[0]
+    return urlunsplit(
+        (
+            "https",
+            "bbs.acgrip.com",
+            u.path,
+            ("mod=viewthread&tid=" + tid if tid.isdecimal() else ""),
+            "",
+        )
+    )
+
+
+def _issue(exc, **context):
+    if isinstance(exc, MediaError):
+        return exc.issue(**context)
+    return {"code": "SUBTITLE_NETWORK", "message": "字幕服务暂不可用", **context}
+
+
+def _attachment_identity(address):
+    """Discuz rotates each download signature; only the attachment number is stable."""
+    u = urlsplit(_public(address, {"bbs.acgrip.com"}))
+    query = parse_qs(u.query)
+    if (
+        u.path == "/forum.php"
+        and query.get("mod") == ["attachment"]
+        and len(query.get("aid", [])) == 1
+    ):
+        value = query["aid"][0]
+        if value.isascii() and value.isdecimal():
+            return ("attachment", value)
+        if len(value) < 2048:
+            try:
+                payload = base64.b64decode(
+                    value + "=" * (-len(value) % 4), altchars=b"-_", validate=True
+                )
+                identifier, sep, _ = payload.partition(b"|")
+                if sep and identifier.isdigit():
+                    return ("attachment", identifier.decode("ascii"))
+            except (binascii.Error, ValueError):
+                pass
+    # Unknown URL forms must match a link actually present on this post verbatim.
+    # Hash the full URL to avoid storing signed query parameters in our receipt.
+    return ("url", token(address))
+
+
+def _fetch_listed(data_dir, collection, post_url, post_title, item):
+    if not item.get("supported", True):
+        raise MediaError(
+            "SUBTITLE_ARCHIVE_UNSUPPORTED",
+            "RAR 附件需要手动解压，再上传字幕或重新打包为 ZIP",
+        )
+
+    def fetch():
+        raw = _read(item["url"], {"bbs.acgrip.com"}, 96 * 1024**2, "attachment")
+        return import_subtitles(
+            data_dir,
+            collection,
+            item["label"],
+            raw,
+            "vcb",
+            {
+                "post": _safe_origin(post_url),
+                "attribution": post_title,
+                "attachment": item["label"],
+                "package_script": item.get("script", ""),
+                "attachment_priority": item.get("priority", 3),
+            },
+        )
+
+    key = token(
+        [
+            _safe_origin(post_url),
+            _attachment_identity(item["url"]),
+            item["label"],
+            collection.get("order"),
+            sorted(t["key"] for t in collection.get("targets", [])),
+            collection.get("policy") or {},
+        ]
+    )
+    return _once(data_dir, collection, "forum-season:" + key, fetch)
+
+
+def _attachment_choices(post):
+    return [
+        {"label": i["label"], "url": i["url"], "supported": i.get("supported", True)}
+        for i in post["items"]
+    ]
+
+
+def fetch_forum(data_dir, collection, post_url, attachment_url):
+    try:
+        post = _forum_post(post_url)
+        wanted = _attachment_identity(attachment_url)
+        item = next(
+            (i for i in post["items"] if _attachment_identity(i["url"]) == wanted), None
+        )
+        if not item:
+            raise MediaError("FORUM_ATTACHMENT", "该附件不在指定字幕帖中")
+        result = _fetch_listed(data_dir, collection, post_url, post["title"], item)
+        selected = {
+            c["key"]: c["id"] for c in result["items"] if c.get("season_matched")
+        }
+        if selected:
+            # Pin only explicit pack choices. Individual user decisions still win.
+            with database(data_dir) as db:
+                db.execute("BEGIN IMMEDIATE")
+                rows = db.execute(
+                    "SELECT id,item FROM subtitles WHERE collection=?",
+                    (str(collection["id"]),),
+                ).fetchall()
+                for row in rows:
+                    c = json.loads(row["item"])
+                    if c.get("source") == "vcb" and c.get("key") in selected:
+                        c["preferred_pack"] = selected[c["key"]] == c["id"]
+                        db.execute(
+                            "UPDATE subtitles SET item=? WHERE collection=? AND id=?",
+                            (
+                                json.dumps(c, ensure_ascii=False),
+                                str(collection["id"]),
+                                c["id"],
+                            ),
+                        )
+        return {
+            **result,
+            "season": {
+                "matched": sorted(selected),
+                "unresolved": sorted(
+                    {t["key"] for t in collection.get("targets", [])} - selected.keys()
+                ),
+            },
+            "attachments": _attachment_choices(post),
+        }
+    except (requests.RequestException, ValueError, MediaError) as exc:
+        return {"items": [], "issues": [_issue(exc)]}
+
+
+def import_forum(data_dir, collection, url):
+    try:
+        post = _forum_post(url)
+        result = {"items": [], "issues": []}
+        expected = {t["key"] for t in collection.get("targets", [])}
+        matched = set()
+        for item in post["items"][:12]:
+            try:
+                part = _fetch_listed(data_dir, collection, url, post["title"], item)
+            except (requests.RequestException, ValueError, MediaError) as exc:
+                result["issues"].append(_issue(exc, name=item["label"]))
+                continue
+            result["items"].extend(part["items"])
+            result["issues"].extend(part["issues"])
+            matched.update(c["key"] for c in part["items"] if c.get("season_matched"))
+            if expected and matched == expected:
+                break
+        result["season"] = {
+            "matched": sorted(matched),
+            "unresolved": sorted(expected - matched),
+        }
+        result["attachments"] = _attachment_choices(post)
+        return result
+    except (requests.RequestException, ValueError, MediaError) as exc:
+        return {"items": [], "issues": [_issue(exc)]}
+
+
+def complete_forum_season(data_dir, collection):
+    listing = search_forum(data_dir, collection)
+    posts = listing["items"]
+    if len(posts) == 1:
+        result = import_forum(data_dir, collection, posts[0]["url"])
+        return {**result, "posts": posts}
+    issues = list(listing["issues"])
+    if not issues:
+        issues.append(
+            {
+                "code": "FORUM_CHOOSE_POST" if posts else "FORUM_NO_MATCH",
+                "message": "有多个对应字幕帖，请选择一个版本匹配整季"
+                if posts
+                else "未找到对应字幕帖，可继续查版面或粘贴原帖地址",
+            }
+        )
+    return {"items": [], "posts": posts, "issues": issues}
+
+
+def moviehash(path):
+    size = path.stat().st_size
+    if size < 131072:
+        return None
+    with path.open("rb") as f:
+        first = f.read(65536)
+        f.seek(-65536, 2)
+        last = f.read(65536)
+    checksum = (
+        size + sum(struct.unpack("<8192Q", first)) + sum(struct.unpack("<8192Q", last))
+    ) & 0xFFFFFFFFFFFFFFFF
+    return f"{checksum:016x}"
+
+
+def _os_json(method, path, config, *, session_token=None, **kwargs):
+    headers = {
+        "User-Agent": str(config.get("opensubtitles_agent") or UA),
+        "Api-Key": config["opensubtitles_key"],
+    }
+    if session_token:
+        headers["Authorization"] = "Bearer " + session_token
+    response = requests.request(
+        method,
+        OS_API + path,
+        headers=headers,
+        timeout=(5, 20),
+        allow_redirects=False,
+        **kwargs,
+    )
+    if response.status_code in (401, 403):
+        raise MediaError(
+            "SUBTITLE_AUTH", "OpenSubtitles 授权失效，请检查账号和应用密钥"
+        )
+    if response.status_code in (406, 429):
+        wait = response.headers.get("Retry-After", "3600")
+        seconds = int(wait) if wait.isdecimal() else 3600
+        error = MediaError(
+            "SUBTITLE_QUOTA", f"OpenSubtitles 请求受限，{seconds} 秒后可重试"
+        )
+        error.delay = seconds
+        raise error
+    if response.status_code >= 300:
+        raise MediaError("SUBTITLE_NETWORK", "OpenSubtitles 服务暂不可用")
+    return response.json()
+
+
+def _os_candidates(config, collection, row, target):
+    work = collection["work"]
+    p = Path(row["source"])
+    params = {
+        "languages": "zh-cn,zh-tw,zh",
+        "type": "movie" if work["kind"] == "movie" else "episode",
+    }
+    fingerprint = moviehash(p)
+    if fingerprint:
+        params["moviehash"] = fingerprint
+    if work.get("provider") == "tmdb":
+        if work["kind"] == "movie":
+            params["tmdb_id"] = work["source_id"]
+        else:
+            params.update(
+                parent_tmdb_id=work["source_id"],
+                season_number=target["season"],
+                episode_number=target["episode"],
+            )
+    elif target.get("tmdb_episode_id"):
+        params["tmdb_id"] = target["tmdb_episode_id"]
+    else:
+        params["query"] = work.get("original_title") or work["title"]
+    options = []
+    for item in _os_json("GET", "subtitles", config, params=params).get("data", []):
+        a = item.get("attributes", {})
+        feature = a.get("feature_details") or {}
+        feature_type = str(feature.get("feature_type") or "").casefold()
+        if feature_type and feature_type != (
+            "movie" if work["kind"] == "movie" else "episode"
+        ):
+            continue
+        evidence = False
+        if work["kind"] == "tv" and work["provider"] == "tmdb":
+            if any(
+                feature.get(field) is not None and str(feature[field]) != str(actual)
+                for field, actual in [
+                    ("season_number", target["season"]),
+                    ("episode_number", target["episode"]),
+                    ("parent_tmdb_id", work["source_id"]),
+                ]
+            ):
+                continue
+            evidence = all(
+                feature.get(field) is not None
+                for field in ("season_number", "episode_number", "parent_tmdb_id")
+            )
+        elif work["kind"] == "movie":
+            ids = work.get("external_ids") or {}
+            expected = (
+                work["source_id"]
+                if work["provider"] == "tmdb"
+                else ids.get("tmdb") or ids.get("tmdb_id")
+            )
+            if (
+                expected
+                and feature.get("tmdb_id")
+                and str(expected) != str(feature["tmdb_id"])
+            ):
+                continue
+            evidence = bool(expected and str(feature.get("tmdb_id")) == str(expected))
+        elif target.get("tmdb_episode_id") and feature.get("tmdb_id"):
+            if str(target["tmdb_episode_id"]) != str(feature["tmdb_id"]):
+                continue
+            evidence = True
+        for f in a.get("files", []):
+            langs = language(a.get("language", ""))
+            label = f.get("file_name") or a.get("release") or "字幕"
+            has_full = (
+                a.get("foreign_parts_only") is False
+                and purpose(label + " " + str(a.get("release") or "")) != "partial"
+                and not a.get("ai_translated")
+                and not a.get("machine_translated")
+            )
+            options.append(
+                {
+                    "id": "os:" + str(f["file_id"]),
+                    "file_id": f["file_id"],
+                    "label": label,
+                    "key": row["key"],
+                    "language": langs,
+                    "purpose": "dialogue" if has_full else "unknown",
+                    "trusted": bool(
+                        evidence and fingerprint and a.get("moviehash_match") is True
+                    ),
+                    "source": "opensubtitles",
+                    "attribution": (a.get("uploader") or {}).get("name", ""),
+                }
+            )
+    return options
+
+
+def _os_download(config, data_dir, collection, opt):
+    session_token = config.get("opensubtitles_token")
+    if not session_token and config.get("opensubtitles_username"):
+        login = _os_json(
+            "POST",
+            "login",
+            config,
+            json={
+                "username": config["opensubtitles_username"],
+                "password": config.get("opensubtitles_password", ""),
+            },
+        )
+        session_token = login.get("token")
+    if not session_token:
+        raise MediaError("SUBTITLE_AUTH", "下载字幕需要 OpenSubtitles 用户授权")
+    # Persist an issued short-lived link privately so an interrupted file GET can
+    # be retried during its lifetime without requesting another download credit.
+    receipt = _once(
+        data_dir,
+        collection,
+        "paid:" + opt["id"],
+        lambda: {
+            "value": _os_json(
+                "POST",
+                "download",
+                config,
+                session_token=session_token,
+                json={"file_id": opt["file_id"]},
+            ),
+            "issued": time.time(),
+        },
+        charge=True,
+    )
+    if time.time() - receipt["issued"] >= 3 * 3600:
+        raise MediaError(
+            "SUBTITLE_LINK_EXPIRED", "临时字幕授权已过期，请重新选择字幕来源或上传文件"
+        )
+    result = receipt["value"]
+    raw = _read(
+        result["link"],
+        {
+            "api.opensubtitles.com",
+            "vip-api.opensubtitles.com",
+            "dl.opensubtitles.com",
+            "www.opensubtitles.com",
+            "opensubtitles.com",
+        },
+        LIMIT_FILE,
+        "attachment",
+    )
+    name = Path(result.get("file_name") or opt["label"]).name
+    meta = {k: opt[k] for k in ("key", "language", "purpose", "trusted", "attribution")}
+    meta["remote_id"] = opt["id"]
+    imported = import_subtitles(data_dir, collection, name, raw, "opensubtitles", meta)
+    if not imported["items"]:
+        raise MediaError("SUBTITLE_INVALID", "下载文件没有有效字幕，请选择其他候选")
+    with database(data_dir) as db:
+        db.execute(
+            "UPDATE requests SET result=? WHERE collection=? AND id=?",
+            (
+                json.dumps({"issued": 0, "value": {}}),
+                str(collection["id"]),
+                "paid:" + opt["id"],
+            ),
+        )
+    return imported
+
+
+def renew_subtitle(data_dir, collection, candidate_id):
+    """Explicitly release an unresolved reservation; never invalidate a saved subtitle."""
+    ident = str(collection["id"])
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        candidate = db.execute(
+            "SELECT 1 FROM subtitles WHERE collection=? AND id=?", (ident, candidate_id)
+        ).fetchone()
+        if not candidate or not str(candidate_id).startswith("os:"):
+            return {
+                "items": [],
+                "issues": [
+                    {
+                        "code": "SUBTITLE_CANDIDATE",
+                        "message": "找不到该 OpenSubtitles 候选",
+                    }
+                ],
+            }
+        activity = db.execute(
+            "SELECT * FROM requests WHERE collection=? AND id IN (?,?)",
+            (ident, "paid:" + candidate_id, "download:" + candidate_id),
+        ).fetchall()
+        for r in activity:
+            if r["id"].startswith("download:") and r["state"] == "done":
+                return {"items": json.loads(r["result"])["items"], "issues": []}
+            if r["state"] == "pending" and time.time() - r["updated"] < 120:
+                return {
+                    "items": [],
+                    "issues": [
+                        {
+                            "code": "SUBTITLE_REQUEST_PENDING",
+                            "message": "已有下载请求正在执行，请稍后核对",
+                        }
+                    ],
+                }
+            if (
+                r["state"] == "failed"
+                and r["updated"] > time.time()
+                and json.loads(r["result"]).get("code") == "SUBTITLE_QUOTA"
+            ):
+                return {"items": [], "issues": [json.loads(r["result"])]}
+        db.execute(
+            "DELETE FROM requests WHERE collection=? AND id IN (?,?)",
+            (ident, "paid:" + candidate_id, "download:" + candidate_id),
+        )
+    return {"items": [], "issues": [], "renewed": True}
+
+
+def search_online(data_dir, config, collection, assets, decisions=None):
+    from .workflow import build_plan
+
+    decisions = decisions or {}
+    rows = build_plan(data_dir, config, collection, assets, decisions)["rows"]
+    targets = {t["key"]: t for t in collection["targets"]}
+    result = {"items": [], "issues": []}
+    pending = [
+        r for r in rows
+        if r.get("source") and not (r["subtitle_satisfied"] or r["waived"])
+    ]
+    for row in pending:
+        key = row["key"]
+        try:
+            if config.get("mode") == "demo":
+                if key not in ("S01E11", "S01E12"):
+                    continue
+                exact = key == "S01E11"
+                name = f"{key}.{'BD' if exact else 'TV'}.chs.srt"
+                part = import_subtitles(
+                    data_dir,
+                    collection,
+                    name,
+                    "1\n00:00:00,100 --> 00:00:02,000\n演示对白。\n".encode(),
+                    "demo-online",
+                    {
+                        "key": key,
+                        "trusted": exact,
+                        "purpose": "dialogue",
+                        "edition": "BD" if exact else "TV",
+                        "attribution": "演示字幕组",
+                    },
+                )
+                result["items"].extend(part["items"])
+                continue
+            if not config.get("opensubtitles_key"):
+                raise MediaError("SUBTITLE_AUTH", "尚未配置 OpenSubtitles 应用密钥")
+            search_id = "search:" + token(
+                [
+                    row["source"],
+                    stamp(row["source"]),
+                    key,
+                    collection["order"],
+                    config["opensubtitles_key"],
+                ]
+            )
+            options = _once(
+                data_dir,
+                collection,
+                search_id,
+                lambda: _os_candidates(config, collection, row, targets[key]),
+                ttl=21600,
+            )
+            result["items"].extend(options)
+            with database(data_dir) as db:
+                for opt in options:
+                    db.execute(
+                        "INSERT OR REPLACE INTO subtitles VALUES(?,?,?)",
+                        (
+                            str(collection["id"]),
+                            opt["id"],
+                            json.dumps(opt, ensure_ascii=False),
+                        ),
+                    )
+            eligible = [
+                opt
+                for opt in options
+                if opt["trusted"] and allowed(opt, collection.get("policy", {}))
+            ]
+            chosen = (decisions.get("subtitles") or {}).get(key)
+            matching = [opt for opt in options if opt["id"] == chosen]
+            if not matching and eligible:
+                priority = lambda opt: {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(
+                    opt["language"], 3
+                )
+                rank = min(map(priority, eligible))
+                matching = [opt for opt in eligible if priority(opt) == rank]
+            if len(matching) == 1:
+                opt = matching[0]
+                part = _once(
+                    data_dir,
+                    collection,
+                    "download:" + opt["id"],
+                    lambda: _os_download(config, data_dir, collection, opt),
+                )
+                result["issues"].extend(part["issues"])
+        except (MediaError, requests.RequestException, ValueError, OSError) as exc:
+            result["issues"].append(_issue(exc, key=key))
+    return result

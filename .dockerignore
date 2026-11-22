@@ -1,0 +1,16 @@
+.git
+.venv
+.state
+.pytest_cache
+**/__pycache__
+**/node_modules
+frontend/dist
+.work
+.env
+.env.*
+!.env.example
+tls/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

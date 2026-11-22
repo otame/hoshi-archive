@@ -1,0 +1,89 @@
+"""Search a selected season before committing a tracking collection or download."""
+
+import time
+import uuid
+
+from ..selection import resolve
+from . import search, season_pack, service
+from .store import db, dumps, load
+from .torrents import TransferError
+
+
+def owner_id(root, config, sid):
+    with db(root, config["mode"]) as conn:
+        row = conn.execute(
+            "SELECT collection FROM searches WHERE id=?", (sid,)
+        ).fetchone()
+    if not row:
+        raise TransferError("NOT_FOUND", "搜索记录不存在", 404)
+    return row["collection"]
+
+
+def search_owner(library, config, owner):
+    with db(library.folder, config["mode"]) as conn:
+        row = conn.execute(
+            "SELECT selection FROM work_search_scopes WHERE id=?", (owner,)
+        ).fetchone()
+    if not row:
+        raise TransferError("NOT_FOUND", "请重新搜索所选季的片源", 404)
+    return {**load(row["selection"]), "id": owner}
+
+
+def start(library, body):
+    selected = resolve(library, body)
+    config = {**library.config(), "data_dir": library.folder}
+    owner = "draft-" + uuid.uuid4().hex
+    context = {**selected, "id": owner}
+    result = search.start(library.folder, config, context, body)
+    with db(library.folder, config["mode"]) as conn:
+        conn.execute(
+            "INSERT INTO work_search_scopes VALUES(?,?,?)",
+            (owner, dumps(selected), time.time()),
+        )
+    return result
+
+
+def download(library, sid, body):
+    config = library.config()
+    root = library.folder
+    release, origin = body.get("release_id"), body.get("origin_id")
+    if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (release, origin)):
+        raise TransferError("INVALID_INPUT", "请选择发行包及下载来源")
+    owner = owner_id(root, config, sid)
+    if not owner.startswith("draft-"):
+        raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
+    selected = search_owner(library, config, owner)
+    scope_id = selected.pop("id")
+    if selected["work"]["kind"] == "tv" and not selected["policy"].get("season_pack"):
+        # Earlier drafts, unlike existing orders, have not yet been confirmed for download.
+        selected = resolve(
+            library,
+            {
+                "work_ref": selected["work"],
+                "order": selected["order"],
+                "keys": [t["key"] for t in selected["targets"]],
+                "subject_id": selected.get("link_source"),
+                "policy": selected["policy"],
+            },
+        )
+    # Confirm that the browser selected a real origin from this search before creating a collection.
+    item, _ = search.resolve_item(root, config, scope_id, release, origin)
+    confirmed = body.get("confirm_season_pack")
+    season_pack.require(item["title"], selected)
+    payload = {
+        "release_id": release,
+        "origin_id": origin,
+        "idempotency_key": f"release:{release}:{origin}",
+        "confirm_season_pack": confirmed is True,
+    }
+    context = {**selected, "id": scope_id}
+    collection = library.find_equivalent(**selected)
+    prepared = None
+    if not collection:
+        prepared = service.prepare(root, config, context, payload)
+        collection = library.create(**selected)
+    transfer = service.submit(
+        root, config, collection, payload, search_scope=context, prepared=prepared
+    )
+    library.wake(collection["id"])
+    return {"collection_id": collection["id"], "transfer": transfer}
