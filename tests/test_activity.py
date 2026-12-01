@@ -31,6 +31,7 @@ def test_activity_translates_existing_audit_rows_and_paginates_without_secrets(
         client.delete("/api/collections/" + order["id"]).raise_for_status()
         result = client.get("/api/activity", params={"limit": 2}).json()
         assert [r["label"] for r in result["items"]] == ["删除下载单", "处理进度"]
+        assert [r["category"] for r in result["items"]] == ["download", "library"]
         assert result["items"][0]["title"] == order["work"]["title"]
         assert result["items"][0]["collection_id"] is None
         assert "已入库 1/1" in result["items"][1]["detail"]
@@ -39,6 +40,7 @@ def test_activity_translates_existing_audit_rows_and_paginates_without_secrets(
             "/api/activity", params={"before": result["next_before"], "limit": 2}
         ).json()
         assert [r["label"] for r in older["items"]] == ["创建下载单", "设置已保存"]
+        assert [r["category"] for r in older["items"]] == ["download", "system"]
         assert "sensitive-test-token" not in str(older)
 
 
