@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 NUMERAL = r"[0-9零〇一壱二弐貳贰两兩三参參四五六七八九十百]{1,8}"
@@ -19,7 +20,8 @@ SEASON_RANGE = re.compile(
 def number(label):
     if label.isdecimal():
         return int(label)
-    digits = dict(zip("零〇一二两兩三四五六七八九", "0012223456789"))
+    digits = {str(d): str(d) for d in range(10)}
+    digits.update(dict(zip("零〇一二两兩三四五六七八九", "0012223456789")))
     digits.update(dict(zip("壱弐貳贰参參", "122233")))
     total, pending = 0, ""
     for c in label:
@@ -46,7 +48,7 @@ def seasons_in(text):
 
 _extra = re.compile(
     r"ノン(?:クレジット|テロップ)(?:op|ed|[・\s]*(?:オープニング|エンディング))|"
-    r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|IV(?=[ ._-]*\d)|MV|menu|trailers?|samples?|previews?|"
+    r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|MV|menu|trailers?|samples?|previews?|"
     r"creditless|opening|ending|interviews?|commentary|tokuten|特典映像|映像特典|"
     r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾)(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
@@ -54,13 +56,89 @@ _extra = re.compile(
 _special = re.compile(
     r"(?:^|[\W_])(?:SPs?|TVSP|OVA|OAD)(?:[ ._-]*\d+)?(?=$|[\W_])", re.IGNORECASE
 )
+# "[IV01]" is an interview reel. "Overlord IV - 01" is the first episode of season four.
+_interview = re.compile(
+    r"(?:^|[\W_])IV\d{1,2}(?=$|[\W_])|(?:^|[\[(【])\s*IV[ ._-]*\d{1,2}(?=$|[\W_])",
+    re.IGNORECASE,
+)
 _extra_directory = re.compile(
-    r"(?:BD[ ._-]*)?(?:extras?|bonus(?:es)?)(?:[ ._-]*(?:material|videos?|disc|BD|DVD|\d+))*",
+    r"(?:BD[ ._-]*)?(?:extras?|bonus(?:es)?)(?:[ ._-]*\d+)?(?:[ ._-]+(?:material|videos?|disc|BD|DVD|\d+))*",
     re.IGNORECASE,
 )
 
 
-def bonus_material(label, season):
+def titles_of(work):
+    return tuple(n for n in work_names(work or {}) if isinstance(n, str) and n)
+
+
+@lru_cache(maxsize=512)
+def _title_pattern(names):
+    patterns = []
+    for name in names:
+        words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", name))
+        if len("".join(words)) >= 4:
+            patterns.append(r"[\W_]*".join(map(re.escape, words)))
+    if not patterns:
+        return None
+    patterns.sort(key=len, reverse=True)
+    return re.compile(
+        r"(?<![^\W_])(?:" + "|".join(patterns) + r")(?![^\W_])", re.IGNORECASE
+    )
+
+
+def mask_titles(text, names, fill=" "):
+    """Blank out the work's own titles, so that words in them are not read as labels.
+
+    Positions are kept. "Interviews with Monster Girls" and "Fluorite Eye's Song" would
+    otherwise look like an interview reel and a lyrics track.
+    """
+    pattern = _title_pattern(tuple(names)) if names else None
+    return pattern.sub(lambda m: fill * len(m[0]), text) if pattern else text
+
+
+_numbered_title = re.compile(
+    r"(?:(?:^|\s[-–]\s+)\d{1,3}(?:v\d+)?|[\[【]\s*\d{1,3}(?:v\d+)?\s*[\]】])\s+[-–]\s+(?=\S)",
+    re.IGNORECASE,
+)
+_title_word = re.compile(
+    r"(?<![^\W_])(?:opening|ending|interviews?|previews?|trailers?|samples?|menu)(?![^\W_])",
+    re.IGNORECASE,
+)
+_release_details = re.compile(
+    r"[\[(【]|(?<![a-z0-9])(?:\d{3,4}[pi]|BD(?:Rip|Remux)?|Blu[- .]?ray|WEB[- .]?(?:DL|Rip)"
+    r"|[xh][. ]?26[45]|HEVC|AVC|AV1|FLAC|AAC|10[- ]?bit)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+# Words that only qualify a reel ("Next Episode Preview") and do not make it an episode title.
+_qualifiers = frozenset(
+    "web next episode ep tv bd dvd disc vol volume cast staff textless version ver jp "
+    "japanese english chinese special bonus promo teaser main short long final".split()
+)
+_stopwords = frozenset("of the with a an to for in on at by from and or".split())
+
+
+def _episode_title(tail):
+    """Remove reel words that are part of a descriptive episode title, e.g. "The Interview"."""
+    if re.search(r"\b(?:clean|creditless|credits?|theme)\b", tail, re.IGNORECASE):
+        return tail
+    details = _release_details.search(tail)
+    body = tail[: details.start()] if details else tail
+    words = [
+        w.casefold() for w in re.findall(r"[^\W\d_]+", _title_word.sub(" ", body))
+    ]
+    meaningful = [w for w in words if w not in _stopwords]
+    if not words or (meaningful and all(w in _qualifiers for w in meaningful)):
+        return tail
+    return _title_word.sub("", body) + tail[len(body) :]
+
+
+def bonus_material(label, season, work=None):
+    names = titles_of(work)
+    primary = tuple(
+        (work or {}).get(k)
+        for k in ("title", "original_title", "english_title")
+        if (work or {}).get(k)
+    )
     # Release roots and archive names often advertise the *contents*: "TV + SP".
     # Only a member's own designation or a dedicated child folder identifies it as a bonus.
     parts = PurePosixPath(str(label).replace("\\", "/")).parts
@@ -78,24 +156,30 @@ def bonus_material(label, season):
             if re.search(r"\.[a-z0-9]{2,4}$", part, re.IGNORECASE)
             else part
         )
-        if index == len(parts) - 1 and (episode := _scoped.search(name)):
-            # Some releases append the episode's actual English title after its
-            # key. "Opening Night" and "The Ending" are not credit sequences.
-            tail = name[episode.end() :]
-            if re.match(r"\s*[-–]\s*", tail) and not re.search(
-                r"\b(?:clean|creditless|credits?|theme)\b", tail, re.IGNORECASE
-            ):
-                tail = re.sub(
-                    r"\b(?:opening|ending)\b(?=\s+[a-z])|(?<=[a-z] )\b(?:opening|ending)\b",
-                    "",
-                    tail,
-                    flags=re.IGNORECASE,
+        # A special or OVA marker is only part of the name when a primary title has it.
+        marked = mask_titles(part, primary)
+        # Preserve non-whitespace prefix for interview anchor checks so "Overlord IV - 01"
+        # does not collapse to leading spaces + "IV - 01" when "Overlord" is masked.
+        interview_part = mask_titles(part, names, fill="_")
+        part = mask_titles(part, names)
+        if index == len(parts) - 1:
+            stem = mask_titles(name, names)
+            if episode := _scoped.search(stem) or _numbered_title.search(stem):
+                # Some releases append the episode's actual English title after its
+                # key. "Opening Night" and "The Ending" are not credit sequences.
+                part = stem[: episode.end()] + _episode_title(stem[episode.end() :])
+                iv_stem = mask_titles(name, names, fill="_")
+                interview_part = iv_stem[: episode.end()] + _episode_title(
+                    iv_stem[episode.end() :]
                 )
-                part = name[: episode.end()] + tail
-        if _extra.search(part) or _extra_directory.fullmatch(name.strip("[]() ")):
+        if (
+            _extra.search(part)
+            or _interview.search(interview_part)
+            or _extra_directory.fullmatch(name.strip("[]() "))
+        ):
             return True
         if season != 0 and (
-            _special.search(part)
+            _special.search(marked)
             or re.fullmatch(r"specials?(?:[ ._-]*\d+)?", name, re.IGNORECASE)
         ):
             return True
@@ -118,6 +202,10 @@ _tagged = re.compile(
     rf"|第\s*(?P<cjk>{NUMERAL})\s*[集話话回]"
     r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v\d+)?(?:\s*[-–~～]\s*(?P<last>\d{1,3}))?(?:\s+(?:end|fin))?\s*[\]】]"
     r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v\d+)?(?=$|[ _\[(【]|\.(?!\d))",
+    re.IGNORECASE,
+)
+_special_episode = re.compile(
+    r"(?<![^\W_])(?:ova|oad|sp|tvsp)[ ._-]*(\d{1,3})(?:v\d+)?(?:\s*[-–~～]\s*(\d{1,3}))?(?![^\W_]|\.\d)",
     re.IGNORECASE,
 )
 
@@ -322,6 +410,13 @@ def episode_evidence(
             ):
                 matches.pop(0)
         if len(matches) > 1:
+            # [Group][86][01]: a bracketed number can be the title itself.
+            titles = [m for m in matches[:-1] if m["bracket"] and not m["last"]]
+            if len(titles) == len(matches) - 1 and all(
+                fold_title(m["bracket"]) in aliases for m in titles
+            ):
+                matches = matches[-1:]
+        if len(matches) > 1:
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         if matches:
             match = matches[0]
@@ -332,7 +427,14 @@ def episode_evidence(
         elif match := _plain_episode(stem, aliases, release):
             first = last = int(match[1])
         else:
-            return EpisodeEvidence()
+            specials = list(_special_episode.finditer(stem))
+            if len(specials) > 1:
+                return EpisodeEvidence(reason="MAPPING_CONFLICT")
+            if not specials:
+                return EpisodeEvidence()
+            match = specials[0]
+            first = int(match[1])
+            last = int(match[2] or first)
         if not first <= last <= first + 50:
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         numbers = list(range(first, last + 1))

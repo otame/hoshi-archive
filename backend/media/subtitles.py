@@ -1,18 +1,23 @@
 """Validate subtitles and safely import selected archive members into a private asset pool."""
 
+import bz2
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import sqlite3
 import stat
+import struct
 import tempfile
 import unicodedata
 import zipfile
+import zlib
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+from ..bd_structure import mask_titles, titles_of
 from .core import MediaError, infer_keys, token
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
@@ -43,8 +48,10 @@ def database(data_dir):
           CREATE TABLE IF NOT EXISTS episode_mux (
               dest TEXT, output TEXT, source TEXT NOT NULL, video TEXT NOT NULL,
               audio TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(dest,output));
+          CREATE TABLE IF NOT EXISTS library_roots (root TEXT PRIMARY KEY, ident TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS fonts (sha256 TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL);
         """,
-            version=2,
+            version=3,
         )
         yield db
         db.commit()
@@ -89,35 +96,48 @@ def can_assign(data_dir, collection, candidate_id, key):
     )
 
 
-def language(label):
-    text = str(label).casefold()
+def _match_language(text):
     for pattern, value in [
         (
-            r"(?:zh[-_. ]?(?:hans|cn)|chs|scjp|jpsc|(?<![a-z])sc(?![a-z])|简体|简中|简日|簡體|简体中文|simplified|中文[（(]简)",
+            r"(?:(?<![a-z])(?:zh[-_. ]?(?:hans|cn)|chs|scjp|jpsc|sc|simplified)(?![a-z])|简体|简中|简日|簡體|简体中文|中文[（(]简)",
             "zh-Hans",
         ),
         (
-            r"(?:zh[-_. ]?(?:hant|tw|hk)|cht|tcjp|jptc|(?<![a-z])tc(?![a-z])|繁体|繁中|繁日|繁體|traditional)",
+            r"(?:(?<![a-z])(?:zh[-_. ]?(?:hant|tw|hk)|cht|tcjp|jptc|tc|traditional)(?![a-z])|繁体|繁中|繁日|繁體)",
             "zh-Hant",
         ),
         (r"(?<![a-z])(?:zh|zho|chi|chinese)(?![a-z])|中文|汉语|漢語", "zh"),
         (r"(?<![a-z])(?:eng|en|english)(?![a-z])|英文|英语", "en"),
         (r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])|日文|日语", "ja"),
+        (r"(?<![a-z])ze(?![a-z])", "zh"),
     ]:
         if re.search(pattern, text):
             return value
     return "und"
 
 
-def purpose(label):
+def language(label):
+    raw = str(label)
+    leaf = PurePosixPath(raw.replace("\\", "/")).name
+    if leaf and leaf != raw:
+        detected = _match_language(leaf.casefold())
+        if detected != "und":
+            return detected
+    return _match_language(raw.casefold())
+
+
+def purpose(label, names=()):
+    """`names` are the work's own titles: words inside them are not subtitle labels."""
+    label = mask_titles(unicodedata.normalize("NFKC", str(label)), names)
     if re.search(
-        r"forced|signs?|songs?|karaoke|招牌|标牌|强制|歌词|歌詞|仅特效",
-        str(label),
+        r"(?<![a-z])(?:forced|signs?|songs?|karaoke)(?![a-z])"
+        r"|招牌|标牌|强制|強制|歌词|歌詞|仅特效",
+        label,
         re.I,
     ):
         return "partial"
     if re.search(
-        r"dialog(?:ue)?|complete|\bfull\b|完整|对白|對白|正片字幕", str(label), re.I
+        r"dialog(?:ue)?|complete|\bfull\b|完整|对白|對白|正片字幕", label, re.I
     ):
         return "dialogue"
     return "unknown"
@@ -148,27 +168,49 @@ def _seconds(value):
     )
 
 
-def inspect_text(name, content):
-    if not content or len(content) > LIMIT_FILE:
-        raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
-    for enc in ("utf-8-sig", "utf-16", "gb18030", "big5"):
+def _decode_subtitle_bytes(name, content):
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = content.decode("utf-16")
+            if "\x00" not in text:
+                return text
+        except UnicodeError:
+            pass
+    if b"\x00" in content and len(content) % 2 == 0:
+        odd_nuls = content[1::2].count(0)
+        even_nuls = content[0::2].count(0)
+        order = (
+            ("utf-16-le", "utf-16-be")
+            if odd_nuls >= even_nuls
+            else ("utf-16-be", "utf-16-le")
+        )
+        for enc in order:
+            try:
+                text = content.decode(enc)
+                if "\x00" not in text:
+                    return text
+            except UnicodeError:
+                pass
+    prefer_big5 = language(name) == "zh-Hant" or "big5" in str(name).casefold()
+    encodings = (
+        ("utf-8-sig", "big5", "gb18030")
+        if prefer_big5
+        else ("utf-8-sig", "gb18030", "big5")
+    )
+    for enc in encodings:
         try:
             text = content.decode(enc)
             if "\x00" not in text:
-                break
+                return text
         except UnicodeError:
             pass
-    else:
-        raise MediaError("SUBTITLE_INVALID", "无法解码字幕文本")
-    # utf-16 without BOM can decode arbitrary even-length text; prefer other
-    # encodings for unmarked strings.
-    if enc == "utf-16" and not content.startswith((b"\xff\xfe", b"\xfe\xff")):
-        for encoding in ("gb18030", "big5"):
-            try:
-                text = content.decode(encoding)
-                break
-            except UnicodeError:
-                continue
+    raise MediaError("SUBTITLE_INVALID", "无法解码字幕文本")
+
+
+def inspect_text(name, content, names=()):
+    if not content or len(content) > LIMIT_FILE:
+        raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
+    text = _decode_subtitle_bytes(name, content)
     ends, dialogue, samples = [], False, []
     ext = Path(name).suffix.lower()
     if ext == ".srt":
@@ -228,7 +270,7 @@ def inspect_text(name, content):
                     samples.append(value["text"][:100])
     if not ends:
         raise MediaError("SUBTITLE_INVALID", "字幕中未找到有效且非空的时间轴")
-    kind = purpose(name)
+    kind = purpose(name, names)
     if kind == "unknown" and dialogue:
         kind = "dialogue"
     return {
@@ -247,7 +289,27 @@ def inspect_text(name, content):
     }
 
 
-def _safe_members(entries, extensions=TEXT):
+def decoded_name(member):
+    """Discuz packs often mix UTF-8 with unflagged Chinese Windows file names.
+
+    ZipFile decodes the latter as CP437 by default.
+    """
+    name = member.filename
+    if not member.flag_bits & 0x800:
+        try:
+            decoded = name.encode("cp437").decode("gb18030")
+            if re.search(r"[\u3400-\u9fff]", decoded):
+                name = decoded
+        except UnicodeError:
+            pass
+    return name
+
+
+def _safe_members(
+    entries, extensions=TEXT, *, limit_file=None, limit_total=None, nested=False
+):
+    limit_file = limit_file or LIMIT_FILE
+    limit_total = limit_total or LIMIT_ARCHIVE
     if len(entries) > 2000:
         raise MediaError("ARCHIVE_LIMIT", "压缩包条目数超过限制")
     total, names, selected = 0, set(), []
@@ -269,16 +331,118 @@ def _safe_members(entries, extensions=TEXT):
             raise MediaError("ARCHIVE_UNSAFE", "压缩包包含非安全路径、链接或重复条目")
         names.add(normalized.casefold())
         total += size
-        if size < 0 or total > LIMIT_ARCHIVE:
+        if size < 0 or total > limit_total:
             raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
         ext = PurePosixPath(normalized).suffix.lower()
-        if ext in {".7z", ".zip", ".rar", ".tar", ".gz"}:
+        if not nested and ext in {".7z", ".zip", ".rar", ".tar", ".gz"}:
             raise MediaError("ARCHIVE_UNSAFE", "不处理嵌套压缩包")
         if not directory and ext in extensions:
-            if size > LIMIT_FILE:
-                raise MediaError("ARCHIVE_LIMIT", "单个字幕超过大小限制")
+            if size > limit_file:
+                raise MediaError("ARCHIVE_LIMIT", "压缩包内单个文件超过大小限制")
             selected.append(name)
     return selected
+
+
+def check_7z_bounds(archive, limit_total):
+    """Bound total 7z solid-block unpack bytes before invoking py7zr.extract()."""
+    streams = getattr(getattr(archive, "header", None), "main_streams", None)
+    unpackinfo = getattr(streams, "unpackinfo", None)
+    folders = getattr(unpackinfo, "folders", None) or []
+    total = 0
+    for folder in folders:
+        getter = getattr(folder, "get_unpack_size", None)
+        sizes = [(getter() if callable(getter) else 0) or 0]
+        if getattr(folder, "unpacksizes", None):
+            sizes.extend(s or 0 for s in folder.unpacksizes)
+        block = max(sizes)
+        if block < 0:
+            raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
+        total += block
+        if total > limit_total:
+            raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
+    if not total and getattr(archive, "files", None):
+        for member in archive.files:
+            size = getattr(member, "uncompressed", 0) or 0
+            if size < 0:
+                raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
+            total += size
+            if total > limit_total:
+                raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
+    return total
+
+
+def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
+    """Yield decompressed chunks of a ZIP member while strictly bounding memory and output size."""
+    if member.flag_bits & 0x1:
+        raise MediaError("ARCHIVE_UNSAFE", "不支持加密压缩包")
+    method = member.compress_type
+    size = 0
+
+    def _account(chunk):
+        nonlocal size
+        size += len(chunk)
+        if size > limit:
+            raise MediaError("ARCHIVE_LIMIT", "压缩包内单个文件超过大小限制")
+        if budget is not None:
+            budget[0] -= len(chunk)
+            if budget[0] < 0:
+                raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
+
+    if method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        with archive.open(member) as stream:
+            while chunk := stream.read(chunk_size):
+                _account(chunk)
+                yield chunk
+        return
+
+    if method not in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+        raise MediaError("ARCHIVE_UNSAFE", "压缩包使用了不受支持的压缩算法")
+
+    fp = archive.fp
+    fp.seek(member.header_offset)
+    header = fp.read(30)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise zipfile.BadZipFile("Invalid local file header")
+    fname_len, extra_len = struct.unpack("<HH", header[26:30])
+    fp.seek(member.header_offset + 30 + fname_len + extra_len)
+    comp_remaining = member.compress_size
+    if method == zipfile.ZIP_BZIP2:
+        decompressor = bz2.BZ2Decompressor()
+    else:
+        if comp_remaining < 4:
+            raise zipfile.BadZipFile("Truncated LZMA header")
+        _, _, prop_size = struct.unpack("<BBH", fp.read(4))
+        comp_remaining -= 4
+        if prop_size > comp_remaining or prop_size > 64:
+            raise zipfile.BadZipFile("Invalid LZMA properties")
+        props = fp.read(prop_size)
+        comp_remaining -= prop_size
+        decompressor = lzma.LZMADecompressor(
+            lzma.FORMAT_RAW,
+            filters=[lzma._decode_filter_properties(lzma.FILTER_LZMA1, props)],
+        )
+    crc = 0
+    while not decompressor.eof:
+        if decompressor.needs_input:
+            if comp_remaining <= 0:
+                break
+            raw = fp.read(min(chunk_size, comp_remaining))
+            if not raw:
+                raise zipfile.BadZipFile("Truncated compressed stream")
+            comp_remaining -= len(raw)
+            out = decompressor.decompress(raw, max_length=chunk_size)
+        else:
+            out = decompressor.decompress(b"", max_length=chunk_size)
+        if out:
+            _account(out)
+            crc = zlib.crc32(out, crc)
+            yield out
+    if (crc & 0xFFFFFFFF) != member.CRC:
+        raise zipfile.BadZipFile(f"Bad CRC-32 for file {member.filename!r}")
+
+
+def read_zip_bounded(archive, member, limit, budget=None):
+    return b"".join(stream_zip_bounded(archive, member, limit, budget=budget))
 
 
 def unpack(name, content, extensions=TEXT):
@@ -290,38 +454,38 @@ def unpack(name, content, extensions=TEXT):
     try:
         if ext == ".zip":
             with zipfile.ZipFile(io.BytesIO(content)) as z:
-                # Discuz packs often mix UTF-8 with unflagged Chinese Windows
-                # file names. ZipFile decodes the latter as CP437 by default.
                 members = {}
+                raw_seen = set()
                 for member in z.infolist():
-                    name = member.filename
-                    if not member.flag_bits & 0x800:
-                        try:
-                            decoded = name.encode("cp437").decode("gb18030")
-                            if re.search(r"[\u3400-\u9fff]", decoded):
-                                name = decoded
-                        except UnicodeError:
-                            pass
-                    if name in members:
+                    if member.filename in raw_seen:
                         raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
-                    members[name] = member
+                    raw_seen.add(member.filename)
+                    decoded = decoded_name(member)
+                    if decoded in members:
+                        raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
+                    members[decoded] = member
                 chosen = _safe_members(
                     [
                         (
-                            name,
+                            entry_name,
                             m.file_size,
                             m.is_dir(),
                             stat.S_ISLNK(m.external_attr >> 16),
                         )
-                        for name, m in members.items()
+                        for entry_name, m in members.items()
                     ],
                     extensions,
                 )
-                return [(n, z.read(members[n])) for n in chosen]
+                budget = [LIMIT_ARCHIVE]
+                return [
+                    (n, read_zip_bounded(z, members[n], LIMIT_FILE, budget=budget))
+                    for n in chosen
+                ]
         if ext == ".7z":
             import py7zr
 
             with py7zr.SevenZipFile(io.BytesIO(content), "r") as z:
+                check_7z_bounds(z, LIMIT_ARCHIVE)
                 chosen = _safe_members(
                     [
                         (
@@ -337,16 +501,21 @@ def unpack(name, content, extensions=TEXT):
                 if not chosen:
                     return []
                 with tempfile.TemporaryDirectory() as tmp:
+                    tmp_root = Path(tmp).resolve()
                     z.extract(path=tmp, targets=chosen)
-                    result = []
+                    result, total = [], 0
                     for n in chosen:
-                        path = Path(tmp) / n
+                        path = tmp_root / PurePosixPath(n.replace("\\", "/"))
                         if (
-                            not path.resolve().is_relative_to(Path(tmp).resolve())
+                            not path.resolve().is_relative_to(tmp_root)
                             or path.is_symlink()
-                            or path.stat().st_size > LIMIT_FILE
+                            or not path.is_file()
                         ):
                             raise MediaError("ARCHIVE_UNSAFE", "压缩包展开后验证失败")
+                        size = path.stat().st_size
+                        total += size
+                        if size > LIMIT_FILE or total > LIMIT_ARCHIVE:
+                            raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
                         result.append((n, path.read_bytes()))
                     return result
     except MediaError:
@@ -364,6 +533,7 @@ def import_subtitles(
     folder = Path(data_dir) / "media" / "subtitles"
     folder.mkdir(parents=True, exist_ok=True)
     items, issues = [], []
+    names = titles_of(collection.get("work"))
     try:
         members = unpack(filename, content, SIDECARS if source == "bundled" else TEXT)
         if not members:
@@ -374,10 +544,10 @@ def import_subtitles(
         with database(data_dir) as db:
             for name, blob in members:
                 ext = Path(name).suffix.lower()
-                info = {"language": language(name), "purpose": purpose(name)}
+                info = {"language": language(name), "purpose": purpose(name, names)}
                 if ext in TEXT:
                     try:
-                        info.update(inspect_text(name, blob))
+                        info.update(inspect_text(name, blob, names))
                     except MediaError as exc:
                         issues.append(exc.issue(name=name))
                         if source != "bundled":
@@ -388,7 +558,7 @@ def import_subtitles(
                     if (
                         ext in {".idx", ".sub"}
                         and str(
-                            PurePosixPath(name).with_suffix(
+                            PurePosixPath(name.replace("\\", "/")).with_suffix(
                                 ".sub" if ext == ".idx" else ".idx"
                             )
                         ).casefold()
@@ -437,7 +607,7 @@ def import_subtitles(
                     item["episode_hint"] = int(number[1])
                 items.append(item)
             if source == "vcb" and Path(filename).suffix.lower() in {".zip", ".7z"}:
-                if purpose(filename) == "partial":
+                if purpose(filename, names) == "partial":
                     for item in items:
                         item["purpose"] = "partial"
                 else:

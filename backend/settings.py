@@ -48,6 +48,19 @@ def display_address(value):
         return ""
 
 
+def _endpoint_key(value):
+    try:
+        url = urlsplit(value)
+        if url.scheme not in {"http", "https"} or not url.hostname:
+            return ""
+        scheme = url.scheme.lower()
+        port = url.port or (443 if scheme == "https" else 80)
+        path = url.path.rstrip("/")
+        return f"{scheme}://{url.hostname.lower()}:{port}{path}"
+    except ValueError:
+        return ""
+
+
 def defaults(folder: Path, mode: str):
     data = (
         folder
@@ -81,6 +94,7 @@ def defaults(folder: Path, mode: str):
         download_root=str(data / "downloads"),
         tv_root=str(data / "TV Shows"),
         movie_root=str(data / "Movies"),
+        font_root=str(data / "Fonts"),
         path_mappings=[],
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
@@ -109,7 +123,9 @@ def public_settings(config):
 
 def validated(config, patch):
     for key in patch:
-        if key not in config or key == "mode":
+        # The probe executable is chosen by the deployment (FFPROBE_PATH): a web session
+        # must not be able to point the application at an arbitrary program.
+        if key not in config or key in {"mode", "ffprobe"}:
             raise HTTPException(422, "未知或只读设置字段")
     value = {**config, **patch}
     if value["default_provider"] not in ("tmdb", "tvdb"):
@@ -157,32 +173,70 @@ def validated(config, patch):
                 raise HTTPException(
                     422, f"{name} 需要独立的 HTTP(S) 地址，凭据填写在对应字段"
                 )
-    if "plex_url" in patch and "plex_token" not in patch and display_address(value["plex_url"]) != display_address(config["plex_url"]):
-        value["plex_token"] = ""
+    # A saved credential belongs to the address it was entered for. Testing or saving a
+    # different address (or subpath) must not send it there.
+    for name, secrets in {
+        "plex_url": ("plex_token",),
+        "qb_url": ("qb_api_key", "qb_username", "qb_password"),
+        "prowlarr_url": ("prowlarr_key",),
+    }.items():
+        if name in patch and _endpoint_key(value[name]) != _endpoint_key(config[name]):
+            for secret in secrets:
+                if secret not in patch:
+                    value[secret] = ""
     if "plex_token" in patch:
         value["plex_token"] = value["plex_token"].strip()
         if any(not 33 <= ord(ch) <= 126 for ch in value["plex_token"]):
             raise HTTPException(422, "Plex 访问令牌格式无效")
     roots = []
     for name in ("download_root", "tv_root", "movie_root"):
-        path = Path(value[name])
-        if not path.is_absolute() or path == Path(path.anchor):
+        raw = Path(value[name])
+        if not raw.is_absolute():
             raise HTTPException(422, "下载与媒体库目录须为具体的绝对目录")
-        roots.append(path.resolve())
+        path = raw.resolve()
+        if path == Path(path.anchor):
+            raise HTTPException(422, "下载与媒体库目录须为具体的绝对目录")
+        roots.append(path)
     for index, path in enumerate(roots):
         if any(
             path.is_relative_to(other) or other.is_relative_to(path)
             for other in roots[index + 1 :]
         ):
             raise HTTPException(422, "剧集、电影、下载目录需彼此独立")
+    fonts = None
+    if "font_root" in patch or value.get("font_root"):
+        raw_fonts = Path(value["font_root"])
+        if not raw_fonts.is_absolute():
+            raise HTTPException(422, "字体目录须为具体的绝对目录")
+        fonts = raw_fonts.resolve()
+        if fonts == Path(fonts.anchor):
+            raise HTTPException(422, "字体目录须为具体的绝对目录")
+        if any(
+            fonts.is_relative_to(other) or other.is_relative_to(fonts)
+            for other in roots[1:]
+        ):
+            raise HTTPException(422, "字体目录需独立于剧集库和电影库")
+        if fonts.is_relative_to(roots[0]) or roots[0].is_relative_to(fonts):
+            raise HTTPException(422, "字体目录不能与下载目录互相包含")
     mappings = value["path_mappings"]
-    if not isinstance(mappings, list) or any(
-        not isinstance(m, dict)
-        or not isinstance(m.get("remote"), str)
-        or not m["remote"]
-        or not isinstance(m.get("local"), str)
-        or not Path(m["local"]).is_absolute()
-        for m in mappings
-    ):
+    if not isinstance(mappings, list):
         raise HTTPException(422, "目录映射需要 remote 和本地绝对目录 local")
+    library_dirs = [*roots[1:], *([fonts] if fonts is not None else [])]
+    for m in mappings:
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("remote"), str)
+            or not m["remote"]
+            or not isinstance(m.get("local"), str)
+            or not Path(m["local"]).is_absolute()
+        ):
+            raise HTTPException(422, "目录映射需要 remote 和本地绝对目录 local")
+        local = Path(m["local"]).resolve()
+        if local == Path(local.anchor):
+            raise HTTPException(422, "目录映射的本地路径不能为根目录")
+        if any(
+            local.is_relative_to(lib) or lib.is_relative_to(local)
+            for lib in library_dirs
+        ):
+            raise HTTPException(422, "目录映射的本地路径不能与媒体库或字体目录重叠")
     return value

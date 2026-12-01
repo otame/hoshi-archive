@@ -198,7 +198,7 @@ def qb_http(tmp_path):
                         "tags": tag,
                         "progress": 1,
                         "state": "moving",
-                        "isPrivate": True,
+                        "private": True,
                         "save_path": "/downloads",
                         "content_path": "/downloads/episode.mkv",
                     }
@@ -306,7 +306,7 @@ def test_private_external_task_requires_manual_binding(tmp_path, qb_http):
         {
             "hash": p.hashes[0],
             "tags": "external",
-            "isPrivate": True,
+            "private": True,
             "state": "metaDL",
             "progress": 0,
         }

@@ -11,13 +11,44 @@ from ..transfers.store import db as transfer_db
 from ..transfers.store import load
 from ..transfers.torrents import TransferError
 from .cleanup import _receipt, _unlink_recorded
-from .core import AUDIO_SUFFIXES, VIDEO_SUFFIXES, MediaError, stamp, token
+from .core import (
+    AUDIO_SUFFIXES,
+    FONT_SUFFIXES,
+    VIDEO_SUFFIXES,
+    MediaError,
+    same_stamp,
+    stable_stamp,
+    stamp,
+    token,
+)
 from .episode_audio import collectible_audio
+from .library_roots import ensure_root
 from .publish import _path_key, same_content
 from .release_assets import SIDECARS
 from .subtitles import database
 
 ARCHIVES = {".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz"}
+# Only these may be deleted without a copy in the library: scans, booklets and the text
+# files that accompany a release. Album audio is recognized by its folder. Anything else
+# that we cannot identify keeps the whole download in place.
+DISPOSABLE = frozenset(
+    ".png .jpg .jpeg .webp .bmp .tif .tiff .avif .gif .jxl .heic .psd "
+    ".pdf .txt .nfo .md .url .htm .html .rtf .doc .docx .xml .ini "
+    ".log .cue .md5 .sfv .sha1 .sha256 .crc .ffp .accurip .m3u .m3u8 .torrent".split()
+)
+DISPOSABLE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+
+
+def disposable(relative):
+    path = PurePosixPath(str(relative).replace("\\", "/"))
+    name = path.name.casefold()
+    return (
+        path.suffix.lower() in DISPOSABLE
+        or name in DISPOSABLE_NAMES
+        or name.startswith("_____padding_file_")
+        or ".pad" in path.parts[:-1]
+        or collectible_audio(str(path))
+    )
 
 
 def include_existing(library, ids):
@@ -60,13 +91,23 @@ def _archive_files(path, identity):
     _flag("尚未读取压缩包清单，已保留下载源：" + path.name)
 
 
-def _archive_covered(folder, collection, tid, asset, plan):
+def _stored(folder, cid, receipt_id):
+    """Read a receipt, normalizing identities written with a device number."""
+    _, value = _receipt(folder, cid, receipt_id)
+    if isinstance(value, dict):
+        for field in ("records", "outputs", "covered"):
+            if field in value:
+                value[field] = {k: stable_stamp(v) for k, v in value[field].items()}
+    return value
+
+
+def _archive_covered(folder, collection, tid, asset, plan, fonts):
     path = Path(asset["path"])
     signature = _snapshot(path)
     names = _archive_files(path, tuple(signature))
     subtitles = []
     for name in names:
-        suffix = PurePosixPath(name).suffix.lower()
+        suffix = PurePosixPath(name.replace("\\", "/")).suffix.lower()
         if suffix in SIDECARS:
             subtitles.append(name)
         if (
@@ -78,6 +119,15 @@ def _archive_covered(folder, collection, tid, asset, plan):
             )
         ):
             _flag("压缩包含有未整理的影音或嵌套压缩包：" + path.name)
+        if suffix in FONT_SUFFIXES:
+            if not same_stamp(fonts["covered"].get(str(path)), signature):
+                _flag("压缩包中的字体尚未全部收集：" + path.name)
+        elif (
+            suffix not in SIDECARS
+            and suffix not in AUDIO_SUFFIXES
+            and not disposable(asset["relative"] + "/" + name)
+        ):
+            _flag(f"压缩包 {path.name} 中有无法识别用途的文件：{name}")
     if subtitles:
         key = "bundle-v2:" + token([str(path), signature, tid])
         status, result = _receipt(folder, collection["id"], key)
@@ -92,12 +142,22 @@ def _archive_covered(folder, collection, tid, asset, plan):
     return signature
 
 
-def _proof(folder, collection, plan, assets, tid):
+def _proof(folder, collection, plan, assets, tid, fonts=None, config=None):
     """Bind source identities to verified destinations while the download still exists."""
     members = {a["path"] for a in assets if a.get("transfer_id") == tid}
     if not members:
         return None
+    ensure_root(folder, collection["library_root"])
     outputs, covered, destinations = {}, {}, {}
+    fonts = fonts or {"covered": {}, "outputs": {}}
+    for name, signature in fonts["covered"].items():
+        if name in members:
+            covered[name] = signature
+    if any(name in members for name in fonts["covered"]):
+        if config and config.get("font_root"):
+            ensure_root(folder, config["font_root"], register=False)
+        # A collected font that disappears again keeps its download in place.
+        outputs.update(fonts["outputs"])
     with database(folder) as db:
         registered = {
             r["dest"]
@@ -136,7 +196,7 @@ def _proof(folder, collection, plan, assets, tid):
     for asset in assets:
         if asset["path"] in members and Path(asset["path"]).suffix.lower() in ARCHIVES:
             covered[asset["path"]] = _archive_covered(
-                folder, collection, tid, asset, plan
+                folder, collection, tid, asset, plan, fonts
             )
     return {
         "outputs": outputs,
@@ -159,7 +219,7 @@ def _proof(folder, collection, plan, assets, tid):
 def _check_outputs(proofs):
     for proof in proofs:
         for name, identity in proof["outputs"].items():
-            if _snapshot(Path(name)) != identity:
+            if not same_stamp(_snapshot(Path(name)), identity):
                 _flag("已入库成品发生变化，下载源文件已保留")
 
 
@@ -168,9 +228,9 @@ def _check_member_outputs(proofs, source):
         targets = proof["destinations"].get(source)
         if targets:
             for name in targets:
-                if _snapshot(Path(name)) != proof["outputs"][name]:
+                if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
                     _flag("对应的入库成品已变化，已保留下载源文件")
-        elif Path(source).suffix.lower() in SIDECARS | ARCHIVES:
+        elif Path(source).suffix.lower() in SIDECARS | ARCHIVES | FONT_SUFFIXES:
             _check_outputs([proof])
 
 
@@ -256,12 +316,24 @@ def _manifest(config, row, remote, files, torrents, proofs):
         ):
             _flag("下载器清单与磁盘文件不一致")
         suffix = path.suffix.lower()
+        verified = same_stamp(covered.get(str(path)), identity)
+        if suffix in FONT_SUFFIXES and not verified:
+            _flag("字体尚未收集到字体目录：" + name)
+        if not (
+            verified
+            or suffix in VIDEO_SUFFIXES
+            or suffix in SIDECARS
+            or suffix in ARCHIVES
+            or suffix in AUDIO_SUFFIXES
+            or disposable(name)
+        ):
+            _flag("下载内容中有无法识别用途的文件，已保留：" + name)
         if (
             suffix in VIDEO_SUFFIXES
             or suffix in SIDECARS
             or suffix in ARCHIVES
             or (suffix in AUDIO_SUFFIXES and not collectible_audio(name))
-        ) and covered.get(str(path)) != identity:
+        ) and not verified:
             # Identical subtitle editions can be deduplicated by the publisher.
             equivalent = suffix in SIDECARS and any(
                 Path(dst).suffix.lower() == suffix
@@ -296,32 +368,48 @@ def _remove(library, cfg, row, qb, torrents, proofs, journal):
     tid = row["id"]
     h = journal["remote_hash"]
     current = lookup(torrents, load(row["hashes"]), row["tag"])
-    if row["client"] != client_key(cfg):
-        _flag("下载器连接已更改")
-    base, pack = _check_scope(cfg, pure_path(journal["content"]), h, torrents)
-    if str(base) != journal["base"] or str(pack) != journal["pack"]:
-        _flag("下载目录映射发生变化")
-    _check_outputs(proofs)
-    # Reject a changed member before removing any files, including after retries.
-    for name, sig in journal["records"].items():
-        path = Path(name)
-        if not path.is_relative_to(pack) or path.is_symlink() or path.resolve() != path:
-            _flag("下载源路径发生变化")
-        if path.exists() and _snapshot(path) != sig:
-            _flag("下载文件在入库后被替换，已保留更改后的文件")
-    if current:
-        if not controls.owned_remote(row, [current]) or current["hash"] != h:
-            _flag("下载器中的任务所有者已变化")
-        if _manifest(cfg, row, current, qb.files(h), torrents, proofs) != journal:
-            _flag("当前种子清单与入库核验时不一致")
-        # Remove the torrent only. Local unlink uses exactly the verified inode
-        # list and cannot remove files the user placed beside their download.
-        qb.control("delete", h)
-        torrents = qb.torrents()
-        if lookup(torrents, load(row["hashes"]), row["tag"]):
-            _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
-        _check_scope(cfg, pure_path(journal["content"]), h, torrents)
-    _check_outputs(proofs)
+    started = current is None
+    try:
+        if row["client"] != client_key(cfg):
+            _flag("下载器连接已更改")
+        base, pack = _check_scope(cfg, pure_path(journal["content"]), h, torrents)
+        if str(base) != journal["base"] or str(pack) != journal["pack"]:
+            _flag("下载目录映射发生变化")
+        _check_outputs(proofs)
+        # Reject a changed member before removing any files, including after retries.
+        for name, sig in journal["records"].items():
+            path = Path(name)
+            if not path.is_relative_to(pack) or path.is_symlink() or path.resolve() != path:
+                _flag("下载源路径发生变化")
+            if path.exists() and not same_stamp(_snapshot(path), sig):
+                _flag("下载文件在入库后被替换，已保留更改后的文件")
+        if current:
+            if not controls.owned_remote(row, [current]) or current["hash"] != h:
+                _flag("下载器中的任务所有者已变化")
+            if _manifest(cfg, row, current, qb.files(h), torrents, proofs) != journal:
+                _flag("当前种子清单与入库核验时不一致")
+            started = True
+            # Remove the torrent only. Local unlink uses exactly the verified inode
+            # list and cannot remove files the user placed beside their download.
+            qb.control("delete", h)
+            torrents = qb.torrents()
+            if lookup(torrents, load(row["hashes"]), row["tag"]):
+                _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
+            _check_scope(cfg, pure_path(journal["content"]), h, torrents)
+        _check_outputs(proofs)
+    except MediaError as exc:
+        if (
+            not started
+            and exc.code in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
+            and all(Path(name).exists() for name in journal["records"])
+        ):
+            # Nothing has been deleted yet; release `retiring` so pause/delete are not deadlocked.
+            with transfer_db(library.folder, "live") as db:
+                db.execute(
+                    "UPDATE transfers SET status='ready',message='文件已可读取' WHERE id=? AND status='retiring'",
+                    (tid,),
+                )
+        raise
     directories = set()
     for name, sig in journal["records"].items():
         path = Path(name)
@@ -357,7 +445,7 @@ def _result(status, message="", records=None):
     }
 
 
-def process(library, config, collection, assets, plan, report):
+def process(library, config, collection, assets, plan, report, fonts=None):
     if library.store.one(
         "SELECT 1 FROM retained_downloads WHERE collection=?", (collection["id"],)
     ):
@@ -367,16 +455,21 @@ def process(library, config, collection, assets, plan, report):
     for row in list_transfers(library.folder, config, collection["id"]):
         tid = row["id"]
         try:
-            _, journal = _receipt(library.folder, "source-cleanup", tid)
+            journal = _stored(library.folder, "source-cleanup", tid)
             if row["status"] == "retired":
-                results.append(_result("completed", records=journal["records"]))
+                records = journal["records"] if isinstance(journal, dict) else {}
+                results.append(_result("completed", records=records))
                 continue
-            if row["status"] not in {"retiring", "ready"} or not report["complete"]:
+            if row["status"] not in {"retiring", "ready"} or (
+                row["status"] != "retiring" and not report["complete"]
+            ):
                 results.append(_result("pending", "等待本单所有成品入库"))
                 continue
             owners = _owners(library.folder, tid)
             if row["status"] != "retiring":
-                proof = _proof(library.folder, collection, plan, assets, tid)
+                proof = _proof(
+                    library.folder, collection, plan, assets, tid, fonts, config
+                )
                 if not proof:
                     _flag("等待本单文件清单", "CLEANUP_PENDING")
                 _receipt(
@@ -387,7 +480,7 @@ def process(library, config, collection, assets, plan, report):
                     "done",
                 )
             proofs = [
-                _receipt(library.folder, cid, "source-proof:" + tid)[1]
+                _stored(library.folder, cid, "source-proof:" + tid)
                 for cid in owners
             ]
             if not all(proofs):
@@ -418,6 +511,8 @@ def process(library, config, collection, assets, plan, report):
                         "UPDATE transfers SET status='retiring',message='正在清理下载源文件' WHERE id=?",
                         (tid,),
                     )
+            if not isinstance(journal, dict) or "records" not in journal:
+                _flag("缺少下载源文件清理清单")
             _remove(library, config, row, qb, torrents, proofs, journal)
             for transfer in report["transfers"]:
                 if transfer["id"] == tid:
@@ -426,7 +521,7 @@ def process(library, config, collection, assets, plan, report):
         except (OSError, TransferError, MediaError) as exc:
             status = (
                 "protected"
-                if getattr(exc, "code", "") == "CLEANUP_PROTECTED"
+                if getattr(exc, "code", "") in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
                 else "pending"
             )
             results.append(
@@ -439,8 +534,13 @@ def process(library, config, collection, assets, plan, report):
             (r.copy() for r in results if r["status"] != "completed"),
             _result("completed", "已停止做种并清理下载源文件"),
         )
-        summary["files"] = sum(r["files"] for r in results)
-        summary["bytes"] = sum(r["bytes"] for r in results)
+        counted = (
+            [r for r in results if r["status"] == "completed"]
+            if summary["status"] == "completed"
+            else [r for r in results if r["status"] != "completed"]
+        )
+        summary["files"] = sum(r["files"] for r in counted)
+        summary["bytes"] = sum(r["bytes"] for r in counted)
         return summary
 
 
@@ -468,6 +568,7 @@ def restore_report(folder, cid, report):
 
 def preview_existing(library, ids):
     """Read-only qBittorrent and source inspection. Use a copied SQLite state for a deployment dry run."""
+    from .fonts import collect
     from .workflow import build_plan
 
     summaries = {}
@@ -490,8 +591,9 @@ def preview_existing(library, ids):
         if not complete or not jobs:
             _flag("这张旧单缺少已入库的成品或下载器任务")
         records = {}
+        fonts = collect(library.folder, cfg, c, assets, dry_run=True)
         for row, remote, files in jobs:
-            proof = _proof(library.folder, c, plan, assets, row["id"])
+            proof = _proof(library.folder, c, plan, assets, row["id"], fonts, cfg)
             _check_outputs([proof])
             journal = _manifest(cfg, row, remote, files, torrents, [proof])
             records.update(journal["records"])

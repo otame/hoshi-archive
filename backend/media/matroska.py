@@ -23,7 +23,7 @@ def _vint(stream, element_id=False):
 @lru_cache(maxsize=512)
 def external_segments(path, signature):
     dependencies = []
-    remaining = 8192
+    remaining = 65536
 
     def scan(stream, end, depth=0):
         nonlocal remaining
@@ -37,7 +37,9 @@ def external_segments(path, signature):
             if limit > end:
                 raise ValueError
             if element in (0x3CB923, 0x3EB923, 0x6E67) and length == 16:
-                dependencies.append(stream.read(16).hex())
+                uid = stream.read(16)
+                if len(uid) == 16:
+                    dependencies.append(uid.hex())
             elif element in (0x18538067, 0x1549A966, 0x1043A770, 0x45B9, 0xB6):
                 scan(stream, limit, depth + 1)
             stream.seek(limit)

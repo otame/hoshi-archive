@@ -1,35 +1,111 @@
+.activity-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+}
+.pagehead .inline > .activity-only {
+  display: inline-flex;
+}
 .activity-feed {
-  list-style: none;
+  max-width: 940px;
   margin: 0;
   padding: 0;
+  list-style: none;
 }
 .activity-feed li {
+  position: relative;
   display: grid;
-  grid-template-columns: 9rem 1fr;
-  gap: 0.75rem;
-  align-items: baseline;
-  padding: 0.95rem 0;
-  border-bottom: 1px solid var(--line);
+  grid-template-columns: 5rem 11px minmax(0, 1fr);
+  gap: 0 14px;
+  padding-bottom: 20px;
+}
+.activity-feed h2 {
+  grid-column: 1 / -1;
+  margin: 14px 0 14px;
+  font-size: 15px;
+}
+.activity-feed li:first-child h2 {
+  margin-top: 0;
 }
 .activity-feed time {
+  grid-column: 1;
+  font: 400 14px/1.65 var(--font-num);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   color: var(--muted);
-  font-size: 0.86rem;
+}
+/* 轨道上的节点。 */
+.activity-feed li::after {
+  content: "";
+  grid-column: 2;
+  grid-row: 1;
+  width: 11px;
+  height: 11px;
+  margin-top: 6px;
+  background: var(--bg);
+  border: 2px solid var(--line-strong);
+  border-radius: 50%;
+}
+.activity-feed li.starts-day::after {
+  grid-row: 2;
+}
+.activity-feed li::before {
+  content: "";
+  position: absolute;
+  left: calc(5rem + 14px + 5px);
+  top: 20px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--line);
+}
+.activity-feed li.starts-day::before {
+  top: auto;
+  height: calc(100% - 66px);
+}
+.activity-feed li:first-child.starts-day::before {
+  height: calc(100% - 52px);
+}
+.activity-feed li:last-child::before,
+.activity-feed li:has(+ .starts-day)::before {
+  display: none;
+}
+.activity-entry {
+  grid-column: 3;
+  min-width: 0;
 }
 .activity-feed strong {
-  margin-right: 0.7rem;
+  margin-right: 10px;
+}
+.activity-feed a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.activity-feed a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .activity-feed p {
+  font-size: 14px;
   color: var(--muted);
-  margin: 0.3rem 0 0;
   overflow-wrap: anywhere;
 }
 .activity-feed .needs-attention strong {
-  color: #eab974;
+  color: var(--warn);
+}
+.activity-feed .needs-attention::after {
+  background: var(--warn);
+  border-color: var(--warn);
 }
 @media (max-width: 620px) {
   .activity-feed li {
-    grid-template-columns: 1fr;
-    gap: 0.35rem;
+    grid-template-columns: 4rem 11px minmax(0, 1fr);
+    gap: 0 10px;
+  }
+  .activity-feed time {
+    font-size: 13px;
+  }
+  .activity-feed li::before {
+    left: calc(4rem + 10px + 5px);
   }
 }

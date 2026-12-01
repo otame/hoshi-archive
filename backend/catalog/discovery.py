@@ -353,6 +353,8 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
 
 
 def subject(root, config, subject_id):
+    if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
+        raise CatalogError("条目 ID 无效", 422)
     with db_at(root) as con:
         row = con.execute(
             """
@@ -429,7 +431,7 @@ def listed(
     seed = bundled.year(year) if ns == "live" else None
     refresh(root, config, year, force, seed["updated"] if seed else 0)
     with db_at(root) as con:
-        if not con.execute(
+        if year >= date.today().year - 1 and not con.execute(
             "SELECT 1 FROM catalog_watched WHERE namespace=? AND year=?", (ns, year)
         ).fetchone():
             con.execute("INSERT OR IGNORE INTO catalog_watched VALUES(?,?)", (ns, year))
@@ -513,7 +515,8 @@ def listed(
             )
         if sort == "votes_desc":
             return (-c["votes"], c["subject_id"])
-        numeric_date = int(c["date"].replace("-", "").ljust(8, "0")[:8])
+        digits = "".join(ch for ch in str(c.get("date") or "") if ch.isdigit())
+        numeric_date = int(digits.ljust(8, "0")[:8]) if digits else 0
         return (-numeric_date if sort == "date_desc" else numeric_date, c["subject_id"])
 
     filtered.sort(key=key)

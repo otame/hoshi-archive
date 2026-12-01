@@ -26,11 +26,19 @@ class RefreshSchedule:
         self.stopped = threading.Event()
         self.guard = threading.Lock()
         self.thread = None
+        self.failures = 0
         with db_at(self.root) as db:
             db.execute(
                 "INSERT OR IGNORE INTO catalog_schedule(namespace, next_run) VALUES(?,?)",
                 (mode, time.time() + 7 * DAY),
             )
+
+    def health(self):
+        if self.thread is None:
+            return "disabled"
+        if not self.thread.is_alive():
+            return "stopped"
+        return "failing" if self.failures >= 3 else "running"
 
     def start(self):
         with self.guard:
@@ -191,9 +199,11 @@ class RefreshSchedule:
             self.wake.clear()
             try:
                 delay = self._step()
-            except sqlite3.Error:
-                logging.getLogger(__name__).exception("海报墙更新状态暂时无法读写")
-                delay = 30
+                self.failures = 0
+            except Exception:
+                self.failures += 1
+                logging.getLogger(__name__).exception("海报墙定时更新循环发生异常")
+                delay = min(300, 15 * self.failures)
             self.wake.wait(delay)
 
 

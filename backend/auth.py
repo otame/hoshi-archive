@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import threading
 import time
@@ -15,8 +16,14 @@ from starlette.concurrency import run_in_threadpool
 
 COOKIE = "hoshi_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
+# Remembers that a browser has signed in before. It grants no access: it only gives that
+# browser its own failure counter. Behind a container bridge or proxy every client can
+# share one address, and a stranger's wrong guesses must not lock the owner out.
+DEVICE_COOKIE = "hoshi_device"
+DEVICE_SECONDS = 365 * 24 * 60 * 60
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 PASSWORD_ITERATIONS = 600_000
+MAX_PASSWORD_BYTES = 1024
 LIMIT_WINDOW = 60
 
 
@@ -24,6 +31,21 @@ def _json(data, status=200, headers=None):
     return JSONResponse(
         data, status, headers={"Cache-Control": "no-store", **(headers or {})}
     )
+
+
+def _origin_key(scheme, hostname, port):
+    s = (scheme or "").lower()
+    h = (hostname or "").lower()
+    p = port or (443 if s == "https" else 80 if s == "http" else None)
+    return s, h, p
+
+
+def _is_private_ip(host):
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
 
 
 def _foreign_write(request):
@@ -36,9 +58,10 @@ def _foreign_write(request):
         return False
     try:
         parsed = urlsplit(origin)
-        return not (
-            parsed.scheme == request.url.scheme
-            and parsed.netloc.lower() == request.url.netloc.lower()
+        return _origin_key(
+            parsed.scheme, parsed.hostname, parsed.port
+        ) != _origin_key(
+            request.url.scheme, request.url.hostname, request.url.port
         )
     except ValueError:
         return True
@@ -74,21 +97,40 @@ class AdminSessions:
             "SELECT salt,iterations,verifier FROM admin_password WHERE id=1"
         )
 
+    def device_key(self, token, credential):
+        if token and len(token) == 43 and token.isascii():
+            key = self.bootstrap if credential is None else credential["verifier"]
+            return hmac.digest(key, b"device:" + token.encode("ascii"), "sha256").hex()
+        return ""
+
+    def known_device(self, request, credential=None):
+        if credential is None:
+            credential = self.credential()
+        key = self.device_key(request.cookies.get(DEVICE_COOKIE), credential)
+        if key and self.store.one(
+            "SELECT 1 FROM known_devices WHERE token_key=? AND expires>?",
+            (key, time.time()),
+        ):
+            return key
+        return ""
+
     def verify(self, request, secret, credential):
-        peer = request.client.host if request.client else ""
+        device = self.known_device(request, credential)
+        peer = "device:" + device if device else (
+            request.client.host if request.client else ""
+        )
         with self.lock:
             now = time.monotonic()
             while self.attempts and self.attempts[0][0] <= now - LIMIT_WINDOW:
                 self.attempts.popleft()
             if (
-                len(self.attempts) >= 1024
-                or sum(item[1] == peer for item in self.attempts) >= 8
-            ):
+                len(self.attempts) >= 1024 and not device
+            ) or sum(item[1] == peer for item in self.attempts) >= 8:
                 raise AttemptLimit()
             ticket = (now, peer, object())
             self.attempts.append(ticket)
         valid = False
-        if secret is not None:
+        if secret is not None and len(secret) <= MAX_PASSWORD_BYTES:
             if credential is None:
                 valid = bool(self.bootstrap) and hmac.compare_digest(
                     secret, self.bootstrap
@@ -109,7 +151,7 @@ class AdminSessions:
         if request.headers.get("X-Hoshi-Client") == "browser":
             return False
         scheme, _, encoded = request.headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "basic":
+        if scheme.lower() != "basic" or len(encoded) > 2048:
             return False
         try:
             credentials = base64.b64decode(encoded, validate=True)
@@ -142,9 +184,12 @@ class AdminSessions:
     def create(self, request, credential, replacement=None):
         token = secrets.token_urlsafe(32)
         now = time.time()
+        device = (
+            secrets.token_urlsafe(32)
+            if replacement is not None or not self.known_device(request, credential)
+            else request.cookies.get(DEVICE_COOKIE)
+        )
         with self.store.tx() as run:
-            # Serialize credential changes and session issuance across app workers.
-            run("BEGIN IMMEDIATE")
             latest = (
                 run("SELECT salt,iterations,verifier FROM admin_password WHERE id=1")
                 .mappings()
@@ -166,6 +211,7 @@ class AdminSessions:
                     ),
                 )
                 run("DELETE FROM browser_sessions")
+                run("DELETE FROM known_devices")
                 credential = replacement
             else:
                 run(
@@ -176,6 +222,11 @@ class AdminSessions:
                 "INSERT INTO browser_sessions(token_key,expires) VALUES(?,?)",
                 (self.token_key(token, credential), now + SESSION_SECONDS),
             )
+            run("DELETE FROM known_devices WHERE expires<=?", (now,))
+            run(
+                "INSERT OR REPLACE INTO known_devices(token_key,expires) VALUES(?,?)",
+                (self.device_key(device, credential), now + DEVICE_SECONDS),
+            )
         response = _json({"authenticated": True, "required": True})
         response.set_cookie(
             COOKIE,
@@ -185,6 +236,15 @@ class AdminSessions:
             secure=request.url.scheme == "https",
             samesite="strict",
             path="/",
+        )
+        response.set_cookie(
+            DEVICE_COOKIE,
+            device,
+            max_age=DEVICE_SECONDS,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+            path="/api/auth",
         )
         return response
 
@@ -206,11 +266,16 @@ def install_auth(app, store, password, published_bind):
         path = request.url.path
         if not required:
             peer = request.client.host if request.client else ""
-            # A loopback-published Compose port arrives here from the container bridge.
-            trusted = (
-                peer in LOCAL_HOSTS | {"testclient"} or published_bind in LOCAL_HOSTS
-            )
-            if not trusted or request.url.hostname not in LOCAL_HOSTS | {"testserver"}:
+            hostname = (request.url.hostname or "").lower()
+            if peer == "testclient":
+                trusted = hostname in LOCAL_HOSTS | {"testserver"}
+            else:
+                # A loopback-published Compose port arrives here from the private container bridge.
+                trusted = (
+                    peer in LOCAL_HOSTS
+                    or (published_bind in LOCAL_HOSTS and _is_private_ip(peer))
+                ) and hostname in LOCAL_HOSTS
+            if not trusted:
                 return _json({"detail": "局域网访问需要先设置管理员密码"}, 403)
         elif not (
             (

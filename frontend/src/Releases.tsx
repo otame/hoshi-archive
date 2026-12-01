@@ -1,5 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, bytes, Data, Empty, file64, go, Notice, useAction } from "./ui";
+import {
+  api,
+  bytes,
+  Data,
+  Empty,
+  file64,
+  go,
+  Icon,
+  Notice,
+  Pill,
+  safeSessionGet,
+  safeSessionRemove,
+  safeSessionSet,
+  Tone,
+  useAction,
+} from "./ui";
+import "./releases.css";
 
 const sourceNames: Record<string, string> = {
   nyaa: "Nyaa",
@@ -35,6 +51,27 @@ const states: Record<string, string> = {
   pack_incomplete: "正片未覆盖整季",
 };
 
+const stateTones: Record<string, Tone | "muted"> = {
+  ready: "ok",
+  retired: "ok",
+  retiring: "ok",
+  paused_remote: "muted",
+  demo_manual: "muted",
+  uncertain: "warn",
+  conflict: "warn",
+  blocked: "warn",
+  pack_review: "warn",
+  pack_incomplete: "warn",
+  rejected: "error",
+};
+// An empty choice keeps the order in which the server recommends the packs.
+const orders: Record<string, (a: Data, b: Data) => number> = {
+  seeders: (a, b) => (b.seeders ?? -1) - (a.seeders ?? -1),
+  large: (a, b) => (b.size_bytes ?? -1) - (a.size_bytes ?? -1),
+  small: (a, b) => (a.size_bytes ?? Infinity) - (b.size_bytes ?? Infinity),
+  newest: (a, b) => String(b.published || "").localeCompare(a.published || ""),
+};
+
 export default function Releases({
   collection,
   onChange,
@@ -51,6 +88,7 @@ export default function Releases({
   );
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("bd");
+  const [order, setOrder] = useState("");
   const [result, setResult] = useState<Data | null>(null);
   const [chosen, setChosen] = useState<Data | null>(null);
   const confirmation = useRef<HTMLElement>(null);
@@ -61,6 +99,8 @@ export default function Releases({
   const torrentInput = useRef<HTMLInputElement>(null);
   const [receipt, setReceipt] = useState("");
   const [refreshError, setRefreshError] = useState("");
+  const [pollAttempt, setPollAttempt] = useState(0);
+  const pollFailures = useRef(0);
   const [bind, setBind] = useState<Record<string, string>>({});
   const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
   const action = useAction();
@@ -71,7 +111,12 @@ export default function Releases({
     (selection && !selection.keys.length);
 
   useEffect(() => {
-    if (chosen) confirmation.current?.focus();
+    if (!chosen) return;
+    confirmation.current?.focus({ preventScroll: true });
+    // The confirmation is docked over the list, so keep the chosen pack clear of it.
+    chosenButton.current
+      ?.closest(".release")
+      ?.scrollIntoView({ block: "nearest" });
   }, [chosen]);
 
   // Keep a user's chosen origin and results while the parent polls the collection.
@@ -83,15 +128,16 @@ export default function Releases({
     setQuery("");
     setLocalTransfers([]);
     setRefreshError("");
+    pollFailures.current = 0;
     let active = true;
     api(prefix + "/transfers")
       .then((x) => active && setLocalTransfers(x.items))
       .catch((e) => active && setRefreshError(e.message));
-    const previous = sessionStorage.getItem("release-search:" + cid);
+    const previous = safeSessionGet("release-search:" + cid);
     if (previous)
       api("/searches/" + previous)
         .then((r) => active && setResult(r))
-        .catch(() => sessionStorage.removeItem("release-search:" + cid));
+        .catch(() => safeSessionRemove("release-search:" + cid));
     return () => {
       active = false;
     };
@@ -100,39 +146,50 @@ export default function Releases({
   useEffect(() => {
     if (!result || result.status !== "searching") return;
     let active = true;
+    const delay =
+      pollFailures.current > 0
+        ? Math.min(5000, 1200 * pollFailures.current)
+        : 900;
     const timer = setTimeout(
       () =>
         api("/searches/" + result.id)
           .then((r) => {
             if (active) {
+              pollFailures.current = 0;
               setResult(r);
               setRefreshError("");
             }
           })
           .catch((e) => {
-            if (active) {
+            if (!active) return;
+            pollFailures.current += 1;
+            if (pollFailures.current <= 4) {
+              setRefreshError("查询暂时中断，正在重试…（" + e.message + "）");
+              setPollAttempt((n) => n + 1);
+            } else {
               setRefreshError(e.message);
               setResult({ ...result, status: "interrupted" });
             }
           }),
-      900,
+      delay,
     );
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [result]);
+  }, [result, pollAttempt]);
 
   async function find() {
     setReceipt("");
     setChosen(null);
     setRefreshError("");
+    pollFailures.current = 0;
     const r = await api(
       selection ? "/work-searches" : prefix + "/searches",
       "POST",
       { ...selection, sources, query },
     );
-    if (!selection) sessionStorage.setItem("release-search:" + cid, r.id);
+    if (!selection) safeSessionSet("release-search:" + cid, r.id);
     setResult(r);
   }
   async function submit(payload: Data) {
@@ -160,27 +217,26 @@ export default function Releases({
         ? ["bdrip", "remux"].includes(r.type)
         : r.type === filter),
   );
+  const compare = orders[order];
+  if (compare) candidates.sort(compare);
   const transfers = new Map<string, Data>();
   [...localTransfers, ...(collection.report?.transfers || [])].forEach((t) =>
     transfers.set(t.id, t),
   );
+  const detail = chosen?.origins.find((o: Data) => o.id === origin)?.detail_url;
 
   return (
     <>
-      <section className="panel">
+      <section className="panel releases">
         <h2>{selection ? "搜索片源" : "搜索发行包"}</h2>
         <form
-          className="inline"
+          className="release-search"
           onSubmit={(e) => {
             e.preventDefault();
             action.run(find);
           }}
         >
-          <div
-            className="checkrow release-sources"
-            role="group"
-            aria-label="片源站点"
-          >
+          <div className="release-sources" role="group" aria-label="片源站点">
             {["nyaa", "dmhy", "u2"].map((name) => (
               <label key={name}>
                 <input
@@ -196,54 +252,58 @@ export default function Releases({
                     );
                   }}
                 />
-                {sourceNames[name]}
+                <span>{sourceNames[name]}</span>
               </label>
             ))}
           </div>
-          <label>
-            自定义搜索词
-            <input
-              value={query}
-              placeholder="自动使用片名和别名"
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setChosen(null);
-                setResult(null);
-              }}
-            />
-          </label>
+          <input
+            aria-label="自定义搜索词"
+            value={query}
+            placeholder="搜索词，留空时自动使用片名和别名"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setChosen(null);
+              setResult(null);
+            }}
+          />
           <button className="primary" disabled={disabled || !sources.length}>
+            <Icon name="search" size={16} />
             搜索片源
           </button>
         </form>
-        <Notice>{action.message || refreshError || receipt}</Notice>
+        <Notice
+          tone={
+            (!chosen && action.message) || refreshError ? "error" : "ok"
+          }
+        >
+          {(!chosen && action.message) || refreshError || receipt}
+        </Notice>
+        {result?.status === "interrupted" && (
+          <div className="actions">
+            <button
+              type="button"
+              onClick={() => {
+                pollFailures.current = 0;
+                setRefreshError("");
+                setResult({ ...result, status: "searching" });
+              }}
+            >
+              重试查询
+            </button>
+          </div>
+        )}
         {result && (
           <>
-            <div className="sectionline">
-              <h3>发行包 · {candidates.length}</h3>
-              <label>
-                片源类型{" "}
-                <select
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                >
-                  <option value="bd">蓝光压制 / Remux</option>
-                  <option value="all">全部</option>
-                  {Object.entries(typeNames).map(([k, v]) => (
-                    <option value={k} key={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="pathrow">
+            <ul className="release-origins">
               {result.sources.map((s: Data) => (
-                <div key={s.source}>
-                  <b>{sourceNames[s.source]}</b>　{s.message}　
-                  {s.queries?.length > 0 && (
-                    <small>搜索词　{s.queries.join(" / ")}　</small>
-                  )}
+                <li key={s.source}>
+                  <b>{sourceNames[s.source]}</b>
+                  <span>
+                    {s.message}
+                    {s.queries?.length > 0 && (
+                      <small>搜索词　{s.queries.join(" / ")}</small>
+                    )}
+                  </span>
                   {s.has_more && (
                     <button
                       className="textbtn"
@@ -265,8 +325,55 @@ export default function Releases({
                         : "重试此来源"}
                     </button>
                   )}
-                </div>
+                </li>
               ))}
+            </ul>
+            <div className="sectionline release-tools">
+              <h3>
+                发行包 <span>{candidates.length}</span>
+              </h3>
+              <div className="inline">
+                <label>
+                  片源类型
+                  <select
+                    value={filter}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setFilter(next);
+                      if (
+                        chosen &&
+                        next !== "all" &&
+                        !(next === "bd"
+                          ? ["bdrip", "remux"].includes(chosen.type)
+                          : chosen.type === next)
+                      ) {
+                        setChosen(null);
+                      }
+                    }}
+                  >
+                    <option value="bd">蓝光压制 / Remux</option>
+                    <option value="all">全部</option>
+                    {Object.entries(typeNames).map(([k, v]) => (
+                      <option value={k} key={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  发行包排序
+                  <select
+                    value={order}
+                    onChange={(e) => setOrder(e.target.value)}
+                  >
+                    <option value="">推荐</option>
+                    <option value="seeders">做种数</option>
+                    <option value="large">体积从大到小</option>
+                    <option value="small">体积从小到大</option>
+                    <option value="newest">最近发布</option>
+                  </select>
+                </label>
+              </div>
             </div>
             {candidates.length === 0 && (
               <Empty>
@@ -276,126 +383,89 @@ export default function Releases({
               </Empty>
             )}
             {candidates.map((r) => (
-              <div className="pathrow" key={r.id}>
-                <div className="sectionline">
-                  <div>
-                    <strong>{r.title}</strong>
-                    <p className="muted">
-                      {[
-                        typeNames[r.type],
-                        r.pack_status === "review" && "将按文件清单核对集数",
-                        r.pack_status === "season" && "整季包",
-                        r.group,
-                        r.resolution,
-                        r.codec,
-                        r.bit_depth && r.bit_depth + "bit",
-                        bytes(r.size_bytes),
-                        r.seeders == null
-                          ? "做种数未知"
-                          : r.seeders + " 人做种",
-                        r.coverage &&
-                          "预计覆盖 " +
-                            r.coverage +
-                            "（含 " +
-                            r.estimated_targets +
-                            " 个目标集）",
-                        r.preference_matches?.length > 0 &&
-                          "符合偏好：" + r.preference_matches.join("、"),
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
+              <article
+                className={
+                  "pathrow release" + (chosen?.id === r.id ? " is-chosen" : "")
+                }
+                key={r.id}
+              >
+                <div className="release-main">
+                  <strong>{r.title}</strong>
+                  <div className="release-tags">
+                    <span className="tag tag-type">
+                      {typeNames[r.type] || r.type}
+                    </span>
+                    {[
+                      r.group,
+                      r.resolution,
+                      r.codec,
+                      r.bit_depth && r.bit_depth + "bit",
+                      r.pack_status === "season" && "整季包",
+                    ]
+                      .filter(Boolean)
+                      .map((t, idx) => (
+                        <span className="tag" key={idx + ":" + t}>
+                          {t}
+                        </span>
+                      ))}
                   </div>
-                  <button
-                    disabled={disabled}
-                    onClick={(event) => {
-                      chosenButton.current = event.currentTarget;
-                      setChosen(r);
-                      setOrigin(r.origins[0].id);
-                      setReceipt("");
-                    }}
-                  >
-                    选择发行包
-                  </button>
+                  <small>
+                    {[
+                      r.coverage &&
+                        "预计覆盖 " +
+                          r.coverage +
+                          "（含 " +
+                          r.estimated_targets +
+                          " 个目标集）",
+                      r.pack_status === "review" && "将按文件清单核对集数",
+                      r.sources
+                        .map((s: string) => sourceNames[s] || s)
+                        .join(" / "),
+                      r.published?.slice(0, 10),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                  {r.preference_matches?.length > 0 && (
+                    <small className="release-pref">
+                      <Icon name="check" size={13} />
+                      符合偏好：{r.preference_matches.join("、")}
+                    </small>
+                  )}
                 </div>
-                <small>
-                  {r.sources
-                    .map((s: string) => sourceNames[s] || s)
-                    .join(" / ")}
-                  　{r.published?.slice(0, 10)}
-                </small>
-              </div>
+                <dl className="release-numbers">
+                  <div>
+                    <dt>体积</dt>
+                    <dd>{bytes(r.size_bytes)}</dd>
+                  </div>
+                  <div className={r.seeders === 0 ? "is-low" : ""}>
+                    <dt>做种</dt>
+                    <dd>{r.seeders == null ? "未知" : r.seeders}</dd>
+                  </div>
+                </dl>
+                <button
+                  disabled={disabled}
+                  aria-pressed={chosen?.id === r.id}
+                  onClick={(event) => {
+                    chosenButton.current = event.currentTarget;
+                    setChosen(r);
+                    setOrigin(r.origins[0].id);
+                    setReceipt("");
+                    action.clear();
+                  }}
+                >
+                  选择发行包
+                </button>
+              </article>
             ))}
           </>
-        )}
-        {chosen && (
-          <section
-            className="notice"
-            aria-label="确认发行包"
-            tabIndex={-1}
-            ref={confirmation}
-          >
-            <h3>确认整包下载</h3>
-            <strong>{chosen.title}</strong>
-            <p>{bytes(chosen.size_bytes)} · 按下载单范围整理</p>
-            <label>
-              下载来源{" "}
-              <select
-                value={origin}
-                onChange={(e) => setOrigin(e.target.value)}
-              >
-                {chosen.origins.map((o: Data) => (
-                  <option key={o.id} value={o.id}>
-                    {sourceNames[o.source]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            　
-            {chosen.origins.find((o: Data) => o.id === origin)?.detail_url && (
-              <a
-                target="_blank"
-                rel="noreferrer"
-                href={
-                  chosen.origins.find((o: Data) => o.id === origin).detail_url
-                }
-              >
-                查看来源帖 ↗
-              </a>
-            )}
-            <div className="actions">
-              <button
-                className="primary"
-                disabled={disabled}
-                onClick={() =>
-                  action.run(() =>
-                    submit({
-                      release_id: chosen.id,
-                      origin_id: origin,
-                      idempotency_key: "release:" + chosen.id + ":" + origin,
-                    }),
-                  )
-                }
-              >
-                确认下载
-              </button>
-              <button
-                onClick={() => {
-                  setChosen(null);
-                  chosenButton.current?.focus();
-                }}
-              >
-                返回比较
-              </button>
-            </div>
-          </section>
         )}
       </section>
       {!selection && (
         <section className="panel">
           <details>
             <summary>手动导入磁力或种子</summary>
-            <div className="inline">
+            <div className="inline import-row">
               <label>
                 磁力链接
                 <input
@@ -420,7 +490,7 @@ export default function Releases({
                 提交磁力
               </button>
             </div>
-            <div className="inline">
+            <div className="inline import-row">
               <label>
                 原始种子
                 <input
@@ -456,76 +526,161 @@ export default function Releases({
         <section className="panel">
           <h2>下载器任务</h2>
           {[...transfers.values()].map((t) => (
-            <div key={t.id} className="pathrow">
-              <b>{t.title}</b>
-              <div>
-                {states[t.status] || t.status} · {Math.round(t.progress * 100)}%
-                · {sourceNames[t.source] || t.source}
+            <div key={t.id} className="pathrow transfer">
+              <div className="transfer-head">
+                <b>{t.title}</b>
+                <Pill tone={stateTones[t.status] || "info"}>
+                  {states[t.status] || t.status}
+                </Pill>
               </div>
-              <small>{t.message}</small>
+              <div className="transfer-progress">
+                <progress max={1} value={t.progress || 0} />
+                <span>
+                  {Math.round((t.progress || 0) * 100)}% ·{" "}
+                  {sourceNames[t.source] || t.source}
+                </span>
+              </div>
+              {t.message && <small>{t.message}</small>}
               {t.status === "pack_review" && (
-                <button disabled={disabled} onClick={() => action.run(async () => {
-                  await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true});
-                  setReceipt("已确认整季覆盖，正在复核文件");
-                  onChange?.();
-                })}>我已核对下载器文件清单，确认覆盖整季</button>
+                <div>
+                  <button disabled={disabled} onClick={() => action.run(async () => {
+                    await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true});
+                    setReceipt("已确认整季覆盖，正在复核文件");
+                    onChange?.();
+                  })}>我已核对下载器文件清单，确认覆盖整季</button>
+                </div>
               )}
-              {t.status !== "retired" && t.status !== "retiring" && <p>
+              {t.status === "pack_incomplete" && (
+                <p className="muted">
+                  如果文件其实齐全，只是没有被识别，可在“目标集 → 修正文件与目标集的对应”中逐个指定集号，指定后会自动继续。
+                </p>
+              )}
+              {t.status !== "retired" && t.status !== "retiring" && <small>
                 {t.verified_keys?.length
                   ? "文件清单已核对覆盖 " + t.verified_keys.join("、")
                   : t.status === "ready"
                     ? "文件清单中暂无已核对的目标集"
                     : "等待可核对的文件清单"}
-              </p>}
+              </small>}
               {["conflict", "uncertain", "rejected"].includes(t.status) && (
                 <details>
                   <summary>核对已有下载</summary>
-                  <label>
-                    下载器内的 infohash
-                    <input
-                      value={bind[t.id] || ""}
-                      onChange={(e) =>
-                        setBind({ ...bind, [t.id]: e.target.value })
-                      }
-                    />
-                  </label>
-                  <button
-                    disabled={disabled || !bind[t.id]?.trim()}
-                    onClick={() =>
-                      action.run(async () => {
-                        await api(
-                          prefix + "/transfers/" + t.id + "/reconcile",
-                          "POST",
-                          { remote_hash: bind[t.id].trim().toLowerCase() },
-                        );
-                        onChange?.();
-                      })
-                    }
-                  >
-                    绑定现有任务
-                  </button>
-                  {t.status !== "conflict" && (
+                  <div className="inline">
+                    <label>
+                      下载器内的 infohash
+                      <input
+                        value={bind[t.id] || ""}
+                        onChange={(e) =>
+                          setBind({ ...bind, [t.id]: e.target.value })
+                        }
+                      />
+                    </label>
                     <button
-                      disabled={disabled}
+                      disabled={disabled || !bind[t.id]?.trim()}
                       onClick={() =>
                         action.run(async () => {
                           await api(
                             prefix + "/transfers/" + t.id + "/reconcile",
                             "POST",
-                            { confirm_resubmit: true },
+                            { remote_hash: bind[t.id].trim().toLowerCase() },
                           );
                           onChange?.();
                         })
                       }
                     >
-                      已核对无任务，重新提交
+                      绑定现有任务
                     </button>
-                  )}
+                    {t.status !== "conflict" && (
+                      <button
+                        disabled={disabled}
+                        onClick={() =>
+                          action.run(async () => {
+                            await api(
+                              prefix + "/transfers/" + t.id + "/reconcile",
+                              "POST",
+                              { confirm_resubmit: true },
+                            );
+                            onChange?.();
+                          })
+                        }
+                      >
+                        已核对无任务，重新提交
+                      </button>
+                    )}
+                  </div>
                 </details>
               )}
             </div>
           ))}
         </section>
+      )}
+      {chosen && (
+        <>
+          <div className="dock-spacer" />
+          <section
+            className="dock release-dock"
+            aria-label="确认发行包"
+            tabIndex={-1}
+            ref={confirmation}
+          >
+            <div className="release-dock-copy">
+              <h3>确认整包下载 · {bytes(chosen.size_bytes)}</h3>
+              <p title={chosen.title}>{chosen.title}</p>
+              <Notice tone="error">{action.message}</Notice>
+            </div>
+            <div className="release-dock-actions">
+              <label>
+                下载来源
+                <select
+                  value={origin}
+                  onChange={(e) => setOrigin(e.target.value)}
+                >
+                  {chosen.origins.map((o: Data) => (
+                    <option key={o.id} value={o.id}>
+                      {sourceNames[o.source]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {detail && (
+                <a
+                  className="link"
+                  target="_blank"
+                  rel="noreferrer"
+                  href={detail}
+                >
+                  查看来源帖 ↗
+                </a>
+              )}
+              <button
+                className="quiet"
+                onClick={() => {
+                  setChosen(null);
+                  action.clear();
+                  chosenButton.current?.focus();
+                }}
+              >
+                返回比较
+              </button>
+              <button
+                className="primary"
+                disabled={disabled}
+                onClick={() =>
+                  action.run(() =>
+                    submit({
+                      release_id: chosen.id,
+                      origin_id: origin,
+                      idempotency_key: "release:" + chosen.id + ":" + origin,
+                      ...(selection?.policy ? { policy: selection.policy } : {}),
+                    }),
+                  )
+                }
+              >
+                确认下载
+              </button>
+            </div>
+          </section>
+        </>
       )}
     </>
   );

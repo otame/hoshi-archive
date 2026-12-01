@@ -13,7 +13,7 @@ type Logout = (() => Promise<void>) | undefined;
 
 type Wallpaper = { id: number; title: string; image: string };
 
-function LoginArtwork() {
+function useWallpaper() {
   const [options, setOptions] = useState<Wallpaper[]>([]);
   const [index, setIndex] = useState(0);
   useEffect(() => {
@@ -35,7 +35,19 @@ function LoginArtwork() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
-  const current = options[index];
+  return {
+    current: options[index] as Wallpaper | undefined,
+    skip: () => setIndex((n) => n + 1),
+  };
+}
+
+function LoginArtwork({
+  current,
+  skip,
+}: {
+  current?: Wallpaper;
+  skip: () => void;
+}) {
   return (
     <div className="hoshi-login-art">
       {current && (
@@ -50,9 +62,10 @@ function LoginArtwork() {
               sessionStorage.setItem("login-art", current.image);
             } catch {}
           }}
-          onError={() => setIndex((n) => n + 1)}
+          onError={skip}
         />
       )}
+      {current && <span>{current.title}</span>}
     </div>
   );
 }
@@ -85,6 +98,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const wallpaper = useWallpaper();
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -104,11 +118,20 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
 
   return (
     <main className="hoshi-login">
+      {wallpaper.current && (
+        <img
+          className="hoshi-login-ambient"
+          src={wallpaper.current.image}
+          alt=""
+          referrerPolicy="no-referrer"
+          aria-hidden="true"
+        />
+      )}
       <div className="hoshi-login-card">
-        <LoginArtwork />
+        <LoginArtwork {...wallpaper} />
         <section className="hoshi-login-panel" aria-labelledby="login-heading">
           <div className="hoshi-login-brand">
-            <img src="/art/logo.svg" alt="" width="30" height="30" />
+            <img src="/art/logo.svg" alt="" width="34" height="34" />
             星轨片库
           </div>
           <h1 id="login-heading">登录片库</h1>

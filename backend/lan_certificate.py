@@ -161,6 +161,10 @@ def provision(root, address, reader_uid=None):
                 cert,
             )
             ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(cert), str(key))
+            if os.name == "nt":
+                for existing in (server_key, server_pem):
+                    if existing.exists():
+                        existing.chmod(0o600)
             key.chmod(0o400)
             cert.chmod(0o444)
             os.replace(key, server_key)
@@ -172,6 +176,8 @@ def provision(root, address, reader_uid=None):
         if not target.is_file() or target.read_bytes() != ca.read_bytes():
             public = work / "public.crt"
             shutil.copyfile(ca, public)
+            if os.name == "nt" and target.exists():
+                target.chmod(0o644)
             public.chmod(0o444)
             os.replace(public, target)
     der = ssl.PEM_cert_to_DER_cert(ca.read_text(encoding="ascii"))

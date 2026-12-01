@@ -1,40 +1,83 @@
 """Check container-visible media paths using the application's own identity."""
 
 import errno
+import os
 import re
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 
 
-def missing_nas_mount(path, mountinfo):
+def ephemeral_mount(path, mountinfo):
+    """Whether `path` lives in the container's own layer (or memory) and not on a volume."""
     path = PurePosixPath(path.as_posix())
-    if not re.match(r"^/volume\d+/", str(path)):
-        return False
+    deepest, kind = None, ""
     for line in mountinfo.splitlines():
-        fields = line.split()
-        if len(fields) < 6:
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if len(fields) < 5:
             continue
         target = PurePosixPath(
             re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
         )
-        if target != PurePosixPath("/") and path.is_relative_to(target):
-            return False
-    return True
+        if path.is_relative_to(target) and (
+            deepest is None or len(target.parts) >= len(deepest.parts)
+        ):
+            deepest, kind = target, (right.split() or [""])[0]
+    return deepest in (None, PurePosixPath("/")) or kind in {"tmpfs", "ramfs"}
 
 
-def probe_directory(path, *, writable):
+def _in_container():
+    if (
+        Path("/.dockerenv").exists()
+        or Path("/run/.containerenv").exists()
+        or bool(os.environ.get("KUBERNETES_SERVICE_HOST"))
+    ):
+        return True
+    try:
+        cgroup = Path("/proc/1/cgroup").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(re.search(r"docker|containerd|kubepods|crio|libpod|podman", cgroup))
+
+
+def container_unmounted(path):
+    """Inside a container, files outside every volume vanish when it is recreated."""
+    if not _in_container():
+        return False
+    try:
+        mounts = Path("/proc/self/mountinfo").read_text()
+    except OSError:
+        return False
+    return ephemeral_mount(Path(path).resolve(), mounts)
+
+
+def probe_directory(path, *, writable, create=True, demo=False):
     path = Path(path)
     try:
-        if Path("/.dockerenv").exists() and re.match(r"^/volume\d+/", str(path)):
-            mounts = Path("/proc/self/mountinfo").read_text()
-            if missing_nas_mount(path.resolve(), mounts):
-                return {
-                    "ok": False,
-                    "message": f"{path} 尚未挂载到片库容器。请在 Container Manager 的卷设置中添加这个文件夹。",
-                }
+        if not demo and container_unmounted(path):
+            return {
+                "ok": False,
+                "message": f"{path} 尚未挂载到片库容器。请在 Container Manager 的卷设置中添加这个文件夹。",
+            }
         if writable:
-            path.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(prefix=".hoshi-probe-", dir=path) as handle:
+            if create:
+                path.mkdir(parents=True, exist_ok=True)
+                target = path
+            elif path.exists():
+                if not path.is_dir():
+                    raise NotADirectoryError
+                target = path
+            else:
+                # For unsaved draft paths, verify writability on the nearest existing
+                # ancestor without mutating the filesystem by creating arbitrary folders.
+                target = path
+                while not target.exists() and target != target.parent:
+                    target = target.parent
+                if not target.exists():
+                    raise FileNotFoundError
+                if not target.is_dir():
+                    raise NotADirectoryError
+            with NamedTemporaryFile(prefix=".hoshi-probe-", dir=target) as handle:
                 handle.write(b"1")
                 handle.flush()
         else:

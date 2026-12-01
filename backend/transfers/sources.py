@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from xml.etree import ElementTree
 
 from ..release_groups import credited_groups
@@ -87,11 +87,15 @@ def safe_link(source, url, config, *, detail=False):
     if source == "u2":
         try:
             # Details can carry private tracker tokens. Expose only the origin label.
-            return (
-                ""
-                if detail or origin(url) != origin(base_url(config.get("prowlarr_url")))
-                else url
-            )
+            if detail or origin(url) != origin(base_url(config.get("prowlarr_url"))):
+                return ""
+            parsed = urlsplit(url)
+            if parsed.query:
+                pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                filtered = [(k, v) for k, v in pairs if k.lower() != "apikey"]
+                if len(filtered) != len(pairs):
+                    return parsed._replace(query=urlencode(filtered)).geturl()
+            return url
         except (ValueError, TransferError):
             return ""
     if not detail and url.startswith("magnet:?"):
@@ -182,9 +186,26 @@ def make_item(
     }
 
 
+def _xml_preview_text(body):
+    if body.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return body.decode("utf-16", "replace")
+    if b"\x00" in body[:256] and len(body) % 2 == 0:
+        odd = body[1:256:2].count(0)
+        even = body[0:256:2].count(0)
+        return body.decode("utf-16-le" if odd >= even else "utf-16-be", "replace")
+    return body.decode("utf-8", "replace")
+
+
 def parse_feed(body, source, config):
     try:
-        if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
+        upper_raw = body.upper()
+        upper_text = _xml_preview_text(body).upper()
+        if (
+            b"<!DOCTYPE" in upper_raw
+            or b"<!ENTITY" in upper_raw
+            or "<!DOCTYPE" in upper_text
+            or "<!ENTITY" in upper_text
+        ):
             raise ValueError
         root = ElementTree.fromstring(body)
         if local(root.tag) != "rss" or root.find("channel") is None:
@@ -240,15 +261,21 @@ class SearchTable(HTMLParser):
         self.next = False
         self.has_table = False
         self.has_results = False
+        self.empty_results = False
+        self._in_heading = False
+        self._heading_text = ""
 
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
+        a = {k: ("" if v is None else v) for k, v in attrs}
         if tag == "table":
             self.has_table = True
             self.has_results |= (
                 a.get("id") == "topic_list"
                 or "torrent-list" in a.get("class", "").split()
             )
+        if tag in ("h3", "div", "p", "td"):
+            self._in_heading = True
+            self._heading_text = ""
         if tag == "tr":
             self.row = []
         if tag == "td" and self.row is not None:
@@ -266,12 +293,24 @@ class SearchTable(HTMLParser):
                 self.next = True
 
     def handle_data(self, data):
+        if self._in_heading:
+            self._heading_text += data
         if self.cell is not None:
             self.cell["text"] += data
         if self.anchor is not None:
             self.anchor["text"] += data
 
     def handle_endtag(self, tag):
+        if tag in ("h3", "div", "p", "td") and self._in_heading:
+            phrase = " ".join(self._heading_text.split()).casefold()
+            if (
+                phrase == "no results found"
+                or "沒有可顯示資源" in phrase
+                or "没有可显示资源" in phrase
+            ):
+                self.empty_results = True
+            self._in_heading = False
+            self._heading_text = ""
         if tag == "tr" and self.row:
             self.rows.append(self.row)
             self.row = None
@@ -291,10 +330,30 @@ class SearchTable(HTMLParser):
             self.anchor = None
 
 
+def _extract_date(text, source):
+    if not text:
+        return None
+    if source == "dmhy":
+        match = re.search(
+            r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?",
+            text,
+        )
+        if match:
+            y, m, d, clock = match.groups()
+            iso = f"{int(y):04d}-{int(m):02d}-{int(d):02d}"
+            if clock:
+                parts = clock.split(":")
+                iso += " " + ":".join(f"{int(p):02d}" for p in parts)
+            return timestamp(iso)
+    return timestamp(text)
+
+
 def parse_history(body, source, config):
     page = SearchTable()
     page.feed(body.decode("utf-8", "replace"))
     if not page.has_results:
+        if page.empty_results:
+            return [], False
         raise TransferError("PARSE_FAILED", "无法识别来源的历史搜索页面", 502)
     items = []
     for row in page.rows:
@@ -330,7 +389,7 @@ def parse_history(body, source, config):
                 magnet or torrent,
                 size=size,
                 seeds=seeds,
-                published=timestamp(date_text),
+                published=_extract_date(date_text, source),
                 config=config,
             )
             if rec:

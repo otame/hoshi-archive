@@ -35,8 +35,33 @@ def token(value):
 
 
 def stamp(path):
+    """File identity that can be stored. Slot 0 is reserved and always zero.
+
+    Device numbers are assigned at mount time (btrfs subvolumes, network shares), so
+    a stored one stops matching after a reboot even though the file is untouched.
+    """
+    st = Path(path).stat()
+    return [0, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def stable_stamp(signature):
+    """Normalize a signature stored by an earlier version, which kept the device number."""
+    return [0, *signature[1:]]
+
+
+def same_stamp(one, other):
+    return bool(one and other) and stable_stamp(one) == stable_stamp(other)
+
+
+def legacy_stamp(path):
     st = Path(path).stat()
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def stamp_tokens(path):
+    """The current identity token and the one an earlier version would have stored."""
+    current = stamp(path)
+    return token(current), token([Path(path).stat().st_dev, *current[1:]])
 
 
 def digest(path):
@@ -61,6 +86,9 @@ def clean_segment(name):
     # Reserve room for the year, provider ID, episode and extension.
     while len(name.encode("utf-8")) > 170:
         name = name[:-1]
+    name = name.rstrip(". ")
+    if not name or name in (".", ".."):
+        raise MediaError("INVALID_NAME", "文件名为空")
     return name
 
 
@@ -68,12 +96,33 @@ def episode_key(season, number):
     return f"S{int(season):02d}E{int(number):02d}"
 
 
-VIDEO_SUFFIXES = (".mkv", ".mp4", ".m4v", ".avi", ".m2ts", ".ts", ".webm", ".mov")
+VIDEO_SUFFIXES = (
+    ".mkv",
+    ".mp4",
+    ".m4v",
+    ".avi",
+    ".m2ts",
+    ".ts",
+    ".webm",
+    ".mov",
+    ".wmv",
+    ".asf",
+    ".mpg",
+    ".mpeg",
+    ".mts",
+    ".m2t",
+    ".ogm",
+    ".flv",
+    ".rmvb",
+    ".rm",
+    ".divx",
+    ".3gp",
+)
 # Downloaded media must be self-contained. Playlist/concat demuxers can follow
 # filesystem references even when the only enabled protocol is "file".
 NATIVE_MEDIA_FORMATS = (
-    "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpeg,mpegts,flv,asf,"
-    "aac,ac3,eac3,dts,truehd,mlp,flac,wav,w64,mp3,ape,tak,wv,ogg"
+    "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpeg,mpegts,flv,asf,rm,"
+    "aac,ac3,eac3,dts,dtshd,truehd,mlp,flac,wav,w64,mp3,ape,tak,wv,ogg,tta,aiff"
 )
 AUDIO_SUFFIXES = frozenset(
     {
@@ -100,19 +149,23 @@ AUDIO_SUFFIXES = frozenset(
         ".ogg",
         ".opus",
         ".wma",
+        ".tta",
+        ".aiff",
+        ".aif",
     }
 )
+FONT_SUFFIXES = frozenset({".ttf", ".ttc", ".otf", ".otc", ".woff", ".woff2"})
 
 
-def classify(relative, season=None):
+def classify(relative, season=None, work=None):
     rel = unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
     suffix = PurePosixPath(rel).suffix.lower()
     if re.search(r"(?:^|/)BDMV(?:/|$)", rel, re.IGNORECASE) or suffix == ".iso":
         return "disc"
     # Playable material takes precedence over incidental parent labels.
     if suffix in VIDEO_SUFFIXES:
-        return "extra" if bonus_material(rel, season) else "video"
-    if suffix in (".ttf", ".ttc", ".otf", ".otc", ".woff", ".woff2"):
+        return "extra" if bonus_material(rel, season, work) else "video"
+    if suffix in FONT_SUFFIXES:
         return "fonts"
     if suffix in AUDIO_SUFFIXES:
         return "audio"
@@ -134,6 +187,15 @@ def classify(relative, season=None):
     if re.search(r"(?:^|[ /._\[(-])fonts?(?:$|[ /._\])\-])", rel, re.IGNORECASE):
         return "fonts"
     return "auxiliary"
+
+
+def classify_in(collection, relative):
+    """Classify a release member within the scope of one order."""
+    specials = any(t.get("season") == 0 for t in collection["targets"])
+    # A confirmed OVA series is numbered as a regular season by the metadata provider.
+    if specials or collection.get("specials_as_episodes"):
+        return classify(relative, 0, collection.get("work"))
+    return classify(relative, None, collection.get("work"))
 
 
 def infer_keys(relative):
@@ -233,14 +295,6 @@ def media_executable(name, config):
             if sibling.is_file():
                 exe = str(sibling)
     exe = exe or shutil.which(name)
-    if not exe and os.name == "nt":
-        candidate = (
-            Path(os.environ.get("ProgramFiles", "C:/Program Files"))
-            / "Topaz Labs LLC/Topaz Video AI"
-            / (name + ".exe")
-        )
-        if candidate.is_file():
-            exe = str(candidate)
     if not exe:
         raise MediaError(
             "PROBE_UNAVAILABLE" if name == "ffprobe" else "AUDIO_MUX_UNAVAILABLE",

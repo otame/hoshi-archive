@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
+from ..bd_structure import titles_of
 from ..storage import utcnow
 from ..transfers.season_pack import bonus_material, seasons_in
 from .core import infer_keys, token
@@ -55,8 +56,10 @@ def _review_reason(archive, label, collection):
     archive = unicodedata.normalize("NFKC", archive)
     # A complete pack can explicitly include bonus material alongside the main series.
     mixed_bonus = re.search(r"[+&]|含|附带|附帶|\b(?:with|and)\b", archive, re.I)
-    if bonus_material(str(member), season) or (
-        bonus_material(archive, season) and not mixed_bonus
+    work = collection.get("work")
+    effective_season = 0 if collection.get("specials_as_episodes") else season
+    if bonus_material(str(member), effective_season, work) or (
+        bonus_material(archive, effective_season, work) and not mixed_bonus
     ):
         return "片头、片尾或特典，需手动核对"
     scopes = [s for part in (archive, *member.parts) if (s := seasons_in(part))]
@@ -98,7 +101,7 @@ def make_draft(library, collection, name, result):
     grouped = defaultdict(list)
     for original in result["items"]:
         item = dict(original)
-        if purpose(name) == "partial":
+        if purpose(name, titles_of(collection.get("work"))) == "partial":
             item["purpose"] = "partial"
         script = item.get("package_script") or pack_script(name)
         if item["language"] in ("und", "zh") and script in ("zh-Hans", "zh-Hant"):

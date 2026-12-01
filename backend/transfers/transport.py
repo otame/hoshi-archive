@@ -1,3 +1,4 @@
+import http.client
 import http.cookiejar
 import json
 from urllib import error, parse, request
@@ -76,7 +77,7 @@ class Http:
             raise TransferError(
                 "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502
             ) from None
-        except (OSError, error.URLError) as exc:
+        except (OSError, error.URLError, http.client.HTTPException) as exc:
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
                 raise TransferError(
                     "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503

@@ -1,92 +1,159 @@
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .wall-view {
   min-width: 0;
-  color: var(--ink);
 }
-.wall-heading,
-.wall-catalog-head,
-.wall-filters-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
+
+/* ---- 季度标题 ---- */
 .wall-heading {
-  margin: 0 0 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 6px 0 20px;
 }
 .wall-heading h1 {
-  font-size: clamp(25px, 2.25vw, 36px);
-  margin: 0;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-}
-.wall-heading p {
-  margin: 7px 0 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
   color: var(--muted);
+}
+.wall-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -8px;
+}
+.wall-stepper p {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 10px;
+  min-width: 152px;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.wall-stepper b {
+  font: 600 32px/1.25 var(--font-num);
+}
+.wall-stepper .textbtn {
+  margin-left: 8px;
   font-size: 14px;
 }
+.wall-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.wall-tools b {
+  font-family: var(--font-num);
+  font-weight: 600;
+  color: var(--ink);
+}
+.wall-tools label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wall-view .wall-filter-toggle {
+  display: none;
+}
+.wall-filter-toggle i {
+  min-width: 18px;
+  padding: 0 5px;
+  font: 600 12px/18px var(--font-num);
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 9px;
+}
+.wall-narrowed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.wall-narrowed button {
+  min-height: 30px;
+  padding: 0 8px 0 12px;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: 15px;
+}
+.wall-narrowed button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+}
+.wall-reload {
+  margin-bottom: 16px;
+}
+
+/* ---- 海报 ---- */
 .wall-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(204px, 17vw, 244px);
-  gap: clamp(18px, 2vw, 36px);
+  grid-template-columns: minmax(0, 1fr) clamp(226px, 17vw, 256px);
+  gap: clamp(22px, 2.2vw, 38px);
   align-items: start;
 }
 .wall-catalog {
   min-width: 0;
 }
-.wall-catalog-head {
-  margin: 0 0 17px;
-  min-height: 36px;
-}
-.wall-view h2 {
-  font-size: 17px;
-  margin: 0;
-  font-weight: 650;
-}
-.wall-catalog-head h2 span {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  font-weight: 500;
-  margin-left: 4px;
-}
-.wall-catalog-head label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 13px;
-}
 .wall-view .wall-posters {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(142px, 100%), 1fr));
-  gap: 24px 15px;
+  grid-template-columns: repeat(auto-fill, minmax(min(146px, 100%), 1fr));
+  gap: 26px 18px;
   align-items: stretch;
 }
 .wall-posters button.poster {
   display: flex;
   flex-flow: column nowrap;
-  justify-content: flex-start;
   align-items: stretch;
-  align-self: stretch;
+  justify-content: flex-start;
+  gap: 0;
   min-width: 0;
-  height: auto;
-  text-align: left;
   padding: 0;
-  margin: 0;
+  text-align: left;
   color: var(--ink);
   background: transparent;
   border: 0;
-  border-radius: 7px;
-  box-shadow: none;
+  border-radius: var(--r);
+}
+.wall-posters button.poster:hover:not(:disabled) {
+  background: transparent;
+}
+.wall-posters button.poster:focus-visible {
+  outline-offset: 4px;
 }
 .wall-posters .posterart {
+  position: relative;
   flex: none;
   width: 100%;
   aspect-ratio: 2/3;
   overflow: hidden;
-  border-radius: 7px;
-  background: var(--surface);
-  position: relative;
+  background: var(--raised);
+  border-radius: var(--r);
+  box-shadow: 0 1px 3px #0003;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.poster:hover .posterart,
+.poster:focus-visible .posterart {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-lift);
 }
 .wall-posters .posterart img {
   display: block;
@@ -94,42 +161,36 @@
   height: 100%;
   object-fit: cover;
 }
-.wall-posters .plex-check {
-  display: grid;
-  place-items: center;
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 23px;
-  height: 23px;
-  color: white;
-  background: #21683f;
-  border: 1px solid #ffffffba;
-  border-radius: 50%;
-  box-shadow: 0 1px 4px #0008;
-}
-.plex-configure, .plex-filter-message {
-  font-size: .8rem;
-}
 .wall-posters .format {
   position: absolute;
-  left: 7px;
-  bottom: 7px;
-  background: #10151bd9;
-  color: #f3f5f7;
-  padding: 3px 6px;
-  border-radius: 4px;
-  font-family: inherit;
-  font-weight: 600;
-  font-size: 10px;
-  line-height: 1.35;
+  left: 8px;
+  top: 8px;
+  padding: 1px 7px;
+  font: 600 11px/1.6 var(--font-num);
+  color: #fff;
+  background: #0c111cc7;
+  border-radius: 5px;
+}
+/* 腰封：已在 Plex 中的作品，像实体盒上的侧封一样环住封面下沿。 */
+.wall-posters .plex-check {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #0d2b1c;
+  background: #a9e8c6f2;
 }
 .wall-posters .postertext {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
   min-width: 0;
-  padding: 9px 0 0;
+  padding: 10px 1px 0;
 }
 .wall-posters .poster h3 {
   display: -webkit-box;
@@ -137,226 +198,332 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
-  font: inherit;
   font-size: 15px;
-  font-weight: 600;
-  line-height: 1.45;
-  height: 2.9em;
-  margin: 0 0 5px;
+  font-weight: 700;
+  line-height: 1.42;
+  height: 2.84em;
+  margin: 0 0 4px;
 }
-.wall-posters .meta,
-.wall-posters .rating {
-  font-size: 12px;
-  line-height: 1.5;
+.poster:hover h3 {
+  color: var(--accent);
+}
+.posterfacts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font: 400 13px/1.5 var(--font-num);
   font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.wall-posters .meta,
-.wall-posters .rating span {
+.posterfacts .rating {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+.posterfacts .rating strong {
+  font-weight: 600;
+  color: var(--star);
+}
+.posterfacts .rating .none {
+  font-weight: 400;
   color: var(--muted);
 }
-.wall-posters .rating {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 4px;
+.posterfacts .rating span {
+  font-size: 12px;
 }
-.wall-posters .rating strong {
-  color: #eec071;
-  font-weight: 600;
+.poster-skeleton > div {
+  aspect-ratio: 2/3;
+  background: var(--hover);
+  border-radius: var(--r);
 }
+.poster-skeleton > i {
+  display: block;
+  height: 13px;
+  width: 78%;
+  margin-top: 12px;
+  background: var(--hover);
+  border-radius: 4px;
+}
+.poster-skeleton > i:last-child {
+  width: 46%;
+  margin: 10px 0 12px;
+}
+.poster-skeleton {
+  animation: wait 1.5s ease-in-out infinite alternate;
+}
+@keyframes wait {
+  to {
+    opacity: 0.5;
+  }
+}
+
+/* ---- 右侧筛选 ---- */
 .wall-filters {
   position: sticky;
-  top: 18px;
+  top: calc(var(--topbar-h) + 12px);
+  max-height: calc(100dvh - var(--topbar-h) - 28px);
+  min-width: 0;
+  padding: 16px;
+  overflow-y: auto;
+  scrollbar-width: thin;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 17px;
-  min-width: 0;
+  border-radius: var(--r-l);
+  box-shadow: var(--shadow);
 }
 .wall-filters-head {
-  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
 }
 .wall-filters-head h2 {
   font-size: 16px;
 }
 .wall-filters-head .textbtn {
-  padding: 0;
-  color: var(--accent);
-  font-size: 12px;
-}
-.wall-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 13px;
-}
-.wall-view select,
-.wall-filters input[type="number"] {
-  min-width: 0;
-  background: var(--field);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  min-height: 33px;
-  padding: 5px 8px;
   font-size: 13px;
 }
-.wall-filters fieldset {
+.wall-field {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.wall-filters select,
+.wall-filters input[type="number"]:not([type="checkbox"]) {
+  width: 100%;
   min-width: 0;
-  border: 0;
+  max-width: none;
+  min-height: 36px;
+}
+.wall-filters fieldset {
+  margin: 0 0 12px;
   padding: 0;
-  margin: 0 0 14px;
+  border: 0;
 }
 .wall-filters legend {
-  color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 7px;
+  margin-bottom: 5px;
   padding: 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 .wall-options,
-.wall-chips,
-.wall-types {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-}
-.wall-options {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
 .wall-types,
 .wall-chips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+.wall-types {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.wall-chips {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 .wall-filters .wall-options button,
 .wall-chip span {
-  color: var(--muted);
-  background: var(--field);
-  border: 1px solid transparent;
   display: block;
   width: 100%;
-  padding: 4px 1px;
-  margin: 0;
-  border-radius: 4px;
+  min-height: 32px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 30px;
   text-align: center;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.5;
   white-space: nowrap;
+  color: var(--body);
+  background: var(--raised);
+  border: 1px solid transparent;
+  border-radius: 6px;
   cursor: pointer;
+}
+.wall-chips span {
+  font-family: var(--font-num);
+}
+.wall-filters .wall-options button:hover:not(:disabled),
+.wall-chip:hover span {
+  background: var(--hover);
 }
 .wall-chip {
   position: relative;
-  margin: 0;
 }
 .wall-chip input {
   position: absolute;
   inset: 0;
+  z-index: 1;
   width: 100%;
   height: 100%;
   opacity: 0;
   cursor: pointer;
-  margin: 0;
 }
 .wall-chip input:focus-visible + span {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 .wall-filters .wall-options .picked,
+.wall-filters .wall-options .picked:hover:not(:disabled),
 .wall-chip input:checked + span {
-  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
-  background: color-mix(in srgb, var(--accent) 13%, var(--field));
+  font-weight: 700;
   color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .wall-scores {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.wall-scores .wall-field {
-  margin: 0;
+  gap: 0 8px;
 }
 .wall-scores .wall-field:last-child {
   grid-column: 1/-1;
+  margin-bottom: 0;
 }
-.wall-view .wall-filter-toggle {
+.plex-configure,
+.plex-filter-message {
+  display: block;
+  margin: -6px 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.plex-configure {
+  color: var(--accent);
+}
+.wall-filters-done {
   display: none;
 }
+.wall-veil {
+  display: none;
+}
+
+/* ---- 分页 ---- */
 .wall-pagination {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 5px;
-  margin: 24px 0 8px;
+  gap: 4px;
+  margin: 34px 0 8px;
 }
 .wall-pagination button,
-.wall-pagination input {
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  height: 32px;
-  min-width: 32px;
+.wall-pagination input:not([type="checkbox"]):not([type="file"]) {
+  min-width: 36px;
+  min-height: 36px;
   padding: 0 8px;
-  border-radius: 8px;
-  font-size: 13px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.wall-pagination button[aria-current="page"] {
-  color: #111923;
-  background: var(--accent);
-  border-color: var(--accent);
+.wall-pagination > button {
+  font-family: var(--font-num);
+  color: var(--body);
+  background: transparent;
+  border-color: transparent;
 }
-.wall-pagination button:disabled {
-  opacity: 0.45;
+.wall-pagination button[aria-current="page"],
+.wall-pagination button[aria-current="page"]:hover:not(:disabled) {
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .wall-pagination form {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin: 0 2px;
+  margin: 0 6px;
 }
-.wall-pagination input {
-  width: 54px;
-  background: var(--field);
+.wall-pagination input:not([type="checkbox"]):not([type="file"]) {
+  width: 58px;
 }
 .wall-pagination span {
-  color: var(--muted);
   font-size: 13px;
+  color: var(--muted);
+}
+.wall-view .footnote {
+  text-align: center;
 }
 @media (min-width: 1680px) {
   .wall-view .wall-posters {
-    grid-template-columns: repeat(auto-fill, minmax(173px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
+    gap: 30px 20px;
   }
 }
-@media (max-width: 880px) {
+@media (max-width: 980px) {
   .wall-view .wall-filter-toggle {
     display: inline-flex;
   }
   .wall-layout {
-    display: flex;
-    flex-direction: column;
+    display: block;
   }
-  .wall-catalog,
-  .wall-filters {
-    width: 100%;
+  .wall-veil {
+    display: block;
+    position: fixed;
+    z-index: 24;
+    inset: 0;
+    background: var(--veil);
   }
   .wall-filters {
     display: none;
-    position: static;
-    order: -1;
+    position: fixed;
+    z-index: 25;
+    inset: auto 0 0;
+    top: auto;
+    max-height: 86dvh;
+    padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+    border-radius: 18px 18px 0 0;
+    border-width: 1px 0 0;
+    box-shadow: var(--shadow-lift);
   }
   .wall-filters.is-open {
     display: block;
+    animation: dock-in 0.2s ease-out;
   }
+  .wall-filters-done {
+    display: flex;
+    position: sticky;
+    bottom: 0;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 16px;
+  }
+}
+@media (max-width: 760px) {
   .wall-heading {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
     margin-bottom: 16px;
+  }
+  .wall-tools {
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .wall-tools label {
+    margin-left: auto;
+    font-size: 0;
+    gap: 0;
+  }
+  .wall-tools select {
+    max-width: 148px;
+  }
+  .wall-stepper p {
+    font-size: 24px;
+    min-width: 136px;
+  }
+  .wall-stepper b {
+    font-size: 28px;
   }
 }
 @media (max-width: 500px) {
   .wall-view .wall-posters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px 11px;
+    gap: 20px 12px;
+  }
+  .wall-pagination > button,
+  .wall-pagination form input:not([type="checkbox"]):not([type="file"]) {
+    min-width: 32px;
+    padding: 0 6px;
   }
 }

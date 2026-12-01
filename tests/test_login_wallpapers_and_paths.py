@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.catalog.common import db_at
-from backend.directory_probe import missing_nas_mount, probe_directory
+from backend.directory_probe import ephemeral_mount, probe_directory
 
 
 def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
@@ -70,17 +70,27 @@ def test_directory_probe_distinguishes_missing_path_from_file(tmp_path):
         assert probe(target)["ok"] is True
 
 
-def test_missing_nas_mount_checks_directory_boundaries():
+def test_ephemeral_mount_checks_directory_boundaries():
     mounts = (
         "1 0 0:1 / / rw - overlay overlay rw\n"
         "2 1 0:2 / /volume9/demo/catalog rw - btrfs disk rw\n"
         r"3 1 0:3 / /volume9/demo/Test\040Library rw - btrfs disk rw"
+        "\n4 1 0:4 / /dev/shm rw - tmpfs shm rw"
+        "\n5 1 0:5 / /data rw,relatime shared:1 - ext4 /dev/sda1 rw"
     )
-    assert missing_nas_mount(PurePosixPath("/volume9/demo/catalog-backup"), mounts)
-    assert not missing_nas_mount(
-        PurePosixPath("/volume9/demo/catalog/Season 01"), mounts
-    )
-    assert not missing_nas_mount(PurePosixPath("/volume9/demo/Test Library"), mounts)
+    for inside in (
+        "/volume9/demo/catalog-backup",
+        "/media/TV Shows",
+        "/dev/shm/TV",
+        "/database",
+    ):
+        assert ephemeral_mount(PurePosixPath(inside), mounts), inside
+    for mounted in (
+        "/volume9/demo/catalog/Season 01",
+        "/volume9/demo/Test Library",
+        "/data/TV Shows",
+    ):
+        assert not ephemeral_mount(PurePosixPath(mounted), mounts), mounted
 
 
 def test_library_probe_actually_writes_and_cleans_up(tmp_path):

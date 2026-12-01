@@ -208,7 +208,7 @@ class FakeDownloader:
                 "amount_left": 9990,
                 "state": "metaDL",
                 "progress": 0.001,
-                "isPrivate": False,
+                "private": False,
             }
         )
 
@@ -238,7 +238,7 @@ def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
                 "tags": "outside",
                 "state": "metaDL",
                 "progress": 0.01,
-                "isPrivate": False,
+                "private": False,
             }
         )
     service.submit(tmp_path, config, scope, payload)
@@ -338,7 +338,7 @@ def test_raw_torrent_first_add_and_review(tmp_path, monkeypatch, case):
                 "tags": tag,
                 "state": "stoppedDL" if p.start_stopped else "downloading",
                 "progress": 0,
-                "isPrivate": False,
+                "private": False,
             }
         )
 
@@ -351,7 +351,7 @@ def test_raw_torrent_first_add_and_review(tmp_path, monkeypatch, case):
                 "tags": "outside",
                 "state": "stoppedDL",
                 "progress": 0,
-                "isPrivate": False,
+                "private": False,
             }
         )
     body = {"torrent_base64": encoded, "idempotency_key": "retry"}

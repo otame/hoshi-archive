@@ -5,7 +5,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from .core import MediaError, confined, stamp, token
+from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
 from .episode_audio import mux_episode
 from .publish import _path_key, _validate_destination, same_content, staging_directory
 from .subtitles import database
@@ -29,14 +29,18 @@ def _owned_original(db, cid, dst, src):
     writer = db.execute(
         "SELECT * FROM writes WHERE dest=?", (_path_key(dst),)
     ).fetchone()
-    return (
+    if not (
         _owned(db, cid, dst, src)
         and writer
         and writer["phase"] == "done"
         and writer["source"] in {str(src), str(dst)}
-        and writer["identity"] == token(stamp(Path(writer["source"])))
-        and same_content(src, dst)
+    ):
+        return False
+    ident_ok = writer["identity"] in stamp_tokens(dst) or (
+        Path(writer["source"]).is_file()
+        and writer["identity"] in stamp_tokens(Path(writer["source"]))
     )
+    return ident_ok and same_content(src, dst)
 
 
 def mux_status(db, cid, src, dst, audio):
@@ -46,8 +50,8 @@ def mux_status(db, cid, src, dst, audio):
     if not dst.is_file() or dst.is_symlink():
         _conflict()
     receipt = db.execute(
-        "SELECT * FROM episode_mux WHERE dest=? AND output=?",
-        (_path_key(dst), token(stamp(dst))),
+        "SELECT * FROM episode_mux WHERE dest=? AND output IN (?,?)",
+        (_path_key(dst), *stamp_tokens(dst)),
     ).fetchone()
     if receipt:
         if receipt["source"] != str(src) and src != dst:
@@ -55,8 +59,8 @@ def mux_status(db, cid, src, dst, audio):
         previous = json.loads(receipt["audio"])
         wanted = {a["path"]: a["stamp"] for a in audio}
         if src == dst or (
-            receipt["video"] == token(stamp(src))
-            and all(previous.get(p) == s for p, s in wanted.items())
+            receipt["video"] in stamp_tokens(src)
+            and all(same_stamp(previous.get(p), s) for p, s in wanted.items())
         ):
             return json.loads(receipt["summary"])
         if not wanted or not _owned(db, cid, dst, src):
@@ -69,6 +73,28 @@ def mux_status(db, cid, src, dst, audio):
     elif not audio or not _owned_original(db, cid, dst, src):
         _conflict()
     return None
+
+
+def _adopt_identity(db, dst, src=None):
+    """Rewrite receipts that still contain a device number before it changes."""
+    if not dst.is_file() or dst.is_symlink():
+        return
+    current, legacy = stamp_tokens(dst)
+    key = _path_key(dst)
+    db.execute(
+        "UPDATE OR REPLACE episode_mux SET output=? WHERE dest=? AND output=?",
+        (current, key, legacy),
+    )
+    db.execute(
+        "UPDATE writes SET identity=? WHERE dest=? AND identity=?",
+        (current, key, legacy),
+    )
+    if src is not None and src != dst and src.is_file() and not src.is_symlink():
+        src_current, src_legacy = stamp_tokens(src)
+        db.execute(
+            "UPDATE episode_mux SET video=? WHERE dest=? AND video=?",
+            (src_current, key, src_legacy),
+        )
 
 
 @contextmanager
@@ -141,6 +167,7 @@ def publish_mux(data_dir, config, cid, root, roots, op):
 
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
+        _adopt_identity(db, dst, src)
         if (
             check(db)
             and not prior

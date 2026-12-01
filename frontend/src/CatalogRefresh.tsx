@@ -45,13 +45,13 @@ export default function CatalogRefresh() {
   return (
     <section className="panel settings-panel">
       <h2>Bangumi 海报墙更新</h2>
-      <p>
+      <p className="muted">
         同步当年、上一年、下一年和已浏览的年份。首次浏览其他年份时会检查更新。
       </p>
       {status && (
         <>
           <form
-            className="actions"
+            className="actions refresh-form"
             onSubmit={(event) => {
               event.preventDefault();
               if (draft === null) return;
@@ -111,7 +111,7 @@ export default function CatalogRefresh() {
           </button>
         </>
       )}
-      <Notice>
+      <Notice tone={action.message || error ? "error" : "info"}>
         {action.message || error || (!status && "正在读取更新计划…")}
       </Notice>
     </section>

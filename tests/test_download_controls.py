@@ -28,7 +28,7 @@ class DownloadClient:
                 progress=0.25,
                 size=4096,
                 amount_left=3072,
-                isPrivate=False,
+                private=False,
             )
         )
 

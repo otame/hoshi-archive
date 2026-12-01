@@ -35,7 +35,10 @@ test("同一行海报、标题区和评分对齐，切回年份复用已读页�
     };
   });
   expect(geometry.filters).toBeGreaterThan(geometry.catalog);
-  expect(geometry.rows[0]).toEqual(geometry.rows[1]);
+  // Chrome lays out in 1/64 px steps, so aligned rows may differ by one step.
+  geometry.rows[0].forEach((top, i) =>
+    expect(Math.abs(top - geometry.rows[1][i])).toBeLessThanOrEqual(1 / 64),
+  );
   await page.getByLabel("WEB", { exact: true }).check();
   await page.getByLabel("地区", { exact: true }).selectOption("CN");
   await expect(page.locator(".poster h3")).toHaveText(["南海风帆"]);
@@ -98,4 +101,5 @@ test("旧默认值改为 TV，显式多选可保留；可直达任意页", async
   await expect(nav).toContainText("第 1 / 6 页");
   await page.reload();
   await expect(page.getByLabel("WEB", { exact: true })).toBeChecked();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });

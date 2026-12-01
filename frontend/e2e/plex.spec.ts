@@ -24,7 +24,7 @@ test("连接 Plex 后按实际季度标记海报，并筛选已下载和未下�
     await page.getByRole("button", { name: "媒体服务器", exact: true }).click();
     await page.getByLabel("Plex 服务器地址", { exact: true }).fill("http://127.0.0.1:" + (server.address() as AddressInfo).port);
     await page.getByLabel("Plex 访问令牌", { exact: true }).fill("local-only-test");
-    await page.getByRole("button", { name: "测试Plex 连接" }).click();
+    await page.getByRole("button", { name: "测试 Plex 连接" }).click();
     await expect(page.getByText("Plex 连接成功，可读取 1 个电影和剧集库")).toBeVisible();
     await page.getByRole("button", { name: "保存设置" }).click();
     await expect(page.getByRole("heading", { name: "媒体库索引" })).toBeVisible();

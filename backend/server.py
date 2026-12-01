@@ -1,6 +1,8 @@
 """Serve HTTP and optional TLS on one port with one ASGI application lifespan."""
 
 import asyncio
+import errno
+import ipaddress
 import logging
 import os
 import socket
@@ -17,6 +19,7 @@ class SharedPortServer(uvicorn.Server):
         super().__init__(config)
         self.listener = listener
         self.context = context
+        self.accepting = None
         self.negotiating = set()
 
     def accept_finished(self, task):
@@ -41,11 +44,27 @@ class SharedPortServer(uvicorn.Server):
     async def accept_connections(self):
         loop = asyncio.get_running_loop()
         while True:
+            try:
+                connection, _ = await loop.sock_accept(self.listener)
+            except OSError as exc:
+                if exc.errno in (
+                    errno.ECONNABORTED,
+                    errno.EAGAIN,
+                    errno.EWOULDBLOCK,
+                    errno.EINTR,
+                ):
+                    continue
+                if exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM):
+                    logging.getLogger("uvicorn.error").warning(
+                        "Transient accept error (%s); retrying", exc.errno
+                    )
+                    await asyncio.sleep(0.2)
+                    continue
+                raise
             if len(self.negotiating) >= 128:
-                await asyncio.wait(
-                    self.negotiating, return_when=asyncio.FIRST_COMPLETED
-                )
-            connection, _ = await loop.sock_accept(self.listener)
+                # Shed excess unnegotiated connections instead of stalling accept().
+                connection.close()
+                continue
             connection.setblocking(False)
             task = asyncio.create_task(self.handoff(connection))
             self.negotiating.add(task)
@@ -58,7 +77,7 @@ class SharedPortServer(uvicorn.Server):
             descriptor = connection.fileno()
             loop.add_reader(descriptor, readable.set)
             try:
-                await asyncio.wait_for(readable.wait(), timeout=5)
+                await asyncio.wait_for(readable.wait(), timeout=3)
                 prefix = connection.recv(1, socket.MSG_PEEK)
             finally:
                 loop.remove_reader(descriptor)
@@ -89,14 +108,32 @@ class SharedPortServer(uvicorn.Server):
                 connection.close()
 
     async def shutdown(self, sockets=None):
-        self.accepting.cancel()
-        await asyncio.gather(self.accepting, return_exceptions=True)
+        if self.accepting is not None:
+            self.accepting.cancel()
+            await asyncio.gather(self.accepting, return_exceptions=True)
         self.listener.close()
         pending = list(self.negotiating)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
         await super().shutdown()
+
+
+def _create_listener(host, port, backlog):
+    clean = host.strip("[]")
+    try:
+        is_v6 = isinstance(ipaddress.ip_address(clean), ipaddress.IPv6Address)
+    except ValueError:
+        is_v6 = ":" in clean
+    if is_v6:
+        dualstack = clean == "::" and socket.has_dualstack_ipv6()
+        return socket.create_server(
+            (clean, port),
+            family=socket.AF_INET6,
+            backlog=backlog,
+            dualstack_ipv6=dualstack,
+        )
+    return socket.create_server((clean, port), backlog=backlog)
 
 
 def main():
@@ -119,7 +156,7 @@ def main():
     if sys.platform == "win32":
         # The selector loop supports readiness notification without consuming bytes.
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    with socket.create_server((config.host, port), backlog=config.backlog) as listener:
+    with _create_listener(config.host, port, config.backlog) as listener:
         listener.setblocking(False)
         asyncio.run(SharedPortServer(config, listener, context).serve())
 

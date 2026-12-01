@@ -33,16 +33,17 @@ def summaries(root, mode, cid=None):
 
 
 def summary(rows):
-    known = [row for row in rows if row["total"]]
+    effective = [row for row in rows if row["status"] != "retired"] or rows
+    known = [row for row in effective if row["total"]]
     completed = sum(row["completed"] for row in known)
     total = sum(row["total"] for row in known)
     return {
-        "count": len(rows),
+        "count": len(effective),
         "known": len(known),
         "completed_bytes": completed,
         "total_bytes": total,
-        "fraction": completed / total if total and len(known) == len(rows) else None,
-        "statuses": sorted({row["status"] for row in rows}),
+        "fraction": completed / total if total and len(known) == len(effective) else None,
+        "statuses": sorted({row["status"] for row in effective}),
     }
 
 
@@ -82,8 +83,8 @@ def apply(library, cid, state):
     qb, torrents = None, []
     notes = Counter()
     states = {
-        r["id"]: r["state"]
-        for r in library.store.all("SELECT id,state FROM collections")
+        r["id"]: ("paused" if r["cancelled"] else r["state"])
+        for r in library.store.all("SELECT id,state,cancelled FROM collections")
     }
     for row in list_transfers(root, config, cid):
         ident = row["id"]
@@ -113,9 +114,19 @@ def apply(library, cid, state):
             "retired",
         }:
             if row["client"] != client_key(config):
-                raise TransferError(
-                    "CLIENT_CHANGED", "请恢复这张下载单原来的下载器连接后重试", 409
-                )
+                if state == "deleting":
+                    notes["个原下载器任务因连接已变更仅移除本地记录"] += 1
+                    needs_remote = False
+                else:
+                    raise TransferError(
+                        "CLIENT_CHANGED", "请恢复这张下载单原来的下载器连接后重试", 409
+                    )
+        if needs_remote and row["status"] not in {
+            "queued",
+            "rejected",
+            "retiring",
+            "retired",
+        }:
             if qb is None:
                 qb = QBittorrent(config)
                 torrents = qb.torrents()

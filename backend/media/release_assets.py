@@ -8,6 +8,7 @@ import unicodedata
 from .core import (
     MediaError,
     classify,
+    classify_in,
     clean_segment,
     confined,
     plex_path,
@@ -35,11 +36,31 @@ def association(label, videos, collection, *, release=""):
         return None
     include_specials = any(t.get("season") == 0 for t in collection["targets"])
     subtitle_as_video = str(rel.with_suffix(".mkv"))
-    is_extra = (
-        classify(subtitle_as_video, season=0 if include_specials else None) == "extra"
-    )
+    is_extra = classify_in(collection, subtitle_as_video) == "extra"
+    # If a user manually mapped an extra-named video to an episode, still allow its
+    # same-stem companion subtitles/audio to associate with that overridden video.
+    if is_extra:
+        overridden = {
+            path
+            for path, key, name in videos
+            if key is not None
+            and classify_in(collection, name) == "extra"
+            and same_video_name(rel.name, PurePosixPath(name))
+        }
+        if len(overridden) > 1:
+            neighbors = {
+                path
+                for path, key, name in videos
+                if path in overridden
+                and PurePosixPath(name.replace("\\", "/")).parent == rel.parent
+            }
+            overridden = neighbors or overridden
+        if len(overridden) == 1:
+            return next(iter(overridden))
     special_only = (
-        include_specials and not is_extra and classify(subtitle_as_video) == "extra"
+        include_specials
+        and not is_extra
+        and classify(subtitle_as_video, None, collection.get("work")) == "extra"
     )
     candidates = [
         (path, key, name)
@@ -81,7 +102,6 @@ def association(label, videos, collection, *, release=""):
 
 def indexed_subtitles(assets, found, roots, collection):
     videos = defaultdict(list)
-    include_specials = any(t.get("season") == 0 for t in collection["targets"])
     for key, items in found.items():
         for item in items:
             videos[item["asset"].get("transfer_id")].append(
@@ -89,8 +109,11 @@ def indexed_subtitles(assets, found, roots, collection):
             )
     for a in assets:
         rel = a.get("relative") or Path(a["path"]).name
-        if classify(rel, season=0 if include_specials else None) == "extra":
-            videos[a.get("transfer_id")].append((Path(a["path"]), None, rel))
+        path = Path(a["path"])
+        if classify_in(collection, rel) == "extra" and not any(
+            path == known for known, _, _ in videos[a.get("transfer_id")]
+        ):
+            videos[a.get("transfer_id")].append((path, None, rel))
     assigned = defaultdict(dict)
     for a in assets:
         path = Path(a["path"])
@@ -131,6 +154,7 @@ def sidecar_files(dest, key, options, chosen, kind="subtitle"):
     if chosen and chosen.get("path"):
         source.insert(0, chosen)
     seen, taken = set(), set()
+    vobsub_stems = {}
     files = []
     for item in source:
         path = Path(item["path"])
@@ -145,17 +169,39 @@ def sidecar_files(dest, key, options, chosen, kind="subtitle"):
         label_type = ".forced" if re.search(r"forced|强制|強制", label, re.I) else ""
         if not label_type and re.search(r"\b(SDH|CC)\b", label, re.I):
             label_type = ".sdh"
-        end = f".{code}{label_type}{path.suffix.lower()}"
-        side = dest.with_name(dest.stem + end)
-        if side in taken:
-            side = dest.parent / "Subs" / side.name
-        if side in taken:
-            # Additional same-language editions still belong to this episode.
-            side = (
-                dest.parent
-                / "Subtitles"
-                / (dest.stem + "." + token(item["id"])[:8] + end)
+        ext = path.suffix.lower()
+        end = f".{code}{label_type}{ext}"
+        if ext in {".idx", ".sub"}:
+            # Keep a VobSub .idx/.sub pair under the exact same stem & directory.
+            pair_key = (
+                str(PurePosixPath(str(label or path.name).replace("\\", "/")).with_suffix("")).casefold(),
+                code,
+                label_type,
             )
+            if pair_key in vobsub_stems:
+                side = vobsub_stems[pair_key].with_suffix(ext)
+            else:
+                side = dest.with_name(dest.stem + end)
+                if side in taken or side.with_suffix(".sub" if ext == ".idx" else ".idx") in taken:
+                    side = dest.parent / "Subs" / side.name
+                if side in taken or side.with_suffix(".sub" if ext == ".idx" else ".idx") in taken:
+                    side = (
+                        dest.parent
+                        / "Subtitles"
+                        / (dest.stem + "." + token(pair_key)[:8] + end)
+                    )
+                vobsub_stems[pair_key] = side
+        else:
+            side = dest.with_name(dest.stem + end)
+            if side in taken:
+                side = dest.parent / "Subs" / side.name
+            if side in taken:
+                # Additional same-language editions still belong to this episode.
+                side = (
+                    dest.parent
+                    / "Subtitles"
+                    / (dest.stem + "." + token(item["id"])[:8] + end)
+                )
         taken.add(side)
         files.append(file_operation(key, kind, path, side))
     return files

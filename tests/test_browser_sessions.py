@@ -252,7 +252,13 @@ def test_account_password_checks_throttled(tmp_path, monkeypatch):
         limited = client.post("/api/auth/password", json=body)
         assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 0
         assert client.get("/api/health").status_code == 200
+        # A browser that has signed in before is counted apart from its address.
         client.cookies.clear()
+        for _ in range(8):
+            assert (
+                client.get("/api/health", auth=("admin", "incorrect")).status_code
+                == 401
+            )
         assert client.get("/api/health", auth=("admin", "incorrect")).status_code == 429
 
 

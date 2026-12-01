@@ -212,8 +212,10 @@ def read_library(config):
 
 
 def _db(root):
-    conn = sqlite3.connect(Path(root) / "plex.sqlite3", timeout=10)
+    conn = sqlite3.connect(Path(root) / "plex.sqlite3", timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("""CREATE TABLE IF NOT EXISTS library (
         server TEXT PRIMARY KEY, updated REAL DEFAULT 0, attempted REAL DEFAULT 0,
         error TEXT DEFAULT '', counts TEXT DEFAULT '{}', works TEXT DEFAULT '[]')""")
@@ -268,22 +270,25 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
     ).hexdigest()
     key = (str(root), server)
     now = time.time()
-    with _lock, closing(_db(root)) as conn:
+    with closing(_db(root)) as conn:
         row = conn.execute(
             "SELECT updated,attempted,error,counts FROM library WHERE server=?",
             (server,),
         ).fetchone()
-        syncing = key in _running
-        due = not row or now - row["attempted"] >= (60 if row["error"] else _interval)
-        if not syncing and (force or due):
-            syncing = True
-            _running.add(key)
-            threading.Thread(
-                target=_sync,
-                args=(root, dict(config), server, activity),
-                daemon=True,
-                name="plex-library",
-            ).start()
+        with _lock:
+            syncing = key in _running
+            due = not row or now - row["attempted"] >= (
+                60 if row["error"] else _interval
+            )
+            if not syncing and (force or due):
+                syncing = True
+                _running.add(key)
+                threading.Thread(
+                    target=_sync,
+                    args=(root, dict(config), server, activity),
+                    daemon=True,
+                    name="plex-library",
+                ).start()
         error = row["error"] if row else ""
         state = "error" if error else "ready" if row and row["updated"] else "syncing"
         status = {
@@ -295,11 +300,10 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
         }
         works = []
         if state == "ready" and with_works:
-            works = json.loads(
-                conn.execute(
-                    "SELECT works FROM library WHERE server=?", (server,)
-                ).fetchone()[0]
-            )
+            works_row = conn.execute(
+                "SELECT works FROM library WHERE server=?", (server,)
+            ).fetchone()
+            works = json.loads(works_row[0]) if works_row else []
     return status, works
 
 

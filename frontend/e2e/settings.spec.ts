@@ -10,22 +10,19 @@ test("目录设置说明入库后的清理方式，移除保种写入选项", as
 
 test("API 草稿可直接测试，密钥有独立显示开关", async ({ page }) => {
   await page.goto("/#/settings");
-  const field = page.getByRole("textbox", {
-    name: "TMDB API Key / Read Access Token",
-  });
+  const field = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });
   await field.fill("example-credential-not-stored");
-  await expect(field).toHaveAttribute("type", "text");
-  await expect(field).toHaveClass(/masked-secret/);
+  await expect(field).toHaveAttribute("type", "password");
   await expect(field).toHaveAttribute("autocomplete", "off");
   await page
     .getByRole("button", { name: "显示TMDB API Key / Read Access Token" })
     .click();
-  await expect(field).not.toHaveClass(/masked-secret/);
+  await expect(field).toHaveAttribute("type", "text");
   const captured = page.waitForRequest(
     (req) =>
       req.url().endsWith("/api/settings/test") && req.method() === "POST",
   );
-  await page.getByRole("button", { name: "测试TMDB", exact: true }).click();
+  await page.getByRole("button", { name: "测试 TMDB", exact: true }).click();
   expect((await captured).postDataJSON()).toEqual({
     service: "tmdb",
     draft: { tmdb_token: "example-credential-not-stored" },
@@ -45,10 +42,8 @@ test("API 草稿可直接测试，密钥有独立显示开关", async ({ page })
   const qb = page.locator("section").filter({
     has: page.getByRole("heading", { name: "qBittorrent", exact: true }),
   });
-  await expect(qb.getByRole("textbox")).toHaveCount(2);
-  await expect(
-    qb.getByRole("textbox", { name: "qBittorrent API Key" }),
-  ).toBeVisible();
+  await expect(qb.locator("input")).toHaveCount(2);
+  await expect(qb.getByLabel("qBittorrent API Key", { exact: true })).toBeVisible();
 });
 
 test("网络代理支持选择服务并测试未保存的地址", async ({ page }) => {
@@ -59,7 +54,7 @@ test("网络代理支持选择服务并测试未保存的地址", async ({ page 
   await page.getByRole("button", { name: "网络代理", exact: true }).click();
   await page.getByRole("combobox", { name: "代理模式" }).selectOption("custom");
   await page
-    .getByRole("textbox", { name: "HTTP(S) 代理地址" })
+    .getByLabel("HTTP(S) 代理地址", { exact: true })
     .fill("http://lan-proxy:8080");
   await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
   const captured = page.waitForRequest((req) =>
@@ -70,7 +65,7 @@ test("网络代理支持选择服务并测试未保存的地址", async ({ page 
   expect(draft.proxy_url).toBe("http://lan-proxy:8080");
   expect(draft.proxy_services).toEqual(["bangumi", "nyaa", "dmhy", "tmdb"]);
   await expect(
-    page.getByRole("button", { name: "测试Nyaa", exact: true }),
+    page.getByRole("button", { name: "测试 Nyaa", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "测试动漫花园", exact: true }),

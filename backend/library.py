@@ -1,8 +1,10 @@
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -10,6 +12,13 @@ from fastapi import HTTPException
 from .activity import log_changes
 from .settings import defaults, validated
 from .storage import Storage, utcnow
+
+log = logging.getLogger(__name__)
+BUSY_TIMEOUT = 20
+
+
+class Interrupted(Exception):
+    """The order was paused, deleted or stopped while its files were being processed."""
 
 
 def dump(value):
@@ -36,13 +45,36 @@ class Library:
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
         self.changed = threading.Event()
         self.stopped = threading.Event()
+        # `guard` protects order state and is only held briefly. `work` is held while
+        # files are hashed, copied or muxed, which can take an hour. Always take `work`
+        # first, and never wait for it while holding `guard`.
         self.guard = threading.RLock()
+        self.work = threading.RLock()
         self.thread = None
+        self.failures = 0
+        self.maintained = 0.0
+
+    @contextmanager
+    def working(self):
+        if not self.work.acquire(timeout=BUSY_TIMEOUT):
+            raise HTTPException(409, "后台正在整理其他文件，请稍后再试")
+        try:
+            yield
+        finally:
+            self.work.release()
+
+    def health(self):
+        if self.thread is None:
+            return "disabled"
+        if not self.thread.is_alive():
+            return "stopped"
+        return "failing" if self.failures >= 3 else "running"
 
     def config(self):
         row = self.store.one("SELECT value FROM settings WHERE id=1")
         saved = json.loads(row["value"]) if row else {}
-        saved.pop("publish_mode", None)
+        for retired in ("publish_mode", "ffprobe"):
+            saved.pop(retired, None)
         return {**self.default, **saved}
 
     def configure(self, patch):
@@ -50,7 +82,7 @@ class Library:
         with self.store.tx() as run:
             run(
                 "INSERT OR REPLACE INTO settings VALUES (1,?)",
-                (dump({k: result[k] for k in result if k != "mode"}),),
+                (dump({k: result[k] for k in result if k not in {"mode", "ffprobe"}}),),
             )
             run("UPDATE collections SET next_run=0 WHERE cancelled=0")
             self.log(run, None, "settings", "已保存片库配置")
@@ -176,7 +208,7 @@ class Library:
                 if not isinstance(d.get("hardsubs"), dict):
                     d["hardsubs"] = {}
                 d["hardsubs"][key] = identity
-            elif action == "subtitle" and data.get("candidate_id"):
+            elif action == "subtitle" and isinstance(data.get("candidate_id"), str) and data["candidate_id"]:
                 from .media.subtitles import can_assign
 
                 if not can_assign(self.folder, c, data["candidate_id"], key):
@@ -184,8 +216,10 @@ class Library:
                 d.setdefault("subtitles", {})[key] = data["candidate_id"]
             elif (
                 action == "map"
-                and data.get("relative")
+                and isinstance(data.get("relative"), str)
+                and data["relative"]
                 and isinstance(data.get("keys"), list)
+                and all(isinstance(k, str) for k in data["keys"])
                 and set(data["keys"]) <= keys
             ):
                 d.setdefault("mappings", {})[data["relative"]] = data["keys"]
@@ -211,11 +245,14 @@ class Library:
         if c["work"]["kind"] != "tv":
             return False
         own = c["work"]
+        own_root = Path(c["library_root"]).resolve()
         rows = self.store.all(
-            "SELECT work, ordering, report FROM collections WHERE library_root=? AND id<>?",
-            (c["library_root"], c["id"]),
+            "SELECT work, ordering, report, state, library_root FROM collections WHERE id<>?",
+            (c["id"],),
         )
         for r in rows:
+            if Path(r["library_root"]).resolve() != own_root:
+                continue
             other = json.loads(r["work"])
             same = (own["provider"], str(own["source_id"])) == (
                 other["provider"],
@@ -226,13 +263,23 @@ class Library:
                 r["ordering"],
                 other["provider"],
             )
-            if (
-                incompatible
-                and (same or same_name)
-                and json.loads(r["report"]).get("progress", {}).get("published", 0)
+            if not incompatible or not (same or same_name):
+                continue
+            report = json.loads(r["report"])
+            if r["state"] == "deleted" and not any(
+                row.get("destination") and Path(row["destination"]).exists()
+                for row in report.get("rows", [])
             ):
+                continue  # Nothing of the deleted order is left in this library.
+            if report.get("progress", {}).get("published", 0):
                 return True
         return False
+
+    def runnable(self, cid):
+        row = self.store.one(
+            "SELECT state,cancelled FROM collections WHERE id=?", (cid,)
+        )
+        return bool(row) and row["state"] == "active" and not row["cancelled"]
 
     def compute(self, c):
         from .media import build_plan
@@ -247,7 +294,11 @@ class Library:
                     "SELECT 1 FROM retained_downloads WHERE collection=?", (c["id"],)
                 ),
             }
-        batch = poll_assets(self.folder, transfer_config, c)
+        with self.guard:
+            # Polling may start or stop torrents, so it must not overlap a user command.
+            if not self.runnable(c["id"]):
+                raise Interrupted
+            batch = poll_assets(self.folder, transfer_config, c)
         assets = batch.get("assets", [])
         plan = build_plan(self.folder, config, c, assets, c["decisions"])
         issues = list(batch.get("issues", []))
@@ -307,8 +358,15 @@ class Library:
 
     def _manual_plan(self, c):
         from .media.layout_migration import migrate_layout
+        from .media.library_roots import ensure_root
 
         config = self._config_for(c)
+        ensure_root(
+            self.folder,
+            c["library_root"],
+            demo=config["mode"] == "demo",
+            register=False,
+        )
         layout = migrate_layout(self.folder, config, c)
         if layout["count"]:
             # Present old and new paths before changing the names in a preview-only order.
@@ -328,13 +386,17 @@ class Library:
         return config, plan, issues
 
     def preview(self, cid):
-        with self.guard:
+        with self.working():
             c = self.collection(cid)
-            if c["state"] != "active":
+            if c["state"] != "active" or c["cancelled"]:
                 raise HTTPException(409, "请先恢复下载单")
-            _, plan, issues = self._manual_plan(c)
+            try:
+                _, plan, issues = self._manual_plan(c)
+            except Interrupted:
+                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
             pid = fingerprint([cid, plan["plan_version"], c["decisions"], c["policy"]])
             with self.store.tx() as run:
+                run("DELETE FROM plans WHERE collection_id=? AND id<>?", (cid, pid))
                 run(
                     "INSERT OR REPLACE INTO plans VALUES(?,?,?,?)",
                     (pid, cid, plan["plan_version"], dump(plan)),
@@ -344,14 +406,17 @@ class Library:
     def apply(self, pid, version):
         from .media import apply_plan
 
-        with self.guard:
+        with self.working():
             record = self.store.one("SELECT * FROM plans WHERE id=?", (pid,))
             if not record:
                 raise HTTPException(404, "计划不存在")
             c = self.collection(record["collection_id"])
             if c["cancelled"] or c["state"] != "active":
                 raise HTTPException(409, "下载单已停止跟踪")
-            config, plan, issues = self._manual_plan(c)
+            try:
+                config, plan, issues = self._manual_plan(c)
+            except Interrupted:
+                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
             current_id = fingerprint(
                 [c["id"], plan["plan_version"], c["decisions"], c["policy"]]
             )
@@ -372,7 +437,9 @@ class Library:
                     "issues": [],
                 }
             else:
-                result = apply_plan(self.folder, config, c, plan)
+                result = apply_plan(
+                    self.folder, config, c, plan, lambda: self.runnable(c["id"])
+                )
             self.wake(c["id"])
             return result
 
@@ -380,7 +447,7 @@ class Library:
         with self.guard, self.store.tx() as run:
             if (
                 run(
-                    "UPDATE collections SET cancelled=1,updated=? WHERE id=?",
+                    "UPDATE collections SET cancelled=1,lease=NULL,lease_until=0,updated=? WHERE id=?",
                     (utcnow(), cid),
                 ).rowcount
                 != 1
@@ -402,6 +469,15 @@ class Library:
             )
             if not row or (row["state"] == "deleted" and action != "delete"):
                 raise HTTPException(404, "找不到下载单")
+            if action == "resume" and row["cancelled"] and row["state"] != "deleting":
+                with self.store.tx() as run:
+                    run(
+                        "UPDATE collections SET cancelled=0,failure=NULL,next_run=0,lease=NULL,lease_until=0,updated=? WHERE id=?",
+                        (utcnow(), cid),
+                    )
+                    self.log(run, cid, "active", "已恢复跟踪")
+                self.changed.set()
+                row = {**row, "cancelled": 0}
             if row["state"] == final:
                 return {"id": cid, "state": final, "note": row["control_note"]}
             if action in {"delete", "pause"}:
@@ -459,10 +535,15 @@ class Library:
     def _publish_ready(self, c, config, batch, plan, issues):
         from .media import apply_plan, build_plan
 
-        if not c["policy"].get("preview") and not any(
-            i.get("code") == "ORDER_CONFLICT" for i in issues
-        ):
-            result = apply_plan(self.folder, config, c, plan)
+        cid = c["id"]
+        preview_only = bool(c["policy"].get("preview"))
+        order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
+        if not preview_only and not order_conflict:
+            result = apply_plan(
+                self.folder, config, c, plan, lambda: self.runnable(cid)
+            )
+            if not self.runnable(cid):
+                raise Interrupted
             issues.extend(result.get("issues", []))
             if result.get("published") or result.get("ancillary"):
                 plan = build_plan(
@@ -470,30 +551,64 @@ class Library:
                 )
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
+            from .media.fonts import collect
             from .media.retirement import process, restore_report
 
-            restore_report(self.folder, c["id"], report)
-            cleanup = process(self, config, c, batch.get("assets", []), plan, report)
+            assets = batch.get("assets", [])
+            restore_report(self.folder, cid, report)
+            fonts = None
+            if not order_conflict and (report["complete"] or not preview_only):
+                fonts = collect(self.folder, config, c, assets)
+                if fonts["covered"] or fonts["problems"]:
+                    report["fonts"] = {
+                        "files": len(fonts["outputs"]),
+                        "problems": fonts["problems"],
+                    }
+                if fonts["added"]:
+                    self.record_activity(
+                        "fonts", f"已收集 {fonts['added']} 个字体到字体目录", cid
+                    )
+            with self.guard:
+                # Removing sources must not overlap pausing, deleting or a new download.
+                if not self.runnable(cid):
+                    raise Interrupted
+                cleanup = process(self, config, c, assets, plan, report, fonts)
             if cleanup:
                 report["source_cleanup"] = cleanup
             done = report["complete"]
         return report, done
 
     def refresh(self, cid, token):
+        try:
+            self._refresh(cid, token)
+        except Interrupted:
+            pass  # The command that changed the state has already released the lease.
+
+    def _refresh(self, cid, token):
         from .media import MediaError, search_online
         from .media.layout_migration import migrate_layout
+        from .media.library_roots import ensure_root
 
-        with self.guard:
-            c = self.collection(cid)
-            previous_report = c["report"]
-            if c["state"] in {"pausing", "resuming", "deleting"}:
-                self._finish_control(cid, c["state"])
-                return
-            if c["cancelled"] or c["state"] != "active":
-                return
+        with self.work:
+            with self.guard:
+                c = self.collection(cid)
+                previous_report = c["report"]
+                if c["state"] in {"pausing", "resuming", "deleting"}:
+                    self._finish_control(cid, c["state"])
+                    return
+                if c["cancelled"] or c["state"] != "active":
+                    return
             try:
                 preview_only = bool(c["policy"].get("preview"))
                 config = self._config_for(c)
+                # Check the volume first: on an unmounted library every published file
+                # looks missing, and the last verified report must not be overwritten.
+                ensure_root(
+                    self.folder,
+                    c["library_root"],
+                    demo=config["mode"] == "demo",
+                    register=False,
+                )
                 layout = migrate_layout(self.folder, config, c, apply=not preview_only)
                 if layout.get("resumed_previous") and not preview_only:
                     # Finish an interrupted earlier upgrade before planning the season extras.
@@ -506,12 +621,14 @@ class Library:
             except MediaError as exc:
                 # Keep the last verified rows visible and withhold new writes until the
                 # existing files can be reconciled without a collision.
-                issue = exc.issue(stage="layout")
+                issue = exc.issue(
+                    stage="storage" if exc.code == "LIBRARY_UNMOUNTED" else "layout"
+                )
                 issue["id"] = cid + "." + fingerprint(issue)[:16]
                 other = [
                     i
                     for i in previous_report.get("issues", [])
-                    if i.get("stage") != "layout"
+                    if i.get("stage") not in {"layout", "storage"}
                 ]
                 report = {
                     **previous_report,
@@ -545,22 +662,57 @@ class Library:
                         (dump(report), utcnow(), cid, token),
                     )
         if needs_search:
-            found = search_online(
-                self.folder,
-                config,
-                c,
-                [a for a in batch.get("assets", []) if Path(a["path"]).is_file()],
-                c["decisions"],
-            )
-        with self.guard:
+            from .media.network import online_routes
+
+            with online_routes(config):
+                found = search_online(
+                    self.folder,
+                    config,
+                    c,
+                    [a for a in batch.get("assets", []) if Path(a["path"]).is_file()],
+                    c["decisions"],
+                )
+        with self.work:
             if needs_search:
-                c = self.collection(cid)
-                if c["cancelled"] or c["state"] != "active":
+                row = self.store.one("SELECT * FROM collections WHERE id=?", (cid,))
+                if not row or row["state"] != "active" or row["cancelled"]:
+                    return
+                c = self.from_row(row)
+                try:
+                    ensure_root(
+                        self.folder,
+                        c["library_root"],
+                        demo=self._config_for(c)["mode"] == "demo",
+                        register=False,
+                    )
+                except MediaError as exc:
+                    issue = exc.issue(stage="storage")
+                    issue["id"] = cid + "." + fingerprint(issue)[:16]
+                    other = [
+                        i
+                        for i in previous_report.get("issues", [])
+                        if i.get("stage") != "storage"
+                    ]
+                    preserved = {
+                        **previous_report,
+                        "complete": False,
+                        "issues": [*other, issue],
+                    }
+                    with self.store.tx() as run:
+                        run(
+                            "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
+                            (dump(preserved), utcnow(), time.time() + 60, cid, token),
+                        )
                     return
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
                 report, done = self._publish_ready(c, config, batch, plan, issues)
-            if done or not batch.get("transfers"):
+            if done and (report.get("source_cleanup") or {}).get("status") in {
+                "completed",
+                "legacy",
+            }:
+                delay = 1800  # Only watches for library files that disappear later.
+            elif done or not batch.get("transfers"):
                 delay = 300
             elif report["progress"]["downloaded"] == report["progress"]["total"]:
                 delay = 60
@@ -575,40 +727,71 @@ class Library:
                 if updated.rowcount:
                     log_changes(self.log, run, cid, previous_report, report)
 
+    def _claim(self, token):
+        with self.store.tx() as run:
+            return run(
+                """UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=(
+                SELECT id FROM collections WHERE ((NOT cancelled AND state='active')
+                OR state IN ('pausing','resuming','deleting')) AND next_run<=? AND lease_until<?
+                ORDER BY next_run LIMIT 1) RETURNING id""",
+                (token, time.time() + 120, time.time(), time.time()),
+            ).scalar()
+
+    def _work_once(self):
+        """Process one due order. Returns whether there was anything to do."""
+        token = uuid.uuid4().hex
+        cid = self._claim(token)
+        if not cid:
+            return False
+        try:
+            self.refresh(cid, token)
+        except Exception as exc:
+            # Only domain codes and exception types are safe to persist; network exceptions can contain tokens.
+            reason = getattr(exc, "code", None) or type(exc).__name__
+            with self.store.tx() as run:
+                previous_failure = run(
+                    "SELECT failure FROM collections WHERE id=? AND lease=?",
+                    (cid, token),
+                ).scalar()
+                updated = run(
+                    "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
+                    (str(reason), time.time() + 20, cid, token),
+                )
+                if updated.rowcount and previous_failure != str(reason):
+                    self.log(run, cid, "worker_error", "后台处理未完成，稍后会重试")
+        return True
+
+    def _maintain(self):
+        if time.monotonic() < self.maintained:
+            return
+        from .maintenance import prune
+
+        prune(self.folder, self.store, self.default["mode"])
+        self.maintained = time.monotonic() + 24 * 3600
+
     def loop(self):
         while not self.stopped.is_set():
-            token = uuid.uuid4().hex
-            with self.store.tx() as run:
-                cid = run(
-                    """UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=(
-                    SELECT id FROM collections WHERE ((NOT cancelled AND state='active')
-                    OR state IN ('pausing','resuming','deleting')) AND next_run<=? AND lease_until<?
-                    ORDER BY next_run LIMIT 1) RETURNING id""",
-                    (token, time.time() + 120, time.time(), time.time()),
-                ).scalar()
-            if not cid:
+            try:
+                busy = self._work_once()
+                if not busy:
+                    self._maintain()
+                self.failures = 0
+            except Exception as exc:
+                # A locked or full database must not end the only worker thread. The
+                # order stays leased for at most two minutes and is then retried.
+                self.failures += 1
+                log.error("后台处理暂时失败，将自动重试：%s", type(exc).__name__)
+                self.stopped.wait(min(30, 2 * self.failures))
+                continue
+            if not busy:
                 self.changed.wait(0.6)
                 self.changed.clear()
-                continue
-            try:
-                self.refresh(cid, token)
-            except Exception as exc:
-                # Only domain codes and exception types are safe to persist; network exceptions can contain tokens.
-                reason = getattr(exc, "code", None) or type(exc).__name__
-                with self.store.tx() as run:
-                    previous_failure = run(
-                        "SELECT failure FROM collections WHERE id=? AND lease=?",
-                        (cid, token),
-                    ).scalar()
-                    updated = run(
-                        "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                        (str(reason), time.time() + 20, cid, token),
-                    )
-                    if updated.rowcount and previous_failure != str(reason):
-                        self.log(run, cid, "worker_error", "后台处理未完成，稍后会重试")
 
     def start(self):
-        self.record_activity("startup", "片库已启动，开始检查下载任务")
+        try:
+            self.record_activity("startup", "片库已启动，开始检查下载任务")
+        except Exception as exc:
+            log.error("无法写入启动记录：%s", type(exc).__name__)
         self.thread = threading.Thread(
             target=self.loop, daemon=True, name="archive-worker"
         )

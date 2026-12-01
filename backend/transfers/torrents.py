@@ -7,6 +7,10 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
+from ..media.core import VIDEO_SUFFIXES
+
+_VIDEO_SUFFIX_BYTES = tuple(ext.encode("ascii") for ext in VIDEO_SUFFIXES)
+
 
 class TransferError(ValueError):
     def __init__(self, code, message, status=400):
@@ -31,6 +35,7 @@ def magnet_payload(uri):
         not isinstance(uri, str)
         or len(uri) > 65536
         or not uri.lower().startswith("magnet:?")
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri)
     ):
         raise TransferError("INVALID_MAGNET", "请输入完整的 BitTorrent 磁力链接")
     params = parse_qs(urlsplit(uri).query)
@@ -82,11 +87,7 @@ def video_paths(info):
             or not all(isinstance(part, bytes) for part in path)
         ):
             continue
-        if (
-            path[-1]
-            .lower()
-            .endswith((b".mkv", b".mp4", b".avi", b".m2ts", b".ts", b".webm"))
-        ):
+        if path[-1].lower().endswith(_VIDEO_SUFFIX_BYTES):
             length = sum(len(part) + 1 for part in path)
             path_bytes += length
             if length > 4096 or path_bytes > 16 * 1024 * 1024:

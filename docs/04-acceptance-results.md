@@ -1,5 +1,7 @@
 # 独立验收记录
 
+> 本页记录 2026-11-19 首版验收时的结果。之后的版本改为入库后停止做种并清理下载源，测试数量也已增加，现状见[代码检查与修复](10-review-fixes.md)。
+
 本轮验收使用 Windows、临时 SQLite 数据库和下载目录、Chrome 及 ffprobe。合成 MKV 为 831 字节、4 秒、FFV1 视频，其 SHA-256 为 `61fa9554038ce8c1ce5dfdea8c8ed04ae256d6eb362e17b541f78ab12932c90b`。
 
 最终独立回归中，**Python 67 项通过**（49.61 秒，一条 Starlette TestClient 依赖弃用提示），**前端 Playwright 3 项通过**。A01–A24 均通过离线验收。真实系统联调中 L3 通过，L2、L4、L6 部分通过，L1、L5 未验证。

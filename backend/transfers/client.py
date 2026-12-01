@@ -1,3 +1,4 @@
+import os
 import re
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -198,11 +199,12 @@ def actual_files(info, files, config, transfer):
             continue
         name = str(file["name"]).replace("\\", "/")
         rel = PurePosixPath(name)
+        disallow_colon = os.name == "nt" or isinstance(save, PureWindowsPath)
         if (
             rel.is_absolute()
             or ".." in rel.parts
             or not rel.parts
-            or any(":" in p for p in rel.parts)
+            or (disallow_colon and any(":" in p for p in rel.parts))
         ):
             raise TransferError("INVALID_PATH", "下载器返回了不安全的文件名")
         if file.get("progress", 0) < 1:

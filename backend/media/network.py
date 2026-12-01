@@ -5,6 +5,7 @@ import binascii
 import json
 import re
 import struct
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 import requests
 from bs4 import BeautifulSoup
 
+from ..bd_structure import titles_of
 from ..settings import proxy_address
 from .core import MediaError, stamp, token
 from .season_subtitles import pack_script, title_matches, title_terms
@@ -28,6 +30,8 @@ from .subtitles import (
 
 FORUM = "https://bbs.acgrip.com/"
 OS_API = "https://api.opensubtitles.com/api/v1/"
+_OS_HOSTS = {"api.opensubtitles.com", "vip-api.opensubtitles.com"}
+_ORIG_REQUEST = requests.request
 UA = "AnimeBD/1.0"
 _routing = ContextVar("subtitle_network", default=None)
 
@@ -526,21 +530,99 @@ def moviehash(path):
     return f"{checksum:016x}"
 
 
-def _os_json(method, path, config, *, session_token=None, **kwargs):
-    headers = {
-        "User-Agent": str(config.get("opensubtitles_agent") or UA),
-        "Api-Key": config["opensubtitles_key"],
-    }
+def _canonical(params):
+    """The API redirects any query that is not sorted and lower-case."""
+    return sorted((key, str(value).lower()) for key, value in params.items())
+
+
+def _os_base_url(raw):
+    if not raw or not isinstance(raw, str):
+        return OS_API
+    candidate = raw.strip()
+    if "://" not in candidate:
+        candidate = "https://" + candidate.lstrip("/")
+    try:
+        parsed = urlsplit(candidate)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return OS_API
+    if (
+        parsed.scheme == "https"
+        and parsed.hostname
+        and parsed.hostname.lower() in _OS_HOSTS
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+    ):
+        return f"https://{parsed.hostname.lower()}/api/v1/"
+    return OS_API
+
+
+def _os_api_target(address):
+    try:
+        parsed = urlsplit(address)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.hostname.lower() in _OS_HOSTS
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+        and parsed.path.startswith("/api/v1/")
+    )
+
+
+def _os_json(
+    method, path, config, *, session_token=None, base_url=None, params=None, **kwargs
+):
+    headers = {"User-Agent": UA, "Api-Key": config["opensubtitles_key"]}
     if session_token:
         headers["Authorization"] = "Bearer " + session_token
-    response = requests.request(
-        method,
-        OS_API + path,
-        headers=headers,
-        timeout=(5, 20),
-        allow_redirects=False,
-        **kwargs,
+    address = _os_base_url(base_url) + path
+    query = {"params": _canonical(params)} if params else {}
+    routing = _routing.get() or config
+    proxy = (
+        proxy_address(routing)
+        if routing and "subtitles" in routing.get("proxy_services", [])
+        else ""
     )
+
+    def _run(send):
+        nonlocal address, query
+        response = None
+        for _ in range(3):
+            response = send(
+                method,
+                address,
+                headers=headers,
+                timeout=(5, 20),
+                allow_redirects=False,
+                **query,
+                **kwargs,
+            )
+            if method != "GET" or response.status_code not in (301, 302, 307, 308):
+                break
+            # Follow the canonical address, but never carry the key to another host.
+            target = urljoin(address, response.headers.get("Location", ""))
+            if not _os_api_target(target):
+                break
+            address, query = target, {}
+        return response
+
+    if requests.request is _ORIG_REQUEST:
+        with requests.Session() as session:
+            if routing is not None:
+                session.trust_env = False
+            if proxy:
+                session.proxies.update({"https": proxy})
+            response = _run(session.request)
+    else:
+        if proxy and "proxies" not in kwargs:
+            kwargs = {**kwargs, "proxies": {"https": proxy}}
+        response = _run(requests.request)
     if response.status_code in (401, 403):
         raise MediaError(
             "SUBTITLE_AUTH", "OpenSubtitles 授权失效，请检查账号和应用密钥"
@@ -562,7 +644,7 @@ def _os_candidates(config, collection, row, target):
     work = collection["work"]
     p = Path(row["source"])
     params = {
-        "languages": "zh-cn,zh-tw,zh",
+        "languages": "ze,zh-cn,zh-tw",
         "type": "movie" if work["kind"] == "movie" else "episode",
     }
     fingerprint = moviehash(p)
@@ -624,11 +706,16 @@ def _os_candidates(config, collection, row, target):
                 continue
             evidence = True
         for f in a.get("files", []):
+            if not isinstance(f, dict) or f.get("file_id") is None:
+                continue
             langs = language(a.get("language", ""))
             label = f.get("file_name") or a.get("release") or "字幕"
             has_full = (
                 a.get("foreign_parts_only") is False
-                and purpose(label + " " + str(a.get("release") or "")) != "partial"
+                and purpose(
+                    label + " " + str(a.get("release") or ""), titles_of(work)
+                )
+                != "partial"
                 and not a.get("ai_translated")
                 and not a.get("machine_translated")
             )
@@ -650,9 +737,29 @@ def _os_candidates(config, collection, row, target):
     return options
 
 
-def _os_download(config, data_dir, collection, opt):
-    session_token = config.get("opensubtitles_token")
-    if not session_token and config.get("opensubtitles_username"):
+_os_tokens = {}
+_os_login = threading.Lock()
+OS_TOKEN_SECONDS = 12 * 3600
+
+
+def _os_session_info(config, rejected=None):
+    """Sign in once and reuse the token and VIP base URL."""
+    if not config.get("opensubtitles_username"):
+        raise MediaError("SUBTITLE_AUTH", "下载字幕需要 OpenSubtitles 用户授权")
+    fields = ("opensubtitles_key", "opensubtitles_username", "opensubtitles_password")
+    account = token([config.get(f, "") for f in fields])
+    with _os_login:
+        cached = _os_tokens.get(account)
+        if cached:
+            if len(cached) == 3:
+                value, base_url, expires = cached
+            else:
+                value, expires = cached
+                base_url = OS_API
+            if value and value != rejected and time.time() < expires:
+                return value, base_url
+            if rejected and value == rejected:
+                _os_tokens.pop(account, None)
         login = _os_json(
             "POST",
             "login",
@@ -662,9 +769,40 @@ def _os_download(config, data_dir, collection, opt):
                 "password": config.get("opensubtitles_password", ""),
             },
         )
-        session_token = login.get("token")
-    if not session_token:
-        raise MediaError("SUBTITLE_AUTH", "下载字幕需要 OpenSubtitles 用户授权")
+        value = login.get("token")
+        if not value:
+            raise MediaError("SUBTITLE_AUTH", "OpenSubtitles 登录失败，请检查账号")
+        base_url = _os_base_url(login.get("base_url"))
+        _os_tokens[account] = (value, base_url, time.time() + OS_TOKEN_SECONDS)
+        return value, base_url
+
+
+def _os_session(config, rejected=None):
+    return _os_session_info(config, rejected=rejected)[0]
+
+
+def _os_request_link(config, file_id):
+    session_token, base_url = _os_session_info(config)
+    for attempt in range(2):
+        try:
+            kwargs = {"base_url": base_url} if base_url != OS_API else {}
+            return _os_json(
+                "POST",
+                "download",
+                config,
+                session_token=session_token,
+                json={"file_id": file_id},
+                **kwargs,
+            )
+        except MediaError as exc:
+            # An expired session is refused before any download credit is used.
+            if exc.code != "SUBTITLE_AUTH" or attempt:
+                raise
+            session_token, base_url = _os_session_info(config, rejected=session_token)
+
+
+def _os_download(config, data_dir, collection, opt):
+    _os_session(config)
     # Persist an issued short-lived link privately so an interrupted file GET can
     # be retried during its lifetime without requesting another download credit.
     receipt = _once(
@@ -672,13 +810,7 @@ def _os_download(config, data_dir, collection, opt):
         collection,
         "paid:" + opt["id"],
         lambda: {
-            "value": _os_json(
-                "POST",
-                "download",
-                config,
-                session_token=session_token,
-                json={"file_id": opt["file_id"]},
-            ),
+            "value": _os_request_link(config, opt["file_id"]),
             "issued": time.time(),
         },
         charge=True,
@@ -688,6 +820,8 @@ def _os_download(config, data_dir, collection, opt):
             "SUBTITLE_LINK_EXPIRED", "临时字幕授权已过期，请重新选择字幕来源或上传文件"
         )
     result = receipt["value"]
+    if not isinstance(result, dict) or not result.get("link"):
+        raise MediaError("SUBTITLE_NETWORK", "OpenSubtitles 未返回有效下载地址，请重试")
     raw = _read(
         result["link"],
         {

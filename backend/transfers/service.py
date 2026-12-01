@@ -3,6 +3,7 @@ import binascii
 import hashlib
 import json
 import uuid
+from pathlib import Path
 
 from . import controls, demo, search, season_pack
 from .client import QBittorrent, actual_files, lookup, torrent_identity
@@ -103,6 +104,17 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             if key
             else None
         )
+    replacing_retired = False
+    if (
+        known
+        and known["signature"] == signature
+        and known["status"] == "retired"
+        and _published_files_missing(root, config, c, known["id"])
+    ):
+        # The earlier download was cleaned up and its library files are gone, so the same
+        # release is wanted again. Replace the old intent atomically once prepared.
+        replacing_retired = True
+        known = None
     if known:
         if known["signature"] != signature:
             raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
@@ -152,13 +164,20 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             )
         known = (
             conn.execute(
-                "SELECT * FROM intents WHERE collection=? AND key=?", (cid, key)
+                "SELECT i.signature, t.* FROM intents i JOIN transfers t ON i.transfer_id=t.id WHERE i.collection=? AND i.key=?",
+                (cid, key),
             ).fetchone()
             if key
             else None
         )
-        if known and known["signature"] != signature:
-            raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
+        if known:
+            if known["signature"] != signature:
+                raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
+            if not (replacing_retired and known["status"] == "retired"):
+                return public_transfer(known)
+            conn.execute(
+                "DELETE FROM intents WHERE collection=? AND key=?", (cid, key)
+            )
         if matches:
             ident = next(iter(matches))
             if matches[ident]["status"] == "retiring":
@@ -226,6 +245,47 @@ def _state(root, mode, ident, status, message, progress=None, remote=None):
         )
 
 
+def _published_files_missing(root, config, collection, transfer_id=None):
+    """Whether any target covered by this transfer has lost its library file."""
+    from ..media.cleanup import _receipt
+    from ..media.core import MediaError
+    from ..media.library_roots import ensure_root
+    from ..media.publish import library_root
+    from ..media.subtitles import database
+
+    try:
+        lib_root = library_root(config, collection)
+        ensure_root(
+            root,
+            lib_root,
+            demo=config.get("mode") == "demo",
+            register=False,
+        )
+    except MediaError:
+        return False
+
+    keys = None
+    if transfer_id:
+        state, proof = _receipt(root, collection["id"], f"source-proof:{transfer_id}")
+        if state == "done" and isinstance(proof, dict) and proof.get("keys"):
+            keys = list(proof["keys"])
+    if keys is None:
+        keys = [t["key"] for t in collection["targets"] if "key" in t]
+
+    with database(root) as media:
+        dests = {
+            r["target"]: r["dest"]
+            for r in media.execute(
+                "SELECT target,dest FROM published WHERE collection=?",
+                (collection["id"],),
+            )
+        }
+    return any(
+        key not in dests or not Path(dests[key]).is_file()
+        for key in keys
+    )
+
+
 def list_transfers(root, config, cid):
     with db(root, config.get("mode")) as conn:
         rows = conn.execute(
@@ -256,6 +316,11 @@ def confirm_manifest(root, config, collection, ident):
 
 def _issue(code, msg, ident=None):
     return {"code": code, "message": msg, "transfer_id": ident}
+
+
+def _is_public(remote):
+    """qBittorrent 5 reports `private`; it is null until the metadata has arrived."""
+    return remote.get("private", remote.get("isPrivate")) is False
 
 
 def _exclusive(conn, ident):
@@ -297,6 +362,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
                     torrent_payload(bytes(row["raw"])).video_paths,
                     pack,
                     release=row["title"],
+                    transfer_id=ident,
                 )
                 == "review"
             )
@@ -334,7 +400,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     if (
         not owned
         and not same_remote
-        and (row["scope"] != "public" or found.get("isPrivate") is not False)
+        and (row["scope"] != "public" or not _is_public(found))
     ):
         msg = "下载器已有同标识任务，原始来源或私有性质需要核实"
         _state(root, mode, ident, "conflict", msg)
@@ -371,12 +437,14 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     ):
         qb.control("stop", h)
     _state(root, mode, ident, status, msg, progress, h)
-    files = None
+    files, specials = None, False
     if check_pack and status not in ("blocked", "metadata"):
         files = qb.files(h)
         if files:
             selected = [
-                str(file.get("name", "")) for file in files if file.get("priority", 1)
+                str(file.get("name", "")).replace("\\", "/")
+                for file in files
+                if file.get("priority", 1)
             ]
             try:
                 season_pack.require_manifest(
@@ -384,6 +452,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
                     pack,
                     bool(row.get("pack_confirmed")),
                     release=row["title"],
+                    transfer_id=ident,
                 )
             except TransferError as exc:
                 if (
@@ -391,23 +460,40 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
                     and not state.startswith(("stopped", "paused"))
                     and controls.owned_remote(row, [found])
                 ):
+                    should_stop = False
                     with db(root, mode) as conn:
                         if _exclusive(conn, ident):
                             conn.execute(
                                 "INSERT OR IGNORE INTO season_metadata_holds VALUES(?)",
                                 (ident,),
                             )
-                            qb.control("stop", h)
-                return [], _issue(exc.code, exc.message, ident)
+                            should_stop = True
+                    if should_stop:
+                        qb.control("stop", h)
+                # Offer the file names, so they can be assigned to episodes by hand.
+                return [], {
+                    **_issue(exc.code, exc.message, ident),
+                    "assets": [
+                        {"relative": name}
+                        for name in selected
+                        if season_pack.is_video(name)
+                    ][:200],
+                }
+            specials = bool(
+                row.get("pack_confirmed")
+            ) and season_pack.needs_specials(
+                selected, pack, release=row["title"], transfer_id=ident
+            )
     if status not in ("blocked", "metadata") and (not check_pack or files):
         if controls.owned_remote(row, [found]):
             with db(root, mode) as conn:
                 pending = conn.execute(
                     "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (ident,)
                 ).fetchone()
-                if pending and status in ("paused_remote", "downloading", "ready"):
-                    if status == "paused_remote":
-                        qb.control("start", h)
+            if pending and status in ("paused_remote", "downloading", "ready"):
+                if status == "paused_remote":
+                    qb.control("start", h)
+                with db(root, mode) as conn:
                     conn.execute(
                         "DELETE FROM season_metadata_holds WHERE transfer_id=?",
                         (ident,),
@@ -421,7 +507,10 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
             files = qb.files(h)
         if not files:
             raise TransferError("WAIT_FILES", "等待下载器文件清单")
-        return actual_files(found, files, config, row), None
+        assets = actual_files(found, files, config, row)
+        if specials:
+            assets = [{**a, "specials_as_episodes": True} for a in assets]
+        return assets, None
     except TransferError as exc:
         _state(root, mode, ident, "waiting_files", exc.message, progress)
         return [], _issue(exc.code, exc.message, ident)

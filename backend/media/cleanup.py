@@ -5,7 +5,7 @@ import os
 import stat
 import time
 
-from .core import MediaError, stamp
+from .core import MediaError, same_stamp, stamp
 from .subtitles import database
 
 
@@ -22,7 +22,9 @@ def _unlink_recorded(pack, path, expected):
             st = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
             if (
                 not stat.S_ISREG(st.st_mode)
-                or [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns] != expected
+                or not same_stamp(
+                    [0, st.st_ino, st.st_size, st.st_mtime_ns], expected
+                )
             ):
                 raise MediaError(
                     "CLEANUP_CHANGED", "下载源文件已被替换，已保留更改后的文件"
@@ -36,7 +38,7 @@ def _unlink_recorded(pack, path, expected):
             path.resolve() != path
             or path.is_symlink()
             or not path.is_file()
-            or stamp(path) != expected
+            or not same_stamp(stamp(path), expected)
         ):
             raise MediaError(
                 "CLEANUP_CHANGED", "下载源文件已被替换，已保留更改后的文件"
