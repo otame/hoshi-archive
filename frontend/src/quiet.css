@@ -627,3 +627,22 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 .results-refine { border-bottom: 0; justify-content: flex-start; }
 .results-refine .segments { padding: 3px; }
 .results-refine > form { margin-left: auto; }
+
+/* ======================================================================
+   入场：进入片库时顶栏落下、内容浮起；每次切换页面内容都重新浮起。
+   只用 backwards 填充，动画结束后不留 transform，不影响固定定位的浮层。
+   ====================================================================== */
+@keyframes app-bar-in { from { opacity: 0; transform: translateY(-10px); } }
+@keyframes app-page-in { from { opacity: 0; transform: translateY(14px); } }
+@keyframes app-fade-in { from { opacity: 0; } }
+.sidebar > .brand, .sidebar nav, .topbar { animation: app-bar-in .55s var(--spring) backwards; }
+.sidebar nav { animation-name: app-fade-in; animation-delay: .06s; }
+.topbar { animation-delay: .1s; }
+.workspace-content { animation: app-page-in .55s var(--spring) .08s backwards; }
+@media (min-width: 761px) {
+  /* 导航在桌面上靠 transform 居中，只做淡入，避免覆盖居中位移 */
+  .sidebar nav { animation-name: app-fade-in; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar > .brand, .sidebar nav, .topbar, .workspace-content { animation: none; }
+}

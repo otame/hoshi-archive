@@ -121,6 +121,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [capsLock, setCapsLock] = useState(false);
   const [shake, setShake] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const wallpaper = useWallpaper();
 
@@ -132,6 +133,11 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
     try {
       const result = await sessionRequest("login", { username, password });
       setPassword("");
+      // 登录成功：表单和海报墙先淡出，再进入片库。
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        setLeaving(true);
+        await new Promise((done) => setTimeout(done, 420));
+      }
       onSignedIn(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : "登录失败，请重试";
@@ -145,7 +151,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
 
   const hint = error || (capsLock ? "大写锁定已打开" : "");
   return (
-    <main className="hoshi-login">
+    <main className={"hoshi-login" + (leaving ? " is-leaving" : "")}>
       <PosterWall posters={wallpaper.posters} />
       <section className="hoshi-login-panel" aria-labelledby="login-heading">
         <img className="hoshi-login-mark" src="/art/mark.svg" alt="" width="64" height="64" />
