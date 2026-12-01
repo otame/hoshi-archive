@@ -21,16 +21,29 @@
   margin: 6px 0 20px;
 }
 .wall-heading h1 {
-  font-size: 14px;
-  font-weight: 400;
+  font-size: 13.5px;
+  font-weight: 500;
   line-height: 1.6;
+  letter-spacing: 0.04em;
   color: var(--muted);
 }
 .wall-stepper {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-left: -8px;
+  gap: 6px;
+  margin-left: -4px;
+}
+.wall-stepper .icon-btn {
+  background: var(--raised);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+  backdrop-filter: blur(12px) saturate(1.6);
+  -webkit-backdrop-filter: blur(12px) saturate(1.6);
+}
+.wall-stepper .icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--accent-rim);
+  color: var(--accent);
 }
 .wall-stepper p {
   display: flex;
@@ -41,12 +54,17 @@
   font-size: 28px;
   font-weight: 700;
   line-height: 1.35;
+  background: var(--title-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 .wall-stepper b {
-  font: 600 32px/1.25 var(--font-num);
+  font: 700 32px/1.25 var(--font-num);
+  letter-spacing: -0.01em;
 }
 .wall-stepper .textbtn {
-  margin-left: 8px;
+  margin-left: 6px;
   font-size: 14px;
 }
 .wall-tools {
@@ -76,7 +94,7 @@
   font: 600 12px/18px var(--font-num);
   color: var(--accent-ink);
   background: var(--accent);
-  border-radius: 9px;
+  border-radius: 999px;
 }
 .wall-narrowed {
   display: flex;
@@ -86,16 +104,17 @@
 }
 .wall-narrowed button {
   min-height: 30px;
-  padding: 0 8px 0 12px;
+  padding: 0 9px 0 12px;
   gap: 5px;
   font-size: 13px;
   color: var(--accent);
   background: var(--accent-soft);
-  border: 0;
-  border-radius: 15px;
+  border: 1px solid var(--accent-rim);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .wall-narrowed button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+  background: var(--surface-strong);
 }
 .wall-reload {
   margin-bottom: 16px;
@@ -130,9 +149,16 @@
   background: transparent;
   border: 0;
   border-radius: var(--r);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .wall-posters button.poster:hover:not(:disabled) {
   background: transparent;
+  border-color: transparent;
+}
+.wall-posters button.poster:active:not(:disabled) {
+  transform: none;
 }
 .wall-posters button.poster:focus-visible {
   outline-offset: 4px;
@@ -145,46 +171,119 @@
   overflow: hidden;
   background: var(--raised);
   border-radius: var(--r);
-  box-shadow: 0 1px 3px #0003;
+  box-shadow:
+    0 6px 18px rgba(18, 42, 92, 0.16),
+    0 1px 3px rgba(18, 42, 92, 0.12);
   transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* 玻璃内描边高光 */
+.wall-posters .posterart::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  transition: box-shadow 0.24s ease;
+}
+/* 悬停时的蓝光碟面折光掠光 */
+.wall-posters .posterart::before {
+  content: "";
+  position: absolute;
+  inset: -20% -60%;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 36%,
+    rgba(255, 255, 255, 0.26) 48%,
+    rgba(130, 232, 255, 0.22) 53%,
+    rgba(210, 165, 255, 0.16) 57%,
+    transparent 68%
+  );
+  transform: translateX(-75%);
+  opacity: 0;
+  transition:
+    transform 0.55s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.25s ease;
 }
 .poster:hover .posterart,
 .poster:focus-visible .posterart {
-  transform: translateY(-4px);
-  box-shadow: var(--shadow-lift);
+  transform: translateY(-5px);
+  box-shadow:
+    0 16px 36px rgba(18, 52, 128, 0.28),
+    0 0 0 1.5px var(--accent-rim);
+}
+.poster:hover .posterart::after,
+.poster:focus-visible .posterart::after {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    inset 0 0 0 1px rgba(145, 224, 255, 0.45);
+}
+.poster:hover .posterart::before {
+  opacity: 1;
+  transform: translateX(65%);
 }
 .wall-posters .posterart img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.poster:hover .posterart img {
+  transform: scale(1.035);
 }
 .wall-posters .format {
   position: absolute;
+  z-index: 3;
   left: 8px;
   top: 8px;
-  padding: 1px 7px;
-  font: 600 11px/1.6 var(--font-num);
-  color: #fff;
-  background: #0c111cc7;
-  border-radius: 5px;
+  padding: 2px 8px;
+  font: 600 11px/1.55 var(--font-num);
+  color: #f4f9ff;
+  background: rgba(10, 16, 30, 0.58);
+  backdrop-filter: blur(10px) saturate(1.6);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 7px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-/* 腰封：已在 Plex 中的作品，像实体盒上的侧封一样环住封面下沿。 */
+/* 琉璃腰封：半透明翡翠毛玻璃浮签，清晰标识 Plex 已入库而不割裂封面画面。 */
 .wall-posters .plex-check {
   position: absolute;
-  inset: auto 0 0;
+  z-index: 3;
+  inset: auto 7px 7px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 30px;
-  font-size: 12.5px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
-  color: #0d2b1c;
-  background: #a9e8c6f2;
+  color: #eafff6;
+  background: linear-gradient(
+    135deg,
+    rgba(10, 44, 36, 0.72) 0%,
+    rgba(16, 62, 50, 0.64) 100%
+  );
+  backdrop-filter: blur(14px) saturate(1.8);
+  -webkit-backdrop-filter: blur(14px) saturate(1.8);
+  border: 1px solid rgba(114, 245, 200, 0.48);
+  border-radius: 9px;
+  box-shadow:
+    inset 0 1px 0 rgba(210, 255, 238, 0.36),
+    0 4px 12px rgba(0, 0, 0, 0.28);
+}
+.wall-posters .plex-check .icon {
+  color: #6ef2bf;
 }
 .wall-posters .postertext {
   display: flex;
@@ -203,6 +302,7 @@
   line-height: 1.42;
   height: 2.84em;
   margin: 0 0 4px;
+  transition: color 0.16s;
 }
 .poster:hover h3 {
   color: var(--accent);
@@ -237,41 +337,51 @@
 }
 .poster-skeleton > div {
   aspect-ratio: 2/3;
-  background: var(--hover);
+  background: linear-gradient(
+    110deg,
+    var(--raised) 25%,
+    var(--hover) 45%,
+    var(--raised) 65%
+  );
+  background-size: 240% 100%;
+  border: 1px solid var(--glass-border);
   border-radius: var(--r);
+  animation: shimmer 1.6s ease-in-out infinite;
 }
 .poster-skeleton > i {
   display: block;
   height: 13px;
   width: 78%;
   margin-top: 12px;
-  background: var(--hover);
-  border-radius: 4px;
+  background: var(--raised);
+  border-radius: 5px;
 }
 .poster-skeleton > i:last-child {
   width: 46%;
   margin: 10px 0 12px;
 }
-.poster-skeleton {
-  animation: wait 1.5s ease-in-out infinite alternate;
-}
-@keyframes wait {
-  to {
-    opacity: 0.5;
+@keyframes shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
   }
 }
 
-/* ---- 右侧筛选 ---- */
+/* ---- 右侧毛玻璃筛选 ---- */
 .wall-filters {
   position: sticky;
   top: calc(var(--topbar-h) + 12px);
   max-height: calc(100dvh - var(--topbar-h) - 28px);
   min-width: 0;
-  padding: 16px;
+  padding: 18px 16px;
   overflow-y: auto;
   scrollbar-width: thin;
   background: var(--surface);
-  border: 1px solid var(--line);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
   border-radius: var(--r-l);
   box-shadow: var(--shadow);
 }
@@ -279,7 +389,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .wall-filters-head h2 {
   font-size: 16px;
@@ -317,7 +427,7 @@
 .wall-chips {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
 }
 .wall-types {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -337,9 +447,16 @@
   white-space: nowrap;
   color: var(--body);
   background: var(--raised);
-  border: 1px solid transparent;
-  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
 }
 .wall-chips span {
   font-family: var(--font-num);
@@ -347,6 +464,7 @@
 .wall-filters .wall-options button:hover:not(:disabled),
 .wall-chip:hover span {
   background: var(--hover);
+  border-color: var(--accent-rim);
 }
 .wall-chip {
   position: relative;
@@ -370,7 +488,10 @@
   font-weight: 700;
   color: var(--accent);
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: var(--accent-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-edge),
+    0 2px 8px rgba(42, 114, 240, 0.12);
 }
 .wall-scores {
   display: grid;
@@ -420,12 +541,21 @@
   color: var(--body);
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.wall-pagination > button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--glass-border);
 }
 .wall-pagination button[aria-current="page"],
 .wall-pagination button[aria-current="page"]:hover:not(:disabled) {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--accent-ink);
-  background: var(--accent);
+  background: var(--btn-primary-bg);
+  border-color: transparent;
+  box-shadow: var(--btn-primary-shadow);
 }
 .wall-pagination form {
   display: flex;
@@ -462,6 +592,8 @@
     z-index: 24;
     inset: 0;
     background: var(--veil);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
   }
   .wall-filters {
     display: none;
@@ -471,13 +603,16 @@
     top: auto;
     max-height: 86dvh;
     padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
-    border-radius: 18px 18px 0 0;
+    background: var(--surface-strong);
+    backdrop-filter: var(--blur-strong);
+    -webkit-backdrop-filter: var(--blur-strong);
+    border-radius: 22px 22px 0 0;
     border-width: 1px 0 0;
     box-shadow: var(--shadow-lift);
   }
   .wall-filters.is-open {
     display: block;
-    animation: dock-in 0.2s ease-out;
+    animation: dock-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .wall-filters-done {
     display: flex;

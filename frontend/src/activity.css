@@ -10,8 +10,14 @@
 .activity-feed {
   max-width: 940px;
   margin: 0;
-  padding: 0;
+  padding: 20px 24px 10px;
   list-style: none;
+  background: var(--surface);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-l);
+  box-shadow: var(--shadow);
 }
 .activity-feed li {
   position: relative;
@@ -23,7 +29,9 @@
 .activity-feed h2 {
   grid-column: 1 / -1;
   margin: 14px 0 14px;
-  font-size: 15px;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: var(--accent);
 }
 .activity-feed li:first-child h2 {
   margin-top: 0;
@@ -35,7 +43,7 @@
   text-align: right;
   color: var(--muted);
 }
-/* 轨道上的节点。 */
+/* 轨道上的星光节点。 */
 .activity-feed li::after {
   content: "";
   grid-column: 2;
@@ -43,9 +51,10 @@
   width: 11px;
   height: 11px;
   margin-top: 6px;
-  background: var(--bg);
-  border: 2px solid var(--line-strong);
+  background: var(--surface-solid);
+  border: 2px solid var(--accent-rim);
   border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--accent-soft-solid);
 }
 .activity-feed li.starts-day::after {
   grid-row: 2;
@@ -57,7 +66,7 @@
   top: 20px;
   bottom: -3px;
   width: 1px;
-  background: var(--line);
+  background: var(--line-strong);
 }
 .activity-feed li.starts-day::before {
   top: auto;
@@ -96,8 +105,12 @@
 .activity-feed .needs-attention::after {
   background: var(--warn);
   border-color: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-soft);
 }
 @media (max-width: 620px) {
+  .activity-feed {
+    padding: 16px 14px 6px;
+  }
   .activity-feed li {
     grid-template-columns: 4rem 11px minmax(0, 1fr);
     gap: 0 10px;

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Icon } from "./icons";
 import "./login.css";
 
 type Session = { required: boolean; authenticated: boolean };
@@ -16,6 +17,7 @@ type Wallpaper = { id: number; title: string; image: string };
 function useWallpaper() {
   const [options, setOptions] = useState<Wallpaper[]>([]);
   const [index, setIndex] = useState(0);
+  const [failed, setFailed] = useState<number[]>([]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/wallpapers", {
@@ -31,41 +33,75 @@ function useWallpaper() {
         } catch {}
         const fresh = items.filter((w) => w.image !== last);
         setOptions([...fresh, ...items.filter((w) => w.image === last)]);
+        setIndex(0);
+        setFailed([]);
       })
       .catch(() => {});
     return () => controller.abort();
   }, []);
+  const available = options.filter((w) => !failed.includes(w.id));
+  const current = available.length
+    ? available[index % available.length]
+    : undefined;
   return {
-    current: options[index] as Wallpaper | undefined,
-    skip: () => setIndex((n) => n + 1),
+    current,
+    canSwitch: available.length > 1,
+    next: () => setIndex((n) => n + 1),
+    skip: () => {
+      if (current) setFailed((ids) => [...ids, current.id]);
+    },
   };
 }
 
 function LoginArtwork({
   current,
+  canSwitch,
+  next,
   skip,
 }: {
   current?: Wallpaper;
+  canSwitch: boolean;
+  next: () => void;
   skip: () => void;
 }) {
   return (
     <div className="hoshi-login-art">
-      {current && (
-        <img
-          key={current.id}
-          src={current.image}
-          alt={current.title}
-          referrerPolicy="no-referrer"
-          fetchPriority="high"
-          onLoad={() => {
-            try {
-              sessionStorage.setItem("login-art", current.image);
-            } catch {}
-          }}
-          onError={skip}
-        />
-      )}
-      {current && <span>{current.title}</span>}
+      <div className="hoshi-login-frame">
+        {current && (
+          <img
+            key={current.id}
+            src={current.image}
+            alt={current.title}
+            referrerPolicy="no-referrer"
+            fetchPriority="high"
+            onLoad={() => {
+              try {
+                sessionStorage.setItem("login-art", current.image);
+              } catch {}
+            }}
+            onError={skip}
+          />
+        )}
+        {current && (
+          <div className="hoshi-login-caption">
+            <div className="hoshi-login-caption-copy">
+              <small>精选封面</small>
+              <span>{current.title}</span>
+            </div>
+            {canSwitch && (
+              <button
+                type="button"
+                className="hoshi-login-shuffle"
+                aria-label="切换封面"
+                title="换一张封面"
+                onClick={next}
+              >
+                <Icon name="refresh" size={14} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -120,6 +156,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
     <main className="hoshi-login">
       {wallpaper.current && (
         <img
+          key={wallpaper.current.id}
           className="hoshi-login-ambient"
           src={wallpaper.current.image}
           alt=""
@@ -131,10 +168,16 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
         <LoginArtwork {...wallpaper} />
         <section className="hoshi-login-panel" aria-labelledby="login-heading">
           <div className="hoshi-login-brand">
-            <img src="/art/logo.svg" alt="" width="34" height="34" />
-            星轨片库
+            <img src="/art/logo.svg" alt="" width="42" height="42" />
+            <span className="hoshi-login-brand-copy">
+              <b>星轨片库</b>
+              <small>HOSHI ARCHIVE</small>
+            </span>
           </div>
-          <h1 id="login-heading">登录片库</h1>
+          <div className="hoshi-login-head">
+            <h1 id="login-heading">登录片库</h1>
+            <p className="hoshi-login-lead">自托管动画蓝光收藏与入库工作台</p>
+          </div>
           <form onSubmit={submit}>
             <label htmlFor="login-name">用户名</label>
             <input

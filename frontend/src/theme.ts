@@ -22,13 +22,13 @@ function apply(theme: Theme) {
     (theme === "auto" &&
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-color-scheme: dark)").matches);
-  const color = dark ? "#0f131c" : "#f4f6fa";
+  const color = dark ? "#090d18" : "#e6effc";
   document
     .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
     .forEach((meta) => {
       if (theme === "auto") {
-        if (meta.media.includes("dark")) meta.content = "#0f131c";
-        else if (meta.media.includes("light")) meta.content = "#f4f6fa";
+        if (meta.media.includes("dark")) meta.content = "#090d18";
+        else if (meta.media.includes("light")) meta.content = "#e6effc";
       } else {
         meta.content = color;
       }
