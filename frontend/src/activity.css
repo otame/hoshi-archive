@@ -1,124 +1,168 @@
-.activity-only {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
+/* 日志：居中的一列，按天分成几张圆角分组卡片；日期是卡片上方的小标题，时间靠右。
+   列表保持一层 <ol>（便于读屏和测试），每天的卡片外形由每行的 ::before 拼出来。 */
+.activity-page {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
 }
+.activity-page .pagehead {
+  align-items: center;
+}
+
+/* 「只看待处理」：开关式胶囊，选中后黑白反色（盖过全局 label 的纵向排版） */
+.activity-only,
 .pagehead .inline > .activity-only {
   display: inline-flex;
+  flex-direction: row;
+  white-space: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--ctl-h, 34px);
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--body);
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
 }
-.activity-feed {
-  max-width: 940px;
+.activity-only:has(input:checked) {
+  background: var(--sel-bg);
+  color: var(--sel-ink);
+}
+.activity-only input {
   margin: 0;
-  padding: 20px 24px 10px;
+}
+
+.activity-feed {
+  margin: 0;
+  padding: 0;
   list-style: none;
-  background: var(--surface);
-  backdrop-filter: var(--blur);
-  -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-l);
-  box-shadow: var(--shadow);
 }
 .activity-feed li {
+  --day-head: 28px;
   position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-columns: 5rem 11px minmax(0, 1fr);
-  gap: 0 14px;
-  padding-bottom: 20px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 16px;
+  padding: 11px 16px;
 }
-.activity-feed h2 {
-  grid-column: 1 / -1;
-  margin: 14px 0 14px;
-  font-size: 14px;
-  letter-spacing: 0.02em;
-  color: var(--accent);
-}
-.activity-feed li:first-child h2 {
-  margin-top: 0;
-}
-.activity-feed time {
-  grid-column: 1;
-  font: 400 14px/1.65 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  color: var(--muted);
-}
-/* 轨道上的星光节点。 */
-.activity-feed li::after {
-  content: "";
-  grid-column: 2;
-  grid-row: 1;
-  width: 11px;
-  height: 11px;
-  margin-top: 6px;
-  background: var(--surface-solid);
-  border: 2px solid var(--accent-rim);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px var(--accent-soft-solid);
-}
-.activity-feed li.starts-day::after {
-  grid-row: 2;
-}
+/* 卡片底色：每行一段，组内首行从日期标题下方开始并带上圆角，末行带下圆角 */
 .activity-feed li::before {
   content: "";
   position: absolute;
-  left: calc(5rem + 14px + 5px);
-  top: 20px;
-  bottom: -3px;
-  width: 1px;
-  background: var(--line-strong);
+  inset: 0;
+  z-index: -1;
+  background: var(--surface);
 }
 .activity-feed li.starts-day::before {
-  top: auto;
-  height: calc(100% - 66px);
-}
-.activity-feed li:first-child.starts-day::before {
-  height: calc(100% - 52px);
+  top: var(--day-head);
+  border-radius: 12px 12px 0 0;
 }
 .activity-feed li:last-child::before,
 .activity-feed li:has(+ .starts-day)::before {
-  display: none;
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+/* 组内分隔线从文字起点开始，不碰左边缘 */
+.activity-feed li:not(.starts-day)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 0;
+  height: 0.5px;
+  background: var(--group-line);
+}
+.activity-feed li.starts-day:not(:first-child) {
+  margin-top: 28px;
+}
+.activity-feed h2 {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  height: var(--day-head);
+  margin: -11px 0 11px;
+  padding: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.activity-feed li > .activity-entry,
+.activity-feed li > time {
+  grid-row: 1;
+}
+.activity-feed li.starts-day > .activity-entry,
+.activity-feed li.starts-day > time {
+  grid-row: 2;
 }
 .activity-entry {
-  grid-column: 3;
+  grid-column: 1;
   min-width: 0;
+  font-size: 15px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.activity-feed time {
+  grid-column: 2;
+  font-size: 13px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 .activity-feed strong {
-  margin-right: 10px;
+  margin-right: 8px;
+  font-weight: 600;
+  color: var(--ink);
 }
-.activity-feed a {
-  color: var(--accent);
+.activity-feed a,
+.activity-entry > span {
+  color: var(--body);
+  font-weight: 400;
   text-decoration: none;
 }
 .activity-feed a:hover {
+  color: var(--ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 .activity-feed p {
-  font-size: 14px;
+  margin: 1px 0 0;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--muted);
-  overflow-wrap: anywhere;
 }
+/* 待处理：标签前一颗橙点，标签本身也转橙色 */
 .activity-feed .needs-attention strong {
   color: var(--warn);
 }
-.activity-feed .needs-attention::after {
+.activity-feed .needs-attention strong::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 7px 2px 0;
+  border-radius: 50%;
   background: var(--warn);
-  border-color: var(--warn);
-  box-shadow: 0 0 0 3px var(--warn-soft);
 }
-@media (max-width: 620px) {
-  .activity-feed {
-    padding: 16px 14px 6px;
-  }
+.activity-page .pager {
+  justify-content: center;
+  margin-top: 20px;
+}
+@media (max-width: 520px) {
   .activity-feed li {
-    grid-template-columns: 4rem 11px minmax(0, 1fr);
     gap: 0 10px;
+    padding: 10px 14px;
   }
-  .activity-feed time {
-    font-size: 13px;
+  .activity-feed li:not(.starts-day)::after {
+    left: 14px;
   }
-  .activity-feed li::before {
-    left: calc(4rem + 10px + 5px);
+  .activity-feed h2 {
+    margin-top: -10px;
+    margin-bottom: 10px;
+    padding-left: 2px;
   }
 }

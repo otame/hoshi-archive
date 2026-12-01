@@ -43,7 +43,7 @@ export default function Activity() {
   const items = attention ? all.filter((entry) => entry.attention) : all;
   let day = "";
   return (
-    <>
+    <div className="activity-page">
       <Frame title="活动日志">
         <div className="inline">
           <label className="activity-only">
@@ -123,6 +123,6 @@ export default function Activity() {
           </button>
         )}
       </div>
-    </>
+    </div>
   );
 }
