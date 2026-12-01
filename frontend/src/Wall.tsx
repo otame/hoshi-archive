@@ -5,11 +5,15 @@ import {
   Data,
   Empty,
   go,
+  Icon,
   Notice,
   params,
   quarterMonths,
   quarterNow,
   quarters,
+  safeSessionGet,
+  safeSessionRemove,
+  safeSessionSet,
   yearNow,
 } from "./ui";
 import "./wall.css";
@@ -73,11 +77,14 @@ function fetchPage(path: string) {
 function useWallPage(path: string) {
   const [view, choose] = useState<Load>({ path: "" });
   const [attempt, retry] = useState(0);
+  const forceNext = useRef(false);
   useEffect(() => {
     if (!path) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout>;
-    const saved = pages.get(path);
+    const forced = forceNext.current;
+    forceNext.current = false;
+    const saved = forced ? undefined : pages.get(path);
     if (saved && saved.until > Date.now()) {
       choose({ path, data: saved.data });
       return;
@@ -99,13 +106,14 @@ function useWallPage(path: string) {
       }
     }
     read(
-      attempt > 0 &&
-        view.path === path &&
-        !!(
-          view.error ||
-          view.data?.status === "error" ||
-          view.data?.status === "stale"
-        ),
+      forced ||
+        (attempt > 0 &&
+          view.path === path &&
+          !!(
+            view.error ||
+            view.data?.status === "error" ||
+            view.data?.status === "stale"
+          )),
     );
     return () => {
       alive = false;
@@ -115,7 +123,8 @@ function useWallPage(path: string) {
   return {
     result: view.path === path ? view : { path, data: pages.get(path)?.data },
     retry: () => {
-      pages.delete(path);
+      pages.clear();
+      forceNext.current = true;
       retry((n) => n + 1);
     },
   };
@@ -123,7 +132,7 @@ function useWallPage(path: string) {
 
 function readSession<T>(key: string, fallback: T): T {
   try {
-    return JSON.parse(sessionStorage.getItem(key) || "null") ?? fallback;
+    return JSON.parse(safeSessionGet(key) || "null") ?? fallback;
   } catch {
     return fallback;
   }
@@ -230,14 +239,16 @@ function Pagination({
   );
 }
 
+const monthOf = (date: string) => date.slice(5);
+
 export function Wall() {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(() =>
-    Math.max(1, Number(sessionStorage.getItem("wall-v3-page")) || 1),
+    Math.max(1, Number(safeSessionGet("wall-v3-page")) || 1),
   );
   const [showFilters, setShowFilters] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
-  const previousSize = useRef(Number(sessionStorage.getItem("wall-page-size")) || 24);
+  const previousSize = useRef(Number(safeSessionGet("wall-page-size")) || 24);
   const [pageSize, setPageSize] = useState(0);
   useLayoutEffect(() => {
     const element = grid.current!;
@@ -249,7 +260,7 @@ export function Wall() {
         setPage((current) => Math.floor(((current - 1) * before) / size) + 1);
       }
       previousSize.current = size;
-      sessionStorage.setItem("wall-page-size", String(size));
+      safeSessionSet("wall-page-size", String(size));
       setPageSize(size);
     }
     measure();
@@ -257,146 +268,317 @@ export function Wall() {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const query = pageSize ? "/discovery?" + params({ ...filters, limit: pageSize, page }) : "";
+  const scoreMin = filters.score_min.trim();
+  const scoreMax = filters.score_max.trim();
+  const votesMin = filters.votes_min.trim();
+  const scoreMinNum = scoreMin === "" ? null : Number(scoreMin);
+  const scoreMaxNum = scoreMax === "" ? null : Number(scoreMax);
+  const votesMinNum = votesMin === "" ? null : Number(votesMin);
+  const filterWarning =
+    (scoreMinNum !== null && (!Number.isFinite(scoreMinNum) || scoreMinNum < 0 || scoreMinNum > 10)) ||
+    (scoreMaxNum !== null && (!Number.isFinite(scoreMaxNum) || scoreMaxNum < 0 || scoreMaxNum > 10))
+      ? "评分筛选需在 0 至 10 之间"
+      : scoreMinNum !== null && scoreMaxNum !== null && scoreMinNum > scoreMaxNum
+        ? "最低评分不能高于最高评分"
+        : votesMinNum !== null && (!Number.isInteger(votesMinNum) || votesMinNum < 0)
+          ? "最低评分人数需为非负整数"
+          : "";
+  const query =
+    pageSize && !filterWarning
+      ? "/discovery?" +
+        params({
+          ...filters,
+          score_min: scoreMin,
+          score_max: scoreMax,
+          votes_min: votesMin,
+          limit: pageSize,
+          page,
+        })
+      : "";
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
   useEffect(() => {
-    sessionStorage.setItem("wall-v3-filter", JSON.stringify(filters));
-    sessionStorage.setItem("wall-v3-page", String(page));
+    safeSessionSet("wall-v3-filter", JSON.stringify(filters));
+    safeSessionSet("wall-v3-page", String(page));
   }, [filters, page]);
   useEffect(() => {
     if (!data?.items?.length) return;
-    const position = sessionStorage.getItem("wall-scroll");
+    const position = safeSessionGet("wall-scroll");
     if (position) {
       window.scrollTo(0, Number(position));
-      sessionStorage.removeItem("wall-scroll");
+      safeSessionRemove("wall-scroll");
     }
   }, [data]);
+  useEffect(() => {
+    if (!showFilters) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShowFilters(false);
+    };
+    addEventListener("keydown", close);
+    return () => removeEventListener("keydown", close);
+  }, [showFilters]);
   function update(change: Partial<Filters>) {
     setFilters((old) => ({ ...old, ...change }));
     setPage(1);
-    sessionStorage.removeItem("wall-scroll");
+    safeSessionRemove("wall-scroll");
   }
   const months = filters.months.split(",").filter(Boolean).map(Number);
   const pickedTypes = filters.types.split(",");
   const quarter = quarters.findIndex(
     (_, i) => filters.months === quarterMonths(i),
   );
+  const year = Number(filters.year);
+  // A whole quarter moves by quarter; any other month selection moves by year.
+  function step(delta: number) {
+    const target =
+      quarter >= 0
+        ? { at: year * 4 + quarter + delta, months: "" }
+        : { at: (year + delta) * 4, months: filters.months };
+    const next = Math.floor(target.at / 4);
+    if (next < 1900 || next > yearNow + 1) return;
+    update({
+      year: next,
+      months: quarter >= 0 ? quarterMonths(target.at - next * 4) : target.months,
+    });
+  }
+  const unit = quarter >= 0 ? "季" : "年";
+  const isNow = year === yearNow && quarter === quarterNow;
+  const narrowed: [string, Partial<Filters>][] = [];
+  const restore = (...keys: (keyof Filters)[]) =>
+    Object.fromEntries(keys.map((k) => [k, defaults[k]])) as Partial<Filters>;
+  if (filters.region !== defaults.region)
+    narrowed.push([regions[filters.region] || filters.region, restore("region")]);
+  if (filters.types !== defaults.types)
+    narrowed.push([
+      pickedTypes.map((t) => types[t] || t).join("、"),
+      restore("types"),
+    ]);
+  if (filters.downloaded !== "all")
+    narrowed.push([
+      filters.downloaded === "yes" ? "Plex 已下载" : "Plex 未下载",
+      restore("downloaded"),
+    ]);
+  if (filters.score_min || filters.score_max)
+    narrowed.push([
+      `评分 ${filters.score_min || "0"}–${filters.score_max || "10"}`,
+      restore("score_min", "score_max"),
+    ]);
+  if (filters.votes_min)
+    narrowed.push([`评分人数 ≥ ${filters.votes_min}`, restore("votes_min")]);
   const preview = !data?.items?.length && !!data?.preview_items?.length;
   const cards: Data[] = preview ? data!.preview_items : data?.items || [];
+  const waiting =
+    !error && !cards.length && (!data || data.syncing || data.status === "syncing");
   return (
     <section className="wall-view">
       <header className="wall-heading">
-        <div>
+        <div className="wall-season">
           <h1>新番海报墙</h1>
-          <p>
-            {filters.year} 年 ·{" "}
-            {quarter >= 0
-              ? quarters[quarter]
-              : months.length
-                ? months.join("、") + " 月"
-                : "全年"}{" "}
-            · {regions[filters.region]}
-          </p>
+          <div className="wall-stepper">
+            <button
+              className="quiet icon-btn"
+              aria-label={"上一" + unit}
+              title={"上一" + unit}
+              onClick={() => step(-1)}
+            >
+              <Icon name="left" size={20} />
+            </button>
+            <p aria-live="polite">
+              <b>{filters.year}</b>
+              <span>
+                {quarter >= 0
+                  ? quarters[quarter]
+                  : months.length
+                    ? months.join("、") + " 月"
+                    : "全年"}
+              </span>
+            </p>
+            <button
+              className="quiet icon-btn"
+              aria-label={"下一" + unit}
+              title={"下一" + unit}
+              onClick={() => step(1)}
+            >
+              <Icon name="right" size={20} />
+            </button>
+            {!isNow && (
+              <button
+                className="textbtn"
+                onClick={() =>
+                  update({ year: yearNow, months: quarterMonths(quarterNow) })
+                }
+              >
+                回到本季
+              </button>
+            )}
+          </div>
         </div>
-        <button
-          type="button"
-          className="wall-filter-toggle"
-          aria-expanded={showFilters}
-          aria-controls="wall-filters"
-          onClick={() => setShowFilters(!showFilters)}
-        >
-          筛选条件
-        </button>
+        <div className="wall-tools">
+          <span className="wall-count">
+            {regions[filters.region] || filters.region}
+            {data?.complete && (
+              <>
+                {" · "}
+                <b>{data.total}</b> 部
+              </>
+            )}
+          </span>
+          <label>
+            排序{" "}
+            <select
+              aria-label="排序"
+              value={filters.sort}
+              onChange={(e) => update({ sort: e.target.value })}
+            >
+              {sorts.map(([k, t]) => (
+                <option key={k} value={k}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="wall-filter-toggle"
+            aria-expanded={showFilters}
+            aria-controls="wall-filters"
+            onClick={() => setShowFilters(!showFilters)}
+          >
+            <Icon name="filter" size={16} />
+            筛选条件
+            {narrowed.length > 0 && <i>{narrowed.length}</i>}
+          </button>
+        </div>
       </header>
       <div className="wall-layout">
         <div className="wall-catalog">
-          <div className="wall-catalog-head">
-            <h2>
-              首播动画 {data?.complete ? <span>{data.total}</span> : null}
-            </h2>
-            <label>
-              排序{" "}
-              <select
-                aria-label="排序"
-                value={filters.sort}
-                onChange={(e) => update({ sort: e.target.value })}
-              >
-                {sorts.map(([k, t]) => (
-                  <option key={k} value={k}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          {narrowed.length > 0 && (
+            <div className="wall-narrowed" role="group" aria-label="已加的筛选">
+              {narrowed.map(([label, reset]) => (
+                <button
+                  key={label}
+                  title="移除此筛选"
+                  aria-label={"移除筛选 " + label}
+                  onClick={() => update(reset)}
+                >
+                  {label}
+                  <Icon name="close" size={13} />
+                </button>
+              ))}
+            </div>
+          )}
           <div aria-live="polite">
-            <Notice>
-              {error ||
+            <Notice
+              tone={
+                error || data?.status === "error"
+                  ? "error"
+                  : filterWarning || data?.status === "stale"
+                    ? "warn"
+                    : "info"
+              }
+            >
+              {filterWarning ||
+                error ||
                 (data?.message
                   ? data.message +
                     (data.progress?.total
                       ? " · " + data.progress.read + " / " + data.progress.total
                       : "") +
                     (preview ? " · 以下为已同步条目预览" : "")
-                  : !data
-                    ? "正在读取年度目录…"
-                    : "")}
+                  : "")}
             </Notice>
             {(error ||
               data?.status === "error" ||
               (data?.status === "stale" && !data.syncing)) && (
               <button
+                className="wall-reload"
                 onClick={() => {
                   setPage(1);
                   retry();
                 }}
               >
+                <Icon name="refresh" size={16} />
                 重新加载
               </button>
             )}
           </div>
-          <div className="posters wall-posters" ref={grid}>
-            {cards.map((subject) => (
-              <button
-                key={subject.subject_id}
-                className="poster"
-                title={subject.title}
-                onClick={() => {
-                  sessionStorage.setItem("wall-scroll", String(scrollY));
-                  go("/subjects/" + subject.subject_id);
-                }}
-              >
-                <div className="posterart">
-                  <Cover src={subject.poster} alt={subject.title} />
-                  {subject.plex_downloaded && (
-                    <span className="plex-check" role="img"
-                      aria-label={subject.type === "Movie" ? "Plex 已下载此电影" : "Plex 已下载本季度 " + subject.plex_count + " 集"}
-                      title={subject.type === "Movie" ? "Plex 已有此电影" : "Plex 已有本季度 " + subject.plex_count + " 集"}>
-                      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="m4.5 10 3.5 3.5L15.5 6" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          <div className="posters wall-posters" ref={grid} aria-busy={waiting}>
+            {cards.map((subject) => {
+              const date: string = subject.date || "";
+              return (
+                <button
+                  key={subject.subject_id}
+                  className="poster"
+                  title={subject.title}
+                  onClick={() => {
+                    safeSessionSet("wall-scroll", String(scrollY));
+                    go("/subjects/" + subject.subject_id);
+                  }}
+                >
+                  <div className="posterart">
+                    <Cover src={subject.poster} alt={subject.title} />
+                    <span className="format">
+                      {types[subject.type] || subject.type}
                     </span>
-                  )}
-                  <span className="format">
-                    {types[subject.type] || subject.type}
-                  </span>
-                </div>
-                <div className="postertext">
-                  <h3>{subject.title}</h3>
-                  <div className="meta">{subject.date || "首播未定"}</div>
-                  <div className="rating">
-                    <strong>
-                      {subject.score == null
-                        ? "暂无评分"
-                        : "★ " + subject.score}
-                    </strong>
-                    <span>
-                      {Number(subject.votes || 0).toLocaleString()} 人评分
-                    </span>
+                    {subject.plex_downloaded && (
+                      <span
+                        className="plex-check"
+                        role="img"
+                        aria-label={
+                          subject.type === "Movie"
+                            ? "Plex 已下载此电影"
+                            : "Plex 已下载本季度 " + subject.plex_count + " 集"
+                        }
+                        title={
+                          subject.type === "Movie"
+                            ? "Plex 已有此电影"
+                            : "Plex 已有本季度 " + subject.plex_count + " 集"
+                        }
+                      >
+                        <Icon name="check" size={14} />
+                        {subject.type === "Movie"
+                          ? "已入库"
+                          : "已入库 " + subject.plex_count + " 集"}
+                      </span>
+                    )}
                   </div>
+                  <div className="postertext">
+                    <h3>{subject.title}</h3>
+                    <div className="posterfacts">
+                      <div className="rating">
+                        <strong className={subject.score == null ? "none" : ""}>
+                          {subject.score == null
+                            ? "暂无评分"
+                            : "★ " + Number(subject.score).toFixed(1)}
+                        </strong>
+                        {subject.votes > 0 && (
+                          <span title="Bangumi 评分人数">
+                            {Number(subject.votes).toLocaleString()} 人
+                          </span>
+                        )}
+                      </div>
+                      <div className="meta" title="首播日期">
+                        {date
+                          ? date.startsWith(filters.year + "-")
+                            ? monthOf(date)
+                            : date
+                          : "未定"}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+            {waiting &&
+              Array.from({ length: pageSize || 12 }, (_, i) => (
+                <div key={i} className="poster-skeleton" aria-hidden="true">
+                  <div />
+                  <i />
+                  <i />
                 </div>
-              </button>
-            ))}
+              ))}
           </div>
+          {waiting && <p className="sr-only">正在读取年度目录…</p>}
           {data?.status === "ready" && !cards.length && (
             <Empty>
               {filters.downloaded !== "all" && data.plex?.state !== "ready"
@@ -424,6 +606,9 @@ export function Wall() {
             </div>
           )}
         </div>
+        {showFilters && (
+          <div className="wall-veil" onClick={() => setShowFilters(false)} />
+        )}
         <aside
           id="wall-filters"
           className={"wall-filters" + (showFilters ? " is-open" : "")}
@@ -436,21 +621,6 @@ export function Wall() {
             </button>
           </div>
           <label className="wall-field">
-            Plex 下载状态
-            <select aria-label="Plex 下载状态" value={filters.downloaded}
-              onChange={e => update({ downloaded: e.target.value })}>
-              <option value="all">全部</option>
-              <option value="yes" disabled={data?.plex?.state !== "ready"}>已下载</option>
-              <option value="no" disabled={data?.plex?.state !== "ready"}>未下载</option>
-            </select>
-          </label>
-          {data?.plex?.state === "unconfigured" && (
-            <a className="plex-configure" href="#/settings?section=plex">连接 Plex 媒体服务器</a>
-          )}
-          {data?.plex && ["error", "syncing"].includes(data.plex.state) && (
-            <div className="plex-filter-message" role="status">{data.plex.message}</div>
-          )}
-          <label className="wall-field">
             年份
             <select
               aria-label="年份"
@@ -462,20 +632,6 @@ export function Wall() {
                 (_, i) => yearNow + 1 - i,
               ).map((y) => (
                 <option key={y}>{y}</option>
-              ))}
-            </select>
-          </label>
-          <label className="wall-field">
-            地区
-            <select
-              aria-label="地区"
-              value={filters.region}
-              onChange={(e) => update({ region: e.target.value })}
-            >
-              {Object.entries(regions).map(([code, name]) => (
-                <option key={code} value={code}>
-                  {name}
-                </option>
               ))}
             </select>
           </label>
@@ -508,6 +664,7 @@ export function Wall() {
                 <label key={m} className="wall-chip">
                   <input
                     type="checkbox"
+                    aria-label={m + " 月"}
                     checked={months.includes(m)}
                     onChange={(e) =>
                       update({
@@ -520,7 +677,7 @@ export function Wall() {
                       })
                     }
                   />
-                  <span>{m} 月</span>
+                  <span>{m}</span>
                 </label>
               ))}
             </div>
@@ -545,6 +702,35 @@ export function Wall() {
               ))}
             </div>
           </fieldset>
+          <label className="wall-field">
+            地区
+            <select
+              aria-label="地区"
+              value={filters.region}
+              onChange={(e) => update({ region: e.target.value })}
+            >
+              {Object.entries(regions).map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="wall-field">
+            Plex 下载状态
+            <select aria-label="Plex 下载状态" value={filters.downloaded}
+              onChange={e => update({ downloaded: e.target.value })}>
+              <option value="all">全部</option>
+              <option value="yes" disabled={data?.plex?.state !== "ready"}>已下载</option>
+              <option value="no" disabled={data?.plex?.state !== "ready"}>未下载</option>
+            </select>
+          </label>
+          {data?.plex?.state === "unconfigured" && (
+            <a className="plex-configure" href="#/settings?section=plex">连接 Plex 媒体服务器</a>
+          )}
+          {data?.plex && ["error", "syncing"].includes(data.plex.state) && (
+            <div className="plex-filter-message" role="status">{data.plex.message}</div>
+          )}
           <div className="wall-scores">
             {(
               [
@@ -568,6 +754,14 @@ export function Wall() {
               </label>
             ))}
           </div>
+          <button
+            type="button"
+            className="primary wall-filters-done"
+            onClick={() => setShowFilters(false)}
+          >
+            查看结果
+            {data?.complete && "（" + data.total + " 部）"}
+          </button>
         </aside>
       </div>
     </section>

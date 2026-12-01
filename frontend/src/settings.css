@@ -1,89 +1,227 @@
-.settings-panel .inline {
+.settings-tabs {
+  margin-bottom: 20px;
+}
+.settings-grid {
+  columns: 2 400px;
+  column-gap: 16px;
+}
+.settings-grid .panel {
+  margin: 0 0 16px;
+  break-inside: avoid;
+}
+.settings-head {
+  display: flex;
   align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
 }
-.account-form {
+.settings-fields {
   display: grid;
-  gap: 0.85rem;
-  max-width: 26rem;
+  gap: 14px;
 }
-.account-form input {
-  min-width: 0;
-  width: 100%;
+.settings-default {
+  padding-block: 12px;
 }
-.account-form button {
-  justify-self: start;
+.settings-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  color: var(--body);
+}
+.settings-panel > h2 + .settings-choice {
+  margin-top: 14px;
 }
 .settings-field {
   display: grid;
-  flex: 1 1 210px;
-  gap: 0.45rem;
+  gap: 6px;
   min-width: 0;
+  font-size: 14px;
+  color: var(--body);
 }
-.settings-field label {
-  font-weight: 550;
+.settings-panel > .settings-field {
+  max-width: 560px;
+  margin-top: 14px;
 }
 .settings-entry {
   display: flex;
-  align-items: stretch;
-  gap: 0.4rem;
+  gap: 6px;
   min-width: 0;
 }
 .settings-entry input {
   flex: 1;
-  min-width: 0;
   width: 100%;
+  min-width: 0;
 }
 .settings-entry input.masked-secret {
   -webkit-text-security: disc;
 }
 .settings-entry .key-visibility {
   flex: none;
-  padding-inline: 0.75rem;
+  padding: 0 12px;
 }
 .settings-field .clear-secret {
   justify-self: start;
-  font-size: 0.82rem;
-}
-.settings-panel .settings-field {
-  max-width: 46rem;
-}
-.settings-panel .settings-field + .settings-test {
-  margin-top: 1rem;
+  padding-left: 0;
+  font-size: 13px;
 }
 .settings-test {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
-.settings-panel .settings-test {
-  margin-top: 1rem;
+.settings-panel > .settings-test {
+  margin-top: 16px;
 }
 .settings-test [role="status"] {
-  font-size: 0.88rem;
+  font-size: 14px;
 }
-.probe-ok {
-  color: #6ad6a7;
-}
-.probe-failed {
-  color: #ffaba5;
-}
-.proxy-scopes {
-  margin: 1.2rem 0;
-  padding: 0;
+.settings-tests {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: 10px;
+  margin-top: 18px;
+}
+.probe-ok {
+  color: var(--ok);
+}
+.probe-failed {
+  color: var(--danger);
+}
+.proxy-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin: 18px 0 0;
+  padding: 0;
   border: 0;
 }
 .proxy-scopes legend {
-  padding-bottom: 0.65rem;
+  padding: 0 0 8px;
+  font-size: 14px;
+  color: var(--body);
 }
 .proxy-scopes label {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 8px;
 }
-.proxy-scopes input {
-  width: auto;
+.settings-root {
+  display: grid;
+  grid-template-columns: minmax(0, 620px) minmax(0, 1fr);
+  align-items: end;
+  gap: 8px 14px;
+  margin-top: 16px;
+}
+.settings-note {
+  margin-top: 24px;
+  padding: 14px 18px;
+  font-size: 14px;
+  color: var(--body);
+  background: var(--raised);
+  border-radius: var(--r);
+}
+.settings-note ul {
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+}
+.release-preference label {
+  flex: 0 1 200px;
+}
+.release-preference label:last-child {
+  flex-basis: 300px;
+}
+.mapping-row label {
+  flex: 1 1 220px;
+  max-width: 400px;
+}
+.mapping-row input {
+  width: 100%;
+}
+.plex-index {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.plex-index .notice {
+  margin: 0;
+}
+.refresh-form label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-panel > .refresh-form ~ p {
+  margin-top: 12px;
+}
+.settings-panel > .refresh-form ~ button {
+  margin-top: 16px;
+}
+.account-form {
+  display: grid;
+  gap: 14px;
+  max-width: 26rem;
+  margin-top: 16px;
+}
+.account-form input {
+  width: 100%;
+  min-width: 0;
+}
+.account-form small {
+  margin-top: -8px;
+}
+.account-form button {
+  justify-self: start;
+}
+.settings-dock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 620px;
+  padding: 12px 12px 12px 20px;
+}
+.settings-dock > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+}
+.settings-spacer {
+  height: 84px;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.toast.notice-ok .icon {
+  color: var(--ok);
+}
+.toast.notice-warn {
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.toast.notice-warn .icon {
+  color: var(--warn);
+}
+.toast.notice-error .icon {
+  color: var(--danger);
+}
+.toast .toast-close {
+  margin-left: auto;
+  min-height: 28px;
+  padding: 0 6px;
+}
+@media (max-width: 760px) {
+  .settings-root {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-dock {
+    padding: 10px 10px 10px 14px;
+  }
 }

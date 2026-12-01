@@ -39,7 +39,7 @@ export default function AccountSettings({ enabled }: { enabled: boolean }) {
       <h2>账户管理</h2>
       {enabled ? (
         <>
-          <p>修改密码后，其他浏览器需要重新登录。</p>
+          <p className="muted">修改密码后，其他浏览器需要重新登录。</p>
           <form className="account-form" onSubmit={changePassword} onChange={() => {
             setSaved(false);
             setError("");

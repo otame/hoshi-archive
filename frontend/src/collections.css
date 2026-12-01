@@ -1,0 +1,407 @@
+/* ---- 下载单列表 ---- */
+.collections-find:not([type="checkbox"]):not([type="file"]) {
+  width: min(260px, 100%);
+}
+.download-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+.download-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) minmax(220px, 1.6fr) minmax(178px, auto);
+  align-items: center;
+  gap: 8px 26px;
+  padding: 12px 20px 12px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  box-shadow: var(--shadow);
+  transition: border-color 0.15s;
+}
+.download-card:hover {
+  border-color: var(--line-strong);
+}
+.download-card .cover {
+  width: 76px;
+}
+.download-card-title {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+}
+.download-card-title h2 {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.download-card-title a {
+  text-decoration: none;
+}
+/* 整张卡都能点开，按钮保持在上层。 */
+.download-card-title a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.download-card-title a:focus-visible {
+  outline: none;
+}
+.download-card:has(.download-card-title a:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.download-card:hover .download-card-title a {
+  color: var(--accent);
+}
+.download-card-title .pill {
+  margin-top: 4px;
+}
+.download-card-state {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.6vw, 22px);
+}
+.download-progress {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.download-progress progress {
+  height: 4px;
+}
+.download-progress > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font: 400 12.5px/1.5 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.download-progress b {
+  font-weight: 600;
+  color: var(--body);
+}
+.download-actions {
+  position: relative;
+  min-width: 0;
+}
+.download-card .download-actions .actions {
+  justify-content: flex-end;
+}
+.download-card:has(.delete-confirm) {
+  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 340px);
+}
+.download-card:has(.delete-confirm) .download-card-state {
+  display: none;
+}
+.download-actions .actions {
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 0;
+}
+.delete-confirm {
+  max-width: 25rem;
+}
+.delete-confirm p {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.delete-confirm .actions {
+  gap: 8px;
+}
+
+/* ---- 下载单详情 ---- */
+.collection-hero {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  row-gap: 18px;
+}
+.collection-hero .cover {
+  grid-row: 1 / span 2;
+  width: clamp(92px, 9.5vw, 138px);
+}
+.collection-hero .hero-meta {
+  margin-top: 8px;
+}
+.collection-hero .download-actions .actions button:not(.danger) {
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.collection-progress {
+  display: grid;
+  gap: 16px;
+  align-content: end;
+  min-width: 0;
+}
+.collection-progress .meter-track {
+  height: 12px;
+}
+.collection-progress .meter-track > i:not(.on) {
+  background: color-mix(in srgb, var(--ink) 15%, transparent);
+}
+.collection-progress .meter-head {
+  font-size: 14px;
+  color: var(--body);
+}
+.collection-progress .meter-head b {
+  font-size: 20px;
+}
+.next-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 10px 10px 10px 16px;
+  font-size: 14px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-radius: var(--r);
+}
+.next-step span {
+  flex: 1;
+  min-width: 0;
+}
+.next-step button {
+  flex: none;
+  min-height: 34px;
+  padding-right: 8px;
+  gap: 3px;
+  color: inherit;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.next-step button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.tabs {
+  margin-top: 22px;
+}
+.collection-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 14px 2px;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--muted);
+}
+.ep-list + details {
+  border-top: 0;
+  margin-top: 4px;
+}
+.ep-list {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.ep {
+  border-bottom: 1px solid var(--line);
+}
+button.ep-row {
+  display: grid;
+  grid-template-columns: 5.2rem minmax(0, 1fr) auto auto;
+  gap: 14px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+button.ep-row:hover:not(:disabled),
+.ep.is-open button.ep-row {
+  background: var(--raised);
+}
+button.ep-row:focus-visible {
+  outline-offset: -2px;
+}
+.ep-key {
+  font: 600 15px/1.4 var(--font-num);
+}
+.ep-title {
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.ep-row > .icon {
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.ep.is-open .ep-row > .icon {
+  transform: rotate(180deg);
+}
+.ep-states {
+  display: grid;
+  grid-template-columns: 72px 96px 108px;
+  justify-items: start;
+  gap: 6px;
+}
+.ep-detail {
+  padding: 4px 8px 18px calc(5.2rem + 22px);
+  background: var(--raised);
+}
+.ep-detail dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 14px;
+}
+.ep-detail dt {
+  color: var(--muted);
+}
+.ep-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ep-detail dl:empty {
+  display: none;
+}
+.map-form label:first-child {
+  flex: 1 1 340px;
+}
+.map-form label:first-child input {
+  width: 100%;
+}
+.plan {
+  margin-top: 14px;
+}
+.plan > p {
+  margin-bottom: 10px;
+}
+.plan-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.plan-kind b {
+  font-family: var(--font-num);
+}
+.plan-to {
+  color: var(--ok);
+}
+.stop-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.history {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.history li {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.history time {
+  font: 400 13px/1.8 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.history p {
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1080px) {
+  .download-card,
+  .download-card:has(.delete-confirm) {
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+  }
+  .download-card .cover {
+    grid-row: 1 / span 2;
+    align-self: start;
+  }
+  .download-card-state {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .download-actions:has(.delete-confirm) {
+    grid-column: 2 / -1;
+    grid-row: 3;
+  }
+}
+@media (max-width: 760px) {
+  .download-card,
+  .download-card:has(.delete-confirm) {
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 12px 14px;
+    padding: 12px;
+  }
+  .download-card .cover {
+    grid-row: 1;
+    width: 64px;
+  }
+  .download-card-state,
+  .download-actions,
+  .download-actions:has(.delete-confirm) {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+  .download-card .download-actions .actions {
+    justify-content: flex-end;
+  }
+  .collection-hero .cover {
+    grid-row: 1;
+  }
+  .collection-progress {
+    grid-column: 1 / -1;
+  }
+  .collection-progress .meter-head {
+    font-size: 13px;
+  }
+  .next-step {
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+  .next-step span {
+    flex-basis: calc(100% - 40px);
+  }
+  .next-step button {
+    margin-left: 30px;
+  }
+  button.ep-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 10px;
+    padding: 10px 2px;
+  }
+  .ep-states {
+    grid-row: 2;
+    grid-column: 1 / 3;
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .ep-row > .icon {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .ep-detail {
+    padding: 2px 2px 16px;
+  }
+  .ep-detail dl {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+  .ep-detail dd {
+    margin-bottom: 8px;
+  }
+  .history li {
+    grid-template-columns: 1fr;
+  }
+}

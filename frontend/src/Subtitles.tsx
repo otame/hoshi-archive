@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api, Data, file64, Notice, useAction } from "./ui";
+import { api, Data, file64, Icon, Notice, Pill, useAction } from "./ui";
 import "./subtitles.css";
 
 type Props = { collection: Data; onChange: () => void };
@@ -73,7 +73,10 @@ function Online({
           onChange={(e) => setKeyword(e.target.value)}
           maxLength={120}
         />
-        <button>搜索字幕包</button>
+        <button>
+          <Icon name="search" size={15} />
+          搜索字幕包
+        </button>
       </form>
       <details className="pack-link">
         <summary>从 VCB 原帖读取附件</summary>
@@ -108,7 +111,7 @@ function Online({
               <section className="pack-source" key={site}>
                 <h3>
                   {label}
-                  {data && <small>{data.items.length} 个字幕包</small>}
+                  {data && <Pill>{data.items.length} 个字幕包</Pill>}
                 </h3>
                 {!data && <p className="muted">正在检索…</p>}
                 {data && !data.items.length && !data.issues?.length && (
@@ -124,11 +127,18 @@ function Online({
                     <div>
                       <strong>{pack.label}</strong>
                       <small>
-                        {scripts[pack.script] || "未标注语言"}
+                        <Pill
+                          tone={
+                            ["zh-Hans", "mixed"].includes(pack.script)
+                              ? "ok"
+                              : "muted"
+                          }
+                        >
+                          {scripts[pack.script] || "未标注语言"}
+                        </Pill>
                         {pack.post && (
                           <>
                             {" "}
-                            ·{" "}
                             <a
                               href={pack.post}
                               target="_blank"
@@ -195,7 +205,9 @@ function Review({
         </b>
       </header>
       {!!draft.issues?.length && (
-        <Notice>{draft.issues.map((i: Data) => i.message).join("。")}</Notice>
+        <Notice tone="warn">
+          {draft.issues.map((i: Data) => i.message).join("。")}
+        </Notice>
       )}
       <div className="pack-rows">
         {draft.rows.map((row: Data) => {
@@ -203,7 +215,13 @@ function Review({
             (i: Data) => i.id === choices[row.key],
           );
           return (
-            <div className="pack-row" key={row.key}>
+            <div
+              className={
+                "pack-row" +
+                (chosen ? " is-matched" : row.keep ? " is-kept" : "")
+              }
+              key={row.key}
+            >
               <div className="pack-episode">
                 <b>{row.key === "movie" ? "电影" : row.key}</b>
                 <small>{row.title}</small>
@@ -267,6 +285,7 @@ function Review({
               </div>
               {!readonly && (
                 <button
+                  className="quiet"
                   disabled={busy}
                   onClick={() => setAdjust(adjust === row.key ? "" : row.key)}
                   aria-label={
@@ -299,10 +318,12 @@ function RemoteEpisodes({
   collection,
   base,
   changed,
+  disabled,
 }: {
   collection: Data;
   base: string;
   changed: () => void;
+  disabled: boolean;
 }) {
   const action = useAction();
   const rows = (collection.report?.rows || []).filter((row: Data) =>
@@ -322,7 +343,7 @@ function RemoteEpisodes({
                 <span>{i.label}</span>
                 <button
                   disabled={
-                    action.busy || !!i.invalid || i.purpose === "partial"
+                    disabled || action.busy || !!i.invalid || i.purpose === "partial"
                   }
                   onClick={() =>
                     action.run(async () => {
@@ -350,7 +371,7 @@ function RemoteEpisodes({
                     ].includes(v.code),
                 ) && (
                   <button
-                    disabled={action.busy}
+                    disabled={disabled || action.busy}
                     onClick={() =>
                       action.run(async () => {
                         await api(
@@ -369,7 +390,7 @@ function RemoteEpisodes({
             ))}
         </div>
       ))}
-      <Notice>{action.message}</Notice>
+      <Notice tone="error">{action.message}</Notice>
     </details>
   );
 }
@@ -387,6 +408,9 @@ function SeasonPacks({ collection, onChange }: Props) {
   const [loading, setLoading] = useState(true);
   const [showOnline, setShowOnline] = useState(false);
   const rows: Data[] = collection.report?.rows || [];
+  const wanting = rows.filter(
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+  );
   const allLocal = rows.length > 0 && rows.every((r) => r.local_simplified && r.subtitle_satisfied);
   const action = useAction();
   useEffect(() => {
@@ -421,23 +445,41 @@ function SeasonPacks({ collection, onChange }: Props) {
     });
   return (
     <section className="panel season-packs" aria-label="字幕补全">
-      <h2>字幕补全</h2>
-      <div className="toolbar" role="group" aria-label="字幕来源">
-        <button
-          aria-pressed={mode === "online"}
-          onClick={() => setMode("online")}
-        >
-          在线搜索
-        </button>
-        <button
-          aria-pressed={mode === "upload"}
-          onClick={() => setMode("upload")}
-        >
-          上传字幕包
-        </button>
+      <div className="sectionline">
+        <div>
+          <h2>字幕补全</h2>
+          <p className="muted">
+            {wanting.length
+              ? "还缺 " +
+                wanting.length +
+                " 集：" +
+                wanting
+                  .slice(0, 8)
+                  .map((r) => (r.key === "movie" ? "正片" : r.key))
+                  .join("、") +
+                (wanting.length > 8 ? "…" : "")
+              : "选一个字幕包，核对匹配后统一确认。"}
+          </p>
+        </div>
+        <div className="switch" role="group" aria-label="字幕来源">
+          <button
+            aria-pressed={mode === "online"}
+            onClick={() => setMode("online")}
+          >
+            在线搜索
+          </button>
+          <button
+            aria-pressed={mode === "upload"}
+            onClick={() => setMode("upload")}
+          >
+            上传字幕包
+          </button>
+        </div>
       </div>
       {mode === "online" && allLocal && !showOnline ? (
-        <button onClick={() => setShowOnline(true)}>搜索其他版本的字幕</button>
+        <div className="actions">
+          <button onClick={() => setShowOnline(true)}>搜索其他版本的字幕</button>
+        </div>
       ) : mode === "online" ? (
         <>
           <Online
@@ -455,11 +497,12 @@ function SeasonPacks({ collection, onChange }: Props) {
             collection={collection}
             base={base}
             changed={onChange}
+            disabled={disabled}
           />
         </>
       ) : (
         <label className="pack-upload">
-          选择 ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕
+          <span>选择 ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕</span>
           <input
             type="file"
             accept=".zip,.7z,.srt,.ass,.ssa"
@@ -477,7 +520,9 @@ function SeasonPacks({ collection, onChange }: Props) {
           />
         </label>
       )}
-      <Notice>{action.message || notice}</Notice>
+      <Notice tone={action.message ? "error" : "info"}>
+        {action.message || notice}
+      </Notice>
       {draft && (
         <Review
           key={draft.id + "-" + draft.confirmed + "-" + generation}

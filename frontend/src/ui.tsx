@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Icon } from "./icons";
+
+export { Icon } from "./icons";
 
 export type Data = Record<string, any>;
 export const today = new Date();
@@ -12,6 +15,47 @@ export class ApiError extends Error {
   constructor(message: string, readonly code?: string) {
     super(message);
   }
+}
+
+function formatApiDetail(detail: unknown): string | undefined {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) =>
+        typeof item === "string"
+          ? item
+          : item && typeof item === "object"
+            ? (item as Data).msg || (item as Data).message
+            : "",
+      )
+      .filter(Boolean);
+    return parts.length ? parts.join("；") : undefined;
+  }
+  if (detail && typeof detail === "object") {
+    const d = detail as Data;
+    return d.message ?? d.code;
+  }
+  return undefined;
+}
+
+export function safeSessionGet(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSessionSet(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {}
+}
+
+export function safeSessionRemove(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {}
 }
 
 export async function api<T = Data>(
@@ -39,12 +83,10 @@ export async function api<T = Data>(
   if (!response.ok) {
     const detail = data.detail ?? data.message;
     throw new ApiError(
-      typeof detail === "string"
-        ? detail
-        : (detail?.message ??
-            detail?.code ??
-            "请求失败（" + response.status + "）"),
-      detail?.code ?? data.code,
+      formatApiDetail(detail) ?? "请求失败（" + response.status + "）",
+      (detail && typeof detail === "object" && !Array.isArray(detail)
+        ? detail.code
+        : undefined) ?? data.code,
     );
   }
   return data;
@@ -55,22 +97,86 @@ export function useLoad(path: string, tick = 0) {
     error: string;
     loading: boolean;
   }>({ data: null, error: "", loading: true });
+  // A poll must never discard the answer it is still waiting for, or a server that is
+  // slower than the polling interval would leave the page empty forever.
+  const job = useRef<{
+    seq: number;
+    path: string;
+    busy: boolean;
+    again: boolean;
+    mounted: boolean;
+    controller: AbortController | null;
+  }>({ seq: 0, path: "", busy: false, again: false, mounted: false, controller: null });
   useEffect(() => {
-    let active = true;
+    job.current.mounted = true;
+    return () => {
+      job.current.mounted = false;
+      job.current.seq++;
+      job.current.controller?.abort();
+      job.current.controller = null;
+      job.current.path = "";
+    };
+  }, []);
+  useEffect(() => {
+    const current = job.current;
     if (!path) {
+      current.seq++;
+      current.controller?.abort();
+      current.controller = null;
+      current.path = "";
+      current.busy = false;
+      current.again = false;
       setResult({ data: null, error: "", loading: false });
       return;
     }
-    setResult((old) => ({ ...old, loading: true, error: "" }));
-    api(path)
-      .then((data) => active && setResult({ data, error: "", loading: false }))
-      .catch(
-        (e) =>
-          active && setResult({ data: null, error: e.message, loading: false }),
-      );
-    return () => {
-      active = false;
+    const refreshing = current.path === path;
+    if (refreshing && current.busy) {
+      current.again = true;
+      return;
+    }
+    if (!refreshing) {
+      current.controller?.abort();
+      current.controller = null;
+      current.busy = false;
+      current.again = false;
+    }
+    current.path = path;
+    setResult((old) =>
+      refreshing
+        ? { ...old, loading: true, error: old.error }
+        : { data: null, error: "", loading: true },
+    );
+    let loaded = false;
+    const read = () => {
+      const id = ++current.seq;
+      const controller = new AbortController();
+      current.controller = controller;
+      current.busy = true;
+      current.again = false;
+      const mine = () => current.mounted && current.seq === id;
+      api(path, "GET", undefined, controller.signal)
+        .then((data) => {
+          if (mine()) setResult({ data, error: "", loading: false });
+        })
+        .catch((e) => {
+          if (!mine() || controller.signal.aborted) return;
+          // Keep what is on screen when a refresh fails: forms and search results in
+          // the page would otherwise be lost to a single dropped request.
+          setResult((old) => ({
+            data: refreshing || loaded ? old.data : null,
+            error: e.message,
+            loading: false,
+          }));
+        })
+        .finally(() => {
+          if (!mine()) return;
+          loaded = true;
+          current.busy = false;
+          current.controller = null;
+          if (current.again) read();
+        });
     };
+    read();
   }, [path, tick]);
   return result;
 }
@@ -94,15 +200,68 @@ export function useAction() {
     },
   };
 }
-export function Notice({ children }: { children: React.ReactNode }) {
+export type Tone = "info" | "ok" | "warn" | "error";
+export function Notice({
+  children,
+  tone = "info",
+}: {
+  children: React.ReactNode;
+  tone?: Tone;
+}) {
   return children ? (
-    <div className="notice" role="status">
+    <div className={"notice notice-" + tone} role="status">
       {children}
     </div>
   ) : null;
 }
 export function Empty({ children }: { children: React.ReactNode }) {
   return <div className="empty">{children}</div>;
+}
+export function Pill({
+  tone = "muted",
+  children,
+}: {
+  tone?: Tone | "muted";
+  children: React.ReactNode;
+}) {
+  return <span className={"pill pill-" + tone}>{children}</span>;
+}
+
+/* One tick per episode, so a gap shows which episode is missing and not only how many. */
+export function EpisodeMeter({
+  label,
+  cells,
+  done,
+  total,
+}: {
+  label: string;
+  cells: { ok: boolean; note: string }[];
+  done: number;
+  total: number;
+}) {
+  const ticks = cells.length > 1 && cells.length <= 64;
+  return (
+    <div className={"meter" + (total > 0 && done >= total ? " is-full" : "")}>
+      <div className="meter-head">
+        <span>{label}</span>
+        <b>
+          {done}
+          <i> / {total}</i>
+        </b>
+      </div>
+      <div className="meter-track" aria-hidden="true">
+        {ticks ? (
+          cells.map((cell, i) => (
+            <i key={i} className={cell.ok ? "on" : ""} title={cell.note} />
+          ))
+        ) : (
+          <i className="bar">
+            <i style={{ width: (total ? (done / total) * 100 : 0) + "%" }} />
+          </i>
+        )}
+      </div>
+    </div>
+  );
 }
 export function go(path: string) {
   location.hash = path;
@@ -135,12 +294,35 @@ export function Frame({
   return (
     <div className="pagehead">
       <div>
-        {tag && <div className="overline">{tag}</div>}
         <h1>{title}</h1>
+        {tag && <div className="pagehead-tag">{tag}</div>}
       </div>
       {children}
     </div>
   );
+}
+export function Back({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <button className="back" onClick={() => go(href)}>
+      <Icon name="left" size={16} />
+      {children}
+    </button>
+  );
+}
+/* The cover, blurred behind a header, so each work brings its own colour to the page. */
+export function Backdrop({ src, fallback }: { src?: string; fallback?: string }) {
+  const [failed, setFailed] = useState<string[]>([]);
+  useEffect(() => setFailed((urls) => (urls.length ? [] : urls)), [src, fallback]);
+  const image = [src, fallback].find((url) => url && !failed.includes(url));
+  return image ? (
+    <div className="backdrop" aria-hidden="true">
+      <img
+        src={image}
+        alt=""
+        onError={() => setFailed((urls) => [...urls, image])}
+      />
+    </div>
+  ) : null;
 }
 export function Cover({ src, fallback, alt }: { src?: string; fallback?: string; alt: string }) {
   const [failed, setFailed] = useState<string[]>([]);
