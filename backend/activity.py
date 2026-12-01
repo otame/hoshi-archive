@@ -17,7 +17,8 @@ LABELS = {
     "deleted": "删除下载单",
     "progress": "处理进度",
     "local_subtitles": "发现已有简中字幕",
-    "cleanup": "清理下载附件",
+    "fonts": "收集字体",
+    "cleanup": "清理下载源文件",
     "source_cleanup": "清理下载源文件",
     "transfer": "下载器状态",
     "issue": "下载单待处理",
@@ -131,13 +132,6 @@ def log_changes(log, run, cid, old, new):
             cid,
             "source_cleanup",
             f"已停止做种并清理 {cleanup['files']} 个下载源文件",
-        )
-    if new.get("removed_collectibles", 0) > old.get("removed_collectibles", 0):
-        log(
-            run,
-            cid,
-            "cleanup",
-            f"已从下载目录清理 {new['removed_collectibles']} 个扫图、音频等收藏附件",
         )
     previous_subs = {r["key"] for r in old.get("rows", []) if r.get("local_simplified")}
     present_subs = {r["key"] for r in new.get("rows", []) if r.get("local_simplified")}

@@ -1,5 +1,6 @@
 """Shared normalization, persistence and bounded HTTP reads for catalog adapters."""
 
+import http.client
 import json
 import re
 import sqlite3
@@ -7,11 +8,41 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.parse import urlencode, urlsplit
+from urllib.request import (
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+    urlopen,
+)
 
 from ..sqlite_schema import ensure_schema
 from ..settings import PROXY_HOSTS, proxy_address
+
+_ORIG_BUILD_OPENER = build_opener
+_ORIG_URLOPEN = urlopen
+
+
+def _origin(url):
+    parsed = urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+class _SafeAuthRedirectHandler(HTTPRedirectHandler):
+    """Strip Authorization headers when a redirect crosses origins."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _origin(newurl) != _origin(req.full_url):
+            for store in (redirected.headers, redirected.unredirected_hdrs):
+                for key in list(store):
+                    if key.lower() == "authorization":
+                        store.pop(key, None)
+        return redirected
 
 
 class CatalogError(ValueError):
@@ -49,6 +80,7 @@ def read_url(
     open_request = urlopen
     routing = config or {}
     service = PROXY_HOSTS.get(request.host)
+    proxy_handler = None
     if request.type == "https" and service:
         address = (
             proxy_address(routing)
@@ -56,9 +88,20 @@ def read_url(
             else ""
         )
         if address:
-            open_request = build_opener(ProxyHandler({"https": address})).open
-        elif routing.get("proxy_mode") in {"off", "custom"}:
-            open_request = build_opener(ProxyHandler({})).open
+            proxy_handler = ProxyHandler({"https": address})
+        elif routing.get("proxy_mode") in {"off", "custom"} or (
+            config is not None and routing.get("proxy_mode", "inherit") == "inherit"
+        ):
+            proxy_handler = ProxyHandler({})
+    elif request.type == "https" and config is not None and routing.get("proxy_mode") == "off":
+        proxy_handler = ProxyHandler({})
+    if build_opener is _ORIG_BUILD_OPENER and urlopen is _ORIG_URLOPEN:
+        handlers = [_SafeAuthRedirectHandler()]
+        if proxy_handler is not None:
+            handlers.append(proxy_handler)
+        open_request = build_opener(*handlers).open
+    elif proxy_handler is not None:
+        open_request = build_opener(proxy_handler).open
     try:
         with open_request(request, timeout=timeout) as response:
             result = response.read(limit + 1)
@@ -72,7 +115,7 @@ def read_url(
         raise CatalogError(
             msg, exc.code if exc.code in (401, 403, 404, 429) else 502
         ) from None
-    except (OSError, URLError, TimeoutError):
+    except (OSError, URLError, TimeoutError, http.client.HTTPException):
         raise CatalogError("无法连接上游数据源，请检查连接后重试", 503) from None
     if len(result) > limit:
         raise CatalogError("上游响应超过大小限制", 502)

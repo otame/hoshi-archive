@@ -82,6 +82,7 @@ def setup(tmp_path, monkeypatch):
             "download_root": str(dl),
             "tv_root": str(tmp_path / "tv"),
             "movie_root": str(tmp_path / "movies"),
+            "font_root": str(tmp_path / "fonts"),
         }
     )
 
@@ -169,7 +170,7 @@ def test_protects_sources_if_ownership_or_publication_is_unverified(setup, case)
     _lib, root, qb, add, refresh = setup
     cid, _tid = add()
     if case == "unowned":
-        qb.jobs[0].update(tags="external", isPrivate=False)
+        qb.jobs[0].update(tags="external", private=False)
     elif case == "overlap":
         qb.jobs.append(
             {**qb.jobs[0], "hash": "bb" * 20, "content_path": str(root / "Scans")}

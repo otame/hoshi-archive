@@ -32,27 +32,19 @@ def import_release(root, manifest, read_asset):
     ):
         raise CatalogError("对照表版本不受支持", 502)
     buckets = {}
-    for filename, field in (
-        ("subjects.json", "subjects"),
-        ("episodes.json", "episodes"),
-    ):
-        raw = read_asset(version, filename)
-        expected = (manifest.get("files", {}).get(filename) or {}).get("sha256")
-        if hashlib.sha256(raw).hexdigest() != expected:
-            raise CatalogError("对照表校验失败，保留原版本", 502)
-        doc = json.loads(raw)
-        if doc.get("schemaVersion") != 1 or not isinstance(doc.get(field), list):
-            raise CatalogError("对照表格式不受支持", 502)
-        for row in doc[field]:
-            sid = int(numeric_id(row["bangumiId"]))
-            value = buckets.setdefault(sid, {"targets": [], "episodes": []})
-            if field == "subjects":
-                value["targets"] = row["targets"]
-            else:
-                value["episodes"].append(
-                    {"id": row["bangumiEpisodeId"], "targets": row["targets"]}
-                )
-        del raw, doc
+    filename, field = "subjects.json", "subjects"
+    raw = read_asset(version, filename)
+    expected = (manifest.get("files", {}).get(filename) or {}).get("sha256")
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise CatalogError("对照表校验失败，保留原版本", 502)
+    doc = json.loads(raw)
+    if doc.get("schemaVersion") != 1 or not isinstance(doc.get(field), list):
+        raise CatalogError("对照表格式不受支持", 502)
+    for row in doc[field]:
+        sid = int(numeric_id(row["bangumiId"]))
+        value = buckets.setdefault(sid, {"targets": [], "episodes": []})
+        value["targets"] = row["targets"]
+    del raw, doc
     if not buckets:
         raise CatalogError("对照表为空", 502)
     with db_at(root) as con:
@@ -67,7 +59,7 @@ def import_release(root, manifest, read_asset):
         )
 
 
-def _update_background(root):
+def _update_background(root, config=None):
     with db_at(root) as con:
         row = con.execute("SELECT * FROM mapping_version WHERE id=1").fetchone()
     if row and time.time() - row["refreshed"] < 86400:
@@ -81,7 +73,9 @@ def _update_background(root):
 
     def update():
         try:
-            manifest = http_json(_release + "/latest/download/manifest.json")
+            manifest = http_json(
+                _release + "/latest/download/manifest.json", config=config
+            )
             if row and manifest.get("sourceCommit") == row["version"]:
                 with db_at(root) as con:
                     con.execute(
@@ -96,6 +90,7 @@ def _update_background(root):
                         f"{_release}/download/data-{version}/{name}",
                         limit=128 * 1024 * 1024,
                         timeout=40,
+                        config=config,
                     ),
                 )
         except (CatalogError, KeyError, TypeError, ValueError):
@@ -111,7 +106,7 @@ def _update_background(root):
 def _community(root, config, subject):
     if namespace(config) == "demo":
         return {"targets": fixtures.fixture_map(subject), "episodes": []}, "demo-1"
-    _update_background(root)
+    _update_background(root, config)
     with db_at(root) as con:
         row = con.execute(
             "SELECT payload FROM community WHERE subject=?", (subject["subject_id"],)
@@ -166,8 +161,18 @@ def _mapped_work(config, subject, provider, kind, tmdb_id, order, declared, vers
     evidence = ["社区对照 " + str(version or "待同步")]
     if provider == "tvdb" and namespace(config) != "demo" and kind == "tv":
         keys, exact = _verified_tvdb_scope(config, tmdb_id, declared, episodes)
+        selected = [e for e in episodes if e["key"] in keys]
+        year_day = subject["date"]
+        first = min((e["date"] for e in selected if e["date"]), default="")
+        identity = bool(
+            subject.get("episode_count")
+            and len(selected) == subject["episode_count"]
+            and len(year_day) == 10
+            and first == year_day
+        )
+        exact = exact and identity and bool(keys)
         evidence.append(
-            "逐集 TVDB 外部 ID 与所选集序一致"
+            "逐集 TVDB 外部 ID 与发行范围均已核实"
             if exact
             else "仅能核实系列或部分集数；所选 TVDB 集序的集段需单独确认"
         )
@@ -391,7 +396,7 @@ def choices(
         )
     if locked and not q and not source_id:
         if namespace(config) == "live":
-            _update_background(root)
+            _update_background(root, config)
         return _response(subj, locked, None)
     payload, version = _community(root, config, subj)
     by_target = defaultdict(list)
@@ -493,10 +498,11 @@ def decide(root, config, subject_id, provider, kind, source_id, order, keys, act
     work = metadata.get_work(config, provider, kind, source_id)
     episodes = metadata.get_episodes(config, provider, kind, source_id, order)
     keys = sorted(set(keys))
-    if action == "confirm" and not keys:
-        raise CatalogError("请选择收藏范围")
-    if not set(keys) <= {e["key"] for e in episodes}:
-        raise CatalogError("目标集号不在所选集序中", 409)
+    if action == "confirm":
+        if not keys:
+            raise CatalogError("请选择收藏范围")
+        if not set(keys) <= {e["key"] for e in episodes}:
+            raise CatalogError("目标集号不在所选集序中", 409)
     prefix = (namespace(config), subject_id, provider, order)
     with db_at(root) as con:
         if action == "confirm":

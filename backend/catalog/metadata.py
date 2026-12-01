@@ -152,11 +152,14 @@ def metadata_row(provider, kind, raw):
         title = raw.get("title") or raw.get("name") or ""
         original = raw.get("original_title") or raw.get("original_name") or title
         published = raw.get("release_date") or raw.get("first_air_date") or ""
-        alternatives = (raw.get("alternative_titles") or {}).get(
-            "titles" if kind == "movie" else "results", []
+        alternatives = (
+            (raw.get("alternative_titles") or {}).get(
+                "titles" if kind == "movie" else "results"
+            )
+            or []
         )
-        aliases = [e.get("title", "") for e in alternatives]
-        translations = (raw.get("translations") or {}).get("translations", [])
+        aliases = [e.get("title", "") for e in alternatives if isinstance(e, dict)]
+        translations = (raw.get("translations") or {}).get("translations") or []
         for translation in translations:
             if translation.get("iso_639_1") == "en":
                 data = translation.get("data") or {}
@@ -218,14 +221,20 @@ def metadata_row(provider, kind, raw):
         published = (
             raw.get("firstAired")
             or raw.get("first_air_time")
-            or raw.get("year")
             or raw.get("releaseDate")
             or ""
         )
         if not published and raw.get("releases"):
             published = min(
-                (r["date"] for r in raw["releases"] if r.get("date")), default=""
+                (
+                    r["date"]
+                    for r in (raw.get("releases") or [])
+                    if isinstance(r, dict) and r.get("date")
+                ),
+                default="",
             )
+        if not published:
+            published = raw.get("year") or ""
         aliases = [
             a.get("name", "") if isinstance(a, dict) else a
             for a in (raw.get("aliases") or [])
@@ -243,7 +252,9 @@ def metadata_row(provider, kind, raw):
         poster = artwork[0] if artwork else None
         fallback = artwork[1] if len(artwork) > 1 else None
         ids = {}
-        for external in raw.get("remoteIds", []):
+        for external in raw.get("remoteIds") or []:
+            if not isinstance(external, dict) or not external.get("id"):
+                continue
             source = (external.get("sourceName") or "").lower()
             if (
                 "imdb" in source
@@ -253,8 +264,8 @@ def metadata_row(provider, kind, raw):
                 ids["imdb" if "imdb" in source else "tmdb"] = str(external["id"])
         types = {
             str((s.get("type") or {}).get("type", "")).lower()
-            for s in raw.get("seasons", [])
-            if isinstance(s.get("type"), dict)
+            for s in (raw.get("seasons") or [])
+            if isinstance(s, dict) and isinstance(s.get("type"), dict)
         }
         orders = ["aired"] + (["dvd"] if "dvd" in types else [])
     published = str(published)
@@ -312,7 +323,7 @@ def search_page(config, provider, query, kind=None, year=None, page=1):
         items = fixtures.find_works(provider, query, kind, year) if page == 1 else []
         return {"items": items, "has_more": False, "page": page}
     kinds = [kind] if kind else ["tv", "movie"]
-    if query.isascii() and query.isdigit():
+    if re.fullmatch(r"[1-9][0-9]{0,14}", query):
         if page != 1:
             return {"items": [], "has_more": False, "page": page}
         found = []
@@ -333,7 +344,7 @@ def search_page(config, provider, query, kind=None, year=None, page=1):
                 response = tmdb(
                     config, f"/search/{k}", query=query, page=page, **{key: year}
                 )
-                rows = response["results"]
+                rows = response.get("results") or []
                 more = more or page < min(response.get("total_pages", 0), 500)
             else:
                 response = tvdb(
@@ -345,7 +356,7 @@ def search_page(config, provider, query, kind=None, year=None, page=1):
                     offset=(page - 1) * 20,
                     limit=20,
                 )
-                rows = response["data"]
+                rows = response.get("data") or []
                 links = response.get("links") or {}
                 more = more or (
                     bool(links.get("next")) if "next" in links else len(rows) == 20
@@ -396,11 +407,13 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
     def fetch():
         result = []
         if provider == "tmdb":
-            seasons = tmdb(config, f"/tv/{source_id}").get("seasons", [])
+            seasons = tmdb(config, f"/tv/{source_id}").get("seasons") or []
 
             def load(season):
                 num = int(season["season_number"])
-                rows = tmdb(config, f"/tv/{source_id}/season/{num}").get("episodes", [])
+                rows = (
+                    tmdb(config, f"/tv/{source_id}/season/{num}").get("episodes") or []
+                )
                 return [
                     episode_row(
                         num,
@@ -421,13 +434,15 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
                 raise CatalogError("该剧未提供所选 TVDB 集序", 409)
             page = 0
             previous = set()
-            while True:
+            while page < 200:
                 response = tvdb(
                     config, f"/series/{source_id}/episodes/{season_type}", page=page
                 )
                 rows = (response.get("data") or {}).get("episodes") or []
+                if not rows:
+                    break
                 page_key = tuple(e["id"] for e in rows)
-                if page_key in previous and rows:
+                if page_key in previous:
                     raise CatalogError("TVDB 重复返回相同页，集表未完成", 502)
                 previous.add(page_key)
                 for e in rows:

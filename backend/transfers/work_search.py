@@ -54,6 +54,20 @@ def download(library, sid, body):
         raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
     selected = search_owner(library, config, owner)
     scope_id = selected.pop("id")
+    if "policy" in body and body["policy"] is not None:
+        options = body["policy"]
+        if not isinstance(options, dict) or any(
+            not isinstance(v, bool) for v in options.values()
+        ):
+            raise TransferError("INVALID_INPUT", "下载偏好需要布尔值", 422)
+        selected = {
+            **selected,
+            "policy": {
+                **selected["policy"],
+                **options,
+                "season_pack": selected["work"]["kind"] == "tv",
+            },
+        }
     if selected["work"]["kind"] == "tv" and not selected["policy"].get("season_pack"):
         # Earlier drafts, unlike existing orders, have not yet been confirmed for download.
         selected = resolve(

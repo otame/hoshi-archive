@@ -36,14 +36,16 @@ class Storage:
             command.upgrade(config, "head")
 
     @contextmanager
-    def tx(self):
+    def tx(self, *, immediate=True):
         with self.engine.begin() as conn:
+            if immediate:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
             yield conn.exec_driver_sql
 
     def one(self, sql, args=()):
-        with self.tx() as run:
-            return run(sql, args).mappings().first()
+        with self.engine.connect() as conn:
+            return conn.exec_driver_sql(sql, args).mappings().first()
 
     def all(self, sql, args=()):
-        with self.tx() as run:
-            return run(sql, args).mappings().all()
+        with self.engine.connect() as conn:
+            return conn.exec_driver_sql(sql, args).mappings().all()

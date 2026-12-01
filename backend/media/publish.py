@@ -1,12 +1,27 @@
 """Publish verified sidecars before videos, without overwriting any existing entry."""
 
 import errno
+import json
 import os
 import shutil
-from functools import lru_cache
+import sqlite3
+import threading
+import time
+import unicodedata
+from collections import OrderedDict
+from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .core import VIDEO_SUFFIXES, MediaError, confined, digest, stamp, token
+from .core import (
+    VIDEO_SUFFIXES,
+    MediaError,
+    confined,
+    digest,
+    stamp,
+    stamp_tokens,
+    token,
+)
+from .library_roots import ensure_root
 from .subtitles import database
 
 
@@ -31,9 +46,33 @@ def library_root(config, collection):
     return Path(raw).resolve()
 
 
-@lru_cache(maxsize=256)
-def _digest(path, identity):
-    return digest(path)
+# Keyed by resolved path plus stat identity so filesystems without unique inodes
+# (exFAT, FAT32, some SMB/FUSE shares) can never collide across distinct files.
+_digests = OrderedDict()
+_digests_lock = threading.Lock()
+
+
+def _digest(path):
+    resolved = str(Path(path).resolve())
+    st = path.stat()
+    key = (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    with _digests_lock:
+        if key in _digests:
+            _digests.move_to_end(key)
+            return _digests[key]
+    value = digest(path)
+    st_after = path.stat()
+    if (st_after.st_dev, st_after.st_ino, st_after.st_size, st_after.st_mtime_ns) == (
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+    ):
+        with _digests_lock:
+            _digests[key] = value
+            while len(_digests) > 8192:
+                _digests.popitem(last=False)
+    return value
 
 
 def same_content(src, dest):
@@ -42,18 +81,19 @@ def same_content(src, dest):
             return False
         if src.samefile(dest):
             return True
-        origin, target = tuple(stamp(src)), tuple(stamp(dest))
-        return origin[2] == target[2] and _digest(str(src), origin) == _digest(
-            str(dest), target
+        return src.stat().st_size == dest.stat().st_size and _digest(src) == _digest(
+            dest
         )
     except FileNotFoundError:
         return False
 
 
 def _path_key(path):
-    import unicodedata
-
     return unicodedata.normalize("NFC", str(path.resolve())).casefold()
+
+
+def _folded(name):
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _validate_destination(dst, root):
@@ -63,12 +103,21 @@ def _validate_destination(dst, root):
     for part in relative.parts:
         path = directory / part
         if directory.is_dir():
-            for existing in directory.iterdir():
-                if existing.name != part and _path_key(existing) == _path_key(path):
-                    raise MediaError(
-                        "TARGET_CONFLICT",
-                        "目标路径与已有文件发生大小写或字符规范化冲突",
-                    )
+            # Compare names first. Resolving every sibling of a large library for each
+            # file would mean thousands of lookups on a network share.
+            wanted = _folded(part)
+            with os.scandir(directory) as siblings:
+                for existing in siblings:
+                    if existing.name == part:
+                        continue
+                    if _folded(existing.name) == wanted or (
+                        existing.is_symlink()
+                        and _path_key(directory / existing.name) == _path_key(path)
+                    ):
+                        raise MediaError(
+                            "TARGET_CONFLICT",
+                            "目标路径与已有文件发生大小写或字符规范化冲突",
+                        )
         if path.is_symlink():
             raise MediaError("PATH_ESCAPE", "目标路径包含符号链接")
         directory = path
@@ -89,43 +138,179 @@ def staging_directory(dst, root, config, required):
     return staging
 
 
-def _stage_copy(src, dst, root, config):
-    staging = staging_directory(dst, root, config, src.stat().st_size)
-    # A stable private part file allows reclamation and retry after interruption.
-    tmp = staging / (token(str(dst)) + ".part")
-    if tmp.is_symlink():
-        raise MediaError("PATH_ESCAPE", "暂存路径含有符号链接")
-    try:
-        if not same_content(src, tmp):
-            if tmp.exists():
-                tmp.unlink()
-            with tmp.open("xb") as out, src.open("rb") as source:
-                shutil.copyfileobj(source, out, 1024 * 1024)
-                out.flush()
-                os.fsync(out.fileno())
-        if not same_content(src, tmp):
-            raise MediaError("COPY_VERIFY", "复制后校验失败")
-        if os.name == "nt":
-            os.rename(tmp, dst)  # fails if another writer already published dst
-        else:
-            import ctypes
+_local_copy_locks = {}
+_local_copy_guard = threading.Lock()
 
-            libc = ctypes.CDLL(None, use_errno=True)
-            rename = getattr(libc, "renameat2", None)
-            if (
-                rename
-                and rename(-100, os.fsencode(tmp), -100, os.fsencode(dst), 1) == 0
-            ):
-                return
-            err = ctypes.get_errno()
-            if rename and err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
-                raise OSError(err, os.strerror(err), str(dst))
-            os.link(tmp, dst)
+
+def _local_lock(staging):
+    key = _path_key(staging)
+    with _local_copy_guard:
+        lock = _local_copy_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _local_copy_locks[key] = lock
+        return lock
+
+
+@contextmanager
+def _copy_lock(staging, timeout=120):
+    """Serialize copies into one library, across threads and processes."""
+    lock = staging / "copy.lock"
+    if lock.is_symlink():
+        raise MediaError("PATH_ESCAPE", "暂存路径含有符号链接")
+    mem_lock = _local_lock(staging)
+    if not mem_lock.acquire(timeout=timeout):
+        raise MediaError("COPY_BUSY", "目标库复制锁等待超时，请稍后重试")
+    try:
+        with lock.open("a+b") as stream:
+            deadline = time.monotonic() + timeout
+            os_locked = False
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        stream.seek(0)
+                        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    os_locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (
+                        getattr(errno, "ENOLCK", -1),
+                        errno.EOPNOTSUPP,
+                        errno.EINVAL,
+                        errno.ENOSYS,
+                    ):
+                        # Filesystems without advisory file locks (e.g. lockless NFSv3/SMB)
+                        # still stay serialized within this process via `mem_lock`.
+                        break
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise MediaError("COPY_BUSY", "目标库复制锁等待超时，请稍后重试") from None
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                if os_locked and os.name == "nt":
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
     finally:
-        tmp.unlink(missing_ok=True)
+        mem_lock.release()
+
+
+def _rename_new(tmp, dst):
+    """Rename without ever replacing a file that another writer published."""
+    if os.name == "nt":
+        os.rename(tmp, dst)
+        return
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    if rename and rename(-100, os.fsencode(tmp), -100, os.fsencode(dst), 1) == 0:
+        return
+    err = ctypes.get_errno()
+    if rename and err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+        raise OSError(err, os.strerror(err), str(dst))
+    try:
+        os.link(tmp, dst)
+    except OSError as exc:
+        if exc.errno not in (
+            errno.EOPNOTSUPP,
+            errno.EINVAL,
+            errno.ENOSYS,
+            errno.EPERM,
+            errno.EACCES,
+        ):
+            raise
+        if dst.exists() or dst.is_symlink():
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst)) from exc
+        os.rename(tmp, dst)
+
+
+def _check_target(src, dst, root, expected):
+    if stamp(src) != expected:
+        raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
+    _validate_destination(dst, root)
+    if dst.exists() and not same_content(src, dst):
+        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+
+
+def _record_write(db, src, dst, expected):
+    if stamp(src) != expected or not same_content(src, dst):
+        raise MediaError("STALE_PLAN", "文件已改变，请重新预览")
+    # Record the published destination's own stamp so layout migration stays
+    # verifiable even after cross-volume copy sources have been retired.
+    db.execute(
+        "UPDATE writes SET phase='done', source=?, identity=? WHERE dest=?",
+        (str(src), token(stamp(dst)), _path_key(dst)),
+    )
+
+
+def _link(src, dst, mode):
+    """Publish by hard link. False means that this location needs a copy instead."""
+    try:
+        os.link(src, dst)
+        return True
+    except OSError as err:
+        if err.errno not in (
+            errno.EXDEV,
+            errno.ENOTSUP,
+            errno.EOPNOTSUPP,
+            errno.EPERM,
+            errno.EACCES,
+        ):
+            raise
+        if mode == "hardlink":
+            raise MediaError(
+                "HARDLINK_UNAVAILABLE", "该位置不支持硬链接，已保留做种源文件"
+            ) from err
+        return False
+
+
+def _publish_copy(data_dir, config, root, src, dst, expected):
+    staging = staging_directory(dst, root, config, 0)
+    with _copy_lock(staging):
+        _check_target(src, dst, root, expected)
+        # A stable private part file allows reclamation and retry after interruption.
+        tmp = staging / (token(str(dst)) + ".part")
+        if tmp.is_symlink():
+            raise MediaError("PATH_ESCAPE", "暂存路径含有符号链接")
+        try:
+            if not dst.exists():
+                # Reading and verifying can take minutes. No database transaction is
+                # open here, so subtitle uploads and other writes are not blocked.
+                if not same_content(src, tmp):
+                    tmp.unlink(missing_ok=True)
+                    staging_directory(dst, root, config, expected[2])
+                    with tmp.open("xb") as out, src.open("rb") as source:
+                        shutil.copyfileobj(source, out, 1024 * 1024)
+                        out.flush()
+                        os.fsync(out.fileno())
+                if not same_content(src, tmp):
+                    raise MediaError("COPY_VERIFY", "复制后校验失败")
+            with database(data_dir) as db:
+                # Keep the final check and the rename serialized between collections.
+                db.execute("BEGIN IMMEDIATE")
+                _check_target(src, dst, root, expected)
+                if not dst.exists():
+                    _rename_new(tmp, dst)
+                _record_write(db, src, dst, expected)
+        except FileExistsError:
+            raise MediaError(
+                "TARGET_CONFLICT", "另一个任务写入了不同的目标文件"
+            ) from None
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def _write(data_dir, config, root, src, dst, expected, mode):
+    _check_target(src, dst, root, expected)
     with database(data_dir) as db:
         db.execute(
             "INSERT OR IGNORE INTO writes VALUES(?,?,?,'prepared')",
@@ -133,49 +318,93 @@ def _write(data_dir, config, root, src, dst, expected, mode):
         )
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
-        if stamp(src) != expected:
-            raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
-        _validate_destination(dst, root)
-        if dst.exists() and not same_content(src, dst):
-            raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
-        # Keep the final check and the write serialized even between collections.
+        # Hashes were cached by the check above, so this transaction stays short.
+        _check_target(src, dst, root, expected)
         if not dst.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
             _validate_destination(dst, root)
             try:
-                if mode == "copy":
-                    _stage_copy(src, dst, root, config)
-                else:
-                    try:
-                        os.link(src, dst)
-                    except OSError as err:
-                        if err.errno == errno.EEXIST:
-                            raise
-                        if err.errno not in (
-                            errno.EXDEV,
-                            errno.ENOTSUP,
-                            errno.EOPNOTSUPP,
-                            errno.EPERM,
-                            errno.EACCES,
-                        ):
-                            raise
-                        if mode == "hardlink":
-                            raise MediaError(
-                                "HARDLINK_UNAVAILABLE",
-                                "该位置不支持硬链接，已保留做种源文件",
-                            ) from err
-                        _stage_copy(src, dst, root, config)
+                published = mode != "copy" and _link(src, dst, mode)
             except FileExistsError:
-                if not same_content(src, dst):
-                    raise MediaError(
-                        "TARGET_CONFLICT", "另一个任务写入了不同的目标文件"
-                    )
-        if stamp(src) != expected or not same_content(src, dst):
-            raise MediaError("STALE_PLAN", "文件已改变，请重新预览")
-        db.execute(
-            "UPDATE writes SET phase='done', source=?, identity=? WHERE dest=?",
-            (str(src), token(expected), _path_key(dst)),
+                _check_target(src, dst, root, expected)
+                published = True
+        else:
+            published = True
+        if published:
+            _record_write(db, src, dst, expected)
+            return
+    _publish_copy(data_dir, config, root, src, dst, expected)
+
+
+def _subtitle_owned_db(db, dst):
+    if not dst.is_file() or dst.is_symlink():
+        return False
+    row = db.execute(
+        "SELECT source, identity, phase FROM writes WHERE dest=?",
+        (_path_key(dst),),
+    ).fetchone()
+    if not row or row["phase"] != "done":
+        return False
+    if row["identity"] in stamp_tokens(dst):
+        return True
+    old_src = Path(row["source"])
+    try:
+        return (
+            old_src.is_file()
+            and row["identity"] in stamp_tokens(old_src)
+            and same_content(old_src, dst)
         )
+    except OSError:
+        return False
+
+
+def subtitle_owned(data_dir, dst):
+    """Whether `dst` is a subtitle previously written by Hoshi Archive and still unmodified."""
+    if not dst.is_file() or dst.is_symlink():
+        return False
+    with database(data_dir) as db:
+        return _subtitle_owned_db(db, dst)
+
+
+def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
+    """Atomically replace a subtitle previously written by Hoshi Archive."""
+    if stamp(src) != expected:
+        raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
+    _validate_destination(dst, root)
+    if same_content(src, dst):
+        with database(data_dir) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _record_write(db, src, dst, expected)
+        return
+    if not subtitle_owned(data_dir, dst):
+        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+    staging = staging_directory(dst, root, config, 0)
+    with _copy_lock(staging):
+        tmp = staging / (token(str(dst)) + ".sub.part")
+        if tmp.is_symlink():
+            raise MediaError("PATH_ESCAPE", "暂存路径含有符号链接")
+        try:
+            tmp.unlink(missing_ok=True)
+            linked = mode != "copy" and _link(src, tmp, mode)
+            if not linked:
+                staging_directory(dst, root, config, expected[2])
+                with tmp.open("xb") as out, src.open("rb") as source:
+                    shutil.copyfileobj(source, out, 1024 * 1024)
+                    out.flush()
+                    os.fsync(out.fileno())
+            if not same_content(src, tmp):
+                raise MediaError("COPY_VERIFY", "复制后校验失败")
+            with database(data_dir) as db:
+                db.execute("BEGIN IMMEDIATE")
+                if stamp(src) != expected:
+                    raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
+                _validate_destination(dst, root)
+                if not _subtitle_owned_db(db, dst):
+                    raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+                os.replace(tmp, dst)
+                _record_write(db, src, dst, expected)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def plan_version(plan):
@@ -193,6 +422,7 @@ def plan_version(plan):
                     f["kind"],
                     f.get("audio"),
                     f.get("prior_video"),
+                    bool(f.get("replace_owned")),
                 ]
                 for f in plan["files"]
             ],
@@ -233,25 +463,69 @@ def _claim_extra(data_dir, operation):
         )
 
 
-def order_allowed(data_dir, root, collection, *, claim=False):
-    work = collection["work"]
-    if work["kind"] != "tv":
-        return
+def _claim_is_stale(data_dir, db, root, identity, ordering):
+    """Whether every order behind this claim was deleted and left no file in the library."""
+    path = Path(data_dir) / "library.sqlite3"
+    if not path.is_file():
+        return False
+    target_root = Path(root).resolve()
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    ) as core_db:
+        rows = core_db.execute(
+            "SELECT id,work,ordering,state,library_root FROM collections"
+        ).fetchall()
+    owners = 0
+    for cid, work, order, state, lib_root in rows:
+        if Path(lib_root).resolve() != target_root:
+            continue
+        work = json.loads(work)
+        if (
+            identity not in _work_identities(work)
+            or work["provider"] + ":" + order != ordering
+        ):
+            continue
+        owners += 1
+        if state != "deleted" or any(
+            Path(r["dest"]).exists()
+            for r in db.execute("SELECT dest FROM published WHERE collection=?", (cid,))
+        ):
+            return False
+    return owners > 0
+
+
+def _work_identities(work):
     identities = {work["provider"] + ":" + str(work["source_id"])}
     ids = work.get("external_ids") or {}
     for key in ("tmdb", "imdb", "tvdb"):
         value = ids.get(key) or ids.get(key + "_id")
         if value:
             identities.add(key + ":" + str(value))
+    return identities
+
+
+def order_allowed(data_dir, root, collection, *, claim=False):
+    work = collection["work"]
+    if work["kind"] != "tv":
+        return
+    identities = _work_identities(work)
     ordering = work["provider"] + ":" + collection["order"]
     with database(data_dir) as db:
-        db.execute("BEGIN IMMEDIATE")
+        if claim:
+            db.execute("BEGIN IMMEDIATE")
         for identity in sorted(identities):
             existing = db.execute(
                 "SELECT ordering FROM orders WHERE library=? AND identity=?",
                 (_path_key(root), identity),
             ).fetchone()
             if existing and existing[0] != ordering:
+                if _claim_is_stale(data_dir, db, root, identity, existing[0]):
+                    if claim:
+                        db.execute(
+                            "DELETE FROM orders WHERE library=? AND identity=?",
+                            (_path_key(root), identity),
+                        )
+                    continue
                 raise MediaError(
                     "ORDER_CONFLICT",
                     "该剧在此 Plex 库已使用另一集序，请使用独立媒体库或核对映射",
@@ -263,7 +537,9 @@ def order_allowed(data_dir, root, collection, *, claim=False):
             )
 
 
-def apply_plan(data_dir, config, collection, plan):
+def apply_plan(data_dir, config, collection, plan, proceed=None):
+    """Publish each group of files. `proceed` is asked before every group, so that pausing
+    or deleting an order takes effect between files instead of after the whole season."""
     from .mux_publish import mux_status, publish_mux
 
     root = library_root(config, collection)
@@ -281,9 +557,12 @@ def apply_plan(data_dir, config, collection, plan):
     result = {"published": [], "ancillary": [], "issues": []}
     if not plan["files"]:
         return result
+    ensure_root(data_dir, root, demo=config.get("mode") == "demo")
     order_allowed(data_dir, root, collection, claim=True)
     mode = config.get("publish_mode", "auto")
     for key in dict.fromkeys(f["key"] for f in plan["files"]):
+        if proceed is not None and not proceed():
+            break
         ops = [f for f in plan["files"] if f["key"] == key]
         try:
             # Refuse a conflict in the video before publishing its subtitles.
@@ -318,7 +597,12 @@ def apply_plan(data_dir, config, collection, plan):
                     with database(data_dir) as db:
                         mux_status(db, str(collection["id"]), src, dst, f["audio"])
                 elif dst.exists() and not same_content(src, dst):
-                    raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+                    if not (
+                        f["kind"] == "subtitle"
+                        and f.get("replace_owned")
+                        and subtitle_owned(data_dir, dst)
+                    ):
+                        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
             if extra := next((f for f in ops if f["kind"] == "extra"), None):
                 _claim_extra(data_dir, extra)
             for f in sorted(ops, key=lambda f: f["kind"] in {"video", "extra"}):
@@ -327,7 +611,20 @@ def apply_plan(data_dir, config, collection, plan):
                 if "audio" in f:
                     publish_mux(data_dir, config, str(collection["id"]), root, roots, f)
                 elif src != dst:
-                    _write(data_dir, config, root, src, dst, f["stamp"], mode)
+                    if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
+                        _replace_owned_subtitle(
+                            data_dir, config, root, src, dst, f["stamp"], mode
+                        )
+                    else:
+                        _write(data_dir, config, root, src, dst, f["stamp"], mode)
+                elif dst.is_file() and not dst.is_symlink():
+                    # Adopt legacy device-numbered write identities on retired files.
+                    current, legacy = stamp_tokens(dst)
+                    with database(data_dir) as db:
+                        db.execute(
+                            "UPDATE writes SET identity=? WHERE dest=? AND identity=?",
+                            (current, _path_key(dst), legacy),
+                        )
             video = next((f for f in ops if f["kind"] == "video"), None)
             if video is None:
                 result["ancillary"].append(key)

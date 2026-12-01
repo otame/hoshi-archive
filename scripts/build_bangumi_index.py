@@ -22,20 +22,20 @@ def _wiki_fields(wiki):
     """Only fields used by to_card or the collection flow are needed from the raw wiki."""
     fields = []
     for match in re.finditer(
-        r"(?m)^\s*\|([^=\n|]+)=([^\n]*)(?:\n((?:\s*\[[^\n]*\]\s*\n?)+))?", wiki
+        r"(?m)^\s*\|([^=\n|]+)=([^\n]*)(?:\n((?:(?:\s*\[[^\n]*\]|\s*)\n?)+))?", wiki
     ):
         name, value, lines = match.groups()
-        if lines and value.strip() == "{":
-            value = [
+        stripped = value.strip()
+        if stripped == "{":
+            entries = [
                 dict(v=v.split("|")[-1].strip())
-                for v in re.findall(r"\[(.*?)\]", lines)
+                for v in re.findall(r"\[(.*?)\]", lines or "")
+                if v.split("|")[-1].strip()
             ]
-        fields.append(
-            {
-                "key": name.strip(),
-                "value": value.strip() if isinstance(value, str) else value,
-            }
-        )
+            value = entries
+        else:
+            value = stripped
+        fields.append({"key": name.strip(), "value": value})
     return fields
 
 

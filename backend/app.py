@@ -20,6 +20,7 @@ from .settings import public_settings
 def create_app(data_dir=None, mode=None, start_worker=True):
     from . import catalog, media, transfers
     from .catalog import scheduler
+    from .media import library_roots
 
     published_bind = os.environ.get("ANIMEBD_BIND")
     mode = mode or os.environ.get("ANIMEBD_MODE", "demo")
@@ -87,11 +88,28 @@ def create_app(data_dir=None, mode=None, start_worker=True):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "mode": mode}
+        worker = library.health()
+        sched = getattr(schedule, "health", lambda: "running")()
+        ok = worker in {"running", "disabled"} and sched in {"running", "disabled"}
+        return JSONResponse(
+            {
+                "status": "ok" if ok else "error",
+                "mode": mode,
+                "worker": worker,
+                "scheduler": sched,
+            },
+            200 if ok else 503,
+        )
 
     @app.get("/healthz", include_in_schema=False)
     def healthz():
-        return {"status": "ok"}
+        sched = getattr(schedule, "health", lambda: "running")()
+        if library.health() in {"running", "disabled"} and sched in {
+            "running",
+            "disabled",
+        }:
+            return {"status": "ok"}
+        return JSONResponse({"status": "error"}, 503)
 
     @app.get("/api/settings")
     def settings():
@@ -148,8 +166,31 @@ def create_app(data_dir=None, mode=None, start_worker=True):
                 return {"ok": ok, "message": "授权有效" if ok else "上游未确认授权"}
             except common.CatalogError as exc:
                 return {"ok": False, "message": str(exc)}
-        if service in ("download_root", "tv_root", "movie_root"):
-            return probe_directory(config[service], writable=service != "download_root")
+        if service in ("download_root", "tv_root", "movie_root", "font_root"):
+            saved_path = library.config().get(service) or ""
+            same_saved = bool(saved_path) and (
+                Path(config[service]).resolve() == Path(saved_path).resolve()
+            )
+            result = probe_directory(
+                config[service],
+                writable=service != "download_root",
+                create=same_saved,
+                demo=mode == "demo",
+            )
+            if result["ok"] and service != "download_root" and same_saved:
+                # Only the folder in use can be accepted again after its marker was lost.
+                accepted = library_roots.reregister(
+                    library.folder,
+                    config[service],
+                    confirmed=body.get("confirm") is True,
+                )
+                if accepted:
+                    if accepted.get("ok"):
+                        with library.store.tx() as run:
+                            run("UPDATE collections SET next_run=0 WHERE cancelled=0")
+                        library.changed.set()
+                    return accepted
+            return result
         raise HTTPException(422, "未知连接")
 
     @app.get("/api/collections")
@@ -334,8 +375,8 @@ def create_app(data_dir=None, mode=None, start_worker=True):
     @app.post("/api/collections/{cid}/subtitle-inputs")
     def subtitles(cid: str, body: dict = Body(...)):
         c = library.collection(cid)
-        if c["cancelled"]:
-            raise HTTPException(409, "下载单已停止跟踪")
+        if c["cancelled"] or c["state"] != "active":
+            raise HTTPException(409, "请先恢复下载单")
         if body.get("forum_season") or body.get("url") or body.get("attachment_url") or (
             isinstance(body.get("filename"), str) and Path(body["filename"]).suffix.lower() in {".zip", ".7z", ".rar"}
         ):
@@ -343,20 +384,27 @@ def create_app(data_dir=None, mode=None, start_worker=True):
         if body.get("renew_candidate_id"):
             result = media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
         elif body.get("search_forum"):
-            result = media.search_forum(
-                library.folder, c, max(1, int(body.get("page", 1)))
-            )
+            raw_page = body.get("page", 1)
+            if isinstance(raw_page, bool):
+                raise HTTPException(422, "页码格式无效")
+            try:
+                page = max(1, int(raw_page))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "页码格式无效") from None
+            with media.network.online_routes(library.config()):
+                result = media.search_forum(library.folder, c, page)
         else:
             content = body.get("content_base64", "")
+            filename = body.get("filename", "")
+            if not isinstance(filename, str) or not filename:
+                raise HTTPException(422, "字幕文件名无效")
             if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
                 raise HTTPException(413, "单次上传上限为 36 MiB")
             try:
                 raw = base64.b64decode(content, validate=True)
             except (ValueError, binascii.Error):
                 raise HTTPException(422, "字幕内容编码无效")
-            result = media.import_subtitles(
-                library.folder, c, body.get("filename", ""), raw
-            )
+            result = media.import_subtitles(library.folder, c, filename, raw)
         library.wake(cid)
         return result
 

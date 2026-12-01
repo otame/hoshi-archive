@@ -9,7 +9,15 @@ import unicodedata
 from pathlib import Path
 
 from ..bd_structure import seasons_in
-from .core import VIDEO_SUFFIXES, MediaError, plex_path, stamp, token
+from .core import (
+    VIDEO_SUFFIXES,
+    MediaError,
+    plex_path,
+    same_stamp,
+    stamp,
+    stamp_tokens,
+    token,
+)
 from .publish import (
     _path_key,
     _validate_destination,
@@ -408,17 +416,33 @@ def _extra_targets(extra_videos, other_files):
     return moves
 
 
-def _verify_old(old, row, historical=None):
+def _proof_matches(db, cid, old, signature):
+    for (raw,) in db.execute(
+        "SELECT result FROM requests WHERE collection=? AND id LIKE 'source-proof:%'",
+        (cid,),
+    ):
+        try:
+            proof = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(proof, dict):
+            expected = (proof.get("outputs") or {}).get(str(old))
+            if expected and same_stamp(signature, expected):
+                return True
+    return False
+
+
+def _verify_old(old, row, historical=None, *, db=None, cid=None):
     if not old.is_file() or old.is_symlink():
         _conflict(old, "已登记文件不存在或已被替换")
     signature = stamp(old)
-    if historical is not None and signature != historical:
+    if historical is not None and not same_stamp(signature, historical):
         _conflict(old, "特典已与上次迁移记录的文件身份不同")
-    if signature != historical and token(signature) != row["identity"]:
+    if historical is None and row["identity"] not in stamp_tokens(old):
         src = Path(row["source"])
-        if (
+        if not (db is not None and cid and _proof_matches(db, cid, old, signature)) and (
             not src.is_file()
-            or token(stamp(src)) != row["identity"]
+            or row["identity"] not in stamp_tokens(src)
             or not same_content(src, old)
         ):
             _conflict(old, "无法用记录的源文件指纹核实旧文件")
@@ -428,7 +452,9 @@ def _verify_old(old, row, historical=None):
 def _checked(root, origin, target, signature, *, resume):
     for path in (origin, target):
         _validate_destination(path, root)
-        if path.exists() and (not path.is_file() or stamp(path) != signature):
+        if path.exists() and (
+            not path.is_file() or not same_stamp(stamp(path), signature)
+        ):
             _conflict(path, "目标已有其他内容或文件身份已变化")
     if not origin.exists() and not target.exists():
         _conflict(origin, "两个位置都缺少已登记文件")
@@ -463,7 +489,57 @@ def _new_name(origin, target):
             raise
         if rc:
             err = ctypes.get_errno()
+            if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                # Fallback for filesystems without hard links or renameat2 (e.g. SMB/exFAT).
+                if target.exists() or target.is_symlink():
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+                os.rename(origin, target)
+                return
             raise OSError(err, os.strerror(err), str(target)) from exc
+
+
+def _relocate_proofs(db, mapping):
+    if not mapping:
+        return
+    rows = db.execute(
+        "SELECT collection,id,result FROM requests WHERE id LIKE 'source-proof:%'"
+    ).fetchall()
+    for row in rows:
+        try:
+            proof = json.loads(row["result"])
+        except ValueError:
+            continue
+        if not isinstance(proof, dict):
+            continue
+        changed = False
+        outputs = proof.get("outputs")
+        if isinstance(outputs, dict):
+            updated_outputs = {}
+            for k, v in outputs.items():
+                nk = mapping.get(k, k)
+                if nk != k:
+                    changed = True
+                updated_outputs[nk] = v
+            proof["outputs"] = updated_outputs
+        dests = proof.get("destinations")
+        if isinstance(dests, dict):
+            for src_key, dst_list in list(dests.items()):
+                if isinstance(dst_list, list):
+                    updated_list = [mapping.get(d, d) for d in dst_list]
+                    if updated_list != dst_list:
+                        changed = True
+                        dests[src_key] = updated_list
+        extras = proof.get("extras")
+        if isinstance(extras, list):
+            for item in extras:
+                if isinstance(item, dict) and item.get("destination") in mapping:
+                    item["destination"] = mapping[item["destination"]]
+                    changed = True
+        if changed:
+            db.execute(
+                "UPDATE requests SET result=? WHERE collection=? AND id=?",
+                (json.dumps(proof, ensure_ascii=False), row["collection"], row["id"]),
+            )
 
 
 def _move(db, root, rows, *, reverse):
@@ -480,12 +556,14 @@ def _move(db, root, rows, *, reverse):
             target.parent.mkdir(parents=True, exist_ok=True)
             _checked(root, origin, target, sig, resume=True)
             _new_name(origin, target)
+    relocated = {}
     for origin, target, sig in moves:
         _checked(root, origin, target, sig, resume=True)
         if not target.is_file():
             _conflict(target, "新名称未创建")
         if origin.exists():
             origin.unlink()
+        relocated[str(origin)] = str(target)
         db.execute(
             "UPDATE writes SET dest=? WHERE dest=?",
             (_path_key(target), _path_key(origin)),
@@ -503,6 +581,7 @@ def _move(db, root, rows, *, reverse):
         db.execute(
             "UPDATE published SET source=? WHERE source=?", (str(target), str(origin))
         )
+    _relocate_proofs(db, relocated)
     for folder in sorted(
         {
             p
@@ -586,7 +665,7 @@ def _run(data_dir, config, collection, apply, reverse):
             )
             files.update(_extra_targets(videos, sidecars))
             for old, (new, row) in files.items():
-                sig = _verify_old(old, row, signatures.get(old))
+                sig = _verify_old(old, row, signatures.get(old), db=db, cid=cid)
                 _checked(root, old, new, sig, resume=False)
                 key = _path_key(new)
                 if (

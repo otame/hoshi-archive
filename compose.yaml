@@ -8,6 +8,8 @@ services:
       ANIMEBD_MODE: ${ANIMEBD_MODE:-demo}
       ANIMEBD_ADMIN_PASSWORD: ${ANIMEBD_ADMIN_PASSWORD:-}
       ANIMEBD_BANGUMI_PROXY: ${ANIMEBD_BANGUMI_PROXY:-}
+      PUID: ${PUID:-}
+      PGID: ${PGID:-}
       ANIMEBD_STATE: /state
       ANIMEBD_MEDIA_DIR: /data
       ANIMEBD_TLS_CERTFILE: ${ANIMEBD_TLS_CERTFILE:-}
@@ -17,4 +19,5 @@ services:
     volumes:
       - ${ANIMEBD_STATE_VOLUME:-./.state/container}:/state
       - ${ANIMEBD_DATA_VOLUME:-./.state/media}:/data
+    stop_grace_period: 40s
     restart: unless-stopped

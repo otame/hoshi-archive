@@ -10,7 +10,7 @@ from .core import (
     AUDIO_SUFFIXES,
     NATIVE_MEDIA_FORMATS,
     MediaError,
-    classify,
+    classify_in,
     confined,
     media_executable,
     probe,
@@ -20,6 +20,9 @@ from .core import (
 from .matroska import external_segments
 from .release_assets import association, same_video_name
 
+_DELAY = re.compile(
+    r"(?<![a-z])delay[\s._]*(?:-(?=[+-]))?([+-]?\d+)\s*ms(?![a-z])", re.IGNORECASE
+)
 _ALBUM = re.compile(
     r"^(?:cds?\s*\d*|(?:bonus|drama|music|character|soundtrack)[ _-]*cd|"
     r"(?:original[ _-]+)?soundtracks?|ost|music|albums?|character[ _-]+songs?)"
@@ -76,7 +79,7 @@ def indexed_audio(assets, found, roots, collection):
     # participates in ambiguity detection, even though it cannot be a destination.
     for asset in assets:
         relative = asset.get("relative") or Path(asset["path"]).name
-        if classify(relative) != "video":
+        if classify_in(collection, relative) != "video":
             continue
         path = Path(asset["path"]).resolve()
         if path not in selected:
@@ -242,9 +245,7 @@ def mux_episode(video, audio, output, config):
                 expected.extend(tracks)
                 mapping.extend(["-map", f"{idx}:a"])
                 # Common eac3to sidecars store their required A/V offset in the filename.
-                delay = re.search(
-                    r"\bdelay\s*([+-]?\d+)\s*ms\b", path.stem, re.IGNORECASE
-                )
+                delay = _DELAY.search(path.stem)
                 # FFmpeg normally rebases each input to zero. Matroska sidecars can
                 # carry an intentional offset in their first packet's timestamp.
                 info_format = info["format"]
@@ -309,14 +310,18 @@ def mux_episode(video, audio, output, config):
         with output.open("xb"):
             pass
         try:
-            run = subprocess.run(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
+            try:
+                run = subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=600,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                raise MediaError("AUDIO_MUX_FAILED", "FFmpeg 封装超时") from None
             if run.returncode or run.stderr.strip():
                 detail = run.stderr.strip().splitlines()
                 raise MediaError(

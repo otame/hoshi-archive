@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path as FastAPIPath, Query, Request
 from pydantic import BaseModel, Field
 
 from . import discovery, matching
@@ -46,7 +46,7 @@ def episodes(
     kind: str,
     source_id: str,
     order: str = "aired",
-    subject_id: int | None = None,
+    subject_id: int | None = Query(None, ge=1, le=999_999_999_999),
 ):
     root, config = _state(request)
     work = _call(get_work, config, provider, kind, source_id)
@@ -112,14 +112,14 @@ def catalog(
 
 
 @router.get("/discovery/{subject_id}")
-def detail(request: Request, subject_id: int):
+def detail(request: Request, subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999)):
     return _call(discovery.subject, *_state(request), subject_id)
 
 
 @router.get("/discovery/{subject_id}/matches")
 def matches(
     request: Request,
-    subject_id: int,
+    subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999),
     provider: str = "tmdb",
     order: str = "aired",
     q: str | None = None,
@@ -148,7 +148,11 @@ class MatchDecision(BaseModel):
 
 
 @router.put("/discovery/{subject_id}/matches")
-def decision(request: Request, subject_id: int, body: MatchDecision):
+def decision(
+    request: Request,
+    body: MatchDecision,
+    subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999),
+):
     return _call(
         matching.decide,
         *_state(request),
