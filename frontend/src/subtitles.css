@@ -1,25 +1,32 @@
 .switch {
   display: inline-flex;
   flex: none;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
   background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--r-s);
+  border: 1px solid var(--glass-border);
+  border-radius: 11px;
+  box-shadow: inset 0 1px 2px rgba(15, 32, 72, 0.08);
 }
 .switch button {
   min-height: 32px;
   color: var(--muted);
   background: transparent;
-  border: 0;
-  border-radius: 5px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .switch button[aria-pressed="true"],
 .switch button[aria-pressed="true"]:hover:not(:disabled) {
   font-weight: 700;
-  color: var(--ink);
-  background: var(--surface);
-  box-shadow: 0 1px 3px #0003;
+  color: var(--accent);
+  background: var(--surface-strong);
+  border-color: var(--accent-rim);
+  box-shadow:
+    inset 0 1px 0 var(--glass-edge),
+    0 2px 8px rgba(38, 102, 232, 0.14);
 }
 .pack-search,
 .pack-option,
@@ -90,11 +97,20 @@
   justify-items: center;
   gap: 14px;
   margin-top: 16px;
-  padding: 34px 20px;
+  padding: 36px 20px;
   text-align: center;
   color: var(--body);
-  border: 1px dashed var(--line-strong);
+  background: var(--raised);
+  backdrop-filter: blur(14px) saturate(1.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  border: 1.5px dashed var(--accent-rim);
   border-radius: var(--r);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
+  transition: background-color 0.16s, border-color 0.16s;
+}
+.pack-upload:hover {
+  background: var(--hover);
+  border-color: var(--accent);
 }
 .pack-review {
   padding-top: 20px;

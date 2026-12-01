@@ -15,13 +15,20 @@
   gap: 8px 26px;
   padding: 12px 20px 12px 12px;
   background: var(--surface);
-  border: 1px solid var(--line);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
+  border: 1px solid var(--glass-border);
   border-radius: var(--r-l);
   box-shadow: var(--shadow);
-  transition: border-color 0.15s;
+  transition:
+    border-color 0.18s,
+    box-shadow 0.2s,
+    transform 0.18s;
 }
 .download-card:hover {
-  border-color: var(--line-strong);
+  border-color: var(--accent-rim);
+  box-shadow: var(--shadow-lift);
+  transform: translateY(-1px);
 }
 .download-card .cover {
   width: 76px;
@@ -75,7 +82,7 @@
   min-width: 0;
 }
 .download-progress progress {
-  height: 4px;
+  height: 5px;
 }
 .download-progress > div {
   display: flex;
@@ -104,7 +111,7 @@
 }
 .download-actions .actions {
   flex-wrap: nowrap;
-  gap: 4px;
+  gap: 6px;
   margin: 0;
 }
 .delete-confirm {
@@ -135,19 +142,27 @@
   margin-top: 8px;
 }
 .collection-hero .download-actions .actions button:not(.danger) {
-  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  background: var(--raised);
+  border-color: var(--glass-border);
 }
 .collection-progress {
   display: grid;
-  gap: 16px;
-  align-content: end;
+  gap: 14px;
+  align-self: end;
   min-width: 0;
+  padding: 14px 16px;
+  background: var(--raised);
+  backdrop-filter: blur(16px) saturate(1.65);
+  -webkit-backdrop-filter: blur(16px) saturate(1.65);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .collection-progress .meter-track {
-  height: 12px;
+  height: 11px;
 }
 .collection-progress .meter-track > i:not(.on) {
-  background: color-mix(in srgb, var(--ink) 15%, transparent);
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 .collection-progress .meter-head {
   font-size: 14px;
@@ -161,11 +176,15 @@
   align-items: center;
   gap: 12px;
   margin: 14px 0;
-  padding: 10px 10px 10px 16px;
+  padding: 11px 12px 11px 16px;
   font-size: 14px;
   color: var(--warn);
   background: var(--warn-soft);
+  backdrop-filter: blur(16px) saturate(1.6);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
   border-radius: var(--r);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .next-step span {
   flex: 1;
@@ -174,14 +193,15 @@
 .next-step button {
   flex: none;
   min-height: 34px;
-  padding-right: 8px;
+  padding-right: 10px;
   gap: 3px;
   color: inherit;
-  background: transparent;
-  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--raised);
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 .next-step button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
 }
 .tabs {
   margin-top: 22px;
@@ -218,10 +238,16 @@ button.ep-row {
   background: transparent;
   border: 0;
   border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 button.ep-row:hover:not(:disabled),
 .ep.is-open button.ep-row {
   background: var(--raised);
+}
+button.ep-row:active:not(:disabled) {
+  transform: none;
 }
 button.ep-row:focus-visible {
   outline-offset: -2px;
@@ -235,7 +261,7 @@ button.ep-row:focus-visible {
 }
 .ep-row > .icon {
   color: var(--muted);
-  transition: transform 0.15s;
+  transition: transform 0.16s;
 }
 .ep.is-open .ep-row > .icon {
   transform: rotate(180deg);
@@ -362,6 +388,7 @@ button.ep-row:focus-visible {
   }
   .collection-progress {
     grid-column: 1 / -1;
+    padding: 12px;
   }
   .collection-progress .meter-head {
     font-size: 13px;
