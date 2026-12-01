@@ -58,7 +58,7 @@ export function SearchBar({
         aria-label="搜索作品"
         aria-keyshortcuts="Control+K Meta+K"
         required
-        placeholder="搜索动画名称、别名或条目 ID"
+        placeholder="搜索作品、别名或 ID"
         value={q}
         onChange={(e) => Q(e.target.value)}
       />
@@ -125,6 +125,22 @@ export function SearchResults({ search }: { search: string }) {
               className={(current.kind || "") === value ? "chosen" : ""}
               aria-pressed={(current.kind || "") === value}
               onClick={() => refine({ kind: value })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {/* 顶栏搜索框只留输入框，换数据源放在结果页上。 */}
+        <div className="segments" role="group" aria-label="数据来源">
+          {[
+            ["tmdb", "TMDB"],
+            ["tvdb", "TVDB"],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              className={current.provider === value ? "chosen" : ""}
+              aria-pressed={current.provider === value}
+              onClick={() => refine({ provider: value })}
             >
               {label}
             </button>

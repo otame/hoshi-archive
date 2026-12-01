@@ -30,6 +30,7 @@ test("连接 Plex 后按实际季度标记海报，并筛选已下载和未下�
     await expect(page.getByRole("heading", { name: "媒体库索引" })).toBeVisible();
     await expect(page.getByText(/上次同步.*1 部作品.*1 集剧集/)).toBeVisible();
     await page.getByRole("link", { name: "首页", exact: true }).click();
+    await page.getByRole("button", { name: /^筛选条件/ }).click();
     await page.getByLabel("年份", { exact: true }).selectOption("2023");
     await page.getByRole("button", { name: "全年", exact: true }).click();
     await page.getByLabel("Plex 下载状态").selectOption("yes");

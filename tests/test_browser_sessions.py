@@ -332,7 +332,7 @@ def test_chrome_login_deep_link_reload_and_logout(tmp_path, monkeypatch):
                     page = browser.new_page(viewport={"width": 390, "height": 844})
                     page.goto(base + "/#/wall")
                     expect = playwright.expect
-                    heading = page.get_by_role("heading", name="登录片库")
+                    heading = page.get_by_role("heading", name="星轨片库")
                     expect(heading).to_be_visible()
                     assert page.evaluate(
                         "document.documentElement.scrollWidth <= innerWidth"
@@ -340,7 +340,7 @@ def test_chrome_login_deep_link_reload_and_logout(tmp_path, monkeypatch):
                     password = page.get_by_label("密码", exact=True)
                     password.fill("wrong")
                     page.get_by_role("button", name="登录", exact=True).click()
-                    expect(page.get_by_role("alert")).to_have_text("用户名或密码不正确")
+                    expect(page.get_by_role("alert")).to_have_text("密码不正确")
                     password.fill("browser-login-only")
                     page.get_by_role("button", name="显示密码").click()
                     expect(password).to_have_attribute("type", "text")
@@ -373,12 +373,14 @@ def test_chrome_login_deep_link_reload_and_logout(tmp_path, monkeypatch):
                     expect(new).to_have_value("")
                     expect(confirm).to_have_value("")
                     assert page.request.get(base + "/api/settings").status == 200
+                    # 退出登录收在顶栏的「更多」菜单里。
+                    page.get_by_label("更多", exact=True).click()
                     page.get_by_role("button", name="退出登录").click()
                     expect(heading).to_be_visible()
                     assert page.request.get(base + "/api/settings").status == 401
                     password.fill("browser-login-only")
                     page.get_by_role("button", name="登录", exact=True).click()
-                    expect(page.get_by_role("alert")).to_have_text("用户名或密码不正确")
+                    expect(page.get_by_role("alert")).to_have_text("密码不正确")
                     password.fill("updated-browser-secret")
                     page.get_by_role("button", name="登录", exact=True).click()
                     expect(

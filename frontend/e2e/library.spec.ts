@@ -44,8 +44,10 @@ test("片源偏好对同覆盖范围的发行包生效", async ({ page, request 
 
 test("搜索、整季入库与迟到的第 12 集字幕", async ({ page, request }) => {
   await page.goto("/#/wall");
-  await page.getByRole("searchbox", { name: "搜索作品" }).fill("星轨档案");
-  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "搜索作品" });
+  await search.fill("星轨档案");
+  // 搜索框没有单独的按钮，回车即搜。
+  await search.press("Enter");
   await page
     .getByRole("button", { name: /星轨档案.*2023/ })
     .first()
@@ -85,6 +87,7 @@ test("搜索、整季入库与迟到的第 12 集字幕", async ({ page, request
 
 test("海报墙筛选和跨库选集", async ({ page, request }) => {
   await page.goto("/#/wall");
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
   await page.getByLabel("年份", { exact: true }).selectOption("2026");
   await page.getByRole("button", { name: "秋季", exact: true }).click();
   await page.getByLabel("WEB", { exact: true }).check();

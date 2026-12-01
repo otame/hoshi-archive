@@ -68,9 +68,12 @@ def create_app(data_dir=None, mode=None, start_worker=True):
 
     @app.get("/api/auth/wallpapers")
     def login_wallpapers():
-        from .catalog.wallpaper import wallpaper_choices
+        from .catalog.wallpaper import classic_wall, wallpaper_choices
 
-        return {"items": wallpaper_choices(library.folder, mode)}
+        return {
+            "items": wallpaper_choices(library.folder, mode),
+            "wall": classic_wall(),
+        }
 
     @app.exception_handler(catalog.CatalogError)
     async def catalog_error(_, exc):

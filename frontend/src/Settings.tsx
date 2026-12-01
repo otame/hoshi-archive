@@ -322,6 +322,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
   return (
     <>
       <Frame title="设置" />
+      <div className="settings-layout">
       <nav className="segments settings-tabs" aria-label="设置分类">
         {["连接", "媒体服务器", "网络代理", "片源偏好", "目录与入库", "海报墙更新", "账户管理"].map((name) => (
           <button
@@ -335,6 +336,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
           </button>
         ))}
       </nav>
+      <div className="settings-body">
       {tab === "账户管理" && <AccountSettings enabled={accountEnabled} />}
       {tab === "海报墙更新" && <CatalogRefresh />}
       {tab === "媒体服务器" && (
@@ -562,6 +564,8 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
           </section>
         </>
       )}
+      </div>
+      </div>
       {dirty ? (
         <>
           <div className="dock-spacer settings-spacer" />

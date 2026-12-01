@@ -14,6 +14,8 @@ test("海报墙可逐季前后翻，筛选标签可单独移除", async ({ page 
     ),
   );
   await page.goto("/#/wall");
+  // 桌面版的筛选平时收起，从「筛选条件」按钮弹出。
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
   const year = page.getByLabel("年份", { exact: true });
   const picked = (name: string) =>
     expect(
@@ -51,6 +53,13 @@ test("搜索框在任意页面可用，快捷键聚焦，结果可按类型收�
     .getByRole("button", { name: "电影" })
     .click();
   await expect(cards).toHaveCount(1);
+  // 数据来源在结果页上切换。
+  const sources = page.getByRole("group", { name: "数据来源" });
+  await expect(sources.getByRole("button", { name: "TMDB" })).toHaveAttribute("aria-pressed", "true");
+  await sources.getByRole("button", { name: "TVDB" }).click();
+  await expect(page).toHaveURL(/provider=tvdb/);
+  await sources.getByRole("button", { name: "TMDB" }).click();
+  await expect(cards).toHaveCount(1);
   await cards.first().click();
   await page.getByRole("button", { name: "返回搜索结果" }).click();
   await expect(cards).toHaveCount(1);
@@ -67,10 +76,14 @@ test("配色选择会保留，未选择时跟随系统", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   const dark = await background();
   expect(dark).not.toBe(light);
+  // 配色开关收在顶栏的「更多」菜单里。
+  const more = page.getByLabel("更多", { exact: true });
+  await more.click();
   await page.getByRole("button", { name: "浅色配色" }).click();
   expect(await background()).toBe(light);
   await page.reload();
   expect(await background()).toBe(light);
+  await more.click();
   await page.getByRole("button", { name: "配色跟随系统" }).click();
   expect(await background()).toBe(dark);
 });

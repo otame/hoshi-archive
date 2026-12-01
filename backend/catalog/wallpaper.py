@@ -3,11 +3,17 @@
 import json
 import random
 from datetime import date
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from . import archive, fixtures
 from .common import db_at
-from .cover_cache import wall_poster
+from .cover_cache import _bundled_ids, wall_poster
+
+# 登录页海报墙：只用随应用打包的 Bangumi 公开缩略图里、首播在这一年及以前的老作品。
+CLASSIC_UNTIL = 2012
+CLASSIC_MIN_VOTES = 100
+WALL_SIZE = 28
 
 
 def _annual_cards(folder, mode, today):
@@ -62,3 +68,35 @@ def wallpaper_choices(folder, mode):
                 choices = local
             return random.sample(choices, min(8, len(choices)))
     return []
+
+
+@lru_cache(maxsize=2)
+def _classic_pool(modified):
+    bundled = _bundled_ids()
+    found = []
+    for year in range(1950, CLASSIC_UNTIL + 1):
+        for card in (archive.year(year) or {}).get("rows", []):
+            ident = str(card["subject_id"])
+            if ident in bundled and card.get("type") == "TV":
+                found.append(
+                    {
+                        "id": card["subject_id"],
+                        "title": card["title"],
+                        "image": f"/art/bangumi/{ident}.jpg",
+                        "votes": card.get("votes") or 0,
+                    }
+                )
+    known = [w for w in found if w["votes"] >= CLASSIC_MIN_VOTES]
+    if len(known) < WALL_SIZE:
+        known = sorted(found, key=lambda w: -w["votes"])[:WALL_SIZE]
+    return tuple({k: w[k] for k in ("id", "title", "image")} for w in known)
+
+
+def classic_wall(limit=WALL_SIZE):
+    """A shuffled set of well-known older covers for the login poster wall."""
+    try:
+        modified = archive.PATH.stat().st_mtime_ns
+    except FileNotFoundError:
+        return []
+    pool = list(_classic_pool(modified))
+    return random.sample(pool, min(limit, len(pool)))

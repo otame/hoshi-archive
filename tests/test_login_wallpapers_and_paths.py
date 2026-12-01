@@ -5,6 +5,8 @@ from pathlib import PurePosixPath
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.catalog import archive
+from backend.catalog.wallpaper import CLASSIC_UNTIL
 from backend.catalog.common import db_at
 from backend.directory_probe import ephemeral_mount, probe_directory
 
@@ -17,6 +19,17 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
         assert all(set(option) == {"id", "title", "image"} for option in choices)
         assert all(option["image"].startswith("/art/cover-") for option in choices)
         assert client.get("/api/settings").status_code == 401
+
+        # 登录页海报墙：只用随应用打包的老动画缩略图，每次随机、互不重复。
+        wall = client.get("/api/auth/wallpapers").json()["wall"]
+        assert 12 <= len(wall) <= 28
+        assert len({w["id"] for w in wall}) == len(wall)
+        assert all(set(w) == {"id", "title", "image"} for w in wall)
+        assert all(w["image"] == f"/art/bangumi/{w['id']}.jpg" for w in wall)
+        assert all(
+            int(archive.subject(w["id"])["date"][:4]) <= CLASSIC_UNTIL
+            for w in wall
+        )
 
     year = date.today().year
     cards = [

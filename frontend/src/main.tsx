@@ -10,6 +10,7 @@ import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
+import "./quiet.css";
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -178,7 +179,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     <div className="workspace-shell">
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
-          <img className="brand-mark" src="/art/logo.svg" alt="" width="36" height="36" />
+          <img className="brand-mark" src="/art/logo.svg" alt="" width="32" height="32" />
           <span className="brand-name">
             <b>星轨片库</b>
             <small>HOSHI ARCHIVE</small>
