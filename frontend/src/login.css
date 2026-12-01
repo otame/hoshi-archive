@@ -1,452 +1,337 @@
-/* 登录页：琉璃光盘夜色展厅，封面折射光晕与棱镜毛玻璃卡片相映。 */
+/* 登录页：居中的窄列表单，背后是一面调暗、缓慢漂移的海报墙。跟随系统深浅色。 */
 .hoshi-login {
-  --login-ink: #f3f7ff;
-  --login-body: #c9d6ed;
-  --login-muted: #93a4c2;
-  --login-line: rgba(168, 206, 255, 0.22);
-  --login-accent: #7cc8ff;
+  --wall-veil: #0b0b0c;
+  --wall-opacity: 0.42;
+  --login-ink: #f5f5f7;
+  --login-muted: rgba(235, 235, 245, 0.6);
+  --login-field: rgba(255, 255, 255, 0.08);
+  --login-field-focus: rgba(255, 255, 255, 0.12);
+  --login-ring: rgba(255, 255, 255, 0.35);
+  --login-btn: #f5f5f7;
+  --login-btn-ink: #0b0b0c;
+  --login-error: #ff453a;
+  --login-warn: #ff9f0a;
   position: relative;
   isolation: isolate;
   min-height: 100dvh;
   width: 100%;
-  padding: clamp(18px, 4.5vw, 56px);
   display: grid;
   place-items: center;
+  padding: 24px 16px;
   overflow: hidden;
   color: var(--login-ink);
+  background: var(--wall-veil);
   color-scheme: dark;
-  background:
-    radial-gradient(62% 52% at 86% 8%, rgba(74, 214, 255, 0.28) 0%, transparent 64%),
-    radial-gradient(54% 48% at 12% 88%, rgba(164, 128, 255, 0.24) 0%, transparent 66%),
-    radial-gradient(42% 38% at 76% 86%, rgba(255, 134, 218, 0.16) 0%, transparent 68%),
-    #070b15;
 }
-/* 极光星轨弧线，从玻璃卡片背后优雅掠过 */
-.hoshi-login::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background: repeating-radial-gradient(
-    circle at 84% 10%,
-    transparent 0 28px,
-    rgba(134, 210, 255, 0.09) 28px 29px,
-    transparent 29px 52px,
-    rgba(202, 158, 255, 0.07) 52px 53.5px
-  );
-  mask-image: radial-gradient(
-    800px 640px at 84% 10%,
-    #000 0,
-    #0008 46%,
-    transparent 100%
-  );
-  -webkit-mask-image: radial-gradient(
-    800px 640px at 84% 10%,
-    #000 0,
-    #0008 46%,
-    transparent 100%
-  );
-}
-.hoshi-login-ambient {
-  position: absolute;
-  z-index: -1;
-  inset: -10%;
-  width: 120%;
-  height: 120%;
-  object-fit: cover;
-  filter: blur(58px) saturate(1.48) brightness(0.46);
-  animation: login-ambient-in 0.65s ease-out both;
-}
-@keyframes login-ambient-in {
-  from {
-    opacity: 0;
-    transform: scale(1.04);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .hoshi-login {
+    --wall-veil: #f5f5f7;
+    --wall-opacity: 0.5;
+    --login-ink: #1d1d1f;
+    --login-muted: rgba(60, 60, 67, 0.6);
+    --login-field: rgba(0, 0, 0, 0.05);
+    --login-field-focus: rgba(0, 0, 0, 0.07);
+    --login-ring: rgba(0, 0, 0, 0.25);
+    --login-btn: #1d1d1f;
+    --login-btn-ink: #fff;
+    --login-error: #d70015;
+    --login-warn: #c93400;
+    color-scheme: light;
   }
 }
-.hoshi-login-card {
-  position: relative;
-  z-index: 1;
-  width: min(100%, 920px);
-  display: grid;
-  grid-template-columns: minmax(0, 396px) minmax(0, 1fr);
-  overflow: hidden;
-  border-radius: 26px;
-  background: linear-gradient(
-    144deg,
-    rgba(28, 40, 68, 0.56) 0%,
-    rgba(13, 20, 36, 0.68) 54%,
-    rgba(22, 32, 56, 0.58) 100%
-  );
-  backdrop-filter: blur(34px) saturate(1.85);
-  -webkit-backdrop-filter: blur(34px) saturate(1.85);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 0 -1px 0 rgba(126, 206, 255, 0.12),
-    0 34px 96px rgba(0, 0, 0, 0.62),
-    0 0 64px rgba(84, 178, 255, 0.14);
-  animation: login-card-in 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-/* 棱镜虹彩外框高光，呼应琉璃蓝光光盘折射边缘 */
-.hoshi-login-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  padding: 1px;
-  border-radius: inherit;
-  pointer-events: none;
-  background: linear-gradient(
-    132deg,
-    rgba(255, 255, 255, 0.56) 0%,
-    rgba(116, 232, 255, 0.42) 24%,
-    rgba(182, 152, 255, 0.34) 50%,
-    rgba(255, 152, 224, 0.32) 74%,
-    rgba(104, 255, 232, 0.44) 100%
-  );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-@keyframes login-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.99);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-.hoshi-login-art {
-  padding: 14px 0 14px 14px;
-  display: flex;
-}
-.hoshi-login-frame {
-  position: relative;
-  flex: 1;
-  width: 100%;
-  aspect-ratio: 2 / 3;
-  overflow: hidden;
-  border-radius: 18px;
-  background: radial-gradient(ellipse at 25% 20%, #3b557c, #1c283e 58%, #131a29);
-  box-shadow:
-    0 14px 36px rgba(0, 0, 0, 0.44),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.24);
-}
-/* 蓝光盒面微弱斜向玻璃反光 */
-.hoshi-login-frame::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  background: linear-gradient(
-    132deg,
-    rgba(255, 255, 255, 0.20) 0%,
-    rgba(255, 255, 255, 0.04) 24%,
-    transparent 48%
-  );
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-}
-.hoshi-login-frame img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  animation: login-art-fade 0.42s ease-out both;
-}
-@keyframes login-art-fade {
-  from {
-    opacity: 0.2;
-    transform: scale(1.03);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-.hoshi-login-caption {
-  position: absolute;
-  z-index: 2;
-  inset: auto 10px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 10px 9px 13px;
-  border-radius: 14px;
-  background: rgba(9, 15, 29, 0.56);
-  backdrop-filter: blur(18px) saturate(1.75);
-  -webkit-backdrop-filter: blur(18px) saturate(1.75);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 8px 24px rgba(0, 0, 0, 0.34);
-}
-.hoshi-login-caption-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-.hoshi-login-caption-copy small {
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: rgba(182, 224, 255, 0.85);
-}
-.hoshi-login-caption-copy span {
-  font-size: 13.5px;
-  font-weight: 700;
-  line-height: 1.35;
-  color: #ffffff;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.hoshi-login-caption .hoshi-login-shuffle {
-  flex: none;
-  width: 30px;
-  min-height: 30px;
-  padding: 0;
-  border-radius: 50%;
-  color: rgba(235, 245, 255, 0.9);
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.hoshi-login-caption .hoshi-login-shuffle:hover:not(:disabled) {
-  color: #ffffff;
-  background: rgba(124, 200, 255, 0.28);
-  border-color: rgba(162, 224, 255, 0.55);
+:root[data-theme="light"] .hoshi-login {
+  --wall-veil: #f5f5f7;
+  --wall-opacity: 0.5;
+  --login-ink: #1d1d1f;
+  --login-muted: rgba(60, 60, 67, 0.6);
+  --login-field: rgba(0, 0, 0, 0.05);
+  --login-field-focus: rgba(0, 0, 0, 0.07);
+  --login-ring: rgba(0, 0, 0, 0.25);
+  --login-btn: #1d1d1f;
+  --login-btn-ink: #fff;
+  --login-error: #d70015;
+  --login-warn: #c93400;
+  color-scheme: light;
 }
 
-.hoshi-login-panel {
-  align-self: center;
-  min-width: 0;
-  padding: clamp(28px, 4.4vw, 54px) clamp(26px, 4.6vw, 56px);
+/* ---- 海报墙 ---- */
+.hoshi-wall {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
 }
-.hoshi-login-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
+.hoshi-wall::after {
+  /* 中间几乎实色，四周露出海报：表单永远落在干净的底色上 */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 420px 360px at 50% 46%, var(--wall-veil) 0%, var(--wall-veil) 45%, transparent 100%),
+    linear-gradient(color-mix(in srgb, var(--wall-veil) 40%, transparent), color-mix(in srgb, var(--wall-veil) 40%, transparent));
 }
-.hoshi-login-brand img {
+.hoshi-wall-tilt {
+  position: absolute;
+  inset: -30% -20%;
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  transform: rotate(-8deg);
+  opacity: 0;
+  filter: saturate(0.85);
+  transition: opacity 1.2s ease;
+}
+.hoshi-wall.is-ready .hoshi-wall-tilt {
+  opacity: var(--wall-opacity);
+}
+.hoshi-wall-column {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
   flex: none;
-  width: 42px;
-  height: 42px;
-  filter: drop-shadow(0 6px 16px rgba(96, 194, 255, 0.45));
+  width: clamp(120px, 12vw, 188px);
+  animation: hoshi-wall-drift 100s linear infinite;
 }
-.hoshi-login-brand-copy {
-  display: grid;
-  line-height: 1.25;
+.hoshi-wall-column:nth-child(even) {
+  animation-direction: reverse;
+  margin-top: -120px;
 }
-.hoshi-login-brand-copy b {
-  font-size: 19px;
-  letter-spacing: 0.06em;
-  color: var(--login-ink);
+.hoshi-wall-column img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 10px;
 }
-.hoshi-login-brand-copy small {
-  font: 600 9.5px/1.5 var(--font-num);
-  letter-spacing: 0.2em;
-  color: rgba(168, 214, 255, 0.8);
+@keyframes hoshi-wall-drift {
+  from { transform: translateY(0); }
+  to { transform: translateY(-50%); }
 }
-.hoshi-login-head {
-  margin: 26px 0 24px;
+
+/* ---- 表单 ---- */
+.hoshi-login-panel {
+  width: min(340px, 100%);
+  margin-top: -6vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: hoshi-login-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes hoshi-login-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+.hoshi-login-mark {
+  width: 64px;
+  height: 64px;
+  border-radius: 15px;
+  box-shadow: 0 12px 32px -8px rgba(0, 113, 227, 0.55);
 }
 .hoshi-login-panel h1 {
-  margin: 0;
-  font-size: 30px;
-  line-height: 1.25;
-  background: linear-gradient(96deg, #ffffff 0%, #bceaff 62%, #e2c8ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.hoshi-login-lead {
-  margin-top: 6px;
-  font-size: 13.5px;
-  color: var(--login-muted);
+  margin: 18px 0 28px;
+  font: 700 34px/1.15 -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Noto Sans SC", sans-serif;
+  letter-spacing: -0.022em;
+  color: var(--login-ink);
 }
 .hoshi-login-panel form {
   display: grid;
-  gap: 8px;
-}
-.hoshi-login-panel label {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--login-body);
-}
-.hoshi-login-panel form > label:not(:first-child) {
-  margin-top: 10px;
-}
-.hoshi-login-panel input:not([type="checkbox"]):not([type="file"]) {
   width: 100%;
-  min-height: 48px;
-  padding: 0 15px;
-  font-size: 15.5px;
-  color: var(--login-ink);
-  background: rgba(8, 13, 25, 0.54);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--login-line);
-  border-radius: 12px;
-  box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.24),
-    0 1px 0 rgba(255, 255, 255, 0.08);
-  color-scheme: dark;
-  transition:
-    border-color 0.18s,
-    background-color 0.18s,
-    box-shadow 0.18s;
 }
-.hoshi-login-panel input:not([type="checkbox"]):not([type="file"]):hover {
-  border-color: rgba(146, 214, 255, 0.42);
+.hoshi-login-user {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
-.hoshi-login-panel input:not([type="checkbox"]):not([type="file"]):focus {
-  background: rgba(10, 17, 32, 0.72);
-  border-color: rgba(132, 216, 255, 0.72);
-  box-shadow:
-    0 0 0 3px rgba(106, 198, 255, 0.22),
-    inset 0 2px 4px rgba(0, 0, 0, 0.24);
-  outline: none;
-}
-.hoshi-login-panel :focus-visible {
-  outline: 2px solid var(--login-accent);
-  outline-offset: 2px;
-}
-.hoshi-login-pass {
+.hoshi-login-field {
   position: relative;
 }
-.hoshi-login-pass input:not([type="checkbox"]):not([type="file"]) {
-  padding-right: 72px;
+.hoshi-login-field.is-wrong {
+  animation: hoshi-login-shake 0.32s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
-.hoshi-login-pass button {
-  position: absolute;
-  right: 6px;
-  top: 6px;
-  bottom: 6px;
-  min-height: 0;
-  padding: 0 12px;
-  font-size: 13px;
-  color: var(--login-muted);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+@keyframes hoshi-login-shake {
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
 }
-.hoshi-login-pass button:hover:not(:disabled) {
+.hoshi-login-field input {
+  width: 100%;
+  height: 48px;
+  padding: 0 48px 0 16px;
+  font-size: 17px;
   color: var(--login-ink);
-  background: rgba(132, 206, 255, 0.18);
-  border-color: rgba(146, 214, 255, 0.34);
-}
-.hoshi-login-panel .hoshi-login-submit {
-  min-height: 48px;
-  margin-top: 18px;
-  font-size: 15.5px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: #061328;
-  background: linear-gradient(135deg, #6ccaff 0%, #82a8ff 50%, #c09aff 100%);
+  background: var(--login-field);
   border: 0;
   border-radius: 12px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 10px 28px rgba(92, 178, 255, 0.34);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  outline: none;
+  box-shadow: none;
+  transition: background-color 0.2s, box-shadow 0.2s;
 }
-.hoshi-login-panel .hoshi-login-submit:hover:not(:disabled) {
-  background: linear-gradient(135deg, #86d6ff 0%, #98baff 50%, #d0b2ff 100%);
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    0 14px 34px rgba(108, 192, 255, 0.44);
+.hoshi-login-field input::placeholder {
+  color: var(--login-muted);
 }
-.hoshi-login-error {
-  margin: 6px 0 0;
-  padding: 9px 12px;
-  font-size: 13.5px;
-  color: #ffb4ae;
-  background: rgba(124, 34, 44, 0.36);
-  border: 1px solid rgba(255, 146, 142, 0.34);
-  border-radius: 10px;
+.hoshi-login-field input:focus {
+  background: var(--login-field-focus);
+  box-shadow: 0 0 0 3px var(--login-ring);
 }
+.hoshi-login-field input[aria-invalid="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--login-error) 70%, transparent);
+}
+.hoshi-login-eye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  transform: translateY(-50%);
+  color: var(--login-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.hoshi-login-eye:hover:not(:disabled),
+.hoshi-login-eye[aria-pressed="true"] {
+  color: var(--login-ink);
+  background: transparent;
+}
+.hoshi-login-hint {
+  /* 预留一行，出错时页面不跳 */
+  min-height: 20px;
+  margin: 8px 2px 10px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  color: var(--login-warn);
+}
+.hoshi-login-hint.is-error {
+  color: var(--login-error);
+}
+.hoshi-login-submit {
+  display: grid;
+  place-items: center;
+  height: 48px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--login-btn-ink);
+  background: var(--login-btn);
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s;
+}
+.hoshi-login-submit:hover:not(:disabled) {
+  color: var(--login-btn-ink);
+  background: var(--login-btn);
+  opacity: 0.9;
+}
+.hoshi-login-submit:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.hoshi-login-submit:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.hoshi-login-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid color-mix(in srgb, var(--login-btn-ink) 25%, transparent);
+  border-top-color: var(--login-btn-ink);
+  border-radius: 50%;
+  animation: hoshi-login-spin 0.8s linear infinite;
+}
+@keyframes hoshi-login-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ---- 连接中 / 会话提示 ---- */
 .hoshi-login-status,
 .hoshi-session-notice {
   position: relative;
   z-index: 1;
-  padding: 16px 22px;
-  color: #e4eeff;
-  background: rgba(20, 30, 52, 0.68);
-  backdrop-filter: blur(22px) saturate(1.7);
-  -webkit-backdrop-filter: blur(22px) saturate(1.7);
-  border: 1px solid rgba(168, 206, 255, 0.22);
+  padding: 14px 20px;
+  font-size: 14px;
+  color: var(--login-ink, #f5f5f7);
+  background: rgba(44, 44, 46, 0.72);
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  border: 0.5px solid rgba(255, 255, 255, 0.1);
   border-radius: 14px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 14px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
 }
 .hoshi-login-status button {
   margin-left: 12px;
+  min-height: 30px;
+  padding: 0 14px;
   color: inherit;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: var(--login-line);
-}
-.hoshi-login-status button:hover:not(:disabled) {
-  color: var(--login-ink);
-  background: rgba(132, 206, 255, 0.2);
+  background: rgba(255, 255, 255, 0.12);
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
 }
 .hoshi-session-notice {
   position: fixed;
   z-index: 40;
   top: 12px;
   right: 12px;
+  color: #f5f5f7;
 }
-@media (max-width: 740px) {
-  .hoshi-login {
-    padding: 16px;
-  }
-  .hoshi-login-card {
-    width: min(100%, 420px);
-    grid-template-columns: 1fr;
-    border-radius: 22px;
-  }
-  .hoshi-login-art {
-    padding: 12px 12px 0;
-  }
-  .hoshi-login-frame {
-    aspect-ratio: auto;
-    height: clamp(170px, 30dvh, 240px);
-    border-radius: 14px;
-  }
-  .hoshi-login-frame img {
-    object-position: 50% 28%;
-  }
-  .hoshi-login-caption {
-    inset: auto 8px 8px;
-    padding: 7px 8px 7px 11px;
-    border-radius: 12px;
-  }
+
+@media (max-width: 520px) {
   .hoshi-login-panel {
-    padding: 22px clamp(18px, 6vw, 28px) 26px;
+    margin-top: -12vh;
   }
-  .hoshi-login-head {
-    margin: 16px 0 18px;
-  }
-  .hoshi-login-panel h1 {
-    font-size: 25px;
+  .hoshi-wall-column {
+    width: 110px;
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  .hoshi-wall-column,
+  .hoshi-login-panel,
+  .hoshi-login-field.is-wrong {
+    animation: none;
+  }
+}
+
+/* 盖过全局输入框与按钮样式 */
+.hoshi-login .hoshi-login-field input,
+.hoshi-login .hoshi-login-field input:hover {
+  background: var(--login-field) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.hoshi-login .hoshi-login-field input:focus {
+  background: var(--login-field-focus) !important;
+  box-shadow: 0 0 0 3px var(--login-ring) !important;
+}
+.hoshi-login .hoshi-login-field input[aria-invalid="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--login-error) 70%, transparent) !important;
+}
+.hoshi-login .hoshi-login-eye,
+.hoshi-login .hoshi-login-eye:hover:not(:disabled) {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.hoshi-login .hoshi-login-submit,
+.hoshi-login .hoshi-login-submit:hover:not(:disabled) {
+  background: var(--login-btn) !important;
+  color: var(--login-btn-ink) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .hoshi-login { --wall-opacity: 0.36; }
+}
+:root[data-theme="light"] .hoshi-login { --wall-opacity: 0.36; }
+.hoshi-login button { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+/* 海报墙整体同向匀速漂移：相邻列的错位固定，不会并排出现同一张 */
+.hoshi-wall-column,
+.hoshi-wall-column:nth-child(even) { animation: hoshi-wall-drift 140s linear infinite; }
+/* 老海报多为浅底，深色下再压暗一点，避免抢过表单 */
+.hoshi-login { --wall-opacity: 0.3; }
+.hoshi-wall-tilt { filter: saturate(0.8) brightness(0.92); }

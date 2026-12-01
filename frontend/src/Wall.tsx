@@ -17,6 +17,7 @@ import {
   yearNow,
 } from "./ui";
 import "./wall.css";
+import { flushSync } from "react-dom";
 
 const types: Record<string, string> = {
   TV: "TV",
@@ -247,6 +248,15 @@ export function Wall() {
     Math.max(1, Number(safeSessionGet("wall-v3-page")) || 1),
   );
   const [showFilters, setShowFilters] = useState(false);
+  // 氛围背景：取当前（或悬停中）海报的颜色铺在页面顶部，两层交叉淡入。
+  const [ambient, setAmbient] = useState<{ src: string; id: number }[]>([]);
+  const showAmbient = (src?: string) =>
+    src &&
+    setAmbient((list) =>
+      list[list.length - 1]?.src === src
+        ? list
+        : [...list.slice(-1), { src, id: (list[list.length - 1]?.id || 0) + 1 }],
+    );
   const grid = useRef<HTMLDivElement>(null);
   const previousSize = useRef(Number(safeSessionGet("wall-page-size")) || 24);
   const [pageSize, setPageSize] = useState(0);
@@ -336,10 +346,16 @@ export function Wall() {
         : { at: (year + delta) * 4, months: filters.months };
     const next = Math.floor(target.at / 4);
     if (next < 1900 || next > yearNow + 1) return;
-    update({
-      year: next,
-      months: quarter >= 0 ? quarterMonths(target.at - next * 4) : target.months,
-    });
+    const apply = () =>
+      update({
+        year: next,
+        months: quarter >= 0 ? quarterMonths(target.at - next * 4) : target.months,
+      });
+    // 切季时标题按方向滑入，不支持 View Transitions 的浏览器直接切换。
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+    if (!doc.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    document.documentElement.dataset.step = delta > 0 ? "next" : "prev";
+    doc.startViewTransition(() => flushSync(apply));
   }
   const unit = quarter >= 0 ? "季" : "年";
   const isNow = year === yearNow && quarter === quarterNow;
@@ -367,10 +383,19 @@ export function Wall() {
     narrowed.push([`评分人数 ≥ ${filters.votes_min}`, restore("votes_min")]);
   const preview = !data?.items?.length && !!data?.preview_items?.length;
   const cards: Data[] = preview ? data!.preview_items : data?.items || [];
+  const firstPoster = cards[0]?.poster;
+  useEffect(() => {
+    showAmbient(firstPoster);
+  }, [firstPoster]);
   const waiting =
     !error && !cards.length && (!data || data.syncing || data.status === "syncing");
   return (
     <section className="wall-view">
+      <div className="wall-ambient" aria-hidden="true">
+        {ambient.map((a) => (
+          <img key={a.id} src={a.src} alt="" />
+        ))}
+      </div>
       <header className="wall-heading">
         <div className="wall-season">
           <h1>新番海报墙</h1>
@@ -510,6 +535,8 @@ export function Wall() {
                   key={subject.subject_id}
                   className="poster"
                   title={subject.title}
+                  onMouseEnter={() => showAmbient(subject.poster)}
+                  onFocus={() => showAmbient(subject.poster)}
                   onClick={() => {
                     safeSessionSet("wall-scroll", String(scrollY));
                     go("/subjects/" + subject.subject_id);
@@ -587,7 +614,7 @@ export function Wall() {
               <button onClick={() => update(defaults)}>重置筛选</button>
             </Empty>
           )}
-          {data?.complete && (
+          {data?.complete && data.total_pages > 1 && (
             <Pagination
               count={data.total_pages}
               current={data.page}
@@ -596,14 +623,6 @@ export function Wall() {
                 window.scrollTo(0, 0);
               }}
             />
-          )}
-          {data?.updated_at && (
-            <div className="footnote">
-              Bangumi 目录更新于{" "}
-              {new Date(data.updated_at).toLocaleString("zh-CN", {
-                hour12: false,
-              })}
-            </div>
           )}
         </div>
         {showFilters && (
@@ -754,6 +773,14 @@ export function Wall() {
               </label>
             ))}
           </div>
+          {data?.updated_at && (
+            <div className="footnote wall-updated">
+              Bangumi 目录更新于{" "}
+              {new Date(data.updated_at).toLocaleString("zh-CN", {
+                hour12: false,
+              })}
+            </div>
+          )}
           <button
             type="button"
             className="primary wall-filters-done"

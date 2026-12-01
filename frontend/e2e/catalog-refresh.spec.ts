@@ -50,7 +50,8 @@ test("普通页根据实际列数填满末行，最后一页只显示剩余条�
         getComputedStyle(el.parentElement!).gridTemplateColumns.split(/\s+/)
           .length,
     );
-  expect(columns).toBe(7);
+  // 筛选改为弹出面板后，1920 宽的海报区可放 8 列。
+  expect(columns).toBe(8);
   const size = Math.ceil(24 / columns) * columns;
   await expect(cards).toHaveCount(size);
   const next = page.getByRole("button", { name: "下一页" });

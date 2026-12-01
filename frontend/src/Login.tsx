@@ -18,6 +18,7 @@ function useWallpaper() {
   const [options, setOptions] = useState<Wallpaper[]>([]);
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState<number[]>([]);
+  const [wall, setWall] = useState<Wallpaper[]>([]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/wallpapers", {
@@ -25,7 +26,8 @@ function useWallpaper() {
       signal: controller.signal,
     })
       .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then(({ items }: { items: Wallpaper[] }) => {
+      .then(({ items, wall }: { items: Wallpaper[]; wall?: Wallpaper[] }) => {
+        if (!controller.signal.aborted && Array.isArray(wall)) setWall(wall);
         if (controller.signal.aborted || !Array.isArray(items)) return;
         let last = "";
         try {
@@ -45,6 +47,8 @@ function useWallpaper() {
     : undefined;
   return {
     current,
+    // 海报墙优先用老动画封面，取不到时退回当季封面。
+    posters: wall.length ? wall : available,
     canSwitch: available.length > 1,
     next: () => setIndex((n) => n + 1),
     skip: () => {
@@ -53,54 +57,34 @@ function useWallpaper() {
   };
 }
 
-function LoginArtwork({
-  current,
-  canSwitch,
-  next,
-  skip,
-}: {
-  current?: Wallpaper;
-  canSwitch: boolean;
-  next: () => void;
-  skip: () => void;
-}) {
+// 登录页背景：调暗、倾斜、缓慢漂移的海报墙。封面来自公开的 Bangumi 目录，不是本机片库。
+function PosterWall({ posters }: { posters: Wallpaper[] }) {
+  const [loaded, setLoaded] = useState(0);
+  if (!posters.length) return <div className="hoshi-wall" aria-hidden="true" />;
+  const columns = 7;
+  const perColumn = 6;
   return (
-    <div className="hoshi-login-art">
-      <div className="hoshi-login-frame">
-        {current && (
-          <img
-            key={current.id}
-            src={current.image}
-            alt={current.title}
-            referrerPolicy="no-referrer"
-            fetchPriority="high"
-            onLoad={() => {
-              try {
-                sessionStorage.setItem("login-art", current.image);
-              } catch {}
-            }}
-            onError={skip}
-          />
-        )}
-        {current && (
-          <div className="hoshi-login-caption">
-            <div className="hoshi-login-caption-copy">
-              <small>精选封面</small>
-              <span>{current.title}</span>
-            </div>
-            {canSwitch && (
-              <button
-                type="button"
-                className="hoshi-login-shuffle"
-                aria-label="切换封面"
-                title="换一张封面"
-                onClick={next}
-              >
-                <Icon name="refresh" size={14} />
-              </button>
-            )}
+    <div className={"hoshi-wall" + (loaded ? " is-ready" : "")} aria-hidden="true">
+      <div className="hoshi-wall-tilt">
+        {Array.from({ length: columns }, (_, c) => (
+          <div key={c} className="hoshi-wall-column">
+            {Array.from({ length: perColumn * 2 }, (_, i) => {
+              // 每列取一段不同的封面，后半段重复前半段，漂移到一半时无缝衔接。
+              const poster = posters[(c * perColumn + (i % perColumn)) % posters.length];
+              return (
+                <img
+                  key={i}
+                  src={poster.image}
+                  alt=""
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onLoad={i === 0 && c === 0 ? () => setLoaded(1) : undefined}
+                />
+              );
+            })}
           </div>
-        )}
+        ))}
       </div>
     </div>
   );
@@ -129,11 +113,15 @@ async function sessionRequest(
 }
 
 function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
-  const [username, setUsername] = useState("admin");
+  // 片库只有一个账号 admin，页面只问密码；隐藏的用户名字段留给密码管理器识别。
+  const username = "admin";
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState("");
+  const [capsLock, setCapsLock] = useState(false);
+  const [shake, setShake] = useState(0);
   const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
   const wallpaper = useWallpaper();
 
   async function submit(event: FormEvent) {
@@ -146,85 +134,86 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
       setPassword("");
       onSignedIn(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败，请重试");
+      const message = err instanceof Error ? err.message : "登录失败，请重试";
+      setError(message === "用户名或密码不正确" ? "密码不正确" : message);
+      setShake((n) => n + 1);
+      requestAnimationFrame(() => field.current?.select());
     } finally {
       setBusy(false);
     }
   }
 
+  const hint = error || (capsLock ? "大写锁定已打开" : "");
   return (
     <main className="hoshi-login">
-      {wallpaper.current && (
-        <img
-          key={wallpaper.current.id}
-          className="hoshi-login-ambient"
-          src={wallpaper.current.image}
-          alt=""
-          referrerPolicy="no-referrer"
-          aria-hidden="true"
-        />
-      )}
-      <div className="hoshi-login-card">
-        <LoginArtwork {...wallpaper} />
-        <section className="hoshi-login-panel" aria-labelledby="login-heading">
-          <div className="hoshi-login-brand">
-            <img src="/art/logo.svg" alt="" width="42" height="42" />
-            <span className="hoshi-login-brand-copy">
-              <b>星轨片库</b>
-              <small>HOSHI ARCHIVE</small>
-            </span>
-          </div>
-          <div className="hoshi-login-head">
-            <h1 id="login-heading">登录片库</h1>
-            <p className="hoshi-login-lead">自托管动画蓝光收藏与入库工作台</p>
-          </div>
-          <form onSubmit={submit}>
-            <label htmlFor="login-name">用户名</label>
+      <PosterWall posters={wallpaper.posters} />
+      <section className="hoshi-login-panel" aria-labelledby="login-heading">
+        <img className="hoshi-login-mark" src="/art/mark.svg" alt="" width="64" height="64" />
+        <h1 id="login-heading">星轨片库</h1>
+        <form onSubmit={submit} noValidate>
+          <input
+            className="hoshi-login-user"
+            name="username"
+            autoComplete="username"
+            value={username}
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+          <label htmlFor="login-password" className="sr-only">
+            密码
+          </label>
+          <div
+            key={shake}
+            className={"hoshi-login-field" + (shake ? " is-wrong" : "")}
+          >
             <input
-              id="login-name"
-              name="username"
-              value={username}
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              required
-              onChange={(e) => setUsername(e.target.value)}
+              ref={field}
+              id="login-password"
+              name="password"
+              type={visible ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="密码"
+              autoFocus
+              value={password}
+              aria-invalid={!!error}
+              aria-describedby="login-hint"
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (error) setError("");
+              }}
+              onKeyUp={(e) => setCapsLock(e.getModifierState("CapsLock"))}
+              onKeyDown={(e) => setCapsLock(e.getModifierState("CapsLock"))}
             />
-            <label htmlFor="login-password">密码</label>
-            <div className="hoshi-login-pass">
-              <input
-                id="login-password"
-                name="password"
-                type={visible ? "text" : "password"}
-                autoComplete="current-password"
-                value={password}
-                required
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <button
-                type="button"
-                aria-label={visible ? "隐藏密码" : "显示密码"}
-                aria-pressed={visible}
-                onClick={() => setVisible(!visible)}
-              >
-                {visible ? "隐藏" : "显示"}
-              </button>
-            </div>
-            {error && (
-              <p role="alert" className="hoshi-login-error">
-                {error}
-              </p>
-            )}
             <button
-              className="hoshi-login-submit"
-              type="submit"
-              disabled={busy}
+              type="button"
+              className="hoshi-login-eye"
+              aria-label={visible ? "隐藏密码" : "显示密码"}
+              aria-pressed={visible}
+              title={visible ? "隐藏密码" : "显示密码"}
+              onClick={() => setVisible(!visible)}
             >
-              {busy ? "正在登录…" : "登录"}
+              <Icon name="eye" size={18} />
             </button>
-          </form>
-        </section>
-      </div>
+          </div>
+          <p
+            id="login-hint"
+            className={"hoshi-login-hint" + (error ? " is-error" : "")}
+            role={error ? "alert" : undefined}
+            aria-live="polite"
+          >
+            {hint}
+          </p>
+          <button
+            className="hoshi-login-submit"
+            type="submit"
+            disabled={busy}
+            aria-busy={busy}
+          >
+            {busy ? <span className="hoshi-login-spinner" aria-label="正在登录" /> : "登录"}
+          </button>
+        </form>
+      </section>
     </main>
   );
 }

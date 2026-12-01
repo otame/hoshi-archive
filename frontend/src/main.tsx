@@ -10,6 +10,7 @@ import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
+import "./quiet.css";
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -64,6 +65,20 @@ const themes: { value: Theme; label: string; icon: IconName }[] = [
   { value: "light", label: "浅色配色", icon: "sun" },
   { value: "dark", label: "深色配色", icon: "moon" },
 ];
+
+function Mark() {
+  // 星轨印记：实色圆角底上一条留缺口的轨道、一颗核心、一颗正离开轨道的星。扁平单色。
+  return (
+    <svg className="brand-mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+      <rect width="28" height="28" rx="7.5" fill="currentColor" />
+      <g fill="#fff">
+        <path d="M21.34 12.44A7.5 7.5 0 1 1 15.56 6.66" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="14" cy="14" r="2.3" />
+        <path d="M19.3 6.1c.24 1.75.85 2.36 2.6 2.6-1.75.24-2.36.85-2.6 2.6-.24-1.75-.85-2.36-2.6-2.6 1.75-.24 2.36-.85 2.6-2.6Z" />
+      </g>
+    </svg>
+  );
+}
 
 function ThemeSwitch() {
   const [theme, setTheme] = useTheme();
@@ -178,7 +193,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     <div className="workspace-shell">
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
-          <img className="brand-mark" src="/art/logo.svg" alt="" width="36" height="36" />
+          <Mark />
           <span className="brand-name">
             <b>星轨片库</b>
             <small>HOSHI ARCHIVE</small>

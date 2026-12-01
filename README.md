@@ -1,91 +1,216 @@
+<div align="center">
+
+<img src="docs/assets/logo.svg" width="96" alt="星轨片库">
+
 # 星轨片库 · Hoshi Archive
 
-自托管的单用户动画蓝光收藏应用。通过 Bangumi 历年海报墙或 TMDB / TVDB 搜索找到作品，选择整季或电影的蓝光发行包，交给 qBittorrent 下载。后台按下载单选定的数据库和集序识别蓝光文件，自动将正片、字幕和视频特典整理到 Plex。
+**自托管的动画蓝光收藏应用**<br>
+在海报墙上挑番，整季交给 qBittorrent，下完自动整理进 Plex。
 
-## 快速启动
+[![Offline regressions](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml/badge.svg)](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Plex](https://img.shields.io/badge/Plex-ready-EBAF00?logo=plex&logoColor=black)
 
-需要 Docker 和 Compose。首次启动默认为离线演示，自带虚构目录、小型可播放 MKV 与字幕样本。
+[功能](#功能) · [截图](#截图) · [快速开始](#快速开始) · [接入媒体环境](#接入自己的媒体环境) · [入库规则](#入库规则) · [常见问题](#常见问题) · [本地开发](#本地开发)
+
+<img src="docs/screenshots/wall-dark.jpg" width="880" alt="海报墙（深色）">
+
+</div>
+
+## 功能
+
+- **海报墙**：内置 Bangumi 官方归档的动画索引，按年份、季度、月份、类型、地区和评分筛选。历史年份离线可看，新数据后台刷新。
+- **搜索**：按作品名、别名或条目 ID 搜索，使用 TMDB 或 TVDB 作为元数据来源。
+- **整季下载**：选季、选片源站点（Nyaa、动漫花园，以及通过 Prowlarr 接入的 U2），选中 BDRip 后一键交给 qBittorrent。单集、错季和缺集的发行包会被拦下来。
+- **自动入库**：按 Plex 习惯的 `S01`、`S00`、`Other` 目录整理正片、字幕和视频特典。匹配到外挂音轨时，无损封装成 MKV。
+- **字幕**：在线搜索 VCB 论坛和喵萌奶茶屋，或上传 ZIP、7z、单份字幕。确认前可预览整季匹配结果，优先匹配简体中文对白。
+- **入库后清理**：核对成品后，自动停种、移除任务、删除下载源，字体单独归档。只要有一项核对不过，就整包保留。
+- **Plex 同步**：海报下沿标出「已入库」，可以按已下载或未下载筛选。
+- **为自托管而做**：登录与会话管理、内网 HTTPS 证书工具、健康检查、非 root 运行，界面支持浅色和深色。
+
+## 截图
+
+| 浅色 | 深色 · 筛选 |
+| :---: | :---: |
+| <img src="docs/screenshots/wall-light.jpg" alt="海报墙（浅色）"> | <img src="docs/screenshots/filters-dark.jpg" alt="筛选浮层（深色）"> |
+
+> 截图来自内置的离线演示库，海报和评分都是虚构的。
+
+## 快速开始
+
+需要 Docker 和 Docker Compose。
 
 ```sh
+git clone https://github.com/otame/hoshi-archive.git
+cd hoshi-archive
 docker compose up --build -d
 ```
 
-**首次登录**：默认管理员账号是 `admin`，没有预设密码。首次按上述命令启动后，直接打开[本机应用](http://127.0.0.1:8787) 即可使用，免登录。如需启用登录，在项目根目录的 `.env` 中将 `ANIMEBD_ADMIN_PASSWORD` 设为自己的密码，运行 `docker compose up -d`，再用 `admin` 和刚设置的密码登录。
+打开 <http://127.0.0.1:8787>。首次启动是**离线演示模式**，自带虚构目录、可播放的小 MKV 和字幕样本，不需要任何账号。
 
-在首页搜索“星轨档案”，通过海报和年份选中 2023 年剧集，选择第一季和片源站点，再点击“搜索片源”。选中 BDRip 后点击“确认下载”。在“下载单”查看字节进度、字幕和入库结果，左侧“日志”可查看最近的处理记录。
+试一遍完整流程：
 
-剧集按整季搜索。发行标题未标集数时可直接确认下载，应用会核对实际文件清单。明确的单集、错季和缺集包会被拦截。下载单可暂停、继续或删除。手动删除尚未完成的下载单会保留其已有文件，共用同一种子的其他下载单可以继续工作。
+1. 在首页搜索「星轨档案」，按海报和年份选中 2023 年的剧集。
+2. 选第一季和片源站点，点「搜索片源」。
+3. 选中 BDRip，点「确认下载」。
+4. 在「下载单」查看进度、字幕和入库结果，在「日志」查看处理记录。
 
-下载完成后，每季使用 `S01`、`S02` 等目录，数据库收录的特别篇使用 `S00`。正片命名为 `S01E01 - 作品名 (年份).mkv`，对应的外挂字幕沿用正片文件名并加上语言标记。OP、ED、采访等视频及配套字幕放入所属季的 `Other`，例如 `S02/Other/NCOP.mkv`。跨季合集里无法判断归属的花絮保存在作品目录的 `Other`。缺字幕的正片同样会入库，之后可以补字幕。下载单会提示哪些集已经带有可识别的简体对白字幕。
-
-剧集附有能匹配到本集的外挂音轨时，例如 `S01E01.mkv` 搭配 `S01E01.mka`，应用会将原视频、原音轨、内封字幕和外挂音轨无损封装为媒体库中的 MKV。声道数最多的音轨成为默认音轨。如果最高声道数并列，优先保留原视频的默认音轨（若在并列之中），其次按封装顺序选第一条。展开下载单里的剧集行，可查看合入了几条音轨以及默认轨的声道数。入库校验会同时核对音轨封装回执和对应源文件。
-
-片库会停止已下完的自有种子。核对正片、字幕、花絮及音轨合并结果后，自动从 qBittorrent 移除任务，并按种子文件清单删除下载源。多个下载单共用同一个种子时，会等到全部完成入库。校验失败、任务属其他工具或文件归属不明时，下载单会显示暂缓清理的原因。下载目录须以读写方式挂载，容器账号需有删除下载文件的权限。**私种也会在入库后停止做种并移除，有做种要求的站点请自行留意。**
-
-清理时，包内的扫图、OST（`CDs`、`OST` 等目录中的音频）和说明文件会一起删除，不进入媒体库。字体（含 ZIP、7z 里的）先收集到“设置 → 目录与入库 → 字体目录”，默认是数据目录下的 `Fonts`。内容相同的字体只存一份，同名但内容不同的会加上短后缀。遇到无法识别用途的文件时，整包保留不删，下载单会写明是哪个文件。
-
-媒体库和字体目录首次写入时会放一个 `.hoshi-library` 标记文件。之后如果目录未挂载、变成空目录或被替换，入库和清理会暂停，不会把文件写进容器内部。确认目录正确后，在设置页点击“测试目录”即可重新登记。
-
-“设置 → 片源偏好 → 优先发行组”可以选择已验证的 20 个常见 BD 压制组，也可以填写其他组名。这个设置影响搜索排序，自动整理会直接按下载文件匹配，无需预选压制组。[支持名单与文件名样本](docs/09-bd-auto-organize.md#常见压制组兼容性)
-
-在下载单的“字幕”页，在线搜索会列出 VCB 论坛和喵萌奶茶屋的字幕包，也可上传自己的 ZIP、7z 或单份字幕。选择文件后会出现整季匹配预览，优先匹配简体中文对白。可逐行调整个别集数，再点击“确认匹配”保存。RAR 请先手动解压。演示库可用[第 12 集字幕](examples/S01E12.BD.chs.srt)试用这个流程。
-
-海报墙默认显示日本 TV 动画，可在右侧调整筛选，并用底部页码跳转。作品详情与首页搜索结果共用选季和片源流程。Bangumi 缺少地区资料的作品收在“地区未标注”。在线版内置 Bangumi 官方归档的动画索引和部分首屏封面，首次查看历史年份即可浏览，较新的年度数据会后台刷新。登录页从海报墙随机选图。演示版使用虚构评分及原创海报。[Bangumi 官方归档](https://github.com/bangumi/Archive)
+> [!NOTE]
+> 默认管理员账号是 `admin`，没有预设密码，所以首次启动时不需要登录。要开启登录，在 `.env` 中设置 `ANIMEBD_ADMIN_PASSWORD` 后运行 `docker compose up -d`。
 
 ## 接入自己的媒体环境
 
-1. 复制 [.env.example](.env.example) 为 `.env`。将 `ANIMEBD_MODE` 改为 `live`，`ANIMEBD_DATA_VOLUME` 指向包含下载目录和媒体库的共同数据目录，`ANIMEBD_STATE_VOLUME` 指向应用自己的持久目录。重新执行 `docker compose up -d`。两种模式使用独立的数据库。
-2. 在“设置 → 连接”填写 TMDB v3 API Key 或 v4 Read Access Token，或填写 TVDB v4 API Key（订阅型 key 另需 PIN）。qBittorrent 使用 WebUI 地址与 API Key。在 qBittorrent 5.2 及以上版本的“选项 → WebUI”生成该 key。已有账号密码连接可继续使用，新 key 保存后会替换旧凭据。可以先测试输入的值，再保存设置。U2 搜索需要已能查询 U2 的 Prowlarr、其 API key 及 indexer ID，也可选择原始种子文件。OpenSubtitles 自动下载需要应用 key 与用户授权。
-3. 在“目录与入库”指定下载目录、TV 库和电影库。例如容器可见的 `/data/downloads`、`/data/TV Shows`、`/data/Movies`。使用群晖目录时，将两个媒体库分别读写挂载给应用，确保容器账号有写权限。若 qB 报告 `/downloads`，添加一行远端到容器本地目录的路径映射。保存的媒体库目录对新下载单生效，已有下载单沿用建立时的目录。首次试用真实内容时，可在选季页打开“入库前预览”。
-4. 在 Plex 中将 TV、电影分别设为媒体库根，并将剧集顺序与下载单对应。在“设置 → 媒体服务器”填写 Plex 地址和访问令牌，保存并同步。海报下沿的“已入库”腰封表示 Plex 中有这部电影或该季至少一集，可按“已下载”或“未下载”筛选。
-5. “设置 → 海报墙更新”默认每 7 天同步当年、相邻年份及已浏览的年份。可设为 1 至 365 天，也可点击“立即更新”，在同一页查看进度和结果。
+1. **切换到真实模式**：复制 [`.env.example`](.env.example) 为 `.env`，把 `ANIMEBD_MODE` 改为 `live`。`ANIMEBD_DATA_VOLUME` 指向同时包含下载目录和媒体库的数据目录，`ANIMEBD_STATE_VOLUME` 指向应用自己的持久目录，然后重新 `docker compose up -d`。演示模式和真实模式使用各自独立的数据库。
+2. **连接服务**：在「设置 → 连接」中填写：
+   - TMDB v3 API Key 或 v4 Read Access Token，或者 TVDB v4 API Key（订阅型 key 另需 PIN）。
+   - qBittorrent 的 WebUI 地址和 API Key。API Key 在 qBittorrent 5.2 及以上版本的「选项 → WebUI」中生成。
+   - 可选：U2 搜索需要能查询 U2 的 Prowlarr、它的 API key 和 indexer ID；OpenSubtitles 自动下载需要应用 key 和用户授权。
+3. **指定目录**：在「目录与入库」中设置下载目录、TV 库和电影库，例如 `/data/downloads`、`/data/TV Shows`、`/data/Movies`。如果 qB 报告的路径是 `/downloads`，添加一条路径映射。首次处理真实内容时，可以在选季页打开「入库前预览」先看一眼。
+4. **接入 Plex**：在 Plex 中把 TV 和电影分别设为媒体库根目录。然后在「设置 → 媒体服务器」填写 Plex 地址和访问令牌，保存并同步。
+5. **海报墙更新**：「设置 → 海报墙更新」默认每 7 天同步当年、相邻年份和浏览过的年份，间隔可设为 1 至 365 天，也可以手动立即更新。
 
-“设置 → 网络代理”可继承 `.env` 中的 `ANIMEBD_BANGUMI_PROXY`、填写自定义 HTTP(S) 地址或关闭代理。可分别勾选 Bangumi、TMDB、TheTVDB、Nyaa 和动漫花园，在此页直接测试两个公开片源。升级后会保留原来勾选的服务。Nyaa 自动查询英文标题或罗马字别名，动漫花园优先使用中文片名。搜索单个后续季时会加入季号，并用不带季号的片名补查。也可以手动填写搜索词。
+<details>
+<summary><b>网络代理</b></summary>
 
-容器启动后会放弃 root 权限，以数据目录所有者的身份运行，也可用 `PUID`、`PGID` 指定。从旧版升级时，如果媒体库文件属于 root，请设置 `PUID=0` 沿用旧行为，或先修改文件的所有者。在 compose 中用 `user:` 指定账号时不受影响。
+「设置 → 网络代理」可以继承 `.env` 中的 `ANIMEBD_BANGUMI_PROXY`，也可以填写自定义 HTTP(S) 地址或关闭代理。Bangumi、TMDB、TheTVDB、Nyaa 和动漫花园可以分别选择是否走代理，两个公开片源可以在这一页直接测试。
 
-默认只绑定 127.0.0.1。要供局域网访问，设置 `ANIMEBD_BIND=0.0.0.0` 与初始密码 `ANIMEBD_ADMIN_PASSWORD` 后重建容器，用账户 `admin` 登录。进入“设置 → 账户管理”，输入当前密码和两次新密码即可修改登录密码。当前浏览器保持登录，其他会话随即失效。新密码的校验值保存在持久状态卷，重建容器后继续生效。忘记网页中设置的密码时，停止应用后运行 `docker compose run --rm archive python -m backend.reset_password`，再次启动后改用 `ANIMEBD_ADMIN_PASSWORD` 登录。登录过的浏览器单独计算密码错误次数，不会被同一网络中的其他设备锁定。HTTP Basic 客户端也需要更新密码。镜像自带健康检查，使用 `GET /healthz`。后台任务线程停止或持续出错时，它会返回 503。左侧导航底部可退出登录。可将叶证书和私钥以只读卷挂载给应用，并配置 `ANIMEBD_TLS_CERTFILE`、`ANIMEBD_TLS_KEYFILE`。配置后，原来的端口可同时使用 HTTP 和 HTTPS。使用内网 CA 时，可设置 `ANIMEBD_TLS_CA_CERTFILE`，从 `/tls/ca.crt` 获取公开 CA 证书，并在需要的客户端建立信任。反向代理应保留原 Host，传递 `X-Forwarded-Proto`，并将实际代理地址列入 `FORWARDED_ALLOW_IPS`。设置页面只回显密钥是否已配置，服务端 SQLite 和配置卷内包含凭据及私有种子引用，应限制该卷的读取权限。停止服务后备份状态卷，恢复时使用同一数据挂载和路径映射。
+Nyaa 会自动用英文标题或罗马字别名查询，动漫花园优先用中文片名。搜索单个后续季时会加上季号，再用不带季号的片名补查一次。也可以手动填写搜索词。
+</details>
 
-使用内网 IP 自建 HTTPS 时，将示例地址 `192.0.2.23` 换成宿主机的局域网地址，再运行 `python backend/lan_certificate.py ./tls 192.0.2.23 --reader-uid 1000`（将 `1000` 替换为容器运行的 `PUID`）。将 `./tls/server` 只读挂载到容器，并把上面的三个证书变量分别指向其中的 `server.crt`、`server.key` 和 `ca.crt`。客户端首次导入公开 CA 时，核对其 SHA-256 指纹与宿主机签发命令的输出。再次运行该命令会复用现有 CA，并在服务证书临近到期时续签。续签后重启应用以加载新证书。
+<details>
+<summary><b>局域网访问与 HTTPS</b></summary>
+
+应用默认只绑定 `127.0.0.1`。要在局域网访问，设置 `ANIMEBD_BIND=0.0.0.0` 和 `ANIMEBD_ADMIN_PASSWORD`，重建容器后用 `admin` 登录。之后可以在「设置 → 账户管理」修改密码。修改后当前浏览器保持登录，其他会话立即失效。
+
+启用 HTTPS 时，把证书和私钥以只读卷挂载进容器，并配置 `ANIMEBD_TLS_CERTFILE` 和 `ANIMEBD_TLS_KEYFILE`。配置后，同一个端口同时支持 HTTP 和 HTTPS。使用内网 CA 时再设置 `ANIMEBD_TLS_CA_CERTFILE`，客户端可以从 `/tls/ca.crt` 下载公开 CA 证书。
+
+用内网 IP 自建证书：
+
+```sh
+python backend/lan_certificate.py ./tls 192.0.2.23 --reader-uid 1000
+```
+
+把 `192.0.2.23` 换成宿主机的局域网地址，`1000` 换成容器运行用的 `PUID`。然后把 `./tls/server` 只读挂载到容器，三个证书变量分别指向其中的 `server.crt`、`server.key` 和 `ca.crt`。客户端首次导入 CA 时，请核对 SHA-256 指纹与签发命令的输出是否一致。再次运行这条命令会复用现有 CA，并在服务证书临近到期时续签，续签后重启应用即可加载新证书。
+
+使用反向代理时，要保留原始 Host、传递 `X-Forwarded-Proto`，并把代理地址加入 `FORWARDED_ALLOW_IPS`。
+</details>
+
+<details>
+<summary><b>权限与安全</b></summary>
+
+- 容器启动后会放弃 root 权限，以数据目录所有者的身份运行，也可以用 `PUID` 和 `PGID` 指定账号。从旧版升级时，如果媒体库文件属于 root，请设置 `PUID=0`，或者先修改文件所有者。
+- 下载目录必须以读写方式挂载，因为入库后要删除下载源。
+- 设置页只显示密钥是否已配置，不回显内容。但 SQLite 和配置卷中保存着凭据和私有种子引用，请限制这个卷的读取权限。
+- 镜像自带健康检查 `GET /healthz`，后台任务线程停止或持续出错时返回 503。
+</details>
+
+## 入库规则
+
+```text
+TV Shows/
+└── 星轨档案 (2023) {tmdb-12345}/
+    ├── S00/                              # 数据库收录的特别篇
+    ├── S01/
+    │   ├── S01E01 - 星轨档案 (2023).mkv
+    │   ├── S01E01 - 星轨档案 (2023).chs.srt
+    │   └── Other/
+    │       └── NCOP.mkv                  # OP、ED、采访等视频特典
+    └── Other/                            # 跨季合集里无法判断归属的花絮
+```
+
+- **外挂音轨**：例如 `S01E01.mkv` 搭配 `S01E01.mka` 时，会把原视频、原音轨、内封字幕和外挂音轨无损封装成一个 MKV。声道数最多的音轨设为默认。
+- **没有字幕的正片**：照常入库，之后可以补字幕。
+- **扫图、OST 和说明文件**：清理时一起删除，不进媒体库。字体会收集到「字体目录」并去重，压缩包里的也一样。
+- **发行组**：「设置 → 片源偏好」中有 20 个已验证的常见 BD 压制组，也可以自己填写组名。这个设置只影响搜索排序。详见[支持名单与文件名样本](docs/09-bd-auto-organize.md#常见压制组兼容性)。
+- **目录保护**：媒体库和字体目录首次写入时会放一个 `.hoshi-library` 标记文件。之后目录如果没挂载、变成空目录或被替换，入库和清理会暂停，不会把文件写进容器内部。
+
+## 常见问题
+
+<details>
+<summary><b>忘记了网页里设置的密码</b></summary>
+
+停止应用，运行下面的命令，再启动后用 `ANIMEBD_ADMIN_PASSWORD` 登录：
+
+```sh
+docker compose run --rm archive python -m backend.reset_password
+```
+</details>
+
+<details>
+<summary><b>私种入库后会停止做种吗？</b></summary>
+
+会。入库核对通过后，所有自有种子都会停止做种并被移除，私种也不例外。如果站点有做种要求，请自行留意。多个下载单共用同一个种子时，会等全部入库后再清理。
+</details>
+
+<details>
+<summary><b>为什么下载单显示「暂缓清理」？</b></summary>
+
+出现以下情况时，应用会保留源文件，并在下载单上写明原因：校验失败，任务属于其他工具，或者包里有无法识别用途的文件。
+</details>
+
+<details>
+<summary><b>支持 RAR 字幕包吗？</b></summary>
+
+不支持。请先手动解压，再上传其中的字幕文件，或重新打包成 ZIP 或 7z。
+</details>
 
 ## 本地开发
 
-Docker 镜像使用 Python 3.12，本机回归也支持 3.11。前端使用 Node 22 或以上版本。真实媒体检查与音轨合并使用 `ffprobe` 和 `ffmpeg`，可放入 PATH，或分别用 `FFPROBE_PATH` 和 `FFMPEG_PATH` 指定绝对路径（只能由部署环境指定，网页中不可更改）。依赖的确切版本记录在 `constraints.txt`，镜像和 CI 都按它安装。以下命令在仓库根目录执行。
+后端使用 Python 3.12（3.11 也能跑回归），前端使用 Node 22 或以上版本。检查真实媒体和合并音轨需要 `ffprobe` 和 `ffmpeg`，放在 PATH 中即可，也可以用 `FFPROBE_PATH`、`FFMPEG_PATH` 指定路径。
 
 ```sh
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# PowerShell: .\.venv\Scripts\Activate.ps1
+python -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements-dev.txt -c constraints.txt
 npm --prefix frontend ci
 npm --prefix frontend run build
 python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 --no-access-log
 ```
 
-后端提供 [/api/docs](http://127.0.0.1:8787/api/docs)，前端也可通过 `npm --prefix frontend run dev` 开启 Vite。默认状态位于 `.state/demo` 或 `.state/live`。Core 数据库启动时自动执行 Alembic 迁移。Plex 入库工作流部署为一个应用进程、一个后台 worker。
+- 接口文档在 <http://127.0.0.1:8787/api/docs>，前端热更新用 `npm --prefix frontend run dev`。
+- 运行状态默认保存在 `.state/demo` 或 `.state/live`，启动时自动执行 Alembic 迁移。
+- 产品边界和模块分工见[产品需求](docs/01-product.md)和[开发任务书](docs/02-agent-handoff.md)。
 
-更新内置历史数据时，从 Bangumi 官方公开归档下载全量 ZIP，核对发布方提供的 SHA-256，再执行以下命令。将发布时间替换为所用归档的 `created_at`。生成的索引和精选缩略图随下次构建发布。
-
-```sh
-python -m scripts.build_bangumi_index archive.zip --updated 2026-11-17T21:04:20Z
-python -m scripts.prepare_wall_thumbnails
-```
-
-## 验收
+<details>
+<summary><b>测试</b></summary>
 
 ```sh
 python -m pytest -q
 npm --prefix frontend run build
-# 已有 Chrome 可设 CHROME_PATH；否则在 frontend 目录执行 npx playwright install chromium
-npm --prefix frontend run test:e2e
+npm --prefix frontend run test:e2e   # 已有 Chrome 时可设置 CHROME_PATH
 ```
 
-浏览器回归在临时目录和独立端口构造演示库。固定的虚构样本包括目标集缺失、强制字幕、同名电影、跨库拆季和不同集序。线上访问需要对应站点可达及用户自己的授权。历次结果见[验收规格](docs/03-acceptance.md)、[下载和入库验收](docs/04-acceptance-results.md)、[第一轮界面验收](docs/05-ui-update.md)、[新版首页和片源验收](docs/06-library-update.md)、[整季下载、字幕和媒体库验收](docs/07-download-update.md)、[第四轮逐项验收](docs/08-activity-plex-update.md)及[2026 年 11 月代码检查与修复](docs/10-review-fixes.md)。
-
-若要重现实机下载与清理验收，可在 Windows 运行下列命令，将参数换成 qBittorrent 5.2 或以上版本的可执行文件，以及第二块磁盘上的目录。脚本以两份临时配置启动本地种子端和下载端，用临时 WebUI API Key 传输仓库自带的短视频，核对跨卷入库成品的内容，并确认下载任务、源文件已清理，其他文件仍然完好。
+浏览器回归会在临时目录和独立端口上构造演示库，覆盖目标集缺失、强制字幕、同名电影、跨库拆季和不同集序等情况。在 Windows 上重现实机下载与清理：
 
 ```powershell
 python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second-volume "D:/"
 ```
 
-产品边界、接口和模块责任见[产品需求](docs/01-product.md)与[开发任务书](docs/02-agent-handoff.md)。离线目录的原创海报由内置 ImageGen 生成，在线封面及第三方元数据署名见应用的“数据来源”链接。
+历次验收记录见 [docs/](docs)。
+</details>
+
+<details>
+<summary><b>更新内置的 Bangumi 数据</b></summary>
+
+从 Bangumi 官方公开归档下载全量 ZIP，核对 SHA-256 后执行下面两条命令，其中 `--updated` 填该归档的 `created_at`：
+
+```sh
+python -m scripts.build_bangumi_index archive.zip --updated 2026-11-17T21:04:20Z
+python -m scripts.prepare_wall_thumbnails
+```
+</details>
+
+## 免责声明
+
+本项目只是一个整理工具，不提供、不托管也不分发任何影视资源。请只用它管理你有权获取的内容，并遵守所在地法律以及各站点的规则。
+
+## 致谢
+
+- [Bangumi 番组计划](https://bgm.tv) 与 [Bangumi Archive](https://github.com/bangumi/Archive)：提供海报墙的条目数据
+- [TMDB](https://www.themoviedb.org) 与 [TheTVDB](https://thetvdb.com)：提供作品元数据
+- [qBittorrent](https://www.qbittorrent.org)、[Plex](https://www.plex.tv)、[Prowlarr](https://prowlarr.com)、[FFmpeg](https://ffmpeg.org)
+
+登录页背景是一面由随应用打包的老动画缩略图组成的海报墙（首播在 2012 年及以前的 Bangumi 公开条目）。在线封面和第三方元数据的署名见应用内的「数据来源」页面。
+
+<div align="center"><sub>如果它帮你省下了整理片库的时间，欢迎点一个 ⭐</sub></div>

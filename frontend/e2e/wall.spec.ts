@@ -12,6 +12,11 @@ test("同一行海报、标题区和评分对齐，切回年份复用已读页�
     await route.fulfill({ response, json: data });
   });
   await page.goto("/#/wall");
+  // 桌面版筛选平时收起，海报占满整行；点「筛选条件」后从右上角弹出。
+  const filters = page.locator("#wall-filters");
+  await expect(filters).toBeHidden();
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(filters).toBeVisible();
   await expect(page.getByLabel("地区", { exact: true })).toHaveValue("JP");
   await page.getByLabel("年份", { exact: true }).selectOption("2026");
   await page.getByRole("button", { name: "秋季", exact: true }).click();
@@ -20,10 +25,10 @@ test("同一行海报、标题区和评分对齐，切回年份复用已读页�
   await expect(page.locator(".poster")).toHaveCount(4);
   const geometry = await page.evaluate(() => {
     const cards = [...document.querySelectorAll(".poster")];
+    const panel = document.querySelector("#wall-filters")!.getBoundingClientRect();
     return {
-      filters: document.querySelector("#wall-filters")!.getBoundingClientRect()
-        .left,
-      catalog: document.querySelector(".wall-catalog")!.getBoundingClientRect()
+      filtersRight: panel.right,
+      catalogRight: document.querySelector(".wall-catalog")!.getBoundingClientRect()
         .right,
       rows: cards
         .slice(0, 2)
@@ -34,7 +39,8 @@ test("同一行海报、标题区和评分对齐，切回年份复用已读页�
         ),
     };
   });
-  expect(geometry.filters).toBeGreaterThan(geometry.catalog);
+  // 弹出的筛选面板贴着内容区右边缘，不再占用一栏。
+  expect(Math.abs(geometry.filtersRight - geometry.catalogRight)).toBeLessThanOrEqual(1);
   // Chrome lays out in 1/64 px steps, so aligned rows may differ by one step.
   geometry.rows[0].forEach((top, i) =>
     expect(Math.abs(top - geometry.rows[1][i])).toBeLessThanOrEqual(1 / 64),
@@ -97,6 +103,7 @@ test("旧默认值改为 TV，显式多选可保留；可直达任意页", async
   await expect(page.locator(".poster h3")).toHaveText(["星路观察局"]);
   await nav.getByRole("button", { name: "第一页", exact: true }).click();
   await expect(nav).toContainText("第 1 / 4 页");
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
   await page.getByLabel("WEB", { exact: true }).check();
   await expect(nav).toContainText("第 1 / 6 页");
   await page.reload();

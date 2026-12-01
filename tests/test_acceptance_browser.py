@@ -149,11 +149,16 @@ def test_archive_filters_failed_art_and_review_boundaries(tmp_path, monkeypatch)
                     base + "/api/settings", data={"default_provider": "tvdb"}
                 )
                 assert prefs.ok
-                page.goto(base + "/#/search")
+                page.goto(base + "/#/wall")
                 page.reload()
+                box = page.get_by_role("searchbox", name="搜索作品")
+                box.fill("星轨档案")
+                box.press("Enter")
+                # 默认数据源改为 TVDB 后，新搜索直接用 TVDB，结果页上可再切换。
+                sources = page.get_by_role("group", name="数据来源")
                 expect(
-                    page.get_by_role("combobox", name="来源", exact=True)
-                ).to_have_value("tvdb")
+                    sources.get_by_role("button", name="TVDB", exact=True)
+                ).to_have_attribute("aria-pressed", "true")
                 assert not errors
                 browser.close()
         finally:
