@@ -343,3 +343,7 @@
 @keyframes hoshi-login-out {
   to { opacity: 0; transform: translateY(-14px) scale(0.97); }
 }
+
+/* 原版琉璃光盘 Logo */
+.hoshi-login-mark { width: 88px; height: 88px; border-radius: 0; box-shadow: none; filter: drop-shadow(0 10px 24px rgba(80, 150, 255, 0.35)); }
+.hoshi-login-panel h1 { margin-top: 10px; }

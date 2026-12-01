@@ -646,3 +646,12 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 @media (prefers-reduced-motion: reduce) {
   .sidebar > .brand, .sidebar nav, .topbar, .workspace-content { animation: none; }
 }
+
+/* 原版琉璃光盘 Logo：透明底，不加方块底和光晕 */
+.brand-mark { width: 32px !important; height: 32px !important; border-radius: 0; box-shadow: none; filter: none; }
+.brand { gap: 8px; }
+/* 筛选浮层里的季度按钮：选中也用黑白反色 */
+.wall-filters button[aria-pressed="true"], .wall-filters button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--sel-bg) !important; color: var(--sel-ink) !important; border-color: transparent !important; box-shadow: none !important; font-weight: 600;
+}
+.wall-filters .wall-seasons button, .wall-filters button[aria-pressed] { border: 0 !important; box-shadow: none !important; background: var(--raised); border-radius: 7px; }

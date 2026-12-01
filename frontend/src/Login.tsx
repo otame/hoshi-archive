@@ -154,7 +154,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
     <main className={"hoshi-login" + (leaving ? " is-leaving" : "")}>
       <PosterWall posters={wallpaper.posters} />
       <section className="hoshi-login-panel" aria-labelledby="login-heading">
-        <img className="hoshi-login-mark" src="/art/mark.svg" alt="" width="64" height="64" />
+        <img className="hoshi-login-mark" src="/art/logo.svg" alt="" width="88" height="88" />
         <h1 id="login-heading">星轨片库</h1>
         <form onSubmit={submit} noValidate>
           <input

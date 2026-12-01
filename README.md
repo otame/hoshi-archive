@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" width="96" alt="星轨片库">
+<img src="frontend/public/art/logo.svg" width="112" alt="星轨片库">
 
 # 星轨片库 · Hoshi Archive
 
