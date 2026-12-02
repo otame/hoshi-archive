@@ -4,6 +4,12 @@ test("目录设置说明入库后的清理方式，移除保种写入选项", as
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "目录与入库" }).click();
   await expect(page.getByRole("textbox", { name: "下载目录", exact: true })).toBeVisible();
+  const tracking = page.getByRole("textbox", { name: "追番目录", exact: true });
+  await expect(tracking).toHaveValue("");
+  await expect(tracking).toHaveAttribute("placeholder", /留空则与 Plex 剧集库目录相同/);
+  await expect(page.getByText(/RSS 追番订阅的单集下载完成后整理到追番目录/)).toBeVisible();
+  // 左侧标题下不再显示“已配置 N / 5 项连接”
+  await expect(page.getByText(/项连接/)).toHaveCount(0);
   await expect(page.getByText(/入库并校验后.*删除对应的源文件/)).toBeVisible();
   await expect(page.getByRole("combobox", { name: "写入方式" })).toHaveCount(0);
 });
@@ -46,9 +52,24 @@ test("API 草稿可直接测试，密钥有独立显示开关", async ({ page })
   await expect(qb.getByLabel("qBittorrent API Key", { exact: true })).toBeVisible();
 });
 
-test("网络代理支持选择服务并测试未保存的地址", async ({ page }) => {
-  await page.route("**/api/settings/test", (route) =>
-    route.fulfill({ json: { ok: true, message: "Bangumi 连通" } }),
+test("网络代理用一个按钮检测全部站点，并带上未保存的地址", async ({ page }) => {
+  await page.route("**/api/settings/test-sites", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          { service: "bangumi", label: "Bangumi", ok: true, message: "连通", route: "代理", ms: 420 },
+          {
+            service: "mikan",
+            label: "Mikan（蜜柑计划）",
+            ok: false,
+            message: "来源转向其他主机（evil.example），请核对配置的服务地址",
+            route: "代理",
+            ms: 1300,
+          },
+          { service: "anibt", label: "AniBT", ok: true, message: "连通", route: "代理", ms: 800 },
+        ],
+      },
+    }),
   );
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "网络代理", exact: true }).click();
@@ -56,21 +77,37 @@ test("网络代理支持选择服务并测试未保存的地址", async ({ page 
   await page
     .getByLabel("HTTP(S) 代理地址", { exact: true })
     .fill("http://lan-proxy:8080");
+  await expect(page.getByRole("checkbox", { name: "AniBT", exact: true })).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "AnimeGarden", exact: true }),
+  ).toBeChecked();
   await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
+  // 旧的逐站测试按钮合并成一个。
+  await expect(page.getByRole("button", { name: /^测试网络|^测试 Nyaa|^测试动漫花园/ })).toHaveCount(0);
   const captured = page.waitForRequest((req) =>
-    req.url().endsWith("/api/settings/test"),
+    req.url().endsWith("/api/settings/test-sites"),
   );
-  await page.getByRole("button", { name: "测试网络（Bangumi）" }).click();
+  await page.getByRole("button", { name: "一键测试全部站点" }).click();
   const draft = (await captured).postDataJSON().draft;
   expect(draft.proxy_url).toBe("http://lan-proxy:8080");
-  expect(draft.proxy_services).toEqual(["bangumi", "nyaa", "dmhy", "tmdb"]);
-  await expect(
-    page.getByRole("button", { name: "测试 Nyaa", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "测试动漫花园", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText("Bangumi 连通", { exact: true })).toBeVisible();
+  expect(draft.proxy_services).toEqual([
+    "bangumi",
+    "nyaa",
+    "dmhy",
+    "mikan",
+    "anibt",
+    "animegarden",
+    "tmdb",
+  ]);
+  await expect(page.getByText("2 个正常 · 1 个异常", { exact: true })).toBeVisible();
+  const rows = page.getByRole("list", { name: "站点检测结果" }).getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  // 异常站点排在最前，并写明原因。
+  await expect(rows.first()).toContainText("Mikan（蜜柑计划）");
+  await expect(rows.first()).toContainText("异常");
+  await expect(rows.first()).toContainText("evil.example");
+  await expect(rows.nth(1)).toContainText("代理 · 0.4 秒");
+  await expect(page.getByRole("button", { name: "重新检测" })).toBeEnabled();
   await page.reload();
   await page.getByRole("button", { name: "网络代理", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "代理模式" })).toHaveValue(

@@ -190,24 +190,95 @@ _technical = re.compile(
     r"(?<!\d)\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)|\[(?:360|480|540|576|720|1080|2160)\]",
     re.IGNORECASE,
 )
+_known_ext = re.compile(
+    r"\.(?:mkv|mp4|m4v|avi|m2ts|ts|webm|mov|wmv|asf|mpg|mpeg|mts|m2t|ogm|flv|rmvb|rm|divx|3gp"
+    r"|ass|ssa|srt|sub|idx|sup|vtt|mka|flac|aac|ac3|eac3|ec3|ddp|dts|dtshd|dtsma|thd|truehd"
+    r"|m4a|wav|w64|mp3|ape|tak|wv|ogg|opus|wma|tta|aiff|aif|torrent)$",
+    re.IGNORECASE,
+)
+_TECH_DECIMAL_TAGS = frozenset(
+    {
+        "1.0",
+        "2.0",
+        "2.1",
+        "3.0",
+        "3.1",
+        "4.0",
+        "5.0",
+        "5.1",
+        "6.1",
+        "7.1",
+        "7.2",
+        "23.97",
+        "23.98",
+        "23.976",
+        "24.0",
+        "24.00",
+        "25.0",
+        "29.97",
+        "30.0",
+        "50.0",
+        "59.94",
+        "60.0",
+        "119.88",
+        "120.0",
+    }
+)
+_decimal_explicit = re.compile(
+    r"(?<![a-z0-9])(?:s\d{1,3}[ ._-]*e|ep(?:isode)?[ ._-]*|e[ ._-]*)(?P<val>\d{1,3}\.\d{1,2})(?:v\d{1,2})?(?!\d)"
+    r"|第\s*(?P<cjk>\d{1,3}\.\d{1,2})\s*[集話话回]"
+    r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3}\.\d{1,2})(?:v\d{1,2})?(?=$|[ _\[(【]|\.(?!\d))",
+    re.IGNORECASE,
+)
+_decimal_bracket = re.compile(
+    r"[\[【]\s*(?P<val>\d{1,3}\.\d{1,2})(?:v\d{1,2})?(?:\s+(?:总集篇|總集篇|総集編|recap|sp|special))?\s*[\]】]",
+    re.IGNORECASE,
+)
+_recap_marker = re.compile(
+    r"总集篇|總集篇|総集編|(?<![a-z0-9])recap(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def has_decimal_episode(text: str) -> bool:
+    """Detect decimal episode markers (e.g. 07.5, S01E07.5, [12.5]) while ignoring audio/fps tags."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    if _decimal_explicit.search(raw):
+        return True
+    for m in _decimal_bracket.finditer(raw):
+        val = m.group("val")
+        # Normalize leading zeros like 05.1 -> 5.1 before checking technical tag table.
+        whole, frac = val.split(".", 1)
+        norm = f"{int(whole)}.{frac}"
+        if norm not in _TECH_DECIMAL_TAGS:
+            return True
+    return False
+
+
+def has_recap_marker(text: str) -> bool:
+    """Detect recap / compilation markers without altering integer episode parsing."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    return bool(_recap_marker.search(raw))
 _scoped = re.compile(
-    r"(?<![a-z0-9])(?:s(\d{1,3})[ ._-]*e|(\d{1,2})x)(\d{1,4})(?!\d|\.\d)", re.IGNORECASE
+    r"(?<![a-z0-9])(?:s(\d{1,3})[ ._-]*e|(\d{1,2})x)(\d{1,4})(?:v(\d{1,2}))?(?!\d|\.\d)",
+    re.IGNORECASE,
 )
 _continuation = re.compile(
-    r"\s*([-–~～+&]?)\s*(?:s(\d{1,3})[ ._-]*e|(e(?:p)?)|(?<=[-–~～]))(\d{1,4})(?!\d)",
+    r"\s*([-–~～+&]?)\s*(?:s(\d{1,3})[ ._-]*e|(e(?:p)?)|(?<=[-–~～]))(\d{1,4})(?:v(\d{1,2}))?(?!\d)",
     re.IGNORECASE,
 )
 _tagged = re.compile(
-    rf"(?<![^\W_])(?:ep(?:isode)?|e|\#)[ ._-]*(?P<ep>\d{{1,3}})(?:v\d+)?(?![^\W_]|\.\d)"
-    rf"|第\s*(?P<cjk>{NUMERAL})\s*[集話话回]"
-    r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v\d+)?(?:\s*[-–~～]\s*(?P<last>\d{1,3}))?(?:\s+(?:end|fin))?\s*[\]】]"
-    r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v\d+)?(?=$|[ _\[(【]|\.(?!\d))",
+    rf"(?<![^\W_])(?:ep(?:isode)?|e|\#)[ ._-]*(?P<ep>\d{{1,3}})(?:v(?P<ep_rev>\d{{1,2}}))?(?![^\W_]|\.\d)"
+    rf"|第\s*(?P<cjk>{NUMERAL})\s*[集話话回](?:\s*v(?P<cjk_rev>\d{{1,2}}))?"
+    r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v(?P<bracket_rev>\d{1,2}))?(?:\s*[-–~～]\s*(?P<last>\d{1,3})(?:v(?P<last_rev>\d{1,2}))?)?(?:\s*(?:end|fin|完))?\s*[\]】]"
+    r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v(?P<bare_rev>\d{1,2}))?(?=$|[ _\[(【]|\.(?!\d))",
     re.IGNORECASE,
 )
 _special_episode = re.compile(
-    r"(?<![^\W_])(?:ova|oad|sp|tvsp)[ ._-]*(\d{1,3})(?:v\d+)?(?:\s*[-–~～]\s*(\d{1,3}))?(?![^\W_]|\.\d)",
+    r"(?<![^\W_])(?:ova|oad|sp|tvsp)[ ._-]*(\d{1,3})(?:v(\d{1,2}))?(?:\s*[-–~～]\s*(\d{1,3})(?:v(\d{1,2}))?)?(?![^\W_]|\.\d)",
     re.IGNORECASE,
 )
+_standalone_rev = re.compile(r"[\[【(]\s*v(\d{1,2})\s*[\]】)]", re.IGNORECASE)
 
 # Unbracketed numbers are also used for discs, volumes, and numbered titles.
 # Only strip recognizable release metadata and corroborate the remaining title.
@@ -220,7 +291,7 @@ _technical_tag = re.compile(
     re.IGNORECASE,
 )
 _crc = re.compile(r"(?:CRC(?:32)?[ _:=-]*)?[a-f\d]{8}", re.IGNORECASE)
-_plain = re.compile(r"[ _.]+(\d{1,3})(?:v\d+)?$", re.IGNORECASE)
+_plain = re.compile(r"(?<!\d)[ _.]+(\d{1,3})(?:v(\d{1,2}))?$", re.IGNORECASE)
 _subtitle_labels = re.compile(
     r"(?:\.(?:zh(?:[-_](?:cn|tw|hans|hant))?|chs|cht|scjp|tcjp|jpsc|jptc|sc|tc|jpn|eng|forced|sdh))+"
     r"(?:\.\[[^\[\]]+\])?$",
@@ -234,6 +305,8 @@ class EpisodeEvidence:
     numbers: tuple = ()
     reason: str = "MAPPING_REQUIRED"
     title_prefix: str = ""
+    revision: int = 1
+    is_decimal_or_recap: bool = False
 
 
 def fold_title(value):
@@ -368,22 +441,35 @@ def _plain_episode(stem, aliases, release):
     )
 
 
+def _parse_rev(*values):
+    revs = [int(v) for v in values if v and str(v).isdecimal()]
+    return max(1, max(revs)) if revs else 1
+
+
 def episode_evidence(
     relative, release="", default_season=None, *, work=None, use_release_season=True
 ):
     path = PurePosixPath(
         unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
     )
-    # Strip only the actual extension. Dots in titles and subtitle language labels are meaningful.
-    stem = _technical.sub(lambda m: " " * len(m[0]), path.stem)
+    # Strip only a known media/subtitle extension. Dots in titles and decimal episode
+    # labels like "Show - 07.5 [1080p]" must remain intact.
+    leaf = path.name
+    ext_match = _known_ext.search(leaf)
+    raw_stem = leaf[: ext_match.start()] if ext_match else leaf
+    stem = _technical.sub(lambda m: " " * len(m[0]), raw_stem)
+    names = titles_of(work)
+    masked_stem = mask_titles(stem, names) if names else stem
     aliases = {fold_title(n) for n in work_names(work or {}) if n}
+    revision = 1
     scoped = _scoped.search(stem)
     if scoped:
         season = int(scoped[1] or scoped[2])
         numbers = [int(scoped[3])]
+        revision = _parse_rev(scoped[4])
         offset = scoped.end()
         while following := _continuation.match(stem, offset):
-            sep, next_season, _, n = following.groups()
+            sep, next_season, _, n, cont_rev = following.groups()
             end = int(n)
             if (next_season and int(next_season) != season) or not numbers[
                 -1
@@ -395,6 +481,7 @@ def episode_evidence(
                 numbers.append(end)
             else:
                 return EpisodeEvidence(reason="MAPPING_CONFLICT")
+            revision = max(revision, _parse_rev(cont_rev))
             offset = following.end()
         if _scoped.search(stem, offset) or _tagged.search(stem, offset):
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
@@ -424,21 +511,37 @@ def episode_evidence(
                 next(match[k] for k in ("ep", "cjk", "bracket", "bare") if match[k])
             )
             last = int(match["last"] or first)
+            revision = _parse_rev(
+                match["ep_rev"],
+                match["cjk_rev"],
+                match["bracket_rev"],
+                match["last_rev"],
+                match["bare_rev"],
+            )
         elif match := _plain_episode(stem, aliases, release):
             first = last = int(match[1])
+            revision = _parse_rev(match[2])
         else:
             specials = list(_special_episode.finditer(stem))
             if len(specials) > 1:
                 return EpisodeEvidence(reason="MAPPING_CONFLICT")
             if not specials:
+                if has_decimal_episode(masked_stem) or has_recap_marker(masked_stem):
+                    return EpisodeEvidence(
+                        reason="DECIMAL_OR_RECAP", is_decimal_or_recap=True
+                    )
                 return EpisodeEvidence()
             match = specials[0]
             first = int(match[1])
-            last = int(match[2] or first)
+            last = int(match[3] or first)
+            revision = _parse_rev(match[2], match[4])
         if not first <= last <= first + 50:
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         numbers = list(range(first, last + 1))
         season, start, reason = None, match.start(), "season_directory"
+
+    if revision == 1 and (rev_tag := _standalone_rev.search(stem[start:])):
+        revision = _parse_rev(rev_tag[1])
 
     scopes = [s for part in (*path.parts[:-1], stem) if (s := seasons_in(part))]
     if use_release_season and release and (s := seasons_in(release)):
@@ -461,4 +564,4 @@ def episode_evidence(
         season = common.pop()
     elif default_season is not None:
         season, reason = default_season, "selected_season"
-    return EpisodeEvidence(season, tuple(numbers), reason, stem[:start])
+    return EpisodeEvidence(season, tuple(numbers), reason, stem[:start], revision, False)

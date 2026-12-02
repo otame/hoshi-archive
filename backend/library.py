@@ -2,7 +2,6 @@ import hashlib
 import json
 import logging
 import threading
-import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,8 +9,9 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .activity import log_changes
-from .settings import defaults, validated
-from .storage import Storage, utcnow
+from .clock import SystemClock
+from .settings import defaults, library_root_for, validated
+from .storage import Storage, compute_owner_key
 
 log = logging.getLogger(__name__)
 BUSY_TIMEOUT = 20
@@ -31,13 +31,35 @@ def fingerprint(value):
     return hashlib.sha256(dump(value).encode()).hexdigest()
 
 
+def _json_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _json_optional(raw, default=None):
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
 def progress(total):
     return dict(total=total, downloaded=0, subtitled=0, published=0, waived=0)
 
 
 class Library:
-    def __init__(self, folder, mode):
+    def __init__(self, folder, mode, clock=None):
         self.folder = Path(folder).resolve()
+        self.clock = clock or SystemClock()
         self.store = Storage(self.folder)
         self.default = defaults(self.folder, mode)
         if mode == "demo":
@@ -53,6 +75,12 @@ class Library:
         self.thread = None
         self.failures = 0
         self.maintained = 0.0
+
+    def now(self):
+        return self.clock.now()
+
+    def utcnow(self):
+        return self.clock.utcnow()
 
     @contextmanager
     def working(self):
@@ -73,8 +101,10 @@ class Library:
     def config(self):
         row = self.store.one("SELECT value FROM settings WHERE id=1")
         saved = json.loads(row["value"]) if row else {}
-        for retired in ("publish_mode", "ffprobe"):
-            saved.pop(retired, None)
+        if not isinstance(saved, dict):
+            saved = {}
+        allowed = self.default.keys() - {"mode", "ffprobe"}
+        saved = {k: v for k, v in saved.items() if k in allowed}
         return {**self.default, **saved}
 
     def configure(self, patch):
@@ -92,7 +122,7 @@ class Library:
     def collection(self, cid):
         row = self.store.one("SELECT * FROM collections WHERE id=?", (cid,))
         if not row or row["state"] == "deleted":
-            raise HTTPException(404, "找不到下载单")
+            raise HTTPException(404, "找不到片单")
         return self.from_row(row)
 
     @staticmethod
@@ -109,21 +139,36 @@ class Library:
                 "control_note",
             )
         }
-        for key in ("work", "targets", "policy", "decisions"):
-            base[key] = json.loads(row[key])
-        report = json.loads(row["report"])
+        base["work"] = _json_dict(row["work"])
+        raw_targets = _json_optional(row["targets"], [])
+        base["targets"] = raw_targets if isinstance(raw_targets, list) else []
+        base["policy"] = _json_dict(row["policy"])
+        base["decisions"] = _json_dict(row["decisions"])
+        report = _json_dict(row["report"])
+        row_keys = row.keys()
+        raw_progress = report.get("progress")
         return {
             **base,
             "order": row["ordering"],
-            "link_source": json.loads(row["link_source"] or "null"),
+            "link_source": _json_optional(row["link_source"], None),
             "cancelled": bool(row["cancelled"]),
+            "kind": row["kind"] if "kind" in row_keys else "archive",
+            "lifecycle": row["lifecycle"] if "lifecycle" in row_keys else "collecting",
+            "target_mode": row["target_mode"] if "target_mode" in row_keys else "frozen",
+            "owner_key": row["owner_key"] if "owner_key" in row_keys else None,
             "report": report,
-            "progress": report.get("progress", progress(len(base["targets"]))),
+            "source_tier": report.get("source_tier"),
+            "progress": (
+                raw_progress
+                if isinstance(raw_progress, dict)
+                else progress(len(base["targets"]))
+            ),
         }
 
-    def _collection_identity(self, work, order, targets, policy):
-        config = self.config()
-        root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
+    def _collection_identity(self, work, order, targets, policy, root=None):
+        if root is None:
+            config = self.config()
+            root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
         ref = [work["provider"], work["kind"], str(work["source_id"])]
         keys = sorted({t["key"] for t in targets})
         preferences = {
@@ -134,18 +179,68 @@ class Library:
         )
         return identity, root
 
+    def _owner_key(self, work, order, targets, root=None):
+        if root is None:
+            config = self.config()
+            root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
+        return compute_owner_key(root, work, order, targets)
+
     def find_equivalent(self, work, order, targets, policy, link_source=None):
         identity, _ = self._collection_identity(work, order, targets, policy)
         row = self.store.one("SELECT id FROM collections WHERE identity=?", (identity,))
         return self.collection(row["id"]) if row else None
 
-    def create(self, work, order, targets, policy, link_source=None):
-        identity, root = self._collection_identity(work, order, targets, policy)
-        cid, stamp = uuid.uuid4().hex, utcnow()
+    def find_by_owner(self, work, order, targets):
+        owner_key = self._owner_key(work, order, targets)
+        row = self.store.one(
+            "SELECT id FROM collections WHERE owner_key=? AND state<>'deleted'",
+            (owner_key,),
+        )
+        return self.collection(row["id"]) if row else None
+
+    def create(
+        self,
+        work,
+        order,
+        targets,
+        policy,
+        link_source=None,
+        *,
+        kind="archive",
+        lifecycle=None,
+        target_mode="frozen",
+        reuse_owner=False,
+        root=None,
+    ):
+        if root is None:
+            root = library_root_for(self.config(), work["kind"], tracking=kind == "tracking")
+        identity, root = self._collection_identity(work, order, targets, policy, root)
+        owner_key = compute_owner_key(root, work, order, targets)
+        resolved_lifecycle = lifecycle or (
+            "tracking" if kind == "tracking" else "collecting"
+        )
+        cid, stamp = uuid.uuid4().hex, self.utcnow()
         with self.store.tx() as run:
+            if reuse_owner:
+                existing_owner = run(
+                    "SELECT id FROM collections WHERE owner_key=? AND state<>'deleted'",
+                    (owner_key,),
+                ).scalar()
+                if existing_owner:
+                    self.changed.set()
+                    return self.collection(existing_owner)
+            owner_taken = run(
+                "SELECT id FROM collections WHERE owner_key=? AND state<>'deleted'",
+                (owner_key,),
+            ).scalar()
+            insert_owner_key = None if owner_taken else owner_key
             result = run(
-                """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
-                link_source,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(identity) DO NOTHING""",
+                """INSERT INTO collections(
+                       id, identity, work, ordering, targets, policy, library_root,
+                       link_source, created, updated, kind, lifecycle, target_mode,
+                       owner_key
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(identity) DO NOTHING""",
                 (
                     cid,
                     identity,
@@ -157,6 +252,10 @@ class Library:
                     dump(link_source),
                     stamp,
                     stamp,
+                    kind,
+                    resolved_lifecycle,
+                    target_mode,
+                    insert_owner_key,
                 ),
             )
             if result.rowcount == 0:
@@ -164,15 +263,14 @@ class Library:
                     "SELECT id FROM collections WHERE identity=?", (identity,)
                 ).scalar_one()
             else:
-                self.log(run, cid, "created", "已保存目标和集序")
+                self.log(run, cid, "created", "已保存目标和集序", now=stamp)
         self.changed.set()
         return self.collection(cid)
 
-    @staticmethod
-    def log(run, cid, action, detail):
+    def log(self, run, cid, action, detail, *, now=None):
         run(
             "INSERT INTO audit(collection_id,time,action,detail) VALUES(?,?,?,?)",
-            (cid, utcnow(), action, detail),
+            (cid, now or self.utcnow(), action, detail),
         )
 
     def record_activity(self, action, detail, cid=None):
@@ -187,33 +285,49 @@ class Library:
         self.changed.set()
 
     def decide(self, cid, action, data):
+        from .media.decisions import record_hardsub, record_subtitle, record_waive
+        from .media.ledger import legacy_version_id
+
         with self.guard:
             c = self.collection(cid)
             if c["cancelled"]:
-                raise HTTPException(409, "下载单已停止跟踪")
+                raise HTTPException(409, "片单已停止跟踪")
             d = c["decisions"]
             keys = {t["key"] for t in c["targets"]}
             key = data.get("key")
             if action in ("waive", "hard_sub", "subtitle") and key not in keys:
                 raise HTTPException(422, "请指定该单内的目标集")
+            row = (
+                next((r for r in c["report"].get("rows", []) if r["key"] == key), {})
+                if key
+                else {}
+            )
+            version_id = (
+                row.get("version_id") or (legacy_version_id(cid, key) if key else None)
+            )
+            if (
+                action in ("waive", "hard_sub", "subtitle")
+                and "version_id" in data
+                and data.get("version_id") != version_id
+            ):
+                raise HTTPException(409, "版本状态已变化，请刷新后重新操作")
             if action == "waive":
-                d["waivers"] = sorted(set(d.get("waivers", [])) | {key})
+                record_waive(d, key, version_id=version_id)
             elif action == "hard_sub":
-                row = next(
-                    (r for r in c["report"].get("rows", []) if r["key"] == key), {}
-                )
                 identity = row.get("source_identity")
                 if not identity or identity != data.get("source_identity"):
                     raise HTTPException(409, "视频或任务状态已变化，请重新查看并确认")
-                if not isinstance(d.get("hardsubs"), dict):
-                    d["hardsubs"] = {}
-                d["hardsubs"][key] = identity
-            elif action == "subtitle" and isinstance(data.get("candidate_id"), str) and data["candidate_id"]:
+                record_hardsub(d, key, identity, version_id=version_id)
+            elif (
+                action == "subtitle"
+                and isinstance(data.get("candidate_id"), str)
+                and data["candidate_id"]
+            ):
                 from .media.subtitles import can_assign
 
                 if not can_assign(self.folder, c, data["candidate_id"], key):
                     raise HTTPException(422, "该字幕候选不属于所选目标集，请核对集号")
-                d.setdefault("subtitles", {})[key] = data["candidate_id"]
+                record_subtitle(d, key, data["candidate_id"], version_id=version_id)
             elif (
                 action == "map"
                 and isinstance(data.get("relative"), str)
@@ -225,12 +339,15 @@ class Library:
                 d.setdefault("mappings", {})[data["relative"]] = data["keys"]
             else:
                 raise HTTPException(422, "不支持的处理动作或目标")
+            stamp = self.utcnow()
             with self.store.tx() as run:
                 run(
                     "UPDATE collections SET decisions=?,next_run=0,updated=? WHERE id=?",
-                    (dump(d), utcnow(), cid),
+                    (dump(d), stamp, cid),
                 )
-                self.log(run, cid, action, str(key or data.get("relative", "")))
+                self.log(
+                    run, cid, action, str(key or data.get("relative", "")), now=stamp
+                )
             self.changed.set()
         return self.collection(cid)
 
@@ -265,13 +382,15 @@ class Library:
             )
             if not incompatible or not (same or same_name):
                 continue
-            report = json.loads(r["report"])
+            report = _json_dict(r["report"])
             if r["state"] == "deleted" and not any(
                 row.get("destination") and Path(row["destination"]).exists()
                 for row in report.get("rows", [])
+                if isinstance(row, dict)
             ):
                 continue  # Nothing of the deleted order is left in this library.
-            if report.get("progress", {}).get("published", 0):
+            raw_prog = report.get("progress")
+            if isinstance(raw_prog, dict) and raw_prog.get("published", 0):
                 return True
         return False
 
@@ -280,6 +399,19 @@ class Library:
             "SELECT state,cancelled FROM collections WHERE id=?", (cid,)
         )
         return bool(row) and row["state"] == "active" and not row["cancelled"]
+
+    def _with_subscription_meta(self, c):
+        row = self.store.one(
+            "SELECT subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
+            (c["id"],),
+        )
+        if not row:
+            return c
+        return {
+            **c,
+            "subtitle_assumption": row["subtitle_assumption"] or "hardsub_zh_hans",
+            "allow_v2_replace": bool(row["allow_v2_replace"]),
+        }
 
     def compute(self, c):
         from .media import build_plan
@@ -300,7 +432,8 @@ class Library:
                 raise Interrupted
             batch = poll_assets(self.folder, transfer_config, c)
         assets = batch.get("assets", [])
-        plan = build_plan(self.folder, config, c, assets, c["decisions"])
+        enriched = self._with_subscription_meta(c)
+        plan = build_plan(self.folder, config, enriched, assets, c["decisions"])
         issues = list(batch.get("issues", []))
         if self._order_conflict(c):
             issues.append(
@@ -348,12 +481,29 @@ class Library:
             bool(plan["rows"])
             and all(row["published"] for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
+            and not plan.get("swaps")
             and not any(
                 i.get("code")
-                not in {"SUBTITLE_REQUIRED", "SUBTITLE_AUTH", "SUBTITLE_QUOTA"}
+                not in {
+                    "SUBTITLE_REQUIRED",
+                    "SUBTITLE_AUTH",
+                    "SUBTITLE_QUOTA",
+                    "SUBTITLE_RATE_LIMIT",
+                }
                 for i in unique.values()
             )
         )
+        from .media.ledger import collection_source_tiers
+
+        cfg = self.config()
+        known_roots = [
+            cfg[k]
+            for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
+            if cfg.get(k)
+        ]
+        report["source_tier"] = collection_source_tiers(
+            self.folder, [{**c, "report": report}], roots=known_roots
+        ).get(c["id"])
         return report, report["complete"]
 
     def _manual_plan(self, c):
@@ -389,11 +539,11 @@ class Library:
         with self.working():
             c = self.collection(cid)
             if c["state"] != "active" or c["cancelled"]:
-                raise HTTPException(409, "请先恢复下载单")
+                raise HTTPException(409, "请先恢复片单")
             try:
                 _, plan, issues = self._manual_plan(c)
             except Interrupted:
-                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
+                raise HTTPException(409, "片单状态已变化，请重新预览") from None
             pid = fingerprint([cid, plan["plan_version"], c["decisions"], c["policy"]])
             with self.store.tx() as run:
                 run("DELETE FROM plans WHERE collection_id=? AND id<>?", (cid, pid))
@@ -412,11 +562,11 @@ class Library:
                 raise HTTPException(404, "计划不存在")
             c = self.collection(record["collection_id"])
             if c["cancelled"] or c["state"] != "active":
-                raise HTTPException(409, "下载单已停止跟踪")
+                raise HTTPException(409, "片单已停止跟踪")
             try:
                 config, plan, issues = self._manual_plan(c)
             except Interrupted:
-                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
+                raise HTTPException(409, "片单状态已变化，请重新预览") from None
             current_id = fingerprint(
                 [c["id"], plan["plan_version"], c["decisions"], c["policy"]]
             )
@@ -438,22 +588,28 @@ class Library:
                 }
             else:
                 result = apply_plan(
-                    self.folder, config, c, plan, lambda: self.runnable(c["id"])
+                    self.folder,
+                    config,
+                    c,
+                    plan,
+                    lambda: self.runnable(c["id"]),
+                    clock=self.clock,
                 )
             self.wake(c["id"])
             return result
 
     def stop_collection(self, cid):
+        stamp = self.utcnow()
         with self.guard, self.store.tx() as run:
             if (
                 run(
                     "UPDATE collections SET cancelled=1,lease=NULL,lease_until=0,updated=? WHERE id=?",
-                    (utcnow(), cid),
+                    (stamp, cid),
                 ).rowcount
                 != 1
             ):
-                raise HTTPException(404, "下载单不存在")
-            self.log(run, cid, "cancelled", "已停止应用跟踪")
+                raise HTTPException(404, "片单不存在")
+            self.log(run, cid, "cancelled", "已停止应用跟踪", now=stamp)
 
     def control_download(self, cid, action):
         transitions = {
@@ -468,14 +624,15 @@ class Library:
                 (cid,),
             )
             if not row or (row["state"] == "deleted" and action != "delete"):
-                raise HTTPException(404, "找不到下载单")
+                raise HTTPException(404, "找不到片单")
             if action == "resume" and row["cancelled"] and row["state"] != "deleting":
+                stamp = self.utcnow()
                 with self.store.tx() as run:
                     run(
                         "UPDATE collections SET cancelled=0,failure=NULL,next_run=0,lease=NULL,lease_until=0,updated=? WHERE id=?",
-                        (utcnow(), cid),
+                        (stamp, cid),
                     )
-                    self.log(run, cid, "active", "已恢复跟踪")
+                    self.log(run, cid, "active", "已恢复跟踪", now=stamp)
                 self.changed.set()
                 row = {**row, "cancelled": 0}
             if row["state"] == final:
@@ -494,7 +651,7 @@ class Library:
                 or row["cancelled"]
                 and action != "delete"
             ):
-                raise HTTPException(409, "当前下载单不能执行此操作")
+                raise HTTPException(409, "当前片单不能执行此操作")
             with self.store.tx() as run:
                 run(
                     "UPDATE collections SET state=?,control_note='',lease=NULL,lease_until=0,failure=NULL,next_run=0 WHERE id=?",
@@ -513,22 +670,25 @@ class Library:
             with self.store.tx() as run:
                 run(
                     "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=?",
-                    (exc.message, time.time() + 20, cid),
+                    (exc.message, self.now() + 20, cid),
                 )
             raise HTTPException(exc.status, exc.message) from None
         state, detail = {
-            "pausing": ("paused", "已暂停下载单"),
-            "resuming": ("active", "已继续下载单"),
+            "pausing": ("paused", "已暂停片单"),
+            "resuming": ("active", "已继续片单"),
             "deleting": ("deleted", "已删除下载任务，保留磁盘上的文件"),
         }[pending]
+        stamp = self.utcnow()
         with self.store.tx() as run:
             run(
                 """UPDATE collections SET state=?,control_note=?,updated=?,next_run=0,lease=NULL,lease_until=0,
-                   failure=NULL,identity=CASE WHEN ?='deleted' THEN 'deleted:'||id ELSE identity END
+                   failure=NULL,
+                   identity=CASE WHEN ?='deleted' THEN 'deleted:'||id ELSE identity END,
+                   owner_key=CASE WHEN ?='deleted' THEN NULL ELSE owner_key END
                    WHERE id=?""",
-                (state, note, utcnow(), state, cid),
+                (state, note, stamp, state, state, cid),
             )
-            self.log(run, cid, state, "。".join(s for s in (detail, note) if s))
+            self.log(run, cid, state, "。".join(s for s in (detail, note) if s), now=stamp)
         self.changed.set()
         return note
 
@@ -540,14 +700,20 @@ class Library:
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
         if not preview_only and not order_conflict:
             result = apply_plan(
-                self.folder, config, c, plan, lambda: self.runnable(cid)
+                self.folder,
+                config,
+                c,
+                plan,
+                lambda: self.runnable(cid),
+                clock=self.clock,
             )
             if not self.runnable(cid):
                 raise Interrupted
             issues.extend(result.get("issues", []))
-            if result.get("published") or result.get("ancillary"):
+            if result.get("published") or result.get("ancillary") or result.get("swapped"):
+                enriched = self._with_subscription_meta(c)
                 plan = build_plan(
-                    self.folder, config, c, batch.get("assets", []), c["decisions"]
+                    self.folder, config, enriched, batch.get("assets", []), c["decisions"]
                 )
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
@@ -638,17 +804,20 @@ class Library:
                 with self.store.tx() as run:
                     updated = run(
                         "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                        (dump(report), utcnow(), time.time() + 60, cid, token),
+                        (dump(report), self.utcnow(), self.now() + 60, cid, token),
                     )
                     if updated.rowcount and issue not in previous_report.get(
                         "issues", []
                     ):
-                        self.log(run, cid, "issue", exc.message)
+                        self.log(run, cid, "issue", exc.message, now=self.utcnow())
                 return
             config, batch, plan, issues = self.compute(c)
             report, done = self._publish_ready(c, config, batch, plan, issues)
+            is_tracking = c.get("kind") == "tracking"
             needs_search = any(
-                r.get("source") and not (r["subtitle_satisfied"] or r["waived"])
+                r.get("source")
+                and not (is_tracking and r.get("tier") == "web")
+                and not (r["subtitle_satisfied"] or r["waived"])
                 for r in report["rows"]
             )
             needs_search = needs_search and (
@@ -659,7 +828,7 @@ class Library:
                 with self.store.tx() as run:
                     run(
                         "UPDATE collections SET report=?,updated=? WHERE id=? AND lease=?",
-                        (dump(report), utcnow(), cid, token),
+                        (dump(report), self.utcnow(), cid, token),
                     )
         if needs_search:
             from .media.network import online_routes
@@ -701,7 +870,7 @@ class Library:
                     with self.store.tx() as run:
                         run(
                             "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                            (dump(preserved), utcnow(), time.time() + 60, cid, token),
+                            (dump(preserved), self.utcnow(), self.now() + 60, cid, token),
                         )
                     return
                 config, batch, plan, issues = self.compute(c)
@@ -718,23 +887,38 @@ class Library:
                 delay = 60
             else:
                 delay = 5 if config["mode"] == "live" else 2
+            next_lifecycle = c.get("lifecycle", "collecting")
+            if c.get("kind", "archive") == "archive" and next_lifecycle in {
+                "collecting",
+                "archived",
+            }:
+                next_lifecycle = "archived" if done else "collecting"
             with self.store.tx() as run:
                 updated = run(
-                    """UPDATE collections SET report=?,updated=?,failure=NULL,next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
-                    lease_until=0 WHERE id=? AND lease=?""",
-                    (dump(report), utcnow(), time.time() + delay, cid, token),
+                    """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,
+                       next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
+                       lease_until=0 WHERE id=? AND lease=?""",
+                    (
+                        dump(report),
+                        next_lifecycle,
+                        self.utcnow(),
+                        self.now() + delay,
+                        cid,
+                        token,
+                    ),
                 )
                 if updated.rowcount:
                     log_changes(self.log, run, cid, previous_report, report)
 
     def _claim(self, token):
+        now = self.now()
         with self.store.tx() as run:
             return run(
                 """UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=(
                 SELECT id FROM collections WHERE ((NOT cancelled AND state='active')
                 OR state IN ('pausing','resuming','deleting')) AND next_run<=? AND lease_until<?
                 ORDER BY next_run LIMIT 1) RETURNING id""",
-                (token, time.time() + 120, time.time(), time.time()),
+                (token, now + 120, now, now),
             ).scalar()
 
     def _work_once(self):
@@ -755,19 +939,25 @@ class Library:
                 ).scalar()
                 updated = run(
                     "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                    (str(reason), time.time() + 20, cid, token),
+                    (str(reason), self.now() + 20, cid, token),
                 )
                 if updated.rowcount and previous_failure != str(reason):
-                    self.log(run, cid, "worker_error", "后台处理未完成，稍后会重试")
+                    self.log(
+                        run,
+                        cid,
+                        "worker_error",
+                        "后台处理未完成，稍后会重试",
+                        now=self.utcnow(),
+                    )
         return True
 
     def _maintain(self):
-        if time.monotonic() < self.maintained:
+        if self.clock.monotonic() < self.maintained:
             return
         from .maintenance import prune
 
         prune(self.folder, self.store, self.default["mode"])
-        self.maintained = time.monotonic() + 24 * 3600
+        self.maintained = self.clock.monotonic() + 24 * 3600
 
     def loop(self):
         while not self.stopped.is_set():
@@ -788,6 +978,12 @@ class Library:
                 self.changed.clear()
 
     def start(self):
+        try:
+            from .media.supersede import recover_pending_swaps
+
+            recover_pending_swaps(self.folder, clock=self.clock)
+        except Exception as exc:
+            log.error("启动恢复未完成洗集事务失败：%s", type(exc).__name__)
         try:
             self.record_activity("startup", "片库已启动，开始检查下载任务")
         except Exception as exc:

@@ -12,6 +12,8 @@ from pathlib import Path
 import requests
 from fastapi import APIRouter, Request
 
+from .media.ledger import classify_source_text, summarize_tier
+
 router = APIRouter()
 _lock = threading.Lock()
 _running = set()
@@ -151,17 +153,59 @@ def _ids(row):
     return sorted(ids)
 
 
-def _available(row):
-    return any(
-        str(part.get("exists", "1")).lower() not in ("0", "false")
+def _part_available(part):
+    return (
+        isinstance(part, dict)
+        and str(part.get("exists", "1")).lower() not in ("0", "false")
         and str(part.get("accessible", "1")).lower() not in ("0", "false")
-        for media in row.get("Media", [])
-        for part in media.get("Part", [])
     )
+
+
+def _accessible_parts(row):
+    media_list = row.get("Media") if isinstance(row, dict) else None
+    if not isinstance(media_list, list):
+        return
+    for media in media_list:
+        if not isinstance(media, dict):
+            continue
+        parts = media.get("Part")
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if _part_available(part):
+                yield part
+
+
+def _available(row):
+    return any(True for _ in _accessible_parts(row))
+
+
+def _item_source_tier(row, *, roots=()):
+    tiers = []
+    for part in _accessible_parts(row):
+        raw_file = part.get("file")
+        if isinstance(raw_file, str) and raw_file.strip():
+            tiers.append(classify_source_text(raw_file, roots=roots))
+    return summarize_tier(tiers) or "unknown"
+
+
+def _parse_end_episode(start_num: int, raw_last) -> int:
+    if raw_last in (None, "") or isinstance(raw_last, bool):
+        return start_num
+    try:
+        last = int(raw_last)
+    except (ValueError, TypeError):
+        return start_num
+    return last if start_num <= last <= start_num + 100 else start_num
 
 
 def read_library(config):
     base = config["plex_url"].rstrip("/")
+    roots = [
+        config[k]
+        for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
+        if config.get(k)
+    ]
     works = []
     episodes = 0
     with _session(config) as session:
@@ -183,8 +227,10 @@ def read_library(config):
                     "episode_ids": {},
                 }
                 if movie:
+                    work["source_tier"] = _item_source_tier(meta, roots=roots)
                     works.append(work)
                 else:
+                    work["season_tiers"] = {}
                     shows[str(meta["ratingKey"])] = work
             if not movie:
                 for item in _items(session, base, section["key"], 4):
@@ -195,12 +241,29 @@ def read_library(config):
                     number = str(item.get("index", ""))
                     if not season.isdecimal() or not number.isdecimal():
                         continue
-                    last = int(item.get("index2") or number)
-                    if int(number) <= last <= int(number) + 100:
-                        parts = show["seasons"].setdefault(season, set())
-                        parts.update(range(int(number), last + 1))
-                        for guid in _ids(item):
-                            show["episode_ids"][guid] = [int(season), int(number)]
+                    start_num = int(number)
+                    last = _parse_end_episode(start_num, item.get("index2"))
+                    parts = show["seasons"].setdefault(season, set())
+                    parts.update(range(start_num, last + 1))
+                    ep_tier = _item_source_tier(item, roots=roots)
+                    tier_map = show["season_tiers"].setdefault(season, {})
+                    for ep_num in range(start_num, last + 1):
+                        ep_key = str(ep_num)
+                        prev = tier_map.get(ep_key)
+                        tier_map[ep_key] = (
+                            summarize_tier([prev, ep_tier]) if prev else ep_tier
+                        )
+                    pos = (
+                        [int(season), start_num, last]
+                        if last > start_num
+                        else [int(season), start_num]
+                    )
+                    for guid in _ids(item):
+                        show["episode_ids"][guid] = pos
+                    if last > start_num:
+                        show.setdefault("multi_episodes", []).append(
+                            [int(season), start_num, last]
+                        )
                 for show in shows.values():
                     show["seasons"] = {
                         s: sorted(eps) for s, eps in show["seasons"].items()

@@ -28,6 +28,7 @@ class Payload:
     video_paths: tuple[str, ...] = ()
     stop_at_metadata: bool = False
     start_stopped: bool = False
+    category: str = ""
 
 
 def magnet_payload(uri):

@@ -186,3 +186,416 @@ test("筛选浮层无查看结果按钮，点击外部自动收起；未满页�
   await expect(filters).toBeHidden();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("当季在播：海报墙一键切换、按放送星期筛选，追番页可直达", async ({ page }) => {
+  const airing: string[] = [];
+  const seasonal: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/discovery/airing")) airing.push(req.url());
+    else if (req.url().includes("/api/discovery?")) seasonal.push(req.url());
+  });
+  await page.goto("/#/tracking");
+  await page.getByRole("button", { name: "浏览当季在播", exact: true }).click();
+  // 直达链接只在进入时生效，地址栏回到干净的 #/wall。
+  await expect(page).toHaveURL(/#\/wall$/);
+  const mode = page.getByRole("group", { name: "海报墙视图" });
+  await expect(mode.getByRole("button", { name: "当季在播" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByTitle("数据来自 Bangumi 每日放送")).toHaveText("当季在播");
+  await expect.poll(() => airing.length).toBeGreaterThan(0);
+  expect(seasonal).toHaveLength(0);
+
+  const days = page.getByRole("group", { name: "放送星期" });
+  // 放送星期放在标题栏里，与按季浏览一样只有一行标题栏
+  await expect(page.locator(".wall-heading").getByRole("group", { name: "放送星期" })).toBeVisible();
+  const headingHeight = () =>
+    page.locator(".wall-heading").evaluate((el) => el.getBoundingClientRect().height);
+  const airingHeading = await headingHeight();
+  await expect(days.getByRole("button", { name: "全部" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(days.locator(".is-today")).toHaveCount(1);
+  const meta = page.locator(".wall-posters .poster .meta");
+  await expect(meta.first()).toHaveText(/^周[一二三四五六日]/);
+  const label = (await meta.first().innerText()).slice(0, 2);
+  const index = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"].indexOf(label) + 1;
+  await days.getByRole("button", { name: new RegExp("^" + label) }).click();
+  await expect.poll(() => airing.at(-1)).toContain("weekday=" + index);
+  await expect(meta.first()).toHaveText(new RegExp("^" + label));
+  for (const text of await meta.allInnerTexts()) expect(text.startsWith(label)).toBe(true);
+
+  // 在播视图没有年份 / 季度；重新加载后仍停在当季在播。
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(page.getByLabel("年份", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("地区", { exact: true })).toHaveValue("JP");
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(mode.getByRole("button", { name: "当季在播" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await mode.getByRole("button", { name: "按季浏览" }).click();
+  await expect(days).toHaveCount(0);
+  expect(Math.abs((await headingHeight()) - airingHeading)).toBeLessThanOrEqual(1);
+  await expect.poll(() => seasonal.length).toBeGreaterThan(0);
+  await expect(page.getByTitle("数据来自 Bangumi 每日放送")).toHaveCount(0);
+
+  // 海报墙已打开时，点到直达链接也会切过去。
+  await page.evaluate(() => (location.hash = "#/wall?view=airing"));
+  await expect(mode.getByRole("button", { name: "当季在播" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page).toHaveURL(/#\/wall$/);
+  await expect(days).toBeVisible();
+});
+
+test("当季在播在手机宽度下星期按钮一行排开且不横向滚动", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#/wall?view=airing");
+  const days = page.getByRole("group", { name: "放送星期" });
+  await expect(days.getByRole("button")).toHaveCount(8);
+  const layout = await days.evaluate((el) => ({
+    tops: [...el.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().top)),
+    heights: [...el.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().height)),
+    scroll: el.scrollWidth - el.clientWidth,
+    page: document.documentElement.scrollWidth - window.innerWidth,
+  }));
+  expect(new Set(layout.tops).size).toBe(1);
+  expect(Math.max(...layout.heights)).toBeLessThan(36);
+  expect(layout.scroll).toBe(0);
+  expect(layout.page).toBe(0);
+});
+
+test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合筛选与在播重置清零星期", async ({
+  page,
+}) => {
+  // 模拟升级前缺少 source_tier 字段的旧会话状态
+  await page.addInitScript(() => {
+    sessionStorage.setItem(
+      "wall-v3-filter",
+      JSON.stringify({
+        year: 2026,
+        months: "10,11,12",
+        types: "TV",
+        region: "JP",
+        downloaded: "all",
+        score_min: "",
+        score_max: "",
+        votes_min: "",
+        sort: "score_desc",
+      }),
+    );
+  });
+
+  const sampleCards = [
+    {
+      subject_id: 9101,
+      title: "蓝光证明片",
+      type: "TV",
+      date: "2026-10-01",
+      weekday: 4,
+      score: 8.8,
+      votes: 500,
+      regions: ["JP"],
+      plex_downloaded: true,
+      plex_count: 12,
+      plex_source_tier: "bd",
+      in_library: true,
+      library_source: "bd",
+      library_source_count: 12,
+    },
+    {
+      subject_id: 9102,
+      title: "蓝光未证实总集数片",
+      type: "TV",
+      date: "2026-10-02",
+      weekday: 5,
+      score: 8.5,
+      votes: 420,
+      regions: ["JP"],
+      plex_downloaded: true,
+      plex_count: 12,
+      plex_source_tier: "unknown",
+      in_library: true,
+      library_source: "bd",
+      library_source_count: null,
+    },
+    {
+      subject_id: 9103,
+      title: "本地网源片",
+      type: "TV",
+      date: "2026-10-03",
+      weekday: 6,
+      score: 8.2,
+      votes: 310,
+      regions: ["JP"],
+      plex_downloaded: false,
+      plex_count: 0,
+      plex_source_tier: null,
+      in_library: true,
+      library_source: "web",
+      library_source_count: 6,
+    },
+    {
+      subject_id: 9104,
+      title: "混合片源片",
+      type: "TV",
+      date: "2026-10-04",
+      weekday: 7,
+      score: 8.0,
+      votes: 280,
+      regions: ["JP"],
+      plex_downloaded: true,
+      plex_count: 8,
+      plex_source_tier: "mixed",
+      in_library: true,
+      library_source: "mixed",
+      library_source_count: null,
+    },
+    {
+      subject_id: 9105,
+      title: "未知片源已入库片",
+      type: "TV",
+      date: "2026-10-05",
+      weekday: 1,
+      score: 7.7,
+      votes: 200,
+      regions: ["JP"],
+      plex_downloaded: false,
+      plex_count: 0,
+      plex_source_tier: null,
+      in_library: true,
+      library_source: "unknown",
+      library_source_count: null,
+      archive_badge: {
+        collection_id: "c_unk",
+        kind: "archive",
+        lifecycle: "archived",
+        published: 2,
+        total: 12,
+        source_tier: "unknown",
+      },
+    },
+    {
+      subject_id: 9106,
+      title: "未入库新番",
+      type: "TV",
+      date: "2026-10-06",
+      weekday: 2,
+      score: 7.5,
+      votes: 180,
+      regions: ["JP"],
+      plex_downloaded: false,
+      plex_count: 0,
+      plex_source_tier: null,
+      in_library: false,
+      library_source: null,
+      library_source_count: null,
+    },
+  ];
+
+  const filterSample = (url: URL) => {
+    const tier = url.searchParams.get("source_tier") || "all";
+    const wd = Number(url.searchParams.get("weekday") || 0);
+    const minScore = Number(url.searchParams.get("score_min") || 0);
+    return sampleCards.filter((c) => {
+      if (wd && c.weekday !== wd) return false;
+      if (minScore && (c.score ?? 0) < minScore) return false;
+      if (tier === "bd") return c.library_source === "bd" || c.library_source === "mixed";
+      if (tier === "web") return c.library_source === "web" || c.library_source === "mixed";
+      if (tier === "unknown") return c.library_source === "unknown";
+      if (tier === "none") return !c.in_library;
+      return true;
+    });
+  };
+
+  await page.route("**/api/discovery?**", async (route) => {
+    const items = filterSample(new URL(route.request().url()));
+    await route.fulfill({
+      json: {
+        items,
+        preview_items: [],
+        total: items.length,
+        page: 1,
+        total_pages: 1,
+        complete: true,
+        status: "ready",
+        plex: { state: "unconfigured", message: "请先在设置中连接 Plex 媒体服务器" },
+      },
+    });
+  });
+
+  await page.route("**/api/discovery/airing?**", async (route) => {
+    const items = filterSample(new URL(route.request().url()));
+    await route.fulfill({
+      json: {
+        items,
+        preview_items: [],
+        total: items.length,
+        page: 1,
+        total_pages: 1,
+        complete: true,
+        status: "ready",
+        today_weekday: 4,
+        plex: { state: "unconfigured", message: "请先在设置中连接 Plex 媒体服务器" },
+      },
+    });
+  });
+
+  await page.goto("/#/wall");
+  await expect(page.locator(".poster")).toHaveCount(6);
+
+  // 验证五态角标文案与无障碍描述（保留精确 Plex aria-label 同时补充片源说明）
+  const bdCard = page.locator(".poster", { hasText: "蓝光证明片" });
+  const bdRibbon = bdCard.getByRole("img", { name: "Plex 已下载本季度 12 集" });
+  await expect(bdRibbon).toContainText("BD · 12 集");
+  await expect(bdRibbon).toHaveAccessibleDescription(/BD 压制源/);
+
+  const bdUnproven = page.locator(".poster", { hasText: "蓝光未证实总集数片" });
+  await expect(bdUnproven.locator(".plex-check")).toHaveText("BD 压制");
+
+  await expect(
+    page.locator(".poster", { hasText: "本地网源片" }).locator(".library-check"),
+  ).toContainText("WEB · 6 集");
+  await expect(
+    page.locator(".poster", { hasText: "混合片源片" }).locator(".plex-check"),
+  ).toContainText("BD/WEB 混合");
+  await expect(
+    page.locator(".poster", { hasText: "未知片源已入库片" }).locator(".library-check"),
+  ).toContainText("已入库 2 集");
+  await expect(
+    page.locator(".poster", { hasText: "未入库新番" }).locator(".plex-check, .library-check"),
+  ).toHaveCount(0);
+
+  // 未连接 Plex 时仍可按入库片源与评分组合筛选；空态显示普通空结果而非 Plex 未连接报错
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(page.getByLabel("入库片源", { exact: true })).toHaveValue("all");
+  await page.getByLabel("入库片源", { exact: true }).selectOption("bd");
+  await expect(page.locator(".poster")).toHaveCount(3);
+  await page.getByLabel("最低评分", { exact: true }).fill("9.5");
+  await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
+  await expect(page.getByText("请先在设置中连接 Plex 媒体服务器")).toHaveCount(0);
+
+  // 切至当季在播、选择周四并触发空态后，点击「重置筛选」应同时清零星期与入库片源
+  await page.keyboard.press("Escape");
+  await page.getByRole("group", { name: "海报墙视图" }).getByRole("button", { name: "当季在播" }).click();
+  const days = page.getByRole("group", { name: "放送星期" });
+  await days.getByRole("button", { name: /^周四/ }).click();
+  await expect(days.getByRole("button", { name: /^周四/ })).toHaveAttribute("aria-pressed", "true");
+  await page.locator(".wall-catalog").getByRole("button", { name: "重置筛选" }).click();
+  await expect(days.getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".poster")).toHaveCount(6);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("片单页五种片源筛选、交叉计数一致性、片源未知徽标与暂停追更计数剔除", async ({
+  page,
+}) => {
+  const mkCol = (
+    id: string,
+    title: string,
+    overrides: Record<string, unknown>,
+  ) => ({
+    id,
+    created: "2026-10-01T00:00:00Z",
+    updated: "2026-10-01T00:00:00Z",
+    library_root: "/tv",
+    failure: null,
+    state: "active",
+    control_note: "",
+    cancelled: false,
+    kind: "archive",
+    lifecycle: "archived",
+    order: "aired",
+    work: { provider: "tmdb", kind: "tv", source_id: id, title, original_title: title, year: "2026" },
+    targets: [{ key: "S01E01", season: 1, episode: 1, title: "Ep 1" }],
+    policy: {},
+    decisions: {},
+    report: { complete: true, rows: [], issues: [] },
+    progress: { total: 12, downloaded: 12, subtitled: 12, published: 12, waived: 0 },
+    download_progress: { count: 1, known: 1, completed_bytes: 100, total_bytes: 100, fraction: 1, statuses: ["ready"] },
+    subscription: null,
+    source_tier: "bd",
+    ...overrides,
+  });
+
+  await page.route("**/api/collections", async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      json: {
+        items: [
+          mkCol("c1", "星轨 BD 归档", { source_tier: "bd", lifecycle: "archived" }),
+          mkCol("c2", "潮汐 WEB 追更", {
+            kind: "tracking",
+            lifecycle: "tracking",
+            source_tier: "web",
+            report: { complete: false, rows: [], issues: [] },
+            subscription: { enabled: true, status: "active", subgroup: "喵萌", last_error: "" },
+          }),
+          mkCol("c3", "混合归档片", { source_tier: "mixed", lifecycle: "archived" }),
+          mkCol("c4", "片源未知旧藏", { source_tier: "unknown", lifecycle: "archived" }),
+          mkCol("c5", "显式空片源未入库", {
+            lifecycle: "collecting",
+            source_tier: null,
+            report: { complete: false, source_tier: "bd", rows: [], issues: [] },
+            progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+          }),
+          mkCol("c6", "已暂停追更片", {
+            kind: "tracking",
+            lifecycle: "tracking",
+            source_tier: null,
+            report: { complete: false, rows: [], issues: [] },
+            progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+            subscription: { enabled: false, status: "paused", subgroup: "喵萌", last_error: "" },
+          }),
+        ],
+      },
+    });
+  });
+
+  await page.goto("/#/collections");
+  const statusGroup = page.getByRole("group", { name: "按状态筛选" });
+  const sourceGroup = page.getByRole("group", { name: "按片源筛选" });
+
+  // 验证五种片源筛选按钮与初始交叉计数（已暂停追更不计入追更中）
+  await expect(statusGroup.getByRole("button", { name: /^追更中/ })).toContainText("1");
+  await expect(statusGroup.getByRole("button", { name: /^已归档/ })).toContainText("3");
+  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("6");
+  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
+  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("2");
+  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^未入库/ })).toContainText("2");
+
+  // 验证片源未知徽标可见，且显式 source_tier: null 不会被旧 report.source_tier 污染
+  await expect(
+    page.locator(".download-card", { hasText: "片源未知旧藏" }),
+  ).toContainText("已入库 · 片源未知");
+  await expect(
+    page.locator(".download-card", { hasText: "显式空片源未入库" }).locator(".source-badge"),
+  ).toHaveCount(0);
+  await expect(
+    page.locator(".download-card", { hasText: "已暂停追更片" }),
+  ).toContainText("追更已暂停");
+
+  // 点击「已归档」后，片源按钮计数同步按已归档交叉重算
+  await statusGroup.getByRole("button", { name: /^已归档/ }).click();
+  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
+  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^未入库/ })).toContainText("0");
+
+  // 交叉筛选为空态时，点「重置筛选」恢复全部 6 条
+  await sourceGroup.getByRole("button", { name: /^未入库/ }).click();
+  await expect(page.getByText("这里没有符合条件的片单。")).toBeVisible();
+  await page.getByRole("button", { name: "重置筛选" }).click();
+  await expect(page.locator(".download-card")).toHaveCount(6);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

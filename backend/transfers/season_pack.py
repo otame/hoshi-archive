@@ -220,3 +220,79 @@ def require_manifest(
             "文件清单的集号或分季方式需要核对，请查看来源并确认覆盖整季",
             422,
         )
+
+
+def require_single_episode(
+    paths,
+    collection,
+    target_key,
+    *,
+    episode_offset=0,
+    release="",
+):
+    """Verify a single-episode RSS transfer contains exactly one main video matching target_key."""
+    work = (collection or {}).get("work") or {}
+    match = re.fullmatch(r"S(\d+)E(\d+)", str(target_key or ""))
+    want_season = int(match[1]) if match else None
+    want_ep = int(match[2]) if match else None
+
+    videos = []
+    for raw in paths:
+        rel = str(PurePosixPath(unicodedata.normalize("NFKC", str(raw)).replace("\\", "/")))
+        if not is_video(rel):
+            continue
+        if bonus_material(rel, want_season, work):
+            continue
+        videos.append(rel)
+
+    if not videos:
+        raise TransferError(
+            "NOT_SINGLE_EPISODE", "单集订阅任务未包含有效的正片视频文件", 422
+        )
+    if len(videos) != 1:
+        raise TransferError(
+            "NOT_SINGLE_EPISODE",
+            f"单集订阅任务包含 {len(videos)} 个视频文件，已拒绝多集合集包",
+            422,
+        )
+
+    if want_season is None or want_ep is None:
+        return videos[0]
+
+    offset = int(episode_offset or 0)
+    ev = episode_evidence(
+        videos[0], release, default_season=want_season, work=work, use_release_season=False
+    )
+    if ev.is_decimal_or_recap:
+        raise TransferError(
+            "NOT_SINGLE_EPISODE", "单集视频为小数集或总集篇，已拦截", 422
+        )
+    if ev.numbers:
+        if len(ev.numbers) != 1:
+            raise TransferError(
+                "NOT_SINGLE_EPISODE", "单集视频包含多集范围，与目标单集不符", 422
+            )
+        actual_season = ev.season if ev.season is not None else want_season
+        mapped_ep = int(ev.numbers[0]) + offset
+        if actual_season != want_season or mapped_ep != want_ep:
+            raise TransferError(
+                "NOT_SINGLE_EPISODE",
+                f"单集视频解析为 S{actual_season:02d}E{mapped_ep:02d}，与目标 {target_key} 不符",
+                422,
+            )
+        return videos[0]
+
+    # Unnumbered single video file: require the torrent release title to prove target_key.
+    rel_ev = episode_evidence(release, "", default_season=want_season, work=work)
+    if (
+        not rel_ev.is_decimal_or_recap
+        and len(rel_ev.numbers) == 1
+        and (rel_ev.season if rel_ev.season is not None else want_season) == want_season
+        and int(rel_ev.numbers[0]) + offset == want_ep
+    ):
+        return videos[0]
+    raise TransferError(
+        "NOT_SINGLE_EPISODE",
+        f"无法确认单集视频文件对应目标 {target_key}",
+        422,
+    )

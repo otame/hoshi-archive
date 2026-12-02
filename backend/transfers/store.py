@@ -3,7 +3,87 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..sqlite_schema import ensure_schema
+from ..sqlite_schema import add_column_if_missing, migrate_schema
+
+_TRANSFER_BASE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
+    CREATE INDEX IF NOT EXISTS idx_search_collection ON searches(collection);
+    CREATE TABLE IF NOT EXISTS work_search_scopes(id TEXT PRIMARY KEY,selection TEXT,created REAL);
+    CREATE TABLE IF NOT EXISTS results(search_id TEXT,source TEXT,items TEXT,status TEXT,message TEXT,page INTEGER,has_more INTEGER,busy INTEGER,
+                                       PRIMARY KEY(search_id,source));
+    CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,title TEXT,source TEXT,scope TEXT,client TEXT,hashes TEXT,tag TEXT,
+        status TEXT,message TEXT,progress REAL,raw BLOB,magnet TEXT,recipe TEXT,remote_hash TEXT);
+    CREATE TABLE IF NOT EXISTS identities(client TEXT,hash TEXT,transfer_id TEXT,PRIMARY KEY(client,hash));
+    CREATE TABLE IF NOT EXISTS links(collection TEXT,transfer_id TEXT,PRIMARY KEY(collection,transfer_id));
+    CREATE TABLE IF NOT EXISTS intents(collection TEXT,key TEXT,signature TEXT,transfer_id TEXT,PRIMARY KEY(collection,key));
+    CREATE TABLE IF NOT EXISTS transfer_stats(transfer_id TEXT PRIMARY KEY, completed INTEGER, total INTEGER);
+    CREATE TABLE IF NOT EXISTS controlled_stops(transfer_id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS season_pack_links(collection TEXT, transfer_id TEXT, selection TEXT NOT NULL,
+        confirmed INTEGER NOT NULL, PRIMARY KEY(collection,transfer_id));
+    CREATE TABLE IF NOT EXISTS season_metadata_holds(transfer_id TEXT PRIMARY KEY);
+"""
+
+
+def _migrate_transfer_v5(conn):
+    add_column_if_missing(conn, "transfers", "tier", "TEXT NOT NULL DEFAULT 'unknown'")
+    add_column_if_missing(
+        conn, "transfers", "retention_mode", "TEXT NOT NULL DEFAULT 'retire_on_publish'"
+    )
+    add_column_if_missing(conn, "transfers", "seed_ratio", "REAL NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfers", "seed_hours", "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfers", "qb_category", "TEXT NOT NULL DEFAULT ''")
+    add_column_if_missing(conn, "links", "role", "TEXT NOT NULL DEFAULT 'pack'")
+    add_column_if_missing(conn, "links", "target_keys", "TEXT NOT NULL DEFAULT '[]'")
+
+
+def _migrate_transfer_v6(conn):
+    add_column_if_missing(conn, "transfers", "revision", "INTEGER NOT NULL DEFAULT 1")
+    add_column_if_missing(conn, "transfers", "release_group", "TEXT NOT NULL DEFAULT ''")
+    add_column_if_missing(conn, "links", "episode_offset", "INTEGER NOT NULL DEFAULT 0")
+
+
+def _migrate_transfer_v7(conn):
+    """Retire legacy per-collection role='upgrade' links without harming valid pack/episode links."""
+    cols = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(links)").fetchall()
+    }
+    if "role" not in cols:
+        return
+    upgrade_links = conn.execute(
+        "SELECT collection, transfer_id FROM links WHERE role='upgrade'"
+    ).fetchall()
+    if not upgrade_links:
+        return
+    affected_tids: set[str] = set()
+    for row in upgrade_links:
+        cid, tid = row["collection"], row["transfer_id"]
+        affected_tids.add(tid)
+        conn.execute(
+            "DELETE FROM links WHERE collection=? AND transfer_id=? AND role='upgrade'",
+            (cid, tid),
+        )
+        conn.execute(
+            "DELETE FROM season_pack_links WHERE collection=? AND transfer_id=?",
+            (cid, tid),
+        )
+        conn.execute(
+            "DELETE FROM intents WHERE collection=? AND transfer_id=?",
+            (cid, tid),
+        )
+    for tid in affected_tids:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM links WHERE transfer_id=?", (tid,)
+        ).fetchone()[0]
+        if remaining == 0:
+            conn.execute(
+                """UPDATE transfers
+                   SET status='retired', message='已停用旧自动 BD 洗版任务'
+                   WHERE id=? AND status<>'retired'""",
+                (tid,),
+            )
+            for table in ("identities", "season_metadata_holds", "controlled_stops"):
+                conn.execute(f"DELETE FROM {table} WHERE transfer_id=?", (tid,))
 
 
 @contextmanager
@@ -15,26 +95,11 @@ def db(data_dir, mode="demo"):
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=20000")
-        ensure_schema(
+        migrate_schema(
             conn,
-            """
-            CREATE TABLE IF NOT EXISTS searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
-            CREATE INDEX IF NOT EXISTS idx_search_collection ON searches(collection);
-            CREATE TABLE IF NOT EXISTS work_search_scopes(id TEXT PRIMARY KEY,selection TEXT,created REAL);
-            CREATE TABLE IF NOT EXISTS results(search_id TEXT,source TEXT,items TEXT,status TEXT,message TEXT,page INTEGER,has_more INTEGER,busy INTEGER,
-                                               PRIMARY KEY(search_id,source));
-            CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,title TEXT,source TEXT,scope TEXT,client TEXT,hashes TEXT,tag TEXT,
-                status TEXT,message TEXT,progress REAL,raw BLOB,magnet TEXT,recipe TEXT,remote_hash TEXT);
-            CREATE TABLE IF NOT EXISTS identities(client TEXT,hash TEXT,transfer_id TEXT,PRIMARY KEY(client,hash));
-            CREATE TABLE IF NOT EXISTS links(collection TEXT,transfer_id TEXT,PRIMARY KEY(collection,transfer_id));
-            CREATE TABLE IF NOT EXISTS intents(collection TEXT,key TEXT,signature TEXT,transfer_id TEXT,PRIMARY KEY(collection,key));
-            CREATE TABLE IF NOT EXISTS transfer_stats(transfer_id TEXT PRIMARY KEY, completed INTEGER, total INTEGER);
-            CREATE TABLE IF NOT EXISTS controlled_stops(transfer_id TEXT PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS season_pack_links(collection TEXT, transfer_id TEXT, selection TEXT NOT NULL,
-                confirmed INTEGER NOT NULL, PRIMARY KEY(collection,transfer_id));
-            CREATE TABLE IF NOT EXISTS season_metadata_holds(transfer_id TEXT PRIMARY KEY);
-        """,
-            version=4,
+            _TRANSFER_BASE_SCHEMA,
+            {5: _migrate_transfer_v5, 6: _migrate_transfer_v6, 7: _migrate_transfer_v7},
+            base_version=4,
         )
         yield conn
         conn.commit()
@@ -54,7 +119,10 @@ def load(s):
 
 
 def public_transfer(row):
-    return {
+    data = {
         key: row[key]
         for key in ("id", "title", "source", "status", "message", "progress")
     }
+    if "tier" in row.keys():
+        data["tier"] = row["tier"] or "unknown"
+    return data

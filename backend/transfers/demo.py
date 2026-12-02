@@ -81,18 +81,76 @@ def search(collection, source, query, page):
     return rows, page == 0
 
 
+def _write_mkv_variant(fixture: Path, dest: Path, revision: int) -> None:
+    """Create a valid Matroska copy whose bytes differ deterministically per revision."""
+    raw = fixture.read_bytes()
+    if int(revision) > 1:
+        tag = f"HOSHI-REV-{int(revision)}".encode("ascii")
+        # Append a valid top-level EBML Void element (ID 0xEC, VINT size 0x80|len, payload).
+        raw = raw + b"\xec" + bytes([0x80 | len(tag)]) + tag
+    dest.write_bytes(raw)
+
+
 def materialize(data_dir, row, collection):
     recipe = row["recipe"]
     if not recipe:
         return []
-    kind, _, season_text = recipe.partition(":")
-    season = int(season_text or 1)
     fixture = Path(__file__).resolve().parents[1] / "media" / "fixtures" / "sample.mkv"
     if not fixture.is_file():
         raise TransferError("DEMO_MEDIA_MISSING", "演示媒体夹具不可读", 503)
     folder = Path(data_dir).resolve() / "downloads" / row["id"]
     folder.mkdir(parents=True, exist_ok=True)
     files = []
+
+    def write_once(dest, producer):
+        if not dest.exists():
+            tmp = folder / (".creating-" + uuid.uuid4().hex)
+            try:
+                producer(tmp)
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+        files.append(dest)
+
+    if recipe.startswith("rss_ep:"):
+        parts = recipe.split(":")
+        season = int(parts[1]) if len(parts) > 1 and parts[1].isdecimal() else 1
+        ep_num = int(parts[2]) if len(parts) > 2 and parts[2].isdecimal() else 1
+        rev = int(parts[3]) if len(parts) > 3 and parts[3].isdecimal() else 1
+        variant = parts[4] if len(parts) > 4 else ""
+        group = (row.get("release_group") or "喵萌奶茶屋").strip()
+        group_safe = re.sub(r"[^\w .-]", "_", group) or "DemoSub"
+        release_name = (
+            collection["work"].get("original_title") or collection["work"]["title"]
+        )
+        release_name = re.sub(r"[^\w .-]", "_", release_name)
+        rev_suffix = f"v{rev}" if rev > 1 else ""
+        stem = f"[{group_safe}][{release_name}][{ep_num:02d}{rev_suffix}][1080p][WEB-DL]"
+        ext = ".mp4" if variant == "mp4" else ".mkv"
+        write_once(folder / (stem + ext), lambda p: _write_mkv_variant(fixture, p, rev))
+        if variant == "sidecar":
+            write_once(
+                folder / (stem + ".chs.ass"),
+                lambda p: p.write_text(
+                    ASS.format(first="演示追番单集字幕。", last="已自动匹配。"),
+                    encoding="utf-8",
+                ),
+            )
+        return [
+            {
+                "path": str(p),
+                "relative": p.name,
+                "release": row["title"],
+                "transfer_id": row["id"],
+                "size": p.stat().st_size,
+                "index": i,
+                "tier": row.get("tier") or "web",
+            }
+            for i, p in enumerate(files)
+        ]
+
+    kind, _, season_text = recipe.partition(":")
+    season = int(season_text or 1)
     if collection["work"]["kind"] == "movie":
         entries = [
             (
@@ -112,16 +170,6 @@ def materialize(data_dir, row, collection):
             (n, f"[Orbit] {release_name} - S{season:02d}E{n:02d} [BD 1080p]")
             for n in numbers
         ]
-
-    def write_once(dest, producer):
-        if not dest.exists():
-            tmp = folder / (".creating-" + uuid.uuid4().hex)
-            try:
-                producer(tmp)
-                os.replace(tmp, dest)
-            finally:
-                tmp.unlink(missing_ok=True)
-        files.append(dest)
 
     for number, stem in entries:
         write_once(folder / (stem + ".mkv"), lambda p: shutil.copyfile(fixture, p))

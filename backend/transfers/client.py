@@ -11,7 +11,7 @@ from .transport import Http, base_url, json_data
 class QBittorrent:
     def __init__(self, config):
         self.base = base_url(config.get("qb_url")) + "/api/v2/"
-        self.http = Http(direct=True)
+        self.http = Http(direct=True, rate_limit=False)
         self.headers = {"Referer": self.base.removesuffix("api/v2/")}
         username, password = config.get("qb_username"), config.get("qb_password")
         key = (config.get("qb_api_key") or "").strip()
@@ -83,6 +83,21 @@ class QBittorrent:
             {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
         )
 
+    def set_share_limits(self, ident, *, ratio_limit=-1.0, seeding_time_limit=-1):
+        if not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident):
+            raise TransferError("INVALID_ACTION", "下载器任务标识无效")
+        fields = {
+            "hashes": ident,
+            "ratioLimit": f"{float(ratio_limit):.4f}" if ratio_limit >= 0 else "-1",
+            "seedingTimeLimit": str(int(seeding_time_limit)) if seeding_time_limit >= 0 else "-1",
+            "inactiveSeedingTimeLimit": "-1",
+        }
+        self.http.send(
+            self.base + "torrents/setShareLimits",
+            urlencode(fields).encode(),
+            {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+
     def files(self, ident):
         rows = json_data(
             self.http.get(
@@ -95,9 +110,12 @@ class QBittorrent:
             raise TransferError("INVALID_RESPONSE", "qBittorrent 文件清单暂不可用", 502)
         return rows
 
-    def add(self, payload, tag):
+    def add(self, payload, tag, *, category=""):
         boundary = "bd-" + uuid.uuid4().hex
         fields = [('form-data; name="tags"', tag.encode())]
+        effective_category = (category or getattr(payload, "category", "") or "").strip()
+        if effective_category:
+            fields.append(('form-data; name="category"', effective_category.encode()))
         if payload.start_stopped:
             fields.append(('form-data; name="stopped"', b"true"))
         if payload.raw:
@@ -230,6 +248,7 @@ def actual_files(info, files, config, transfer):
                 "release": transfer["title"],
                 "transfer_id": transfer["id"],
                 "index": file.get("index"),
+                "tier": transfer.get("tier") or "unknown",
             }
         )
     return assets

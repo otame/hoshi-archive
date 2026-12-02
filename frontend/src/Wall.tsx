@@ -14,6 +14,8 @@ import {
   safeSessionGet,
   safeSessionRemove,
   safeSessionSet,
+  SourceTier,
+  WallCard,
   yearNow,
 } from "./ui";
 import "./wall.css";
@@ -46,6 +48,13 @@ const sorts = [
   ["score_asc", "评分 · 低到高"],
   ["votes_desc", "评分人数 · 最多"],
 ];
+const sourceTiers: Record<string, string> = {
+  all: "全部",
+  bd: "BD 压制源",
+  web: "WEB 源",
+  unknown: "已入库（未区分片源）",
+  none: "未入库",
+};
 const defaults = {
   year: yearNow,
   months: quarterMonths(quarterNow),
@@ -56,13 +65,25 @@ const defaults = {
   votes_min: "",
   sort: "date_desc",
   downloaded: "all",
+  source_tier: "all",
 };
 type Filters = typeof defaults;
+type View = "season" | "airing";
+const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const todayWeekday = ((new Date().getDay() + 6) % 7) + 1;
+
+// #/wall?view=airing 是从追番页等入口直达“当季在播”的链接。
+function initialView(): View {
+  const asked = new URLSearchParams(location.hash.split("?")[1] || "").get("view");
+  if (asked === "airing" || asked === "season") return asked;
+  return safeSessionGet("wall-view") === "airing" ? "airing" : "season";
+}
 type Load = { path: string; data?: Data; error?: string };
 
 // Reopening a recently viewed, complete result should not need a network round trip.
 const pages = new Map<string, { data: Data; until: number }>();
 window.addEventListener("plex-library-changed", () => pages.clear());
+window.addEventListener("hoshi:tracking-changed", () => pages.clear());
 const requests = new Map<string, Promise<Data>>();
 export function invalidateWallPages() {
   pages.clear();
@@ -242,11 +263,115 @@ function Pagination({
 
 const monthOf = (date: string) => date.slice(5);
 
+function libraryRibbonLabel(subject: WallCard): {
+  text: string;
+  tone: SourceTier;
+  detail: string;
+} {
+  const source = subject.library_source;
+  const tone: SourceTier =
+    source === "bd" || source === "web" || source === "mixed"
+      ? source
+      : "unknown";
+  const isMovie = subject.type === "Movie";
+  const badge = subject.archive_badge;
+  const provenCount =
+    typeof subject.library_source_count === "number" &&
+    subject.library_source_count > 0
+      ? subject.library_source_count
+      : 0;
+  const unknownCount = Number(subject.plex_count || badge?.published || 0);
+  const total = Number(badge?.total || 0);
+
+  if (tone === "bd") {
+    return {
+      text: isMovie
+        ? "BD 已入库"
+        : provenCount > 0
+          ? `BD · ${provenCount} 集`
+          : "BD 压制",
+      tone,
+      detail: "BD 压制源",
+    };
+  }
+  if (tone === "web") {
+    if (badge?.lifecycle === "tracking" && total > 0) {
+      return {
+        text: `追更 WEB ${Number(badge.published || 0)}/${total}`,
+        tone,
+        detail: "WEB 追更中",
+      };
+    }
+    return {
+      text: isMovie
+        ? "WEB 已入库"
+        : provenCount > 0
+          ? `WEB · ${provenCount} 集`
+          : "WEB 源",
+      tone,
+      detail: "WEB 源",
+    };
+  }
+  if (tone === "mixed") {
+    return {
+      text: "BD/WEB 混合",
+      tone,
+      detail: "BD 与 WEB 混合片源",
+    };
+  }
+  return {
+    text: isMovie ? "已入库" : unknownCount > 0 ? `已入库 ${unknownCount} 集` : "已入库",
+    tone: "unknown",
+    detail: "已入库 · 片源未知",
+  };
+}
+
+function archiveCornerBadge(subject: WallCard): { text: string; tone: string } | null {
+  const badge = subject.archive_badge;
+  if (!badge) return null;
+  const pub = Number(badge.published || 0);
+  const total = Number(badge.total || 0);
+  const inLibrary = Boolean(subject.in_library || subject.plex_downloaded);
+  switch (badge.lifecycle) {
+    case "tracking":
+      if (inLibrary && subject.library_source === "web" && total > 0) {
+        return null;
+      }
+      return { text: `追更 ${pub}/${total}`, tone: "tracking" };
+    case "aired":
+      return { text: "已完结", tone: "aired" };
+    case "archived":
+      return inLibrary ? null : { text: "已归档", tone: "archived" };
+    default:
+      return inLibrary ? null : { text: `片单 ${pub}/${total}`, tone: "collecting" };
+  }
+}
+
 export function Wall() {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(() =>
     Math.max(1, Number(safeSessionGet("wall-v3-page")) || 1),
   );
+  const [view, setView] = useState<View>(initialView);
+  const [weekday, setWeekday] = useState(() => {
+    const saved = Number(safeSessionGet("wall-weekday"));
+    return Number.isInteger(saved) && saved >= 1 && saved <= 7 ? saved : 0;
+  });
+  const airing = view === "airing";
+  // 直达链接从该视图第一页开始，随后把地址栏还原成 #/wall；海报墙已打开时也生效。
+  useEffect(() => {
+    const follow = () => {
+      const asked = new URLSearchParams(location.hash.split("?")[1] || "").get("view");
+      if (asked !== "airing" && asked !== "season") return;
+      setView(asked);
+      setPage(1);
+      safeSessionRemove("wall-scroll");
+      history.replaceState(null, "", location.pathname + location.search + "#/wall");
+    };
+    follow();
+    addEventListener("hashchange", follow);
+    return () => removeEventListener("hashchange", follow);
+  }, []);
   const [showFilters, setShowFilters] = useState(false);
   const filterPanel = useRef<HTMLElement>(null);
   const filterToggle = useRef<HTMLButtonElement>(null);
@@ -303,19 +428,35 @@ export function Wall() {
           : "";
   const query =
     pageSize && !filterWarning
-      ? "/discovery?" +
-        params({
-          ...filters,
-          score_min: scoreMin,
-          score_max: scoreMax,
-          votes_min: votesMin,
-          limit: pageSize,
-          page,
-        })
+      ? airing
+        ? "/discovery/airing?" +
+          params({
+            types: filters.types,
+            region: filters.region,
+            score_min: scoreMin,
+            score_max: scoreMax,
+            votes_min: votesMin,
+            sort: filters.sort,
+            downloaded: filters.downloaded,
+            source_tier: filters.source_tier,
+            weekday: weekday || "",
+            limit: pageSize,
+            page,
+          })
+        : "/discovery?" +
+          params({
+            ...filters,
+            score_min: scoreMin,
+            score_max: scoreMax,
+            votes_min: votesMin,
+            limit: pageSize,
+            page,
+          })
       : "";
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
-  const filterKey = JSON.stringify(filters) + "|" + pageSize;
+  const filterKey =
+    JSON.stringify(filters) + "|" + pageSize + "|" + view + "|" + weekday;
   const [settled, setSettled] = useState<{ key: string; data: Data } | null>(
     null,
   );
@@ -331,7 +472,9 @@ export function Wall() {
   useEffect(() => {
     safeSessionSet("wall-v3-filter", JSON.stringify(filters));
     safeSessionSet("wall-v3-page", String(page));
-  }, [filters, page]);
+    safeSessionSet("wall-view", view);
+    safeSessionSet("wall-weekday", String(weekday));
+  }, [filters, page, view, weekday]);
   useEffect(() => {
     if (!data?.items?.length) return;
     const position = safeSessionGet("wall-scroll");
@@ -421,6 +564,23 @@ export function Wall() {
     setPage(1);
     safeSessionRemove("wall-scroll");
   }
+  function switchView(next: View) {
+    if (next === view) return;
+    setView(next);
+    setPage(1);
+    safeSessionRemove("wall-scroll");
+  }
+  function pickWeekday(next: number) {
+    setWeekday(next);
+    setPage(1);
+    safeSessionRemove("wall-scroll");
+  }
+  function resetFilters() {
+    update(defaults);
+    if (weekday !== 0) {
+      pickWeekday(0);
+    }
+  }
   const months = filters.months.split(",").filter(Boolean).map(Number);
   const pickedTypes = filters.types.split(",");
   const quarter = quarters.findIndex(
@@ -463,6 +623,11 @@ export function Wall() {
       filters.downloaded === "yes" ? "Plex 已下载" : "Plex 未下载",
       restore("downloaded"),
     ]);
+  if (filters.source_tier !== "all")
+    narrowed.push([
+      sourceTiers[filters.source_tier] || filters.source_tier,
+      restore("source_tier"),
+    ]);
   if (filters.score_min || filters.score_max)
     narrowed.push([
       `评分 ${filters.score_min || "0"}–${filters.score_max || "10"}`,
@@ -471,7 +636,9 @@ export function Wall() {
   if (filters.votes_min)
     narrowed.push([`评分人数 ≥ ${filters.votes_min}`, restore("votes_min")]);
   const preview = !activeData?.items?.length && !!activeData?.preview_items?.length;
-  const cards: Data[] = preview ? activeData!.preview_items : activeData?.items || [];
+  const cards: WallCard[] = preview
+    ? activeData!.preview_items
+    : activeData?.items || [];
   const firstPoster = cards[0]?.poster;
   useEffect(() => {
     showAmbient(firstPoster);
@@ -490,6 +657,40 @@ export function Wall() {
       <header className="wall-heading">
         <div className="wall-season">
           <h1>新番海报墙</h1>
+          {airing ? (
+            <>
+            <div className="wall-stepper wall-airing-title">
+              <p title="数据来自 Bangumi 每日放送">
+                <b>当季在播</b>
+              </p>
+            </div>
+            <div className="segments wall-weekdays" role="group" aria-label="放送星期">
+              <button
+                type="button"
+                className={weekday ? "" : "chosen"}
+                aria-pressed={!weekday}
+                onClick={() => pickWeekday(0)}
+              >
+                全部
+              </button>
+              {weekdays.map((label, i) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={
+                    (weekday === i + 1 ? "chosen" : "") +
+                    (todayWeekday === i + 1 ? " is-today" : "")
+                  }
+                  aria-pressed={weekday === i + 1}
+                  onClick={() => pickWeekday(i + 1)}
+                >
+                  {label}
+                  {todayWeekday === i + 1 && <small>今天</small>}
+                </button>
+              ))}
+            </div>
+            </>
+          ) : (
           <div className="wall-stepper">
             <button
               className="quiet icon-btn"
@@ -528,6 +729,26 @@ export function Wall() {
               </button>
             )}
           </div>
+          )}
+        </div>
+        <div className="segments wall-mode" role="group" aria-label="海报墙视图">
+          <button
+            type="button"
+            className={airing ? "" : "chosen"}
+            aria-pressed={!airing}
+            onClick={() => switchView("season")}
+          >
+            按季浏览
+          </button>
+          <button
+            type="button"
+            className={airing ? "chosen" : ""}
+            aria-pressed={airing}
+            onClick={() => switchView("airing")}
+          >
+            <Icon name="calendar" size={14} />
+            当季在播
+          </button>
         </div>
         <div className="wall-tools">
           <span className="wall-count">
@@ -643,27 +864,54 @@ export function Wall() {
                     <span className="format">
                       {types[subject.type] || subject.type}
                     </span>
-                    {subject.plex_downloaded && (
-                      <span
-                        className="plex-check"
-                        role="img"
-                        aria-label={
-                          subject.type === "Movie"
-                            ? "Plex 已下载此电影"
-                            : "Plex 已下载本季度 " + subject.plex_count + " 集"
-                        }
-                        title={
-                          subject.type === "Movie"
-                            ? "Plex 已有此电影"
-                            : "Plex 已有本季度 " + subject.plex_count + " 集"
-                        }
-                      >
-                        <Icon name="check" size={14} />
-                        {subject.type === "Movie"
-                          ? "已入库"
-                          : "已入库 " + subject.plex_count + " 集"}
-                      </span>
-                    )}
+                    {(() => {
+                      const corner = archiveCornerBadge(subject);
+                      if (!corner) return null;
+                      return (
+                        <span
+                          className={"archive-badge archive-badge-" + corner.tone}
+                          title={"片单状态：" + corner.text}
+                        >
+                          {corner.text}
+                        </span>
+                      );
+                    })()}
+                    {subject.plex_downloaded ? (() => {
+                      const ribbon = libraryRibbonLabel(subject);
+                      const plexLabel =
+                        subject.type === "Movie"
+                          ? "Plex 已下载此电影"
+                          : "Plex 已下载本季度 " + subject.plex_count + " 集";
+                      const descId = "plex-src-" + subject.subject_id;
+                      return (
+                        <>
+                          <span
+                            className={"plex-check plex-check-" + ribbon.tone}
+                            role="img"
+                            aria-label={plexLabel}
+                            aria-describedby={descId}
+                            title={plexLabel + " · " + ribbon.detail}
+                          >
+                            <Icon name="check" size={14} />
+                            {ribbon.text}
+                          </span>
+                          <span id={descId} className="sr-only">
+                            片源：{ribbon.detail}
+                          </span>
+                        </>
+                      );
+                    })() : subject.in_library ? (() => {
+                      const ribbon = libraryRibbonLabel(subject);
+                      return (
+                        <span
+                          className={"library-check library-check-" + ribbon.tone}
+                          title={"本地片库：" + ribbon.detail}
+                        >
+                          <Icon name="check" size={14} />
+                          {ribbon.text}
+                        </span>
+                      );
+                    })() : null}
                   </div>
                   <div className="postertext">
                     <h3>{subject.title}</h3>
@@ -680,12 +928,26 @@ export function Wall() {
                           </span>
                         )}
                       </div>
-                      <div className="meta" title="首播日期">
-                        {date
-                          ? date.startsWith(filters.year + "-")
-                            ? monthOf(date)
-                            : date
-                          : "未定"}
+                      <div
+                        className="meta"
+                        title={airing ? "每周放送日 · 首播日期" : "首播日期"}
+                      >
+                        {airing
+                          ? [
+                              weekdays[Number(subject.weekday) - 1],
+                              date
+                                ? date.startsWith(yearNow + "-")
+                                  ? monthOf(date)
+                                  : date
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "未定"
+                          : date
+                            ? date.startsWith(filters.year + "-")
+                              ? monthOf(date)
+                              : date
+                            : "未定"}
                       </div>
                     </div>
                   </div>
@@ -707,7 +969,7 @@ export function Wall() {
               {filters.downloaded !== "all" && activeData.plex?.state !== "ready"
                 ? (activeData.plex?.message || "正在读取 Plex 媒体库")
                 : "当前筛选范围内没有作品。"}
-              <button onClick={() => update(defaults)}>重置筛选</button>
+              <button onClick={resetFilters}>重置筛选</button>
             </Empty>
           )}
           {totalPages > 1 && (
@@ -757,7 +1019,7 @@ export function Wall() {
               )}
             </h2>
             <div className="wall-filters-actions">
-              <button className="textbtn" onClick={() => update(defaults)}>
+              <button className="textbtn" onClick={resetFilters}>
                 重置筛选
               </button>
               <button
@@ -770,6 +1032,8 @@ export function Wall() {
               </button>
             </div>
           </div>
+          {!airing && (
+          <>
           <label className="wall-field">
             年份
             <select
@@ -832,6 +1096,8 @@ export function Wall() {
               ))}
             </div>
           </fieldset>
+          </>
+          )}
           <fieldset>
             <legend>类型</legend>
             <div className="wall-types">
@@ -860,6 +1126,20 @@ export function Wall() {
               onChange={(e) => update({ region: e.target.value })}
             >
               {Object.entries(regions).map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="wall-field">
+            入库片源
+            <select
+              aria-label="入库片源"
+              value={filters.source_tier}
+              onChange={(e) => update({ source_tier: e.target.value })}
+            >
+              {Object.entries(sourceTiers).map(([code, name]) => (
                 <option key={code} value={code}>
                   {name}
                 </option>
@@ -906,7 +1186,7 @@ export function Wall() {
           </div>
           {activeData?.updated_at && (
             <div className="footnote wall-updated">
-              Bangumi 目录更新于{" "}
+              {airing ? "Bangumi 每日放送更新于" : "Bangumi 目录更新于"}{" "}
               {new Date(activeData.updated_at).toLocaleString("zh-CN", {
                 hour12: false,
               })}

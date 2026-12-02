@@ -4,6 +4,53 @@ import { Icon } from "./icons";
 export { Icon } from "./icons";
 
 export type Data = Record<string, any>;
+export type SourceTier = "bd" | "web" | "mixed" | "unknown";
+export type LifecycleState = "tracking" | "aired" | "collecting" | "archived";
+
+export interface ArchiveBadge {
+  collection_id: string;
+  kind: "archive" | "tracking" | string;
+  lifecycle: LifecycleState | string;
+  published: number;
+  total: number;
+  source_tier: SourceTier | null;
+}
+
+export interface TrackingSummaryItem {
+  collection_id: string;
+  title: string;
+  poster?: string | null;
+  lifecycle: LifecycleState | string;
+  published: number;
+  total: number;
+}
+
+export interface TrackingSummary {
+  tracking_count: number;
+  aired_count: number;
+  archived_count: number;
+  aired_items: TrackingSummaryItem[];
+}
+
+export interface WallCard {
+  subject_id: number;
+  title: string;
+  original_title?: string;
+  date?: string;
+  type: string;
+  score?: number | null;
+  votes: number;
+  regions?: string[];
+  poster?: string;
+  plex_downloaded?: boolean;
+  plex_count?: number;
+  plex_source_tier?: SourceTier | null;
+  in_library?: boolean;
+  library_source?: SourceTier | null;
+  library_source_count?: number | null;
+  archive_badge?: ArchiveBadge;
+  weekday?: number | null;
+}
 export const today = new Date();
 export const yearNow = today.getFullYear();
 export const quarterNow = Math.floor(today.getMonth() / 3);

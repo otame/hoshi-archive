@@ -13,12 +13,14 @@ import {
   Icon,
   Notice,
   Pill,
+  SourceTier,
   Tone,
   useAction,
   useLoad,
 } from "./ui";
 import Releases from "./Releases";
 import Subtitles from "./Subtitles";
+import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import "./collections.css";
 
 const stages = [
@@ -70,14 +72,44 @@ function awaitsPreview(c: Data) {
   );
 }
 
+function isActiveTracking(c: Data): boolean {
+  if (c.cancelled || c.state !== "active" || c.lifecycle !== "tracking") {
+    return false;
+  }
+  if (c.subscription) {
+    return (
+      Boolean(c.subscription.enabled) &&
+      (c.subscription.status === "active" || c.subscription.status === "error")
+    );
+  }
+  return true;
+}
+
 function downloadStatus(c: Data) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
+  if (c.lifecycle === "aired") {
+    const pub = c.progress?.published || 0;
+    const total = c.progress?.total || 0;
+    return total > 0 && pub >= total ? "已完结 · 全集已入库" : "已完结";
+  }
   if (c.report?.complete) {
-    if (c.report.source_cleanup?.status === "completed") return "已入库，源文件已清理";
-    if (c.report.source_cleanup?.status === "pending") return "已入库，待清理源文件";
-    if (c.report.source_cleanup?.status === "protected") return "已入库（保留源文件）";
-    return "已入库";
+    if (c.report.source_cleanup?.status === "completed") return "已归档，源文件已清理";
+    if (c.report.source_cleanup?.status === "pending") return "已归档，待清理源文件";
+    if (c.report.source_cleanup?.status === "protected") return "已归档（保留源文件）";
+    return "已归档";
+  }
+  if (c.lifecycle === "tracking") {
+    if (
+      c.subscription &&
+      (!c.subscription.enabled || c.subscription.status === "paused")
+    ) {
+      return "追更已暂停";
+    }
+    if (c.subscription?.last_error) return "追更规则异常";
+    const pub = c.progress?.published || 0;
+    const total = c.progress?.total || 0;
+    return `追更中 ${pub}/${total}`;
   }
   const p = c.download_progress;
   if (!p?.count) return "等待选择片源";
@@ -91,18 +123,22 @@ function downloadStatus(c: Data) {
   return "等待下载";
 }
 
-type Group = "active" | "attention" | "done";
+type Group = "tracking" | "aired" | "attention" | "archived" | "active";
 function groupOf(c: Data): Group {
-  if (c.report?.complete) return "done";
+  if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
+    return "archived";
+  }
   if (controlNames[c.state] && c.failure) return "attention";
   if (controlNames[c.state] || c.cancelled) return "active";
   if (
-    !c.download_progress?.count ||
     c.failure ||
     c.report?.issues?.length ||
-    awaitsPreview(c)
+    awaitsPreview(c) ||
+    (c.kind !== "tracking" && !c.download_progress?.count)
   )
     return "attention";
+  if (c.lifecycle === "aired") return "aired";
+  if (isActiveTracking(c)) return "tracking";
   return "active";
 }
 
@@ -112,12 +148,37 @@ function StatusPill({ collection: c }: { collection: Data }) {
   const group = groupOf(c);
   const tone: Tone | "muted" = idle
     ? "muted"
-    : group === "done"
+    : group === "archived"
       ? "ok"
-      : group === "attention"
+      : group === "attention" || Boolean(c.subscription?.last_error)
         ? "warn"
         : "info";
   return <Pill tone={tone}>{downloadStatus(c)}</Pill>;
+}
+
+function sourceTierOf(c: Data): SourceTier | null {
+  const raw = "source_tier" in c ? c.source_tier : c.report?.source_tier;
+  if (raw === "bd" || raw === "web" || raw === "mixed" || raw === "unknown") {
+    return raw;
+  }
+  return null;
+}
+
+function SourceTierBadge({ collection: c }: { collection: Data }) {
+  const tier = sourceTierOf(c);
+  if (tier === "bd") {
+    return <span className="source-badge source-badge-bd">BD 压制</span>;
+  }
+  if (tier === "web") {
+    return <span className="source-badge source-badge-web">WEB 源</span>;
+  }
+  if (tier === "mixed") {
+    return <span className="source-badge source-badge-mixed">BD/WEB 混合</span>;
+  }
+  if (tier === "unknown") {
+    return <span className="source-badge source-badge-unknown">已入库 · 片源未知</span>;
+  }
+  return null;
 }
 
 function DownloadProgress({ collection: c }: { collection: Data }) {
@@ -164,7 +225,7 @@ function DownloadActions({
       );
       if (name === "delete") {
         removed(
-          ["已删除下载单", result.note]
+          ["已删除片单", result.note]
             .filter(Boolean)
             .join("。"),
         );
@@ -211,11 +272,11 @@ function DownloadActions({
         <div
           className="delete-confirm"
           role="group"
-          aria-label="确认删除下载单"
+          aria-label="确认删除片单"
         >
-          <strong>删除《{c.work.title}》的下载单？</strong>
+          <strong>删除《{c.work.title}》的片单？</strong>
           <p>
-            媒体库文件和当前仍在下载目录中的文件会保留。外部任务和其他下载单共用的任务继续由下载器管理。
+            媒体库文件和当前仍在下载目录中的文件会保留。外部任务和其他片单共用的任务继续由下载器管理。
           </p>
           <div className="actions">
             <button
@@ -241,20 +302,50 @@ function DownloadActions({
   );
 }
 
-const groups: [Group | "all", string][] = [
+type ListFilter = "all" | "tracking" | "aired" | "attention" | "archived";
+const groups: [ListFilter, string][] = [
   ["all", "全部"],
-  ["active", "进行中"],
+  ["tracking", "追更中"],
+  ["aired", "已完结"],
   ["attention", "待处理"],
-  ["done", "已入库"],
+  ["archived", "已归档"],
 ];
+
+type SourceFilter = "all" | "bd" | "web" | "unknown" | "none";
+const sourceFilters: [SourceFilter, string][] = [
+  ["all", "全部片源"],
+  ["bd", "BD 压制"],
+  ["web", "WEB 源"],
+  ["unknown", "片源未知"],
+  ["none", "未入库"],
+];
+
+function matchesListFilter(c: Data, key: ListFilter): boolean {
+  if (key === "all") return true;
+  if (key === "tracking") return isActiveTracking(c);
+  if (key === "aired") return c.lifecycle === "aired";
+  return groupOf(c) === key;
+}
+
+function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
+  if (key === "all") return true;
+  const tier = sourceTierOf(c);
+  if (key === "bd") return tier === "bd" || tier === "mixed";
+  if (key === "web") return tier === "web" || tier === "mixed";
+  if (key === "unknown") return tier === "unknown";
+  if (key === "none") return tier === null;
+  return true;
+}
 
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
     () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
   );
-  const [group, setGroup] = useState<Group | "all">("all");
+  const [group, setGroup] = useState<ListFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [name, setName] = useState("");
+  const pollAction = useAction();
   useEffect(() => {
     const t = setInterval(() => T((v) => v + 1), 3500);
     return () => clearInterval(t);
@@ -262,58 +353,118 @@ export function Collections() {
   const { data, error } = useLoad("/collections", tick);
   const all: Data[] = data?.items || [];
   const needle = name.trim().toLowerCase();
-  const items = all.filter(
-    (c) =>
-      (group === "all" || groupOf(c) === group) &&
-      (!needle ||
-        [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
-          .join("\n")
-          .toLowerCase()
-          .includes(needle)),
+  const matchesSearch = (c: Data) =>
+    !needle ||
+    [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
+      .join("\n")
+      .toLowerCase()
+      .includes(needle);
+  const searchMatched = all.filter(matchesSearch);
+  const statusCountBase = searchMatched.filter((c) =>
+    matchesSourceFilter(c, sourceFilter),
   );
+  const sourceCountBase = searchMatched.filter((c) =>
+    matchesListFilter(c, group),
+  );
+  const items = sourceCountBase.filter((c) =>
+    matchesSourceFilter(c, sourceFilter),
+  );
+  const hasFilters = group !== "all" || sourceFilter !== "all" || needle !== "";
   return (
     <>
-      <Frame title="下载单">
-        {(all.length > 6 || name.trim() !== "") && (
-          <input
-            type="search"
-            className="collections-find"
-            aria-label="按片名查找下载单"
-            placeholder="按片名查找"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        )}
+      <Frame title="片单">
+        <div className="inline">
+          {group === "tracking" && (
+            <button
+              type="button"
+              disabled={pollAction.busy}
+              onClick={() =>
+                pollAction.run(async () => {
+                  const res = await api("/tracking/poll-all", "POST", {});
+                  setReceipt(`已拉取 ${res.total || 0} 个活跃订阅`);
+                  window.dispatchEvent(new Event("hoshi:tracking-changed"));
+                  T((v) => v + 1);
+                })
+              }
+            >
+              <Icon name="refresh" size={15} />
+              {pollAction.busy ? "拉取中…" : "立即拉取全部订阅"}
+            </button>
+          )}
+          {(all.length > 6 || name.trim() !== "") && (
+            <input
+              type="search"
+              className="collections-find"
+              aria-label="按片名查找片单"
+              placeholder="按片名查找"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </div>
       </Frame>
       {all.length > 0 && (
-        <div className="segments" role="group" aria-label="按状态筛选">
-          {groups.map(([key, label]) => (
-            <button
-              key={key}
-              className={group === key ? "chosen" : ""}
-              aria-pressed={group === key}
-              onClick={() => setGroup(key)}
-            >
-              {label}
-              <span className="count">
-                {key === "all"
-                  ? all.length
-                  : all.filter((c) => groupOf(c) === key).length}
-              </span>
-            </button>
-          ))}
+        <div className="collections-filters">
+          <div className="segments" role="group" aria-label="按状态筛选">
+            {groups.map(([key, label]) => (
+              <button
+                key={key}
+                className={group === key ? "chosen" : ""}
+                aria-pressed={group === key}
+                onClick={() => setGroup(key)}
+              >
+                {label}
+                <span className="count">
+                  {statusCountBase.filter((c) => matchesListFilter(c, key)).length}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="segments" role="group" aria-label="按片源筛选">
+            {sourceFilters.map(([key, label]) => (
+              <button
+                key={key}
+                className={sourceFilter === key ? "chosen" : ""}
+                aria-pressed={sourceFilter === key}
+                onClick={() => setSourceFilter(key)}
+              >
+                {label}
+                <span className="count">
+                  {sourceCountBase.filter((c) => matchesSourceFilter(c, key)).length}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
-      <Notice tone={error ? "error" : "ok"}>{error || receipt}</Notice>
+      <Notice tone={error || pollAction.message ? "error" : "ok"}>
+        {error || pollAction.message || receipt}
+      </Notice>
       {data && !all.length && (
         <Empty>
-          还没有下载单。在首页选择作品、季和发行包，确认下载后会显示在这里。
+          还没有片单。在首页选择作品、季并订阅新番追更或搜索发行包，确认后会显示在这里。
           <button className="primary" onClick={() => go("/wall")}>
             浏览海报墙
           </button>
         </Empty>
       )}
-      {all.length > 0 && !items.length && <Empty>这里没有符合条件的下载单。</Empty>}
+      {all.length > 0 && !items.length && (
+        <Empty>
+          这里没有符合条件的片单。
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setGroup("all");
+                setSourceFilter("all");
+                setName("");
+              }}
+            >
+              重置筛选
+            </button>
+          )}
+        </Empty>
+      )}
       <div className="download-list">
         {items.map((c) => (
           <article key={c.id} className="download-card">
@@ -332,7 +483,10 @@ export function Collections() {
                 {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
                 · {c.work.provider.toUpperCase()}
               </small>
-              <StatusPill collection={c} />
+              <div className="collection-badges">
+                <StatusPill collection={c} />
+                <SourceTierBadge collection={c} />
+              </div>
             </div>
             <div className="download-card-state">
               <Counts collection={c} />
@@ -387,9 +541,191 @@ function rowState(r: Data): { label: string; tone: Tone | "muted" } {
 function subtitleState(r: Data): { label: string; tone: Tone | "muted" } {
   if (r.local_simplified && r.subtitle_satisfied)
     return { label: "自带简中", tone: "ok" };
+  if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
+    return { label: "内嵌简中", tone: "ok" };
+  if (r.subtitle_assumed === "hardsub_zh_hant" || r.subtitle_assumption === "hardsub_zh_hant")
+    return { label: "内嵌繁中", tone: "ok" };
   if (r.subtitle_satisfied) return { label: "字幕已满足", tone: "ok" };
   if (r.waived) return { label: "不再补字幕", tone: "muted" };
   return { label: "字幕待补", tone: r.downloaded ? "warn" : "muted" };
+}
+
+function tierBadge(r: Data): string {
+  const tier = String(r.tier || "").toLowerCase();
+  const rev = Number(r.revision || 1);
+  if (tier === "web") return rev > 1 ? `WEB v${rev}` : "WEB";
+  if (tier === "bdrip") return "BDRip";
+  if (tier === "remux") return "Remux";
+  if (tier === "tv") return "TV";
+  return "";
+}
+
+const lifecycleSteps = [
+  { key: "tracking", label: "追更" },
+  { key: "aired", label: "完结" },
+] as const;
+
+function lifecycleStepIndex(lifecycle: string): number {
+  switch (lifecycle) {
+    case "tracking":
+      return 0;
+    case "aired":
+    case "archived":
+      return 1;
+    default:
+      return -1;
+  }
+}
+
+function LifecycleBar({ lifecycle }: { lifecycle: string }) {
+  const idx = lifecycleStepIndex(lifecycle);
+  if (idx < 0) return null;
+  return (
+    <ol className="lifecycle-bar" aria-label="追更状态">
+      {lifecycleSteps.map((step, i) => (
+        <li
+          key={step.key}
+          className={i < idx ? "is-done" : i === idx ? "is-current" : ""}
+        >
+          <span>{step.label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function TrackingTab({
+  collection,
+  onChange,
+}: {
+  collection: Data;
+  onChange: () => void;
+}) {
+  const [subTick, setSubTick] = useState(0);
+  const [pollMsg, setPollMsg] = useState("");
+  const pollAction = useAction();
+  const { data, error } = useLoad(
+    "/collections/" + collection.id + "/subscription",
+    subTick,
+  );
+  const sub = data?.subscription || null;
+  const items: Data[] = sub?.items || [];
+
+  return (
+    <div className="tracking-tab">
+      <section className="panel tracking-tab-bar">
+        <div className="sectionline">
+          <div>
+            <h2>订阅状态与手动拉取</h2>
+            <p className="muted">
+              {sub
+                ? `状态：${sub.status === "completed" ? "已完结停订" : sub.enabled ? "运行中" : "已暂停"}` +
+                  (sub.last_polled_at
+                    ? " · 最近检查 " +
+                      new Date(sub.last_polled_at * 1000).toLocaleString("zh-CN", {
+                        hour12: false,
+                      })
+                    : "")
+                : "尚未绑定追番规则"}
+            </p>
+          </div>
+          {sub && (
+            <button
+              type="button"
+              disabled={pollAction.busy}
+              onClick={() =>
+                pollAction.run(async () => {
+                  setPollMsg("");
+                  const res = await api(
+                    "/collections/" + collection.id + "/subscription/poll",
+                    "POST",
+                    {},
+                  );
+                  setPollMsg(
+                    `本次检查完成：新提交 ${res.submitted || 0} 集` +
+                      (res.submitted_v2 ? `，v2 洗集 ${res.submitted_v2} 集` : "") +
+                      `，跳过 ${res.skipped || 0} 条`,
+                  );
+                  window.dispatchEvent(new Event("hoshi:tracking-changed"));
+                  setSubTick((n) => n + 1);
+                  onChange();
+                })
+              }
+            >
+              <Icon name="refresh" size={15} />
+              {pollAction.busy ? "拉取中…" : "立即拉取"}
+            </button>
+          )}
+        </div>
+        <Notice tone={error || pollAction.message || sub?.last_error ? "warn" : "ok"}>
+          {error || pollAction.message || sub?.last_error || pollMsg}
+        </Notice>
+      </section>
+
+      {data && (
+        <SubscribePanel
+          key={collection.id + ":" + (sub?.id || "new")}
+          mode={sub ? "edit" : "create"}
+          work={collection.work}
+          collectionId={collection.id}
+          initial={sub}
+          suggestedOffset={Number(data.suggested_offset || 0)}
+          onSaved={() => {
+            setSubTick((n) => n + 1);
+            onChange();
+          }}
+          onDeleted={() => {
+            setSubTick((n) => n + 1);
+            onChange();
+          }}
+        />
+      )}
+
+      {items.length > 0 && (
+        <section className="panel feed-audit-panel" aria-label="RSS 命中与跳过审计">
+          <div className="sectionline">
+            <div>
+              <h2>RSS 决策审计</h2>
+              <p className="muted">最近拉取到的条目及其命中/跳过原因，便于核对规则。</p>
+            </div>
+            <Pill tone="muted">共 {items.length} 条</Pill>
+          </div>
+          <div className="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>判定</th>
+                  <th>目标集</th>
+                  <th>种子标题</th>
+                  <th>原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const badge = verdictBadge(item.verdict);
+                  return (
+                    <tr key={item.guid}>
+                      <td>
+                        <Pill tone={badge.tone}>{badge.label}</Pill>
+                      </td>
+                      <td>
+                        <code>
+                          {item.parsed?.target_key || "—"}
+                          {item.parsed?.revision > 1 ? ` v${item.parsed.revision}` : ""}
+                        </code>
+                      </td>
+                      <td className="audit-title-cell">{item.title}</td>
+                      <td>{item.reason}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
 }
 
 function OrderDiff({ collection: c }: { collection: Data }) {
@@ -402,7 +738,7 @@ function OrderDiff({ collection: c }: { collection: Data }) {
     <section className="panel">
       <h2>集序对照</h2>
       <p className="muted">
-        对照旧集号、目标集号与已入库文件，可按新范围另建下载单。
+        对照旧集号、目标集号与已入库文件，可按新范围另建片单。
       </p>
       <div className="inline">
         <label>
@@ -544,21 +880,23 @@ function NextStep({
       .map((r) => (r.key === "movie" ? "正片" : r.key))
       .join("、") + (list.length > 3 ? " 等 " + list.length + " 集" : "");
   const step =
-    missing.length === rows.length && !c.download_progress?.count
-      ? { text: "还没有片源，先搜索并选一个发行包。", to: "releases", label: "去选片源" }
-      : packIssues.length
-        ? { text: "下载任务需要核对文件清单或状态。", to: "releases", label: "查看下载任务" }
-        : blocked.length
-          ? { text: name(blocked) + " 需要处理，展开该集可看原因。", to: "targets", label: "查看逐集状态" }
-          : collectionIssues.length
-            ? { text: collectionIssues[0].message || "下载单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
-            : c.policy?.preview && ready.length
-              ? { text: "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
-              : unsubbed.length
-                ? { text: name(unsubbed) + " 还缺中文对白字幕。", to: "subs", label: "去补字幕" }
-                : c.failure
-                  ? { text: "后台处理遇到错误，请查看记录或重试。", to: "history", label: "查看记录" }
-                  : null;
+    c.subscription?.last_error
+      ? { text: "追更订阅拉取异常：" + c.subscription.last_error, to: "tracking", label: "查看追更规则" }
+      : missing.length === rows.length && !c.download_progress?.count && c.kind !== "tracking"
+        ? { text: "还没有片源，先搜索并选一个发行包。", to: "releases", label: "去选片源" }
+        : packIssues.length
+          ? { text: "下载任务需要核对文件清单或状态。", to: "releases", label: "查看下载任务" }
+          : blocked.length
+            ? { text: name(blocked) + " 需要处理，展开该集可看原因。", to: "targets", label: "查看逐集状态" }
+            : collectionIssues.length
+              ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
+              : c.policy?.preview && ready.length
+                ? { text: "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
+                : unsubbed.length
+                  ? { text: name(unsubbed) + " 还缺中文对白字幕。", to: "subs", label: "去补字幕" }
+                  : c.failure
+                    ? { text: "后台处理遇到错误，请查看记录或重试。", to: "history", label: "查看记录" }
+                    : null;
   return step ? (
     <div className="next-step">
       <Icon name="alert" size={18} />
@@ -593,12 +931,13 @@ export function Collection({ id }: { id: string }) {
   if (!c)
     return (
       <Notice tone={error ? "error" : "info"}>
-        {error || "正在读取下载单…"}
+        {error || "正在读取片单…"}
       </Notice>
     );
   const report = c.report || {},
     rows = reportRows(c),
     disabled = c.cancelled || c.state !== "active" || action.busy;
+  const hasTrackingTab = c.kind === "tracking" || Boolean(c.subscription);
   const localSimplified = rows.filter((r) => r.local_simplified);
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
@@ -614,7 +953,7 @@ export function Collection({ id }: { id: string }) {
   ].filter(Boolean);
   return (
     <>
-      <Back href="/collections">下载单</Back>
+      <Back href="/collections">片单</Back>
       <section className="hero collection-hero">
         <Backdrop src={c.work.poster} fallback={c.work.poster_fallback} />
         <div className="cover">
@@ -630,6 +969,7 @@ export function Collection({ id }: { id: string }) {
               <h1>{c.work.title}</h1>
               <div className="hero-meta">
                 <StatusPill collection={c} />
+                <SourceTierBadge collection={c} />
                 {[
                   c.work.year,
                   c.work.kind === "movie" ? "电影" : c.progress.total + " 集",
@@ -640,6 +980,7 @@ export function Collection({ id }: { id: string }) {
                     <span key={part}>{part}</span>
                   ))}
               </div>
+              {hasTrackingTab && <LifecycleBar lifecycle={c.lifecycle || "tracking"} />}
             </div>
             <DownloadActions
               collection={c}
@@ -673,9 +1014,10 @@ export function Collection({ id }: { id: string }) {
           action.message ||
           (c.failure && "后台任务待重试：" + c.failure)}
       </Notice>
-      <div className="tabs" role="group" aria-label="下载单内容">
+      <div className="tabs" role="group" aria-label="片单内容">
         {[
           ["targets", "目标集"],
+          ...(hasTrackingTab ? [["tracking", "追更规则"]] : []),
           ["releases", "片源与下载"],
           ["subs", "字幕"],
           ["plans", "入库预览"],
@@ -697,6 +1039,9 @@ export function Collection({ id }: { id: string }) {
           </button>
         ))}
       </div>
+      {tab === "tracking" && hasTrackingTab && (
+        <TrackingTab collection={c} onChange={change} />
+      )}
       {tab === "releases" && <Releases collection={c} onChange={change} />}
       {tab === "subs" && <Subtitles collection={c} onChange={change} />}
       {tab === "targets" && (
@@ -735,6 +1080,11 @@ export function Collection({ id }: { id: string }) {
                     <b className="ep-key">{r.key === "movie" ? "电影" : r.key}</b>
                     <span className="ep-title">{r.title}</span>
                     <span className="ep-states">
+                      {tierBadge(r) && (
+                        <Pill tone={r.tier === "bdrip" || r.tier === "remux" ? "ok" : "info"}>
+                          {tierBadge(r)}
+                        </Pill>
+                      )}
                       <Pill tone={r.downloaded ? "ok" : "muted"}>
                         {r.downloaded ? "已下载" : "未下载"}
                       </Pill>
@@ -954,7 +1304,14 @@ export function Collection({ id }: { id: string }) {
               {plan && (
                 <button
                   className="primary"
-                  disabled={disabled || !(plan.files?.length || plan.layout_changes?.length)}
+                  disabled={
+                    disabled ||
+                    !(
+                      plan.files?.length ||
+                      plan.swaps?.length ||
+                      plan.layout_changes?.length
+                    )
+                  }
                   onClick={() =>
                     action.run(async () => {
                       await api("/plans/" + plan.id + "/apply", "POST", {
@@ -980,10 +1337,15 @@ export function Collection({ id }: { id: string }) {
             )}
           {plan && (
             <div className="plan">
-              {plan.layout_changes?.length ? <p>更新 {plan.layout_changes.length} 个已入库文件的命名</p> : <p>
-                {plan.files?.length || 0} 个文件 · 预计写入{" "}
-                {(Number(plan.required_bytes || 0) / 1048576).toFixed(1)} MiB
-              </p>}
+              {plan.layout_changes?.length ? (
+                <p>更新 {plan.layout_changes.length} 个已入库文件的命名</p>
+              ) : (
+                <p>
+                  {plan.files?.length || 0} 个文件
+                  {plan.swaps?.length ? ` · ${plan.swaps.length} 集 v2 替换` : ""} · 预计写入{" "}
+                  {(Number(plan.required_bytes || 0) / 1048576).toFixed(1)} MiB
+                </p>
+              )}
               {plan.layout_changes?.map((file: Data) => (
                 <div className="pathrow" key={file.old}>
                   <code>{file.old}</code>
@@ -1013,6 +1375,17 @@ export function Collection({ id }: { id: string }) {
                   <code>{f.source}</code>
                   {f.audio?.map((audio: Data) => <code key={audio.path}>＋ {audio.relative}</code>)}
                   <code className="plan-to">→ {f.destination}</code>
+                </div>
+              ))}
+              {plan.swaps?.map((s: Data, n: number) => (
+                <div className="pathrow" key={"swap-" + n}>
+                  <div className="plan-kind">
+                    <b>{s.key === "movie" ? "电影" : s.key}</b>
+                    <span className="tag">v{s.new_revision || s.revision || 2} 洗集</span>
+                    <span className="tag tag-type">原子替换</span>
+                  </div>
+                  <code>{s.source}</code>
+                  <code className="plan-to">→ {s.destination}</code>
                 </div>
               ))}
             </div>
@@ -1048,7 +1421,7 @@ export function Collection({ id }: { id: string }) {
           {confirmCancel && (
             <div className="notice notice-warn stop-confirm">
               <span>
-                停止后，该下载单将结束自动整理和清理，之后可在页面顶部恢复跟踪。
+                停止后，该片单将结束自动整理和清理，之后可在页面顶部恢复跟踪。
               </span>
               <button
                 className="danger"

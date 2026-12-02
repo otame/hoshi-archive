@@ -232,7 +232,7 @@ def extra_season(collection, relative="", release="", transfer_seasons=None):
 def other_folder(root, collection, season):
     targets = collection["targets"]
     if not targets:
-        raise MediaError("TARGET_OUTSIDE", "下载单没有目标剧集")
+        raise MediaError("TARGET_OUTSIDE", "片单没有目标剧集")
     sample = plex_path(root, collection["work"], targets[:1], ".mkv")
     if collection["work"]["kind"] == "movie":
         return sample.parent / "Other"

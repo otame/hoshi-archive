@@ -4,6 +4,7 @@
 
 /* ---- 类别颜色 ---- */
 .cat-all { --cat: #636366; }
+.cat-tracking { --cat: #00a896; }
 .cat-download { --cat: #0a84ff; }
 .cat-subtitle { --cat: #bf5af2; }
 .cat-library { --cat: #30b158; }

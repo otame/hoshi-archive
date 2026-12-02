@@ -8,7 +8,8 @@ from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
-from ..bd_structure import seasons_in, titles_of
+from ..bd_structure import episode_evidence, seasons_in, titles_of
+from ..release_groups import credited_groups, preferred_name
 from .episode_audio import indexed_audio
 from .mux_publish import mux_status
 from .core import (
@@ -18,6 +19,7 @@ from .core import (
     classify_in,
     clean_segment,
     confined,
+    episode_key,
     film_matches,
     infer_keys,
     legacy_stamp,
@@ -183,6 +185,22 @@ def _nearby(path, roots, indexed=None, published_db=None, names=()):
         }
 
 
+from .decisions import (
+    chosen_subtitle_id,
+    is_hardsub_confirmed,
+    is_waived,
+    sanitize_subtitles,
+)
+from .ledger import (
+    active_versions,
+    candidate_version_id,
+    classify_source_text,
+    has_bd_or_disc_source,
+    legacy_version_id,
+    tier_rank,
+)
+
+
 def _collect_candidates(
     key,
     path,
@@ -194,6 +212,7 @@ def _collect_candidates(
     collection,
     indexed=None,
     published_db=None,
+    version_id=None,
 ):
     work_titles = titles_of(collection["work"])
     options = [
@@ -201,6 +220,7 @@ def _collect_candidates(
         *_nearby(path, roots, indexed, published_db, work_titles),
     ]
     seen = {o["id"] for o in options}
+    selected_sub = chosen_subtitle_id(decisions, key, version_id=version_id)
     for original in loaded:
         if original["source"] == "bundled" and "bundle_transfer" in original:
             original = {**original, "trusted": True, "key": key}
@@ -210,10 +230,7 @@ def _collect_candidates(
             ):
                 original["purpose"] = "dialogue"
         reviewed = original.get("reviewed_for")
-        if reviewed and (
-            reviewed != key
-            or (decisions.get("subtitles") or {}).get(key) != original["id"]
-        ):
+        if reviewed and (reviewed != key or selected_sub != original["id"]):
             continue
         bag_keys, _ = infer_keys(original["label"])
         if reviewed:
@@ -237,7 +254,7 @@ def _collect_candidates(
                 # the archive alone never proves that two BD editions are timed alike.
                 if key != f"S{next(iter(seasons)):02d}E{number_hint:02d}":
                     continue
-        manual = original["id"] == (decisions.get("subtitles") or {}).get(key)
+        manual = original["id"] == selected_sub
         # Generic uploads are available for explicit assignment. Named episodes
         # and candidates scoped by a remote lookup cannot bleed into other rows.
         if (
@@ -287,8 +304,8 @@ def _collect_candidates(
     return options
 
 
-def _select(options, key, decisions, policy):
-    selected = (decisions.get("subtitles") or {}).get(key)
+def _select(options, key, decisions, policy, *, version_id=None):
+    selected = chosen_subtitle_id(decisions, key, version_id=version_id)
     if selected:
         item = next(
             (o for o in options if selected in (o["id"], o.get("remote_id"))), None
@@ -414,6 +431,58 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
             if not keys:  # explicit ignore
                 continue
             reason = "manual"
+        elif (
+            a.get("link_role") == "episode"
+            and isinstance(a.get("link_target_keys"), list)
+            and len(a["link_target_keys"]) == 1
+        ):
+            target_key = str(a["link_target_keys"][0])
+            ep_offset = int(a.get("episode_offset") or 0)
+            tmatch = re.fullmatch(r"S(\d+)E(\d+)", target_key)
+            if tmatch:
+                want_season, want_ep = int(tmatch[1]), int(tmatch[2])
+                ev = episode_evidence(
+                    rel,
+                    a.get("release", ""),
+                    default_season=want_season,
+                    work=collection["work"],
+                    use_release_season=False,
+                )
+                if (
+                    not ev.is_decimal_or_recap
+                    and len(ev.numbers) == 1
+                    and (ev.season if ev.season is not None else want_season)
+                    == want_season
+                    and int(ev.numbers[0]) + ep_offset == want_ep
+                ):
+                    keys = [episode_key(want_season, want_ep)]
+                    reason = "episode_offset" if ep_offset else "episode_link"
+                elif not ev.is_decimal_or_recap and not ev.numbers:
+                    rel_ev = episode_evidence(
+                        a.get("release", ""),
+                        "",
+                        default_season=want_season,
+                        work=collection["work"],
+                    )
+                    if (
+                        not rel_ev.is_decimal_or_recap
+                        and len(rel_ev.numbers) == 1
+                        and (
+                            rel_ev.season
+                            if rel_ev.season is not None
+                            else want_season
+                        )
+                        == want_season
+                        and int(rel_ev.numbers[0]) + ep_offset == want_ep
+                    ):
+                        keys = [episode_key(want_season, want_ep)]
+                        reason = "episode_offset" if ep_offset else "episode_link"
+                    else:
+                        keys, reason = [], "MAPPING_REQUIRED"
+                else:
+                    keys, reason = [], "MAPPING_CONFLICT"
+            else:
+                keys, reason = source_keys(rel, collection, release=a.get("release", ""))
         else:
             keys, reason = source_keys(rel, collection, release=a.get("release", ""))
             if keys and (
@@ -669,6 +738,63 @@ def _plan_extras(
         files.append(entries)
 
 
+def _option_group(option):
+    asset = option.get("asset") or {}
+    group = str(asset.get("release_group") or "").strip()
+    if group:
+        return group
+    for text in (asset.get("release", ""), option.get("relative", "")):
+        if text:
+            groups = credited_groups(text)
+            if groups:
+                return groups[0]
+    return ""
+
+
+def _option_revision(option):
+    asset = option.get("asset") or {}
+    rev = int(asset.get("revision") or 0)
+    if rev >= 1:
+        return rev
+    for text in (option.get("relative", ""), asset.get("release", "")):
+        if text:
+            ev = episode_evidence(text)
+            if ev.revision > 1:
+                return int(ev.revision)
+    return 1
+
+
+def _qualifies_v2_swap(option, installed, allow_v2, *, roots=()):
+    if not allow_v2 or not installed or option.get("reason") == "previous":
+        return False
+    if str(installed.get("tier") or "").lower() != "web":
+        return False
+    asset = option.get("asset") or {}
+    if str(asset.get("tier") or "").lower() != "web":
+        return False
+    if (
+        has_bd_or_disc_source(option["path"], roots=roots)
+        or has_bd_or_disc_source(option["path"].name)
+        or has_bd_or_disc_source(option.get("relative") or "")
+        or has_bd_or_disc_source(asset.get("release") or "")
+    ):
+        return False
+    inst_rev = max(1, int(installed.get("revision") or 1))
+    cand_rev = _option_revision(option)
+    if cand_rev <= inst_rev:
+        return False
+    inst_group = str(installed.get("release_group") or "").strip()
+    cand_group = _option_group(option)
+    if not inst_group or not cand_group or preferred_name(inst_group) != preferred_name(cand_group):
+        return False
+    inst_dest = installed.get("dest")
+    if not inst_dest or Path(inst_dest).suffix.lower() != option["path"].suffix.lower():
+        return False
+    if str(option["path"]) == str(installed.get("source") or ""):
+        return False
+    return True
+
+
 def build_plan(data_dir, config, collection, assets, decisions=None):
     decisions = decisions or {}
     cid = str(collection["id"])
@@ -691,18 +817,13 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             r["target"]: r
             for r in db.execute("SELECT * FROM published WHERE collection=?", (cid,))
         }
+    installed_versions = active_versions(data_dir, cid)
+    sub_meta = collection.get("subscription") or {}
+    allow_v2_replace = bool(config.get("rss_v2_enabled", False)) and bool(
+        collection.get("allow_v2_replace", sub_meta.get("allow_v2_replace", False))
+    )
     loaded = pool(data_dir, collection)
-    if selected := decisions.get("subtitles"):
-        # Older clients could save an upload against a different episode during a refresh.
-        saved = {c["id"]: c for c in loaded}
-        decisions = {
-            **decisions,
-            "subtitles": {
-                key: ident
-                for key, ident in selected.items()
-                if ident not in saved or fits_episode(saved[ident], key)
-            },
-        }
+    decisions = sanitize_subtitles(decisions, loaded, fits_episode)
     # Resolve each bundled member once, scoped to the torrent it came from.
     bundles = defaultdict(list)
     archived = [
@@ -722,17 +843,27 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             member = item["bundle_label"] + "/" + item["label"]
             matched = association(member, videos[item["bundle_transfer"]], collection)
             bundles[matched].append(item)
-    rows, files = [], []
+    rows, files, swaps = [], [], []
     ordering_issue = None
     try:
         order_allowed(data_dir, root, collection)
     except MediaError as exc:
         ordering_issue = exc.issue()
     for key, target in targets.items():
-        waived = key in (decisions.get("waivers") or [])
+        installed = installed_versions.get(key)
+        installed_id = installed["id"] if installed else legacy_version_id(cid, key)
+        installed_tier = (installed or {}).get("tier") or "unknown"
+        installed_rev = max(1, int((installed or {}).get("revision") or 1))
+        installed_group = str((installed or {}).get("release_group") or "")
+        version_id = installed_id
+        waived = is_waived(decisions, key, version_id=version_id)
         row = {
             "key": key,
             "title": target.get("title", ""),
+            "version_id": version_id,
+            "tier": installed_tier,
+            "revision": installed_rev,
+            "release_group": installed_group,
             "downloaded": False,
             "subtitle_satisfied": False,
             "subtitle_published": False,
@@ -755,7 +886,18 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             }
         )
         previous = prior.get(key)
-        if previous and len(options) > 1:
+        v2_swap = False
+        if previous and installed and options:
+            v2_candidates = [
+                o
+                for o in options
+                if _qualifies_v2_swap(o, installed, allow_v2_replace, roots=roots)
+            ]
+            if v2_candidates:
+                best_v2 = max(v2_candidates, key=_option_revision)
+                options = [best_v2]
+                v2_swap = True
+        if previous and not v2_swap and len(options) > 1:
             existing = [o for o in options if str(o["path"]) == previous["source"]]
             if existing:
                 options = existing
@@ -791,6 +933,45 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             continue
         item = options[0]
         path = item["path"]
+        retired = item["reason"] == "previous"
+        item_rev = installed_rev if retired else _option_revision(item)
+        item_group = installed_group if retired else (_option_group(item) or installed_group)
+        asset_tier = (item["asset"] or {}).get("tier") or "unknown"
+        if not retired:
+            rel_text = item.get("relative") or ""
+            release_text = (item["asset"] or {}).get("release") or ""
+            file_source = classify_source_text(path, roots=roots)
+            if file_source == "unknown" and rel_text:
+                file_source = classify_source_text(rel_text)
+            if file_source == "unknown" and release_text:
+                file_source = classify_source_text(release_text)
+            if asset_tier == "web" and (
+                file_source == "bd"
+                or has_bd_or_disc_source(path, roots=roots)
+                or has_bd_or_disc_source(rel_text)
+                or has_bd_or_disc_source(release_text)
+            ):
+                asset_tier = "bdrip"
+            elif asset_tier == "unknown" and file_source in {"bd", "web"}:
+                asset_tier = "bdrip" if file_source == "bd" else "web"
+        candidate_tier = (
+            installed_tier if retired or asset_tier == "unknown" else asset_tier
+        )
+        row["tier"] = candidate_tier
+        row["revision"] = installed_rev if v2_swap else item_rev
+        row["release_group"] = item_group
+        row["transfer_id"] = str((item["asset"] or {}).get("transfer_id") or "")
+        if (
+            installed is not None
+            and not retired
+            and (
+                tier_rank(candidate_tier) > tier_rank(installed_tier) >= 0
+                or v2_swap
+            )
+        ):
+            version_id = candidate_version_id(cid, key, item["asset_id"], path)
+            row["version_id"] = version_id
+            row["waived"] = is_waived(decisions, key, version_id=version_id)
         row.update(
             downloaded=True,
             source=str(path),
@@ -800,7 +981,6 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         )
         try:
             audio = audio_index.get(path, [])
-            retired = item["reason"] == "previous"
             if audio:
                 row["external_audio"] = [a["relative"] for a in audio]
                 if any(a.get("error") or not a.get("stamp") for a in audio):
@@ -843,6 +1023,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                         "path": str(old),
                         "stamp": stamp(old) if old.exists() else None,
                     }
+            need_v2_swap = False
             if mux:
                 _validate_destination(dest, root)
                 if dest.exists():
@@ -857,8 +1038,13 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     )
             elif dest.exists():
                 if not same_content(path, dest):
-                    raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
-                row["published"] = True
+                    if v2_swap and installed and Path(installed["dest"]).resolve() == dest.resolve():
+                        need_v2_swap = True
+                        row["published"] = True
+                    else:
+                        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+                else:
+                    row["published"] = True
             media = probe(path, config)
             if path.suffix.lower() == ".mkv":
                 from .matroska import external_segments
@@ -884,23 +1070,46 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     collection,
                     indexed.get(path),
                     provenance,
+                    version_id=version_id,
                 )
             row["duration_seconds"] = media.get("format", {}).get("duration")
-            chosen = _select(options, key, decisions, collection.get("policy") or {})
+            chosen = _select(
+                options,
+                key,
+                decisions,
+                collection.get("policy") or {},
+                version_id=version_id,
+            )
             row["candidates"] = [
                 {k: v for k, v in o.items() if k != "path"} for o in options
             ]
-            hardsubs = decisions.get("hardsubs") or {}
             # A manual burned-in subtitle decision belongs to the inspected video
             # version. Accept both current and legacy (device-numbered) identities.
             legacy_source_identity = token(
                 [item["asset_id"], str(path), legacy_stamp(path)]
             )
-            hard_confirmed = isinstance(hardsubs, dict) and hardsubs.get(key) in {
-                row["source_identity"],
-                legacy_source_identity,
-            }
-            row["subtitle_satisfied"] = bool(chosen or hard_confirmed)
+            hard_confirmed = is_hardsub_confirmed(
+                decisions,
+                key,
+                {row["source_identity"], legacy_source_identity},
+                version_id=version_id,
+            )
+            subtitle_assumption = (
+                collection.get("subtitle_assumption")
+                or sub_meta.get("subtitle_assumption")
+                or "hardsub_zh_hans"
+            )
+            implicit_web_sub = (
+                collection.get("kind") == "tracking"
+                and row["tier"] == "web"
+                and subtitle_assumption != "detect"
+            )
+            row["subtitle_satisfied"] = bool(
+                chosen or hard_confirmed or implicit_web_sub
+            )
+            if implicit_web_sub and not chosen and not hard_confirmed:
+                row["subtitle_assumed"] = subtitle_assumption
+                row["subtitle_assumption"] = subtitle_assumption
             row["local_simplified"] = any(
                 o["source"] in {"embedded", "sidecar", "bundled"}
                 and o.get("trusted")
@@ -911,12 +1120,51 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             )
             row["subtitle_published"] = bool(
                 row["published"]
-                and (hard_confirmed or chosen and chosen["source"] == "embedded")
+                and (
+                    hard_confirmed
+                    or implicit_web_sub
+                    or chosen
+                    and chosen["source"] == "embedded"
+                )
             )
             if chosen:
                 row["subtitle"] = {k: v for k, v in chosen.items() if k != "path"}
             if ordering_issue:
                 raise MediaError(ordering_issue["code"], ordering_issue["message"])
+            if need_v2_swap:
+                from .supersede import has_published_sidecars
+
+                with database(data_dir) as db:
+                    if has_published_sidecars(db, dest, installed["id"]):
+                        raise MediaError(
+                            "SUPERSEDE_SIDECAR_UNSUPPORTED",
+                            "该集存在已入库外挂字幕，受限版 v2 洗集暂不支持替换以避免字幕错配",
+                        )
+                row["status"] = "ready"
+                row["pending_swap"] = True
+                row["candidate_revision"] = item_rev
+                swaps.append(
+                    {
+                        "key": key,
+                        "from_version": installed["id"],
+                        "to_version": version_id,
+                        "old_tier": "web",
+                        "new_tier": "web",
+                        "old_revision": installed_rev,
+                        "new_revision": item_rev,
+                        "old_group": installed_group,
+                        "new_group": item_group,
+                        "source": str(path),
+                        "destination": str(dest),
+                        "stamp": stamp(path),
+                        "transfer_id": str((item["asset"] or {}).get("transfer_id") or ""),
+                        "subtitle_snapshot": {
+                            "assumption": subtitle_assumption if implicit_web_sub else "",
+                            "satisfied": row["subtitle_satisfied"],
+                        },
+                    }
+                )
+                continue
             companions = sidecar_files(dest, key, options, chosen)
             if retired:
                 if (
@@ -928,7 +1176,9 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                 companions = [
                     f for f in companions if not Path(f["source"]).is_relative_to(root)
                 ]
-            explicit_sub = bool((decisions.get("subtitles") or {}).get(key))
+            explicit_sub = bool(
+                chosen_subtitle_id(decisions, key, version_id=version_id)
+            )
             for entry in companions:
                 side, sub = Path(entry["destination"]), Path(entry["source"])
                 if side.exists() and not same_content(sub, side):
@@ -956,6 +1206,11 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     "source": str(path),
                     "destination": str(dest),
                     "stamp": stamp(path),
+                    "tier": row["tier"],
+                    "revision": item_rev,
+                    "release_group": item_group,
+                    "transfer_id": str((item["asset"] or {}).get("transfer_id") or ""),
+                    "version_id": version_id,
                     **(
                         {
                             "audio": audio,
@@ -1038,6 +1293,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         "rows": rows,
         "issues": issues,
         "files": files,
+        "swaps": swaps,
         "extras": extras,
         "required_bytes": sum(bytes_by_path.values()),
         "settings_stamp": settings_stamp(config, collection),

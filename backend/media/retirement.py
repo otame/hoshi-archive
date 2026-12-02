@@ -1,8 +1,11 @@
 """Retire a completed torrent only after its library outputs are independently usable."""
 
+import logging
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+
+log = logging.getLogger(__name__)
 
 from ..transfers import controls
 from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
@@ -57,7 +60,7 @@ def include_existing(library, ids):
         for cid in ids:
             order = library.collection(cid)
             if not order["report"].get("complete"):
-                raise MediaError("CLEANUP_PENDING", "旧下载单尚未完成入库")
+                raise MediaError("CLEANUP_PENDING", "旧片单尚未完成入库")
             run("DELETE FROM retained_downloads WHERE collection=?", (cid,))
             run("UPDATE collections SET next_run=0 WHERE id=?", (cid,))
     library.changed.set()
@@ -214,6 +217,108 @@ def _proof(folder, collection, plan, assets, tid, fonts=None, config=None):
         ],
         "keys": [r["key"] for r in plan["rows"] if tid in r["covering_transfers"]],
     }
+
+
+def _superseded_proof(folder, collection, assets, tid):
+    """Build a retirement proof when every episode from `tid` has been superseded by a valid newer version."""
+    members = {a["path"] for a in assets if a.get("transfer_id") == tid}
+    if not members:
+        return None
+    cid = str(collection["id"])
+    lib_root = Path(collection["library_root"]).resolve()
+    with database(folder) as db:
+        superseded = db.execute(
+            """SELECT target, source, source_stamp, dest
+               FROM episode_versions
+               WHERE collection=? AND transfer_id=? AND state='superseded'""",
+            (cid, tid),
+        ).fetchall()
+        if not superseded:
+            return None
+        still_active = db.execute(
+            """SELECT 1 FROM episode_versions
+               WHERE collection=? AND transfer_id=? AND state='installed' LIMIT 1""",
+            (cid, tid),
+        ).fetchone()
+        if still_active:
+            return None
+        ensure_root(folder, collection["library_root"])
+        outputs, covered, destinations, keys = {}, {}, {}, []
+        for row in superseded:
+            key = row["target"]
+            replacement = db.execute(
+                """SELECT dest FROM episode_versions
+                   WHERE collection=? AND target=? AND state='installed'""",
+                (cid, key),
+            ).fetchone()
+            if not replacement or not replacement["dest"]:
+                return None
+            dst = Path(replacement["dest"])
+            if not dst.is_relative_to(lib_root):
+                return None
+            pub = db.execute(
+                "SELECT dest FROM published WHERE collection=? AND target=?",
+                (cid, key),
+            ).fetchone()
+            writer = db.execute(
+                "SELECT phase FROM writes WHERE dest=?", (_path_key(dst),)
+            ).fetchone()
+            if (
+                not pub
+                or Path(pub["dest"]) != dst
+                or not writer
+                or writer["phase"] != "done"
+            ):
+                return None
+            dst_identity = _snapshot(dst)
+            outputs[str(dst)] = dst_identity
+            src_path = row["source"]
+            if src_path in members:
+                src_sig = _snapshot(Path(src_path))
+                if row["source_stamp"] and token(src_sig) != row["source_stamp"]:
+                    _flag("被取代的下载源文件已变化，已保留源文件")
+                covered[src_path] = src_sig
+                destinations.setdefault(src_path, []).append(str(dst))
+            keys.append(key)
+        if not covered:
+            return None
+        return {
+            "outputs": outputs,
+            "covered": covered,
+            "destinations": destinations,
+            "library": collection["library_root"],
+            "extras": [],
+            "keys": sorted(set(keys)),
+            "superseded": True,
+        }
+
+
+def _transfer_superseded(folder, collection, tid):
+    cid = str(collection["id"])
+    with database(folder) as db:
+        superseded = db.execute(
+            """SELECT target FROM episode_versions
+               WHERE collection=? AND transfer_id=? AND state='superseded'""",
+            (cid, tid),
+        ).fetchall()
+        if not superseded:
+            return False
+        still_active = db.execute(
+            """SELECT 1 FROM episode_versions
+               WHERE collection=? AND transfer_id=? AND state='installed' LIMIT 1""",
+            (cid, tid),
+        ).fetchone()
+        if still_active:
+            return False
+        for row in superseded:
+            rep = db.execute(
+                """SELECT dest FROM episode_versions
+                   WHERE collection=? AND target=? AND state='installed'""",
+                (cid, row["target"]),
+            ).fetchone()
+            if not rep or not rep["dest"] or not Path(rep["dest"]).is_file():
+                return False
+        return True
 
 
 def _check_outputs(proofs):
@@ -445,6 +550,87 @@ def _result(status, message="", records=None):
     }
 
 
+def _transfer_ready(collection, row, report, folder=None):
+    if folder is not None and _transfer_superseded(folder, collection, row["id"]):
+        return True
+    if collection.get("kind", "archive") != "tracking":
+        return bool(report["complete"])
+    try:
+        link_keys = load(row.get("link_target_keys") or "[]")
+    except (ValueError, TypeError):
+        link_keys = []
+    if not isinstance(link_keys, list) or not link_keys:
+        link_keys = [
+            r["key"]
+            for r in report.get("rows", [])
+            if row["id"] in r.get("covering_transfers", [])
+        ]
+    if not link_keys:
+        return False
+    rows_by_key = {r["key"]: r for r in report.get("rows", [])}
+    blocking = {
+        i.get("key")
+        for i in report.get("issues", [])
+        if i.get("code") not in {"SUBTITLE_REQUIRED", "SUBTITLE_AUTH", "SUBTITLE_QUOTA"}
+    }
+    if None in blocking:
+        return False
+    return all(
+        (target := rows_by_key.get(key)) is not None
+        and target.get("published")
+        and key not in blocking
+        for key in link_keys
+    )
+
+
+def _seeding_satisfied(row, remote):
+    mode = row.get("retention_mode") or "retire_on_publish"
+    if mode == "retire_on_publish":
+        return True
+    if mode == "keep_seeding":
+        return False
+    if mode == "seed_until":
+        want_ratio = float(row.get("seed_ratio") or 0.0)
+        want_hours = int(row.get("seed_hours") or 0)
+        if want_ratio <= 0 and want_hours <= 0:
+            return True
+        cur_ratio = float(remote.get("ratio") or 0.0)
+        cur_seconds = float(remote.get("seeding_time") or 0.0)
+        if want_ratio > 0 and cur_ratio >= want_ratio:
+            return True
+        if want_hours > 0 and cur_seconds >= want_hours * 3600:
+            return True
+        return False
+    return True
+
+
+def _apply_share_limits(qb, row, remote):
+    """Push qB share limits only after library outputs have been verified and recorded."""
+    if not hasattr(qb, "set_share_limits"):
+        return
+    want_ratio = float(row.get("seed_ratio") or 0.0)
+    want_hours = int(row.get("seed_hours") or 0)
+    target_ratio = want_ratio if want_ratio > 0 else -1.0
+    target_minutes = want_hours * 60 if want_hours > 0 else -1
+    cur_ratio = remote.get("ratio_limit")
+    cur_minutes = remote.get("seeding_time_limit")
+    ratio_matches = (
+        isinstance(cur_ratio, (int, float))
+        and abs(float(cur_ratio) - target_ratio) < 1e-3
+    )
+    time_matches = isinstance(cur_minutes, int) and cur_minutes == target_minutes
+    if ratio_matches and time_matches:
+        return
+    try:
+        qb.set_share_limits(
+            remote["hash"],
+            ratio_limit=target_ratio,
+            seeding_time_limit=target_minutes,
+        )
+    except TransferError as exc:
+        log.warning("下发保种分享限制失败（%s）：%s", row["id"], exc.code)
+
+
 def process(library, config, collection, assets, plan, report, fonts=None):
     if library.store.one(
         "SELECT 1 FROM retained_downloads WHERE collection=?", (collection["id"],)
@@ -461,15 +647,22 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 results.append(_result("completed", records=records))
                 continue
             if row["status"] not in {"retiring", "ready"} or (
-                row["status"] != "retiring" and not report["complete"]
+                row["status"] != "retiring"
+                and not _transfer_ready(collection, row, report, library.folder)
             ):
                 results.append(_result("pending", "等待本单所有成品入库"))
                 continue
+            retention_mode = row.get("retention_mode") or "retire_on_publish"
+            if row["status"] != "retiring" and retention_mode == "keep_seeding":
+                results.append(_result("seeding", "已入库，按保种设置保留下载器做种"))
+                continue
             owners = _owners(library.folder, tid)
             if row["status"] != "retiring":
-                proof = _proof(
-                    library.folder, collection, plan, assets, tid, fonts, config
-                )
+                proof = _superseded_proof(library.folder, collection, assets, tid)
+                if not proof:
+                    proof = _proof(
+                        library.folder, collection, plan, assets, tid, fonts, config
+                    )
                 if not proof:
                     _flag("等待本单文件清单", "CLEANUP_PENDING")
                 _receipt(
@@ -484,7 +677,7 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 for cid in owners
             ]
             if not all(proofs):
-                _flag("等待共用种子的下载单全部完成入库", "CLEANUP_PENDING")
+                _flag("等待共用种子的片单全部完成入库", "CLEANUP_PENDING")
             if qb is None:
                 qb = QBittorrent(config)
             torrents = qb.torrents()
@@ -493,6 +686,11 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 if not remote:
                     _flag("此种子由其他工具管理或已手动移除")
                 _check_outputs(proofs)
+                if not _seeding_satisfied(row, remote):
+                    if retention_mode == "seed_until":
+                        _apply_share_limits(qb, row, remote)
+                    results.append(_result("seeding", "正在保种，达标后自动清理"))
+                    continue
                 journal = _manifest(
                     config, row, remote, qb.files(remote["hash"]), torrents, proofs
                 )
@@ -505,7 +703,7 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                         )
                     )
                     if owners != current:
-                        _flag("种子的关联下载单发生变化", "CLEANUP_PENDING")
+                        _flag("种子的关联片单发生变化", "CLEANUP_PENDING")
                     _receipt(library.folder, "source-cleanup", tid, journal)
                     db.execute(
                         "UPDATE transfers SET status='retiring',message='正在清理下载源文件' WHERE id=?",

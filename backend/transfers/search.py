@@ -362,5 +362,5 @@ def resolve_item(root, config, cid, ident, origin_id):
                     if orig:
                         return item, orig
     raise TransferError(
-        "ORIGIN_MISSING", "片源不属于这张下载单或已失效，请重新搜索", 404
+        "ORIGIN_MISSING", "片源不属于这张片单或已失效，请重新搜索", 404
     )

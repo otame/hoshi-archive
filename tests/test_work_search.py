@@ -14,7 +14,7 @@ def test_existing_transfer_store_gets_work_scopes_without_losing_searches(tmp_pa
             PRAGMA user_version=1;
         """)
     with db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert (
             conn.execute(
                 "SELECT collection FROM searches WHERE id='before'"

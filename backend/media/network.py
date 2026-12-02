@@ -16,6 +16,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from ..bd_structure import titles_of
+from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..settings import proxy_address
 from .core import MediaError, stamp, token
 from .season_subtitles import pack_script, title_matches, title_terms
@@ -98,8 +99,17 @@ def _read(url, hosts, limit, allowed_types=None):
 
 def _read_response(session, url, hosts, limit, allowed_types):
     for _ in range(5):
+        target = _public(url, hosts)
+        try:
+            DOMAIN_LIMITER.acquire(target)
+        except Exception as exc:
+            if getattr(exc, "code", None) == "RATE_LIMITED":
+                raise MediaError(
+                    "SUBTITLE_RATE_LIMIT", getattr(exc, "message", str(exc))
+                ) from None
+            raise
         with session.get(
-            _public(url, hosts),
+            target,
             headers={"User-Agent": UA},
             stream=True,
             timeout=(4, 18 if allowed_types == "attachment" else 7),
@@ -110,6 +120,17 @@ def _read_response(session, url, hosts, limit, allowed_types):
                 continue
             if response.status_code in (401, 403):
                 raise MediaError("SUBTITLE_AUTH", "来源要求登录，请打开原帖或上传字幕")
+            if response.status_code == 429:
+                DOMAIN_LIMITER.note_retry_after(
+                    target,
+                    parse_retry_after(
+                        response.headers.get("Retry-After"),
+                        clock=DOMAIN_LIMITER._clock,
+                    ),
+                )
+                raise MediaError(
+                    "SUBTITLE_QUOTA", "字幕站点暂时限流，请稍后重试"
+                )
             if response.status_code >= 400:
                 raise MediaError(
                     "SUBTITLE_SOURCE_UNAVAILABLE",
@@ -969,7 +990,11 @@ def search_online(data_dir, config, collection, assets, decisions=None):
                 for opt in options
                 if opt["trusted"] and allowed(opt, collection.get("policy", {}))
             ]
-            chosen = (decisions.get("subtitles") or {}).get(key)
+            from .decisions import chosen_subtitle_id
+
+            chosen = chosen_subtitle_id(
+                decisions, key, version_id=row.get("version_id")
+            )
             matching = [opt for opt in options if opt["id"] == chosen]
             if not matching and eligible:
                 priority = lambda opt: {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(

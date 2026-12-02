@@ -1,5 +1,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -11,6 +13,50 @@ from sqlalchemy.engine import URL
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def owner_scope_label(work, targets):
+    """Derive a stable season-level scope label that survives airing episode appends."""
+    if work.get("kind") == "movie":
+        return "movie"
+    seasons = sorted(
+        {
+            int(t["season"])
+            for t in targets
+            if isinstance(t, dict) and t.get("season") is not None
+        }
+    )
+    if len(seasons) == 1:
+        season = seasons[0]
+        episodes = [
+            int(t["episode"])
+            for t in targets
+            if isinstance(t, dict)
+            and t.get("season") == season
+            and t.get("episode") is not None
+        ]
+        if episodes and min(episodes) > 1:
+            return f"S{season:02d}:from-{min(episodes):02d}"
+        return f"S{season:02d}"
+    if seasons:
+        return ",".join(f"S{s:02d}" for s in seasons)
+    keys = sorted(
+        {str(t["key"]) for t in targets if isinstance(t, dict) and t.get("key")}
+    )
+    return ",".join(keys) or "unknown"
+
+
+def compute_owner_key(library_root, work, ordering, targets):
+    payload = [
+        str(Path(library_root).resolve()),
+        [work["provider"], work["kind"], str(work["source_id"])],
+        str(ordering),
+        owner_scope_label(work, targets),
+    ]
+    encoded = json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class Storage:

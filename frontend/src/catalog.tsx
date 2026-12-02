@@ -15,6 +15,7 @@ import {
 } from "./ui";
 
 import Releases from "./Releases";
+import SubscribePanel from "./SubscribePanel";
 import "./work.css";
 export { Wall } from "./Wall";
 export { SearchBar, SearchResults } from "./Search";
@@ -289,6 +290,7 @@ function SeasonSourcePage({
   const query = new URLSearchParams(search);
   const subject = query.get("subject");
   const [chosen, setChosen] = useState<string | null>(null);
+  const [sourceMode, setSourceMode] = useState<"rss" | "bd" | null>(null);
   const [preview, setPreview] = useState(false),
     [strict, setStrict] = useState(false),
     [text, setText] = useState(false);
@@ -358,6 +360,25 @@ function SeasonSourcePage({
   };
   const back = query.get("back");
   const season = items.filter((t) => keys.includes(t.key));
+  const regularSeasonEps = season.filter(
+    (t) => t.season != null && t.season > 0 && t.episode != null,
+  );
+  const distinctSeasons = new Set(regularSeasonEps.map((t) => t.season));
+  const minEp =
+    distinctSeasons.size === 1 && regularSeasonEps.length > 0
+      ? Math.min(...regularSeasonEps.map((t) => Number(t.episode)))
+      : 1;
+  const suggestedOffset = minEp > 1 ? minEp - 1 : 0;
+  const recentCutoff = Date.now() - 120 * 86_400_000;
+  const isRecentOrAiring =
+    kind === "tv" &&
+    season.some((t) => {
+      if (!t.date) return false;
+      const ms = Date.parse(String(t.date));
+      return Number.isFinite(ms) && ms >= recentCutoff;
+    });
+  const effectiveSourceMode: "rss" | "bd" =
+    kind === "movie" ? "bd" : (sourceMode ?? (isRecentOrAiring ? "rss" : "bd"));
   return (
     <>
       <Back href={"/wall" + (back ? "?" + back : "")}>
@@ -446,11 +467,11 @@ function SeasonSourcePage({
               <Notice tone="error">{scopes.error}</Notice>
               {overlaps.length > 0 && (
                 <div className="notice notice-warn">
-                  <b>与已有下载单重叠</b>
+                  <b>与已有片单重叠</b>
                   {overlaps.map((s) => (
                     <p key={s.id}>
                       {span(keys.filter((k) => s.keys.includes(k)))}{" "}
-                      <a href={"#/collections/" + s.id}>查看已有下载单</a>
+                      <a href={"#/collections/" + s.id}>查看已有片单</a>
                     </p>
                   ))}
                 </div>
@@ -552,7 +573,46 @@ function SeasonSourcePage({
           )}
         </div>
       </section>
-      {work && (
+      {work && kind === "tv" && (
+        <div
+          className="segments work-source-mode"
+          role="group"
+          aria-label="获取方式"
+          style={{ margin: "18px 0 14px" }}
+        >
+          <button
+            type="button"
+            className={effectiveSourceMode === "rss" ? "chosen" : ""}
+            aria-pressed={effectiveSourceMode === "rss"}
+            onClick={() => setSourceMode("rss")}
+          >
+            订阅新番追更（RSS）
+          </button>
+          <button
+            type="button"
+            className={effectiveSourceMode === "bd" ? "chosen" : ""}
+            aria-pressed={effectiveSourceMode === "bd"}
+            onClick={() => setSourceMode("bd")}
+          >
+            搜索 BD 发行包
+          </button>
+        </div>
+      )}
+      {work && effectiveSourceMode === "rss" && kind === "tv" && (
+        <SubscribePanel
+          key={JSON.stringify({
+            work_ref: selection.work_ref,
+            order: selection.order,
+            keys: selection.keys,
+          })}
+          mode="create"
+          work={work}
+          selection={selection}
+          suggestedOffset={suggestedOffset}
+          onSaved={(cid) => go("/collections/" + cid)}
+        />
+      )}
+      {work && (effectiveSourceMode === "bd" || kind === "movie") && (
         <Releases
           key={JSON.stringify({
             work_ref: selection.work_ref,

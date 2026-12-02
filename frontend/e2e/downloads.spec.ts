@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("下载单显示字节进度且支持暂停、继续和确认删除", async ({
+test("片单显示字节进度且支持暂停、继续和确认删除", async ({
   page,
   request,
 }) => {
@@ -31,7 +31,7 @@ test("下载单显示字节进度且支持暂停、继续和确认删除", async
   await expect(
     page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("link", { name: "下载单" }),
+      .getByRole("link", { name: "片单" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: /新建收藏/ })).toHaveCount(0);
   const card = page
