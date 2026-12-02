@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .activity import log_changes
 from .clock import SystemClock
-from .settings import defaults, validated
+from .settings import defaults, library_root_for, validated
 from .storage import Storage, compute_owner_key
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,27 @@ def dump(value):
 
 def fingerprint(value):
     return hashlib.sha256(dump(value).encode()).hexdigest()
+
+
+def _json_dict(raw):
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _json_optional(raw, default=None):
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
 
 
 def progress(total):
@@ -80,8 +101,10 @@ class Library:
     def config(self):
         row = self.store.one("SELECT value FROM settings WHERE id=1")
         saved = json.loads(row["value"]) if row else {}
-        for retired in ("publish_mode", "ffprobe"):
-            saved.pop(retired, None)
+        if not isinstance(saved, dict):
+            saved = {}
+        allowed = self.default.keys() - {"mode", "ffprobe"}
+        saved = {k: v for k, v in saved.items() if k in allowed}
         return {**self.default, **saved}
 
     def configure(self, patch):
@@ -116,28 +139,36 @@ class Library:
                 "control_note",
             )
         }
-        for key in ("work", "targets", "policy", "decisions"):
-            base[key] = json.loads(row[key])
-        report = json.loads(row["report"])
+        base["work"] = _json_dict(row["work"])
+        raw_targets = _json_optional(row["targets"], [])
+        base["targets"] = raw_targets if isinstance(raw_targets, list) else []
+        base["policy"] = _json_dict(row["policy"])
+        base["decisions"] = _json_dict(row["decisions"])
+        report = _json_dict(row["report"])
         row_keys = row.keys()
-        upgrade_raw = row["upgrade"] if "upgrade" in row_keys else "{}"
+        raw_progress = report.get("progress")
         return {
             **base,
             "order": row["ordering"],
-            "link_source": json.loads(row["link_source"] or "null"),
+            "link_source": _json_optional(row["link_source"], None),
             "cancelled": bool(row["cancelled"]),
             "kind": row["kind"] if "kind" in row_keys else "archive",
             "lifecycle": row["lifecycle"] if "lifecycle" in row_keys else "collecting",
             "target_mode": row["target_mode"] if "target_mode" in row_keys else "frozen",
-            "upgrade": json.loads(upgrade_raw or "{}"),
             "owner_key": row["owner_key"] if "owner_key" in row_keys else None,
             "report": report,
-            "progress": report.get("progress", progress(len(base["targets"]))),
+            "source_tier": report.get("source_tier"),
+            "progress": (
+                raw_progress
+                if isinstance(raw_progress, dict)
+                else progress(len(base["targets"]))
+            ),
         }
 
-    def _collection_identity(self, work, order, targets, policy):
-        config = self.config()
-        root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
+    def _collection_identity(self, work, order, targets, policy, root=None):
+        if root is None:
+            config = self.config()
+            root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
         ref = [work["provider"], work["kind"], str(work["source_id"])]
         keys = sorted({t["key"] for t in targets})
         preferences = {
@@ -178,10 +209,12 @@ class Library:
         kind="archive",
         lifecycle=None,
         target_mode="frozen",
-        upgrade=None,
         reuse_owner=False,
+        root=None,
     ):
-        identity, root = self._collection_identity(work, order, targets, policy)
+        if root is None:
+            root = library_root_for(self.config(), work["kind"], tracking=kind == "tracking")
+        identity, root = self._collection_identity(work, order, targets, policy, root)
         owner_key = compute_owner_key(root, work, order, targets)
         resolved_lifecycle = lifecycle or (
             "tracking" if kind == "tracking" else "collecting"
@@ -205,8 +238,8 @@ class Library:
                 """INSERT INTO collections(
                        id, identity, work, ordering, targets, policy, library_root,
                        link_source, created, updated, kind, lifecycle, target_mode,
-                       upgrade, owner_key
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       owner_key
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(identity) DO NOTHING""",
                 (
                     cid,
@@ -222,7 +255,6 @@ class Library:
                     kind,
                     resolved_lifecycle,
                     target_mode,
-                    dump(upgrade or {}),
                     insert_owner_key,
                 ),
             )
@@ -350,13 +382,15 @@ class Library:
             )
             if not incompatible or not (same or same_name):
                 continue
-            report = json.loads(r["report"])
+            report = _json_dict(r["report"])
             if r["state"] == "deleted" and not any(
                 row.get("destination") and Path(row["destination"]).exists()
                 for row in report.get("rows", [])
+                if isinstance(row, dict)
             ):
                 continue  # Nothing of the deleted order is left in this library.
-            if report.get("progress", {}).get("published", 0):
+            raw_prog = report.get("progress")
+            if isinstance(raw_prog, dict) and raw_prog.get("published", 0):
                 return True
         return False
 
@@ -459,6 +493,17 @@ class Library:
                 for i in unique.values()
             )
         )
+        from .media.ledger import collection_source_tiers
+
+        cfg = self.config()
+        known_roots = [
+            cfg[k]
+            for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
+            if cfg.get(k)
+        ]
+        report["source_tier"] = collection_source_tiers(
+            self.folder, [{**c, "report": report}], roots=known_roots
+        ).get(c["id"])
         return report, report["complete"]
 
     def _manual_plan(self, c):

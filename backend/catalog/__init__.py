@@ -84,6 +84,7 @@ def catalog(
     page: int = Query(1, ge=1),
     refresh: bool = False,
     downloaded: str = "all",
+    source_tier: str = "all",
 ):
     root, config = _state(request)
     today = date.today()
@@ -107,6 +108,45 @@ def catalog(
         page=page,
         force=refresh,
         downloaded=downloaded,
+        source_tier=source_tier,
+        activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
+        library=getattr(request.app.state, "library", None),
+    )
+
+
+@router.get("/discovery/airing")
+def airing(
+    request: Request,
+    types: str = "TV",
+    region: str = "JP",
+    score_min: float | None = Query(None, ge=0, le=10),
+    score_max: float | None = Query(None, ge=0, le=10),
+    votes_min: int = Query(0, ge=0),
+    sort: str = "date_desc",
+    limit: int = Query(24, ge=1, le=100),
+    page: int = Query(1, ge=1),
+    weekday: int | None = Query(None, ge=1, le=7),
+    refresh: bool = False,
+    downloaded: str = "all",
+    source_tier: str = "all",
+):
+    root, config = _state(request)
+    return _call(
+        discovery.airing,
+        root,
+        config,
+        types=types,
+        region=region,
+        score_min=score_min,
+        score_max=score_max,
+        votes_min=votes_min,
+        sort=sort,
+        limit=limit,
+        page=page,
+        weekday=weekday,
+        downloaded=downloaded,
+        source_tier=source_tier,
+        force=refresh,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )

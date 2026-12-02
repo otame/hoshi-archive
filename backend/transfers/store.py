@@ -42,6 +42,50 @@ def _migrate_transfer_v6(conn):
     add_column_if_missing(conn, "links", "episode_offset", "INTEGER NOT NULL DEFAULT 0")
 
 
+def _migrate_transfer_v7(conn):
+    """Retire legacy per-collection role='upgrade' links without harming valid pack/episode links."""
+    cols = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(links)").fetchall()
+    }
+    if "role" not in cols:
+        return
+    upgrade_links = conn.execute(
+        "SELECT collection, transfer_id FROM links WHERE role='upgrade'"
+    ).fetchall()
+    if not upgrade_links:
+        return
+    affected_tids: set[str] = set()
+    for row in upgrade_links:
+        cid, tid = row["collection"], row["transfer_id"]
+        affected_tids.add(tid)
+        conn.execute(
+            "DELETE FROM links WHERE collection=? AND transfer_id=? AND role='upgrade'",
+            (cid, tid),
+        )
+        conn.execute(
+            "DELETE FROM season_pack_links WHERE collection=? AND transfer_id=?",
+            (cid, tid),
+        )
+        conn.execute(
+            "DELETE FROM intents WHERE collection=? AND transfer_id=?",
+            (cid, tid),
+        )
+    for tid in affected_tids:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM links WHERE transfer_id=?", (tid,)
+        ).fetchone()[0]
+        if remaining == 0:
+            conn.execute(
+                """UPDATE transfers
+                   SET status='retired', message='已停用旧自动 BD 洗版任务'
+                   WHERE id=? AND status<>'retired'""",
+                (tid,),
+            )
+            for table in ("identities", "season_metadata_holds", "controlled_stops"):
+                conn.execute(f"DELETE FROM {table} WHERE transfer_id=?", (tid,))
+
+
 @contextmanager
 def db(data_dir, mode="demo"):
     folder = Path(data_dir)
@@ -54,7 +98,7 @@ def db(data_dir, mode="demo"):
         migrate_schema(
             conn,
             _TRANSFER_BASE_SCHEMA,
-            {5: _migrate_transfer_v5, 6: _migrate_transfer_v6},
+            {5: _migrate_transfer_v5, 6: _migrate_transfer_v6, 7: _migrate_transfer_v7},
             base_version=4,
         )
         yield conn
@@ -75,7 +119,10 @@ def load(s):
 
 
 def public_transfer(row):
-    return {
+    data = {
         key: row[key]
         for key in ("id", "title", "source", "status", "message", "progress")
     }
+    if "tier" in row.keys():
+        data["tier"] = row["tier"] or "unknown"
+    return data

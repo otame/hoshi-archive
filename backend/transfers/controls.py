@@ -22,9 +22,10 @@ def summaries(root, mode, cid=None):
     with db(root, mode) as con:
         query = """SELECT l.collection, t.status, s.completed, s.total FROM links l
                    JOIN transfers t ON t.id=l.transfer_id
-                   LEFT JOIN transfer_stats s ON s.transfer_id=t.id"""
+                   LEFT JOIN transfer_stats s ON s.transfer_id=t.id
+                   WHERE l.role IN ('pack', 'episode')"""
         rows = con.execute(
-            query + (" WHERE l.collection=?" if cid else ""), (cid,) if cid else ()
+            query + (" AND l.collection=?" if cid else ""), (cid,) if cid else ()
         ).fetchall()
     groups = {}
     for row in rows:

@@ -393,92 +393,266 @@ def subject(root, config, subject_id):
 
 _LIFECYCLE_PRIORITY = {
     "tracking": 0,
-    "upgrading": 1,
-    "gated": 2,
-    "acquiring": 3,
-    "watching_bd": 4,
-    "aired": 5,
-    "collecting": 6,
-    "archived": 7,
+    "aired": 1,
+    "collecting": 2,
+    "archived": 3,
 }
+_SOURCE_TIER_FILTERS = ("all", "bd", "web", "unknown", "none")
 
 
-def _archive_badges(root, library=None):
-    """Single batch read of active collections to annotate wall cards with archive_badge."""
-    rows = []
+def _today(library=None) -> date:
+    if library is not None and getattr(library, "clock", None) is not None:
+        return datetime.fromtimestamp(library.clock.now(), timezone.utc).date()
+    return date.today()
+
+
+def _safe_json_dict(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _safe_json_list(raw) -> list:
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _key_to_slot(key):
+    if key == "movie":
+        return "movie"
+    m = re.fullmatch(r"S(\d+)E(\d+)", str(key or ""), re.IGNORECASE)
+    if m:
+        return (int(m[1]), int(m[2]))
+    return str(key or "")
+
+
+def _parse_subject_link(raw_link):
+    if raw_link in (None, "", "null"):
+        return None
+    try:
+        sid_val = json.loads(raw_link) if isinstance(raw_link, str) else raw_link
+    except (ValueError, TypeError):
+        sid_val = raw_link
+    if sid_val is not None and str(sid_val).isdecimal():
+        return int(str(sid_val))
+    return None
+
+
+def _load_collection_headers(root, library=None):
+    """Lightweight read of non-deleted collections without fetching or decoding reports."""
+    query = """SELECT id, kind, lifecycle, state, cancelled, link_source, work, targets, library_root
+               FROM collections
+               WHERE state<>'deleted'"""
     if library is not None:
         try:
-            rows = library.store.all(
-                """SELECT id, kind, lifecycle, link_source, work, targets, report
-                   FROM collections
-                   WHERE state<>'deleted' AND cancelled=0"""
-            )
+            return library.store.all(query)
         except Exception:
-            rows = []
-    else:
-        db_path = Path(root) / "library.sqlite3"
-        if not db_path.is_file():
-            return {}, {}, {}
+            return []
+    db_path = Path(root) / "library.sqlite3"
+    if not db_path.is_file():
+        return []
+    try:
+        with closing(
+            sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        ) as con:
+            con.row_factory = sqlite3.Row
+            return con.execute(query).fetchall()
+    except Exception:
+        return []
+
+
+def _load_collection_reports(root, cids, library=None):
+    """Fetch raw report blobs ONLY for collections matched to the current card slice."""
+    if not cids:
+        return {}
+    ids = sorted({str(cid) for cid in cids})
+    reports = {}
+    if library is not None:
         try:
-            with closing(
-                sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-            ) as con:
-                con.row_factory = sqlite3.Row
-                rows = con.execute(
-                    """SELECT id, kind, lifecycle, link_source, work, targets, report
-                       FROM collections
-                       WHERE state<>'deleted' AND cancelled=0"""
-                ).fetchall()
+            for offset in range(0, len(ids), 400):
+                chunk = ids[offset : offset + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in library.store.all(
+                    f"SELECT id, report FROM collections WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ):
+                    reports[str(row["id"])] = _safe_json_dict(row["report"])
+            return reports
         except Exception:
-            return {}, {}, {}
+            return {}
+    db_path = Path(root) / "library.sqlite3"
+    if not db_path.is_file():
+        return {}
+    try:
+        with closing(
+            sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        ) as con:
+            con.row_factory = sqlite3.Row
+            for offset in range(0, len(ids), 400):
+                chunk = ids[offset : offset + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in con.execute(
+                    f"SELECT id, report FROM collections WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall():
+                    reports[str(row["id"])] = _safe_json_dict(row["report"])
+    except Exception:
+        return {}
+    return reports
 
-    by_subject = {}
-    by_title_year = {}
-    by_title = {}
 
-    def _prefer(store, key, badge):
-        prev = store.get(key)
-        if prev is None:
-            store[key] = badge
-            return
-        prev_rank = (_LIFECYCLE_PRIORITY.get(prev["lifecycle"], 99), -prev["published"])
-        new_rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
-        if new_rank < prev_rank:
-            store[key] = badge
+def _card_episode_scopes(root, config, cards):
+    """Resolve per-subject episode scopes (split-cour / multi-season) for unbound fallback checks."""
+    ns = namespace(config or {"mode": "demo"})
+    manual = {}
+    community = {}
+    with db_at(root) as conn:
+        for offset in range(0, len(cards), 400):
+            ids = [card["subject_id"] for card in cards[offset : offset + 400]]
+            if not ids:
+                continue
+            params = ",".join("?" for _ in ids)
+            for row in conn.execute(
+                f"SELECT subject, action, kind, checked FROM decisions WHERE namespace=? AND subject IN ({params})",
+                [ns, *ids],
+            ):
+                manual.setdefault(row["subject"], []).append(row)
+            if ns == "live":
+                for row in conn.execute(
+                    f"SELECT subject, payload FROM community WHERE subject IN ({params})",
+                    ids,
+                ):
+                    community[row["subject"]] = _safe_json_dict(row["payload"]).get(
+                        "targets", []
+                    )
 
-    for row in rows:
-        try:
-            work = json.loads(row["work"] or "{}")
-            targets = json.loads(row["targets"] or "[]")
-            report = json.loads(row["report"] or "{}")
-        except (ValueError, TypeError):
+    scopes = {}
+    for card in cards:
+        sid = card["subject_id"]
+        if card.get("type") == "Movie":
+            scopes[sid] = {"restricted": False, "slots": None, "seasons": None}
             continue
-        progress = report.get("progress") or {}
-        badge = {
-            "collection_id": row["id"],
+        confirmed = [r for r in manual.get(sid, ()) if r["action"] == "confirm"]
+        if confirmed:
+            slots = set()
+            for r in confirmed:
+                for entry in _safe_json_list(r["checked"]):
+                    if isinstance(entry, list) and entry:
+                        slot = _key_to_slot(entry[0])
+                        if isinstance(slot, tuple):
+                            slots.add(slot)
+            if slots:
+                scopes[sid] = {"restricted": True, "slots": slots, "seasons": None}
+                continue
+        proposals = (
+            community.get(sid, []) if ns == "live" else fixtures.fixture_map(card)
+        )
+        if proposals:
+            slots = set()
+            seasons = set()
+            has_ep_range = False
+            for target in proposals:
+                if not isinstance(target, dict) or target.get("type") == "movie":
+                    continue
+                season = target.get("season")
+                if season is None:
+                    continue
+                s_int = int(season)
+                seasons.add(s_int)
+                start = target.get("episode")
+                if start is not None:
+                    end = target.get("episodeEnd") or start
+                    has_ep_range = True
+                    for ep in range(int(start), int(end) + 1):
+                        slots.add((s_int, ep))
+            if has_ep_range and slots:
+                scopes[sid] = {"restricted": True, "slots": slots, "seasons": seasons}
+                continue
+            if seasons and seasons != {1}:
+                scopes[sid] = {"restricted": True, "slots": None, "seasons": seasons}
+                continue
+        scopes[sid] = {"restricted": False, "slots": None, "seasons": None}
+    return scopes
+
+
+def _slot_in_scope(slot, scope) -> bool:
+    if not scope or not scope.get("restricted"):
+        return True
+    slots = scope.get("slots")
+    if slots is not None:
+        return slot in slots
+    seasons = scope.get("seasons")
+    if seasons is not None:
+        return isinstance(slot, tuple) and slot[0] in seasons
+    return True
+
+
+def _attach_library_state(root, cards, config=None, library=None):
+    """Attach archive_badge, in_library, library_source, and proven library_source_count."""
+    if not cards:
+        return []
+    from ..media.ledger import collection_library_summaries, summarize_tier
+
+    headers = _load_collection_headers(root, library)
+    by_subject = {}
+    unbound_by_key = {}
+    meta_by_cid = {}
+
+    for row in headers:
+        work = _safe_json_dict(row["work"])
+        targets = [t for t in _safe_json_list(row["targets"]) if isinstance(t, dict)]
+        work_kind = "movie" if work.get("kind") == "movie" else "tv"
+        target_slots = set()
+        target_seasons = set()
+        for t in targets:
+            if t.get("key"):
+                target_slots.add(_key_to_slot(t["key"]))
+            if t.get("season") not in (None, 0):
+                try:
+                    target_seasons.add(int(t["season"]))
+                except (ValueError, TypeError):
+                    pass
+        if work_kind == "movie":
+            target_slots.add("movie")
+        meta = {
+            "id": str(row["id"]),
             "kind": row["kind"] or "archive",
             "lifecycle": row["lifecycle"] or "collecting",
-            "published": int(progress.get("published", 0)),
-            "total": int(progress.get("total", len(targets))),
+            "state": row["state"] or "active",
+            "cancelled": bool(row["cancelled"]),
+            "work_kind": work_kind,
+            "work_identity": (
+                str(work.get("provider") or ""),
+                work_kind,
+                str(work.get("source_id") or "") or fold(work.get("title") or ""),
+            ),
+            "target_count": len(targets),
+            "target_slots": target_slots,
+            "target_seasons": target_seasons,
+            "library_root": row["library_root"] or "",
         }
-        raw_link = row["link_source"]
-        if raw_link not in (None, "", "null"):
-            try:
-                sid_val = json.loads(raw_link) if isinstance(raw_link, str) else raw_link
-            except (ValueError, TypeError):
-                sid_val = raw_link
-            if sid_val is not None and str(sid_val).isdecimal():
-                _prefer(by_subject, int(str(sid_val)), badge)
-        # Restrict title+year fallback strictly to movies or Season 1 archives so a
-        # Season 2+ tracking archive never misattaches its badge to a Season 1 poster.
-        seasons = {
-            int(t["season"])
-            for t in targets
-            if isinstance(t, dict) and t.get("season") not in (None, 0)
-        }
-        allow_title_year = work.get("kind") == "movie" or seasons == {1}
-        year_str = str(work.get("year") or "")
-        if allow_title_year and year_str:
+        meta_by_cid[meta["id"]] = meta
+        bound_sid = _parse_subject_link(row["link_source"])
+        if bound_sid is not None:
+            # Explicitly bound collections NEVER leak via title/year fallback to other subjects.
+            by_subject.setdefault(bound_sid, []).append(meta)
+            continue
+        allow_fallback = work_kind == "movie" or target_seasons == {1}
+        year_str = str(work.get("year") or "")[:4]
+        if allow_fallback and year_str:
             for name in (
                 work.get("title"),
                 work.get("original_title"),
@@ -486,21 +660,268 @@ def _archive_badges(root, library=None):
             ):
                 folded = fold(name or "")
                 if folded:
-                    _prefer(by_title_year, (folded, year_str), badge)
-    return by_subject, by_title_year, by_title
+                    unbound_by_key.setdefault((work_kind, folded, year_str), []).append(
+                        meta
+                    )
+
+    scopes = _card_episode_scopes(root, config, cards) if unbound_by_key else {}
+
+    # Phase 1: Lightweight identity matching across cards (zero report decoding yet).
+    card_matches = []
+    matched_cids = set()
+    for card in cards:
+        sid = card.get("subject_id")
+        card_kind = "movie" if card.get("type") == "Movie" else "tv"
+        scope = scopes.get(sid)
+        matches = []
+        seen_cids = set()
+        if sid is not None and sid in by_subject:
+            for meta in by_subject[sid]:
+                if meta["id"] not in seen_cids:
+                    seen_cids.add(meta["id"])
+                    matches.append((meta, True))
+                    matched_cids.add(meta["id"])
+        year_str = str(card.get("date") or "")[:4]
+        if year_str and unbound_by_key:
+            fallback_pool = {}
+            for name in (
+                card.get("title"),
+                card.get("original_title"),
+                *(card.get("aliases") or []),
+            ):
+                folded = fold(name or "")
+                if not folded:
+                    continue
+                for meta in unbound_by_key.get((card_kind, folded, year_str), ()):
+                    fallback_pool[meta["id"]] = meta
+            if fallback_pool:
+                work_identities = {m["work_identity"] for m in fallback_pool.values()}
+                if len(work_identities) == 1:
+                    for meta in fallback_pool.values():
+                        if meta["id"] in seen_cids:
+                            continue
+                        if scope and scope.get("restricted"):
+                            if not any(
+                                _slot_in_scope(slot, scope)
+                                for slot in meta["target_slots"]
+                            ):
+                                continue
+                        seen_cids.add(meta["id"])
+                        matches.append((meta, False))
+                        matched_cids.add(meta["id"])
+        card_matches.append((card, scope, matches))
+
+    # Phase 2: Batch-fetch reports & ledger ONLY for matched collections.
+    summaries = {}
+    reports_by_cid = {}
+    if matched_cids:
+        data_dir = library.folder if library is not None else Path(root)
+        reports_by_cid = _load_collection_reports(root, matched_cids, library)
+        known_roots = []
+        if isinstance(config, dict):
+            known_roots = [
+                config[k]
+                for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
+                if config.get(k)
+            ]
+        summaries = collection_library_summaries(
+            data_dir,
+            [
+                {
+                    "id": cid,
+                    "kind": meta_by_cid[cid]["kind"],
+                    "library_root": meta_by_cid[cid]["library_root"],
+                    "report": reports_by_cid.get(cid, {}),
+                }
+                for cid in matched_cids
+            ],
+            roots=known_roots,
+        )
+
+    # Phase 3: Aggregate active badge + unified local/Plex inventory per card.
+    enriched = []
+    for card, scope, matches in card_matches:
+        best_badge = None
+        best_rank = None
+        local_slot_tiers = {}
+        fallback_published_count = 0
+        fallback_tiers = []
+
+        for meta, is_direct in matches:
+            cid = meta["id"]
+            summary = summaries.get(cid) or {
+                "installed_keys": [],
+                "published_count": 0,
+                "source_tier": None,
+                "episode_tiers": {},
+            }
+            ep_tiers = summary.get("episode_tiers") or {}
+            if not is_direct and scope and scope.get("restricted"):
+                scoped_ep_tiers = {
+                    k: t
+                    for k, t in ep_tiers.items()
+                    if _slot_in_scope(_key_to_slot(k), scope)
+                }
+                col_published = len(scoped_ep_tiers)
+                col_source_tier = (
+                    summarize_tier(scoped_ep_tiers.values()) if scoped_ep_tiers else None
+                )
+            else:
+                scoped_ep_tiers = ep_tiers
+                col_published = int(summary.get("published_count") or 0)
+                col_source_tier = summary.get("source_tier")
+
+            if scoped_ep_tiers:
+                for key, tier in scoped_ep_tiers.items():
+                    slot = _key_to_slot(key)
+                    prev = local_slot_tiers.get(slot)
+                    local_slot_tiers[slot] = (
+                        summarize_tier([prev, tier]) if prev else tier
+                    )
+            elif col_published > 0:
+                fallback_published_count = max(fallback_published_count, col_published)
+                if col_source_tier:
+                    fallback_tiers.append(col_source_tier)
+
+            # Cancelled ("停止跟踪") revokes active archive_badge while preserving library inventory.
+            if not meta["cancelled"]:
+                report = reports_by_cid.get(cid) or {}
+                raw_prog = report.get("progress")
+                total_targets = (
+                    int(raw_prog.get("total", meta["target_count"]))
+                    if isinstance(raw_prog, dict)
+                    else meta["target_count"]
+                )
+                badge = {
+                    "collection_id": cid,
+                    "kind": meta["kind"],
+                    "lifecycle": meta["lifecycle"],
+                    "published": col_published,
+                    "total": total_targets,
+                    "source_tier": col_source_tier,
+                }
+                rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    best_badge = badge
+
+        app_published_count = max(len(local_slot_tiers), fallback_published_count)
+        app_published = app_published_count > 0
+        all_local_tiers = [*local_slot_tiers.values(), *fallback_tiers]
+        app_tier = (
+            summarize_tier(all_local_tiers)
+            if all_local_tiers
+            else ("unknown" if app_published else None)
+        )
+
+        plex_dl = bool(card.get("plex_downloaded"))
+        plex_count = int(card.get("plex_count") or 0) if plex_dl else 0
+        plex_tier = card.get("plex_source_tier") if plex_dl else None
+        plex_slot_tiers = card.get("_plex_slot_tiers") or {}
+        in_library = app_published or plex_dl
+
+        # Merge local and Plex evidence: known tiers combine (local bd + Plex mixed -> mixed),
+        # while a known tier resolves an unknown tier on the other side.
+        known_tiers = [t for t in (app_tier, plex_tier) if t in {"bd", "web", "mixed"}]
+        if known_tiers:
+            library_source = summarize_tier(known_tiers)
+        elif in_library:
+            library_source = "unknown"
+        else:
+            library_source = None
+
+        # Only expose a per-source episode count when every in-library episode is proven
+        # to match the single library_source (never pair Plex total count with local tier).
+        merged_slots = {}
+        for slot in set(plex_slot_tiers.keys()) | set(local_slot_tiers.keys()):
+            pt = plex_slot_tiers.get(slot)
+            lt = local_slot_tiers.get(slot)
+            known_slot = [t for t in (lt, pt) if t in {"bd", "web", "mixed"}]
+            merged_slots[slot] = (
+                summarize_tier(known_slot) if known_slot else "unknown"
+            )
+        total_in_library = max(len(merged_slots), plex_count, app_published_count)
+        library_source_count = None
+        if library_source in {"bd", "web"}:
+            if merged_slots:
+                proven = sum(1 for t in merged_slots.values() if t == library_source)
+                if proven > 0 and proven == total_in_library:
+                    library_source_count = proven
+            elif fallback_published_count > 0 and plex_count == 0:
+                library_source_count = fallback_published_count
+
+        entry = {
+            **card,
+            "in_library": in_library,
+            "library_source": library_source,
+            "library_source_count": library_source_count,
+        }
+        if best_badge is not None:
+            entry["archive_badge"] = best_badge
+        enriched.append(entry)
+    return enriched
 
 
-def _match_badge(card, by_subject, by_title_year, by_title):
-    sid = card.get("subject_id")
-    if sid is not None and sid in by_subject:
-        return by_subject[sid]
-    year_str = str(card.get("date") or "")[:4]
-    if year_str:
-        for name in (card.get("title"), card.get("original_title"), *(card.get("aliases") or [])):
-            folded = fold(name or "")
-            if folded and (folded, year_str) in by_title_year:
-                return by_title_year[(folded, year_str)]
-    return None
+def _matches_source_tier(card, source_tier):
+    if source_tier == "all":
+        return True
+    src = card.get("library_source")
+    if source_tier == "bd":
+        return src in {"bd", "mixed"}
+    if source_tier == "web":
+        return src in {"web", "mixed"}
+    if source_tier == "unknown":
+        return src == "unknown"
+    if source_tier == "none":
+        return not card.get("in_library")
+    return True
+
+
+_CARD_FIELDS = (
+    "subject_id",
+    "title",
+    "original_title",
+    "date",
+    "type",
+    "score",
+    "votes",
+    "regions",
+    "plex_downloaded",
+    "plex_count",
+    "plex_source_tier",
+    "in_library",
+    "library_source",
+    "library_source_count",
+    "archive_badge",
+    "weekday",
+)
+
+
+def _sort_key(sort):
+    def key(c):
+        if sort.startswith("score"):
+            sign = -1 if sort == "score_desc" else 1
+            return (
+                c["score"] is None,
+                sign * (c["score"] or 0),
+                -c["votes"],
+                c["subject_id"],
+            )
+        if sort == "votes_desc":
+            return (-c["votes"], c["subject_id"])
+        digits = "".join(ch for ch in str(c.get("date") or "") if ch.isdigit())
+        numeric_date = int(digits.ljust(8, "0")[:8]) if digits else 0
+        return (-numeric_date if sort == "date_desc" else numeric_date, c["subject_id"])
+
+    return key
+
+
+def _visible(ns, page_cards):
+    return [
+        {k: v for k, v in card.items() if k in _CARD_FIELDS}
+        | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
+        for card in page_cards
+    ]
 
 
 def listed(
@@ -520,11 +941,14 @@ def listed(
     region="JP",
     page=1,
     downloaded="all",
+    source_tier="all",
     activity=None,
     library=None,
 ):
     if downloaded not in ("all", "yes", "no"):
         raise CatalogError("Plex 下载状态筛选无效")
+    if source_tier not in _SOURCE_TIER_FILTERS:
+        raise CatalogError("入库片源筛选无效")
     try:
         picked = {int(m) for m in months.split(",") if m}
     except ValueError:
@@ -544,10 +968,11 @@ def listed(
     if page < 1 or (cursor and page != 1):
         raise CatalogError("页码必须为正数，且不能与游标同时指定")
     ns = namespace(config)
+    today = _today(library)
     seed = bundled.year(year) if ns == "live" else None
     refresh(root, config, year, force, seed["updated"] if seed else 0)
     with db_at(root) as con:
-        if year >= date.today().year - 1 and not con.execute(
+        if year >= today.year - 1 and not con.execute(
             "SELECT 1 FROM catalog_watched WHERE namespace=? AND year=?", (ns, year)
         ).fetchone():
             con.execute("INSERT OR IGNORE INTO catalog_watched VALUES(?,?)", (ns, year))
@@ -619,23 +1044,21 @@ def listed(
         filtered = [
             card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
         ]
+    filtered = _attach_library_state(root, filtered, config, library)
+    if source_tier != "all":
+        filtered = [
+            card for card in filtered if _matches_source_tier(card, source_tier)
+        ]
 
-    def key(c):
-        if sort.startswith("score"):
-            sign = -1 if sort == "score_desc" else 1
-            return (
-                c["score"] is None,
-                sign * (c["score"] or 0),
-                -c["votes"],
-                c["subject_id"],
-            )
-        if sort == "votes_desc":
-            return (-c["votes"], c["subject_id"])
-        digits = "".join(ch for ch in str(c.get("date") or "") if ch.isdigit())
-        numeric_date = int(digits.ljust(8, "0")[:8]) if digits else 0
-        return (-numeric_date if sort == "date_desc" else numeric_date, c["subject_id"])
-
+    key = _sort_key(sort)
     filtered.sort(key=key)
+    local_tier_digest = (
+        hashlib.sha256(
+            compact([c["subject_id"] for c in filtered]).encode()
+        ).hexdigest()[:16]
+        if source_tier != "all"
+        else None
+    )
     signature = hashlib.sha256(
         compact(
             [
@@ -649,7 +1072,11 @@ def listed(
                 sort,
                 version,
                 downloaded,
-                plex_status.get("updated") if downloaded != "all" else None,
+                source_tier,
+                plex_status.get("updated")
+                if (downloaded != "all" or source_tier != "all")
+                else None,
+                local_tier_digest,
             ]
         ).encode()
     ).hexdigest()
@@ -673,30 +1100,7 @@ def listed(
         next_cursor = base64.urlsafe_b64encode(
             compact(dict(signature=signature, key=key(page_cards[-1]))).encode()
         ).decode()
-    by_subject, by_title_year, by_title = _archive_badges(root, library)
-    visible = []
-    for card in page_cards:
-        entry = {
-            k: v
-            for k, v in card.items()
-            if k
-            in (
-                "subject_id",
-                "title",
-                "original_title",
-                "date",
-                "type",
-                "score",
-                "votes",
-                "regions",
-                "plex_downloaded",
-                "plex_count",
-            )
-        } | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
-        badge = _match_badge(card, by_subject, by_title_year, by_title)
-        if badge is not None:
-            entry["archive_badge"] = badge
-        visible.append(entry)
+    visible = _visible(ns, page_cards)
     return dict(
         items=[] if preview else visible,
         preview_items=visible if preview else [],
@@ -721,4 +1125,208 @@ def listed(
             else ""
         ),
         progress={"read": job["offset"], "total": job["total"]} if job else None,
+    )
+
+
+# --- 当季在播：Bangumi 每日放送 ---
+
+_AIRING_TTL = 1800
+_AIRING_WINDOW_DAYS = 365
+_airing_cache = {}
+_airing_lock = threading.Lock()
+
+
+def _https_image(url):
+    if isinstance(url, str) and url.startswith("http://lain.bgm.tv/"):
+        return "https://" + url[len("http://") :]
+    return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+def _snapshot_cards(root, ns, year):
+    """Published year cards (local snapshot, else the bundled seed) used to enrich the calendar."""
+    with db_at(root) as con:
+        row = con.execute(
+            "SELECT version, cards FROM years WHERE namespace=? AND year=?", (ns, year)
+        ).fetchone()
+    if row and row["version"].startswith(_snapshot_prefix):
+        return json.loads(row["cards"])
+    seed = bundled.year(year) if ns == "live" else None
+    if seed:
+        return seed["rows"]
+    return json.loads(row["cards"]) if row else []
+
+
+def _calendar_cards(config):
+    rows = http_json("https://api.bgm.tv/calendar", config=config, timeout=15)
+    if not isinstance(rows, list):
+        raise CatalogError("Bangumi 每日放送响应格式有误", 502)
+    cards = {}
+    for day in rows:
+        for item in (day or {}).get("items") or []:
+            if not isinstance(item, dict) or item.get("type") != 2 or not item.get("id"):
+                continue
+            rate = item.get("rating") or {}
+            votes = int(rate.get("total") or 0)
+            score = rate.get("score") if votes else None
+            images = item.get("images") or {}
+            cards[int(item["id"])] = dict(
+                subject_id=int(item["id"]),
+                title=item.get("name_cn") or item.get("name") or str(item["id"]),
+                original_title=item.get("name") or "",
+                date=item.get("air_date") or "",
+                weekday=item.get("air_weekday"),
+                type="TV",
+                regions=[],
+                poster=_https_image(images.get("common") or images.get("large")),
+                score=float(score)
+                if isinstance(score, (int, float)) and 0 < score <= 10
+                else None,
+                votes=votes,
+                aliases=[],
+                enriched=False,
+            )
+    return list(cards.values())
+
+
+def _demo_calendar_cards(today):
+    cards = []
+    for card in fixtures.cards(today.year):
+        try:
+            aired = date.fromisoformat(card["date"])
+        except ValueError:
+            continue
+        cards.append({**card, "weekday": aired.isoweekday(), "enriched": True})
+    return cards
+
+
+def _airing_source(root, config, ns, force, *, today=None):
+    today = today or date.today()
+    cache_key = (str(root), ns, today.isoformat())
+    with _airing_lock:
+        cached = _airing_cache.get(cache_key)
+        if cached and not force and cached[0] > time.time() - _AIRING_TTL:
+            return cached[1], cached[0]
+    cards = _demo_calendar_cards(today) if ns == "demo" else _calendar_cards(config)
+    # Region, format and the regular poster come from the year snapshots, which the
+    # calendar endpoint does not carry. Shows that began last year are still airing.
+    known = {}
+    for year in (today.year - 1, today.year):
+        for card in _snapshot_cards(root, ns, year):
+            known[card["subject_id"]] = card
+    merged = []
+    for card in cards:
+        base = known.get(card["subject_id"])
+        if base is not None:
+            card = {
+                **card,
+                "type": base.get("type") or card["type"],
+                "regions": base.get("regions") or [],
+                "poster": base.get("poster") or card["poster"],
+                "aliases": base.get("aliases") or [],
+                "episode_count": base.get("episode_count"),
+                "enriched": True,
+            }
+        merged.append(card)
+    fetched = time.time()
+    with _airing_lock:
+        _airing_cache[cache_key] = (fetched, merged)
+    return merged, fetched
+
+
+def airing(
+    root,
+    config,
+    *,
+    types,
+    region,
+    score_min,
+    score_max,
+    votes_min,
+    sort,
+    limit,
+    page=1,
+    weekday=None,
+    downloaded="all",
+    source_tier="all",
+    force=False,
+    activity=None,
+    library=None,
+    today=None,
+):
+    """Anime on Bangumi's daily broadcast calendar that started within the last year."""
+    if downloaded not in ("all", "yes", "no"):
+        raise CatalogError("Plex 下载状态筛选无效")
+    if source_tier not in _SOURCE_TIER_FILTERS:
+        raise CatalogError("入库片源筛选无效")
+    categories = {v.strip().lower() for v in types.split(",") if v.strip()}
+    region = region.upper()
+    if region not in {*_area_names, "ALL", "UNKNOWN"}:
+        raise CatalogError("动画地区无效")
+    if not categories.issubset({"tv", "web", "movie", "ova"}):
+        raise CatalogError("动画类型无效")
+    if weekday is not None and weekday not in range(1, 8):
+        raise CatalogError("放送星期须为 1 至 7")
+    if score_max is not None and score_min is not None and score_min > score_max:
+        raise CatalogError("最低评分不能高于最高评分")
+    if sort not in ("score_desc", "score_asc", "date_desc", "date_asc", "votes_desc"):
+        raise CatalogError("排序方式无效")
+    ns = namespace(config)
+    today = today or _today(library)
+    cards, fetched = _airing_source(root, config, ns, force, today=today)
+    oldest = date.fromordinal(today.toordinal() - _AIRING_WINDOW_DAYS).isoformat()
+    # The calendar also lists shows premiering later this week.
+    newest = date.fromordinal(today.toordinal() + 14).isoformat()
+    filtered = []
+    for card in cards:
+        when, score = card["date"], card["score"]
+        # Long-running shows such as decades-old weeklies are not 新番.
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", when) or not oldest <= when <= newest:
+            continue
+        if weekday is not None and card.get("weekday") != weekday:
+            continue
+        if categories and card["type"].lower() not in categories:
+            continue
+        areas = card.get("regions", [])
+        if region != "ALL" and not (region in areas or region == "UNKNOWN" and not areas):
+            continue
+        if (score_min is not None and (score is None or score < score_min)) or (
+            score_max is not None and (score is None or score > score_max)
+        ):
+            continue
+        if card["votes"] < votes_min:
+            continue
+        filtered.append(card)
+
+    from .plex_matches import annotate
+
+    plex_status, filtered = annotate(root, config, filtered, activity)
+    if downloaded != "all":
+        filtered = [
+            card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
+        ]
+    filtered = _attach_library_state(root, filtered, config, library)
+    if source_tier != "all":
+        filtered = [
+            card for card in filtered if _matches_source_tier(card, source_tier)
+        ]
+    filtered.sort(key=_sort_key(sort))
+    total_pages = (len(filtered) + limit - 1) // limit
+    page_number = min(page, max(1, total_pages))
+    index = (page_number - 1) * limit
+    return dict(
+        items=_visible(ns, filtered[index : index + limit]),
+        preview_items=[],
+        complete=True,
+        page=page_number,
+        total_pages=total_pages,
+        total=len(filtered),
+        next_cursor=None,
+        snapshot=None,
+        status="ready",
+        plex=plex_status,
+        updated_at=datetime.fromtimestamp(fetched, timezone.utc).isoformat(),
+        syncing=False,
+        message="",
+        progress=None,
+        today_weekday=today.isoweekday(),
     )

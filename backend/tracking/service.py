@@ -10,11 +10,22 @@ from fastapi import HTTPException
 from .. import catalog, selection
 from ..library import dump
 from ..media.ledger import active_versions, tier_rank
-from ..settings import feed_url_has_secret, mask_feed_url, validate_safe_regex
+from ..settings import (
+    feed_url_has_secret,
+    library_root_for,
+    mask_feed_url,
+    validate_safe_regex,
+)
 from ..storage import compute_owner_key
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
-from .feeds import build_mikan_rss_url, validate_custom_rss_url, validate_mikan_url
+from .feeds import (
+    FEED_TYPES,
+    KEYWORD_FEEDS,
+    build_mikan_rss_url,
+    validate_custom_rss_url,
+    validate_mikan_url,
+)
 
 SUBTITLE_ASSUMPTIONS = frozenset({"hardsub_zh_hans", "hardsub_zh_hant", "detect"})
 RESOLUTIONS = frozenset({"", "2160p", "1080p", "720p"})
@@ -102,7 +113,7 @@ def _merge_preserved_feed_secrets(raw_feeds, existing_feeds: list[dict]):
 
 def _normalize_feeds(raw_feeds, config: dict, *, mode: str = "demo") -> list[dict]:
     if not isinstance(raw_feeds, list) or not raw_feeds:
-        raise HTTPException(422, "请至少配置一个订阅来源（Mikan / DMHY / Nyaa / 自定义 RSS）")
+        raise HTTPException(422, "请至少配置一个订阅来源（Mikan / AniBT / AnimeGarden / 自定义 RSS）")
     if len(raw_feeds) > 8:
         raise HTTPException(422, "单部番剧最多配置 8 个订阅源")
     normalized = []
@@ -110,7 +121,7 @@ def _normalize_feeds(raw_feeds, config: dict, *, mode: str = "demo") -> list[dic
         if not isinstance(raw, dict):
             raise HTTPException(422, "订阅源格式无效")
         ftype = str(raw.get("type") or "").strip().lower()
-        if ftype not in {"mikan", "dmhy", "nyaa", "custom_rss"}:
+        if ftype not in FEED_TYPES:
             raise HTTPException(422, f"不支持的订阅源类型：{ftype}")
         entry: dict = {
             "type": ftype,
@@ -136,7 +147,7 @@ def _normalize_feeds(raw_feeds, config: dict, *, mode: str = "demo") -> list[dic
                 subgroup_id=sid,
                 subgroup_name=str(raw.get("subgroup_name") or "").strip()[:120],
             )
-        elif ftype in ("dmhy", "nyaa"):
+        elif ftype in KEYWORD_FEEDS:
             keyword = str(raw.get("keyword") or "").strip()
             if not keyword or len(keyword) > 200:
                 raise HTTPException(422, "关键词订阅需要 1–200 字符的搜索词")
@@ -382,28 +393,10 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     config = library.config()
     mode = config.get("mode", "demo")
 
-    rules = _normalize_rules(body.get("rules"))
-    episode_offset = _int_field(body, "episode_offset", 0, -200, 2000)
-    start_episode = _int_field(body, "start_episode", 1, 1, 2000)
-    expected_total = _int_field(body, "expected_total", None, 1, 2000)
-    air_weekday = _int_field(body, "air_weekday", None, 0, 6)
-    auto_complete_days = _int_field(body, "auto_complete_days", 21, 3, 180)
-    subtitle_assumption = str(body.get("subtitle_assumption") or "hardsub_zh_hans").strip()
-    if subtitle_assumption not in SUBTITLE_ASSUMPTIONS:
-        raise HTTPException(422, "字幕形态声明无效")
-    allow_v2_replace = body.get("allow_v2_replace", False)
-    skip_specials = body.get("skip_specials", True)
-    enabled = body.get("enabled", True)
-    for flag_name, flag_val in (
-        ("allow_v2_replace", allow_v2_replace),
-        ("skip_specials", skip_specials),
-        ("enabled", enabled),
-    ):
-        if not isinstance(flag_val, bool):
-            raise HTTPException(422, f"{flag_name} 需要布尔值")
-
+    existing_sub: dict | None = None
     existing_stored_feeds: list[dict] = []
     resolved = None
+    lib_root = None
     if collection_id is not None:
         collection = library.collection(collection_id)
         existing_sub = get_subscription(
@@ -411,16 +404,27 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
         )
         if existing_sub:
             existing_stored_feeds = list(existing_sub["feeds"])
+        else:
+            _guard_archive_owner_conflict(library, collection, config)
     else:
         resolved = selection.resolve(library, body)
-        lib_root = config["movie_root"] if resolved["work"]["kind"] == "movie" else config["tv_root"]
-        owner_key = compute_owner_key(
-            lib_root, resolved["work"], resolved["order"], resolved["targets"]
-        )
-        owner_row = library.store.one(
-            "SELECT * FROM collections WHERE owner_key=? AND state<>'deleted' AND cancelled=0",
-            (owner_key,),
-        )
+        kind = resolved["work"]["kind"]
+        # New subscriptions go to 追番目录; a season that already has a collection in the
+        # Plex library keeps it (and its files) there instead of starting a second copy.
+        lib_root = library_root_for(config, kind, tracking=True)
+        owner_row = None
+        for candidate in dict.fromkeys([lib_root, library_root_for(config, kind)]):
+            owner_row = library.store.one(
+                "SELECT * FROM collections WHERE owner_key=? AND state<>'deleted' AND cancelled=0",
+                (
+                    compute_owner_key(
+                        candidate, resolved["work"], resolved["order"], resolved["targets"]
+                    ),
+                ),
+            )
+            if owner_row:
+                lib_root = owner_row["library_root"]
+                break
         if owner_row:
             existing_col = library.from_row(owner_row)
             _guard_archive_owner_conflict(library, existing_col, config)
@@ -430,22 +434,91 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
             if existing_sub:
                 existing_stored_feeds = list(existing_sub["feeds"])
 
-    merged_raw_feeds = _merge_preserved_feed_secrets(
-        body.get("feeds"), existing_stored_feeds
+    if "rules" in body:
+        rules = _normalize_rules(body.get("rules"))
+    elif existing_sub:
+        rules = dict(existing_sub["rules"])
+    else:
+        rules = _normalize_rules(None)
+
+    episode_offset = (
+        _int_field(body, "episode_offset", 0, -200, 2000)
+        if "episode_offset" in body
+        else (int(existing_sub["episode_offset"]) if existing_sub else 0)
     )
-    feeds = _normalize_feeds(merged_raw_feeds, config, mode=mode)
+    start_episode = (
+        _int_field(body, "start_episode", 1, 1, 2000)
+        if "start_episode" in body
+        else (int(existing_sub["start_episode"]) if existing_sub else 1)
+    )
+    expected_total = (
+        _int_field(body, "expected_total", None, 1, 2000)
+        if "expected_total" in body
+        else (existing_sub["expected_total"] if existing_sub else None)
+    )
+    air_weekday = (
+        _int_field(body, "air_weekday", None, 0, 6)
+        if "air_weekday" in body
+        else (existing_sub["air_weekday"] if existing_sub else None)
+    )
+    auto_complete_days = (
+        _int_field(body, "auto_complete_days", 21, 3, 180)
+        if "auto_complete_days" in body
+        else (int(existing_sub["auto_complete_days"]) if existing_sub else 21)
+    )
+    subtitle_assumption = (
+        str(body.get("subtitle_assumption") or "hardsub_zh_hans").strip()
+        if "subtitle_assumption" in body
+        else (
+            existing_sub["subtitle_assumption"]
+            if existing_sub
+            else "hardsub_zh_hans"
+        )
+    )
+    if subtitle_assumption not in SUBTITLE_ASSUMPTIONS:
+        raise HTTPException(422, "字幕形态声明无效")
+
+    allow_v2_replace = (
+        body["allow_v2_replace"]
+        if "allow_v2_replace" in body
+        else (bool(existing_sub["allow_v2_replace"]) if existing_sub else False)
+    )
+    skip_specials = (
+        body["skip_specials"]
+        if "skip_specials" in body
+        else (bool(existing_sub["skip_specials"]) if existing_sub else True)
+    )
+    enabled = (
+        body["enabled"]
+        if "enabled" in body
+        else (bool(existing_sub["enabled"]) if existing_sub else True)
+    )
+    for flag_name, flag_val in (
+        ("allow_v2_replace", allow_v2_replace),
+        ("skip_specials", skip_specials),
+        ("enabled", enabled),
+    ):
+        if not isinstance(flag_val, bool):
+            raise HTTPException(422, f"{flag_name} 需要布尔值")
+
+    if "feeds" in body:
+        merged_raw_feeds = _merge_preserved_feed_secrets(
+            body.get("feeds"), existing_stored_feeds
+        )
+        feeds = _normalize_feeds(merged_raw_feeds, config, mode=mode)
+    elif existing_stored_feeds:
+        feeds = list(existing_stored_feeds)
+    else:
+        feeds = _normalize_feeds(body.get("feeds"), config, mode=mode)
 
     if collection_id is None:
-        upgrade_cfg = {}
-        if "watch_bd" in body and isinstance(body["watch_bd"], bool):
-            upgrade_cfg["watch_bd"] = body["watch_bd"]
         collection = library.create(
             **resolved,
             kind="tracking",
             lifecycle="tracking",
             target_mode="dynamic",
-            upgrade=upgrade_cfg,
             reuse_owner=True,
+            root=lib_root,
         )
 
     cid = collection["id"]
@@ -519,19 +592,18 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
                 ),
             )
 
-        next_upgrade = dict(collection.get("upgrade") or {})
-        if "watch_bd" in body and isinstance(body["watch_bd"], bool):
-            next_upgrade["watch_bd"] = body["watch_bd"]
         next_lifecycle = collection.get("lifecycle") or "tracking"
         next_target_mode = collection.get("target_mode") or "dynamic"
-        if next_lifecycle not in {"archived", "upgrading"} and enabled:
+        if next_lifecycle != "archived" and enabled:
             next_lifecycle = "tracking"
             next_target_mode = "dynamic"
+        elif next_lifecycle not in {"tracking", "aired", "collecting", "archived"}:
+            next_lifecycle = "aired"
         run(
             """UPDATE collections
-               SET kind='tracking', lifecycle=?, target_mode=?, upgrade=?, next_run=0, updated=?
+               SET kind='tracking', lifecycle=?, target_mode=?, next_run=0, updated=?
                WHERE id=?""",
-            (next_lifecycle, next_target_mode, dump(next_upgrade), stamp, cid),
+            (next_lifecycle, next_target_mode, stamp, cid),
         )
         feed_summary = ", ".join(
             f.get("subgroup_name")
@@ -576,10 +648,10 @@ def delete_subscription(library, collection_id: str) -> dict:
         run("DELETE FROM subscriptions WHERE id=?", (row["id"],))
         published = int(collection.get("progress", {}).get("published", 0))
         cur_lifecycle = collection.get("lifecycle") or "collecting"
-        if cur_lifecycle == "tracking":
-            next_lifecycle = "aired" if published > 0 else "collecting"
-        else:
+        if cur_lifecycle in {"aired", "collecting", "archived"}:
             next_lifecycle = cur_lifecycle
+        else:
+            next_lifecycle = "aired" if published > 0 else "collecting"
         run(
             "UPDATE collections SET lifecycle=?, target_mode='frozen', updated=? WHERE id=?",
             (next_lifecycle, stamp, collection_id),
@@ -743,7 +815,7 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
         and last_activity > 0
         and (now - last_activity) >= GRACE_PERIOD_SECONDS
     ):
-        reason = "全季目标集已入库且满 7 天宽限期，已自动停订并转入等待蓝光"
+        reason = "全季目标集已入库且满 7 天宽限期，已自动停订"
 
     # Rule 2: [FIN]/[END]/[完] final episode published and 7 days elapsed.
     if not reason:
@@ -772,7 +844,7 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
             and (now - last_activity) >= auto_days * 86400
             and not _has_upcoming_air_date(targets, published_keys, now)
         ):
-            reason = f"连续 {auto_days} 天无新集发布，已自动停订并转入等待蓝光"
+            reason = f"连续 {auto_days} 天无新集发布，已自动停订"
 
     if not reason:
         return {"completed": False, "reason": ""}
@@ -820,7 +892,7 @@ def nav_badges(library) -> dict:
     )
     collections = {r["id"]: library.from_row(r) for r in rows}
 
-    # 1. Tracking decisions (user decisions: broken subscription feeds, BD candidates / swaps)
+    # 1. Tracking decisions (user decisions: broken subscription feeds)
     decision_ids: set[str] = set()
     sub_rows = library.store.all(
         "SELECT collection_id, enabled, status, last_error FROM subscriptions"
@@ -831,17 +903,6 @@ def nav_badges(library) -> dict:
         if not c or c["cancelled"] or c["state"] != "active":
             continue
         if sr["enabled"] and (sr["status"] == "error" or bool(sr["last_error"])):
-            decision_ids.add(cid)
-
-    watch_rows = library.store.all(
-        "SELECT collection_id, enabled, state FROM release_watches"
-    )
-    for wr in watch_rows:
-        cid = wr["collection_id"]
-        c = collections.get(cid)
-        if not c or c["cancelled"] or c["state"] != "active":
-            continue
-        if wr["enabled"] and wr["state"] in {"candidate_ready", "subs_timeout", "swap_ready"}:
             decision_ids.add(cid)
 
     # 2. Collection faults (system/file/mapping/subtitle/storage errors)
@@ -855,8 +916,20 @@ def nav_badges(library) -> dict:
     }
 
 
+def _is_active_tracking(c: dict | None, sub: dict | None) -> bool:
+    return bool(
+        c
+        and not c.get("cancelled")
+        and c.get("state") == "active"
+        and c.get("lifecycle") == "tracking"
+        and sub
+        and sub.get("enabled")
+        and sub.get("status") in {"active", "error"}
+    )
+
+
 def dashboard(library) -> dict:
-    """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and BD radar."""
+    """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary."""
     now = library.clock.now()
     today_weekday = datetime.fromtimestamp(now).astimezone().weekday()
     col_rows = library.store.all(
@@ -902,7 +975,7 @@ def dashboard(library) -> dict:
             "last_item_at": sub["last_item_at"],
             "last_error": sub["last_error"],
         }
-        if sub["enabled"] and sub["status"] in {"active", "error"}:
+        if _is_active_tracking(c, sub):
             wd = sub["air_weekday"]
             if wd is not None and 0 <= int(wd) <= 6:
                 schedule[int(wd)]["items"].append(card)
@@ -962,25 +1035,13 @@ def dashboard(library) -> dict:
     config = library.config()
     aired_items = []
     tracking_count = 0
-    watching_bd_count = 0
     archived_count = 0
     for c in collections.values():
         lc = c.get("lifecycle", "collecting")
-        if lc == "tracking":
+        sub = subs_by_cid.get(c["id"])
+        if _is_active_tracking(c, sub):
             tracking_count += 1
         elif lc == "aired":
-            aired_items.append(
-                {
-                    "collection_id": c["id"],
-                    "title": c["work"]["title"],
-                    "poster": c["work"].get("poster"),
-                    "lifecycle": lc,
-                    "published": c.get("progress", {}).get("published", 0),
-                    "total": c.get("progress", {}).get("total", 0),
-                }
-            )
-        elif lc in {"watching_bd", "acquiring", "gated", "upgrading"}:
-            watching_bd_count += 1
             aired_items.append(
                 {
                     "collection_id": c["id"],
@@ -1001,14 +1062,11 @@ def dashboard(library) -> dict:
         "unscheduled": unscheduled,
         "recent_arrivals": recent_arrivals,
         "decisions_needed": decisions_needed,
-        "bd_radar": {
-            "bd_tracking_enabled": bool(config.get("bd_tracking_enabled", False)),
-            "bd_tracking_mode": config.get("bd_tracking_mode", "full_auto"),
+        "tracking_summary": {
             "tracking_count": tracking_count,
-            "aired_waiting_count": sum(1 for x in aired_items if x["lifecycle"] == "aired"),
-            "watching_bd_count": watching_bd_count,
+            "aired_count": len(aired_items),
             "archived_count": archived_count,
-            "items": aired_items[:12],
+            "aired_items": aired_items[:12],
         },
         "nav_badges": nav_badges(library),
     }

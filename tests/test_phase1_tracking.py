@@ -1207,7 +1207,8 @@ def test_health_mikan_test_dashboard_exclusive_badges_and_discovery_badge(tmp_pa
     dash = client.get("/api/tracking/dashboard").json()
     assert len(dash["schedule"]) == 7
     assert any(a["collection_id"] == sub_cid for a in dash["recent_arrivals"])
-    assert dash["bd_radar"]["tracking_count"] >= 1
+    assert "bd_radar" not in dash
+    assert dash["tracking_summary"]["tracking_count"] >= 1
 
     # Discovery wall attaches archive_badge alongside existing plex status metadata.
     disc = client.get(
@@ -1221,6 +1222,9 @@ def test_health_mikan_test_dashboard_exclusive_badges_and_discovery_badge(tmp_pa
     assert card["archive_badge"]["lifecycle"] == "tracking"
     assert card["archive_badge"]["published"] == 2
     assert card["archive_badge"]["total"] == 6
+    assert card["archive_badge"]["source_tier"] == "web"
+    assert card["in_library"] is True
+    assert card["library_source"] == "web"
 
     # 4. Mutually exclusive nav badges:
     #    - Inject a subscription error ONLY on sub_cid -> tracking_decisions == 1, collections_issues == 0!
@@ -1736,13 +1740,13 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
     assert b2["tracking_decisions"] == 1
     assert b2["collections_issues"] == 1
 
-    # 5) Delete subscription when lifecycle is 'watching_bd' -> preserves 'watching_bd' and logs 'tracking_deleted'.
+    # 5) Delete subscription when lifecycle is 'aired' -> preserves 'aired' and logs 'tracking_deleted'.
     with sqlite3.connect(data_dir / "library.sqlite3") as conn:
-        conn.execute("UPDATE collections SET lifecycle='watching_bd', failure=NULL WHERE id=?", (sub_cid,))
+        conn.execute("UPDATE collections SET lifecycle='aired', failure=NULL WHERE id=?", (sub_cid,))
         conn.commit()
     del_res = client.delete(f"/api/collections/{sub_cid}/subscription")
     assert del_res.status_code == 200
-    assert library.collection(sub_cid)["lifecycle"] == "watching_bd"
+    assert library.collection(sub_cid)["lifecycle"] == "aired"
     audit_actions = [
         r["action"]
         for r in library.store.all("SELECT action FROM audit WHERE collection_id=?", (sub_cid,))
@@ -1793,17 +1797,16 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
         },
     ).json()["id"]
     assert s2_cid != bd_cid
-    by_sub, by_ty, by_t = discovery._archive_badges(data_dir, library=None)
     # Remove the S1 collection row and verify S2 alone does NOT match by title+year!
     client.delete(f"/api/collections/{bd_cid}")
-    by_sub2, by_ty2, by_t2 = discovery._archive_badges(data_dir, library=None)
-    matched = discovery._match_badge(
-        {"subject_id": 99999, "title": "星轨档案", "original_title": "星軌の記録", "date": "2023-04-01"},
-        by_sub2,
-        by_ty2,
-        by_t2,
+    enriched = discovery._attach_library_state(
+        data_dir,
+        [{"subject_id": 99999, "title": "星轨档案", "original_title": "星軌の記録", "date": "2023-04-01", "type": "TV"}],
+        {"mode": "demo"},
+        library=None,
     )
-    assert matched is None
+    assert "archive_badge" not in enriched[0]
+    assert enriched[0]["in_library"] is False
 
 
 def test_v2_supersede_rejects_published_sidecar_and_cleans_staging_on_busy(tmp_path, monkeypatch):
@@ -1956,7 +1959,7 @@ def test_transfer_episode_role_validation_and_v5_to_v6_migration(tmp_path):
             """
         )
     with transfer_db(mig_root, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         trow = conn.execute("SELECT revision, release_group FROM transfers WHERE id='t_old'").fetchone()
         assert trow["revision"] == 1
         assert trow["release_group"] == ""

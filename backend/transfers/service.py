@@ -16,7 +16,7 @@ from .torrents import Payload, TransferError, magnet_payload, torrent_payload
 from .transport import base_url, origin
 
 _RETENTION_RANK = {"retire_on_publish": 0, "seed_until": 1, "keep_seeding": 2}
-_VALID_ROLES = {"pack", "episode", "upgrade"}
+_VALID_ROLES = {"pack", "episode"}
 _VALID_TIERS = {"tv", "web", "bdrip", "remux", "disc", "unknown"}
 
 
@@ -42,10 +42,12 @@ def client_key(config):
 
 
 def prepare(root, config, collection, body):
+    role = body.get("role") or "pack"
+    if not isinstance(role, str) or role not in _VALID_ROLES:
+        raise TransferError("INVALID_INPUT", "下载角色无效", 422)
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
     if len(forms) != 1:
         raise TransferError("INVALID_INPUT", "选择一个发行包、磁力或种子文件")
-    role = body.get("role") or "pack"
     is_episode = role == "episode"
     raw_keys = body.get("target_keys")
     target_keys = (
@@ -130,6 +132,9 @@ def prepare(root, config, collection, body):
 def submit(root, config, c, body, search_scope=None, prepared=None):
     if c.get("cancelled") or c.get("state", "active") != "active":
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
+    role = body.get("role") or "pack"
+    if not isinstance(role, str) or role not in _VALID_ROLES:
+        raise TransferError("INVALID_INPUT", "下载角色无效", 422)
     mode, cid = config.get("mode", "demo"), c["id"]
     key = body.get("idempotency_key") or ""
     if not isinstance(key, str) or len(key) > 200:
@@ -464,7 +469,8 @@ def list_transfers(root, config, cid):
                       p.confirmed AS pack_confirmed
                FROM links l JOIN transfers t ON t.id=l.transfer_id
                LEFT JOIN season_pack_links p ON p.collection=l.collection AND p.transfer_id=t.id
-               WHERE l.collection=? ORDER BY t.rowid""",
+               WHERE l.collection=? AND l.role IN ('pack', 'episode')
+               ORDER BY t.rowid""",
             (cid,),
         ).fetchall()
     return [dict(r) for r in rows]
@@ -753,7 +759,12 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
 def poll_assets(data_dir, config, collection):
     root, cid, mode = data_dir, collection["id"], config["mode"]
     rows = list_transfers(root, config, cid)
-    rows = [row for row in rows if row["status"] not in {"retiring", "retired"}]
+    rows = [
+        row
+        for row in rows
+        if row["status"] not in {"retiring", "retired"}
+        and (row.get("link_role") or "pack") in _VALID_ROLES
+    ]
     assets, issues = [], []
     if (
         rows

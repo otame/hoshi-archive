@@ -13,6 +13,7 @@ import {
   Icon,
   Notice,
   Pill,
+  SourceTier,
   Tone,
   useAction,
   useLoad,
@@ -71,16 +72,27 @@ function awaitsPreview(c: Data) {
   );
 }
 
+function isActiveTracking(c: Data): boolean {
+  if (c.cancelled || c.state !== "active" || c.lifecycle !== "tracking") {
+    return false;
+  }
+  if (c.subscription) {
+    return (
+      Boolean(c.subscription.enabled) &&
+      (c.subscription.status === "active" || c.subscription.status === "error")
+    );
+  }
+  return true;
+}
+
 function downloadStatus(c: Data) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
   if (c.lifecycle === "aired") {
     const pub = c.progress?.published || 0;
     const total = c.progress?.total || 0;
-    return total > 0 && pub >= total ? "WEB 已齐 · 待蓝光" : "已完结 · 待蓝光";
+    return total > 0 && pub >= total ? "已完结 · 全集已入库" : "已完结";
   }
-  if (c.lifecycle === "watching_bd") return "等待蓝光";
-  if (c.lifecycle === "upgrading") return "洗版中";
   if (c.report?.complete) {
     if (c.report.source_cleanup?.status === "completed") return "已归档，源文件已清理";
     if (c.report.source_cleanup?.status === "pending") return "已归档，待清理源文件";
@@ -88,6 +100,12 @@ function downloadStatus(c: Data) {
     return "已归档";
   }
   if (c.lifecycle === "tracking") {
+    if (
+      c.subscription &&
+      (!c.subscription.enabled || c.subscription.status === "paused")
+    ) {
+      return "追更已暂停";
+    }
     if (c.subscription?.last_error) return "追更规则异常";
     const pub = c.progress?.published || 0;
     const total = c.progress?.total || 0;
@@ -105,7 +123,7 @@ function downloadStatus(c: Data) {
   return "等待下载";
 }
 
-type Group = "tracking" | "waiting_bd" | "attention" | "archived" | "active";
+type Group = "tracking" | "aired" | "attention" | "archived" | "active";
 function groupOf(c: Data): Group {
   if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
     return "archived";
@@ -119,13 +137,8 @@ function groupOf(c: Data): Group {
     (c.kind !== "tracking" && !c.download_progress?.count)
   )
     return "attention";
-  if (
-    ["aired", "watching_bd", "acquiring", "gated", "upgrading"].includes(
-      c.lifecycle,
-    )
-  )
-    return "waiting_bd";
-  if (c.lifecycle === "tracking" || c.kind === "tracking") return "tracking";
+  if (c.lifecycle === "aired") return "aired";
+  if (isActiveTracking(c)) return "tracking";
   return "active";
 }
 
@@ -141,6 +154,31 @@ function StatusPill({ collection: c }: { collection: Data }) {
         ? "warn"
         : "info";
   return <Pill tone={tone}>{downloadStatus(c)}</Pill>;
+}
+
+function sourceTierOf(c: Data): SourceTier | null {
+  const raw = "source_tier" in c ? c.source_tier : c.report?.source_tier;
+  if (raw === "bd" || raw === "web" || raw === "mixed" || raw === "unknown") {
+    return raw;
+  }
+  return null;
+}
+
+function SourceTierBadge({ collection: c }: { collection: Data }) {
+  const tier = sourceTierOf(c);
+  if (tier === "bd") {
+    return <span className="source-badge source-badge-bd">BD 压制</span>;
+  }
+  if (tier === "web") {
+    return <span className="source-badge source-badge-web">WEB 源</span>;
+  }
+  if (tier === "mixed") {
+    return <span className="source-badge source-badge-mixed">BD/WEB 混合</span>;
+  }
+  if (tier === "unknown") {
+    return <span className="source-badge source-badge-unknown">已入库 · 片源未知</span>;
+  }
+  return null;
 }
 
 function DownloadProgress({ collection: c }: { collection: Data }) {
@@ -264,24 +302,39 @@ function DownloadActions({
   );
 }
 
-type ListFilter = "all" | "tracking" | "waiting_bd" | "attention" | "archived";
+type ListFilter = "all" | "tracking" | "aired" | "attention" | "archived";
 const groups: [ListFilter, string][] = [
   ["all", "全部"],
   ["tracking", "追更中"],
-  ["waiting_bd", "等待蓝光"],
+  ["aired", "已完结"],
   ["attention", "待处理"],
   ["archived", "已归档"],
 ];
 
+type SourceFilter = "all" | "bd" | "web" | "unknown" | "none";
+const sourceFilters: [SourceFilter, string][] = [
+  ["all", "全部片源"],
+  ["bd", "BD 压制"],
+  ["web", "WEB 源"],
+  ["unknown", "片源未知"],
+  ["none", "未入库"],
+];
+
 function matchesListFilter(c: Data, key: ListFilter): boolean {
   if (key === "all") return true;
-  if (key === "tracking") return c.lifecycle === "tracking" && !c.cancelled && c.state === "active";
-  if (key === "waiting_bd") {
-    return ["aired", "watching_bd", "acquiring", "gated", "upgrading"].includes(
-      c.lifecycle,
-    );
-  }
+  if (key === "tracking") return isActiveTracking(c);
+  if (key === "aired") return c.lifecycle === "aired";
   return groupOf(c) === key;
+}
+
+function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
+  if (key === "all") return true;
+  const tier = sourceTierOf(c);
+  if (key === "bd") return tier === "bd" || tier === "mixed";
+  if (key === "web") return tier === "web" || tier === "mixed";
+  if (key === "unknown") return tier === "unknown";
+  if (key === "none") return tier === null;
+  return true;
 }
 
 export function Collections() {
@@ -290,6 +343,7 @@ export function Collections() {
     () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
   );
   const [group, setGroup] = useState<ListFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [name, setName] = useState("");
   const pollAction = useAction();
   useEffect(() => {
@@ -299,15 +353,23 @@ export function Collections() {
   const { data, error } = useLoad("/collections", tick);
   const all: Data[] = data?.items || [];
   const needle = name.trim().toLowerCase();
-  const items = all.filter(
-    (c) =>
-      matchesListFilter(c, group) &&
-      (!needle ||
-        [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
-          .join("\n")
-          .toLowerCase()
-          .includes(needle)),
+  const matchesSearch = (c: Data) =>
+    !needle ||
+    [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
+      .join("\n")
+      .toLowerCase()
+      .includes(needle);
+  const searchMatched = all.filter(matchesSearch);
+  const statusCountBase = searchMatched.filter((c) =>
+    matchesSourceFilter(c, sourceFilter),
   );
+  const sourceCountBase = searchMatched.filter((c) =>
+    matchesListFilter(c, group),
+  );
+  const items = sourceCountBase.filter((c) =>
+    matchesSourceFilter(c, sourceFilter),
+  );
+  const hasFilters = group !== "all" || sourceFilter !== "all" || needle !== "";
   return (
     <>
       <Frame title="片单">
@@ -342,20 +404,37 @@ export function Collections() {
         </div>
       </Frame>
       {all.length > 0 && (
-        <div className="segments" role="group" aria-label="按状态筛选">
-          {groups.map(([key, label]) => (
-            <button
-              key={key}
-              className={group === key ? "chosen" : ""}
-              aria-pressed={group === key}
-              onClick={() => setGroup(key)}
-            >
-              {label}
-              <span className="count">
-                {all.filter((c) => matchesListFilter(c, key)).length}
-              </span>
-            </button>
-          ))}
+        <div className="collections-filters">
+          <div className="segments" role="group" aria-label="按状态筛选">
+            {groups.map(([key, label]) => (
+              <button
+                key={key}
+                className={group === key ? "chosen" : ""}
+                aria-pressed={group === key}
+                onClick={() => setGroup(key)}
+              >
+                {label}
+                <span className="count">
+                  {statusCountBase.filter((c) => matchesListFilter(c, key)).length}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="segments" role="group" aria-label="按片源筛选">
+            {sourceFilters.map(([key, label]) => (
+              <button
+                key={key}
+                className={sourceFilter === key ? "chosen" : ""}
+                aria-pressed={sourceFilter === key}
+                onClick={() => setSourceFilter(key)}
+              >
+                {label}
+                <span className="count">
+                  {sourceCountBase.filter((c) => matchesSourceFilter(c, key)).length}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
       <Notice tone={error || pollAction.message ? "error" : "ok"}>
@@ -369,7 +448,23 @@ export function Collections() {
           </button>
         </Empty>
       )}
-      {all.length > 0 && !items.length && <Empty>这里没有符合条件的片单。</Empty>}
+      {all.length > 0 && !items.length && (
+        <Empty>
+          这里没有符合条件的片单。
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setGroup("all");
+                setSourceFilter("all");
+                setName("");
+              }}
+            >
+              重置筛选
+            </button>
+          )}
+        </Empty>
+      )}
       <div className="download-list">
         {items.map((c) => (
           <article key={c.id} className="download-card">
@@ -388,7 +483,10 @@ export function Collections() {
                 {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
                 · {c.work.provider.toUpperCase()}
               </small>
-              <StatusPill collection={c} />
+              <div className="collection-badges">
+                <StatusPill collection={c} />
+                <SourceTierBadge collection={c} />
+              </div>
             </div>
             <div className="download-card-state">
               <Counts collection={c} />
@@ -464,9 +562,7 @@ function tierBadge(r: Data): string {
 
 const lifecycleSteps = [
   { key: "tracking", label: "追更" },
-  { key: "aired", label: "待蓝光" },
-  { key: "upgrading", label: "洗版" },
-  { key: "archived", label: "归档" },
+  { key: "aired", label: "完结" },
 ] as const;
 
 function lifecycleStepIndex(lifecycle: string): number {
@@ -474,14 +570,8 @@ function lifecycleStepIndex(lifecycle: string): number {
     case "tracking":
       return 0;
     case "aired":
-    case "watching_bd":
-      return 1;
-    case "acquiring":
-    case "gated":
-    case "upgrading":
-      return 2;
     case "archived":
-      return 3;
+      return 1;
     default:
       return -1;
   }
@@ -491,7 +581,7 @@ function LifecycleBar({ lifecycle }: { lifecycle: string }) {
   const idx = lifecycleStepIndex(lifecycle);
   if (idx < 0) return null;
   return (
-    <ol className="lifecycle-bar" aria-label="生命周期进度">
+    <ol className="lifecycle-bar" aria-label="追更状态">
       {lifecycleSteps.map((step, i) => (
         <li
           key={step.key}
@@ -879,6 +969,7 @@ export function Collection({ id }: { id: string }) {
               <h1>{c.work.title}</h1>
               <div className="hero-meta">
                 <StatusPill collection={c} />
+                <SourceTierBadge collection={c} />
                 {[
                   c.work.year,
                   c.work.kind === "movie" ? "电影" : c.progress.total + " 集",

@@ -5,7 +5,7 @@ import unicodedata
 
 from ..bd_structure import bonus_material, episode_evidence, has_recap_marker
 from ..media.core import episode_key
-from ..media.ledger import tier_rank
+from ..media.ledger import classify_release_source, tier_rank
 from ..release_groups import credited_groups, preferred_name
 from ..settings import validate_safe_regex
 
@@ -147,6 +147,15 @@ def evaluate_item(
     if skip_batches and is_batch_title(title):
         return result("skipped_batch", "已跳过合集或多集范围包")
 
+    # 3.5 Reject explicit BD / Remux / disc releases from automated WEB RSS tracking & v2 swaps
+    source_kind = classify_release_source(title)
+    parsed["source_kind"] = source_kind
+    if source_kind in {"bd", "disc"}:
+        return result(
+            "skipped_bd_source",
+            "已跳过 BD/Remux/原盘发布（新番追更仅自动下载 WEB 放送单集）",
+        )
+
     # 4. Episode evidence parsing (decimals always refused; recaps/SP/OVA honor skip_specials)
     work = collection.get("work") or {}
     default_season = _default_season(collection)
@@ -200,7 +209,7 @@ def evaluate_item(
         inst_rev = max(1, int(installed.get("revision") or 1))
         inst_group = str(installed.get("release_group") or "").strip()
         if tier_rank(inst_tier) >= tier_rank("bdrip"):
-            return result("skipped_already_bd", f"{target_key} 已入库蓝光版本，绝不降级")
+            return result("skipped_already_bd", f"{target_key} 已入库 BD 版本，绝不降级")
         if revision <= inst_rev:
             return result(
                 "skipped_lower_rev",
@@ -233,7 +242,7 @@ def evaluate_item(
         flight_tier = str(flight.get("tier") or "web").lower()
         flight_rev = max(1, int(flight.get("revision") or 1))
         if tier_rank(flight_tier) >= tier_rank("bdrip"):
-            return result("skipped_already_bd", f"{target_key} 已有蓝光任务在途，跳过 WEB 追更")
+            return result("skipped_already_bd", f"{target_key} 已有 BD 任务在途，跳过 WEB 追更")
         return result(
             "skipped_in_flight",
             f"{target_key} v{flight_rev} 正在下载或待入库，跳过重复/在途候选（待入库后再评估修订）",

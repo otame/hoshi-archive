@@ -24,6 +24,8 @@ def _raise_rate_limited(host: str):
 DEFAULT_DOMAIN_LIMITS: dict[str, tuple[float, float]] = {
     "mikanani.me": (1.0, 3.0),
     "mikanime.tv": (1.0, 3.0),
+    "anibt.net": (1.0, 3.0),
+    "api.animes.garden": (1.0, 3.0),
     "nyaa.si": (0.5, 2.0),
     "www.nyaa.si": (0.5, 2.0),
     "share.dmhy.org": (0.5, 2.0),

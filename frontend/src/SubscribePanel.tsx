@@ -2,7 +2,28 @@ import React, { useEffect, useState } from "react";
 import { api, bytes, Data, Icon, Notice, Pill, Tone, useAction } from "./ui";
 import "./tracking-panel.css";
 
-type FeedType = "mikan" | "dmhy" | "nyaa" | "custom_rss";
+type FeedType = "mikan" | "anibt" | "animegarden" | "dmhy" | "nyaa" | "custom_rss";
+
+// 新番追更只提供 WEB 更新快的 RSS 源；动漫花园 / Nyaa 偏 BD 检索，仅为旧订阅保留。
+const sourceTabs: [FeedType, string][] = [
+  ["mikan", "Mikan 蜜柑"],
+  ["anibt", "AniBT"],
+  ["animegarden", "AnimeGarden"],
+  ["custom_rss", "自定义 RSS"],
+];
+const legacyTabs: Partial<Record<FeedType, string>> = {
+  dmhy: "动漫花园（旧订阅）",
+  nyaa: "Nyaa（旧订阅）",
+};
+const keywordSources: Partial<Record<FeedType, { label: string; hint: string }>> = {
+  anibt: { label: "AniBT 检索关键词", hint: "按标题检索 anibt.net 的新番发布" },
+  animegarden: {
+    label: "AnimeGarden 检索关键词",
+    hint: "按标题检索 animes.garden（动漫花园镜像）的新番发布",
+  },
+  dmhy: { label: "动漫花园检索关键词", hint: "" },
+  nyaa: { label: "Nyaa 检索关键词", hint: "" },
+};
 
 type SubscribePanelProps = {
   mode: "create" | "edit";
@@ -20,17 +41,90 @@ const verdictLabels: Record<string, { label: string; tone: Tone | "muted" }> = {
   submit_v2: { label: "v2 洗集", tone: "info" },
   skipped_regex: { label: "正则跳过", tone: "muted" },
   skipped_batch: { label: "跳过合集", tone: "muted" },
+  skipped_bd_source: { label: "跳过 BD 源", tone: "muted" },
   skipped_special: { label: "跳过小数/总集篇", tone: "muted" },
   skipped_unparsed: { label: "未识别集号", tone: "warn" },
   skipped_before_start: { label: "低于起始集", tone: "muted" },
   skipped_out_of_scope: { label: "超出目标范围", tone: "muted" },
-  skipped_already_bd: { label: "已有蓝光", tone: "ok" },
+  skipped_already_bd: { label: "已有 BD", tone: "ok" },
   skipped_lower_rev: { label: "已有同版", tone: "muted" },
   skipped_v2_disabled: { label: "v2 未开启", tone: "muted" },
   skipped_in_flight: { label: "在途下载", tone: "muted" },
   skipped_duplicate: { label: "重复哈希", tone: "muted" },
   submit_error: { label: "提交失败", tone: "error" },
 };
+
+// "2026-11-28 02:31" → "11-28"（今年）或 "2025-11-28"
+function releaseDay(stamp: string) {
+  const day = String(stamp || "").slice(0, 10);
+  return day.startsWith(new Date().getFullYear() + "-") ? day.slice(5) : day;
+}
+
+function subgroupProgress(sg: Data) {
+  return [
+    sg.latest_episode ? `更新至第 ${sg.latest_episode} 集` : "",
+    sg.updated_at ? releaseDay(sg.updated_at) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+// 选中字幕组后列出它在蜜柑上的最近发布，方便判断更新进度和发布格式再订阅。
+function MikanReleases({ group }: { group: Data }) {
+  const [expanded, setExpanded] = useState(false);
+  const releases: Data[] = group.releases || [];
+  const shown = expanded ? releases : releases.slice(0, 5);
+  return (
+    <section className="mikan-releases" aria-label={`${group.name} 最近发布`}>
+      <header>
+        <div>
+          <strong>{group.name}</strong>
+          <span>
+            {group.latest_episode
+              ? `更新至第 ${group.latest_episode} 集`
+              : "未识别到集数"}
+            {group.updated_at ? ` · 最近发布 ${group.updated_at}` : ""}
+          </span>
+        </div>
+        {(group.tags || []).length > 0 && (
+          <ul className="mikan-tags" aria-label="发布格式">
+            {(group.tags as string[]).map((tag) => (
+              <li key={tag}>{tag}</li>
+            ))}
+          </ul>
+        )}
+      </header>
+      {releases.length ? (
+        <ol className="mikan-release-list" aria-label="发布记录">
+          {shown.map((r, i) => (
+            <li key={i + r.title}>
+              <span className="mikan-release-title">{r.title}</span>
+              <small>
+                {[r.episode ? `第 ${r.episode} 集` : "", r.size, r.published]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="muted">蜜柑上暂时没有这个字幕组的发布记录。</p>
+      )}
+      {(releases.length > 5 || group.more) && (
+        <div className="mikan-release-more">
+          {releases.length > 5 && (
+            <button type="button" className="textbtn" onClick={() => setExpanded((v) => !v)}>
+              {expanded ? "收起" : `显示全部 ${releases.length} 条`}
+            </button>
+          )}
+          {group.more && expanded && (
+            <small className="muted">蜜柑番剧页只列出最近 {releases.length} 条</small>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function verdictBadge(verdict: string) {
   return verdictLabels[verdict] || { label: verdict || "未知", tone: "muted" as const };
@@ -98,7 +192,6 @@ export default function SubscribePanel({
     initial?.skip_specials ?? true,
   );
   const [enabled, setEnabled] = useState<boolean>(initial?.enabled ?? true);
-  const [watchBd, setWatchBd] = useState<boolean>(true);
 
   const [preview, setPreview] = useState<Data | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>("");
@@ -124,7 +217,7 @@ export default function SubscribePanel({
         url: feedUrl,
       };
     }
-    if (feedType === "dmhy" || feedType === "nyaa") {
+    if (keywordSources[feedType]) {
       return { type: feedType, keyword: keyword.trim() };
     }
     return { type: "custom_rss", url: feedUrl.trim() };
@@ -140,7 +233,10 @@ export default function SubscribePanel({
     };
   }
 
-  const hasStoredSecret = Boolean(firstFeed.has_secret || initial?.has_secret);
+  const extraFeeds: Data[] =
+    mode === "edit" && Array.isArray(initial?.feeds) ? initial.feeds.slice(1) : [];
+
+  const hasStoredSecret = Boolean(firstFeed.has_secret);
   const keepingStoredSecret =
     mode === "edit" && hasStoredSecret && feedType === (firstFeed.type as FeedType);
 
@@ -212,7 +308,7 @@ export default function SubscribePanel({
   async function doSave() {
     setStatusMsg("");
     const payload: Data = {
-      feeds: [buildFeedSpec()],
+      feeds: [buildFeedSpec(), ...extraFeeds],
       rules: buildRules(),
       episode_offset: episodeOffset,
       start_episode: startEpisode,
@@ -220,7 +316,6 @@ export default function SubscribePanel({
       allow_v2_replace: allowV2Replace,
       skip_specials: skipSpecials,
       enabled,
-      ...(mode === "create" ? { watch_bd: watchBd } : {}),
     };
     if (collectionId) {
       await api("/collections/" + collectionId + "/subscription", "PUT", payload);
@@ -263,14 +358,12 @@ export default function SubscribePanel({
       </div>
 
       <div className="segments subscribe-source-tabs" role="group" aria-label="订阅片源模式">
-        {(
-          [
-            ["mikan", "Mikan 蜜柑"],
-            ["dmhy", "动漫花园"],
-            ["nyaa", "Nyaa"],
-            ["custom_rss", "自定义 RSS"],
-          ] as [FeedType, string][]
-        ).map(([k, label]) => (
+        {[
+          ...sourceTabs,
+          ...(legacyTabs[firstFeed.type as FeedType]
+            ? [[firstFeed.type, legacyTabs[firstFeed.type as FeedType]] as [FeedType, string]]
+            : []),
+        ].map(([k, label]) => (
           <button
             key={k}
             type="button"
@@ -346,10 +439,15 @@ export default function SubscribePanel({
                     }}
                   >
                     <strong>{sg.name}</strong>
-                    {sg.latest_title && <small>{sg.latest_title}</small>}
+                    {subgroupProgress(sg) && <small>{subgroupProgress(sg)}</small>}
                   </button>
                 ))}
               </div>
+              {subgroups
+                .filter((sg) => sg.subgroup_id === selectedSubgroup)
+                .map((sg) => (
+                  <MikanReleases key={sg.subgroup_id} group={sg} />
+                ))}
             </div>
           )}
           {feedUrl && (
@@ -365,16 +463,24 @@ export default function SubscribePanel({
         </div>
       )}
 
-      {(feedType === "dmhy" || feedType === "nyaa") && (
+      {keywordSources[feedType] && (
         <div className="subscribe-source-box">
           <label className="subscribe-field-full">
-            {feedType === "dmhy" ? "动漫花园检索关键词" : "Nyaa 检索关键词"}
+            {keywordSources[feedType]!.label}
             <input
               value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="例如：字幕组 + 番名"
+              onChange={(e) => {
+                setKeyword(e.target.value);
+                setPreview(null);
+              }}
+              placeholder="例如：番名，或 字幕组 + 番名"
             />
           </label>
+          {keywordSources[feedType]!.hint && (
+            <small className="muted">
+              {keywordSources[feedType]!.hint}。可先「试匹配预览」确认命中的字幕组与集号。
+            </small>
+          )}
         </div>
       )}
 
@@ -402,6 +508,12 @@ export default function SubscribePanel({
             出于安全防护，仅允许公网 HTTPS（443 端口）地址，禁止内网、回环地址或内嵌凭据。
           </small>
         </div>
+      )}
+
+      {extraFeeds.length > 0 && (
+        <p className="muted">
+          当前订阅另含 {extraFeeds.length} 个附加订阅源，保存此处规则时将自动保留。
+        </p>
       )}
 
       <div className="subscribe-rules-grid">
@@ -507,16 +619,6 @@ export default function SubscribePanel({
           />
           允许同组同后缀 v2 洗集（需全局开启）
         </label>
-        {mode === "create" && (
-          <label>
-            <input
-              type="checkbox"
-              checked={watchBd}
-              onChange={(e) => setWatchBd(e.target.checked)}
-            />
-            完结后监控 BD（Phase 2 衔接）
-          </label>
-        )}
       </div>
 
       <Notice tone={errorText ? "error" : "ok"}>{errorText || statusMsg}</Notice>

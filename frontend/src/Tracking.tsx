@@ -9,6 +9,7 @@ import {
   Icon,
   Notice,
   Pill,
+  TrackingSummary,
   useAction,
   useLoad,
 } from "./ui";
@@ -28,11 +29,7 @@ function formatShortTime(epoch: number) {
 
 const lifecycleLabels: Record<string, string> = {
   tracking: "追更中",
-  aired: "待出蓝光",
-  watching_bd: "蓝光追踪中",
-  acquiring: "蓝光下载中",
-  gated: "等待蓝光字幕",
-  upgrading: "待洗版确认",
+  aired: "已完结",
   archived: "已归档",
   collecting: "收集中",
 };
@@ -53,7 +50,12 @@ export default function Tracking() {
   const unscheduled: Data[] = data?.unscheduled || [];
   const arrivals: Data[] = data?.recent_arrivals || [];
   const decisions: Data[] = data?.decisions_needed || [];
-  const radar: Data = data?.bd_radar || {};
+  const summary: TrackingSummary = data?.tracking_summary || {
+    tracking_count: 0,
+    aired_count: 0,
+    archived_count: 0,
+    aired_items: [],
+  };
 
   const visibleDays =
     selectedDay === "all"
@@ -82,6 +84,10 @@ export default function Tracking() {
           >
             <Icon name="refresh" size={15} />
             {action.busy ? "拉取中…" : "立即拉取全部"}
+          </button>
+          <button type="button" onClick={() => go("/wall?view=airing")}>
+            <Icon name="calendar" size={15} />
+            浏览当季在播
           </button>
         </div>
       </Frame>
@@ -162,9 +168,9 @@ export default function Tracking() {
 
           {data && totalActive === 0 ? (
             <Empty>
-              还没有正在追更的新番。前往首页海报墙选择当季动画，开启 RSS 自动追更。
-              <button className="primary" onClick={() => go("/wall")}>
-                浏览新番海报墙
+              还没有正在追更的新番。从当季在播海报墙选择动画，开启 RSS 自动追更。
+              <button className="primary" onClick={() => go("/wall?view=airing")}>
+                浏览当季在播新番
               </button>
             </Empty>
           ) : (
@@ -282,42 +288,35 @@ export default function Tracking() {
             )}
           </section>
 
-          <section className="panel tracking-radar" aria-label="蓝光雷达">
+          <section className="panel tracking-summary" aria-label="追番统计">
             <div className="sectionline">
               <div>
-                <h2>蓝光雷达</h2>
-                <small className="muted">完结后自动停订 WEB 并衔接蓝光洗版</small>
+                <h2>追番统计</h2>
+                <small className="muted">追更中、已完结与已归档片单概览</small>
               </div>
-              <Pill tone={radar.bd_tracking_enabled ? "ok" : "muted"}>
-                {radar.bd_tracking_enabled ? "追踪已开启" : "追踪未开启"}
-              </Pill>
             </div>
-            <div className="radar-stats">
+            <div className="summary-stats">
               <div>
-                <b>{radar.tracking_count || 0}</b>
+                <b>{summary.tracking_count || 0}</b>
                 <span>追更中</span>
               </div>
               <div>
-                <b>{radar.aired_waiting_count || 0}</b>
-                <span>待出蓝光</span>
+                <b>{summary.aired_count || 0}</b>
+                <span>已完结</span>
               </div>
               <div>
-                <b>{radar.watching_bd_count || 0}</b>
-                <span>蓝光处理中</span>
-              </div>
-              <div>
-                <b>{radar.archived_count || 0}</b>
+                <b>{summary.archived_count || 0}</b>
                 <span>已归档</span>
               </div>
             </div>
-            {radar.items?.length > 0 && (
-              <ul className="radar-list">
-                {radar.items.map((item: Data) => (
+            {summary.aired_items.length > 0 && (
+              <ul className="summary-list" aria-label="近期已完结追更">
+                {summary.aired_items.map((item) => (
                   <li key={item.collection_id}>
                     <a href={"#/collections/" + item.collection_id}>
                       <span>{item.title}</span>
                       <Pill tone="muted">
-                        {lifecycleLabels[item.lifecycle] || item.lifecycle}
+                        {lifecycleLabels[item.lifecycle] || "已完结"}
                       </Pill>
                     </a>
                   </li>
@@ -326,7 +325,7 @@ export default function Tracking() {
             )}
             <div className="actions">
               <button type="button" onClick={() => go("/settings?section=tracking")}>
-                前往「追番与洗版」设置
+                前往新番追更设置
               </button>
             </div>
           </section>

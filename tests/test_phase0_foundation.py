@@ -17,7 +17,7 @@ from backend.media import decisions as dec
 from backend.media import ledger, publish, retirement, workflow
 from backend.media.core import stamp
 from backend.media.subtitles import database as operations_db
-from backend.settings import defaults, resolve_private_retention, validated
+from backend.settings import defaults, validated
 from backend.sqlite_schema import migrate_schema
 from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
@@ -169,7 +169,7 @@ def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
         assert row["retention_mode"] == "retire_on_publish"
@@ -253,7 +253,8 @@ def test_alembic_0007_upgrade_backfills_owner_key_and_handles_duplicates(tmp_pat
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert {"subscriptions", "feed_items", "release_watches"} <= tables
+        assert {"subscriptions", "feed_items"} <= tables
+        assert "release_watches" not in tables
     engine.dispose()
 
 
@@ -354,7 +355,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0007"
+        assert ver == "0008"
     engine2.dispose()
 
 
@@ -610,59 +611,44 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     assert redl_plan["rows"][0]["waived"] is True
 
 
-def test_settings_phase0_validation_and_private_retention_option_a(tmp_path):
+def test_settings_tracking_validation_and_retired_bd_upgrade_keys(tmp_path):
     base = defaults(tmp_path, "demo")
-    assert base["bd_tracking_enabled"] is False
-    assert base["bd_tracking_mode"] == "full_auto"
-    assert base["auto_download_private"] is False
-    assert base["private_seed_ratio"] == 0.0
-    assert base["private_seed_hours"] == 0
-    assert base["quarantine_hours"] == 72
+    assert base["mikan_base_url"] == "https://mikanani.me"
+    assert base["rss_v2_enabled"] is False
+    for retired in (
+        "bd_tracking_enabled",
+        "bd_tracking_mode",
+        "bd_disk_budget_gb",
+        "quarantine_hours",
+        "auto_download_private",
+        "private_seed_ratio",
+        "private_seed_hours",
+        "plex_path_mappings",
+    ):
+        assert retired not in base
 
     ok = validated(
         base,
         {
-            "bd_tracking_enabled": True,
-            "bd_tracking_mode": "full_auto",
-            "bd_disk_budget_gb": 500,
-            "quarantine_hours": 168,
-            "auto_download_private": True,
-            "private_seed_ratio": 1.5,
-            "private_seed_hours": 72,
-            "plex_path_mappings": [
-                {"remote": "/data/tv", "local": str(tmp_path / "TV Shows")}
-            ],
+            "mikan_base_url": "https://mikanime.tv/",
+            "rss_global_exclude": "720p|合集",
+            "rss_default_category": "anime-rss",
+            "rss_v2_enabled": True,
         },
     )
-    assert ok["bd_tracking_enabled"] is True
-    assert ok["private_seed_ratio"] == 1.5
-
-    assert resolve_private_retention({"private_seed_ratio": 0, "private_seed_hours": 0}) == {
-        "retention_mode": "retire_on_publish",
-        "seed_ratio": 0.0,
-        "seed_hours": 0,
-    }
-    assert resolve_private_retention({"private_seed_ratio": 0, "private_seed_hours": 72}) == {
-        "retention_mode": "seed_until",
-        "seed_ratio": 0.0,
-        "seed_hours": 72,
-    }
-    assert resolve_private_retention({"private_seed_ratio": 1.5, "private_seed_hours": 0}) == {
-        "retention_mode": "seed_until",
-        "seed_ratio": 1.5,
-        "seed_hours": 0,
-    }
+    assert ok["mikan_base_url"] == "https://mikanime.tv"
+    assert ok["rss_v2_enabled"] is True
 
     for bad_patch in [
-        {"bd_tracking_enabled": "yes"},
-        {"bd_tracking_mode": "invalid"},
-        {"quarantine_hours": True},
-        {"quarantine_hours": 721},
-        {"private_seed_ratio": True},
-        {"private_seed_ratio": float("nan")},
-        {"private_seed_ratio": -0.1},
-        {"private_seed_hours": -1},
-        {"plex_path_mappings": [{"remote": "/data", "local": "relative/path"}]},
+        {"bd_tracking_enabled": True},
+        {"bd_tracking_mode": "full_auto"},
+        {"bd_disk_budget_gb": 500},
+        {"quarantine_hours": 72},
+        {"auto_download_private": True},
+        {"private_seed_ratio": 1.5},
+        {"private_seed_hours": 72},
+        {"plex_path_mappings": [{"remote": "/data", "local": str(tmp_path / "TV Shows")}]},
+        {"rss_v2_enabled": "yes"},
     ]:
         with pytest.raises(HTTPException) as exc:
             validated(base, bad_patch)
@@ -1101,7 +1087,7 @@ def test_tracking_web_assumes_embedded_subtitles_while_bd_and_archive_still_requ
     report_t, _ = lib._record(tracking_col, {"transfers": []}, plan_t_after, [])
     assert report_t["subtitles_pending"] == []
 
-    # 2. Same tracking collection upgrading to BD raw STILL requires BD subtitles!
+    # 2. Same tracking collection with a BD raw asset STILL requires BD subtitles!
     Path(row_t["destination"]).unlink()
     bd_file = dl_dir / "[VCB-Studio] Hoshi Archive - S01E01 [BDRip 1080p].mkv"
     bd_file.write_bytes(b"raw-bdrip-mkv")

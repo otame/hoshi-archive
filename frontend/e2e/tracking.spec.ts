@@ -18,6 +18,19 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
   await expect(
     page.getByRole("button", { name: /喵萌奶茶屋/ }),
   ).toBeVisible();
+  // 选中字幕组后列出它在蜜柑上的最近发布与更新进度
+  await expect(
+    page.getByRole("button", { name: /喵萌奶茶屋/ }),
+  ).toContainText("更新至第 2 集");
+  const releases = page.getByRole("region", { name: "喵萌奶茶屋 最近发布" });
+  await expect(releases).toContainText("更新至第 2 集");
+  await expect(
+    releases.getByRole("list", { name: "发布记录" }).getByRole("listitem").first(),
+  ).toContainText("[喵萌奶茶屋]");
+  await page.getByRole("button", { name: /^LoliHouse/ }).click();
+  await expect(page.getByRole("region", { name: "LoliHouse 最近发布" })).toBeVisible();
+  await expect(releases).toHaveCount(0);
+  await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
   await page.getByRole("button", { name: "试匹配预览" }).click();
   const preview = page.getByRole("region", { name: "试匹配预览结果" });
   await expect(preview).toBeVisible();
@@ -48,12 +61,19 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
       )
       .toBeGreaterThanOrEqual(2);
 
-    // 打开「追番」仪表盘确认本周追更卡片与最近到货指向同一季档案
+    // 打开「追番」仪表盘确认本周追更卡片、追番统计与最近到货指向同一季档案
     await page
       .getByRole("navigation", { name: "主导航" })
       .getByRole("link", { name: "追番" })
       .click();
-    await expect(page.getByRole("heading", { name: "追番" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "追番", exact: true, level: 1 }),
+    ).toBeVisible();
+    const summaryRegion = page.getByRole("region", { name: "追番统计" });
+    await expect(summaryRegion).toBeVisible();
+    await expect(summaryRegion).toContainText("追更中");
+    await expect(summaryRegion).toContainText("已完结");
+    await expect(summaryRegion).toContainText("已归档");
     await expect(
       page.locator('a[href="#/collections/' + cid + '"]').first(),
     ).toBeVisible();
@@ -84,14 +104,14 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     ).json();
     expect(clockRes.completion?.completed).toBe(true);
 
-    // 确认片单列表的「等待蓝光」分组中可见该完结番剧
+    // 确认片单列表的「已完结」分组中可见该完结番剧
     await page
       .getByRole("navigation", { name: "主导航" })
       .getByRole("link", { name: "片单" })
       .click();
     await page
       .getByRole("group", { name: "按状态筛选" })
-      .getByRole("button", { name: /^等待蓝光/ })
+      .getByRole("button", { name: /^已完结/ })
       .click();
     await expect(
       page.locator('a[href="#/collections/' + cid + '"]'),

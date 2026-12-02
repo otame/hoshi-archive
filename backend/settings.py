@@ -1,4 +1,3 @@
-import math
 import os
 import re
 from pathlib import Path
@@ -30,6 +29,9 @@ PROXY_HOSTS = {
     "bbs.acgrip.com": "subtitles",
     "mikanani.me": "mikan",
     "mikanime.tv": "mikan",
+    "anibt.net": "anibt",
+    "api.animes.garden": "animegarden",
+    "animes.garden": "animegarden",
 }
 PROXY_SERVICES = set(PROXY_HOSTS.values()) | {"rss"}
 MIKAN_ALLOWED_BASES = ("https://mikanani.me", "https://mikanime.tv")
@@ -37,12 +39,9 @@ _MASKED_QUERY_KEYS = frozenset(
     {"token", "apikey", "api_key", "key", "passkey", "auth", "secret"}
 )
 
-BOOL_FIELDS = {"bd_tracking_enabled", "auto_download_private", "rss_v2_enabled"}
-INT_FIELDS = {"bd_disk_budget_gb", "quarantine_hours", "private_seed_hours"}
-FLOAT_FIELDS = {"private_seed_ratio"}
-LIST_FIELDS = {"path_mappings", "proxy_services", "plex_path_mappings"}
-NON_STRING_FIELDS = BOOL_FIELDS | INT_FIELDS | FLOAT_FIELDS | LIST_FIELDS
-BD_TRACKING_MODES = {"full_auto", "auto_download_manual_swap", "notify_only"}
+BOOL_FIELDS = {"rss_v2_enabled"}
+LIST_FIELDS = {"path_mappings", "proxy_services"}
+NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS
 
 
 def mask_feed_url(url: str) -> str:
@@ -197,23 +196,6 @@ def _parse_env_bool(raw, fallback):
     return fallback
 
 
-def resolve_private_retention(config):
-    """Map private-torrent seeding thresholds to transfer retention settings.
-
-    Option A semantics: 0 disables that dimension; when both ratio and hours are 0,
-    no seeding is performed (`retire_on_publish`).
-    """
-    ratio = float(config.get("private_seed_ratio", 0.0) or 0.0)
-    hours = int(config.get("private_seed_hours", 0) or 0)
-    if ratio <= 0 and hours <= 0:
-        return {"retention_mode": "retire_on_publish", "seed_ratio": 0.0, "seed_hours": 0}
-    return {
-        "retention_mode": "seed_until",
-        "seed_ratio": max(0.0, ratio),
-        "seed_hours": max(0, hours),
-    }
-
-
 def proxy_address(config):
     mode = config.get("proxy_mode", "inherit")
     if mode == "inherit":
@@ -268,7 +250,7 @@ def defaults(folder: Path, mode: str):
         plex_token="",
         proxy_mode="inherit",
         proxy_url="",
-        proxy_services=["bangumi", "nyaa", "dmhy"],
+        proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
         prowlarr_url="",
         prowlarr_key="",
         u2_indexer="",
@@ -278,16 +260,10 @@ def defaults(folder: Path, mode: str):
         download_root=str(data / "downloads"),
         tv_root=str(data / "TV Shows"),
         movie_root=str(data / "Movies"),
+        # Empty: tracked shows are published into tv_root like everything else.
+        tracking_root="",
         font_root=str(data / "Fonts"),
         path_mappings=[],
-        plex_path_mappings=[],
-        bd_tracking_enabled=False,
-        bd_tracking_mode="full_auto",
-        bd_disk_budget_gb=0,
-        quarantine_hours=72,
-        auto_download_private=False,
-        private_seed_ratio=0.0,
-        private_seed_hours=0,
         mikan_base_url="https://mikanani.me",
         rss_global_exclude="720p|合集|BIG5|招募",
         rss_default_category="",
@@ -300,19 +276,16 @@ def defaults(folder: Path, mode: str):
             continue
         if key in BOOL_FIELDS:
             values[key] = _parse_env_bool(setting, values[key])
-        elif key in INT_FIELDS:
-            try:
-                values[key] = int(setting)
-            except ValueError:
-                pass
-        elif key in FLOAT_FIELDS:
-            try:
-                values[key] = float(setting)
-            except ValueError:
-                pass
         else:
             values[key] = setting
     return values
+
+
+def library_root_for(config, work_kind, *, tracking=False):
+    """Folder a new collection is published into. RSS-tracked series use 追番目录 when set."""
+    if tracking and work_kind != "movie" and (config.get("tracking_root") or "").strip():
+        return config["tracking_root"].strip()
+    return config["movie_root" if work_kind == "movie" else "tv_root"]
 
 
 def public_settings(config):
@@ -346,25 +319,6 @@ def validated(config, patch):
     for key in BOOL_FIELDS:
         if not isinstance(value[key], bool):
             raise HTTPException(422, f"{key} 需要布尔开关")
-    for key in INT_FIELDS:
-        item = value[key]
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise HTTPException(422, f"{key} 需要整数")
-    for key in FLOAT_FIELDS:
-        item = value[key]
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
-            raise HTTPException(422, f"{key} 需要有效数值")
-        value[key] = float(item)
-    if value["bd_tracking_mode"] not in BD_TRACKING_MODES:
-        raise HTTPException(422, "BD 追踪模式无效")
-    if value["bd_disk_budget_gb"] < 0 or value["bd_disk_budget_gb"] > 100000:
-        raise HTTPException(422, "BD 自动下载磁盘预算须在 0 至 100000 GB 之间")
-    if value["quarantine_hours"] < 0 or value["quarantine_hours"] > 720:
-        raise HTTPException(422, "隔离区保留时长须在 0 至 720 小时之间")
-    if value["private_seed_ratio"] < 0 or value["private_seed_ratio"] > 100:
-        raise HTTPException(422, "私种分享率上限须在 0 至 100 之间")
-    if value["private_seed_hours"] < 0 or value["private_seed_hours"] > 8760:
-        raise HTTPException(422, "私种保种时长须在 0 至 8760 小时之间")
     value["mikan_base_url"] = value["mikan_base_url"].strip().rstrip("/")
     if value["mikan_base_url"] not in MIKAN_ALLOWED_BASES:
         raise HTTPException(422, "Mikan 镜像地址仅允许官方 HTTPS 域名（mikanani.me / mikanime.tv）")
@@ -448,6 +402,23 @@ def validated(config, patch):
             for other in roots[index + 1 :]
         ):
             raise HTTPException(422, "剧集、电影、下载目录需彼此独立")
+    tracking = None
+    value["tracking_root"] = value["tracking_root"].strip()
+    if value["tracking_root"]:
+        raw_tracking = Path(value["tracking_root"])
+        if not raw_tracking.is_absolute():
+            raise HTTPException(422, "追番目录须为具体的绝对目录")
+        tracking = raw_tracking.resolve()
+        if tracking == Path(tracking.anchor):
+            raise HTTPException(422, "追番目录须为具体的绝对目录")
+        # Pointing it at the Plex TV library itself simply means "no separate folder".
+        if tracking != roots[1] and any(
+            tracking.is_relative_to(other) or other.is_relative_to(tracking)
+            for other in roots
+        ):
+            raise HTTPException(
+                422, "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同"
+            )
     fonts = None
     if "font_root" in patch or value.get("font_root"):
         raw_fonts = Path(value["font_root"])
@@ -458,15 +429,19 @@ def validated(config, patch):
             raise HTTPException(422, "字体目录须为具体的绝对目录")
         if any(
             fonts.is_relative_to(other) or other.is_relative_to(fonts)
-            for other in roots[1:]
+            for other in [*roots[1:], *([tracking] if tracking else [])]
         ):
-            raise HTTPException(422, "字体目录需独立于剧集库和电影库")
+            raise HTTPException(422, "字体目录需独立于剧集库、电影库和追番目录")
         if fonts.is_relative_to(roots[0]) or roots[0].is_relative_to(fonts):
             raise HTTPException(422, "字体目录不能与下载目录互相包含")
     mappings = value["path_mappings"]
     if not isinstance(mappings, list):
         raise HTTPException(422, "目录映射需要 remote 和本地绝对目录 local")
-    library_dirs = [*roots[1:], *([fonts] if fonts is not None else [])]
+    library_dirs = [
+        *roots[1:],
+        *([tracking] if tracking is not None else []),
+        *([fonts] if fonts is not None else []),
+    ]
     for m in mappings:
         if (
             not isinstance(m, dict)
@@ -484,19 +459,4 @@ def validated(config, patch):
             for lib in library_dirs
         ):
             raise HTTPException(422, "目录映射的本地路径不能与媒体库或字体目录重叠")
-    plex_mappings = value["plex_path_mappings"]
-    if not isinstance(plex_mappings, list):
-        raise HTTPException(422, "Plex 目录映射需要 remote 和本地绝对目录 local")
-    for m in plex_mappings:
-        if (
-            not isinstance(m, dict)
-            or not isinstance(m.get("remote"), str)
-            or not m["remote"]
-            or not isinstance(m.get("local"), str)
-            or not Path(m["local"]).is_absolute()
-        ):
-            raise HTTPException(422, "Plex 目录映射需要 remote 和本地绝对目录 local")
-        local = Path(m["local"]).resolve()
-        if local == Path(local.anchor):
-            raise HTTPException(422, "Plex 目录映射的本地路径不能为根目录")
     return value

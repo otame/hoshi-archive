@@ -488,3 +488,92 @@ button.ep-row:focus-visible {
   max-width: 380px;
   overflow-wrap: anywhere;
 }
+
+/* ---- 片单列表筛选条与片源徽标（BD 压制 / WEB 源 / 混合） ---- */
+.collections-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.collection-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.download-card-title .collection-badges .pill {
+  margin-top: 0;
+}
+
+.source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  font: 600 12px/1.45 var(--font-num);
+  letter-spacing: 0.02em;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.source-badge-bd {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.14);
+}
+
+.source-badge-web {
+  color: #0f766e;
+  background: rgba(13, 148, 136, 0.14);
+}
+
+.source-badge-mixed {
+  color: #9a3412;
+  background: rgba(234, 88, 12, 0.14);
+}
+
+.source-badge-unknown {
+  color: #475569;
+  background: rgba(100, 116, 139, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .source-badge-bd {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.24);
+  }
+  html:not([data-theme="light"]) .source-badge-web {
+    color: #5eead4;
+    background: rgba(20, 184, 166, 0.24);
+  }
+  html:not([data-theme="light"]) .source-badge-mixed {
+    color: #fdba74;
+    background: rgba(249, 115, 22, 0.24);
+  }
+  html:not([data-theme="light"]) .source-badge-unknown {
+    color: #cbd5e1;
+    background: rgba(148, 163, 184, 0.22);
+  }
+}
+
+html[data-theme="dark"] .source-badge-bd {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.24);
+}
+
+html[data-theme="dark"] .source-badge-web {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.24);
+}
+
+html[data-theme="dark"] .source-badge-mixed {
+  color: #fdba74;
+  background: rgba(249, 115, 22, 0.24);
+}
+
+html[data-theme="dark"] .source-badge-unknown {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.22);
+}

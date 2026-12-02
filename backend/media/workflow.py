@@ -194,6 +194,8 @@ from .decisions import (
 from .ledger import (
     active_versions,
     candidate_version_id,
+    classify_source_text,
+    has_bd_or_disc_source,
     legacy_version_id,
     tier_rank,
 )
@@ -762,13 +764,20 @@ def _option_revision(option):
     return 1
 
 
-def _qualifies_v2_swap(option, installed, allow_v2):
+def _qualifies_v2_swap(option, installed, allow_v2, *, roots=()):
     if not allow_v2 or not installed or option.get("reason") == "previous":
         return False
     if str(installed.get("tier") or "").lower() != "web":
         return False
     asset = option.get("asset") or {}
     if str(asset.get("tier") or "").lower() != "web":
+        return False
+    if (
+        has_bd_or_disc_source(option["path"], roots=roots)
+        or has_bd_or_disc_source(option["path"].name)
+        or has_bd_or_disc_source(option.get("relative") or "")
+        or has_bd_or_disc_source(asset.get("release") or "")
+    ):
         return False
     inst_rev = max(1, int(installed.get("revision") or 1))
     cand_rev = _option_revision(option)
@@ -880,7 +889,9 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         v2_swap = False
         if previous and installed and options:
             v2_candidates = [
-                o for o in options if _qualifies_v2_swap(o, installed, allow_v2_replace)
+                o
+                for o in options
+                if _qualifies_v2_swap(o, installed, allow_v2_replace, roots=roots)
             ]
             if v2_candidates:
                 best_v2 = max(v2_candidates, key=_option_revision)
@@ -926,12 +937,30 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         item_rev = installed_rev if retired else _option_revision(item)
         item_group = installed_group if retired else (_option_group(item) or installed_group)
         asset_tier = (item["asset"] or {}).get("tier") or "unknown"
+        if not retired:
+            rel_text = item.get("relative") or ""
+            release_text = (item["asset"] or {}).get("release") or ""
+            file_source = classify_source_text(path, roots=roots)
+            if file_source == "unknown" and rel_text:
+                file_source = classify_source_text(rel_text)
+            if file_source == "unknown" and release_text:
+                file_source = classify_source_text(release_text)
+            if asset_tier == "web" and (
+                file_source == "bd"
+                or has_bd_or_disc_source(path, roots=roots)
+                or has_bd_or_disc_source(rel_text)
+                or has_bd_or_disc_source(release_text)
+            ):
+                asset_tier = "bdrip"
+            elif asset_tier == "unknown" and file_source in {"bd", "web"}:
+                asset_tier = "bdrip" if file_source == "bd" else "web"
         candidate_tier = (
             installed_tier if retired or asset_tier == "unknown" else asset_tier
         )
         row["tier"] = candidate_tier
         row["revision"] = installed_rev if v2_swap else item_rev
         row["release_group"] = item_group
+        row["transfer_id"] = str((item["asset"] or {}).get("transfer_id") or "")
         if (
             installed is not None
             and not retired

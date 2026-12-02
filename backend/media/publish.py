@@ -39,8 +39,10 @@ def source_roots(data_dir, config):
 
 
 def library_root(config, collection):
+    # A collection keeps the library it was created in (追番目录 or the Plex library),
+    # even when a caller only has the global settings at hand.
     field = "movie_root" if collection["work"]["kind"] == "movie" else "tv_root"
-    raw = config.get(field)
+    raw = collection.get("library_root") or config.get(field)
     if not raw:
         raise MediaError("LIBRARY_ROOT", "请设置对应的媒体库目录")
     return Path(raw).resolve()

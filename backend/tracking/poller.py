@@ -8,7 +8,7 @@ import threading
 from fastapi import HTTPException
 
 from ..library import dump
-from ..media.ledger import active_versions
+from ..media.ledger import active_versions, classify_release_source
 from ..settings import mask_feed_url
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
@@ -105,6 +105,12 @@ class RssPoller:
         parsed = decision["parsed"]
         target_key = parsed["target_key"]
         download_url = item["download_url"]
+        if classify_release_source(item.get("title") or "") in {"bd", "disc"}:
+            raise TransferError(
+                "BD_SOURCE_BLOCKED",
+                "已阻止将 BD/Remux/原盘条目作为新番追更自动提交",
+                422,
+            )
         body = {
             "idempotency_key": f"rss:{sub['id']}:{item['guid']}",
             "role": "episode",

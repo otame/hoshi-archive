@@ -19,15 +19,14 @@ from xml.sax.saxutils import escape as xml_escape
 from bs4 import BeautifulSoup
 
 from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
+from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
 from ..settings import MIKAN_ALLOWED_BASES, mask_feed_url, proxy_address
 from ..transfers.sources import (
-    BASES,
     _xml_preview_text,
     digest,
     local,
     size_bytes,
-    source_http,
     timestamp,
 )
 from ..transfers.torrents import TransferError, magnet_payload
@@ -40,9 +39,37 @@ _READ_CHUNK_BYTES = 64 * 1024
 _MIKAN_HOSTS = frozenset({urlsplit(u).hostname.lower() for u in MIKAN_ALLOWED_BASES if urlsplit(u).hostname})
 _ALLOWED_FEED_HOSTS: dict[str, frozenset[str]] = {
     "mikan": _MIKAN_HOSTS,
+    "anibt": frozenset({"anibt.net", "www.anibt.net"}),
+    "animegarden": frozenset({"animes.garden", "api.animes.garden", "www.animes.garden"}),
     "dmhy": frozenset({"share.dmhy.org", "dmhy.org", "www.dmhy.org", "dl.dmhy.org"}),
     "nyaa": frozenset({"nyaa.si", "www.nyaa.si"}),
 }
+# New-anime RSS sources searched by keyword. DMHY and Nyaa stay readable for
+# subscriptions created before they were retired from the subscribe panel.
+KEYWORD_FEEDS: dict[str, dict] = {
+    "anibt": {
+        "label": "AniBT",
+        "url": "https://anibt.net/rss/magnets.xml",
+        "param": "q",
+    },
+    "animegarden": {
+        "label": "AnimeGarden",
+        "url": "https://api.animes.garden/feed.xml",
+        "param": "search",
+    },
+    "dmhy": {
+        "label": "动漫花园",
+        "url": "https://share.dmhy.org/topics/rss/rss.xml",
+        "param": "keyword",
+    },
+    "nyaa": {
+        "label": "Nyaa",
+        "url": "https://nyaa.si/",
+        "param": "q",
+        "extra": {"page": "rss", "c": "1_0"},
+    },
+}
+FEED_TYPES = frozenset({"mikan", "custom_rss", *KEYWORD_FEEDS})
 _DEMO_LOCK = threading.Lock()
 _HEX_HASH_RE = re.compile(r"([a-fA-F0-9]{40}|[a-fA-F0-9]{64})")
 _DEMO_MIKAN_CATALOG = (
@@ -413,7 +440,44 @@ def _mikan_http(config: dict) -> Http:
         if "mikan" in (config.get("proxy_services") or [])
         else ""
     )
-    return Http(direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12))
+    # mikanime.tv now answers with a 302 to mikanani.me; both are official Mikan hosts.
+    return Http(
+        direct=True,
+        proxy=proxy,
+        timeout=config.get("probe_timeout", 12),
+        sibling_hosts=_MIKAN_HOSTS,
+    )
+
+
+def _feed_http(feed_type: str, config: dict) -> Http:
+    proxy = (
+        proxy_address(config)
+        if feed_type in (config.get("proxy_services") or [])
+        else ""
+    )
+    return Http(
+        direct=True,
+        proxy=proxy,
+        timeout=config.get("probe_timeout", 12),
+        sibling_hosts=_ALLOWED_FEED_HOSTS.get(feed_type, frozenset()),
+    )
+
+
+def keyword_feed_url(feed_type: str, keyword: str) -> str:
+    spec = KEYWORD_FEEDS[feed_type]
+    query = {**spec.get("extra", {}), spec["param"]: keyword}
+    return f"{spec['url']}?{urlencode(query)}"
+
+
+def test_keyword_feed(feed_type: str, config: dict) -> dict:
+    """Reachability check for a keyword RSS source: the endpoint must answer with RSS."""
+    label = KEYWORD_FEEDS[feed_type]["label"]
+    if config.get("mode") == "demo":
+        return {"ok": True, "message": "演示模式使用本地离线夹具"}
+    body = _feed_http(feed_type, config).get(keyword_feed_url(feed_type, "1080p"))
+    if b"<rss" not in body[:4096].lower():
+        return {"ok": False, "message": f"{label} 返回了非 RSS 内容"}
+    return {"ok": True, "message": f"{label} 连通"}
 
 
 def validate_mikan_url(url: str, config: dict) -> str:
@@ -505,6 +569,91 @@ def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
     return items[:24]
 
 
+_SIZE_CELL = re.compile(r"\d+(?:\.\d+)?\s*[KMGT]i?B", re.IGNORECASE)
+_DATE_CELL = re.compile(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+(\d{1,2}:\d{2}))?")
+_RESOLUTION = re.compile(r"(?<![0-9])(2160|1080|720|480)[pP](?![a-zA-Z0-9])|(?<![a-zA-Z])4K(?![a-zA-Z])")
+_LANG_RUN = re.compile(r"((?:简体|繁体|简|繁|中|日|英){1,4})文?(?:双语|内封|内嵌|外挂|字幕|多语)")
+_LANG_CODE = re.compile(r"(?<![A-Za-z])(CHS|CHT|GB|BIG5|JPN?|ENG?)(?![A-Za-z])", re.IGNORECASE)
+_LANG_NAMES = {
+    "简体": "简", "繁体": "繁", "中": "简", "chs": "简", "gb": "简", "cht": "繁",
+    "big5": "繁", "jp": "日", "jpn": "日", "en": "英", "eng": "英",
+}
+
+
+def release_tags(title: str) -> list[str]:
+    """Short labels a person scans first: resolution, subtitle languages and form."""
+    text = str(title or "")
+    tags = []
+    if found := _RESOLUTION.search(text):
+        tags.append(f"{found[1]}p" if found[1] else "4K")
+    langs = set()
+    for run in _LANG_RUN.findall(text):
+        for token in re.findall(r"简体|繁体|简|繁|中|日|英", run):
+            langs.add(_LANG_NAMES.get(token, token))
+    # Latin codes only count inside brackets, where release names list their tracks.
+    for chunk in re.findall(r"[\[【(（]([^\]】)）]*)[\]】)）]", text):
+        for code in _LANG_CODE.findall(chunk):
+            langs.add(_LANG_NAMES[code.lower()])
+    tags.extend(lang for lang in ("简", "繁", "日", "英") if lang in langs)
+    for form in ("内封", "内嵌", "外挂"):
+        if form in text:
+            tags.append(form)
+            break
+    return tags
+
+
+def _release_row(title: str, size: str, published: str) -> dict:
+    evidence = episode_evidence(title)
+    single = len(evidence.numbers) == 1 and not evidence.is_decimal_or_recap
+    return {
+        "title": title,
+        "size": size,
+        "published": published,
+        "episode": int(evidence.numbers[0]) if single else None,
+    }
+
+
+def _subgroup_entry(bid, sid, name, releases, *, more, config) -> dict:
+    """One Mikan subgroup with its newest releases, newest first as Mikan lists them."""
+    numbered = [r["episode"] for r in releases if r["episode"] is not None]
+    latest = releases[0] if releases else {}
+    return {
+        "subgroup_id": sid,
+        "name": name,
+        "rss_url": build_mikan_rss_url(bid, sid, config),
+        "latest_title": latest.get("title", ""),
+        "updated_at": latest.get("published", ""),
+        "latest_episode": max(numbered) if numbered else None,
+        "tags": release_tags(latest.get("title", "")),
+        "releases": releases[:15],
+        "more": more,
+    }
+
+
+def _mikan_group_table(block):
+    """The release table that belongs to one .subgroup-text header (up to the next header)."""
+    for sibling in block.find_next_siblings():
+        classes = sibling.get("class") or []
+        if "subgroup-text" in classes:
+            return None
+        if sibling.name == "table":
+            return sibling
+        if table := sibling.select_one("table"):
+            return table
+    return None
+
+
+def _same_group_expand(block):
+    """Whether Mikan shows a "显示更多" link for this group, i.e. the list is truncated."""
+    for sibling in block.find_next_siblings():
+        classes = sibling.get("class") or []
+        if "subgroup-text" in classes:
+            return False
+        if "js-expand-episode" in classes or sibling.select_one(".js-expand-episode"):
+            return True
+    return False
+
+
 def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> list[dict]:
     bid = str(bangumi_id or "").strip()
     if not bid.isdecimal():
@@ -512,16 +661,23 @@ def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> lis
     base = mikan_base_url(config)
     if mode == "demo":
         title = next((t for i, t, _ in _DEMO_MIKAN_CATALOG if i == bid), "演示新番")
-        return [
-            {
-                "subgroup_id": sid,
-                "name": name,
-                "rss_url": build_mikan_rss_url(bid, sid, config),
-                "latest_title": f"[{name}][{title}][02][1080p][简日双语][WEB-DL]",
-                "updated_at": "2026-10-15T12:00:00+00:00",
-            }
-            for sid, name in _DEMO_SUBGROUPS
-        ]
+        groups = []
+        for sid, name in _DEMO_SUBGROUPS:
+            entries = sorted(
+                _default_demo_entries(title, name, 1), key=lambda e: e["pub"], reverse=True
+            )
+            releases = [
+                _release_row(
+                    e["title"],
+                    f"{e['size'] / 1024**2:.1f} MB",
+                    e["pub"][:16].replace("T", " "),
+                )
+                for e in entries
+            ]
+            groups.append(
+                _subgroup_entry(bid, sid, name, releases, more=False, config=config)
+            )
+        return groups
 
     html = _mikan_http(config).get(f"{base}/Home/Bangumi/{bid}")
     doc = BeautifulSoup(html, "html.parser")
@@ -536,29 +692,33 @@ def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> lis
         if not sid.isdecimal() or sid in seen:
             continue
         seen.add(sid)
-        name_node = block.select_one("a[href*='/Home/PublishGroup/']") or block.select_one("a")
-        name = (name_node.get_text(" ", strip=True) if name_node else "") or f"字幕组 #{sid}"
-        table = block.find_next_sibling("table")
-        latest_title = ""
-        updated_at = ""
-        if table:
-            first_row = table.select_one("tbody tr") or table.select_one("tr")
-            if first_row:
-                magnet_link = first_row.select_one("a.magnet-link-wrap") or first_row.select_one("a")
-                if magnet_link:
-                    latest_title = magnet_link.get_text(" ", strip=True)
-                tds = first_row.select("td")
-                if len(tds) >= 3:
-                    updated_at = tds[2].get_text(" ", strip=True)
-        groups.append(
-            {
-                "subgroup_id": sid,
-                "name": name,
-                "rss_url": build_mikan_rss_url(bid, sid, config),
-                "latest_title": latest_title,
-                "updated_at": updated_at,
-            }
-        )
+        name_node = block.select_one("a[href*='/Home/PublishGroup/']")
+        # Groups without a publisher page (e.g. "生肉/不明字幕") carry their name as text.
+        name = (
+            name_node.get_text(" ", strip=True)
+            if name_node
+            else next(
+                (t.strip() for t in block.find_all(string=True, recursive=False) if t.strip()),
+                "",
+            )
+        ) or f"字幕组 #{sid}"
+        table = _mikan_group_table(block)
+        releases = []
+        for row in table.select("tbody tr") if table else []:
+            link = row.select_one("a.magnet-link-wrap")
+            if not link:
+                continue
+            size = published = ""
+            for cell in row.select("td"):
+                text = cell.get_text(" ", strip=True)
+                if not size and _SIZE_CELL.fullmatch(text):
+                    size = text
+                elif not published and (when := _DATE_CELL.fullmatch(text)):
+                    clock = f" {when[4]:0>5}" if when[4] else ""
+                    published = f"{when[1]}-{when[2]:0>2}-{when[3]:0>2}{clock}"
+            releases.append(_release_row(link.get_text(" ", strip=True), size, published))
+        more = _same_group_expand(block)
+        groups.append(_subgroup_entry(bid, sid, name, releases, more=more, config=config))
     if not groups:
         # Fallback: extract any RSS links on the page.
         for a in doc.select("a[href*='/RSS/Bangumi']"):
@@ -567,13 +727,14 @@ def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> lis
             if sid.isdecimal() and sid not in seen:
                 seen.add(sid)
                 groups.append(
-                    {
-                        "subgroup_id": sid,
-                        "name": a.get_text(" ", strip=True) or f"字幕组 #{sid}",
-                        "rss_url": build_mikan_rss_url(bid, sid, config),
-                        "latest_title": "",
-                        "updated_at": "",
-                    }
+                    _subgroup_entry(
+                        bid,
+                        sid,
+                        a.get_text(" ", strip=True) or f"字幕组 #{sid}",
+                        [],
+                        more=False,
+                        config=config,
+                    )
                 )
     return groups
 
@@ -710,6 +871,8 @@ def parse_tracking_feed(
         infohash = (
             tags.get("infohash")
             or attrs.get("infohash")
+            # AniBT ships the hash inside its Mikan-style <torrent> block.
+            or torrent_meta.get("infohash")
             or ""
         ).strip().lower()
         if not infohash and download_url.lower().startswith("magnet:"):
@@ -980,9 +1143,9 @@ def fetch_feed(
     collection: dict | None = None,
     resolver=None,
 ) -> dict:
-    """Unified feed fetcher across Mikan, DMHY, Nyaa, Custom RSS, and offline Demo."""
+    """Unified feed fetcher across Mikan, keyword sources, Custom RSS, and offline Demo."""
     feed_type = str(feed_spec.get("type") or "mikan").strip().lower()
-    if feed_type not in {"mikan", "dmhy", "nyaa", "custom_rss"}:
+    if feed_type not in FEED_TYPES:
         raise TransferError("INVALID_INPUT", f"不支持的订阅源类型：{feed_type}", 422)
 
     if mode == "demo" and not feed_spec.get("_force_live"):
@@ -1033,22 +1196,18 @@ def fetch_feed(
             url, etag=etag, last_modified=last_modified, max_bytes=MAX_CUSTOM_RSS_BYTES
         )
         base = mikan_base_url(config)
-    elif feed_type == "dmhy":
+    elif feed_type in KEYWORD_FEEDS:
         keyword = str(feed_spec.get("keyword") or "").strip()
         if not keyword:
-            raise TransferError("INVALID_INPUT", "动漫花园订阅需要关键词", 422)
-        base = BASES["dmhy"]
-        url = f"{base}/topics/rss/rss.xml?{urlencode({'keyword': keyword})}"
-        status, body, new_etag, new_lm = source_http("dmhy", config).get_conditional(
-            url, etag=etag, last_modified=last_modified, max_bytes=MAX_CUSTOM_RSS_BYTES
-        )
-    elif feed_type == "nyaa":
-        keyword = str(feed_spec.get("keyword") or "").strip()
-        if not keyword:
-            raise TransferError("INVALID_INPUT", "Nyaa 订阅需要关键词", 422)
-        base = BASES["nyaa"]
-        url = f"{base}/?{urlencode({'page': 'rss', 'c': '1_0', 'q': keyword})}"
-        status, body, new_etag, new_lm = source_http("nyaa", config).get_conditional(
+            raise TransferError(
+                "INVALID_INPUT",
+                f"{KEYWORD_FEEDS[feed_type]['label']} 订阅需要关键词",
+                422,
+            )
+        url = keyword_feed_url(feed_type, keyword)
+        parts = urlsplit(url)
+        base = f"{parts.scheme}://{parts.netloc}"
+        status, body, new_etag, new_lm = _feed_http(feed_type, config).get_conditional(
             url, etag=etag, last_modified=last_modified, max_bytes=MAX_CUSTOM_RSS_BYTES
         )
     else:
@@ -1081,7 +1240,7 @@ def fetch_torrent_bytes(
     """Download a .torrent enclosure with SSRF + same-origin allowlist validation on every hop."""
     feed_type = str(feed_spec.get("type") or "mikan").strip().lower()
     allowed = _ALLOWED_FEED_HOSTS.get(feed_type)
-    proxy_service = feed_type if feed_type in ("mikan", "dmhy", "nyaa") else "rss"
+    proxy_service = feed_type if feed_type in _ALLOWED_FEED_HOSTS else "rss"
     if feed_type == "mikan":
         validate_mikan_url(download_url, config)
     elif allowed is not None:

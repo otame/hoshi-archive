@@ -1,4 +1,4 @@
-/* 追番仪表盘：左主周表 + 右侧最近到货与蓝光雷达，全部卡片直达唯一季档案。 */
+/* 追番仪表盘：左主周表 + 右侧最近到货与追番统计，全部卡片直达唯一季档案。 */
 
 .tracking-page {
   min-width: 0;
@@ -72,7 +72,7 @@
 
 .tracking-schedule,
 .tracking-arrivals,
-.tracking-radar {
+.tracking-summary {
   padding: 18px 20px;
 }
 
@@ -223,14 +223,14 @@
   font-size: 13px;
 }
 
-.radar-stats {
+.summary-stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 14px;
 }
 
-.radar-stats > div {
+.summary-stats > div {
   display: grid;
   gap: 2px;
   padding: 10px 12px;
@@ -238,17 +238,17 @@
   border-radius: 10px;
 }
 
-.radar-stats b {
+.summary-stats b {
   font: 700 22px/1.2 var(--font-num);
   color: var(--ink);
 }
 
-.radar-stats span {
+.summary-stats span {
   font-size: 12.5px;
   color: var(--muted);
 }
 
-.radar-list {
+.summary-list {
   margin: 14px 0 0;
   padding: 0;
   list-style: none;
@@ -256,7 +256,7 @@
   gap: 6px;
 }
 
-.radar-list li a {
+.summary-list li a {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -269,11 +269,11 @@
   color: var(--ink);
 }
 
-.radar-list li a:hover {
+.summary-list li a:hover {
   background: var(--hover);
 }
 
-.tracking-radar .actions {
+.tracking-summary .actions {
   margin-top: 14px;
 }
 
@@ -286,7 +286,7 @@
 @media (max-width: 600px) {
   .tracking-schedule,
   .tracking-arrivals,
-  .tracking-radar,
+  .tracking-summary,
   .tracking-decisions {
     padding: 14px;
   }

@@ -191,7 +191,7 @@
     inset 0 0 0 1px rgba(255, 255, 255, 0.18);
   transition: box-shadow 0.24s ease;
 }
-/* 悬停时的蓝光碟面折光掠光 */
+/* 悬停时的光盘折光掠光 */
 .wall-posters .posterart::before {
   content: "";
   position: absolute;
@@ -254,8 +254,9 @@
   border-radius: 7px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-/* 琉璃腰封：半透明翡翠毛玻璃浮签，清晰标识 Plex 已入库而不割裂封面画面。 */
-.wall-posters .plex-check {
+/* 琉璃腰封：按片源区分 BD 压制（深邃钴蓝）、WEB 源（清透青碧）、混合片源（蓝琥珀双色）与其他已入库（翡翠绿）。 */
+.wall-posters .plex-check,
+.wall-posters .library-check {
   position: absolute;
   z-index: 3;
   inset: auto 7px 7px;
@@ -281,9 +282,64 @@
   box-shadow:
     inset 0 1px 0 rgba(210, 255, 238, 0.36),
     0 4px 12px rgba(0, 0, 0, 0.28);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.wall-posters .plex-check .icon {
+.wall-posters .plex-check .icon,
+.wall-posters .library-check .icon {
   color: #6ef2bf;
+}
+.wall-posters .plex-check-bd,
+.wall-posters .library-check-bd {
+  color: #eef5ff;
+  background: linear-gradient(
+    135deg,
+    rgba(18, 42, 128, 0.86) 0%,
+    rgba(37, 84, 206, 0.80) 100%
+  );
+  border-color: rgba(132, 184, 255, 0.64);
+  box-shadow:
+    inset 0 1px 0 rgba(214, 234, 255, 0.42),
+    0 4px 14px rgba(15, 36, 110, 0.42);
+}
+.wall-posters .plex-check-bd .icon,
+.wall-posters .library-check-bd .icon {
+  color: #82c6ff;
+}
+.wall-posters .plex-check-web,
+.wall-posters .library-check-web {
+  color: #ecfeff;
+  background: linear-gradient(
+    135deg,
+    rgba(8, 76, 86, 0.86) 0%,
+    rgba(14, 122, 114, 0.80) 100%
+  );
+  border-color: rgba(94, 234, 212, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(204, 251, 241, 0.40),
+    0 4px 14px rgba(8, 66, 72, 0.38);
+}
+.wall-posters .plex-check-web .icon,
+.wall-posters .library-check-web .icon {
+  color: #5eead4;
+}
+.wall-posters .plex-check-mixed,
+.wall-posters .library-check-mixed {
+  color: #fffbeb;
+  background: linear-gradient(
+    135deg,
+    rgba(28, 56, 146, 0.88) 0%,
+    rgba(180, 83, 9, 0.82) 100%
+  );
+  border-color: rgba(251, 191, 36, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(254, 243, 199, 0.38),
+    0 4px 14px rgba(30, 41, 90, 0.42);
+}
+.wall-posters .plex-check-mixed .icon,
+.wall-posters .library-check-mixed .icon {
+  color: #fcd34d;
 }
 .wall-posters .archive-badge {
   position: absolute;
@@ -691,5 +747,63 @@
   .wall-pagination form input:not([type="checkbox"]):not([type="file"]) {
     min-width: 32px;
     padding: 0 6px;
+  }
+}
+
+/* ---- 当季在播 ---- */
+/* 放送星期占用季度标题的位置，视图切换贴在排序左侧，两种视图都只有一行标题栏。 */
+.wall-season {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  min-width: 0;
+}
+.wall-mode {
+  margin-left: auto;
+}
+.wall-mode button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.wall-airing-title p b {
+  font-family: inherit;
+}
+.segments.wall-weekdays button {
+  padding: 0 12px;
+  white-space: nowrap;
+}
+.wall-weekdays button small {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.wall-weekdays .is-today:not(.chosen) {
+  color: var(--accent);
+}
+@media (max-width: 760px) {
+  .wall-mode {
+    margin-left: 0;
+  }
+}
+@media (max-width: 500px) {
+  /* 八个星期按钮平分整行，不再横向滚动；“今天”只保留颜色提示和读屏文字。 */
+  .segments.wall-weekdays {
+    width: 100%;
+  }
+  .segments.wall-weekdays button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0;
+  }
+  .segments.wall-weekdays button small {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }

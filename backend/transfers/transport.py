@@ -31,21 +31,42 @@ def origin(url):
 
 
 class SafeRedirect(request.HTTPRedirectHandler):
+    """Follow redirects on the same origin, or to an explicitly trusted HTTPS sibling host."""
+
+    def __init__(self, sibling_hosts=frozenset()):
+        super().__init__()
+        self.sibling_hosts = frozenset(h.lower() for h in sibling_hosts)
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if origin(newurl) != origin(req.full_url):
+        target = origin(newurl)
+        if target != origin(req.full_url) and not (
+            target[0] == "https"
+            and target[2] == 443
+            and (target[1] or "").lower() in self.sibling_hosts
+        ):
             raise TransferError(
-                "UPSTREAM_REDIRECT", "来源转向其他主机，请核对配置的服务地址", 502
+                "UPSTREAM_REDIRECT",
+                f"来源转向其他主机（{target[1] or '未知'}），请核对配置的服务地址",
+                502,
             )
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class Http:
-    def __init__(self, *, direct=False, proxy="", timeout=10, rate_limit=True):
+    def __init__(
+        self,
+        *,
+        direct=False,
+        proxy="",
+        timeout=10,
+        rate_limit=True,
+        sibling_hosts=frozenset(),
+    ):
         self.direct = bool(direct)
         self.rate_limit = bool(rate_limit)
         self.timeout = timeout
         handlers = [
-            SafeRedirect,
+            SafeRedirect(sibling_hosts),
             request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         ]
         if proxy:
