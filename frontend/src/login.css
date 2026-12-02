@@ -63,12 +63,19 @@
   pointer-events: none;
 }
 .hoshi-wall::after {
-  /* 中间几乎实色，四周露出海报：表单永远落在干净的底色上 */
+  /* 中间柔和过渡到净底，四周渐变露出海报：表单与光盘自然融入背景 */
   content: "";
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 420px 360px at 50% 46%, var(--wall-veil) 0%, var(--wall-veil) 45%, transparent 100%),
+    radial-gradient(
+      ellipse 540px 460px at 50% 47%,
+      var(--wall-veil) 0%,
+      var(--wall-veil) 34%,
+      color-mix(in srgb, var(--wall-veil) 78%, transparent) 58%,
+      color-mix(in srgb, var(--wall-veil) 26%, transparent) 80%,
+      transparent 100%
+    ),
     linear-gradient(color-mix(in srgb, var(--wall-veil) 40%, transparent), color-mix(in srgb, var(--wall-veil) 40%, transparent));
 }
 .hoshi-wall-tilt {
@@ -292,7 +299,8 @@
 @media (prefers-reduced-motion: reduce) {
   .hoshi-wall-column,
   .hoshi-login-panel,
-  .hoshi-login-field.is-wrong {
+  .hoshi-login-field.is-wrong,
+  .hoshi-login-mark-stage::before {
     animation: none;
   }
 }
@@ -344,6 +352,116 @@
   to { opacity: 0; transform: translateY(-14px) scale(0.97); }
 }
 
-/* 原版琉璃光盘 Logo */
-.hoshi-login-mark { width: 88px; height: 88px; border-radius: 0; box-shadow: none; filter: drop-shadow(0 10px 24px rgba(80, 150, 255, 0.35)); }
-.hoshi-login-panel h1 { margin-top: 10px; }
+/* 原版琉璃光盘 Logo：放大尺寸、光学居中，并叠加多层柔光过渡使其自然融入暗/浅底色 */
+.hoshi-login-mark-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 140px;
+  height: 140px;
+  margin-bottom: 4px;
+}
+.hoshi-login-mark-stage::before {
+  content: "";
+  position: absolute;
+  inset: -100px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 48% 52%,
+    rgba(74, 152, 255, 0.22) 0%,
+    rgba(126, 114, 255, 0.11) 34%,
+    rgba(74, 198, 255, 0.035) 54%,
+    transparent 70%
+  );
+  filter: blur(38px);
+  animation: hoshi-aura-breathe 7s ease-in-out infinite;
+}
+.hoshi-login-mark-stage::after {
+  content: "";
+  position: absolute;
+  width: 176px;
+  height: 176px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(168, 214, 255, 0.15) 0%,
+    rgba(86, 148, 255, 0.07) 34%,
+    rgba(130, 114, 255, 0.02) 54%,
+    transparent 70%
+  );
+}
+@keyframes hoshi-aura-breathe {
+  0%, 100% { opacity: 0.84; transform: scale(0.98); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+.hoshi-login-mark {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 124px;
+  height: 124px;
+  border-radius: 0;
+  box-shadow: none;
+  /* 光盘圆心在 viewBox 中略偏左，微向右移让盘心与下方标题中轴对齐 */
+  transform: translateX(4px);
+  filter:
+    drop-shadow(0 0 14px rgba(110, 184, 255, 0.22))
+    drop-shadow(0 14px 26px rgba(0, 0, 0, 0.48))
+    brightness(0.95)
+    saturate(0.94);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .hoshi-login-mark-stage::before {
+    background: radial-gradient(
+      circle at 48% 52%,
+      rgba(56, 138, 255, 0.18) 0%,
+      rgba(138, 120, 255, 0.09) 40%,
+      transparent 72%
+    );
+  }
+  :root:not([data-theme="dark"]) .hoshi-login-mark-stage::after {
+    background: radial-gradient(
+      circle at 50% 48%,
+      rgba(255, 255, 255, 0.88) 0%,
+      rgba(224, 238, 255, 0.45) 52%,
+      transparent 80%
+    );
+    box-shadow: none;
+  }
+  :root:not([data-theme="dark"]) .hoshi-login-mark {
+    filter:
+      drop-shadow(0 10px 22px rgba(42, 104, 220, 0.20))
+      drop-shadow(0 2px 6px rgba(16, 36, 84, 0.08));
+  }
+}
+:root[data-theme="light"] .hoshi-login-mark-stage::before {
+  background: radial-gradient(
+    circle at 48% 52%,
+    rgba(56, 138, 255, 0.18) 0%,
+    rgba(138, 120, 255, 0.09) 40%,
+    transparent 72%
+  );
+}
+:root[data-theme="light"] .hoshi-login-mark-stage::after {
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(224, 238, 255, 0.45) 52%,
+    transparent 80%
+  );
+  box-shadow: none;
+}
+:root[data-theme="light"] .hoshi-login-mark {
+  filter:
+    drop-shadow(0 10px 22px rgba(42, 104, 220, 0.20))
+    drop-shadow(0 2px 6px rgba(16, 36, 84, 0.08));
+}
+.hoshi-login-panel h1 {
+  margin: 4px 0 26px;
+  font-size: 30px;
+  letter-spacing: 0.015em;
+}

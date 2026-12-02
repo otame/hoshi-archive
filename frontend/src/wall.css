@@ -389,10 +389,25 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 14px;
 }
 .wall-filters-head h2 {
   font-size: 16px;
+}
+.wall-filters-total {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.wall-filters-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wall-filters-handle,
+.wall-filters-close {
+  display: none;
 }
 .wall-filters-head .textbtn {
   font-size: 13px;
@@ -512,9 +527,6 @@
 .plex-configure {
   color: var(--accent);
 }
-.wall-filters-done {
-  display: none;
-}
 .wall-veil {
   display: none;
 }
@@ -612,15 +624,7 @@
   }
   .wall-filters.is-open {
     display: block;
-    animation: dock-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .wall-filters-done {
-    display: flex;
-    position: sticky;
-    bottom: 0;
-    width: 100%;
-    min-height: 44px;
-    margin-top: 16px;
+    animation: dock-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 @media (max-width: 760px) {

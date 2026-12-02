@@ -110,3 +110,79 @@ test("旧默认值改为 TV，显式多选可保留；可直达任意页", async
   await expect(page.getByLabel("WEB", { exact: true })).toBeChecked();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("筛选浮层无查看结果按钮，点击外部自动收起；未满页和首次翻页时页码位置不跳动", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const data = Array.from({ length: 60 }, (_, i) => ({
+    subject_id: 2000 + i,
+    title: `稳定翻页测试 ${i + 1}`,
+    type: "TV",
+    date: "2025-01-12",
+    score: 7.2,
+    votes: 100,
+  }));
+  await page.route("**/api/discovery?**", async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const size = Number(q.get("limit")) || 24;
+    const current = Number(q.get("page")) || 1;
+    // 模拟首次翻到第二页时的网络延迟，验证页码栏不会因骨架屏闪烁或高度变化而抖动。
+    if (current === 2) await new Promise((r) => setTimeout(r, 180));
+    await route.fulfill({
+      json: {
+        items: data.slice((current - 1) * size, current * size),
+        total: data.length,
+        page: current,
+        total_pages: Math.ceil(data.length / size),
+        complete: true,
+        status: "ready",
+      },
+    });
+  });
+  await page.goto("/#/wall");
+  await expect(page.locator(".wall-posters .poster")).toHaveCount(24);
+  // 等待入场动画结束再测基准位置。
+  await page.waitForTimeout(650);
+  const nav = page.getByRole("navigation", { name: "海报墙分页" });
+  const boxPage1 = (await nav.boundingBox())!;
+
+  // 首次点击第二页：加载期间与加载完成后页码位置都应保持稳定。
+  await nav.getByRole("button", { name: "第 2 页", exact: true }).click();
+  await page.waitForTimeout(40);
+  const boxLoading = (await nav.boundingBox())!;
+  expect(Math.abs(boxLoading.y - boxPage1.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(boxLoading.x - boxPage1.x)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".wall-posters .poster").first()).toHaveAttribute(
+    "title",
+    "稳定翻页测试 25",
+  );
+  const boxPage2 = (await nav.boundingBox())!;
+  expect(Math.abs(boxPage2.y - boxPage1.y)).toBeLessThanOrEqual(1);
+
+  // 点击未满页（第 3 页仅 12 项）：页码不吸附上去，保持与满页相同位置。
+  await nav.getByRole("button", { name: "第 3 页", exact: true }).click();
+  await expect(page.locator(".wall-posters .poster")).toHaveCount(12);
+  const boxPage3 = (await nav.boundingBox())!;
+  expect(Math.abs(boxPage3.y - boxPage1.y)).toBeLessThanOrEqual(1);
+
+  // 筛选面板不再有「查看结果」按钮，点击旁边空白处立即收起。
+  const filters = page.locator("#wall-filters");
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(filters).toBeVisible();
+  await expect(filters.getByRole("button", { name: /查看结果/ })).toHaveCount(0);
+  await page.mouse.click(80, 320);
+  await expect(filters).toBeHidden();
+
+  // 窄屏端：点击上方蒙层或关闭按钮即可收起底部抽屉。
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(filters).toBeVisible();
+  await page.locator(".wall-veil").click({ position: { x: 195, y: 40 } });
+  await expect(filters).toBeHidden();
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await expect(filters).toBeVisible();
+  await filters.getByRole("button", { name: "收起筛选" }).click();
+  await expect(filters).toBeHidden();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

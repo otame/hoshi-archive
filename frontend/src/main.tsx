@@ -179,7 +179,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     <div className="workspace-shell">
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
-          <img className="brand-mark" src="/art/logo.svg" alt="" width="32" height="32" />
+          <img className="brand-mark" src="/art/logo.svg" alt="" width="44" height="44" />
           <span className="brand-name">
             <b>星轨片库</b>
             <small>HOSHI ARCHIVE</small>

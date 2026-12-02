@@ -14,8 +14,10 @@ test("海报墙可逐季前后翻，筛选标签可单独移除", async ({ page 
     ),
   );
   await page.goto("/#/wall");
-  // 桌面版的筛选平时收起，从「筛选条件」按钮弹出。
-  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  // 桌面版的筛选平时收起，从「筛选条件」按钮弹出，点击外部自动收起。
+  const toggleFilters = () =>
+    page.getByRole("button", { name: /^筛选条件/ }).click();
+  await toggleFilters();
   const year = page.getByLabel("年份", { exact: true });
   const picked = (name: string) =>
     expect(
@@ -24,17 +26,22 @@ test("海报墙可逐季前后翻，筛选标签可单独移除", async ({ page 
   await expect(year).toHaveValue("2026");
   await picked("冬季");
   await page.getByRole("button", { name: "上一季" }).click();
+  await expect(page.locator("#wall-filters")).toBeHidden();
+  await toggleFilters();
   await expect(year).toHaveValue("2025");
   await picked("秋季");
   await page.getByRole("button", { name: "下一季" }).click();
+  await toggleFilters();
   await expect(year).toHaveValue("2026");
   await picked("冬季");
   await page.getByRole("button", { name: "全年", exact: true }).click();
   await page.getByRole("button", { name: "上一年" }).click();
+  await toggleFilters();
   await expect(year).toHaveValue("2025");
   await picked("全年");
   await page.getByLabel("地区", { exact: true }).selectOption("CN");
   await page.getByRole("button", { name: "移除筛选 中国" }).click();
+  await toggleFilters();
   await expect(page.getByLabel("地区", { exact: true })).toHaveValue("JP");
 });
 

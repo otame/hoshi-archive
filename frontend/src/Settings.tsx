@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./settings.css";
 import CatalogRefresh from "./CatalogRefresh";
+import { IconName } from "./icons";
 import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
 import PlexStatus from "./PlexStatus";
 import AccountSettings from "./AccountSettings";
@@ -12,6 +13,22 @@ type FieldSpec = {
   secret?: boolean;
   hint?: string;
 };
+
+const SECTIONS: {
+  key: string;
+  name: string;
+  about: string;
+  icon: IconName;
+  divider?: boolean;
+}[] = [
+  { key: "connections", name: "连接", about: "元数据源、下载器、索引器与字幕服务", icon: "link" },
+  { key: "media", name: "媒体服务器", about: "连接 Plex 以同步片库与已入库标记", icon: "play" },
+  { key: "proxy", name: "网络代理", about: "为外部元数据与站点请求配置代理", icon: "globe" },
+  { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向", icon: "settings" },
+  { key: "paths", name: "目录与入库", about: "容器挂载路径与下载器路径映射", icon: "box" },
+  { key: "catalog", name: "海报墙更新", about: "Bangumi 年度目录定时同步计划", icon: "refresh" },
+  { key: "account", name: "账户管理", about: "管理员登录密码与访问控制", icon: "user", divider: true },
+];
 
 const connections: {
   title: string;
@@ -319,252 +336,336 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
         : "设置已保存",
     );
   }
+  const readyConnections = connections.filter((c) =>
+    c.needs.every((name) => saved.configured?.[name] || saved[name]),
+  ).length;
+  const plexReady = Boolean(saved.plex_url);
+  const currentSection = SECTIONS.find((s) => s.name === tab) ?? SECTIONS[0];
   return (
     <>
-      <Frame title="设置" />
-      <div className="settings-layout">
-      <nav className="segments settings-tabs" aria-label="设置分类">
-        {["连接", "媒体服务器", "网络代理", "片源偏好", "目录与入库", "海报墙更新", "账户管理"].map((name) => (
-          <button
-            type="button"
-            key={name}
-            className={tab === name ? "chosen" : ""}
-            aria-pressed={tab === name}
-            onClick={() => setTab(name)}
-          >
-            {name}
-          </button>
-        ))}
-      </nav>
-      <div className="settings-body">
-      {tab === "账户管理" && <AccountSettings enabled={accountEnabled} />}
-      {tab === "海报墙更新" && <CatalogRefresh />}
-      {tab === "媒体服务器" && (
-        <section className="panel settings-panel">
-          <h2>Plex 媒体服务器</h2>
-          <p className="muted">保存后读取电影和剧集库。海报下沿的“已入库”腰封表示 Plex 已有该电影或对应季度的正片。</p>
-          {field({name: "plex_url", label: "Plex 服务器地址", hint: "http://你的服务器:32400"})}
-          {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
-          {test("plex", "Plex 连接")}
-          <PlexStatus revision={plexRevision} dirty={dirty}/>
-        </section>
-      )}
-      {tab === "网络代理" && (
-        <section className="panel settings-panel">
-          <h2>网络代理</h2>
-          <label className="settings-choice">
-            代理模式
-            <select
-              value={value("proxy_mode")}
-              onChange={(e) => edit("proxy_mode", e.target.value)}
-            >
-              <option value="inherit">继承部署配置</option>
-              <option value="custom">自定义代理</option>
-              <option value="off">关闭代理</option>
-            </select>
-          </label>
-          {value("proxy_mode") === "inherit" && (
-            <p className="muted">{saved.proxy_inherited_address || "当前部署未指定代理地址"}</p>
-          )}
-          {value("proxy_mode") === "custom" &&
-            field({
-              name: "proxy_url",
-              label: "HTTP(S) 代理地址",
-              secret: true,
-              hint: "http://主机:端口",
-            })}
-          {value("proxy_mode") !== "off" && (
-            <fieldset className="proxy-scopes">
-              <legend>使用代理的服务</legend>
-              {Object.entries({
-                bangumi: "Bangumi",
-                tmdb: "TMDB",
-                tvdb: "TheTVDB",
-                nyaa: "Nyaa",
-                dmhy: "动漫花园",
-                subtitles: "在线字幕（VCB、喵萌奶茶屋）",
-              }).map(([k, label]) => (
-                <label key={k}>
-                  <input
-                    type="checkbox"
-                    checked={value("proxy_services").includes(k)}
-                    onChange={(e) =>
-                      edit(
-                        "proxy_services",
-                        e.target.checked
-                          ? [...value("proxy_services"), k]
-                          : value("proxy_services").filter(
-                              (s: string) => s !== k,
-                            ),
-                      )
-                    }
-                  />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-          )}
-          <div className="settings-tests">
-            {test("proxy", "网络（Bangumi）")}
-            {test("nyaa", "Nyaa")}
-            {test("dmhy", "动漫花园")}
-          </div>
-        </section>
-      )}
-      {tab === "连接" && (
-        <>
-          <section className="panel settings-panel settings-default">
-            <label className="settings-choice">
-              新下载单默认元数据源
-              <select
-                value={value("default_provider")}
-                onChange={(e) => edit("default_provider", e.target.value)}
-              >
-                <option value="tmdb">TMDB</option>
-                <option value="tvdb">TheTVDB</option>
-              </select>
-            </label>
-          </section>
-          <div className="settings-grid">
-            {connections.map((c) => {
-              const ready = c.needs.every(
-                (name) => saved.configured?.[name] || saved[name],
-              );
-              return (
-                <section className="panel settings-panel" key={c.title}>
-                  <header className="settings-head">
-                    <div>
-                      <h2>{c.title}</h2>
-                      <small>{c.about}</small>
-                    </div>
-                    <Pill tone={ready ? "ok" : "muted"}>
-                      {ready ? "已配置" : "未配置"}
-                    </Pill>
-                  </header>
-                  <div className="settings-fields">{c.fields.map(field)}</div>
-                  {c.test && test(c.test, c.title)}
-                </section>
-              );
-            })}
-          </div>
-        </>
-      )}
-      {tab === "片源偏好" && (
-        <section className="panel">
-          <h2>发行包排序</h2>
-          <p className="muted">优先覆盖所选集数，再比较片源偏好、做种数和发布时间。</p>
-          <div className="inline release-preference">
-            <label>
-              优先片源
-              <select
-                value={value("release_type")}
-                onChange={(e) => edit("release_type", e.target.value)}
-              >
-                <option value="bdrip">BDRip</option>
-                <option value="remux">BD Remux</option>
-              </select>
-            </label>
-            <label>
-              优先分辨率
-              <select
-                value={value("release_resolution")}
-                onChange={(e) => edit("release_resolution", e.target.value)}
-              >
-                <option value="">无偏好</option>
-                {["2160p", "1080p", "720p", "480p"].map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              优先发行组
-              <input
-                list="bd-release-groups"
-                value={value("release_group")}
-                onChange={(e) => edit("release_group", e.target.value)}
-                placeholder="选择压制组或输入其他组名"
-              />
-              <datalist id="bd-release-groups">
-                {(saved.supported_release_groups ?? []).map((name: string) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
-            </label>
-          </div>
-        </section>
-      )}
-      {tab === "目录与入库" && (
-        <>
-          <section className="panel">
-            <h2>下载与媒体库</h2>
-            <p className="muted">填写容器内的绝对路径。使用群晖共享文件夹时，请在 Container Manager 中读写挂载下载目录和媒体库，并给片库账号删除下载文件的权限。</p>
-            {roots.map((r) => (
-              <div key={r.name} className="settings-root">
-                {field(r)}
-                {test(r.name, "目录")}
-              </div>
-            ))}
-            <div className="settings-note">
-              <h3>入库后的清理</h3>
-              <ul>
-                <li>入库并校验后，片库会移除自己管理的下载任务，删除对应的源文件。共用同一发行包的下载单全部入库后再清理。</li>
-                <li>包内的扫图、OST 和说明文件会一起删除。</li>
-                <li>字体先收集到字体目录，相同的字体只存一份。</li>
-                <li>有无法识别用途的文件时，整包保留不删。</li>
-              </ul>
-            </div>
-          </section>
-          <section className="panel">
-            <h2>下载器路径映射</h2>
-            <p className="muted">
-              qBittorrent 和应用使用不同挂载路径时，填写同一目录在两端的位置。
-            </p>
-            {mappings.map((row, i) => (
-              <div className="inline mapping-row" key={i}>
-                <label>
-                  下载器路径
-                  <input
-                    value={row.remote}
-                    onChange={(e) => changeRow(i, { remote: e.target.value })}
-                    placeholder="/downloads"
-                  />
-                </label>
-                <label>
-                  应用路径
-                  <input
-                    value={row.local}
-                    onChange={(e) => changeRow(i, { local: e.target.value })}
-                    placeholder="/data/downloads"
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="quiet"
-                  onClick={() =>
-                    edit(
-                      "path_mappings",
-                      mappings.filter((_, n) => n !== i),
-                    )
-                  }
-                >
-                  移除
-                </button>
-              </div>
-            ))}
-            <div className="actions">
+      <div className="settings-page settings-layout">
+        <aside className="settings-side">
+          <Frame title="设置" />
+          <p className="settings-summary">
+            {dirty
+              ? "有未保存的更改"
+              : `已配置 ${readyConnections} / ${connections.length} 项连接`}
+          </p>
+          <nav className="settings-tabs" aria-label="设置分类">
+            {SECTIONS.map((s) => (
               <button
                 type="button"
-                onClick={() =>
-                  edit("path_mappings", [...mappings, { remote: "", local: "" }])
+                key={s.name}
+                className={
+                  "set-" +
+                  s.key +
+                  (tab === s.name ? " chosen" : "") +
+                  (s.divider ? " settings-tab-divider" : "")
                 }
+                aria-pressed={tab === s.name}
+                onClick={() => setTab(s.name)}
               >
-                添加目录映射
+                <span className="settings-badge" aria-hidden="true">
+                  <Icon name={s.icon} size={14} />
+                </span>
+                <span className="settings-tab-name">{s.name}</span>
               </button>
-            </div>
-          </section>
-        </>
-      )}
-      </div>
+            ))}
+          </nav>
+        </aside>
+        <div className="settings-body">
+          <header className="settings-section-head">
+            <h2>
+              {currentSection.name}
+              <small>{currentSection.about}</small>
+            </h2>
+          </header>
+          {tab === "账户管理" && <AccountSettings enabled={accountEnabled} />}
+          {tab === "海报墙更新" && <CatalogRefresh />}
+          {tab === "媒体服务器" && (
+            <section className="panel settings-panel">
+              <header className="settings-head">
+                <div>
+                  <h2>Plex 媒体服务器</h2>
+                  <small>保存后读取电影和剧集库。海报下沿的“已入库”腰封表示 Plex 已有该电影或对应季度的正片。</small>
+                </div>
+                <Pill tone={plexReady ? "ok" : "muted"}>
+                  {plexReady ? "已配置" : "未配置"}
+                </Pill>
+              </header>
+              <div className="settings-fields">
+                {field({name: "plex_url", label: "Plex 服务器地址", hint: "http://你的服务器:32400"})}
+                {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
+              </div>
+              {test("plex", "Plex 连接")}
+              <PlexStatus revision={plexRevision} dirty={dirty}/>
+            </section>
+          )}
+          {tab === "网络代理" && (
+            <section className="panel settings-panel">
+              <header className="settings-head">
+                <div>
+                  <h2>代理配置</h2>
+                  <small>可继承容器环境变量，或指定独立的 HTTP(S) 代理地址。</small>
+                </div>
+              </header>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label htmlFor="setting-proxy_mode">代理模式</label>
+                  <div className="settings-entry settings-select-wrap">
+                    <select
+                      id="setting-proxy_mode"
+                      aria-label="代理模式"
+                      value={value("proxy_mode")}
+                      onChange={(e) => edit("proxy_mode", e.target.value)}
+                    >
+                      <option value="inherit">继承部署配置</option>
+                      <option value="custom">自定义代理</option>
+                      <option value="off">关闭代理</option>
+                    </select>
+                    {value("proxy_mode") === "inherit" && (
+                      <p className="muted settings-inline-hint">
+                        {saved.proxy_inherited_address || "当前部署未指定代理地址"}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {value("proxy_mode") === "custom" &&
+                  field({
+                    name: "proxy_url",
+                    label: "HTTP(S) 代理地址",
+                    secret: true,
+                    hint: "http://主机:端口",
+                  })}
+                {value("proxy_mode") !== "off" && (
+                  <div className="settings-field settings-field-top">
+                    <span className="settings-field-label" id="proxy-scopes-label">
+                      使用代理的服务
+                    </span>
+                    <fieldset className="proxy-scopes" aria-labelledby="proxy-scopes-label">
+                      <legend className="sr-only">使用代理的服务</legend>
+                      {Object.entries({
+                        bangumi: "Bangumi",
+                        tmdb: "TMDB",
+                        tvdb: "TheTVDB",
+                        nyaa: "Nyaa",
+                        dmhy: "动漫花园",
+                        subtitles: "在线字幕（VCB、喵萌奶茶屋）",
+                      }).map(([k, label]) => (
+                        <label key={k}>
+                          <input
+                            type="checkbox"
+                            checked={value("proxy_services").includes(k)}
+                            onChange={(e) =>
+                              edit(
+                                "proxy_services",
+                                e.target.checked
+                                  ? [...value("proxy_services"), k]
+                                  : value("proxy_services").filter(
+                                      (s: string) => s !== k,
+                                    ),
+                              )
+                            }
+                          />
+                          {label}
+                        </label>
+                      ))}
+                    </fieldset>
+                  </div>
+                )}
+              </div>
+              <div className="settings-tests">
+                {test("proxy", "网络（Bangumi）")}
+                {test("nyaa", "Nyaa")}
+                {test("dmhy", "动漫花园")}
+              </div>
+            </section>
+          )}
+          {tab === "连接" && (
+            <>
+              <section className="panel settings-panel settings-default">
+                <label className="settings-choice" htmlFor="setting-default_provider">
+                  <span className="settings-choice-copy">
+                    <strong>新下载单默认元数据源</strong>
+                    <small>新建下载单时优先读取此来源的季集表</small>
+                  </span>
+                  <select
+                    id="setting-default_provider"
+                    value={value("default_provider")}
+                    onChange={(e) => edit("default_provider", e.target.value)}
+                  >
+                    <option value="tmdb">TMDB</option>
+                    <option value="tvdb">TheTVDB</option>
+                  </select>
+                </label>
+              </section>
+              <div className="settings-grid">
+                {connections.map((c) => {
+                  const ready = c.needs.every(
+                    (name) => saved.configured?.[name] || saved[name],
+                  );
+                  return (
+                    <section className="panel settings-panel" key={c.title}>
+                      <header className="settings-head">
+                        <div>
+                          <h2>{c.title}</h2>
+                          <small>{c.about}</small>
+                        </div>
+                        <Pill tone={ready ? "ok" : "muted"}>
+                          {ready ? "已配置" : "未配置"}
+                        </Pill>
+                      </header>
+                      <div className="settings-fields">{c.fields.map(field)}</div>
+                      {c.test && test(c.test, c.title)}
+                    </section>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          {tab === "片源偏好" && (
+            <section className="panel settings-panel">
+              <header className="settings-head">
+                <div>
+                  <h2>发行包排序</h2>
+                  <small>优先覆盖所选集数，再比较片源偏好、做种数和发布时间。</small>
+                </div>
+              </header>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label htmlFor="setting-release_type">优先片源</label>
+                  <div className="settings-entry">
+                    <select
+                      id="setting-release_type"
+                      value={value("release_type")}
+                      onChange={(e) => edit("release_type", e.target.value)}
+                    >
+                      <option value="bdrip">BDRip</option>
+                      <option value="remux">BD Remux</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="settings-field">
+                  <label htmlFor="setting-release_resolution">优先分辨率</label>
+                  <div className="settings-entry">
+                    <select
+                      id="setting-release_resolution"
+                      value={value("release_resolution")}
+                      onChange={(e) => edit("release_resolution", e.target.value)}
+                    >
+                      <option value="">无偏好</option>
+                      {["2160p", "1080p", "720p", "480p"].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="settings-field">
+                  <label htmlFor="setting-release_group">优先发行组</label>
+                  <div className="settings-entry">
+                    <input
+                      id="setting-release_group"
+                      list="bd-release-groups"
+                      value={value("release_group")}
+                      onChange={(e) => edit("release_group", e.target.value)}
+                      placeholder="选择压制组或输入其他组名"
+                    />
+                    <datalist id="bd-release-groups">
+                      {(saved.supported_release_groups ?? []).map((name: string) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+          {tab === "目录与入库" && (
+            <>
+              <section className="panel settings-panel">
+                <header className="settings-head">
+                  <div>
+                    <h2>下载与媒体库</h2>
+                    <small>填写容器内的绝对路径。使用群晖共享文件夹时，请在 Container Manager 中读写挂载下载目录和媒体库，并给片库账号删除下载文件的权限。</small>
+                  </div>
+                </header>
+                <div className="settings-fields">
+                  {roots.map((r) => (
+                    <div key={r.name} className="settings-root">
+                      {field(r)}
+                      {test(r.name, "目录")}
+                    </div>
+                  ))}
+                </div>
+                <div className="settings-note">
+                  <h3>入库后的清理</h3>
+                  <ul>
+                    <li>入库并校验后，片库会移除自己管理的下载任务，删除对应的源文件。共用同一发行包的下载单全部入库后再清理。</li>
+                    <li>包内的扫图、OST 和说明文件会一起删除。</li>
+                    <li>字体先收集到字体目录，相同的字体只存一份。</li>
+                    <li>有无法识别用途的文件时，整包保留不删。</li>
+                  </ul>
+                </div>
+              </section>
+              <section className="panel settings-panel">
+                <header className="settings-head">
+                  <div>
+                    <h2>下载器路径映射</h2>
+                    <small>
+                      qBittorrent 和应用使用不同挂载路径时，填写同一目录在两端的位置。
+                    </small>
+                  </div>
+                </header>
+                {mappings.length > 0 && (
+                  <div className="settings-fields">
+                    {mappings.map((row, i) => (
+                      <div className="inline mapping-row" key={i}>
+                        <label>
+                          下载器路径
+                          <input
+                            value={row.remote}
+                            onChange={(e) => changeRow(i, { remote: e.target.value })}
+                            placeholder="/downloads"
+                          />
+                        </label>
+                        <label>
+                          应用路径
+                          <input
+                            value={row.local}
+                            onChange={(e) => changeRow(i, { local: e.target.value })}
+                            placeholder="/data/downloads"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={() =>
+                            edit(
+                              "path_mappings",
+                              mappings.filter((_, n) => n !== i),
+                            )
+                          }
+                        >
+                          移除
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="settings-test">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      edit("path_mappings", [...mappings, { remote: "", local: "" }])
+                    }
+                  >
+                    添加目录映射
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
+        </div>
       </div>
       {dirty ? (
         <>
@@ -639,9 +740,14 @@ export default function Settings({ accountEnabled }: { accountEnabled: boolean }
   return data ? (
     <SettingsForm initial={data} accountEnabled={accountEnabled} />
   ) : (
-    <>
-      <Frame title="设置" />
-      <Notice tone={error ? "error" : "info"}>{error || "读取设置…"}</Notice>
-    </>
+    <div className="settings-page settings-layout">
+      <aside className="settings-side">
+        <Frame title="设置" />
+        <p className="settings-summary">正在读取…</p>
+      </aside>
+      <div className="settings-body">
+        <Notice tone={error ? "error" : "info"}>{error || "读取设置…"}</Notice>
+      </div>
+    </div>
   );
 }
