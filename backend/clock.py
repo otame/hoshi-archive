@@ -48,4 +48,30 @@ class ManualClock:
         )
 
 
+class AdjustableClock:
+    """Real-time clock with an adjustable offset (used in demo mode for time simulation)."""
+
+    def __init__(self, offset: float = 0.0):
+        self._offset = float(offset)
+
+    def advance(self, seconds: float) -> float:
+        self._offset += float(seconds)
+        return self.now()
+
+    def reset(self) -> float:
+        self._offset = 0.0
+        return self.now()
+
+    def now(self) -> float:
+        return time.time() + self._offset
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self._offset
+
+    def utcnow(self) -> str:
+        return datetime.fromtimestamp(self.now(), timezone.utc).isoformat(
+            timespec="seconds"
+        )
+
+
 SYSTEM_CLOCK = SystemClock()

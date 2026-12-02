@@ -662,7 +662,17 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 }
 .wall-filters .wall-seasons button, .wall-filters button[aria-pressed] { border: 0 !important; box-shadow: none !important; background: var(--raised); border-radius: 7px; }
 
-/* 手机底部标签栏：四个标签同一字号与间距，只用颜色区分选中（之前选中项字号变小、底下多一块灰底） */
+/* 手机底部标签栏：五个标签同一字号与间距，只用颜色区分选中 */
+.sidebar nav a { position: relative; }
+.nav-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 17px; height: 17px; padding: 0 5px;
+  font: 600 11px/1 var(--font-num); font-style: normal;
+  border-radius: 999px; color: #fff; background: var(--danger);
+}
+.nav-badge-decision { background: var(--warn); }
+.sidebar nav a.selected .nav-badge { background: var(--danger); color: #fff; }
+.sidebar nav a.selected .nav-badge-decision { background: var(--warn); color: #fff; }
 @media (max-width: 760px) {
   .sidebar nav a,
   .sidebar nav a.selected,
@@ -671,7 +681,8 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
     flex-direction: column; justify-content: center; gap: 3px; min-height: 0; padding: 0;
     font-size: 10.5px; font-weight: 500; color: var(--muted); background: transparent !important; border-radius: 0;
   }
-  .sidebar nav a svg { display: block; width: 24px; height: 24px; color: currentColor; opacity: 1; }
+  .sidebar nav a svg { display: block; width: 22px; height: 22px; color: currentColor; opacity: 1; }
   .sidebar nav a.selected, .sidebar nav a.selected:hover { color: var(--ink); font-weight: 600; }
   .sidebar nav a.selected svg { color: currentColor; }
+  .nav-badge { position: absolute; top: 4px; right: calc(50% - 20px); min-width: 15px; height: 15px; font-size: 10px; padding: 0 4px; }
 }

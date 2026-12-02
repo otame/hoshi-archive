@@ -5,6 +5,7 @@
 .set-connections { --cat: #0a84ff; }
 .set-media { --cat: #ff9500; }
 .set-proxy { --cat: #32ade6; }
+.set-tracking { --cat: #00a896; }
 .set-release { --cat: #bf5af2; }
 .set-paths { --cat: #30b158; }
 .set-catalog { --cat: #5e5ce6; }
@@ -687,4 +688,34 @@
   .settings-dock {
     padding: 10px 10px 10px 14px;
   }
+}
+
+.settings-field-check {
+  display: block;
+}
+
+.settings-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.settings-check-row input[type="checkbox"] {
+  margin-top: 3px;
+}
+
+.settings-check-row span {
+  display: grid;
+  gap: 2px;
+}
+
+.settings-check-row strong {
+  font-size: 14.5px;
+  color: var(--ink);
+}
+
+.settings-check-row small {
+  font-size: 12.5px;
+  color: var(--muted);
 }

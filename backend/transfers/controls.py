@@ -102,10 +102,10 @@ def apply(library, cid, state):
         remove_remote = state == "deleting" and not others
         needs_remote = (state == "resuming" or not active_other) and mode == "live"
         if active_other and state in {"pausing", "deleting"}:
-            notes["个共享种子由其他下载单继续使用"] += 1
+            notes["个共享种子由其他片单继续使用"] += 1
         if row["status"] == "retiring" and state == "deleting":
             raise TransferError(
-                "CLEANUP_PENDING", "片库正在清理下载源文件，请稍后删除下载单", 409
+                "CLEANUP_PENDING", "片库正在清理下载源文件，请稍后删除片单", 409
             )
         if needs_remote and row["status"] not in {
             "queued",
@@ -119,7 +119,7 @@ def apply(library, cid, state):
                     needs_remote = False
                 else:
                     raise TransferError(
-                        "CLIENT_CHANGED", "请恢复这张下载单原来的下载器连接后重试", 409
+                        "CLIENT_CHANGED", "请恢复这张片单原来的下载器连接后重试", 409
                     )
         if needs_remote and row["status"] not in {
             "queued",

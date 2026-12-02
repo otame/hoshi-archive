@@ -20,11 +20,12 @@ const formatDay = new Intl.DateTimeFormat("zh-CN", {
   weekday: "long",
 });
 
-type Filter = "all" | "download" | "subtitle" | "library" | "system" | "attention";
+type Filter = "all" | "tracking" | "download" | "subtitle" | "library" | "system" | "attention";
 
 // 类别：图标块颜色见 activity.css 的 .cat-*
 const KINDS: { key: Filter; name: string; icon: IconName }[] = [
   { key: "all", name: "全部", icon: "log" },
+  { key: "tracking", name: "追番", icon: "rss" },
   { key: "download", name: "下载", icon: "download" },
   { key: "subtitle", name: "字幕", icon: "captions" },
   { key: "library", name: "入库", icon: "box" },

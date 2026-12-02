@@ -432,3 +432,59 @@ button.ep-row:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- 季档案生命周期进度条与追更规则 Tab ---- */
+.lifecycle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.lifecycle-bar li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.lifecycle-bar li:not(:last-child)::after {
+  content: "→";
+  opacity: 0.45;
+}
+
+.lifecycle-bar li span {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--raised);
+}
+
+.lifecycle-bar li.is-done span {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.lifecycle-bar li.is-current span {
+  color: var(--sel-ink);
+  background: var(--sel-bg);
+  font-weight: 600;
+}
+
+.tracking-tab {
+  display: grid;
+  gap: 16px;
+}
+
+.tracking-tab-bar,
+.feed-audit-panel {
+  padding: 18px 20px;
+}
+
+.audit-title-cell {
+  max-width: 380px;
+  overflow-wrap: anywhere;
+}

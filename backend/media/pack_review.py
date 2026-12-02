@@ -69,7 +69,7 @@ def _review_reason(archive, label, collection):
     if len(common) != 1:
         return "包含多个季度，文件未标明所属季"
     if not common <= wanted:
-        return "该文件的季号不属于当前下载单"
+        return "该文件的季号不属于当前片单"
     return ""
 
 
@@ -80,9 +80,9 @@ def _disallowed(item, policy):
     if lang in ("en", "ja") or (
         lang == "zh-Hant" and not policy.get("allow_traditional", True)
     ):
-        return "字幕语言与下载单要求不符"
+        return "字幕语言与片单要求不符"
     if policy.get("strict_simplified") and lang != "zh-Hans":
-        return "下载单要求简体中文"
+        return "片单要求简体中文"
     return ""
 
 
@@ -224,7 +224,7 @@ def confirm(library, cid, draft_id, choices, overrides):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "请先恢复下载单")
+            raise HTTPException(409, "请先恢复片单")
         draft = latest(library.folder, cid)
         if not draft or draft["id"] != draft_id:
             raise HTTPException(409, "预览已更换，请重新打开当前匹配结果")
@@ -240,7 +240,7 @@ def confirm(library, cid, draft_id, choices, overrides):
             or not set(choices) <= targets
             or not set(overrides) <= choices.keys()
         ):
-            raise HTTPException(422, "所选集数超出当前下载单")
+            raise HTTPException(422, "所选集数超出当前片单")
         fingerprint = token(choices)
         if draft["confirmed"]:
             if draft.get("applied") == fingerprint:

@@ -242,6 +242,30 @@ function Pagination({
 
 const monthOf = (date: string) => date.slice(5);
 
+function archiveBadgeText(badge: Data): { text: string; tone: string } {
+  const pub = Number(badge.published || 0);
+  const total = Number(badge.total || 0);
+  switch (badge.lifecycle) {
+    case "tracking":
+      return { text: `追更 ${pub}/${total}`, tone: "tracking" };
+    case "aired":
+      return {
+        text: total > 0 && pub >= total ? "WEB 已齐" : `待蓝光 ${pub}/${total}`,
+        tone: "aired",
+      };
+    case "watching_bd":
+      return { text: "等待蓝光", tone: "aired" };
+    case "acquiring":
+    case "gated":
+    case "upgrading":
+      return { text: "洗版中", tone: "upgrading" };
+    case "archived":
+      return { text: "已归档", tone: "archived" };
+    default:
+      return { text: `片单 ${pub}/${total}`, tone: "collecting" };
+  }
+}
+
 export function Wall() {
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [page, setPage] = useState(() =>
@@ -643,6 +667,17 @@ export function Wall() {
                     <span className="format">
                       {types[subject.type] || subject.type}
                     </span>
+                    {subject.archive_badge && (() => {
+                      const badge = archiveBadgeText(subject.archive_badge);
+                      return (
+                        <span
+                          className={"archive-badge archive-badge-" + badge.tone}
+                          title={"片单状态：" + badge.text}
+                        >
+                          {badge.text}
+                        </span>
+                      );
+                    })()}
                     {subject.plex_downloaded && (
                       <span
                         className="plex-check"

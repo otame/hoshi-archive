@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SearchBar, SearchResults, Subject, Wall, WorkPage } from "./catalog";
 import { Collection, Collections } from "./collections";
+import Tracking from "./Tracking";
 import Settings from "./Settings";
 import Activity from "./Activity";
 import { SessionGate } from "./Login";
@@ -55,7 +56,8 @@ class ErrorBoundary extends React.Component<
 
 const navItems: { route: string; label: string; icon: IconName }[] = [
   { route: "wall", label: "首页", icon: "home" },
-  { route: "collections", label: "下载单", icon: "download" },
+  { route: "tracking", label: "追番", icon: "calendar" },
+  { route: "collections", label: "片单", icon: "download" },
   { route: "activity", label: "日志", icon: "log" },
   { route: "settings", label: "设置", icon: "settings" },
 ];
@@ -158,16 +160,34 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     tab = parts[1],
     id = parts[2];
   const [settingsTick, setSettingsTick] = useState(0);
+  const [badgeTick, setBadgeTick] = useState(0);
   useEffect(() => {
     const refresh = () => setSettingsTick((n) => n + 1);
+    const refreshBadges = () => setBadgeTick((n) => n + 1);
     window.addEventListener("hoshi:settings-changed", refresh);
-    return () => window.removeEventListener("hoshi:settings-changed", refresh);
+    window.addEventListener("hoshi:tracking-changed", refreshBadges);
+    const timer = window.setInterval(refreshBadges, 12000);
+    return () => {
+      window.removeEventListener("hoshi:settings-changed", refresh);
+      window.removeEventListener("hoshi:tracking-changed", refreshBadges);
+      window.clearInterval(timer);
+    };
   }, []);
+  useEffect(() => {
+    setBadgeTick((n) => n + 1);
+  }, [path]);
   const {
     data: settings,
     error: settingsError,
     loading: settingsLoading,
   } = useLoad("/settings", settingsTick);
+  const { data: navBadges } = useLoad("/tracking/badges", badgeTick);
+  const badgeCount = (k: string): number =>
+    k === "tracking"
+      ? Number(navBadges?.tracking_decisions || 0)
+      : k === "collections"
+        ? Number(navBadges?.collections_issues || 0)
+        : 0;
   const scrolled = useScrolled();
   const preferred = settings?.default_provider || "tmdb";
   const active =
@@ -186,19 +206,33 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           </span>
         </a>
         <nav aria-label="主导航">
-          {navItems.map(({ route: k, label, icon }) => (
-            <a
-              key={k}
-              className={active === k ? "selected" : ""}
-              href={"#/" + k}
-              aria-current={active === k ? "page" : undefined}
-              aria-label={label}
-              title={label}
-            >
-              <Icon name={icon} size={20} />
-              <span>{label}</span>
-            </a>
-          ))}
+          {navItems.map(({ route: k, label, icon }) => {
+            const count = badgeCount(k);
+            return (
+              <a
+                key={k}
+                className={active === k ? "selected" : ""}
+                href={"#/" + k}
+                aria-current={active === k ? "page" : undefined}
+                aria-label={label}
+                title={label}
+              >
+                <Icon name={icon} size={20} />
+                <span>{label}</span>
+                {count > 0 && (
+                  <i
+                    className={
+                      "nav-badge " +
+                      (k === "tracking" ? "nav-badge-decision" : "nav-badge-issue")
+                    }
+                    aria-hidden="true"
+                  >
+                    {count > 99 ? "99+" : count}
+                  </i>
+                )}
+              </a>
+            );
+          })}
         </nav>
         <div className="sidebar-foot">
           <ShellLinks onLogout={onLogout} />
@@ -265,6 +299,8 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                 <Notice tone="error">无效的作品链接，请重新从首页或搜索进入。</Notice>
               </>
             )
+          ) : tab === "tracking" ? (
+            <Tracking />
           ) : tab === "collections" ? (
             id ? (
               <Collection id={id} />

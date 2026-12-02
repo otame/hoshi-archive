@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("日志与下载单的任务记录显示同一条中文重新检查动作", async ({
+test("日志与片单的任务记录显示同一条中文重新检查动作", async ({
   page,
   request,
 }) => {
@@ -22,10 +22,10 @@ test("日志与下载单的任务记录显示同一条中文重新检查动作",
   const entry = page
     .getByRole("list", { name: "最近活动" })
     .getByRole("listitem")
-    .filter({ hasText: "重新检查下载单" })
+    .filter({ hasText: "重新检查片单" })
     .first();
   await expect(entry).toContainText("已安排重新检查下载、字幕和入库进度");
   await entry.getByRole("link", { name: order.work.title }).click();
   await page.getByRole("button", { name: "记录", exact: true }).click();
-  await expect(page.getByText(/重新检查下载单/)).toBeVisible();
+  await expect(page.getByText(/重新检查片单/)).toBeVisible();
 });

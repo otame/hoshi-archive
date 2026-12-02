@@ -6,6 +6,8 @@ import math
 import uuid
 from pathlib import Path
 
+from ..bd_structure import episode_evidence
+from ..release_groups import credited_groups
 from . import controls, demo, search, season_pack
 from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
@@ -43,13 +45,30 @@ def prepare(root, config, collection, body):
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
     if len(forms) != 1:
         raise TransferError("INVALID_INPUT", "选择一个发行包、磁力或种子文件")
+    role = body.get("role") or "pack"
+    is_episode = role == "episode"
+    raw_keys = body.get("target_keys")
+    target_keys = (
+        [str(k) for k in raw_keys if isinstance(k, str) and k.strip()]
+        if isinstance(raw_keys, list)
+        else []
+    )
+    if is_episode and len(target_keys) != 1:
+        raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
+    raw_offset = body.get("episode_offset", 0)
+    if raw_offset is None:
+        raw_offset = 0
+    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
+        raise TransferError("INVALID_INPUT", "集号偏移需要整数", 422)
+    episode_offset = int(raw_offset)
     recipe = ""
     if forms[0] == "release_id":
         item, o = search.resolve_item(
             root, config, collection["id"], body["release_id"], body.get("origin_id")
         )
         source, link = o["source"], o["_download"]
-        season_pack.require(item["title"], collection)
+        if not is_episode:
+            season_pack.require(item["title"], collection)
         if link.startswith("magnet:"):
             p = magnet_payload(link)
         else:
@@ -71,7 +90,7 @@ def prepare(root, config, collection, body):
         title = item["title"]
     elif forms[0] == "magnet":
         p, source = magnet_payload(body["magnet"]), "manual"
-        title = p.name
+        title = str(body.get("title") or "").strip() or p.name
     else:
         encoded = body["torrent_base64"]
         if not isinstance(encoded, str) or len(encoded) > 23 * 1024 * 1024:
@@ -81,24 +100,36 @@ def prepare(root, config, collection, body):
         except (ValueError, binascii.Error):
             raise TransferError("INVALID_TORRENT", "上传的种子编码无效") from None
         p, source = torrent_payload(raw), "manual"
-        title = p.name
-    if source == "manual":
-        season_pack.require(title, collection)
-    elif season_pack.status(p.name, collection) == "incompatible":
-        raise TransferError(
-            "NOT_SEASON_PACK", "种子名称标明的季或集数未覆盖所选整季", 422
-        )
-    if p.raw:
-        season_pack.require_manifest(
-            p.video_paths, collection, submitting=True, release=title
-        )
+        title = str(body.get("title") or "").strip() or p.name
+    if config.get("mode") == "demo" and body.get("demo_recipe"):
+        recipe = str(body["demo_recipe"])
+    if is_episode:
+        if p.raw and len(target_keys) == 1:
+            season_pack.require_single_episode(
+                p.video_paths,
+                collection,
+                target_keys[0],
+                episode_offset=episode_offset,
+                release=title,
+            )
+    else:
+        if source == "manual":
+            season_pack.require(title, collection)
+        elif season_pack.status(p.name, collection) == "incompatible":
+            raise TransferError(
+                "NOT_SEASON_PACK", "种子名称标明的季或集数未覆盖所选整季", 422
+            )
+        if p.raw:
+            season_pack.require_manifest(
+                p.video_paths, collection, submitting=True, release=title
+            )
     scope = source + ":" + hashlib.sha256(p.raw).hexdigest() if p.private else "public"
     return p, source, scope, title, recipe
 
 
 def submit(root, config, c, body, search_scope=None, prepared=None):
     if c.get("cancelled") or c.get("state", "active") != "active":
-        raise TransferError("INACTIVE", "请先恢复下载单再添加任务", 409)
+        raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
     mode, cid = config.get("mode", "demo"), c["id"]
     key = body.get("idempotency_key") or ""
     if not isinstance(key, str) or len(key) > 200:
@@ -138,7 +169,9 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
     if known:
         if known["signature"] != signature:
             raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
-        if context.get("policy", {}).get("season_pack"):
+        if (body.get("role") or "pack") != "episode" and context.get("policy", {}).get(
+            "season_pack"
+        ):
             with db(root, mode) as conn:
                 saved = conn.execute(
                     "SELECT 1 FROM season_pack_links WHERE collection=? AND transfer_id=?",
@@ -171,10 +204,27 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
         raise TransferError("INVALID_INPUT", "下载角色无效", 422)
     raw_keys = body.get("target_keys")
     target_keys = (
-        [str(k) for k in raw_keys if isinstance(k, str)]
+        [str(k) for k in raw_keys if isinstance(k, str) and k.strip()]
         if isinstance(raw_keys, list)
         else []
     )
+    if role == "episode" and len(target_keys) != 1:
+        raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
+    raw_offset = body.get("episode_offset", 0)
+    if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
+        raise TransferError("INVALID_INPUT", "集号偏移需要整数", 422)
+    episode_offset = int(raw_offset)
+    raw_rev = body.get("revision")
+    if raw_rev is None:
+        revision = max(1, int(episode_evidence(title).revision or 1))
+    elif isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 1:
+        raise TransferError("INVALID_INPUT", "修订版本号无效", 422)
+    else:
+        revision = int(raw_rev)
+    release_group = str(body.get("release_group") or "").strip()[:128]
+    if not release_group:
+        groups = credited_groups(title)
+        release_group = groups[0] if groups else ""
     tier = body.get("tier") or classify(title)
     if tier not in _VALID_TIERS:
         tier = "unknown"
@@ -251,7 +301,7 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             ident = next(iter(matches))
             if matches[ident]["status"] == "retiring":
                 raise TransferError(
-                    "CLEANUP_PENDING", "上一下载单正在清理此种子，请稍后重试", 409
+                    "CLEANUP_PENDING", "上一片单正在清理此种子，请稍后重试", 409
                 )
             merged_mode, merged_ratio, merged_hours = _merge_retention(
                 matches[ident], retention_mode, seed_ratio, seed_hours
@@ -264,9 +314,16 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             effective_category = (
                 (matches[ident]["qb_category"] or "").strip() or qb_category
             )
+            effective_revision = max(
+                int(matches[ident]["revision"] or 1), revision
+            )
+            effective_group = (
+                (matches[ident]["release_group"] or "").strip() or release_group
+            )
             conn.execute(
                 """UPDATE transfers
-                   SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?, qb_category=?
+                   SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?,
+                       qb_category=?, revision=?, release_group=?
                    WHERE id=?""",
                 (
                     effective_tier,
@@ -274,6 +331,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                     merged_ratio,
                     merged_hours,
                     effective_category,
+                    effective_revision,
+                    effective_group,
                     ident,
                 ),
             )
@@ -283,8 +342,9 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                 """INSERT INTO transfers(
                        id, title, source, scope, client, hashes, tag,
                        status, message, progress, raw, magnet, recipe, remote_hash,
-                       tier, retention_mode, seed_ratio, seed_hours, qb_category
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       tier, retention_mode, seed_ratio, seed_hours, qb_category,
+                       revision, release_group
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     ident,
                     title,
@@ -305,6 +365,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                     seed_ratio,
                     seed_hours,
                     qb_category,
+                    revision,
+                    release_group,
                 ),
             )
         for h in p.hashes:
@@ -312,10 +374,10 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                 "INSERT OR IGNORE INTO identities VALUES(?,?,?)", (client, h, ident)
             )
         conn.execute(
-            "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys) VALUES(?,?,?,?)",
-            (cid, ident, role, dumps(target_keys)),
+            "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys, episode_offset) VALUES(?,?,?,?,?)",
+            (cid, ident, role, dumps(target_keys), episode_offset),
         )
-        if context.get("policy", {}).get("season_pack"):
+        if role != "episode" and context.get("policy", {}).get("season_pack"):
             _save_pack_link(conn, cid, ident, context, confirmed)
         if key:
             conn.execute(
@@ -397,6 +459,7 @@ def list_transfers(root, config, cid):
             """SELECT t.*,
                       l.role AS link_role,
                       l.target_keys AS link_target_keys,
+                      l.episode_offset AS link_episode_offset,
                       p.selection AS pack_selection,
                       p.confirmed AS pack_confirmed
                FROM links l JOIN transfers t ON t.id=l.transfer_id
@@ -409,13 +472,13 @@ def list_transfers(root, config, cid):
 
 def confirm_manifest(root, config, collection, ident):
     if collection.get("state", "active") != "active" or collection.get("cancelled"):
-        raise TransferError("INACTIVE", "请先恢复下载单", 409)
+        raise TransferError("INACTIVE", "请先恢复片单", 409)
     row = next(
         (r for r in list_transfers(root, config, collection["id"]) if r["id"] == ident),
         None,
     )
     if not row:
-        raise TransferError("NOT_FOUND", "下载单中未找到此种子", 404)
+        raise TransferError("NOT_FOUND", "片单中未找到此种子", 404)
     scope = load(row["pack_selection"]) if row["pack_selection"] else collection
     if not (scope.get("policy") or {}).get("season_pack"):
         raise TransferError("NO_SEASON_SELECTION", "此任务没有整季核对项", 422)
@@ -441,14 +504,33 @@ def _exclusive(conn, ident):
     )
 
 
+def _link_meta(row):
+    try:
+        keys = load(row.get("link_target_keys") or "[]")
+        if not isinstance(keys, list):
+            keys = []
+    except (ValueError, TypeError):
+        keys = []
+    return {
+        "link_role": row.get("link_role") or "pack",
+        "link_target_keys": keys,
+        "episode_offset": int(row.get("link_episode_offset") or 0),
+        "revision": int(row.get("revision") or 1),
+        "release_group": row.get("release_group") or "",
+        "tier": row.get("tier") or "unknown",
+    }
+
+
 def _poll_one(root, config, row, qb, torrents, collection=None):
     mode, ident, tag = config["mode"], row["id"], row["tag"]
+    meta = _link_meta(row)
+    is_episode = meta["link_role"] == "episode"
     # Old transfer rows store the target range only; use the collection's current
     # aliases alongside that saved scope to interpret numbered sequel folders.
     pack = dict(collection or {})
     if row.get("pack_selection"):
         pack.update(load(row["pack_selection"]))
-    check_pack = (pack.get("policy") or {}).get("season_pack")
+    check_pack = (not is_episode) and bool((pack.get("policy") or {}).get("season_pack"))
     if row["client"] != client_key(config):
         return [], _issue(
             "CLIENT_CHANGED", "此下载任务属于另一下载器，请恢复原连接", ident
@@ -461,10 +543,14 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
                 "UPDATE transfers SET status='submitting',message='等待下载器确认' WHERE id=? AND status='queued'",
                 (ident,),
             ).rowcount
-            verify_before_start = acquired and check_pack and _exclusive(conn, ident)
+            verify_before_start = (
+                acquired and (check_pack or is_episode) and _exclusive(conn, ident)
+            )
             stop_at_metadata = verify_before_start and not row["raw"]
             start_stopped = bool(
-                verify_before_start
+                acquired
+                and check_pack
+                and _exclusive(conn, ident)
                 and row["raw"]
                 and not row.get("pack_confirmed")
                 and season_pack.manifest_status(
@@ -550,6 +636,39 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
         qb.control("stop", h)
     _state(root, mode, ident, status, msg, progress, h)
     files, specials = None, False
+    if is_episode and status not in ("blocked", "metadata") and len(meta["link_target_keys"]) == 1:
+        files = qb.files(h)
+        if files:
+            selected = [
+                str(file.get("name", "")).replace("\\", "/")
+                for file in files
+                if file.get("priority", 1)
+            ]
+            try:
+                season_pack.require_single_episode(
+                    selected,
+                    collection or {},
+                    meta["link_target_keys"][0],
+                    episode_offset=meta["episode_offset"],
+                    release=row["title"],
+                )
+            except TransferError as exc:
+                if (
+                    progress < 1
+                    and not state.startswith(("stopped", "paused"))
+                    and controls.owned_remote(row, [found])
+                ):
+                    with db(root, mode) as conn:
+                        if _exclusive(conn, ident):
+                            qb.control("stop", h)
+                return [], {
+                    **_issue(exc.code, exc.message, ident),
+                    "assets": [
+                        {"relative": name}
+                        for name in selected
+                        if season_pack.is_video(name)
+                    ][:50],
+                }
     if check_pack and status not in ("blocked", "metadata"):
         files = qb.files(h)
         if files:
@@ -596,7 +715,9 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
             ) and season_pack.needs_specials(
                 selected, pack, release=row["title"], transfer_id=ident
             )
-    if status not in ("blocked", "metadata") and (not check_pack or files):
+    if status not in ("blocked", "metadata") and (
+        (not check_pack and not is_episode) or files
+    ):
         if controls.owned_remote(row, [found]):
             with db(root, mode) as conn:
                 pending = conn.execute(
@@ -620,6 +741,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
         if not files:
             raise TransferError("WAIT_FILES", "等待下载器文件清单")
         assets = actual_files(found, files, config, row)
+        assets = [{**a, **meta, "tier": a.get("tier") or meta["tier"]} for a in assets]
         if specials:
             assets = [{**a, "specials_as_episodes": True} for a in assets]
         return assets, None
@@ -651,8 +773,11 @@ def poll_assets(data_dir, config, collection):
                     continue
                 try:
                     files = demo.materialize(root, row, collection)
-                    tier = row.get("tier") or "unknown"
-                    assets.extend({**f, "tier": f.get("tier") or tier} for f in files)
+                    meta = _link_meta(row)
+                    assets.extend(
+                        {**f, **meta, "tier": f.get("tier") or meta["tier"]}
+                        for f in files
+                    )
                     total = sum(f["size"] for f in files)
                     controls.record_size(root, mode, row["id"], total, total)
                     _state(root, mode, row["id"], "ready", "演示文件已准备", 1)
@@ -708,7 +833,7 @@ def reconcile(root, config, collection, ident, remote_hash, allow_resubmit):
         None,
     )
     if not row or collection.get("cancelled"):
-        raise TransferError("NOT_FOUND", "此下载单无可操作的任务", 404)
+        raise TransferError("NOT_FOUND", "此片单无可操作的任务", 404)
     if row["status"] in {"retiring", "retired"}:
         raise TransferError("RETIRED", "该种子已经进入入库后清理流程", 409)
     if row["client"] != client_key(config) or config["mode"] != "live":

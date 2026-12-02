@@ -79,7 +79,7 @@ def preview(request: Request, cid: str, body: dict):
     lib = request.app.state.library
     c = lib.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
-        raise HTTPException(409, "请先恢复下载单")
+        raise HTTPException(409, "请先恢复片单")
     source = body.get("source")
     if source in ("upload", "demo"):
         if source == "demo":
@@ -127,7 +127,7 @@ def preview(request: Request, cid: str, body: dict):
     with lib.guard:
         c = lib.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "下载单状态已变化，请重新打开")
+            raise HTTPException(409, "片单状态已变化，请重新打开")
         draft = pack_review.make_draft(lib, c, name, result)
     lib.record_activity(
         "subtitle_preview", f"已生成整季字幕预览，共 {len(draft['rows'])} 集", cid

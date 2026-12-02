@@ -1,0 +1,206 @@
+"""REST endpoints for anime RSS tracking, Mikan search, live preview, and demo controls."""
+
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+
+from .. import selection
+from ..media.ledger import active_versions
+from ..transfers.torrents import TransferError
+from . import feeds, rules, service
+
+router = APIRouter()
+
+
+@router.get("/tracking/dashboard")
+def tracking_dashboard(request: Request):
+    return service.dashboard(request.app.state.library)
+
+
+@router.get("/tracking/badges")
+def tracking_badges(request: Request):
+    return service.nav_badges(request.app.state.library)
+
+
+@router.get("/tracking/mikan/search")
+def mikan_search(request: Request, q: str = Query("", max_length=200)):
+    library = request.app.state.library
+    config = library.config()
+    return {"items": feeds.search_mikan(q, config, mode=config.get("mode", "demo"))}
+
+
+@router.get("/tracking/mikan/{bangumi_id}/subgroups")
+def mikan_subgroups(request: Request, bangumi_id: str):
+    library = request.app.state.library
+    config = library.config()
+    return {
+        "items": feeds.mikan_subgroups(
+            bangumi_id, config, mode=config.get("mode", "demo")
+        )
+    }
+
+
+@router.post("/subscriptions/preview")
+def subscription_preview(request: Request, body: dict = Body(...)):
+    library = request.app.state.library
+    config = library.config()
+    mode = config.get("mode", "demo")
+    feed_spec = body.get("feed")
+    if not isinstance(feed_spec, dict):
+        feed_list = body.get("feeds")
+        if isinstance(feed_list, list) and feed_list and isinstance(feed_list[0], dict):
+            feed_spec = feed_list[0]
+        else:
+            raise HTTPException(422, "预览需要提供至少一个订阅源")
+
+    cid = body.get("collection_id")
+    installed = {}
+    in_flight = {}
+    existing_feeds = []
+    if cid:
+        collection = library.collection(str(cid))
+        installed = active_versions(library.folder, str(cid))
+        existing_sub = service.get_subscription(
+            library, str(cid), include_items=False, include_secrets=True
+        )
+        if existing_sub:
+            existing_feeds = list(existing_sub["feeds"])
+            in_flight = service.collect_in_flight(library, existing_sub["id"], str(cid))
+        else:
+            in_flight = service.collect_in_flight(library, None, str(cid))
+    elif body.get("work_ref") or body.get("work"):
+        resolved = selection.resolve(library, body)
+        collection = {
+            "id": "",
+            "work": resolved["work"],
+            "order": resolved["order"],
+            "targets": resolved["targets"],
+            "target_mode": "dynamic",
+        }
+    else:
+        raise HTTPException(422, "预览需要提供 collection_id 或作品选季参数")
+
+    # Normalize & validate feed spec without mutating any state (preserving stored secret if masked).
+    merged_feed = service._merge_preserved_feed_secrets([feed_spec], existing_feeds)
+    validated_feeds = service._normalize_feeds(merged_feed, config, mode=mode)
+    validated_rules = service._normalize_rules(body.get("rules"))
+    draft = {
+        "rules": validated_rules,
+        "episode_offset": service._int_field(body, "episode_offset", 0, -200, 2000),
+        "start_episode": service._int_field(body, "start_episode", 1, 1, 2000),
+        "skip_specials": bool(body.get("skip_specials", True)),
+        "allow_v2_replace": bool(body.get("allow_v2_replace", False)),
+    }
+    return rules.preview_feed(
+        validated_feeds[0],
+        draft,
+        collection,
+        config,
+        installed_versions=installed,
+        in_flight=in_flight,
+        mode=mode,
+        data_dir=library.folder,
+    )
+
+
+@router.post("/subscriptions")
+def create_subscription(request: Request, body: dict = Body(...)):
+    return service.upsert_subscription(request.app.state.library, body)
+
+
+@router.get("/collections/{cid}/subscription")
+def get_collection_subscription(request: Request, cid: str):
+    library = request.app.state.library
+    collection = library.collection(cid)
+    sub = service.get_subscription(library, cid, include_items=True)
+    return {
+        "collection_id": cid,
+        "subscription": sub,
+        "suggested_offset": service.suggest_episode_offset(collection.get("targets") or []),
+    }
+
+
+@router.put("/collections/{cid}/subscription")
+def update_collection_subscription(request: Request, cid: str, body: dict = Body(...)):
+    return service.upsert_subscription(
+        request.app.state.library, body, collection_id=cid
+    )
+
+
+@router.delete("/collections/{cid}/subscription")
+def remove_collection_subscription(request: Request, cid: str):
+    return service.delete_subscription(request.app.state.library, cid)
+
+
+@router.post("/collections/{cid}/subscription/poll")
+def poll_one_subscription(request: Request, cid: str):
+    poller = request.app.state.rss_poller
+    return poller.poll_now(cid)
+
+
+@router.post("/tracking/poll-all")
+def poll_all_subscriptions(request: Request):
+    poller = request.app.state.rss_poller
+    return poller.poll_now(None)
+
+
+@router.post("/demo/tracking/advance")
+def demo_tracking_advance(request: Request, body: dict = Body(...)):
+    library = request.app.state.library
+    if library.config().get("mode") != "demo":
+        raise HTTPException(404, "仅演示模式可用")
+    action = str(body.get("action") or "next_episode").strip()
+    cid = body.get("collection_id")
+    result: dict = {"action": action}
+
+    if action == "reset_clock":
+        if hasattr(library.clock, "reset"):
+            library.clock.reset()
+        elif hasattr(library.clock, "advance"):
+            pass
+        result["now"] = library.clock.now()
+        result["utcnow"] = library.clock.utcnow()
+        return result
+
+    if action == "advance_clock":
+        seconds = float(body.get("seconds") or 0) + float(body.get("days") or 0) * 86400.0
+        if not hasattr(library.clock, "advance"):
+            raise HTTPException(409, "当前时钟不支持时间推演")
+        library.clock.advance(seconds)
+        result["now"] = library.clock.now()
+        result["utcnow"] = library.clock.utcnow()
+        if cid:
+            sub = service.get_subscription(library, str(cid), include_items=False)
+            if sub:
+                result["completion"] = service.evaluate_completion(
+                    library, sub, library.collection(str(cid))
+                )
+        return result
+
+    if not cid:
+        raise HTTPException(422, "需要指定 collection_id")
+    collection = library.collection(str(cid))
+    sub = service.get_subscription(library, str(cid), include_items=False)
+    group = str(body.get("group") or "").strip()
+    if not group and sub and sub.get("feeds"):
+        group = str(sub["feeds"][0].get("subgroup_name") or "").strip()
+    group = group or "喵萌奶茶屋"
+
+    try:
+        entries = feeds.mutate_demo_feed(
+            library.folder,
+            collection,
+            action=action,
+            group=group,
+            episode=body.get("episode"),
+            fin=bool(body.get("fin", False)),
+            custom_entries=body.get("entries"),
+        )
+    except TransferError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+
+    result["entries_count"] = len(entries)
+    if body.get("poll", True) and sub:
+        result["poll"] = request.app.state.rss_poller.poll_now(str(cid))
+    if body.get("run_worker"):
+        library._work_once()
+        result["collection"] = library.collection(str(cid))
+    return result

@@ -99,7 +99,7 @@ class Library:
     def collection(self, cid):
         row = self.store.one("SELECT * FROM collections WHERE id=?", (cid,))
         if not row or row["state"] == "deleted":
-            raise HTTPException(404, "找不到下载单")
+            raise HTTPException(404, "找不到片单")
         return self.from_row(row)
 
     @staticmethod
@@ -259,7 +259,7 @@ class Library:
         with self.guard:
             c = self.collection(cid)
             if c["cancelled"]:
-                raise HTTPException(409, "下载单已停止跟踪")
+                raise HTTPException(409, "片单已停止跟踪")
             d = c["decisions"]
             keys = {t["key"] for t in c["targets"]}
             key = data.get("key")
@@ -366,6 +366,19 @@ class Library:
         )
         return bool(row) and row["state"] == "active" and not row["cancelled"]
 
+    def _with_subscription_meta(self, c):
+        row = self.store.one(
+            "SELECT subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
+            (c["id"],),
+        )
+        if not row:
+            return c
+        return {
+            **c,
+            "subtitle_assumption": row["subtitle_assumption"] or "hardsub_zh_hans",
+            "allow_v2_replace": bool(row["allow_v2_replace"]),
+        }
+
     def compute(self, c):
         from .media import build_plan
         from .transfers import poll_assets
@@ -385,7 +398,8 @@ class Library:
                 raise Interrupted
             batch = poll_assets(self.folder, transfer_config, c)
         assets = batch.get("assets", [])
-        plan = build_plan(self.folder, config, c, assets, c["decisions"])
+        enriched = self._with_subscription_meta(c)
+        plan = build_plan(self.folder, config, enriched, assets, c["decisions"])
         issues = list(batch.get("issues", []))
         if self._order_conflict(c):
             issues.append(
@@ -433,9 +447,15 @@ class Library:
             bool(plan["rows"])
             and all(row["published"] for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
+            and not plan.get("swaps")
             and not any(
                 i.get("code")
-                not in {"SUBTITLE_REQUIRED", "SUBTITLE_AUTH", "SUBTITLE_QUOTA"}
+                not in {
+                    "SUBTITLE_REQUIRED",
+                    "SUBTITLE_AUTH",
+                    "SUBTITLE_QUOTA",
+                    "SUBTITLE_RATE_LIMIT",
+                }
                 for i in unique.values()
             )
         )
@@ -474,11 +494,11 @@ class Library:
         with self.working():
             c = self.collection(cid)
             if c["state"] != "active" or c["cancelled"]:
-                raise HTTPException(409, "请先恢复下载单")
+                raise HTTPException(409, "请先恢复片单")
             try:
                 _, plan, issues = self._manual_plan(c)
             except Interrupted:
-                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
+                raise HTTPException(409, "片单状态已变化，请重新预览") from None
             pid = fingerprint([cid, plan["plan_version"], c["decisions"], c["policy"]])
             with self.store.tx() as run:
                 run("DELETE FROM plans WHERE collection_id=? AND id<>?", (cid, pid))
@@ -497,11 +517,11 @@ class Library:
                 raise HTTPException(404, "计划不存在")
             c = self.collection(record["collection_id"])
             if c["cancelled"] or c["state"] != "active":
-                raise HTTPException(409, "下载单已停止跟踪")
+                raise HTTPException(409, "片单已停止跟踪")
             try:
                 config, plan, issues = self._manual_plan(c)
             except Interrupted:
-                raise HTTPException(409, "下载单状态已变化，请重新预览") from None
+                raise HTTPException(409, "片单状态已变化，请重新预览") from None
             current_id = fingerprint(
                 [c["id"], plan["plan_version"], c["decisions"], c["policy"]]
             )
@@ -523,7 +543,12 @@ class Library:
                 }
             else:
                 result = apply_plan(
-                    self.folder, config, c, plan, lambda: self.runnable(c["id"])
+                    self.folder,
+                    config,
+                    c,
+                    plan,
+                    lambda: self.runnable(c["id"]),
+                    clock=self.clock,
                 )
             self.wake(c["id"])
             return result
@@ -538,7 +563,7 @@ class Library:
                 ).rowcount
                 != 1
             ):
-                raise HTTPException(404, "下载单不存在")
+                raise HTTPException(404, "片单不存在")
             self.log(run, cid, "cancelled", "已停止应用跟踪", now=stamp)
 
     def control_download(self, cid, action):
@@ -554,7 +579,7 @@ class Library:
                 (cid,),
             )
             if not row or (row["state"] == "deleted" and action != "delete"):
-                raise HTTPException(404, "找不到下载单")
+                raise HTTPException(404, "找不到片单")
             if action == "resume" and row["cancelled"] and row["state"] != "deleting":
                 stamp = self.utcnow()
                 with self.store.tx() as run:
@@ -581,7 +606,7 @@ class Library:
                 or row["cancelled"]
                 and action != "delete"
             ):
-                raise HTTPException(409, "当前下载单不能执行此操作")
+                raise HTTPException(409, "当前片单不能执行此操作")
             with self.store.tx() as run:
                 run(
                     "UPDATE collections SET state=?,control_note='',lease=NULL,lease_until=0,failure=NULL,next_run=0 WHERE id=?",
@@ -604,8 +629,8 @@ class Library:
                 )
             raise HTTPException(exc.status, exc.message) from None
         state, detail = {
-            "pausing": ("paused", "已暂停下载单"),
-            "resuming": ("active", "已继续下载单"),
+            "pausing": ("paused", "已暂停片单"),
+            "resuming": ("active", "已继续片单"),
             "deleting": ("deleted", "已删除下载任务，保留磁盘上的文件"),
         }[pending]
         stamp = self.utcnow()
@@ -630,14 +655,20 @@ class Library:
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
         if not preview_only and not order_conflict:
             result = apply_plan(
-                self.folder, config, c, plan, lambda: self.runnable(cid)
+                self.folder,
+                config,
+                c,
+                plan,
+                lambda: self.runnable(cid),
+                clock=self.clock,
             )
             if not self.runnable(cid):
                 raise Interrupted
             issues.extend(result.get("issues", []))
-            if result.get("published") or result.get("ancillary"):
+            if result.get("published") or result.get("ancillary") or result.get("swapped"):
+                enriched = self._with_subscription_meta(c)
                 plan = build_plan(
-                    self.folder, config, c, batch.get("assets", []), c["decisions"]
+                    self.folder, config, enriched, batch.get("assets", []), c["decisions"]
                 )
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
@@ -902,6 +933,12 @@ class Library:
                 self.changed.clear()
 
     def start(self):
+        try:
+            from .media.supersede import recover_pending_swaps
+
+            recover_pending_swaps(self.folder, clock=self.clock)
+        except Exception as exc:
+            log.error("启动恢复未完成洗集事务失败：%s", type(exc).__name__)
         try:
             self.record_activity("startup", "片库已启动，开始检查下载任务")
         except Exception as exc:

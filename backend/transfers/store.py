@@ -36,6 +36,12 @@ def _migrate_transfer_v5(conn):
     add_column_if_missing(conn, "links", "target_keys", "TEXT NOT NULL DEFAULT '[]'")
 
 
+def _migrate_transfer_v6(conn):
+    add_column_if_missing(conn, "transfers", "revision", "INTEGER NOT NULL DEFAULT 1")
+    add_column_if_missing(conn, "transfers", "release_group", "TEXT NOT NULL DEFAULT ''")
+    add_column_if_missing(conn, "links", "episode_offset", "INTEGER NOT NULL DEFAULT 0")
+
+
 @contextmanager
 def db(data_dir, mode="demo"):
     folder = Path(data_dir)
@@ -48,7 +54,7 @@ def db(data_dir, mode="demo"):
         migrate_schema(
             conn,
             _TRANSFER_BASE_SCHEMA,
-            {5: _migrate_transfer_v5},
+            {5: _migrate_transfer_v5, 6: _migrate_transfer_v6},
             base_version=4,
         )
         yield conn

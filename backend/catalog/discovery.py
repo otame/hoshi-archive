@@ -7,12 +7,15 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, datetime, timezone
+from pathlib import Path
+import sqlite3
 from uuid import uuid4
 
 from . import archive as bundled
 from . import fixtures
-from .common import CatalogError, compact, db_at, http_json, namespace
+from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .cover_cache import wall_poster
 
 _active = {}
@@ -388,6 +391,118 @@ def subject(root, config, subject_id):
     return card
 
 
+_LIFECYCLE_PRIORITY = {
+    "tracking": 0,
+    "upgrading": 1,
+    "gated": 2,
+    "acquiring": 3,
+    "watching_bd": 4,
+    "aired": 5,
+    "collecting": 6,
+    "archived": 7,
+}
+
+
+def _archive_badges(root, library=None):
+    """Single batch read of active collections to annotate wall cards with archive_badge."""
+    rows = []
+    if library is not None:
+        try:
+            rows = library.store.all(
+                """SELECT id, kind, lifecycle, link_source, work, targets, report
+                   FROM collections
+                   WHERE state<>'deleted' AND cancelled=0"""
+            )
+        except Exception:
+            rows = []
+    else:
+        db_path = Path(root) / "library.sqlite3"
+        if not db_path.is_file():
+            return {}, {}, {}
+        try:
+            with closing(
+                sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            ) as con:
+                con.row_factory = sqlite3.Row
+                rows = con.execute(
+                    """SELECT id, kind, lifecycle, link_source, work, targets, report
+                       FROM collections
+                       WHERE state<>'deleted' AND cancelled=0"""
+                ).fetchall()
+        except Exception:
+            return {}, {}, {}
+
+    by_subject = {}
+    by_title_year = {}
+    by_title = {}
+
+    def _prefer(store, key, badge):
+        prev = store.get(key)
+        if prev is None:
+            store[key] = badge
+            return
+        prev_rank = (_LIFECYCLE_PRIORITY.get(prev["lifecycle"], 99), -prev["published"])
+        new_rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
+        if new_rank < prev_rank:
+            store[key] = badge
+
+    for row in rows:
+        try:
+            work = json.loads(row["work"] or "{}")
+            targets = json.loads(row["targets"] or "[]")
+            report = json.loads(row["report"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        progress = report.get("progress") or {}
+        badge = {
+            "collection_id": row["id"],
+            "kind": row["kind"] or "archive",
+            "lifecycle": row["lifecycle"] or "collecting",
+            "published": int(progress.get("published", 0)),
+            "total": int(progress.get("total", len(targets))),
+        }
+        raw_link = row["link_source"]
+        if raw_link not in (None, "", "null"):
+            try:
+                sid_val = json.loads(raw_link) if isinstance(raw_link, str) else raw_link
+            except (ValueError, TypeError):
+                sid_val = raw_link
+            if sid_val is not None and str(sid_val).isdecimal():
+                _prefer(by_subject, int(str(sid_val)), badge)
+        # Restrict title+year fallback strictly to movies or Season 1 archives so a
+        # Season 2+ tracking archive never misattaches its badge to a Season 1 poster.
+        seasons = {
+            int(t["season"])
+            for t in targets
+            if isinstance(t, dict) and t.get("season") not in (None, 0)
+        }
+        allow_title_year = work.get("kind") == "movie" or seasons == {1}
+        year_str = str(work.get("year") or "")
+        if allow_title_year and year_str:
+            for name in (
+                work.get("title"),
+                work.get("original_title"),
+                *(work.get("aliases") or []),
+            ):
+                folded = fold(name or "")
+                if folded:
+                    _prefer(by_title_year, (folded, year_str), badge)
+    return by_subject, by_title_year, by_title
+
+
+def _match_badge(card, by_subject, by_title_year, by_title):
+    sid = card.get("subject_id")
+    if sid is not None and sid in by_subject:
+        return by_subject[sid]
+    year_str = str(card.get("date") or "")[:4]
+    if year_str:
+        for name in (card.get("title"), card.get("original_title"), *(card.get("aliases") or [])):
+            folded = fold(name or "")
+            if folded and (folded, year_str) in by_title_year:
+                return by_title_year[(folded, year_str)]
+    return None
+
+
 def listed(
     root,
     config,
@@ -406,6 +521,7 @@ def listed(
     page=1,
     downloaded="all",
     activity=None,
+    library=None,
 ):
     if downloaded not in ("all", "yes", "no"):
         raise CatalogError("Plex 下载状态筛选无效")
@@ -557,8 +673,10 @@ def listed(
         next_cursor = base64.urlsafe_b64encode(
             compact(dict(signature=signature, key=key(page_cards[-1]))).encode()
         ).decode()
-    visible = [
-        {
+    by_subject, by_title_year, by_title = _archive_badges(root, library)
+    visible = []
+    for card in page_cards:
+        entry = {
             k: v
             for k, v in card.items()
             if k
@@ -574,10 +692,11 @@ def listed(
                 "plex_downloaded",
                 "plex_count",
             )
-        }
-        | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
-        for card in page_cards
-    ]
+        } | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
+        badge = _match_badge(card, by_subject, by_title_year, by_title)
+        if badge is not None:
+            entry["archive_badge"] = badge
+        visible.append(entry)
     return dict(
         items=[] if preview else visible,
         preview_items=visible if preview else [],

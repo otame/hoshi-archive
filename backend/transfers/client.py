@@ -11,7 +11,7 @@ from .transport import Http, base_url, json_data
 class QBittorrent:
     def __init__(self, config):
         self.base = base_url(config.get("qb_url")) + "/api/v2/"
-        self.http = Http(direct=True)
+        self.http = Http(direct=True, rate_limit=False)
         self.headers = {"Referer": self.base.removesuffix("api/v2/")}
         username, password = config.get("qb_username"), config.get("qb_password")
         key = (config.get("qb_api_key") or "").strip()

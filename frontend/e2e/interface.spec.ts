@@ -128,7 +128,7 @@ test("确认条固定在视口底部，不遮挡所选发行包，错误显示�
   ).toBeFocused();
 });
 
-test("下载单可按状态筛选，详情页指出下一步", async ({ page, request }) => {
+test("片单可按状态筛选，详情页指出下一步", async ({ page, request }) => {
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { preview: true, text_only: true } },
   });
@@ -142,7 +142,7 @@ test("下载单可按状态筛选，详情页指出下一步", async ({ page, re
     await expect(card.getByText("等待选择片源", { exact: true })).toBeVisible();
     await filter.getByRole("button", { name: /^待处理/ }).click();
     await expect(card).toBeVisible();
-    await filter.getByRole("button", { name: /^已入库/ }).click();
+    await filter.getByRole("button", { name: /^已归档/ }).click();
     await expect(card).toHaveCount(0);
     await filter.getByRole("button", { name: /^全部/ }).click();
     await card.getByRole("link").click();
@@ -169,6 +169,7 @@ test("各页在手机和平板宽度下都没有横向滚动", async ({ page, re
       await page.setViewportSize({ width, height: 844 });
       for (const path of [
         "/wall",
+        "/tracking",
         "/wall?q=" + encodeURIComponent("星轨档案") + "&provider=tmdb",
         "/work/tmdb/tv/900001",
         "/subjects/3101?review=1",

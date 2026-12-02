@@ -639,7 +639,7 @@ def _run(data_dir, config, collection, apply, reverse):
                     (_lexical_key(show), cid),
                 ).fetchone()
                 if other:
-                    _conflict(other["old"], "这部作品的其他下载单正在迁移")
+                    _conflict(other["old"], "这部作品的其他片单正在迁移")
             pending = [
                 (Path(r["old"]), Path(r["new"]), json.loads(r["signature"]))
                 for r in db.execute(

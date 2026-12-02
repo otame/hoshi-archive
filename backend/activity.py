@@ -10,19 +10,19 @@ router = APIRouter()
 LABELS = {
     "startup": "服务启动",
     "settings": "设置已保存",
-    "created": "创建下载单",
+    "created": "创建片单",
     "cancelled": "停止跟踪",
     "paused": "暂停下载",
     "active": "继续下载",
-    "deleted": "删除下载单",
+    "deleted": "删除片单",
     "progress": "处理进度",
     "local_subtitles": "发现已有简中字幕",
     "fonts": "收集字体",
     "cleanup": "清理下载源文件",
     "source_cleanup": "清理下载源文件",
     "transfer": "下载器状态",
-    "issue": "下载单待处理",
-    "retry": "重新检查下载单",
+    "issue": "片单待处理",
+    "retry": "重新检查片单",
     "reconcile": "核对下载器任务",
     "worker_error": "处理失败",
     "waive": "放行字幕要求",
@@ -36,10 +36,21 @@ LABELS = {
     "plex_error": "Plex 同步失败",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
+    "tracking_created": "新建追番订阅",
+    "tracking_updated": "更新追番规则",
+    "tracking_deleted": "删除追番订阅",
+    "tracking_hit": "RSS 命中新集",
+    "tracking_v2": "洗集修订更新",
+    "tracking_completed": "追番完结停订",
+    "tracking_error": "订阅拉取异常",
 }
 
 # 日志页按类别配色和筛选；没列出的动作归入「系统」
 CATEGORIES = {
+    "tracking": {
+        "tracking_created", "tracking_updated", "tracking_deleted", "tracking_hit",
+        "tracking_v2", "tracking_completed", "tracking_error",
+    },
     "download": {
         "created", "cancelled", "paused", "active", "deleted",
         "transfer", "retry", "reconcile", "issue",
@@ -94,7 +105,7 @@ def description(row):
                 )
             )
         except (ValueError, TypeError, KeyError):
-            detail = "下载单进度已更新"
+            detail = "片单进度已更新"
     elif action in {"subtitle", "hard_sub", "waive"}:
         detail = detail if re.fullmatch(r"(?:S\d+E\d+|movie)", detail) else ""
         if detail == "movie":
@@ -117,7 +128,14 @@ def event(row):
         "title": row["title"],
         "collection_id": row["collection_id"] if row["state"] != "deleted" else None,
         "attention": row["action"]
-        in {"issue", "worker_error", "plex_error", "catalog_error", "subtitle_error"},
+        in {
+            "issue",
+            "worker_error",
+            "plex_error",
+            "catalog_error",
+            "subtitle_error",
+            "tracking_error",
+        },
     }
 
 
@@ -169,7 +187,7 @@ def log_changes(log, run, cid, old, new):
     old_codes = {i.get("code") for i in old.get("issues", [])}
     codes = {i.get("code") for i in new["issues"]}
     if codes - old_codes:
-        log(run, cid, "issue", "有新的待处理事项，可打开下载单查看详情")
+        log(run, cid, "issue", "有新的待处理事项，可打开片单查看详情")
     if old.get("progress") != new["progress"] and (
         old.get("progress")
         or any(new["progress"].get(k) for k in ("published", "downloaded", "subtitled"))

@@ -408,26 +408,40 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
 
 
 def plan_version(plan):
-    return token(
+    parts = [
+        plan["collection_id"],
+        plan["settings_stamp"],
+        plan["decision_stamp"],
         [
-            plan["collection_id"],
-            plan["settings_stamp"],
-            plan["decision_stamp"],
+            [
+                f["key"],
+                f["source"],
+                f["destination"],
+                f["stamp"],
+                f["kind"],
+                f.get("audio"),
+                f.get("prior_video"),
+                bool(f.get("replace_owned")),
+            ]
+            for f in plan["files"]
+        ],
+    ]
+    if plan.get("swaps"):
+        parts.append(
             [
                 [
-                    f["key"],
-                    f["source"],
-                    f["destination"],
-                    f["stamp"],
-                    f["kind"],
-                    f.get("audio"),
-                    f.get("prior_video"),
-                    bool(f.get("replace_owned")),
+                    s["key"],
+                    s.get("from_version"),
+                    s.get("to_version"),
+                    s["source"],
+                    s["destination"],
+                    s["stamp"],
+                    s.get("new_revision"),
                 ]
-                for f in plan["files"]
-            ],
-        ]
-    )
+                for s in plan["swaps"]
+            ]
+        )
+    return token(parts)
 
 
 def settings_stamp(config, collection):
@@ -456,7 +470,7 @@ def _claim_extra(data_dir, operation):
             keys,
         )
         if any(owner != src for (owner,) in owners):
-            raise MediaError("TARGET_CONFLICT", "其他下载单已使用此特典名，请重新整理")
+            raise MediaError("TARGET_CONFLICT", "其他片单已使用此特典名，请重新整理")
         db.execute(
             "INSERT OR IGNORE INTO writes VALUES(?,?,?,'prepared')",
             (_path_key(dst), src, token(operation["stamp"])),
@@ -537,7 +551,7 @@ def order_allowed(data_dir, root, collection, *, claim=False):
             )
 
 
-def apply_plan(data_dir, config, collection, plan, proceed=None):
+def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
     """Publish each group of files. `proceed` is asked before every group, so that pausing
     or deleting an order takes effect between files instead of after the whole season."""
     from .mux_publish import mux_status, publish_mux
@@ -554,8 +568,9 @@ def apply_plan(data_dir, config, collection, plan, proceed=None):
         source = Path(source).resolve()
         if root.is_relative_to(source) or source.is_relative_to(root):
             raise MediaError("ROOT_OVERLAP", "媒体库与下载目录不得互相包含")
-    result = {"published": [], "ancillary": [], "issues": []}
-    if not plan["files"]:
+    result = {"published": [], "ancillary": [], "swapped": [], "issues": []}
+    swaps = list(plan.get("swaps") or [])
+    if not plan["files"] and not swaps:
         return result
     ensure_root(data_dir, root, demo=config.get("mode") == "demo")
     order_allowed(data_dir, root, collection, claim=True)
@@ -654,10 +669,12 @@ def apply_plan(data_dir, config, collection, plan, proceed=None):
                         dest=video["destination"],
                         tier=video.get("tier", "unknown"),
                         revision=video.get("revision", 1),
+                        release_group=video.get("release_group", ""),
                         transfer_id=video.get("transfer_id", ""),
                         source_stamp=token(video["stamp"]),
                         sidecars=sidecars,
                         version_id=video.get("version_id"),
+                        now=clock.now() if clock is not None else None,
                     )
             result["published"].append(key)
         except MediaError as exc:
@@ -667,4 +684,24 @@ def apply_plan(data_dir, config, collection, plan, proceed=None):
             result["issues"].append(
                 {"key": key, "code": code, "message": f"无法写入媒体库 ({exc.errno})"}
             )
+    if swaps:
+        from .supersede import execute_v2_swap
+
+        for swap_op in swaps:
+            if proceed is not None and not proceed():
+                break
+            try:
+                execute_v2_swap(data_dir, config, collection, swap_op, clock=clock)
+                result["swapped"].append(swap_op["key"])
+            except MediaError as exc:
+                result["issues"].append(exc.issue(key=swap_op["key"]))
+            except OSError as exc:
+                code = "NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
+                result["issues"].append(
+                    {
+                        "key": swap_op["key"],
+                        "code": code,
+                        "message": f"无法替换媒体库文件 ({exc.errno})",
+                    }
+                )
     return result

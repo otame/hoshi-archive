@@ -1,0 +1,211 @@
+/* 可复用订阅规则与实时预览面板（用于作品选季页与季档案详情页） */
+
+.subscribe-panel {
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
+
+.subscribe-enable-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.subscribe-source-tabs {
+  flex-wrap: wrap;
+}
+
+.subscribe-source-box {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--raised);
+  border-radius: 12px;
+}
+
+.subscribe-source-box .grow {
+  flex: 1 1 240px;
+}
+
+.subscribe-field-full {
+  display: grid;
+  gap: 6px;
+}
+
+.mikan-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mikan-chip {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.mikan-chip.chosen {
+  background: var(--sel-bg);
+  color: var(--sel-ink);
+  font-weight: 600;
+}
+
+.mikan-subgroups {
+  display: grid;
+  gap: 8px;
+}
+
+.mikan-subgroup-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.mikan-subgroup {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  min-height: 0;
+}
+
+.mikan-subgroup strong {
+  font-size: 14px;
+}
+
+.mikan-subgroup small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.mikan-subgroup.chosen {
+  background: var(--sel-bg);
+  color: var(--sel-ink);
+}
+
+.mikan-subgroup.chosen small {
+  color: inherit;
+  opacity: 0.78;
+}
+
+.subscribe-feed-url {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.subscribe-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.subscribe-rules-grid label {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+
+.subscribe-span-2 {
+  grid-column: 1 / -1;
+}
+
+.subscribe-checks {
+  gap: 10px 18px;
+}
+
+.subscribe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.subscribe-delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.subscribe-preview {
+  display: grid;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--group-line);
+}
+
+.subscribe-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.subscribe-preview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.subscribe-preview-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.preview-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.preview-item-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.preview-key {
+  font-weight: 600;
+}
+
+.preview-title {
+  font-size: 13.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.preview-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .subscribe-panel {
+    padding: 14px;
+  }
+  .subscribe-rules-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -12,13 +12,14 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import install_auth
 from .activity import description, router as activity_router
+from .clock import AdjustableClock
 from .directory_probe import probe_directory
 from .library import Library
 from .settings import public_settings
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
-    from . import catalog, media, transfers
+    from . import catalog, media, tracking, transfers
     from .catalog import scheduler
     from .media import library_roots
 
@@ -27,17 +28,22 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     if mode not in ("demo", "live"):
         raise ValueError("ANIMEBD_MODE must be demo or live")
     state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
-    library = Library(state, mode, clock=clock)
+    effective_clock = clock if clock is not None else (AdjustableClock() if mode == "demo" else None)
+    library = Library(state, mode, clock=effective_clock)
     schedule = scheduler.RefreshSchedule(library, mode)
+    rss_poller = tracking.RssPoller(library, mode)
+    library.rss_poller = rss_poller
 
     @asynccontextmanager
     async def lifespan(_app):
         if start_worker:
             library.start()
             schedule.start()
+            rss_poller.start()
         try:
             yield
         finally:
+            rss_poller.close()
             schedule.close()
             library.close()
 
@@ -50,6 +56,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.wake_collection = library.wake
     app.state.library = library
     app.state.catalog_schedule = schedule
+    app.state.rss_poller = rss_poller
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -59,6 +66,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(scheduler.router, prefix="/api")
     app.include_router(activity_router, prefix="/api")
     app.include_router(transfers.router, prefix="/api")
+    app.include_router(tracking.router, prefix="/api")
     from .media.pack_routes import router as subtitle_pack_router
 
     app.include_router(subtitle_pack_router, prefix="/api")
@@ -93,13 +101,19 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     def health():
         worker = library.health()
         sched = getattr(schedule, "health", lambda: "running")()
-        ok = worker in {"running", "disabled"} and sched in {"running", "disabled"}
+        poller_state = getattr(rss_poller, "health", lambda: "disabled")()
+        ok = (
+            worker in {"running", "disabled"}
+            and sched in {"running", "disabled"}
+            and poller_state in {"running", "disabled"}
+        )
         return JSONResponse(
             {
                 "status": "ok" if ok else "error",
                 "mode": mode,
                 "worker": worker,
                 "scheduler": sched,
+                "rss_poller": poller_state,
             },
             200 if ok else 503,
         )
@@ -107,10 +121,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     @app.get("/healthz", include_in_schema=False)
     def healthz():
         sched = getattr(schedule, "health", lambda: "running")()
-        if library.health() in {"running", "disabled"} and sched in {
-            "running",
-            "disabled",
-        }:
+        poller_state = getattr(rss_poller, "health", lambda: "disabled")()
+        if (
+            library.health() in {"running", "disabled"}
+            and sched in {"running", "disabled"}
+            and poller_state in {"running", "disabled"}
+        ):
             return {"status": "ok"}
         return JSONResponse({"status": "error"}, 503)
 
@@ -155,6 +171,13 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
                 return {"ok": False, "message": str(exc)}
         if service in ("qb", "qbittorrent", "u2", "prowlarr", "nyaa", "dmhy"):
             return transfers.test_connection(config, service)
+        if service == "mikan":
+            from .tracking.feeds import test_mikan_connection
+
+            try:
+                return test_mikan_connection(config)
+            except transfers.TransferError as exc:
+                return {"ok": False, "message": exc.message}
         if service in ("tmdb", "tvdb"):
             if mode == "demo":
                 return {
@@ -203,6 +226,28 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         rows = library.store.all(
             "SELECT * FROM collections WHERE state<>'deleted' ORDER BY created DESC"
         )
+        sub_rows = library.store.all(
+            "SELECT collection_id, enabled, status, feeds, air_weekday, last_polled_at, last_error FROM subscriptions"
+        )
+        subs = {}
+        for sr in sub_rows:
+            feeds_list = json.loads(sr["feeds"] or "[]")
+            subgroup = next(
+                (
+                    f.get("subgroup_name") or f.get("keyword") or f.get("type")
+                    for f in feeds_list
+                    if isinstance(f, dict)
+                ),
+                "",
+            )
+            subs[sr["collection_id"]] = {
+                "enabled": bool(sr["enabled"]),
+                "status": sr["status"],
+                "subgroup": subgroup,
+                "air_weekday": sr["air_weekday"],
+                "last_polled_at": float(sr["last_polled_at"] or 0),
+                "last_error": sr["last_error"] or "",
+            }
         sizes = controls.summaries(library.folder, mode)
         empty = controls.summary([])
         return {
@@ -210,6 +255,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
                 {
                     **library.from_row(row),
                     "download_progress": sizes.get(row["id"], empty),
+                    "subscription": subs.get(row["id"]),
                 }
                 for row in rows
             ]
@@ -259,12 +305,14 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     @app.get("/api/collections/{cid}")
     def detail(cid: str):
+        from .tracking.service import get_subscription
         from .transfers import controls
 
         c = library.collection(cid)
         c["download_progress"] = controls.summaries(library.folder, mode, cid).get(
             cid, controls.summary([])
         )
+        c["subscription"] = get_subscription(library, cid, include_items=False)
         c["history"] = [
             {**r, **description(r)}
             for r in library.store.all(
@@ -358,7 +406,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         with library.guard:
             c = library.collection(cid)
             if c["cancelled"] or c["state"] != "active":
-                raise HTTPException(409, "请先恢复下载单，再重新检查")
+                raise HTTPException(409, "请先恢复片单，再重新检查")
             library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
         return {"accepted": True}
 
@@ -379,7 +427,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     def subtitles(cid: str, body: dict = Body(...)):
         c = library.collection(cid)
         if c["cancelled"] or c["state"] != "active":
-            raise HTTPException(409, "请先恢复下载单")
+            raise HTTPException(409, "请先恢复片单")
         if body.get("forum_season") or body.get("url") or body.get("attachment_url") or (
             isinstance(body.get("filename"), str) and Path(body["filename"]).suffix.lower() in {".zip", ".7z", ".rar"}
         ):

@@ -1,0 +1,299 @@
+/* 追番仪表盘：左主周表 + 右侧最近到货与蓝光雷达，全部卡片直达唯一季档案。 */
+
+.tracking-page {
+  min-width: 0;
+}
+
+.tracking-decisions {
+  margin-bottom: 18px;
+  padding: 18px 20px;
+}
+
+.tracking-decision-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.tracking-decision-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  text-decoration: none;
+  background: var(--warn-soft);
+  border-radius: 12px;
+  transition: background-color 0.2s;
+}
+
+.tracking-decision-row:hover {
+  background: color-mix(in srgb, var(--warn) 20%, transparent);
+}
+
+.tracking-decision-row .cover {
+  width: 44px;
+  border-radius: 6px;
+}
+
+.tracking-decision-copy {
+  min-width: 0;
+}
+
+.tracking-decision-copy strong {
+  display: block;
+  font-size: 14.5px;
+  color: var(--ink);
+}
+
+.tracking-decision-copy p {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.tracking-decision-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.tracking-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.tracking-schedule,
+.tracking-arrivals,
+.tracking-radar {
+  padding: 18px 20px;
+}
+
+.tracking-side {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.tracking-days {
+  margin: 14px 0 18px;
+  flex-wrap: wrap;
+}
+
+.tracking-days .today-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.tracking-week-list {
+  display: grid;
+  gap: 18px;
+}
+
+.tracking-day-group {
+  display: grid;
+  gap: 10px;
+}
+
+.tracking-day-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tracking-day-empty {
+  font-size: 13px;
+  padding: 6px 2px;
+}
+
+.tracking-cards {
+  display: grid;
+  gap: 8px;
+}
+
+.tracking-card {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  text-decoration: none;
+  background: var(--raised);
+  border-radius: 12px;
+  transition: background-color 0.2s;
+}
+
+.tracking-card:hover {
+  background: var(--hover);
+}
+
+.tracking-card .cover {
+  width: 48px;
+  border-radius: 6px;
+}
+
+.tracking-card-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tracking-card-body strong {
+  font-size: 15px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracking-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 13px;
+  color: var(--body);
+}
+
+.tracking-err {
+  color: var(--warn);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.arrival-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.arrival-list li a {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  text-decoration: none;
+  border-radius: 10px;
+  background: var(--raised);
+  transition: background-color 0.2s;
+}
+
+.arrival-list li a:hover {
+  background: var(--hover);
+}
+
+.arrival-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.arrival-head strong {
+  font-size: 14px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arrival-badges {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+
+.tracking-side-empty {
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.radar-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.radar-stats > div {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border-radius: 10px;
+}
+
+.radar-stats b {
+  font: 700 22px/1.2 var(--font-num);
+  color: var(--ink);
+}
+
+.radar-stats span {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.radar-list {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.radar-list li a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  text-decoration: none;
+  border-radius: 9px;
+  background: var(--raised);
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.radar-list li a:hover {
+  background: var(--hover);
+}
+
+.tracking-radar .actions {
+  margin-top: 14px;
+}
+
+@media (max-width: 920px) {
+  .tracking-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .tracking-schedule,
+  .tracking-arrivals,
+  .tracking-radar,
+  .tracking-decisions {
+    padding: 14px;
+  }
+  .tracking-decision-row {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .tracking-decision-cta {
+    grid-column: 1 / -1;
+  }
+}

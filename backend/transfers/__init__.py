@@ -115,7 +115,7 @@ def manual_reconcile(cid: str, tid: str, request: Request, body: dict = Body(...
     with transfer_guard(request):
         c = request.app.state.collection(cid)
         if c.get("state", "active") != "active":
-            raise HTTPException(409, "请先恢复下载单")
+            raise HTTPException(409, "请先恢复片单")
         message = call(
             service.reconcile,
             *context(request),

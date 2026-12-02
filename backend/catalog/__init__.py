@@ -108,6 +108,7 @@ def catalog(
         force=refresh,
         downloaded=downloaded,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
+        library=getattr(request.app.state, "library", None),
     )
 
 

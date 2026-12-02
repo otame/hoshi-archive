@@ -3,6 +3,7 @@ import http.cookiejar
 import json
 from urllib import error, parse, request
 
+from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from .torrents import TransferError
 
 
@@ -39,7 +40,9 @@ class SafeRedirect(request.HTTPRedirectHandler):
 
 
 class Http:
-    def __init__(self, *, direct=False, proxy="", timeout=10):
+    def __init__(self, *, direct=False, proxy="", timeout=10, rate_limit=True):
+        self.direct = bool(direct)
+        self.rate_limit = bool(rate_limit)
         self.timeout = timeout
         handlers = [
             SafeRedirect,
@@ -56,7 +59,12 @@ class Http:
             url += ("&" if "?" in url else "?") + parse.urlencode(params)
         return self.send(url, headers=headers)
 
+    def _acquire_limit(self, url):
+        if self.rate_limit:
+            DOMAIN_LIMITER.acquire(url)
+
     def send(self, url, data=None, headers=None):
+        self._acquire_limit(url)
         hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
         req = request.Request(url, data=data, headers=hdr)
         try:
@@ -71,6 +79,80 @@ class Http:
                     "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502
                 ) from None
             if exc.code == 429:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                DOMAIN_LIMITER.note_retry_after(
+                    url, parse_retry_after(retry_after, clock=DOMAIN_LIMITER._clock)
+                )
+                raise TransferError(
+                    "RATE_LIMITED", "来源暂时限流，请稍后重试", 503
+                ) from None
+            raise TransferError(
+                "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502
+            ) from None
+        except (OSError, error.URLError, http.client.HTTPException) as exc:
+            if isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise TransferError(
+                    "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503
+                ) from None
+            raise TransferError(
+                "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503
+            ) from None
+
+    def get_conditional(
+        self,
+        url,
+        *,
+        etag="",
+        last_modified="",
+        headers=None,
+        max_bytes=4 * 1024 * 1024,
+    ):
+        """Conditional GET supporting ETag / If-Modified-Since 304 responses."""
+        self._acquire_limit(url)
+        hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
+        if etag:
+            hdr["If-None-Match"] = etag
+        if last_modified:
+            hdr["If-Modified-Since"] = last_modified
+        req = request.Request(url, headers=hdr)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as response:
+                body = response.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
+                resp_headers = getattr(response, "headers", None)
+                new_etag = (
+                    resp_headers.get("ETag", "") if resp_headers is not None else ""
+                ) or ""
+                new_lm = (
+                    resp_headers.get("Last-Modified", "")
+                    if resp_headers is not None
+                    else ""
+                ) or ""
+                status = getattr(response, "status", None) or getattr(
+                    response, "code", 200
+                )
+                return int(status), body, new_etag, new_lm
+        except error.HTTPError as exc:
+            if exc.code == 304:
+                new_etag = (
+                    (exc.headers.get("ETag") if exc.headers else None) or etag or ""
+                )
+                new_lm = (
+                    (exc.headers.get("Last-Modified") if exc.headers else None)
+                    or last_modified
+                    or ""
+                )
+                return 304, b"", new_etag, new_lm
+            if exc.code in (401, 403):
+                raise TransferError(
+                    "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502
+                ) from None
+            if exc.code == 429:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                DOMAIN_LIMITER.note_retry_after(
+                    url, parse_retry_after(retry_after, clock=DOMAIN_LIMITER._clock)
+                )
                 raise TransferError(
                     "RATE_LIMITED", "来源暂时限流，请稍后重试", 503
                 ) from None
