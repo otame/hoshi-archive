@@ -2,7 +2,6 @@
 
 import json
 import re
-import time
 import unicodedata
 from collections import defaultdict
 from pathlib import PurePosixPath
@@ -10,7 +9,6 @@ from pathlib import PurePosixPath
 from fastapi import HTTPException
 
 from ..bd_structure import titles_of
-from ..storage import utcnow
 from ..transfers.season_pack import bonus_material, seasons_in
 from .core import infer_keys, token
 from .season_subtitles import numbered_member, pack_script
@@ -118,8 +116,19 @@ def make_draft(library, collection, name, result):
             "。".join(dict.fromkeys(i["message"] for i in result["issues"]))
             or "压缩包中未找到可读取的字幕",
         )
+    from .decisions import chosen_subtitle_id
+    from .ledger import legacy_version_id
+
     current_rows = {r["key"]: r for r in collection["report"].get("rows", [])}
-    decisions = collection["decisions"].get("subtitles", {})
+    decisions = {}
+    for target in collection["targets"]:
+        key = target["key"]
+        vid = (current_rows.get(key) or {}).get("version_id") or legacy_version_id(
+            collection["id"], key
+        )
+        selected_id = chosen_subtitle_id(collection["decisions"], key, version_id=vid)
+        if selected_id:
+            decisions[key] = selected_id
     rows = []
     for target in collection["targets"]:
         key = target["key"]
@@ -166,7 +175,7 @@ def make_draft(library, collection, name, result):
                 collection["id"],
                 RECEIPT,
                 json.dumps(draft, ensure_ascii=False),
-                time.time(),
+                library.now(),
             ),
         )
     return public(draft)
@@ -237,11 +246,14 @@ def confirm(library, cid, draft_id, choices, overrides):
             if draft.get("applied") == fingerprint:
                 return {"confirmed": len(choices)}
             raise HTTPException(409, "此预览已确认，请重新选择字幕包")
-        existing = c["decisions"].setdefault("subtitles", {})
+        from .decisions import chosen_subtitle_id, record_subtitle
+        from .ledger import legacy_version_id
+
         assets = {item["id"]: item for item in draft["items"]}
         reports = {r["key"]: r for r in c["report"].get("rows", [])}
         writes = []
         applied = {}
+        versions = {}
         used = set()
         for key, aid in choices.items():
             item = assets.get(aid) if isinstance(aid, str) else None
@@ -259,24 +271,37 @@ def confirm(library, cid, draft_id, choices, overrides):
             ) and key not in overrides:
                 raise HTTPException(422, "字幕文件名与集号不一致，请在预览中手动指定")
             new_id = token(["review", draft_id, key, aid])[:24]
-            if existing.get(key) not in (draft["baseline"].get(key), new_id):
+            version_id = (reports.get(key) or {}).get("version_id") or legacy_version_id(
+                cid, key
+            )
+            current_choice = chosen_subtitle_id(
+                c["decisions"], key, version_id=version_id
+            )
+            if current_choice not in (draft["baseline"].get(key), new_id):
                 raise HTTPException(409, "该集的字幕选择已在别处更新，请重新预览")
             used.add(aid)
             chosen = {**item, "id": new_id, "key": key, "reviewed_for": key}
             writes.append((cid, new_id, json.dumps(chosen, ensure_ascii=False)))
             applied[key] = new_id
+            versions[key] = version_id
         # These candidates are invisible to the worker until the core transaction
         # explicitly selects their per-episode IDs. Either write can be retried.
         with database(library.folder) as db:
             db.executemany("INSERT OR REPLACE INTO subtitles VALUES (?,?,?)", writes)
-        existing.update(applied)
+        for key, new_id in applied.items():
+            record_subtitle(c["decisions"], key, new_id, version_id=versions[key])
+        stamp = library.utcnow()
         with library.store.tx() as run:
             run(
                 "UPDATE collections SET decisions=?,updated=?,next_run=0 WHERE id=?",
-                (json.dumps(c["decisions"], ensure_ascii=False), utcnow(), cid),
+                (json.dumps(c["decisions"], ensure_ascii=False), stamp, cid),
             )
             library.log(
-                run, cid, "subtitle_confirm", f"已确认 {len(applied)} 集字幕匹配"
+                run,
+                cid,
+                "subtitle_confirm",
+                f"已确认 {len(applied)} 集字幕匹配",
+                now=stamp,
             )
         draft.update(confirmed=True, applied=fingerprint)
         for row in draft["rows"]:
@@ -284,7 +309,7 @@ def confirm(library, cid, draft_id, choices, overrides):
         with database(library.folder) as db:
             db.execute(
                 "UPDATE requests SET result=?,updated=? WHERE collection=? AND id=?",
-                (json.dumps(draft, ensure_ascii=False), time.time(), cid, RECEIPT),
+                (json.dumps(draft, ensure_ascii=False), library.now(), cid, RECEIPT),
             )
         library.changed.set()
         return {"confirmed": len(applied)}

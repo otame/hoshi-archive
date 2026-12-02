@@ -630,15 +630,34 @@ def apply_plan(data_dir, config, collection, plan, proceed=None):
                 result["ancillary"].append(key)
                 continue
             if video["source"] != video["destination"]:
+                from .ledger import record_installed_version
+
+                sidecars = [
+                    f["destination"] for f in ops if f["kind"] == "subtitle"
+                ]
                 with database(data_dir) as db:
+                    db.execute("BEGIN IMMEDIATE")
                     db.execute(
-                        "INSERT OR REPLACE INTO published VALUES(?,?,?,?)",
+                        "INSERT OR REPLACE INTO published(collection,target,source,dest) VALUES(?,?,?,?)",
                         (
                             str(collection["id"]),
                             key,
                             video["source"],
                             video["destination"],
                         ),
+                    )
+                    record_installed_version(
+                        db,
+                        str(collection["id"]),
+                        key,
+                        source=video["source"],
+                        dest=video["destination"],
+                        tier=video.get("tier", "unknown"),
+                        revision=video.get("revision", 1),
+                        transfer_id=video.get("transfer_id", ""),
+                        source_stamp=token(video["stamp"]),
+                        sidecars=sidecars,
+                        version_id=video.get("version_id"),
                     )
             result["published"].append(key)
         except MediaError as exc:

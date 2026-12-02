@@ -969,7 +969,11 @@ def search_online(data_dir, config, collection, assets, decisions=None):
                 for opt in options
                 if opt["trusted"] and allowed(opt, collection.get("policy", {}))
             ]
-            chosen = (decisions.get("subtitles") or {}).get(key)
+            from .decisions import chosen_subtitle_id
+
+            chosen = chosen_subtitle_id(
+                decisions, key, version_id=row.get("version_id")
+            )
             matching = [opt for opt in options if opt["id"] == chosen]
             if not matching and eligible:
                 priority = lambda opt: {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(

@@ -2,15 +2,35 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import uuid
 from pathlib import Path
 
 from . import controls, demo, search, season_pack
 from .client import QBittorrent, actual_files, lookup, torrent_identity
-from .sources import BASES, digest, source_http
+from .sources import BASES, classify, digest, source_http
 from .store import db, dumps, load, public_transfer
 from .torrents import Payload, TransferError, magnet_payload, torrent_payload
 from .transport import base_url, origin
+
+_RETENTION_RANK = {"retire_on_publish": 0, "seed_until": 1, "keep_seeding": 2}
+_VALID_ROLES = {"pack", "episode", "upgrade"}
+_VALID_TIERS = {"tv", "web", "bdrip", "remux", "disc", "unknown"}
+
+
+def _merge_retention(existing_row, mode, ratio, hours):
+    cur_mode = existing_row["retention_mode"] or "retire_on_publish"
+    cur_ratio = float(existing_row["seed_ratio"] or 0.0)
+    cur_hours = int(existing_row["seed_hours"] or 0)
+    if _RETENTION_RANK.get(mode, 0) > _RETENTION_RANK.get(cur_mode, 0):
+        merged_mode = mode
+    else:
+        merged_mode = cur_mode
+    if merged_mode == "seed_until":
+        return merged_mode, max(cur_ratio, float(ratio)), max(cur_hours, int(hours))
+    if merged_mode == "keep_seeding":
+        return merged_mode, 0.0, 0
+    return "retire_on_publish", 0.0, 0
 
 
 def client_key(config):
@@ -146,6 +166,55 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
         return public_transfer(known)
     client = client_key(config)
     p, source, scope, title, recipe = prepared or prepare(root, config, context, body)
+    role = body.get("role") or "pack"
+    if role not in _VALID_ROLES:
+        raise TransferError("INVALID_INPUT", "下载角色无效", 422)
+    raw_keys = body.get("target_keys")
+    target_keys = (
+        [str(k) for k in raw_keys if isinstance(k, str)]
+        if isinstance(raw_keys, list)
+        else []
+    )
+    tier = body.get("tier") or classify(title)
+    if tier not in _VALID_TIERS:
+        tier = "unknown"
+    retention_mode = body.get("retention_mode") or "retire_on_publish"
+    if retention_mode not in _RETENTION_RANK:
+        raise TransferError("INVALID_INPUT", "保种模式无效", 422)
+    raw_ratio = body.get("seed_ratio", 0.0)
+    if raw_ratio is None:
+        seed_ratio = 0.0
+    elif (
+        isinstance(raw_ratio, bool)
+        or not isinstance(raw_ratio, (int, float))
+        or not math.isfinite(raw_ratio)
+        or raw_ratio < 0
+        or raw_ratio > 100
+    ):
+        raise TransferError("INVALID_INPUT", "私种分享率上限须在 0 至 100 之间", 422)
+    else:
+        seed_ratio = float(raw_ratio)
+    raw_hours = body.get("seed_hours", 0)
+    if raw_hours is None:
+        seed_hours = 0
+    elif (
+        isinstance(raw_hours, bool)
+        or not isinstance(raw_hours, int)
+        or raw_hours < 0
+        or raw_hours > 8760
+    ):
+        raise TransferError("INVALID_INPUT", "私种保种时长须在 0 至 8760 小时之间", 422)
+    else:
+        seed_hours = int(raw_hours)
+    if retention_mode == "seed_until" and seed_ratio <= 0 and seed_hours <= 0:
+        retention_mode = "retire_on_publish"
+    raw_category = body.get("qb_category", "")
+    if raw_category is None:
+        qb_category = ""
+    elif not isinstance(raw_category, str) or len(raw_category.strip()) > 64:
+        raise TransferError("INVALID_INPUT", "下载器分类名称无效", 422)
+    else:
+        qb_category = raw_category.strip()
     with db(root, mode) as conn:
         conn.execute("BEGIN IMMEDIATE")
         matches = {}
@@ -184,10 +253,38 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                 raise TransferError(
                     "CLEANUP_PENDING", "上一下载单正在清理此种子，请稍后重试", 409
                 )
+            merged_mode, merged_ratio, merged_hours = _merge_retention(
+                matches[ident], retention_mode, seed_ratio, seed_hours
+            )
+            effective_tier = (
+                tier
+                if tier != "unknown" and (matches[ident]["tier"] or "unknown") == "unknown"
+                else (matches[ident]["tier"] or tier)
+            )
+            effective_category = (
+                (matches[ident]["qb_category"] or "").strip() or qb_category
+            )
+            conn.execute(
+                """UPDATE transfers
+                   SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?, qb_category=?
+                   WHERE id=?""",
+                (
+                    effective_tier,
+                    merged_mode,
+                    merged_ratio,
+                    merged_hours,
+                    effective_category,
+                    ident,
+                ),
+            )
         else:
             ident = uuid.uuid4().hex
             conn.execute(
-                "INSERT INTO transfers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                """INSERT INTO transfers(
+                       id, title, source, scope, client, hashes, tag,
+                       status, message, progress, raw, magnet, recipe, remote_hash,
+                       tier, retention_mode, seed_ratio, seed_hours, qb_category
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     ident,
                     title,
@@ -203,13 +300,21 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                     p.magnet,
                     recipe,
                     "",
+                    tier,
+                    retention_mode,
+                    seed_ratio,
+                    seed_hours,
+                    qb_category,
                 ),
             )
         for h in p.hashes:
             conn.execute(
                 "INSERT OR IGNORE INTO identities VALUES(?,?,?)", (client, h, ident)
             )
-        conn.execute("INSERT OR IGNORE INTO links VALUES(?,?)", (cid, ident))
+        conn.execute(
+            "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys) VALUES(?,?,?,?)",
+            (cid, ident, role, dumps(target_keys)),
+        )
         if context.get("policy", {}).get("season_pack"):
             _save_pack_link(conn, cid, ident, context, confirmed)
         if key:
@@ -289,7 +394,11 @@ def _published_files_missing(root, config, collection, transfer_id=None):
 def list_transfers(root, config, cid):
     with db(root, config.get("mode")) as conn:
         rows = conn.execute(
-            """SELECT t.*,p.selection AS pack_selection,p.confirmed AS pack_confirmed
+            """SELECT t.*,
+                      l.role AS link_role,
+                      l.target_keys AS link_target_keys,
+                      p.selection AS pack_selection,
+                      p.confirmed AS pack_confirmed
                FROM links l JOIN transfers t ON t.id=l.transfer_id
                LEFT JOIN season_pack_links p ON p.collection=l.collection AND p.transfer_id=t.id
                WHERE l.collection=? ORDER BY t.rowid""",
@@ -379,6 +488,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
                 row["magnet"],
                 stop_at_metadata=bool(stop_at_metadata),
                 start_stopped=start_stopped,
+                category=row.get("qb_category") or "",
             )
             try:
                 qb.add(p, tag)
@@ -428,9 +538,11 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
         status, msg = "ready", "文件已可读取"
     elif state.startswith(("stopped", "paused")):
         status, msg = "paused_remote", "已在下载器暂停"
+    retention_mode = row.get("retention_mode") or "retire_on_publish"
     if (
         status == "ready"
         and config.get("stop_completed")
+        and retention_mode == "retire_on_publish"
         and owned
         and controls.owned_remote(row, [found])
         and not state.startswith(("stopped", "paused"))
@@ -539,7 +651,8 @@ def poll_assets(data_dir, config, collection):
                     continue
                 try:
                     files = demo.materialize(root, row, collection)
-                    assets.extend(files)
+                    tier = row.get("tier") or "unknown"
+                    assets.extend({**f, "tier": f.get("tier") or tier} for f in files)
                     total = sum(f["size"] for f in files)
                     controls.record_size(root, mode, row["id"], total, total)
                     _state(root, mode, row["id"], "ready", "演示文件已准备", 1)

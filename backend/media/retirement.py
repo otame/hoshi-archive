@@ -1,8 +1,11 @@
 """Retire a completed torrent only after its library outputs are independently usable."""
 
+import logging
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+
+log = logging.getLogger(__name__)
 
 from ..transfers import controls
 from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
@@ -445,6 +448,85 @@ def _result(status, message="", records=None):
     }
 
 
+def _transfer_ready(collection, row, report):
+    if collection.get("kind", "archive") != "tracking":
+        return bool(report["complete"])
+    try:
+        link_keys = load(row.get("link_target_keys") or "[]")
+    except (ValueError, TypeError):
+        link_keys = []
+    if not isinstance(link_keys, list) or not link_keys:
+        link_keys = [
+            r["key"]
+            for r in report.get("rows", [])
+            if row["id"] in r.get("covering_transfers", [])
+        ]
+    if not link_keys:
+        return False
+    rows_by_key = {r["key"]: r for r in report.get("rows", [])}
+    blocking = {
+        i.get("key")
+        for i in report.get("issues", [])
+        if i.get("code") not in {"SUBTITLE_REQUIRED", "SUBTITLE_AUTH", "SUBTITLE_QUOTA"}
+    }
+    if None in blocking:
+        return False
+    return all(
+        (target := rows_by_key.get(key)) is not None
+        and target.get("published")
+        and key not in blocking
+        for key in link_keys
+    )
+
+
+def _seeding_satisfied(row, remote):
+    mode = row.get("retention_mode") or "retire_on_publish"
+    if mode == "retire_on_publish":
+        return True
+    if mode == "keep_seeding":
+        return False
+    if mode == "seed_until":
+        want_ratio = float(row.get("seed_ratio") or 0.0)
+        want_hours = int(row.get("seed_hours") or 0)
+        if want_ratio <= 0 and want_hours <= 0:
+            return True
+        cur_ratio = float(remote.get("ratio") or 0.0)
+        cur_seconds = float(remote.get("seeding_time") or 0.0)
+        if want_ratio > 0 and cur_ratio >= want_ratio:
+            return True
+        if want_hours > 0 and cur_seconds >= want_hours * 3600:
+            return True
+        return False
+    return True
+
+
+def _apply_share_limits(qb, row, remote):
+    """Push qB share limits only after library outputs have been verified and recorded."""
+    if not hasattr(qb, "set_share_limits"):
+        return
+    want_ratio = float(row.get("seed_ratio") or 0.0)
+    want_hours = int(row.get("seed_hours") or 0)
+    target_ratio = want_ratio if want_ratio > 0 else -1.0
+    target_minutes = want_hours * 60 if want_hours > 0 else -1
+    cur_ratio = remote.get("ratio_limit")
+    cur_minutes = remote.get("seeding_time_limit")
+    ratio_matches = (
+        isinstance(cur_ratio, (int, float))
+        and abs(float(cur_ratio) - target_ratio) < 1e-3
+    )
+    time_matches = isinstance(cur_minutes, int) and cur_minutes == target_minutes
+    if ratio_matches and time_matches:
+        return
+    try:
+        qb.set_share_limits(
+            remote["hash"],
+            ratio_limit=target_ratio,
+            seeding_time_limit=target_minutes,
+        )
+    except TransferError as exc:
+        log.warning("下发保种分享限制失败（%s）：%s", row["id"], exc.code)
+
+
 def process(library, config, collection, assets, plan, report, fonts=None):
     if library.store.one(
         "SELECT 1 FROM retained_downloads WHERE collection=?", (collection["id"],)
@@ -461,9 +543,13 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 results.append(_result("completed", records=records))
                 continue
             if row["status"] not in {"retiring", "ready"} or (
-                row["status"] != "retiring" and not report["complete"]
+                row["status"] != "retiring" and not _transfer_ready(collection, row, report)
             ):
                 results.append(_result("pending", "等待本单所有成品入库"))
+                continue
+            retention_mode = row.get("retention_mode") or "retire_on_publish"
+            if row["status"] != "retiring" and retention_mode == "keep_seeding":
+                results.append(_result("seeding", "已入库，按保种设置保留下载器做种"))
                 continue
             owners = _owners(library.folder, tid)
             if row["status"] != "retiring":
@@ -493,6 +579,11 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 if not remote:
                     _flag("此种子由其他工具管理或已手动移除")
                 _check_outputs(proofs)
+                if not _seeding_satisfied(row, remote):
+                    if retention_mode == "seed_until":
+                        _apply_share_limits(qb, row, remote)
+                    results.append(_result("seeding", "正在保种，达标后自动清理"))
+                    continue
                 journal = _manifest(
                     config, row, remote, qb.files(remote["hash"]), torrents, proofs
                 )

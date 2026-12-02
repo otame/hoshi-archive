@@ -17,7 +17,7 @@ from .library import Library
 from .settings import public_settings
 
 
-def create_app(data_dir=None, mode=None, start_worker=True):
+def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from . import catalog, media, transfers
     from .catalog import scheduler
     from .media import library_roots
@@ -27,7 +27,7 @@ def create_app(data_dir=None, mode=None, start_worker=True):
     if mode not in ("demo", "live"):
         raise ValueError("ANIMEBD_MODE must be demo or live")
     state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
-    library = Library(state, mode)
+    library = Library(state, mode, clock=clock)
     schedule = scheduler.RefreshSchedule(library, mode)
 
     @asynccontextmanager

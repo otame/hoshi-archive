@@ -17,8 +17,8 @@ from backend.transfers.store import db as transfer_database
 def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
     stores = [
         (db_at, "years", 2),
-        (media_database, "episode_mux", 3),
-        (transfer_database, "searches", 4),
+        (media_database, "episode_mux", 4),
+        (transfer_database, "searches", 5),
     ]
     for index in range(3):
         root = tmp_path / str(index)

@@ -21,11 +21,82 @@ from ..bd_structure import mask_titles, titles_of
 from .core import MediaError, infer_keys, token
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
-from ..sqlite_schema import ensure_schema
+from ..sqlite_schema import migrate_schema
 
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024
 LIMIT_ARCHIVE = 512 * 1024 * 1024
+
+_OPERATIONS_BASE_SCHEMA = """
+  CREATE TABLE IF NOT EXISTS subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
+  CREATE TABLE IF NOT EXISTS requests (collection TEXT, id TEXT, state TEXT, result TEXT, updated REAL,
+                                    PRIMARY KEY(collection,id));
+  CREATE TABLE IF NOT EXISTS writes (dest TEXT PRIMARY KEY, source TEXT, identity TEXT, phase TEXT);
+  CREATE TABLE IF NOT EXISTS published (collection TEXT, target TEXT, source TEXT, dest TEXT,
+                                      PRIMARY KEY(collection,target));
+  CREATE TABLE IF NOT EXISTS orders (library TEXT, identity TEXT, ordering TEXT, PRIMARY KEY(library,identity));
+  CREATE TABLE IF NOT EXISTS episode_mux (
+      dest TEXT, output TEXT, source TEXT NOT NULL, video TEXT NOT NULL,
+      audio TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(dest,output));
+  CREATE TABLE IF NOT EXISTS library_roots (root TEXT PRIMARY KEY, ident TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS fonts (sha256 TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL);
+"""
+
+
+def _migrate_operations_v4(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS episode_versions (
+            id TEXT PRIMARY KEY,
+            collection TEXT NOT NULL,
+            target TEXT NOT NULL,
+            tier TEXT NOT NULL DEFAULT 'unknown',
+            revision INTEGER NOT NULL DEFAULT 1,
+            release_group TEXT NOT NULL DEFAULT '',
+            transfer_id TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            source_stamp TEXT NOT NULL DEFAULT '',
+            dest TEXT NOT NULL DEFAULT '',
+            sidecars TEXT NOT NULL DEFAULT '[]',
+            subtitle_snapshot TEXT NOT NULL DEFAULT '{}',
+            state TEXT NOT NULL DEFAULT 'installed',
+            pinned_tier TEXT NOT NULL DEFAULT '',
+            created REAL NOT NULL DEFAULT 0,
+            updated REAL NOT NULL DEFAULT 0
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_ep_ver_collection ON episode_versions(collection, target)"
+    )
+    conn.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_ep_ver_installed
+           ON episode_versions(collection, target) WHERE state = 'installed'"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS swaps (
+            id TEXT PRIMARY KEY,
+            collection TEXT NOT NULL,
+            target TEXT NOT NULL,
+            from_version TEXT,
+            to_version TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT '{}',
+            quarantine_dir TEXT NOT NULL DEFAULT '',
+            purge_after REAL NOT NULL DEFAULT 0,
+            created REAL NOT NULL DEFAULT 0,
+            updated REAL NOT NULL DEFAULT 0
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_swaps_active ON swaps(phase, purge_after)"
+    )
+    conn.execute(
+        """INSERT OR IGNORE INTO episode_versions(
+               id, collection, target, tier, revision, source, dest, state
+           )
+           SELECT 'legacy:' || collection || ':' || target,
+                  collection, target, 'unknown', 1, source, dest, 'installed'
+           FROM published"""
+    )
 
 
 @contextmanager
@@ -35,23 +106,11 @@ def database(data_dir):
     db = sqlite3.connect(folder / "operations.sqlite3", timeout=30)
     db.row_factory = sqlite3.Row
     try:
-        ensure_schema(
+        migrate_schema(
             db,
-            """
-          CREATE TABLE IF NOT EXISTS subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
-          CREATE TABLE IF NOT EXISTS requests (collection TEXT, id TEXT, state TEXT, result TEXT, updated REAL,
-                                            PRIMARY KEY(collection,id));
-          CREATE TABLE IF NOT EXISTS writes (dest TEXT PRIMARY KEY, source TEXT, identity TEXT, phase TEXT);
-          CREATE TABLE IF NOT EXISTS published (collection TEXT, target TEXT, source TEXT, dest TEXT,
-                                              PRIMARY KEY(collection,target));
-          CREATE TABLE IF NOT EXISTS orders (library TEXT, identity TEXT, ordering TEXT, PRIMARY KEY(library,identity));
-          CREATE TABLE IF NOT EXISTS episode_mux (
-              dest TEXT, output TEXT, source TEXT NOT NULL, video TEXT NOT NULL,
-              audio TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(dest,output));
-          CREATE TABLE IF NOT EXISTS library_roots (root TEXT PRIMARY KEY, ident TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS fonts (sha256 TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL);
-        """,
-            version=3,
+            _OPERATIONS_BASE_SCHEMA,
+            {4: _migrate_operations_v4},
+            base_version=3,
         )
         yield db
         db.commit()

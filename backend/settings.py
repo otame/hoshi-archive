@@ -1,3 +1,4 @@
+import math
 import os
 import re
 from pathlib import Path
@@ -28,6 +29,39 @@ PROXY_HOSTS = {
     "share.dmhy.org": "dmhy",
     "bbs.acgrip.com": "subtitles",
 }
+
+BOOL_FIELDS = {"bd_tracking_enabled", "auto_download_private"}
+INT_FIELDS = {"bd_disk_budget_gb", "quarantine_hours", "private_seed_hours"}
+FLOAT_FIELDS = {"private_seed_ratio"}
+LIST_FIELDS = {"path_mappings", "proxy_services", "plex_path_mappings"}
+NON_STRING_FIELDS = BOOL_FIELDS | INT_FIELDS | FLOAT_FIELDS | LIST_FIELDS
+BD_TRACKING_MODES = {"full_auto", "auto_download_manual_swap", "notify_only"}
+
+
+def _parse_env_bool(raw, fallback):
+    text = str(raw).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return fallback
+
+
+def resolve_private_retention(config):
+    """Map private-torrent seeding thresholds to transfer retention settings.
+
+    Option A semantics: 0 disables that dimension; when both ratio and hours are 0,
+    no seeding is performed (`retire_on_publish`).
+    """
+    ratio = float(config.get("private_seed_ratio", 0.0) or 0.0)
+    hours = int(config.get("private_seed_hours", 0) or 0)
+    if ratio <= 0 and hours <= 0:
+        return {"retention_mode": "retire_on_publish", "seed_ratio": 0.0, "seed_hours": 0}
+    return {
+        "retention_mode": "seed_until",
+        "seed_ratio": max(0.0, ratio),
+        "seed_hours": max(0, hours),
+    }
 
 
 def proxy_address(config):
@@ -96,11 +130,33 @@ def defaults(folder: Path, mode: str):
         movie_root=str(data / "Movies"),
         font_root=str(data / "Fonts"),
         path_mappings=[],
+        plex_path_mappings=[],
+        bd_tracking_enabled=False,
+        bd_tracking_mode="full_auto",
+        bd_disk_budget_gb=0,
+        quarantine_hours=72,
+        auto_download_private=False,
+        private_seed_ratio=0.0,
+        private_seed_hours=0,
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
-    for key in values.keys() - {"mode", "path_mappings", "proxy_services"}:
+    for key in values.keys() - {"mode", *LIST_FIELDS}:
         setting = os.environ.get("ANIMEBD_" + key.upper())
-        if setting is not None:
+        if setting is None:
+            continue
+        if key in BOOL_FIELDS:
+            values[key] = _parse_env_bool(setting, values[key])
+        elif key in INT_FIELDS:
+            try:
+                values[key] = int(setting)
+            except ValueError:
+                pass
+        elif key in FLOAT_FIELDS:
+            try:
+                values[key] = float(setting)
+            except ValueError:
+                pass
+        else:
             values[key] = setting
     return values
 
@@ -131,8 +187,30 @@ def validated(config, patch):
     if value["default_provider"] not in ("tmdb", "tvdb"):
         raise HTTPException(422, "元数据源无效")
     for key, item in value.items():
-        if key not in {"path_mappings", "proxy_services"} and not isinstance(item, str):
+        if key not in NON_STRING_FIELDS and not isinstance(item, str):
             raise HTTPException(422, f"{key} 需要文本")
+    for key in BOOL_FIELDS:
+        if not isinstance(value[key], bool):
+            raise HTTPException(422, f"{key} 需要布尔开关")
+    for key in INT_FIELDS:
+        item = value[key]
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise HTTPException(422, f"{key} 需要整数")
+    for key in FLOAT_FIELDS:
+        item = value[key]
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise HTTPException(422, f"{key} 需要有效数值")
+        value[key] = float(item)
+    if value["bd_tracking_mode"] not in BD_TRACKING_MODES:
+        raise HTTPException(422, "BD 追踪模式无效")
+    if value["bd_disk_budget_gb"] < 0 or value["bd_disk_budget_gb"] > 100000:
+        raise HTTPException(422, "BD 自动下载磁盘预算须在 0 至 100000 GB 之间")
+    if value["quarantine_hours"] < 0 or value["quarantine_hours"] > 720:
+        raise HTTPException(422, "隔离区保留时长须在 0 至 720 小时之间")
+    if value["private_seed_ratio"] < 0 or value["private_seed_ratio"] > 100:
+        raise HTTPException(422, "私种分享率上限须在 0 至 100 之间")
+    if value["private_seed_hours"] < 0 or value["private_seed_hours"] > 8760:
+        raise HTTPException(422, "私种保种时长须在 0 至 8760 小时之间")
     services = value["proxy_services"]
     if (
         value["proxy_mode"] not in {"inherit", "custom", "off"}
@@ -239,4 +317,19 @@ def validated(config, patch):
             for lib in library_dirs
         ):
             raise HTTPException(422, "目录映射的本地路径不能与媒体库或字体目录重叠")
+    plex_mappings = value["plex_path_mappings"]
+    if not isinstance(plex_mappings, list):
+        raise HTTPException(422, "Plex 目录映射需要 remote 和本地绝对目录 local")
+    for m in plex_mappings:
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("remote"), str)
+            or not m["remote"]
+            or not isinstance(m.get("local"), str)
+            or not Path(m["local"]).is_absolute()
+        ):
+            raise HTTPException(422, "Plex 目录映射需要 remote 和本地绝对目录 local")
+        local = Path(m["local"]).resolve()
+        if local == Path(local.anchor):
+            raise HTTPException(422, "Plex 目录映射的本地路径不能为根目录")
     return value
