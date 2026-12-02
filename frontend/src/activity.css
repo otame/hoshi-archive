@@ -1,124 +1,368 @@
-.activity-only {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 38px;
-}
-.pagehead .inline > .activity-only {
-  display: inline-flex;
-}
-.activity-feed {
-  max-width: 940px;
-  margin: 0;
-  padding: 20px 24px 10px;
-  list-style: none;
-  background: var(--surface);
-  backdrop-filter: var(--blur);
-  -webkit-backdrop-filter: var(--blur);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--r-l);
-  box-shadow: var(--shadow);
-}
-.activity-feed li {
-  position: relative;
+/* 日志：左栏是标题与按类别筛选（与设置页同一套两栏骨架），右栏是按天分组的时间线。
+   每类事件一个 iOS 设置式的彩色图标块；作品名放在行尾，可直接跳到下载单。
+   列表保持一层 <ol>（便于读屏和测试），每天的圆角卡片由每行的 ::before 拼出来。 */
+
+/* ---- 类别颜色 ---- */
+.cat-all { --cat: #636366; }
+.cat-download { --cat: #0a84ff; }
+.cat-subtitle { --cat: #bf5af2; }
+.cat-library { --cat: #30b158; }
+.cat-system { --cat: #8e8e93; }
+.cat-attention,
+.needs-attention { --cat: #ff9500; }
+
+.activity-badge {
   display: grid;
-  grid-template-columns: 5rem 11px minmax(0, 1fr);
-  gap: 0 14px;
-  padding-bottom: 20px;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--cat);
 }
-.activity-feed h2 {
-  grid-column: 1 / -1;
-  margin: 14px 0 14px;
-  font-size: 14px;
-  letter-spacing: 0.02em;
-  color: var(--accent);
+.activity-badge svg {
+  stroke-width: 2;
 }
-.activity-feed li:first-child h2 {
-  margin-top: 0;
+
+/* ---- 两栏骨架 ---- */
+.activity-page {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 0 56px;
+  align-items: start;
+  margin-top: 20px;
 }
-.activity-feed time {
-  grid-column: 1;
-  font: 400 14px/1.65 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
+.activity-side {
+  position: sticky;
+  top: 88px;
+}
+.activity-side .pagehead {
+  margin: 0;
+}
+.activity-summary {
+  margin: 6px 0 0;
+  font-size: 13px;
   color: var(--muted);
 }
-/* 轨道上的星光节点。 */
-.activity-feed li::after {
-  content: "";
-  grid-column: 2;
-  grid-row: 1;
-  width: 11px;
-  height: 11px;
-  margin-top: 6px;
-  background: var(--surface-solid);
-  border: 2px solid var(--accent-rim);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px var(--accent-soft-solid);
+
+/* ---- 左栏筛选：竖排，选中项像设置页一样浮起一块白底 ---- */
+.activity-filters {
+  display: grid;
+  gap: 2px;
+  margin: 22px 0 18px;
 }
-.activity-feed li.starts-day::after {
-  grid-row: 2;
+.activity-filters button,
+.activity-filters button:hover:not(:disabled) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--body);
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 10px;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: background-color 0.2s, color 0.2s;
+}
+.activity-filters button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--raised) !important;
+}
+.activity-filters button[aria-pressed="true"],
+.activity-filters button[aria-pressed="true"]:hover:not(:disabled) {
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line) !important;
+}
+.activity-filters .activity-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.activity-count {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.activity-filter-attention {
+  position: relative;
+  margin-top: 13px;
+}
+.activity-filter-attention::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 6px;
+  right: 6px;
+  height: 0.5px;
+  background: var(--group-line);
+}
+.activity-refresh,
+.activity-refresh:hover:not(:disabled) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--ctl-h, 34px);
+  padding: 0 16px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--raised) !important;
+  border: 0 !important;
+  border-radius: 999px;
+  box-shadow: none !important;
+}
+
+/* ---- 右栏时间线 ---- */
+.activity-feed {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.activity-feed li {
+  --day-head: 46px;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: 44px 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 14px;
+  padding: 12px 18px;
 }
 .activity-feed li::before {
   content: "";
   position: absolute;
-  left: calc(5rem + 14px + 5px);
-  top: 20px;
-  bottom: -3px;
-  width: 1px;
-  background: var(--line-strong);
+  inset: 0;
+  z-index: -1;
+  background: var(--surface);
 }
 .activity-feed li.starts-day::before {
-  top: auto;
-  height: calc(100% - 66px);
-}
-.activity-feed li:first-child.starts-day::before {
-  height: calc(100% - 52px);
+  top: var(--day-head);
+  border-radius: 14px 14px 0 0;
 }
 .activity-feed li:last-child::before,
 .activity-feed li:has(+ .starts-day)::before {
-  display: none;
+  border-bottom-left-radius: 14px;
+  border-bottom-right-radius: 14px;
+}
+/* 分隔线从图标块开始，时间列外露 */
+.activity-feed li:not(.starts-day)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(18px + 44px + 14px);
+  right: 0;
+  height: 0.5px;
+  background: var(--group-line);
+}
+.activity-feed li.starts-day:not(:first-child) {
+  margin-top: 30px;
+}
+.activity-feed h2 {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  box-sizing: border-box;
+  height: var(--day-head);
+  margin: -12px -18px 12px;
+  padding: 0 2px 12px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.activity-feed h2 small {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.activity-feed li > :not(h2) {
+  grid-row: 1;
+}
+.activity-feed li.starts-day > :not(h2) {
+  grid-row: 2;
+}
+.activity-feed time {
+  grid-column: 1;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.activity-feed li > .activity-badge {
+  grid-column: 2;
 }
 .activity-entry {
   grid-column: 3;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .activity-feed strong {
-  margin-right: 10px;
-}
-.activity-feed a {
-  color: var(--accent);
-  text-decoration: none;
-}
-.activity-feed a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--ink);
 }
 .activity-feed p {
-  font-size: 14px;
+  margin: 1px 0 0;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--muted);
-  overflow-wrap: anywhere;
 }
 .activity-feed .needs-attention strong {
   color: var(--warn);
 }
-.activity-feed .needs-attention::after {
-  background: var(--warn);
-  border-color: var(--warn);
-  box-shadow: 0 0 0 3px var(--warn-soft);
+.activity-work {
+  grid-column: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 260px;
+  font-size: 14px;
+  color: var(--body);
+}
+a.activity-work {
+  margin-right: -8px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 999px;
+  text-decoration: none;
+  transition: background-color 0.2s, color 0.2s;
+}
+.activity-work > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.activity-work svg {
+  display: block;
+  flex: none;
+  color: var(--muted);
+}
+a.activity-work:hover {
+  color: var(--ink);
+  background: var(--raised);
+}
+.activity-main .pager {
+  justify-content: center;
+  margin-top: 20px;
+}
+.activity-main > .notice:empty {
+  display: none;
+}
+
+/* ---- 窄屏：筛选改成横向滑动的胶囊，时间线行内换行 ---- */
+@media (max-width: 899px) {
+  .activity-page {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 0;
+  }
+  .activity-side {
+    position: relative;
+    top: auto;
+  }
+  .activity-refresh,
+  .activity-refresh:hover:not(:disabled) {
+    position: absolute;
+    top: 4px;
+    right: 0;
+  }
+  .activity-filters {
+    display: flex;
+    gap: 6px;
+    margin: 16px -16px 22px;
+    padding: 0 16px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .activity-filters::-webkit-scrollbar {
+    display: none;
+  }
+  .activity-filters button,
+  .activity-filters button:hover:not(:disabled) {
+    flex: none;
+    width: auto;
+    gap: 7px;
+    min-height: 36px;
+    padding: 0 12px 0 5px;
+    border-radius: 999px;
+    background: var(--raised) !important;
+  }
+  .activity-filters button[aria-pressed="true"],
+  .activity-filters button[aria-pressed="true"]:hover:not(:disabled) {
+    color: var(--sel-ink);
+    background: var(--sel-bg) !important;
+    box-shadow: none !important;
+  }
+  .activity-filters button[aria-pressed="true"] .activity-count {
+    color: inherit;
+    opacity: 0.7;
+  }
+  .activity-filters .activity-badge {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+  }
+  .activity-count {
+    margin-left: 0;
+  }
+  .activity-filter-attention {
+    margin-top: 0;
+  }
+  .activity-filter-attention::before {
+    display: none;
+  }
 }
 @media (max-width: 620px) {
-  .activity-feed {
-    padding: 16px 14px 6px;
-  }
   .activity-feed li {
-    grid-template-columns: 4rem 11px minmax(0, 1fr);
-    gap: 0 10px;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 0 12px;
+    padding: 12px 14px;
+  }
+  .activity-feed li:not(.starts-day)::after {
+    left: calc(14px + 30px + 12px);
+  }
+  .activity-feed h2 {
+    margin: -12px -14px 12px;
+  }
+  .activity-feed li > .activity-badge {
+    grid-column: 1;
+  }
+  .activity-entry {
+    grid-column: 2;
   }
   .activity-feed time {
+    grid-column: 3;
+    line-height: 21px;
+  }
+  .activity-work,
+  a.activity-work {
+    grid-column: 2 / -1;
+    grid-row: 2 !important;
+    justify-self: start;
+    max-width: 100%;
+    margin: 6px 0 0 -8px;
+    padding: 3px 8px;
     font-size: 13px;
   }
-  .activity-feed li::before {
-    left: calc(4rem + 10px + 5px);
+  .activity-feed li.starts-day > .activity-work {
+    grid-row: 3 !important;
   }
 }

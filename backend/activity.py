@@ -38,6 +38,24 @@ LABELS = {
     "catalog_error": "海报墙更新失败",
 }
 
+# 日志页按类别配色和筛选；没列出的动作归入「系统」
+CATEGORIES = {
+    "download": {
+        "created", "cancelled", "paused", "active", "deleted",
+        "transfer", "retry", "reconcile", "issue",
+    },
+    "subtitle": {
+        "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",
+        "subtitle_preview", "subtitle_confirm", "subtitle_error",
+    },
+    "library": {"progress", "cleanup", "source_cleanup", "map", "plex_sync", "plex_error"},
+}
+
+
+def category(action):
+    return next((name for name, actions in CATEGORIES.items() if action in actions), "system")
+
+
 TRANSFER_STATES = {
     "queued": "等待提交",
     "submitting": "正在提交",
@@ -94,6 +112,7 @@ def event(row):
         "id": row["seq"],
         "time": row["time"],
         "label": text["label"],
+        "category": category(row["action"]),
         "detail": text["message"],
         "title": row["title"],
         "collection_id": row["collection_id"] if row["state"] != "deleted" else None,

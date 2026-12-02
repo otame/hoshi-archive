@@ -539,47 +539,13 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
   background: var(--raised) !important; border: 0 !important; box-shadow: none !important; border-radius: 999px;
 }
 
-/* ======================================================================
-   日志：单个分组列表，日期做小节标题，时间靠右
-   ====================================================================== */
-.activity-feed {
-  max-width: 820px; padding: 0; background: var(--surface); border: 0; border-radius: 14px; box-shadow: none;
-  backdrop-filter: none; -webkit-backdrop-filter: none; overflow: hidden;
-}
-.activity-feed li { grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; padding: 12px 20px; }
-.activity-feed li::before, .activity-feed li::after { display: none; }
-.activity-feed li + li:not(.starts-day) { border-top: .5px solid var(--group-line); }
-.activity-feed li + li:not(.starts-day)::before { display: none; }
-.activity-feed h2 {
-  margin: -12px -20px 12px; padding: 18px 20px 8px; font-size: 13px; font-weight: 600; letter-spacing: 0;
-  color: var(--muted); background: var(--bg); border-bottom: .5px solid var(--group-line);
-}
-.activity-feed li:first-child h2 { margin-top: -12px; padding-top: 4px; }
-.activity-feed li.starts-day:not(:first-child) h2 { padding-top: 24px; }
-.activity-feed time { grid-column: 2; grid-row: auto; font-size: 13px; line-height: 1.6; color: var(--muted); }
-.activity-feed li.starts-day time { grid-row: 2; }
-.activity-entry { grid-column: 1; grid-row: auto; }
-.activity-feed li.starts-day .activity-entry { grid-row: 2; }
-.activity-feed strong { font-weight: 600; margin-right: 8px; }
-.activity-feed a { color: var(--body); font-weight: 500; }
-.activity-feed a:hover { color: var(--ink); }
-.activity-feed p { font-size: 13px; margin-top: 1px; }
-.activity-feed .needs-attention strong { color: var(--warn); }
-.activity-feed .needs-attention strong::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 7px 1px 0; border-radius: 50%; background: var(--warn); }
-/* 「只看待处理」做成开关式胶囊，刷新做成灰色胶囊 */
-.activity-only {
-  min-height: var(--ctl-h); padding: 0 14px; gap: 8px; border-radius: 999px; background: var(--raised);
-  font-size: 13.5px; font-weight: 500; color: var(--body); cursor: pointer; transition: background-color .2s, color .2s;
-}
-.activity-only:has(input:checked) { background: var(--sel-bg); color: var(--sel-ink); }
-.activity-only input { margin: 0; }
+/* 页头右侧的灰色胶囊按钮（日志页的「刷新日志」等） */
 .pagehead .inline button:not(.primary) {
   min-height: var(--ctl-h); padding: 0 16px; font-size: 13.5px; font-weight: 500; color: var(--ink); gap: 6px;
   background: var(--raised) !important; border: 0 !important; box-shadow: none !important; border-radius: 999px;
 }
 .pagehead .inline { gap: 8px; }
 
-.activity-feed li:not(.starts-day) time, .activity-feed li:not(.starts-day) .activity-entry { grid-row: 1; }
 
 /* ======================================================================
    「更多」菜单：桌面也显示在搜索框右边，放配色、数据来源和退出登录
@@ -655,3 +621,17 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
   background: var(--sel-bg) !important; color: var(--sel-ink) !important; border-color: transparent !important; box-shadow: none !important; font-weight: 600;
 }
 .wall-filters .wall-seasons button, .wall-filters button[aria-pressed] { border: 0 !important; box-shadow: none !important; background: var(--raised); border-radius: 7px; }
+
+/* 手机底部标签栏：四个标签同一字号与间距，只用颜色区分选中（之前选中项字号变小、底下多一块灰底） */
+@media (max-width: 760px) {
+  .sidebar nav a,
+  .sidebar nav a.selected,
+  .sidebar nav a:hover,
+  .sidebar nav a.selected:hover {
+    flex-direction: column; justify-content: center; gap: 3px; min-height: 0; padding: 0;
+    font-size: 10.5px; font-weight: 500; color: var(--muted); background: transparent !important; border-radius: 0;
+  }
+  .sidebar nav a svg { display: block; width: 24px; height: 24px; color: currentColor; opacity: 1; }
+  .sidebar nav a.selected, .sidebar nav a.selected:hover { color: var(--ink); font-weight: 600; }
+  .sidebar nav a.selected svg { color: currentColor; }
+}
