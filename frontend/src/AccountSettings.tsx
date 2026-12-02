@@ -36,35 +36,67 @@ export default function AccountSettings({ enabled }: { enabled: boolean }) {
 
   return (
     <section className="panel settings-panel">
-      <h2>账户管理</h2>
+      <header className="settings-head">
+        <div>
+          <h2>登录凭据</h2>
+          <small>
+            {enabled
+              ? "修改密码后，其他浏览器需要重新登录。"
+              : "当前启用了本机免登录访问。"}
+          </small>
+        </div>
+      </header>
       {enabled ? (
-        <>
-          <p className="muted">修改密码后，其他浏览器需要重新登录。</p>
-          <form className="account-form" onSubmit={changePassword} onChange={() => {
+        <form
+          className="account-form"
+          onSubmit={changePassword}
+          onChange={() => {
             setSaved(false);
             setError("");
-          }}>
-            <label className="settings-field">登录账户
-              <input name="username" autoComplete="username" value="admin" readOnly />
-            </label>
-            <label className="settings-field">当前密码
-              <input type="password" name="current_password" autoComplete="current-password" required />
-            </label>
-            <label className="settings-field">新密码
-              <input type="password" name="new_password" aria-describedby="new-password-hint" autoComplete="new-password" required />
-            </label>
-            <small id="new-password-hint">8 至 128 个字符</small>
-            <label className="settings-field">确认新密码
-              <input type="password" name="confirm_password" autoComplete="new-password" required />
-            </label>
-            {error && <span role="alert" className="probe-failed">{error}</span>}
-            {saved && <span role="status" className="probe-ok">登录密码已修改。</span>}
+          }}
+        >
+          <input
+            className="sr-only"
+            autoComplete="username"
+            value="admin"
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+          />
+          <div className="settings-fields">
+            <div className="settings-field">
+              <label htmlFor="account-current-password">当前密码</label>
+              <div className="settings-entry">
+                <input id="account-current-password" type="password" name="current_password" autoComplete="current-password" required />
+              </div>
+            </div>
+            <div className="settings-field">
+              <label htmlFor="account-new-password">新密码</label>
+              <div className="settings-entry">
+                <input id="account-new-password" type="password" name="new_password" aria-describedby="new-password-hint" autoComplete="new-password" required />
+              </div>
+              <small id="new-password-hint" className="account-hint">8 至 128 个字符</small>
+            </div>
+            <div className="settings-field">
+              <label htmlFor="account-confirm-password">确认新密码</label>
+              <div className="settings-entry">
+                <input id="account-confirm-password" type="password" name="confirm_password" autoComplete="new-password" required />
+              </div>
+            </div>
+          </div>
+          <div className="settings-test">
             <button type="submit" className="primary" disabled={busy}>
               {busy ? "正在修改…" : "修改登录密码"}
             </button>
-          </form>
-        </>
-      ) : <p>当前启用了本机免登录访问。可在容器环境中设置 ANIMEBD_ADMIN_PASSWORD 并重启以启用管理员登录。</p>}
+            {error && <span role="alert" className="probe-failed">{error}</span>}
+            {saved && <span role="status" className="probe-ok">登录密码已修改。</span>}
+          </div>
+        </form>
+      ) : (
+        <div className="settings-panel-copy">
+          <p>可在容器环境中设置 ANIMEBD_ADMIN_PASSWORD 并重启以启用管理员登录。</p>
+        </div>
+      )}
     </section>
   );
 }

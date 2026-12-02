@@ -1389,13 +1389,13 @@ th {
   .topbar-brand {
     display: block;
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
   }
   .topbar-brand img {
     display: block;
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
     filter: drop-shadow(0 2px 6px rgba(68, 152, 255, 0.35));
   }
   .topmenu {

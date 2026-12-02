@@ -248,6 +248,14 @@ export function Wall() {
     Math.max(1, Number(safeSessionGet("wall-v3-page")) || 1),
   );
   const [showFilters, setShowFilters] = useState(false);
+  const filterPanel = useRef<HTMLElement>(null);
+  const filterToggle = useRef<HTMLButtonElement>(null);
+  const sheetDrag = useRef<{
+    y: number;
+    time: number;
+    active: boolean;
+  } | null>(null);
+  const [dragOffset, setDragOffset] = useState(0);
   // 氛围背景：取当前（或悬停中）海报的颜色铺在页面顶部，两层交叉淡入。
   const [ambient, setAmbient] = useState<{ src: string; id: number }[]>([]);
   const showAmbient = (src?: string) =>
@@ -307,6 +315,19 @@ export function Wall() {
       : "";
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
+  const filterKey = JSON.stringify(filters) + "|" + pageSize;
+  const [settled, setSettled] = useState<{ key: string; data: Data } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (data && (data.items?.length || data.status === "ready")) {
+      setSettled({ key: filterKey, data });
+    }
+  }, [data, filterKey]);
+  const activeData =
+    data ?? (!error && settled?.key === filterKey ? settled.data : undefined);
+  const paging = !data && !error && Boolean(activeData);
+  const totalPages = activeData?.complete ? activeData.total_pages : 0;
   useEffect(() => {
     safeSessionSet("wall-v3-filter", JSON.stringify(filters));
     safeSessionSet("wall-v3-page", String(page));
@@ -320,13 +341,81 @@ export function Wall() {
     }
   }, [data]);
   useEffect(() => {
-    if (!showFilters) return;
-    const close = (event: KeyboardEvent) => {
+    if (!showFilters) {
+      setDragOffset(0);
+      sheetDrag.current = null;
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setShowFilters(false);
     };
-    addEventListener("keydown", close);
-    return () => removeEventListener("keydown", close);
+    const onOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (
+        filterPanel.current?.contains(target) ||
+        filterToggle.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowFilters(false);
+    };
+    addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onOutside);
+    return () => {
+      removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onOutside);
+    };
   }, [showFilters]);
+  function onSheetTouchStart(event: React.TouchEvent<HTMLElement>) {
+    if (window.innerWidth > 760 || event.touches.length !== 1) return;
+    const panel = filterPanel.current;
+    if (!panel) return;
+    const target = event.target as HTMLElement | null;
+    const inHeader = Boolean(
+      target?.closest(".wall-filters-handle, .wall-filters-head"),
+    );
+    if (!inHeader && panel.scrollTop > 0) return;
+    sheetDrag.current = {
+      y: event.touches[0].clientY,
+      time: performance.now(),
+      active: false,
+    };
+  }
+  function onSheetTouchMove(event: React.TouchEvent<HTMLElement>) {
+    const drag = sheetDrag.current;
+    if (!drag || event.touches.length !== 1) return;
+    const delta = event.touches[0].clientY - drag.y;
+    if (delta <= 0) {
+      if (drag.active) setDragOffset(0);
+      return;
+    }
+    const panel = filterPanel.current;
+    if (!drag.active && panel && panel.scrollTop > 0) {
+      sheetDrag.current = null;
+      return;
+    }
+    if (delta > 6) {
+      drag.active = true;
+      setDragOffset(delta);
+    }
+  }
+  function onSheetTouchEnd() {
+    const drag = sheetDrag.current;
+    sheetDrag.current = null;
+    if (!drag || !drag.active) {
+      setDragOffset(0);
+      return;
+    }
+    const elapsed = Math.max(1, performance.now() - drag.time);
+    const velocity = dragOffset / elapsed;
+    if (dragOffset > 64 || (dragOffset > 28 && velocity > 0.45)) {
+      setDragOffset(0);
+      setShowFilters(false);
+    } else {
+      setDragOffset(0);
+    }
+  }
   function update(change: Partial<Filters>) {
     setFilters((old) => ({ ...old, ...change }));
     setPage(1);
@@ -381,14 +470,16 @@ export function Wall() {
     ]);
   if (filters.votes_min)
     narrowed.push([`评分人数 ≥ ${filters.votes_min}`, restore("votes_min")]);
-  const preview = !data?.items?.length && !!data?.preview_items?.length;
-  const cards: Data[] = preview ? data!.preview_items : data?.items || [];
+  const preview = !activeData?.items?.length && !!activeData?.preview_items?.length;
+  const cards: Data[] = preview ? activeData!.preview_items : activeData?.items || [];
   const firstPoster = cards[0]?.poster;
   useEffect(() => {
     showAmbient(firstPoster);
   }, [firstPoster]);
   const waiting =
-    !error && !cards.length && (!data || data.syncing || data.status === "syncing");
+    !error &&
+    !cards.length &&
+    (!activeData || activeData.syncing || activeData.status === "syncing");
   return (
     <section className="wall-view">
       <div className="wall-ambient" aria-hidden="true">
@@ -463,11 +554,12 @@ export function Wall() {
             </select>
           </label>
           <button
+            ref={filterToggle}
             type="button"
             className="wall-filter-toggle"
             aria-expanded={showFilters}
             aria-controls="wall-filters"
-            onClick={() => setShowFilters(!showFilters)}
+            onClick={() => setShowFilters((open) => !open)}
           >
             <Icon name="filter" size={16} />
             筛选条件
@@ -527,7 +619,11 @@ export function Wall() {
               </button>
             )}
           </div>
-          <div className="posters wall-posters" ref={grid} aria-busy={waiting}>
+          <div
+            className={"posters wall-posters" + (paging ? " is-paging" : "")}
+            ref={grid}
+            aria-busy={waiting || paging}
+          >
             {cards.map((subject) => {
               const date: string = subject.date || "";
               return (
@@ -606,21 +702,21 @@ export function Wall() {
               ))}
           </div>
           {waiting && <p className="sr-only">正在读取年度目录…</p>}
-          {data?.status === "ready" && !cards.length && (
+          {activeData?.status === "ready" && !cards.length && (
             <Empty>
-              {filters.downloaded !== "all" && data.plex?.state !== "ready"
-                ? (data.plex?.message || "正在读取 Plex 媒体库")
+              {filters.downloaded !== "all" && activeData.plex?.state !== "ready"
+                ? (activeData.plex?.message || "正在读取 Plex 媒体库")
                 : "当前筛选范围内没有作品。"}
               <button onClick={() => update(defaults)}>重置筛选</button>
             </Empty>
           )}
-          {data?.complete && data.total_pages > 1 && (
+          {totalPages > 1 && (
             <Pagination
-              count={data.total_pages}
-              current={data.page}
+              count={totalPages}
+              current={data?.complete ? data.page : page}
               select={(n) => {
                 setPage(n);
-                window.scrollTo(0, 0);
+                if (window.scrollY > 0) window.scrollTo(0, 0);
               }}
             />
           )}
@@ -629,15 +725,50 @@ export function Wall() {
           <div className="wall-veil" onClick={() => setShowFilters(false)} />
         )}
         <aside
+          ref={filterPanel}
           id="wall-filters"
-          className={"wall-filters" + (showFilters ? " is-open" : "")}
+          className={
+            "wall-filters" +
+            (showFilters ? " is-open" : "") +
+            (dragOffset > 0 ? " is-dragging" : "")
+          }
+          style={
+            dragOffset > 0
+              ? { transform: `translateY(${dragOffset}px)` }
+              : undefined
+          }
           aria-label="海报筛选"
+          onTouchStart={onSheetTouchStart}
+          onTouchMove={onSheetTouchMove}
+          onTouchEnd={onSheetTouchEnd}
+          onTouchCancel={onSheetTouchEnd}
         >
+          <div className="wall-filters-handle" aria-hidden="true">
+            <span />
+          </div>
           <div className="wall-filters-head">
-            <h2>筛选条件</h2>
-            <button className="textbtn" onClick={() => update(defaults)}>
-              重置筛选
-            </button>
+            <h2>
+              筛选条件
+              {activeData?.complete && (
+                <small className="wall-filters-total">
+                  {" "}
+                  · {activeData.total} 部
+                </small>
+              )}
+            </h2>
+            <div className="wall-filters-actions">
+              <button className="textbtn" onClick={() => update(defaults)}>
+                重置筛选
+              </button>
+              <button
+                type="button"
+                className="quiet icon-btn wall-filters-close"
+                aria-label="收起筛选"
+                onClick={() => setShowFilters(false)}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </div>
           </div>
           <label className="wall-field">
             年份
@@ -740,15 +871,15 @@ export function Wall() {
             <select aria-label="Plex 下载状态" value={filters.downloaded}
               onChange={e => update({ downloaded: e.target.value })}>
               <option value="all">全部</option>
-              <option value="yes" disabled={data?.plex?.state !== "ready"}>已下载</option>
-              <option value="no" disabled={data?.plex?.state !== "ready"}>未下载</option>
+              <option value="yes" disabled={activeData?.plex?.state !== "ready"}>已下载</option>
+              <option value="no" disabled={activeData?.plex?.state !== "ready"}>未下载</option>
             </select>
           </label>
-          {data?.plex?.state === "unconfigured" && (
+          {activeData?.plex?.state === "unconfigured" && (
             <a className="plex-configure" href="#/settings?section=plex">连接 Plex 媒体服务器</a>
           )}
-          {data?.plex && ["error", "syncing"].includes(data.plex.state) && (
-            <div className="plex-filter-message" role="status">{data.plex.message}</div>
+          {activeData?.plex && ["error", "syncing"].includes(activeData.plex.state) && (
+            <div className="plex-filter-message" role="status">{activeData.plex.message}</div>
           )}
           <div className="wall-scores">
             {(
@@ -773,22 +904,14 @@ export function Wall() {
               </label>
             ))}
           </div>
-          {data?.updated_at && (
+          {activeData?.updated_at && (
             <div className="footnote wall-updated">
               Bangumi 目录更新于{" "}
-              {new Date(data.updated_at).toLocaleString("zh-CN", {
+              {new Date(activeData.updated_at).toLocaleString("zh-CN", {
                 hour12: false,
               })}
             </div>
           )}
-          <button
-            type="button"
-            className="primary wall-filters-done"
-            onClick={() => setShowFilters(false)}
-          >
-            查看结果
-            {data?.complete && "（" + data.total + " 部）"}
-          </button>
         </aside>
       </div>
     </section>
