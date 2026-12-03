@@ -313,6 +313,10 @@ def test_settings_phase1_validation_and_mask_feed_url(tmp_path):
         ("[星空字幕组] 潮汐电台 第10话 [1080p][简中内嵌].mp4", 10, 1, False),
         ("[千夏字幕组][潮汐电台][第11话v2][1080p_HEVC][简繁内封].mkv", 11, 2, False),
         ("[喵萌奶茶屋] 潮汐电台 S01E12 [WEB-DL 1080p DDP5.1 H.265 AAC2.0].mkv", 12, 1, False),
+        # Season episode followed by the running number since season 1.
+        ("【豌豆字幕组】[药屋少女的呢喃（药师少女的独语）/ Kusuriya no Hitorigoto S3][09(57)][简体][1080P][MP4]", 9, 1, False),
+        ("[豌豆字幕组][潮汐电台][10v2(22)][简体][1080P].mp4", 10, 2, False),
+        ("[豌豆字幕组][潮汐电台]【11（23）】[简体][1080P].mp4", 11, 1, False),
         # P1-3 BD regression counterexamples: audio channel / fps tags, SP01+Recap, integer ep+Recap.
         ("[Group] Show - 05 [1080p][5.1].mkv", 5, 1, False),
         ("[Group] Show - 05 [1080p][2.0].mkv", 5, 1, False),
@@ -339,6 +343,27 @@ def test_episode_parser_web_fansub_v2_decimal_and_recap(title, exp_ep, exp_rev, 
     else:
         assert ev.numbers == (exp_ep,)
         assert ev.revision == exp_rev
+
+
+def test_running_episode_number_in_parentheses_maps_to_the_season_episode():
+    col = {
+        "id": "c1",
+        "work": {"kind": "tv", "title": "药屋少女的呢喃", "original_title": "薬屋のひとりごと"},
+        "target_mode": "dynamic",
+        "targets": [{"key": f"S03E{n:02d}", "season": 3, "episode": n} for n in range(1, 25)],
+    }
+    item = {
+        "guid": "g1",
+        "title": "【豌豆字幕组】[药屋少女的呢喃（药师少女的独语）/ Kusuriya no Hitorigoto S3][09(57)][简体][1080P][MP4]",
+        "infohash": "1" * 40,
+        "group": "豌豆字幕组",
+    }
+    result = rules.evaluate_item(item, {"rules": {}}, col)
+    assert result["verdict"] == "submit"
+    assert result["parsed"]["target_key"] == "S03E09"
+    # Neither number of a reversed pair or a range with a running number is guessed.
+    for label in ("[57(09)]", "[09(57)-10]"):
+        assert episode_evidence(f"[Grp][潮汐电台]{label}[1080P]").numbers == ()
 
 
 def test_skip_specials_toggle_controls_recap_while_blocking_decimals():

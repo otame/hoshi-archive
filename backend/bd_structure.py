@@ -270,7 +270,10 @@ _continuation = re.compile(
 _tagged = re.compile(
     rf"(?<![^\W_])(?:ep(?:isode)?|e|\#)[ ._-]*(?P<ep>\d{{1,3}})(?:v(?P<ep_rev>\d{{1,2}}))?(?![^\W_]|\.\d)"
     rf"|第\s*(?P<cjk>{NUMERAL})\s*[集話话回](?:\s*v(?P<cjk_rev>\d{{1,2}}))?"
-    r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v(?P<bracket_rev>\d{1,2}))?(?:\s*[-–~～]\s*(?P<last>\d{1,3})(?:v(?P<last_rev>\d{1,2}))?)?(?:\s*(?:end|fin|完))?\s*[\]】]"
+    # "[09(57)]": the season's episode with the running number since season 1.
+    r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v(?P<bracket_rev>\d{1,2}))?"
+    r"(?:\s*\(\s*(?P<absolute>\d{1,4})\s*\)(?:v(?P<absolute_rev>\d{1,2}))?)?"
+    r"(?:\s*[-–~～]\s*(?P<last>\d{1,3})(?:v(?P<last_rev>\d{1,2}))?)?(?:\s*(?:end|fin|完))?\s*[\]】]"
     r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v(?P<bare_rev>\d{1,2}))?(?=$|[ _\[(【]|\.(?!\d))",
     re.IGNORECASE,
 )
@@ -498,7 +501,11 @@ def episode_evidence(
                 matches.pop(0)
         if len(matches) > 1:
             # [Group][86][01]: a bracketed number can be the title itself.
-            titles = [m for m in matches[:-1] if m["bracket"] and not m["last"]]
+            titles = [
+                m
+                for m in matches[:-1]
+                if m["bracket"] and not m["last"] and not m["absolute"]
+            ]
             if len(titles) == len(matches) - 1 and all(
                 fold_title(m["bracket"]) in aliases for m in titles
             ):
@@ -510,11 +517,16 @@ def episode_evidence(
             first = number(
                 next(match[k] for k in ("ep", "cjk", "bracket", "bare") if match[k])
             )
+            if match["absolute"] and (match["last"] or int(match["absolute"]) < first):
+                # Only "[episode(running number)]" is understood; never guess
+                # which number of "[57(09)]" or a range like "[09(57)-10]" is meant.
+                return EpisodeEvidence()
             last = int(match["last"] or first)
             revision = _parse_rev(
                 match["ep_rev"],
                 match["cjk_rev"],
                 match["bracket_rev"],
+                match["absolute_rev"],
                 match["last_rev"],
                 match["bare_rev"],
             )
