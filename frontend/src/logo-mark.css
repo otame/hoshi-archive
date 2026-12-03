@@ -1,0 +1,198 @@
+/* 动态 Logo：尺寸、滤镜与位移由使用处的类名决定（.brand-mark / .hoshi-login-mark 等） */
+
+.logo-mark {
+  --lm-c-mid: #c8f8ff;
+  --lm-c-edge: #5cdcff;
+  --lm-v-mid: #e2d6ff;
+  --lm-v-edge: #9c8cff;
+  --lm-p-mid: #ffe0f4;
+  --lm-p-edge: #ff8edb;
+  position: relative;
+  display: block;
+  flex: none;
+}
+/* 浅底上淡彩星点几乎看不见，换成更饱和的同色系 */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .logo-mark {
+    --lm-c-mid: #7fdcff;
+    --lm-c-edge: #1d9fe8;
+    --lm-v-mid: #b6a6ff;
+    --lm-v-edge: #6a56f0;
+    --lm-p-mid: #ffa8de;
+    --lm-p-edge: #e04fb4;
+  }
+}
+:root[data-theme="light"] .logo-mark {
+  --lm-c-mid: #7fdcff;
+  --lm-c-edge: #1d9fe8;
+  --lm-v-mid: #b6a6ff;
+  --lm-v-edge: #6a56f0;
+  --lm-p-mid: #ffa8de;
+  --lm-p-edge: #e04fb4;
+}
+.logo-mark > img,
+.logo-mark > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+/* 完整的原版 logo，只在减少动态效果时显示 */
+.logo-mark > .logo-mark-still {
+  display: none;
+}
+
+/* SVG 子元素的 CSS 变换都以各自局部坐标原点为中心 */
+.logo-mark .lm-anim {
+  transform-box: view-box;
+  transform-origin: 0 0;
+  animation-delay: var(--lm-delay, 0s);
+  animation-iteration-count: infinite;
+}
+
+/* 星环环绕：外层旋转、内层等速反转，两者同周期同延迟才能抵消 */
+.logo-mark .lm-spin {
+  animation-name: lm-spin;
+  animation-duration: var(--lm-orbit, 12s);
+  animation-timing-function: linear;
+}
+.logo-mark .lm-counter {
+  animation-name: lm-counter;
+  animation-duration: var(--lm-orbit, 12s);
+  animation-timing-function: linear;
+}
+/* 前后两层交接都发生在椭圆两端（盘外），此时星点最慢，交叉淡入淡出看不出接缝 */
+.logo-mark .lm-front {
+  animation-name: lm-front;
+  animation-duration: var(--lm-orbit, 12s);
+  animation-timing-function: linear;
+}
+.logo-mark .lm-back {
+  animation-name: lm-back;
+  animation-duration: var(--lm-orbit, 12s);
+  animation-timing-function: linear;
+}
+/* 主星：转角 = 8° - 360°×进度。离开原位后一直压在新长出的星轨上，碰到盘的上缘
+   （15.5%–20%）才转到盘后；从盘左缘绕出来时（37%–42.5%）回到盘前，所以到左端已在飘带之上。
+   缩放按透视：原位 1，盘后正中（27.2%）0.74，左端（52.2%）1，盘前正中（77.2%）1.1。
+   三条动画的缩放完全一致。 */
+.logo-mark .lm-hero-front,
+.logo-mark .lm-hero-back,
+.logo-mark .lm-hero-ghost {
+  animation-duration: var(--lm-orbit, 18s);
+  animation-timing-function: linear;
+}
+.logo-mark .lm-hero-front { animation-name: lm-hero-front; }
+.logo-mark .lm-hero-back { animation-name: lm-hero-back; }
+.logo-mark .lm-hero-ghost { animation-name: lm-hero-ghost; }
+@keyframes lm-hero-front {
+  0% { opacity: 1; transform: scale(1); }
+  15.5% { opacity: 1; transform: scale(0.85); }
+  20% { opacity: 0; transform: scale(0.81); }
+  27.2% { transform: scale(0.74); }
+  37% { opacity: 0; transform: scale(0.84); }
+  42.5% { opacity: 1; transform: scale(0.9); }
+  52.2% { transform: scale(1); }
+  77.2% { transform: scale(1.1); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes lm-hero-back {
+  0% { opacity: 0; transform: scale(1); }
+  15.5% { opacity: 0; transform: scale(0.85); }
+  20% { opacity: 1; transform: scale(0.81); }
+  27.2% { transform: scale(0.74); }
+  37% { opacity: 1; transform: scale(0.84); }
+  42.5% { opacity: 0; transform: scale(0.9); }
+  52.2% { transform: scale(1); }
+  77.2% { transform: scale(1.1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+/* 隔着玻璃盘看到的淡影，与盘后那层同步 */
+@keyframes lm-hero-ghost {
+  0% { opacity: 0; transform: scale(1); }
+  15.5% { opacity: 0; transform: scale(0.85); }
+  20% { opacity: 0.32; transform: scale(0.81); }
+  27.2% { transform: scale(0.74); }
+  37% { opacity: 0.32; transform: scale(0.84); }
+  42.5% { opacity: 0; transform: scale(0.9); }
+  52.2% { transform: scale(1); }
+  77.2% { transform: scale(1.1); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+/* 主星身后长出的星轨：遮罩里那条中心线的虚线跟着主星露出（关键帧由 LogoMark.tsx 按轨道算出），
+   第一圈长完后一直保留 */
+.logo-mark .lm-track-reveal {
+  stroke-dasharray: 1000px 2000px;
+  animation: lm-track-reveal var(--lm-orbit, 18s) linear var(--lm-delay, 0s) 1 forwards;
+}
+/* 隔着玻璃盘看到的那段 */
+.logo-mark .lm-track-ghost {
+  opacity: 0.4;
+}
+@keyframes lm-spin {
+  to { transform: rotate(-360deg); }
+}
+@keyframes lm-counter {
+  to { transform: rotate(360deg); }
+}
+@keyframes lm-front {
+  0% { opacity: 0.5; transform: scale(1); }
+  6% { opacity: 0; transform: scale(0.94); }
+  44% { opacity: 0; transform: scale(0.94); }
+  50% { opacity: 0.5; transform: scale(1); }
+  56% { opacity: 1; transform: scale(1.06); }
+  75% { opacity: 1; transform: scale(1.2); }
+  94% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 0.5; transform: scale(1); }
+}
+@keyframes lm-back {
+  0% { opacity: 0.5; transform: scale(1); }
+  6% { opacity: 1; transform: scale(0.94); }
+  25% { opacity: 0.85; transform: scale(0.74); }
+  44% { opacity: 1; transform: scale(0.94); }
+  50% { opacity: 0.5; transform: scale(1); }
+  56% { opacity: 0; transform: scale(1.06); }
+  94% { opacity: 0; transform: scale(1.06); }
+  100% { opacity: 0.5; transform: scale(1); }
+}
+
+/* 主星与左上小星：呼吸式闪光 */
+.logo-mark .lm-glimmer {
+  animation-name: lm-glimmer;
+  animation-duration: var(--lm-dur, 4.6s);
+  animation-timing-function: ease-in-out;
+}
+@keyframes lm-glimmer {
+  0%, 100% { opacity: 0.12; transform: scale(0.66) rotate(0deg); }
+  48% { opacity: 1; transform: scale(1.06) rotate(10deg); }
+  62% { opacity: 0.7; transform: scale(0.94) rotate(12deg); }
+}
+
+/* 周边星点：大部分时间隐身，偶尔一闪 */
+.logo-mark .lm-spark {
+  animation-name: lm-spark;
+  animation-duration: var(--lm-dur, 4s);
+  animation-timing-function: ease-out;
+  opacity: 0;
+}
+@keyframes lm-spark {
+  0% { opacity: 0; transform: scale(0.2) rotate(-24deg); }
+  14% { opacity: 1; transform: scale(1) rotate(0deg); }
+  32% { opacity: 0; transform: scale(0.3) rotate(24deg); }
+  100% { opacity: 0; transform: scale(0.2) rotate(24deg); }
+}
+
+/* 减少动态效果时只显示原版静止 Logo */
+@media (prefers-reduced-motion: reduce) {
+  .logo-mark > svg,
+  .logo-mark > .logo-mark-base {
+    display: none;
+  }
+  .logo-mark > .logo-mark-still {
+    display: block;
+  }
+}

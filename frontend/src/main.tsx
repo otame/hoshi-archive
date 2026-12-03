@@ -9,6 +9,7 @@ import Settings from "./Settings";
 import Activity from "./Activity";
 import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
+import { LogoMark } from "./LogoMark";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
 import "./quiet.css";
@@ -199,7 +200,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     <div className="workspace-shell">
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
-          <img className="brand-mark" src="/art/logo.svg" alt="" width="44" height="44" />
+          <LogoMark className="brand-mark" />
           <span className="brand-name">
             <b>星轨片库</b>
             <small>HOSHI ARCHIVE</small>
@@ -241,7 +242,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
       <div className="workspace-main">
         <header className={"topbar" + (scrolled ? " is-raised" : "")}>
           <a className="topbar-brand" href="#/wall" aria-label="星轨片库">
-            <img src="/art/logo.svg" alt="" />
+            <LogoMark />
           </a>
           <SearchBar
             key={home ? search : ""}
