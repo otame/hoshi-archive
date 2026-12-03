@@ -148,7 +148,7 @@ def evaluate_item(
         return result("skipped_batch", "已跳过合集或多集范围包")
 
     # 3.5 Reject explicit BD / Remux / disc releases from automated WEB RSS tracking & v2 swaps
-    source_kind = classify_release_source(title)
+    source_kind = classify_release_source(title, explicit_only=True)
     parsed["source_kind"] = source_kind
     if source_kind in {"bd", "disc"}:
         return result(

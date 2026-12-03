@@ -2,24 +2,111 @@
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
 import time
+from collections import defaultdict
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import requests
 from fastapi import APIRouter, Request
 
-from .media.ledger import classify_source_text, summarize_tier
+from .media.ledger import (
+    _CONTAINER_SUBFOLDER_RE,
+    _is_windows_path,
+    classify_source_text,
+    summarize_tier,
+)
+from .settings import known_media_roots
+from .sqlite_schema import add_column_if_missing, migrate_schema
 
 router = APIRouter()
 _lock = threading.Lock()
 _running = set()
+_latest_config_hash: dict[tuple[str, str], str] = {}
+_works_cache_lock = threading.Lock()
+_works_cache: dict[tuple[str, str, float, str], list[dict]] = {}
 _interval = 15 * 60
 _batch = 200
+_meta_batch = 50
 _max_response = 32 * 1024 * 1024
+PLEX_SCHEMA_VERSION = 3
+
+_LOSSLESS_AUDIO_CODECS = frozenset(
+    {
+        "flac",
+        "truehd",
+        "pcm",
+        "alac",
+        "mlp",
+        "wav",
+        "pcm_s16le",
+        "pcm_s24le",
+        "pcm_bluray",
+        "dca-ma",
+        "dtsma",
+        "dts-hd ma",
+        "dts_hd_ma",
+    }
+)
+_BD_LOSSY_AUDIO_CODECS = frozenset({"dca-hra", "dtshra", "dts-hd hra", "dts_hd_hra"})
+_LOSSY_AUDIO_CODECS = frozenset(
+    {"aac", "ac3", "eac3", "opus", "mp3", "vorbis", "mp2", "wma"}
+)
+_PGS_SUB_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle"})
+_BITMAP_SUB_CODECS = frozenset({"vobsub", "dvd_subtitle"})
+_MKV_CONTAINERS = frozenset({"mkv", "matroska"})
+_MP4_CONTAINERS = frozenset({"mp4", "m4v", "mov"})
+_VIDEO_CONTAINERS = frozenset(
+    {
+        "mkv",
+        "matroska",
+        "mp4",
+        "m4v",
+        "mov",
+        "avi",
+        "webm",
+        "ts",
+        "m2ts",
+        "flv",
+        "wmv",
+        "ogm",
+    }
+)
+_VALID_STREAM_TYPES = frozenset({"1", "2", "3"})
+_REASON_PRIORITY = {
+    "plex_section": 0,
+    "tracking_root": 1,
+    "filename_bd": 2,
+    "filename_web": 2,
+    "lossless_audio": 3,
+    "bd_audio": 4,
+    "pgs_subtitle": 5,
+    "bitmap_subtitle": 6,
+    "high_bitrate": 7,
+    "mkv_external_sub": 8,
+    "mp4_hardsub": 9,
+    "mp4_softsub": 10,
+    "mkv_softsub": 11,
+    "lossy_stream_web": 12,
+    "mixed": 50,
+    "unknown": 99,
+}
+_CN_SEASON_DIGITS = {
+    "1": "一",
+    "2": "二",
+    "3": "三",
+    "4": "四",
+    "5": "五",
+    "6": "六",
+    "7": "七",
+    "8": "八",
+    "9": "九",
+    "10": "十",
+}
 
 
 class PlexError(ValueError):
@@ -161,7 +248,8 @@ def _part_available(part):
     )
 
 
-def _accessible_parts(row):
+def _accessible_media_groups(row):
+    """Yield (media_dict, [accessible_part_dicts]) preserving Plex Media version boundaries."""
     media_list = row.get("Media") if isinstance(row, dict) else None
     if not isinstance(media_list, list):
         return
@@ -171,22 +259,524 @@ def _accessible_parts(row):
         parts = media.get("Part")
         if not isinstance(parts, list):
             continue
+        avail = [part for part in parts if _part_available(part)]
+        if avail:
+            yield media, avail
+
+
+def _accessible_media_parts(row):
+    for media, parts in _accessible_media_groups(row):
         for part in parts:
-            if _part_available(part):
-                yield part
+            yield media, part
+
+
+def _accessible_parts(row):
+    for _, part in _accessible_media_parts(row):
+        yield part
 
 
 def _available(row):
     return any(True for _ in _accessible_parts(row))
 
 
-def _item_source_tier(row, *, roots=()):
-    tiers = []
-    for part in _accessible_parts(row):
-        raw_file = part.get("file")
-        if isinstance(raw_file, str) and raw_file.strip():
-            tiers.append(classify_source_text(raw_file, roots=roots))
-    return summarize_tier(tiers) or "unknown"
+def canonical_path(path_str: str) -> str:
+    """Normalize slashes cleanly; fold case ONLY on Windows drive/UNC paths (preserve POSIX case)."""
+    raw = str(path_str or "").strip()
+    if not raw:
+        return ""
+    norm = raw.replace("\\", "/")
+    is_unc = norm.startswith("//")
+    if is_unc:
+        norm = "//" + re.sub(r"/+", "/", norm[2:])
+    else:
+        norm = re.sub(r"/+", "/", norm)
+    if len(norm) > 1 and not (len(norm) == 3 and norm[1:3] == ":/"):
+        norm = norm.rstrip("/")
+    return norm.casefold() if _is_windows_path(norm) else norm
+
+
+def path_under_prefix(path_str: str, prefix_str: str) -> bool:
+    """OS-aware prefix match: case-sensitive for POSIX, case-insensitive for Windows."""
+    canon_path = canonical_path(path_str)
+    canon_prefix = canonical_path(prefix_str)
+    if not canon_path or not canon_prefix:
+        return False
+    if _is_windows_path(canon_path) != _is_windows_path(canon_prefix):
+        return False
+    if canon_prefix == "/":
+        return canon_path.startswith("/")
+    return canon_path == canon_prefix or canon_path.startswith(canon_prefix + "/")
+
+
+def _path_parent(canon_path: str) -> str:
+    if not canon_path or "/" not in canon_path:
+        return ""
+    idx = canon_path.rfind("/")
+    if idx <= 0:
+        return "/" if canon_path.startswith("/") else ""
+    parent = canon_path[:idx]
+    return "" if parent == "/" else parent
+
+
+def _path_name(canon_path: str) -> str:
+    if not canon_path:
+        return ""
+    idx = canon_path.rfind("/")
+    return canon_path[idx + 1 :] if idx >= 0 else canon_path
+
+
+def _tracking_prefixes(config) -> list[str]:
+    if not isinstance(config, dict):
+        return []
+    tv = canonical_path(config.get("tv_root") or "")
+    prefixes: list[str] = []
+    for key in ("tracking_root", "plex_tracking_root"):
+        cand = canonical_path(config.get(key) or "")
+        if cand and cand != tv:
+            prefixes.append(cand)
+    return sorted(set(prefixes), key=len, reverse=True)
+
+
+def _in_tracking_root(raw_file: str, tracking_prefixes) -> bool:
+    if not tracking_prefixes or not raw_file:
+        return False
+    canon = canonical_path(raw_file)
+    return any(path_under_prefix(canon, prefix) for prefix in tracking_prefixes)
+
+
+def _config_hash(config) -> str:
+    if not isinstance(config, dict):
+        return ""
+    fields = [
+        canonical_path(config.get(k) or "")
+        for k in (
+            "download_root",
+            "tv_root",
+            "movie_root",
+            "tracking_root",
+            "plex_tracking_root",
+        )
+    ]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:16]
+
+
+def _safe_int(value) -> int:
+    if value in (None, "") or isinstance(value, bool):
+        return 0
+    try:
+        num = float(value)
+        if not math.isfinite(num):
+            return 0
+        return int(num)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
+def _part_container(media, part) -> str:
+    raw = str(part.get("container") or media.get("container") or "").strip().lower()
+    if raw:
+        return raw
+    raw_file = part.get("file")
+    if isinstance(raw_file, str) and raw_file.strip():
+        ext = PurePosixPath(raw_file.replace("\\", "/")).suffix.lstrip(".").lower()
+        if ext:
+            return ext
+    return ""
+
+
+def _classify_audio_codec(codec, profile="") -> str | None:
+    c = str(codec or "").strip().lower()
+    p = str(profile or "").strip().lower()
+    if not c:
+        return None
+    if c in _LOSSLESS_AUDIO_CODECS or c.startswith("pcm"):
+        return "lossless_audio"
+    if c in _BD_LOSSY_AUDIO_CODECS:
+        return "bd_audio"
+    if c in {"dca", "dts"}:
+        tokens = set(re.split(r"[^a-z0-9]+", p))
+        if "ma" in tokens or "lossless" in tokens or "x" in tokens and "ma" in p:
+            return "lossless_audio"
+        if "hra" in tokens or "hd" in tokens:
+            return "bd_audio"
+    return None
+
+
+def _is_lossy_audio(codec) -> bool:
+    return str(codec or "").strip().lower() in _LOSSY_AUDIO_CODECS
+
+
+def _is_high_bitrate(media) -> bool:
+    bitrate = _safe_int(media.get("bitrate"))
+    if bitrate <= 0:
+        return False
+    height = _safe_int(media.get("height"))
+    if height <= 0:
+        res = str(media.get("videoResolution") or "").strip().lower()
+        height = 2160 if res == "4k" else _safe_int(res)
+    if height > 1080:
+        return bitrate >= 28000
+    return bitrate >= 15000
+
+
+def _valid_streams(part) -> list[dict]:
+    streams = part.get("Stream")
+    if not isinstance(streams, list):
+        return []
+    return [
+        s
+        for s in streams
+        if isinstance(s, dict) and str(s.get("streamType") or "") in _VALID_STREAM_TYPES
+    ]
+
+
+def _classify_part_streams(media, part, *, allow_media_fallback=False) -> tuple[str, str]:
+    media_audio = _classify_audio_codec(media.get("audioCodec"), media.get("audioProfile"))
+    if media_audio:
+        return "bd", media_audio
+    if _is_high_bitrate(media):
+        return "bd", "high_bitrate"
+    container = _part_container(media, part)
+    valid_streams = _valid_streams(part)
+    if valid_streams:
+        best_audio = None
+        for stream in valid_streams:
+            if str(stream.get("streamType")) == "2":
+                audio_kind = _classify_audio_codec(
+                    stream.get("codec"), stream.get("profile")
+                )
+                if audio_kind == "lossless_audio":
+                    return "bd", "lossless_audio"
+                if audio_kind and best_audio is None:
+                    best_audio = audio_kind
+        if best_audio:
+            return "bd", best_audio
+        sub_streams = [s for s in valid_streams if str(s.get("streamType")) == "3"]
+        has_bitmap_sub = False
+        for stream in sub_streams:
+            sc = str(stream.get("codec") or "").strip().lower()
+            if sc in _PGS_SUB_CODECS:
+                return "bd", "pgs_subtitle"
+            if sc in _BITMAP_SUB_CODECS:
+                has_bitmap_sub = True
+        if has_bitmap_sub:
+            return "bd", "bitmap_subtitle"
+        has_external_sub = any(bool(str(s.get("key") or "").strip()) for s in sub_streams)
+        has_embedded_sub = any(not str(s.get("key") or "").strip() for s in sub_streams)
+        if container in _MKV_CONTAINERS and has_external_sub:
+            return "bd", "mkv_external_sub"
+        if container in _MP4_CONTAINERS:
+            if has_external_sub:
+                return "web", "lossy_stream_web"
+            if has_embedded_sub:
+                return "web", "mp4_softsub"
+            return "web", "mp4_hardsub"
+        if container in _MKV_CONTAINERS and has_embedded_sub:
+            return "web", "mkv_softsub"
+        if container in _VIDEO_CONTAINERS:
+            return "web", "lossy_stream_web"
+    # On transient /library/metadata failure with no cached stream proof, only fall back
+    # for MP4 lossy streams; never downgrade an uninspected MKV that might carry PGS/external subs.
+    if (
+        allow_media_fallback
+        and container in _MP4_CONTAINERS
+        and _is_lossy_audio(media.get("audioCodec"))
+    ):
+        return "web", "lossy_stream_web"
+    return "unknown", "unknown"
+
+
+def _part_cache_sig(rating_key: str, part: dict, updated_at) -> tuple[str, str]:
+    """Return (strict_sig, fallback_sig) for stream-probe caching across syncs."""
+    raw_file = part.get("file") if isinstance(part.get("file"), str) else ""
+    canon_file = canonical_path(raw_file) if raw_file.strip() else ""
+    pid = str(part.get("id") or "").strip()
+    size = str(_safe_int(part.get("size")))
+    upd = str(updated_at or "").strip()
+    base = canon_file or (f"rk:{rating_key}:p:{pid}" if pid else "")
+    if not base:
+        return "", ""
+    return f"{base}|{size}|{upd}", f"{base}|{size}"
+
+
+def _classify_part_fast(
+    media,
+    part,
+    *,
+    roots=(),
+    tracking_prefixes=(),
+    allow_parent=True,
+    allow_grandparent=True,
+) -> tuple[str, str]:
+    raw_file = part.get("file") if isinstance(part.get("file"), str) else ""
+    if raw_file.strip() and _in_tracking_root(raw_file, tracking_prefixes):
+        return "web", "tracking_root"
+    if raw_file.strip():
+        text_tier = classify_source_text(
+            raw_file,
+            roots=roots,
+            allow_parent=allow_parent,
+            allow_grandparent=allow_grandparent,
+        )
+        if text_tier in {"bd", "web"}:
+            return text_tier, f"filename_{text_tier}"
+    return _classify_part_streams(media, part, allow_media_fallback=False)
+
+
+def _summarize_tier_reason(pairs: list[tuple[str, str]]) -> tuple[str, str]:
+    tiers = [t for t, _ in pairs]
+    tier = summarize_tier(tiers) or "unknown"
+    if tier == "mixed":
+        return "mixed", "mixed"
+    if tier in {"bd", "web"}:
+        matching = [r for t, r in pairs if t == tier and r and r != "unknown"]
+        if matching:
+            best = min(matching, key=lambda r: _REASON_PRIORITY.get(r, 90))
+            return tier, best
+        return tier, f"filename_{tier}"
+    return "unknown", "unknown"
+
+
+def _resolve_single_media_pairs(pairs: list[tuple[str, str]]) -> tuple[str, str]:
+    """Resolve stacked parts (e.g. CD1/CD2) within ONE Media version into one (tier, reason)."""
+    known = [(t, r) for t, r in pairs if t in {"bd", "web", "mixed"}]
+    if not known:
+        return "unknown", "unknown"
+    best_prio = min(_REASON_PRIORITY.get(r, 90) for _, r in known)
+    top = [(t, r) for t, r in known if _REASON_PRIORITY.get(r, 90) == best_prio]
+    return _summarize_tier_reason(top)
+
+
+def _classify_item_versions(
+    row,
+    *,
+    roots=(),
+    tracking_prefixes=(),
+    allow_media_fallback=False,
+    part_dir_flags=None,
+    allow_parent=True,
+    allow_grandparent=True,
+    stream_cache: dict[str, tuple[str, str]] | None = None,
+    fallback_cache: dict[str, tuple[str, str]] | None = None,
+    cache_writes: dict[str, tuple[str, str]] | None = None,
+    use_fallback_cache=False,
+) -> tuple[str, str, bool, list[list[str]]]:
+    """Classify each Plex Media version independently and return (tier, reason, needs_enrich, parts_obs).
+
+    parts_obs is a list of [canonical_file, tier, reason] entries (one per accessible Media version/file).
+    """
+    rating_key = str(row.get("ratingKey") or "")
+    updated_at = row.get("updatedAt")
+    edition = row.get("editionTitle")
+    edition_tier = (
+        classify_source_text(edition)
+        if isinstance(edition, str) and edition.strip()
+        else "unknown"
+    )
+    media_results: list[tuple[str, str]] = []
+    parts_obs: list[list[str]] = []
+    needs_enrich = False
+
+    for media, parts in _accessible_media_groups(row):
+        part_pairs: list[tuple[str, str]] = []
+        part_files: list[str] = []
+        media_needs_enrich = False
+        for part in parts:
+            raw_file = part.get("file") if isinstance(part.get("file"), str) else ""
+            canon_file = canonical_path(raw_file) if raw_file.strip() else ""
+            if canon_file:
+                part_files.append(canon_file)
+            p_allow_parent, p_allow_grand = (
+                part_dir_flags(canon_file)
+                if part_dir_flags is not None
+                else (allow_parent, allow_grandparent)
+            )
+            tier, reason = _classify_part_fast(
+                media,
+                part,
+                roots=roots,
+                tracking_prefixes=tracking_prefixes,
+                allow_parent=p_allow_parent,
+                allow_grandparent=p_allow_grand,
+            )
+            has_streams = bool(_valid_streams(part))
+            strict_sig, fb_sig = _part_cache_sig(rating_key, part, updated_at)
+            if (
+                tier in {"bd", "web"}
+                and has_streams
+                and reason not in {"tracking_root", "filename_bd", "filename_web", "plex_section"}
+                and strict_sig
+                and cache_writes is not None
+            ):
+                cache_writes[strict_sig] = (tier, reason)
+            if tier == "unknown" and not has_streams:
+                if stream_cache and strict_sig and strict_sig in stream_cache:
+                    tier, reason = stream_cache[strict_sig]
+                elif use_fallback_cache and fallback_cache and fb_sig and fb_sig in fallback_cache:
+                    tier, reason = fallback_cache[fb_sig]
+            if tier == "unknown" and allow_media_fallback:
+                tier, reason = _classify_part_streams(media, part, allow_media_fallback=True)
+            if tier == "unknown" and not has_streams:
+                media_needs_enrich = True
+            part_pairs.append((tier, reason))
+        m_tier, m_reason = _resolve_single_media_pairs(part_pairs)
+        if m_tier == "unknown" and edition_tier in {"bd", "web"}:
+            m_tier, m_reason = edition_tier, f"filename_{edition_tier}"
+            media_needs_enrich = False
+        if m_tier != "unknown":
+            media_needs_enrich = False
+        if media_needs_enrich and rating_key.isdecimal():
+            needs_enrich = True
+        media_results.append((m_tier, m_reason))
+        rep_file = part_files[0] if part_files else ""
+        parts_obs.append([rep_file, m_tier, m_reason])
+
+    tier, reason = _summarize_tier_reason(media_results)
+    return tier, reason, needs_enrich, parts_obs
+
+
+def _item_classify(
+    row,
+    *,
+    roots=(),
+    tracking_prefixes=(),
+    allow_media_fallback=False,
+    allow_parent=True,
+    allow_grandparent=True,
+) -> tuple[str, str, bool]:
+    tier, reason, needs_enrich, _ = _classify_item_versions(
+        row,
+        roots=roots,
+        tracking_prefixes=tracking_prefixes,
+        allow_media_fallback=allow_media_fallback,
+        allow_parent=allow_parent,
+        allow_grandparent=allow_grandparent,
+    )
+    return tier, reason, needs_enrich
+
+
+def _item_source_tier(row, *, roots=(), tracking_prefixes=()):
+    return _item_classify(row, roots=roots, tracking_prefixes=tracking_prefixes)[0]
+
+
+def _merge_metadata_streams(orig_row: dict, fetched_row: dict) -> dict:
+    """Merge fetched Part.Stream details onto orig_row without dropping any existing Media/Part."""
+    if not isinstance(fetched_row, dict):
+        return orig_row
+    orig_media = orig_row.get("Media")
+    fetched_media = fetched_row.get("Media")
+    if not isinstance(orig_media, list) or not isinstance(fetched_media, list):
+        return orig_row
+    fetched_parts_by_id: dict[str, tuple[dict, dict]] = {}
+    fetched_parts_by_file: dict[str, tuple[dict, dict]] = {}
+    fetched_flat: list[tuple[dict, dict]] = []
+    for fm in fetched_media:
+        if not isinstance(fm, dict):
+            continue
+        fparts = fm.get("Part")
+        if not isinstance(fparts, list):
+            continue
+        for fp in fparts:
+            if not isinstance(fp, dict):
+                continue
+            fetched_flat.append((fm, fp))
+            if fp.get("id") is not None:
+                fetched_parts_by_id[str(fp["id"])] = (fm, fp)
+            raw_f = fp.get("file") if isinstance(fp.get("file"), str) else ""
+            if raw_f.strip():
+                fetched_parts_by_file[canonical_path(raw_f)] = (fm, fp)
+
+    merged_media = []
+    flat_idx = 0
+    for om in orig_media:
+        if not isinstance(om, dict):
+            merged_media.append(om)
+            continue
+        oparts = om.get("Part")
+        if not isinstance(oparts, list):
+            merged_media.append(om)
+            continue
+        new_media = dict(om)
+        new_parts = []
+        for op in oparts:
+            if not isinstance(op, dict):
+                new_parts.append(op)
+                continue
+            matched = None
+            if op.get("id") is not None:
+                matched = fetched_parts_by_id.get(str(op["id"]))
+            if matched is None:
+                raw_f = op.get("file") if isinstance(op.get("file"), str) else ""
+                if raw_f.strip():
+                    matched = fetched_parts_by_file.get(canonical_path(raw_f))
+            if matched is None and flat_idx < len(fetched_flat):
+                matched = fetched_flat[flat_idx]
+            flat_idx += 1
+            if matched is not None:
+                fm, fp = matched
+                for mk in ("container", "audioCodec", "audioProfile", "bitrate", "height", "videoResolution"):
+                    if not new_media.get(mk) and fm.get(mk) is not None:
+                        new_media[mk] = fm[mk]
+                np = dict(op)
+                for pk in ("container", "file", "size", "Stream"):
+                    if fp.get(pk) is not None and (pk == "Stream" or not np.get(pk)):
+                        np[pk] = fp[pk]
+                new_parts.append(np)
+            else:
+                new_parts.append(op)
+        new_media["Part"] = new_parts
+        merged_media.append(new_media)
+    merged = dict(orig_row)
+    merged["Media"] = merged_media
+    if fetched_row.get("editionTitle") and not merged.get("editionTitle"):
+        merged["editionTitle"] = fetched_row["editionTitle"]
+    return merged
+
+
+def _fetch_metadata_chunk(session, base, keys: list[str]) -> dict[str, dict]:
+    """Fetch one metadata batch, retrying missing/failed keys in smaller chunks once."""
+    clean_keys = [k for k in dict.fromkeys(keys) if str(k).isdecimal()]
+    if not clean_keys:
+        return {}
+    wanted = set(clean_keys)
+    found: dict[str, dict] = {}
+    try:
+        container = _read(session, base, f"/library/metadata/{','.join(clean_keys)}")
+        rows = container.get("Metadata", [])
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and row.get("ratingKey"):
+                    rk = str(row["ratingKey"])
+                    if rk in wanted:
+                        found[rk] = row
+    except PlexError:
+        if len(clean_keys) > 10:
+            # Split once into smaller batches in case of 32 MiB response limit or transient issue.
+            for offset in range(0, len(clean_keys), 10):
+                sub = clean_keys[offset : offset + 10]
+                try:
+                    sub_container = _read(session, base, f"/library/metadata/{','.join(sub)}")
+                    for row in sub_container.get("Metadata", []) or ():
+                        if isinstance(row, dict) and row.get("ratingKey"):
+                            rk = str(row["ratingKey"])
+                            if rk in wanted:
+                                found[rk] = row
+                except PlexError:
+                    continue
+        return found
+
+    missing = [k for k in clean_keys if k not in found]
+    if missing and len(missing) < len(clean_keys):
+        try:
+            retry_container = _read(session, base, f"/library/metadata/{','.join(missing)}")
+            for row in retry_container.get("Metadata", []) or ():
+                if isinstance(row, dict) and row.get("ratingKey"):
+                    rk = str(row["ratingKey"])
+                    if rk in wanted:
+                        found[rk] = row
+        except PlexError:
+            pass
+    return found
 
 
 def _parse_end_episode(start_num: int, raw_last) -> int:
@@ -199,18 +789,158 @@ def _parse_end_episode(start_num: int, raw_last) -> int:
     return last if start_num <= last <= start_num + 100 else start_num
 
 
-def read_library(config):
-    base = config["plex_url"].rstrip("/")
-    roots = [
-        config[k]
-        for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
-        if config.get(k)
+def _section_summary(sec: dict) -> dict:
+    locs = [
+        str(loc.get("path")).strip()
+        for loc in (sec.get("Location") or [])
+        if isinstance(loc, dict)
+        and isinstance(loc.get("path"), str)
+        and loc.get("path").strip()
     ]
+    return {
+        "key": str(sec["key"]),
+        "title": str(sec.get("title") or f"媒体库 {sec['key']}"),
+        "type": str(sec["type"]),
+        "locations": locs,
+    }
+
+
+def _record_season_reason(season_reasons: dict, season: str, tier: str, reason: str):
+    if tier not in {"bd", "web"} or not reason or reason == "unknown":
+        return
+    per_season = season_reasons.setdefault(season, {})
+    prev = per_season.get(tier)
+    if not prev or _REASON_PRIORITY.get(reason, 90) < _REASON_PRIORITY.get(prev, 90):
+        per_season[tier] = reason
+
+
+def _season_folder_mentions_season(folder_name: str, season_str: str) -> bool:
+    if not folder_name or not season_str or not season_str.isdecimal():
+        return False
+    num = int(season_str)
+    if num <= 0:
+        return bool(re.search(r"(?<![a-z0-9])(?:s0?0|specials?|ova|sp)(?![a-z0-9])", folder_name, re.IGNORECASE))
+    padded = f"{num:02d}"
+    pat = (
+        rf"(?<![a-z0-9])(?:s0*{num}|season[ ._-]*0*{num}|part[ ._-]*{num}|cour[ ._-]*{num}"
+        rf"|{num}(?:nd|rd|th)\s*season)(?![a-z0-9])"
+    )
+    if re.search(pat, folder_name, re.IGNORECASE):
+        return True
+    cn = _CN_SEASON_DIGITS.get(str(num))
+    if cn and f"第{cn}季" in folder_name:
+        return True
+    return f"第{num}季" in folder_name or f"第{padded}季" in folder_name
+
+
+def _record_episode_result(show: dict, season: str, start_num: int, last: int, ep_tier: str, ep_reason: str, parts_obs: list[list[str]]):
+    tier_map = show["season_tiers"].setdefault(season, {})
+    ep_parts_map = show.setdefault("season_ep_parts", {}).setdefault(season, {})
+    for ep_num in range(start_num, last + 1):
+        ep_key = str(ep_num)
+        prev = tier_map.get(ep_key)
+        tier_map[ep_key] = summarize_tier([prev, ep_tier]) if prev else ep_tier
+        existing_obs = ep_parts_map.setdefault(ep_key, [])
+        for obs in parts_obs:
+            # Replace placeholder unknown entry for same canonical file when enriched, else append.
+            if obs[0]:
+                replaced = False
+                for idx, old in enumerate(existing_obs):
+                    if old[0] == obs[0]:
+                        if _REASON_PRIORITY.get(obs[2], 99) < _REASON_PRIORITY.get(old[2], 99):
+                            existing_obs[idx] = obs
+                        replaced = True
+                        break
+                if not replaced:
+                    existing_obs.append(obs)
+            elif not existing_obs or obs[1] != "unknown":
+                existing_obs.append(obs)
+        # Recompute slot tier cleanly from deduplicated file observations for this episode.
+        if existing_obs:
+            slot_tier = summarize_tier([o[1] for o in existing_obs])
+            if slot_tier:
+                tier_map[ep_key] = slot_tier
+    _record_season_reason(show["season_reasons"], season, ep_tier, ep_reason)
+
+
+def _read_library_full(
+    config,
+    *,
+    stream_cache: dict[str, tuple[str, str]] | None = None,
+    fallback_cache: dict[str, tuple[str, str]] | None = None,
+):
+    base = config["plex_url"].rstrip("/")
+    base_roots = known_media_roots(config)
+    tracking_prefixes = _tracking_prefixes(config)
     works = []
     episodes = 0
+    section_summaries = []
+    cache_writes: dict[str, tuple[str, str]] = {}
+
     with _session(config) as session:
         sections = _sections(session, base)
-        for section in sections:
+        section_summaries = [_section_summary(sec) for sec in sections]
+
+        # Bounded in-place metadata batch buffer (released every _meta_batch keys).
+        pending_batch: list[tuple[str, object]] = []
+
+        def _flush_pending(force=False):
+            if not pending_batch or (not force and len(pending_batch) < _meta_batch):
+                return
+            keys = [entry[0] for entry in pending_batch]
+            fetched = _fetch_metadata_chunk(session, base, keys)
+            for rk, payload in pending_batch:
+                fetched_row = fetched.get(rk)
+                if payload["kind"] == "movie":
+                    work = payload["work"]
+                    orig_row = payload["row"]
+                    merged = _merge_metadata_streams(orig_row, fetched_row) if fetched_row else orig_row
+                    tier, reason, _, parts_obs = _classify_item_versions(
+                        merged,
+                        roots=payload["roots"],
+                        tracking_prefixes=tracking_prefixes,
+                        allow_media_fallback=(fetched_row is None),
+                        stream_cache=stream_cache,
+                        fallback_cache=fallback_cache,
+                        cache_writes=cache_writes,
+                        use_fallback_cache=(fetched_row is None),
+                    )
+                    work["source_tier"] = tier
+                    work["source_reason"] = reason
+                    work["movie_parts"] = parts_obs
+                else:
+                    show = payload["show"]
+                    orig_row = payload["row"]
+                    merged = _merge_metadata_streams(orig_row, fetched_row) if fetched_row else orig_row
+                    ep_tier, ep_reason, _, parts_obs = _classify_item_versions(
+                        merged,
+                        roots=payload["roots"],
+                        tracking_prefixes=tracking_prefixes,
+                        allow_media_fallback=(fetched_row is None),
+                        part_dir_flags=payload["dir_flags"],
+                        stream_cache=stream_cache,
+                        fallback_cache=fallback_cache,
+                        cache_writes=cache_writes,
+                        use_fallback_cache=(fetched_row is None),
+                    )
+                    if ep_tier != "unknown" or parts_obs:
+                        _record_episode_result(
+                            show,
+                            payload["season"],
+                            payload["start"],
+                            payload["last"],
+                            ep_tier,
+                            ep_reason,
+                            parts_obs,
+                        )
+            pending_batch.clear()
+
+        # First pass over TV show headers to know cross-library season counts for the same external ID.
+        tv_section_data: list[tuple[dict, dict, dict, list]] = []
+        global_show_seasons: dict[str, set[str]] = defaultdict(set)
+
+        for section, sec_info in zip(sections, section_summaries):
+            sec_roots = [*base_roots, *sec_info["locations"]]
             movie = section["type"] == "movie"
             shows = {}
             for meta in _items(session, base, section["key"], 1 if movie else 2):
@@ -218,6 +948,9 @@ def read_library(config):
                     continue
                 work = {
                     "kind": "movie" if movie else "tv",
+                    "section_key": sec_info["key"],
+                    "section_title": sec_info["title"],
+                    "section_locations": sec_info["locations"],
                     "ids": _ids(meta),
                     "titles": [
                         t for t in [meta.get("title"), meta.get("originalTitle")] if t
@@ -227,12 +960,33 @@ def read_library(config):
                     "episode_ids": {},
                 }
                 if movie:
-                    work["source_tier"] = _item_source_tier(meta, roots=roots)
+                    tier, reason, needs_enrich, parts_obs = _classify_item_versions(
+                        meta,
+                        roots=sec_roots,
+                        tracking_prefixes=tracking_prefixes,
+                        stream_cache=stream_cache,
+                        cache_writes=cache_writes,
+                    )
+                    work["source_tier"] = tier
+                    work["source_reason"] = reason
+                    work["movie_parts"] = parts_obs
                     works.append(work)
+                    rk = str(meta.get("ratingKey") or "")
+                    if needs_enrich and rk.isdecimal():
+                        pending_batch.append(
+                            (rk, {"kind": "movie", "work": work, "row": meta, "roots": sec_roots})
+                        )
+                        _flush_pending(force=False)
                 else:
+                    ordering = str(meta.get("showOrdering") or "").strip()
+                    if ordering:
+                        work["show_ordering"] = ordering
                     work["season_tiers"] = {}
+                    work["season_reasons"] = {}
+                    work["season_ep_parts"] = {}
                     shows[str(meta["ratingKey"])] = work
             if not movie:
+                buffered_episodes: list[tuple[dict, str, int, int, dict]] = []
                 for item in _items(session, base, section["key"], 4):
                     show = shows.get(str(item.get("grandparentRatingKey")))
                     if not show or not _available(item):
@@ -245,14 +999,9 @@ def read_library(config):
                     last = _parse_end_episode(start_num, item.get("index2"))
                     parts = show["seasons"].setdefault(season, set())
                     parts.update(range(start_num, last + 1))
-                    ep_tier = _item_source_tier(item, roots=roots)
-                    tier_map = show["season_tiers"].setdefault(season, {})
-                    for ep_num in range(start_num, last + 1):
-                        ep_key = str(ep_num)
-                        prev = tier_map.get(ep_key)
-                        tier_map[ep_key] = (
-                            summarize_tier([prev, ep_tier]) if prev else ep_tier
-                        )
+                    for gid in show["ids"]:
+                        global_show_seasons[gid].add(season)
+                    buffered_episodes.append((show, season, start_num, last, item))
                     pos = (
                         [int(season), start_num, last]
                         if last > start_num
@@ -264,45 +1013,245 @@ def read_library(config):
                         show.setdefault("multi_episodes", []).append(
                             [int(season), start_num, last]
                         )
-                for show in shows.values():
-                    show["seasons"] = {
-                        s: sorted(eps) for s, eps in show["seasons"].items()
-                    }
-                    if show["seasons"]:
-                        episodes += sum(map(len, show["seasons"].values()))
-                        works.append(show)
-    return works, {"sections": len(sections), "works": len(works), "episodes": episodes}
+                tv_section_data.append((sec_info, sec_roots, shows, buffered_episodes))
+
+        # Classify buffered TV episodes with full directory-role & cross-library season awareness.
+        for sec_info, sec_roots, shows, buffered_episodes in tv_section_data:
+            root_canon_set = {canonical_path(r) for r in sec_roots if canonical_path(r)}
+            dir_seasons: dict[str, set[tuple[int, str]]] = defaultdict(set)
+            dir_containers: dict[str, set[str]] = defaultdict(set)
+            grand_has_season_sub: set[str] = set()
+            for show, season, _, _, item in buffered_episodes:
+                for media, part in _accessible_media_parts(item):
+                    raw_f = part.get("file") if isinstance(part.get("file"), str) else ""
+                    if not raw_f.strip():
+                        continue
+                    cf = canonical_path(raw_f)
+                    pdir = _path_parent(cf)
+                    if not pdir:
+                        continue
+                    dir_seasons[pdir].add((id(show), season))
+                    cont = _part_container(media, part)
+                    if cont:
+                        dir_containers[pdir].add(cont)
+                    pname = _path_name(pdir)
+                    if _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip()):
+                        gdir = _path_parent(pdir)
+                        if gdir:
+                            grand_has_season_sub.add(gdir)
+
+            for show, season, start_num, last, item in buffered_episodes:
+                multi_season = len(show["seasons"]) > 1 or any(
+                    len(global_show_seasons.get(gid, ())) > 1 for gid in show["ids"]
+                )
+
+                def _dir_flags(canon_file: str, _season=season, _multi=multi_season) -> tuple[bool, bool]:
+                    if not canon_file:
+                        return False, False
+                    pdir = _path_parent(canon_file)
+                    if not pdir or pdir in root_canon_set:
+                        return False, False
+                    pname = _path_name(pdir)
+                    gdir = _path_parent(pdir)
+                    gname = _path_name(gdir) if gdir else ""
+                    parent_shared = (
+                        len(dir_seasons.get(pdir, ())) > 1
+                        or len(dir_containers.get(pdir, ())) > 1
+                        or pdir in grand_has_season_sub
+                    )
+                    # Flat show directory for Season 2+/Specials directly under a library root
+                    # is a show-level folder unless it explicitly names that season.
+                    if (
+                        not parent_shared
+                        and _season != "1"
+                        and not _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip())
+                        and not _season_folder_mentions_season(pname, _season)
+                        and (gdir in root_canon_set or not gdir)
+                    ):
+                        parent_shared = True
+                    allow_parent = not parent_shared
+                    grand_shared = (
+                        _multi
+                        or not gdir
+                        or gdir in root_canon_set
+                        or len(dir_containers.get(pdir, ())) > 1
+                        or (
+                            _season != "1"
+                            and not _season_folder_mentions_season(gname, _season)
+                        )
+                    )
+                    allow_grand = allow_parent and not grand_shared
+                    return allow_parent, allow_grand
+
+                ep_tier, ep_reason, needs_enrich, parts_obs = _classify_item_versions(
+                    item,
+                    roots=sec_roots,
+                    tracking_prefixes=tracking_prefixes,
+                    part_dir_flags=_dir_flags,
+                    stream_cache=stream_cache,
+                    cache_writes=cache_writes,
+                )
+                _record_episode_result(
+                    show, season, start_num, last, ep_tier, ep_reason, parts_obs
+                )
+                rk = str(item.get("ratingKey") or "")
+                if needs_enrich and rk.isdecimal():
+                    pending_batch.append(
+                        (
+                            rk,
+                            {
+                                "kind": "tv",
+                                "show": show,
+                                "season": season,
+                                "start": start_num,
+                                "last": last,
+                                "row": item,
+                                "roots": sec_roots,
+                                "dir_flags": _dir_flags,
+                            },
+                        )
+                    )
+                    _flush_pending(force=False)
+
+            _flush_pending(force=True)
+            for show in shows.values():
+                show["seasons"] = {s: sorted(eps) for s, eps in show["seasons"].items()}
+                if show["seasons"]:
+                    episodes += sum(map(len, show["seasons"].values()))
+                    works.append(show)
+
+        _flush_pending(force=True)
+
+    return (
+        works,
+        {"sections": len(sections), "works": len(works), "episodes": episodes},
+        section_summaries,
+        cache_writes,
+    )
+
+
+def read_library(config):
+    works, counts, _, _ = _read_library_full(config)
+    return works, counts
+
+
+_PLEX_BASE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS library (
+    server TEXT PRIMARY KEY, updated REAL DEFAULT 0, attempted REAL DEFAULT 0,
+    error TEXT DEFAULT '', counts TEXT DEFAULT '{}', works TEXT DEFAULT '[]',
+    sections TEXT DEFAULT '[]', schema_version INTEGER DEFAULT 0,
+    config_hash TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS stream_cache (
+    server TEXT NOT NULL,
+    part_sig TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    updated REAL NOT NULL,
+    PRIMARY KEY (server, part_sig)
+);
+"""
+
+
+def _migrate_plex_v2(conn):
+    add_column_if_missing(conn, "library", "sections", "TEXT DEFAULT '[]'")
+    add_column_if_missing(conn, "library", "schema_version", "INTEGER DEFAULT 0")
+
+
+def _migrate_plex_v3(conn):
+    add_column_if_missing(conn, "library", "config_hash", "TEXT DEFAULT ''")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS stream_cache (
+               server TEXT NOT NULL,
+               part_sig TEXT NOT NULL,
+               tier TEXT NOT NULL,
+               reason TEXT NOT NULL,
+               updated REAL NOT NULL,
+               PRIMARY KEY (server, part_sig)
+           )"""
+    )
 
 
 def _db(root):
     conn = sqlite3.connect(Path(root) / "plex.sqlite3", timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
-    conn.execute("""CREATE TABLE IF NOT EXISTS library (
-        server TEXT PRIMARY KEY, updated REAL DEFAULT 0, attempted REAL DEFAULT 0,
-        error TEXT DEFAULT '', counts TEXT DEFAULT '{}', works TEXT DEFAULT '[]')""")
+    migrate_schema(
+        conn,
+        _PLEX_BASE_SCHEMA,
+        migrations={2: _migrate_plex_v2, 3: _migrate_plex_v3},
+        base_version=1,
+    )
     return conn
 
 
-def _sync(root, config, server, activity):
+def _load_stream_caches(root, server) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:
+    strict: dict[str, tuple[str, str]] = {}
+    fallback: dict[str, tuple[str, str]] = {}
+    try:
+        with closing(_db(root)) as conn:
+            for row in conn.execute(
+                "SELECT part_sig, tier, reason FROM stream_cache WHERE server=?",
+                (server,),
+            ):
+                sig = str(row["part_sig"])
+                val = (str(row["tier"]), str(row["reason"]))
+                strict[sig] = val
+                parts = sig.rsplit("|", 1)
+                if len(parts) == 2:
+                    fallback.setdefault(parts[0], val)
+    except sqlite3.Error:
+        pass
+    return strict, fallback
+
+
+def _sync(root, config, server, cfg_hash, activity):
     failure = ""
     try:
-        works, counts = read_library(config)
+        strict_cache, fallback_cache = _load_stream_caches(root, server)
+        works, counts, sections, cache_writes = _read_library_full(
+            config, stream_cache=strict_cache, fallback_cache=fallback_cache
+        )
+        # Skip writing if a newer configuration already superseded this background sync.
+        with _lock:
+            latest = _latest_config_hash.get((str(root), server))
+            if latest and latest != cfg_hash:
+                return
+        now = time.time()
         with closing(_db(root)) as conn, conn:
             conn.execute(
-                """INSERT OR REPLACE INTO library(server,updated,attempted,counts,works)
-                       VALUES(?,?,?,?,?)""",
+                """INSERT OR REPLACE INTO library(
+                       server,updated,attempted,error,counts,works,sections,schema_version,config_hash
+                   ) VALUES(?,?,?,'',?,?,?,?,?)""",
                 (
                     server,
-                    time.time(),
-                    time.time(),
+                    now,
+                    now,
                     json.dumps(counts),
                     json.dumps(works, ensure_ascii=False),
+                    json.dumps(sections, ensure_ascii=False),
+                    PLEX_SCHEMA_VERSION,
+                    cfg_hash,
                 ),
             )
+            if cache_writes:
+                conn.executemany(
+                    """INSERT OR REPLACE INTO stream_cache(server, part_sig, tier, reason, updated)
+                       VALUES(?,?,?,?,?)""",
+                    [(server, sig, t, r, now) for sig, (t, r) in cache_writes.items()],
+                )
+            # Prune stream_cache entries older than 30 days for this server.
+            conn.execute(
+                "DELETE FROM stream_cache WHERE server=? AND updated < ?",
+                (server, now - 30 * 86400),
+            )
+        with _works_cache_lock:
+            for k in [k for k in _works_cache if k[0] == str(root) and k[1] == server]:
+                _works_cache.pop(k, None)
+            _works_cache[(str(root), server, now, cfg_hash)] = works
+            while len(_works_cache) > 8:
+                _works_cache.pop(next(iter(_works_cache)))
         note = f"已从 Plex 同步 {counts['sections']} 个媒体库、{counts['works']} 部作品和 {counts['episodes']} 集剧集"
-    except (ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as exc:
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, sqlite3.Error) as exc:
         failure = (
             str(exc) if isinstance(exc, PlexError) else "Plex 媒体库同步未完成，请重试"
         )
@@ -320,6 +1269,16 @@ def _sync(root, config, server, activity):
         activity("plex_error" if failure else "plex_sync", note)
 
 
+def _safe_json_list(raw) -> list:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
 def snapshot(root, config, *, force=False, with_works=False, activity=None):
     if not config.get("plex_url"):
         return {
@@ -331,42 +1290,74 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
             [config["plex_url"].rstrip("/"), config.get("plex_token", "")]
         ).encode()
     ).hexdigest()
+    cfg_hash = _config_hash(config)
     key = (str(root), server)
     now = time.time()
+    cols = (
+        "updated,attempted,error,counts,sections,schema_version,config_hash"
+        + (",works" if with_works else "")
+    )
     with closing(_db(root)) as conn:
+        # Single atomic SELECT prevents mixing works from one sync with updated/sections from another.
         row = conn.execute(
-            "SELECT updated,attempted,error,counts FROM library WHERE server=?",
+            f"SELECT {cols} FROM library WHERE server=?",
             (server,),
         ).fetchone()
         with _lock:
+            _latest_config_hash[key] = cfg_hash
             syncing = key in _running
-            due = not row or now - row["attempted"] >= (
-                60 if row["error"] else _interval
+            stale_schema = bool(
+                row
+                and row["updated"]
+                and not row["error"]
+                and int(row["schema_version"] or 0) < PLEX_SCHEMA_VERSION
+            )
+            stale_config = bool(
+                row
+                and row["updated"]
+                and not row["error"]
+                and str(row["config_hash"] or "") != cfg_hash
+            )
+            due = (
+                not row
+                or stale_schema
+                or stale_config
+                or now - row["attempted"] >= (60 if row["error"] else _interval)
             )
             if not syncing and (force or due):
                 syncing = True
                 _running.add(key)
                 threading.Thread(
                     target=_sync,
-                    args=(root, dict(config), server, activity),
+                    args=(root, dict(config), server, cfg_hash, activity),
                     daemon=True,
                     name="plex-library",
                 ).start()
         error = row["error"] if row else ""
         state = "error" if error else "ready" if row and row["updated"] else "syncing"
+        updated = float(row["updated"]) if row and row["updated"] else 0
+        row_cfg_hash = str(row["config_hash"] or "") if row else ""
         status = {
             "state": state,
             "syncing": syncing,
-            "updated": row["updated"] if row else 0,
+            "updated": updated,
             "counts": json.loads(row["counts"]) if row else {},
+            "sections": _safe_json_list(row["sections"]) if row else [],
             "message": error or ("正在读取 Plex 媒体库" if syncing else ""),
         }
         works = []
-        if state == "ready" and with_works:
-            works_row = conn.execute(
-                "SELECT works FROM library WHERE server=?", (server,)
-            ).fetchone()
-            works = json.loads(works_row[0]) if works_row else []
+        if state == "ready" and with_works and row is not None:
+            cache_key = (str(root), server, updated, row_cfg_hash)
+            with _works_cache_lock:
+                cached = _works_cache.get(cache_key)
+            if cached is not None:
+                works = cached
+            else:
+                works = json.loads(row["works"])
+                with _works_cache_lock:
+                    _works_cache[cache_key] = works
+                    while len(_works_cache) > 8:
+                        _works_cache.pop(next(iter(_works_cache)))
     return status, works
 
 

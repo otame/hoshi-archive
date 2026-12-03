@@ -41,7 +41,25 @@ _MASKED_QUERY_KEYS = frozenset(
 
 BOOL_FIELDS = {"rss_v2_enabled"}
 LIST_FIELDS = {"path_mappings", "proxy_services"}
-NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS
+DICT_FIELDS = {"plex_section_tiers"}
+NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS | DICT_FIELDS
+
+
+def known_media_roots(config) -> list[str]:
+    """Return configured media/download/tracking root folders for path isolation."""
+    if not isinstance(config, dict):
+        return []
+    return [
+        str(config[k]).strip()
+        for k in (
+            "download_root",
+            "tv_root",
+            "movie_root",
+            "tracking_root",
+            "plex_tracking_root",
+        )
+        if config.get(k) and str(config[k]).strip()
+    ]
 
 
 def mask_feed_url(url: str) -> str:
@@ -228,6 +246,9 @@ def _endpoint_key(value):
 
 
 def defaults(folder: Path, mode: str):
+    # Imported here: the media package imports this module.
+    from .media.naming import DEFAULT_EPISODE_TEMPLATE, DEFAULT_FOLDER_FORMAT
+
     data = (
         folder
         if mode == "demo"
@@ -248,6 +269,8 @@ def defaults(folder: Path, mode: str):
         qb_api_key="",
         plex_url="",
         plex_token="",
+        plex_section_tiers={},
+        plex_tracking_root="",
         proxy_mode="inherit",
         proxy_url="",
         proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
@@ -263,6 +286,8 @@ def defaults(folder: Path, mode: str):
         # Empty: tracked shows are published into tv_root like everything else.
         tracking_root="",
         font_root=str(data / "Fonts"),
+        tv_folder_format=DEFAULT_FOLDER_FORMAT,
+        tv_episode_template=DEFAULT_EPISODE_TEMPLATE,
         path_mappings=[],
         mikan_base_url="https://mikanani.me",
         rss_global_exclude="720p|合集|BIG5|招募",
@@ -270,7 +295,7 @@ def defaults(folder: Path, mode: str):
         rss_v2_enabled=False,
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
-    for key in values.keys() - {"mode", *LIST_FIELDS}:
+    for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
         setting = os.environ.get("ANIMEBD_" + key.upper())
         if setting is None:
             continue
@@ -289,6 +314,8 @@ def library_root_for(config, work_kind, *, tracking=False):
 
 
 def public_settings(config):
+    from .media.naming import DEFAULT_EPISODE_TEMPLATE
+
     return {
         **{
             k: v
@@ -297,11 +324,23 @@ def public_settings(config):
         },
         "configured": {key: bool(config.get(key)) for key in sorted(SECRET_FIELDS)},
         "supported_release_groups": GROUP_NAMES,
+        "default_episode_template": DEFAULT_EPISODE_TEMPLATE,
         "proxy_inherited_address": display_address(
             os.environ.get("ANIMEBD_BANGUMI_PROXY", "")
         ),
         "proxy_custom_address": display_address(config.get("proxy_url", "")),
     }
+
+
+def library_naming_examples(config):
+    """Example episode paths for the TV naming settings; 422 when they are unusable."""
+    from .media.core import MediaError
+    from .media.naming import preview_naming
+
+    try:
+        return preview_naming(config["tv_folder_format"], config["tv_episode_template"])
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
 
 
 def validated(config, patch):
@@ -361,6 +400,9 @@ def validated(config, patch):
         "release_resolution"
     ] not in {"", "2160p", "1080p", "720p", "480p"}:
         raise HTTPException(422, "片源类型或分辨率偏好无效")
+    value["tv_episode_template"] = value["tv_episode_template"].strip()
+    if "tv_folder_format" in patch or "tv_episode_template" in patch:
+        library_naming_examples(value)
     for name in ("qb_url", "prowlarr_url", "plex_url"):
         if value[name]:
             if not display_address(value[name]) or any(
@@ -383,10 +425,51 @@ def validated(config, patch):
             for secret in secrets:
                 if secret not in patch:
                     value[secret] = ""
+            if name == "plex_url":
+                # Switching from an existing Plex server always discards old server section rules
+                # even if the client sent stale plex_section_tiers in the same PUT.
+                if config[name] or "plex_section_tiers" not in patch:
+                    value["plex_section_tiers"] = {}
+                if "plex_tracking_root" not in patch:
+                    value["plex_tracking_root"] = ""
     if "plex_token" in patch:
         value["plex_token"] = value["plex_token"].strip()
         if any(not 33 <= ord(ch) <= 126 for ch in value["plex_token"]):
             raise HTTPException(422, "Plex 访问令牌格式无效")
+    raw_section_tiers = value["plex_section_tiers"]
+    if not isinstance(raw_section_tiers, dict):
+        raise HTTPException(422, "Plex 媒体库片源规则需要是键值对映射")
+    clean_section_tiers = {}
+    for sec_key, sec_tier in raw_section_tiers.items():
+        if not isinstance(sec_key, str) or not sec_key.strip().isdecimal():
+            raise HTTPException(422, "Plex 媒体库标识无效")
+        if not isinstance(sec_tier, str):
+            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+        normalized_tier = sec_tier.strip().lower()
+        if normalized_tier not in {"auto", "bd", "web"}:
+            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+        if normalized_tier in {"bd", "web"}:
+            clean_section_tiers[sec_key.strip()] = normalized_tier
+    value["plex_section_tiers"] = clean_section_tiers
+    value["plex_tracking_root"] = value["plex_tracking_root"].strip()
+    if value["plex_tracking_root"]:
+        ptr = value["plex_tracking_root"]
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in ptr):
+            raise HTTPException(422, "Plex 侧追番目录不能包含控制字符")
+        is_posix_abs = (
+            ptr.startswith("/")
+            and not ptr.startswith("//")
+            and bool(ptr.rstrip("/"))
+        )
+        is_win_abs = bool(
+            re.match(r"^[A-Za-z]:[/\\].+", ptr)
+            and len(ptr.replace("\\", "/").rstrip("/")) > 2
+        )
+        is_unc_abs = bool(
+            re.match(r"^(?:\\\\|//)[^/\\]+[/\\][^/\\]+", ptr)
+        )
+        if not (is_posix_abs or is_win_abs or is_unc_abs):
+            raise HTTPException(422, "Plex 侧追番目录须为具体的绝对目录")
     roots = []
     for name in ("download_root", "tv_root", "movie_root"):
         raw = Path(value[name])

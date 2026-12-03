@@ -10,15 +10,170 @@ import {
   Notice,
   params,
   Pill,
+  sourceReasonLabel,
+  SubjectLibraryState,
   useAction,
   useLoad,
 } from "./ui";
 
 import Releases from "./Releases";
 import SubscribePanel from "./SubscribePanel";
+import { invalidateWallPages } from "./Wall";
 import "./work.css";
 export { Wall } from "./Wall";
 export { SearchBar, SearchResults } from "./Search";
+
+function tierTagText(tier?: string | null): string {
+  if (tier === "bd") return "BD";
+  if (tier === "web") return "WEB";
+  if (tier === "mixed") return "BD/WEB";
+  return "待确认";
+}
+
+function SourceTierControl({
+  subjectId,
+  initial,
+  isMovie = false,
+  scopeLabel,
+  scopeMismatch = false,
+  onUpdated,
+}: {
+  subjectId: string | number;
+  initial?: SubjectLibraryState | null;
+  isMovie?: boolean;
+  scopeLabel?: string;
+  scopeMismatch?: boolean;
+  onUpdated?: (updated: SubjectLibraryState) => void;
+}) {
+  const [state, setState] = useState<SubjectLibraryState | null>(initial ?? null);
+  const action = useAction();
+  const reqSeq = React.useRef(0);
+  const aliveRef = React.useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    setState(initial ?? null);
+  }, [initial, subjectId]);
+
+  // Cold-start Plex sync: poll briefly so newly synced library state appears automatically.
+  useEffect(() => {
+    if (!state?.plex_syncing) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const fresh = await api(`/discovery/${subjectId}`);
+        const libState: SubjectLibraryState | undefined = fresh?.library_state;
+        if (active && aliveRef.current && libState) {
+          setState(libState);
+          onUpdated?.(libState);
+        }
+      } catch {}
+    }, 1500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [state?.plex_syncing, subjectId]);
+
+  if (!state) return null;
+  if (!state.in_library && !state.library_source_override) {
+    if (state.plex_syncing) {
+      return (
+        <div className="work-source-bar" aria-label="已入库片源标注">
+          <div className="work-source-info">
+            <span className="work-source-pill work-source-pill-unknown">同步中</span>
+            <span className="work-source-meta">正在读取 Plex 媒体库片源状态…</span>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
+
+  const effective = state.library_source || "unknown";
+  const currentChoice: "auto" | "bd" | "web" =
+    state.library_source_override === "bd" || state.library_source_override === "web"
+      ? state.library_source_override
+      : "auto";
+  const reason = sourceReasonLabel(state.library_source_reason);
+  const autoTag =
+    state.library_source_override && state.library_source_auto
+      ? `自动识别：${tierTagText(state.library_source_auto)}`
+      : "";
+  const presence = state.plex_downloaded
+    ? isMovie || !state.plex_count
+      ? "Plex 已入库"
+      : `Plex 在库 ${state.plex_count} 集`
+    : state.in_library
+      ? "本地片库已入库"
+      : "当前未在片库中";
+  const infoParts = [
+    scopeLabel ? `条目：${scopeLabel}` : "",
+    presence,
+    reason ? `依据：${reason}` : "",
+    autoTag,
+  ].filter(Boolean);
+
+  function choose(tier: "auto" | "bd" | "web") {
+    if (scopeMismatch || tier === currentChoice || action.busy) return;
+    const seq = ++reqSeq.current;
+    const targetSubject = subjectId;
+    action.run(async () => {
+      const updated = await api<SubjectLibraryState>(
+        `/discovery/${targetSubject}/source-tier`,
+        "PUT",
+        { tier },
+      );
+      if (aliveRef.current && reqSeq.current === seq) {
+        setState(updated);
+        onUpdated?.(updated);
+      }
+      invalidateWallPages();
+      window.dispatchEvent(new Event("hoshi:tracking-changed"));
+    });
+  }
+
+  return (
+    <div className="work-source-bar" aria-label="已入库片源标注">
+      <div className="work-source-info">
+        <span className={`work-source-pill work-source-pill-${effective}`}>
+          {tierTagText(effective)}
+        </span>
+        <span className="work-source-meta">{infoParts.join(" · ")}</span>
+      </div>
+      <div className="segments work-source-switch" role="group" aria-label="调整已入库片源">
+        {(
+          [
+            ["auto", "自动"],
+            ["bd", "BD"],
+            ["web", "WEB"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            disabled={action.busy || scopeMismatch}
+            className={currentChoice === key ? "chosen" : ""}
+            aria-pressed={currentChoice === key}
+            onClick={() => choose(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {scopeMismatch && (
+        <p className="work-source-hint">
+          当前预览的季集与原海报条目范围不一致；切回原播出季或更新对应范围后可调整片源标注。
+        </p>
+      )}
+      {action.message && <Notice tone="error">{action.message}</Notice>}
+    </div>
+  );
+}
 
 export function Subject({
   id,
@@ -29,14 +184,14 @@ export function Subject({
   provider: string;
   review: boolean;
 }) {
-  const s = useLoad("/discovery/" + id),
-    [p, P] = useState(provider),
+  const [p, P] = useState(provider),
     [order, O] = useState("aired"),
     [tick, T] = useState(0),
     [q, Q] = useState(""),
     [manual, M] = useState(""),
     [kind, K] = useState("tv"),
     [query, X] = useState("");
+  const s = useLoad("/discovery/" + id, tick);
   const matches = useLoad(
     "/discovery/" + id + "/matches?" + params({ provider: p, order }) + query,
     tick,
@@ -105,6 +260,11 @@ export function Subject({
                 Bangumi 条目 ↗
               </a>
             )}
+            <SourceTierControl
+              subjectId={id}
+              initial={v.library_state}
+              isMovie={v.type === "Movie"}
+            />
           </div>
         </section>
       )}
@@ -216,6 +376,8 @@ export function Subject({
                         keys: m.keys || [],
                         action: "reject",
                       });
+                      invalidateWallPages();
+                      window.dispatchEvent(new Event("hoshi:tracking-changed"));
                       T((x) => x + 1);
                     })
                   }
@@ -296,11 +458,13 @@ function SeasonSourcePage({
     [text, setText] = useState(false);
   const action = useAction();
   const [remembered, setRemembered] = useState("");
+  const [loadTick, setLoadTick] = useState(0);
   const { data, error, loading } = useLoad(
     "/works/" +
       [provider, kind, id].join("/") +
       "/episodes?" +
       params({ order, subject_id: subject }),
+    loadTick,
   );
   const scopes = useLoad(
     "/collections/scopes?" + params({ provider, kind, source_id: id, order }),
@@ -379,6 +543,49 @@ function SeasonSourcePage({
     });
   const effectiveSourceMode: "rss" | "bd" =
     kind === "movie" ? "bd" : (sourceMode ?? (isRecentOrAiring ? "rss" : "bd"));
+  const expectedSubjectKeys = verified.length ? verified : incoming;
+  const scopeMismatch = Boolean(
+    subject &&
+      kind === "tv" &&
+      (expectedSubjectKeys.length > 0
+        ? keys.length > 0 && !equal(keys, expectedSubjectKeys)
+        : chosen !== null && picked !== "" && picked !== "1"),
+  );
+  const subjectScopeLabel = [
+    data?.subject_library?.subject_title || "",
+    expectedSubjectKeys.length > 0 ? span(expectedSubjectKeys) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const linkedSubjects: Data[] = Array.isArray(data?.linked_subjects)
+    ? data.linked_subjects
+    : [];
+  const matchingLinked = !subject
+    ? linkedSubjects.filter((ls: Data) =>
+        kind === "movie"
+          ? true
+          : keys.length > 0 &&
+            Array.isArray(ls.keys) &&
+            equal(ls.keys as string[], keys),
+      )
+    : [];
+  const activeLinked = matchingLinked.length === 1 ? matchingLinked[0] : null;
+  const activeSubjectId = subject || (activeLinked ? String(activeLinked.subject_id) : null);
+  const activeLibraryState = subject
+    ? data?.subject_library
+    : activeLinked?.library_state;
+  const activeScopeLabel = subject
+    ? subjectScopeLabel || undefined
+    : activeLinked
+      ? [
+          activeLinked.title || "",
+          kind === "tv" && Array.isArray(activeLinked.keys)
+            ? span(activeLinked.keys)
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined
+      : undefined;
   return (
     <>
       <Back href={"/wall" + (back ? "?" + back : "")}>
@@ -400,9 +607,9 @@ function SeasonSourcePage({
         <div className="hero-body">
           <div className="hero-title">
             <h1>{work?.title || "作品详情"}</h1>
-            {subject && (
-              <a className="link" href={"#/subjects/" + subject + "?review=1"}>
-                核对作品匹配
+            {activeSubjectId && (
+              <a className="link" href={"#/subjects/" + activeSubjectId + "?review=1"}>
+                {subject ? "核对作品匹配" : "对应海报条目"}
               </a>
             )}
           </div>
@@ -419,6 +626,15 @@ function SeasonSourcePage({
               ))}
           </div>
           {work?.overview && <p className="hero-overview">{work.overview}</p>}
+          {activeSubjectId && (
+            <SourceTierControl
+              subjectId={activeSubjectId}
+              initial={activeLibraryState}
+              isMovie={kind === "movie"}
+              scopeLabel={activeScopeLabel}
+              scopeMismatch={subject ? scopeMismatch : false}
+            />
+          )}
         </div>
         <div className="work-choice">
           <Notice tone={error || action.message ? "error" : "info"}>
@@ -559,6 +775,9 @@ function SeasonSourcePage({
                               },
                             );
                             setRemembered("已保存 Bangumi 作品与集段对照");
+                            invalidateWallPages();
+                            window.dispatchEvent(new Event("hoshi:tracking-changed"));
+                            setLoadTick((n) => n + 1);
                           })
                         }
                       >

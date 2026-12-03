@@ -305,8 +305,10 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
       plex_downloaded: true,
       plex_count: 12,
       plex_source_tier: "bd",
+      plex_source_reason: "mkv_external_sub",
       in_library: true,
       library_source: "bd",
+      library_source_reason: "mkv_external_sub",
       library_source_count: 12,
     },
     {
@@ -323,6 +325,7 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
       plex_source_tier: "unknown",
       in_library: true,
       library_source: "bd",
+      library_source_reason: "app_ledger",
       library_source_count: null,
     },
     {
@@ -339,7 +342,16 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
       plex_source_tier: null,
       in_library: true,
       library_source: "web",
+      library_source_reason: "mp4_hardsub",
       library_source_count: 6,
+      archive_badge: {
+        collection_id: "c_track",
+        kind: "tracking",
+        lifecycle: "tracking",
+        published: 6,
+        total: 12,
+        source_tier: "web",
+      },
     },
     {
       subject_id: 9104,
@@ -450,24 +462,34 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   await page.goto("/#/wall");
   await expect(page.locator(".poster")).toHaveCount(6);
 
-  // 验证五态角标文案与无障碍描述（保留精确 Plex aria-label 同时补充片源说明）
+  // 验证简洁胶囊角标文案与无障碍描述（仅展示 BD / WEB / BD/WEB，不再出现已入库/未知字样，保留悬停依据与追更进度）
   const bdCard = page.locator(".poster", { hasText: "蓝光证明片" });
   const bdRibbon = bdCard.getByRole("img", { name: "Plex 已下载本季度 12 集" });
-  await expect(bdRibbon).toContainText("BD · 12 集");
-  await expect(bdRibbon).toHaveAccessibleDescription(/BD 压制源/);
+  await expect(bdRibbon).toHaveText("BD");
+  await expect(bdRibbon).toHaveAccessibleDescription(/BD 压制源（MKV \+ 外挂字幕）/);
 
   const bdUnproven = page.locator(".poster", { hasText: "蓝光未证实总集数片" });
-  await expect(bdUnproven.locator(".plex-check")).toHaveText("BD 压制");
+  await expect(bdUnproven.locator(".plex-check")).toHaveText("BD");
+  await expect(bdUnproven.locator(".plex-check")).toHaveAttribute(
+    "title",
+    /Plex 在库 12 集/,
+  );
+
+  const webCard = page.locator(".poster", { hasText: "本地网源片" });
+  await expect(webCard.locator(".library-check")).toHaveText("WEB");
+  await expect(webCard.locator(".archive-badge")).toHaveText("追更 6/12");
 
   await expect(
-    page.locator(".poster", { hasText: "本地网源片" }).locator(".library-check"),
-  ).toContainText("WEB · 6 集");
-  await expect(
     page.locator(".poster", { hasText: "混合片源片" }).locator(".plex-check"),
-  ).toContainText("BD/WEB 混合");
-  await expect(
-    page.locator(".poster", { hasText: "未知片源已入库片" }).locator(".library-check"),
-  ).toContainText("已入库 2 集");
+  ).toHaveText("BD/WEB");
+
+  // 极少数未区分片源条目仅显示极简对勾图标，不出现「已入库」「未知」文字
+  const unkCheck = page
+    .locator(".poster", { hasText: "未知片源已入库片" })
+    .locator(".library-check");
+  await expect(unkCheck).toHaveText("");
+  await expect(unkCheck).toHaveAttribute("title", /已入库 · 待确认片源/);
+
   await expect(
     page.locator(".poster", { hasText: "未入库新番" }).locator(".plex-check, .library-check"),
   ).toHaveCount(0);
@@ -597,5 +619,61 @@ test("片单页五种片源筛选、交叉计数一致性、片源未知徽标�
   await expect(page.getByText("这里没有符合条件的片单。")).toBeVisible();
   await page.getByRole("button", { name: "重置筛选" }).click();
   await expect(page.locator(".download-card")).toHaveCount(6);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("作品详情页展示片源识别依据并支持手动切换 自动 / BD / WEB", async ({ page }) => {
+  let override: "bd" | "web" | null = null;
+  const buildState = () => ({
+    subject_id: 3301,
+    in_library: true,
+    plex_downloaded: true,
+    plex_count: 12,
+    plex_source_tier: "web",
+    plex_source_reason: "mkv_softsub",
+    library_source: override ?? "web",
+    library_source_auto: "web",
+    library_source_override: override,
+    library_source_reason: override ? "manual" : "mkv_softsub",
+    library_source_count: override ? null : 12,
+  });
+
+  await page.route("**/api/works/tmdb/tv/900001/episodes**", async (route) => {
+    const res = await route.fetch();
+    const data = await res.json();
+    data.subject_library = buildState();
+    await route.fulfill({ response: res, json: data });
+  });
+  await page.route("**/api/discovery/3301/source-tier", async (route) => {
+    const body = route.request().postDataJSON();
+    override = body.tier === "auto" ? null : body.tier;
+    await route.fulfill({ json: buildState() });
+  });
+
+  await page.goto("/#/work/tmdb/tv/900001?subject=3301&order=aired");
+  const bar = page.locator(".work-source-bar");
+  await expect(bar.locator(".work-source-pill")).toHaveText("WEB");
+  await expect(bar).toContainText("MKV 内封字幕");
+
+  const switcher = page.getByRole("group", { name: "调整已入库片源" });
+  await expect(switcher.getByRole("button", { name: "自动" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await switcher.getByRole("button", { name: "BD" }).click();
+  await expect(bar.locator(".work-source-pill")).toHaveText("BD");
+  await expect(bar).toContainText("手动指定");
+  await expect(bar).toContainText("自动识别：WEB");
+
+  await switcher.getByRole("button", { name: "自动" }).click();
+  await expect(bar.locator(".work-source-pill")).toHaveText("WEB");
+  await expect(bar).toContainText("MKV 内封字幕");
+
+  // 切换到第 2 季时，应锁定原第 1 季海报条目的手动片源开关并提示范围不一致（P1-9）
+  await page.getByLabel("下载季").selectOption("2");
+  await expect(switcher.getByRole("button", { name: "BD" })).toBeDisabled();
+  await expect(bar).toContainText("当前预览的季集与原海报条目范围不一致");
+  await page.getByLabel("下载季").selectOption("1");
+  await expect(switcher.getByRole("button", { name: "BD" })).toBeEnabled();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });

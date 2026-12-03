@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .activity import log_changes
 from .clock import SystemClock
-from .settings import defaults, library_root_for, validated
+from .settings import defaults, known_media_roots, library_root_for, validated
 from .storage import Storage, compute_owner_key
 
 log = logging.getLogger(__name__)
@@ -105,7 +105,13 @@ class Library:
             saved = {}
         allowed = self.default.keys() - {"mode", "ffprobe"}
         saved = {k: v for k, v in saved.items() if k in allowed}
-        return {**self.default, **saved}
+        if "plex_section_tiers" in saved and not isinstance(
+            saved["plex_section_tiers"], dict
+        ):
+            saved.pop("plex_section_tiers", None)
+        merged = {**self.default, **saved}
+        merged["plex_section_tiers"] = dict(merged.get("plex_section_tiers") or {})
+        return merged
 
     def configure(self, patch):
         result = validated(self.config(), patch)
@@ -496,11 +502,7 @@ class Library:
         from .media.ledger import collection_source_tiers
 
         cfg = self.config()
-        known_roots = [
-            cfg[k]
-            for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
-            if cfg.get(k)
-        ]
+        known_roots = known_media_roots(cfg)
         report["source_tier"] = collection_source_tiers(
             self.folder, [{**c, "report": report}], roots=known_roots
         ).get(c["id"])
