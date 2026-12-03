@@ -246,6 +246,9 @@ def _endpoint_key(value):
 
 
 def defaults(folder: Path, mode: str):
+    # Imported here: the media package imports this module.
+    from .media.naming import DEFAULT_EPISODE_TEMPLATE, DEFAULT_FOLDER_FORMAT
+
     data = (
         folder
         if mode == "demo"
@@ -283,6 +286,8 @@ def defaults(folder: Path, mode: str):
         # Empty: tracked shows are published into tv_root like everything else.
         tracking_root="",
         font_root=str(data / "Fonts"),
+        tv_folder_format=DEFAULT_FOLDER_FORMAT,
+        tv_episode_template=DEFAULT_EPISODE_TEMPLATE,
         path_mappings=[],
         mikan_base_url="https://mikanani.me",
         rss_global_exclude="720p|合集|BIG5|招募",
@@ -309,6 +314,8 @@ def library_root_for(config, work_kind, *, tracking=False):
 
 
 def public_settings(config):
+    from .media.naming import DEFAULT_EPISODE_TEMPLATE
+
     return {
         **{
             k: v
@@ -317,11 +324,23 @@ def public_settings(config):
         },
         "configured": {key: bool(config.get(key)) for key in sorted(SECRET_FIELDS)},
         "supported_release_groups": GROUP_NAMES,
+        "default_episode_template": DEFAULT_EPISODE_TEMPLATE,
         "proxy_inherited_address": display_address(
             os.environ.get("ANIMEBD_BANGUMI_PROXY", "")
         ),
         "proxy_custom_address": display_address(config.get("proxy_url", "")),
     }
+
+
+def library_naming_examples(config):
+    """Example episode paths for the TV naming settings; 422 when they are unusable."""
+    from .media.core import MediaError
+    from .media.naming import preview_naming
+
+    try:
+        return preview_naming(config["tv_folder_format"], config["tv_episode_template"])
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
 
 
 def validated(config, patch):
@@ -381,6 +400,9 @@ def validated(config, patch):
         "release_resolution"
     ] not in {"", "2160p", "1080p", "720p", "480p"}:
         raise HTTPException(422, "片源类型或分辨率偏好无效")
+    value["tv_episode_template"] = value["tv_episode_template"].strip()
+    if "tv_folder_format" in patch or "tv_episode_template" in patch:
+        library_naming_examples(value)
     for name in ("qb_url", "prowlarr_url", "plex_url"):
         if value[name]:
             if not display_address(value[name]) or any(

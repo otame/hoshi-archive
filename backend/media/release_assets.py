@@ -16,6 +16,7 @@ from .core import (
     stamp,
     token,
 )
+from .naming import LEGACY_NAMING, show_folder
 from ..bd_structure import seasons_in
 
 
@@ -229,14 +230,16 @@ def extra_season(collection, relative="", release="", transfer_seasons=None):
     return None
 
 
-def other_folder(root, collection, season):
+def other_folder(root, collection, season, naming=None):
     targets = collection["targets"]
     if not targets:
         raise MediaError("TARGET_OUTSIDE", "片单没有目标剧集")
-    sample = plex_path(root, collection["work"], targets[:1], ".mkv")
     if collection["work"]["kind"] == "movie":
-        return sample.parent / "Other"
-    show = sample.parent.parent
+        return plex_path(root, collection["work"], targets[:1], ".mkv").parent / "Other"
+    naming = naming or LEGACY_NAMING
+    show = Path(root) / (
+        naming.folder or show_folder(collection["work"], naming.folder_format)
+    )
     return (show / f"S{season:02d}" if season is not None else show) / "Other"
 
 

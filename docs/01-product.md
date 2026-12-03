@@ -78,7 +78,9 @@ TV Shows/星轨档案 (2023) {tmdb-900001}/S01/Other/NCOP01.mkv
 Movies/星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版 (2025).mkv
 ```
 
-TV 文件夹使用所选 TMDB/TVDB 的剧集系列 ID。TVDB 电影有可信 TMDB 或 IMDb 电影 ID 时使用 Plex 支持的相应标签，否则仅用片名和年份并提示核对。对合并集明确告知 Plex 对任一集均播放整文件。生成目标路径时处理非法字符、尾随空格、Windows 保留名、Unicode 和大小写碰撞；清理后仍冲突须复核。[Plex 剧集命名](https://support.plex.tv/articles/naming-and-organizing-your-tv-show-files/) · [Plex 电影命名](https://support.plex.tv/articles/naming-and-organizing-your-movie-media-files/)
+上例是「名称 + 年份 + TMDB ID」文件夹格式与默认单集模板。剧集文件夹格式和单集文件名可在设置中修改：文件夹默认只用作品名，也可加年份或年份与 ID；单集文件名是 Jinja2 模板，须包含季集编号。修改只影响之后整理的剧集，已入库的集保留原名，同一部剧的新集继续放进原文件夹；与其他作品重名时自动加上年份或 ID。电影命名固定为上例格式。
+
+TV 文件夹带 ID 时使用所选 TMDB/TVDB 的剧集系列 ID。TVDB 电影有可信 TMDB 或 IMDb 电影 ID 时使用 Plex 支持的相应标签，否则仅用片名和年份并提示核对。对合并集明确告知 Plex 对任一集均播放整文件。生成目标路径时处理非法字符、尾随空格、Windows 保留名、Unicode 和大小写碰撞；清理后仍冲突须复核。[Plex 剧集命名](https://support.plex.tv/articles/naming-and-organizing-your-tv-show-files/) · [Plex 电影命名](https://support.plex.tv/articles/naming-and-organizing-your-movie-media-files/)
 
 **R9　入库与释放下载空间。** 同盘可硬链接时自动使用硬链接，跨盘校验复制后的成品，有外挂音轨的剧集先无损封装。作品、字幕和视频花絮入库且文件身份核对通过后，移除片库管理的下载任务，按清单删除下载源文件。共用同一种子的下载单全部入库后再清理，外部管理的任务继续由其所有者控制。空间不足、文件冲突或挂载异常时保留源文件和进度，在下载单中显示具体原因。扫图、OST 和说明文件随下载源删除，字体先收集到字体目录；有无法识别用途的文件时整包保留。
 

@@ -76,7 +76,7 @@ def confined(path, roots):
     return resolved
 
 
-def clean_segment(name):
+def clean_segment(name, limit=170):
     name = unicodedata.normalize("NFC", str(name))
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(". ")
     if not name or name in (".", ".."):
@@ -84,7 +84,7 @@ def clean_segment(name):
     if re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", name, re.IGNORECASE):
         name = "_" + name
     # Reserve room for the year, provider ID, episode and extension.
-    while len(name.encode("utf-8")) > 170:
+    while len(name.encode("utf-8")) > limit:
         name = name[:-1]
     name = name.rstrip(". ")
     if not name or name in (".", ".."):
@@ -255,35 +255,49 @@ def source_keys(relative, collection, *, release=""):
     return [episode_key(evidence.season, n) for n in evidence.numbers], evidence.reason
 
 
-def plex_path(root, work, targets, suffix):
+def work_stem(work):
+    """The title with a four-digit year, as used for movie files and legacy episode names."""
     title = clean_segment(work.get("title") or work.get("original_title"))
     year = str(work.get("year") or "")
-    stem = f"{title} ({year})" if re.fullmatch(r"\d{4}", year) else title
+    return f"{title} ({year})" if re.fullmatch(r"\d{4}", year) else title
+
+
+def provider_tag(work):
+    """The Plex agent hint for the folder name, such as tmdb-123, or None."""
     provider = work["provider"]
     ext_ids = work.get("external_ids") or {}
-    movie = work["kind"] == "movie"
-    tag = None
-    if provider == "tmdb" or (provider == "tvdb" and not movie):
-        tag = f"{provider}-{clean_segment(work['source_id'])}"
-    elif str(ext_ids.get("tmdb") or ext_ids.get("tmdb_id") or "").isdigit():
-        tag = f"tmdb-{ext_ids.get('tmdb') or ext_ids['tmdb_id']}"
-    elif re.fullmatch(
+    if provider == "tmdb" or (provider == "tvdb" and work["kind"] != "movie"):
+        return f"{provider}-{clean_segment(work['source_id'])}"
+    if str(ext_ids.get("tmdb") or ext_ids.get("tmdb_id") or "").isdigit():
+        return f"tmdb-{ext_ids.get('tmdb') or ext_ids['tmdb_id']}"
+    if re.fullmatch(
         r"tt\d+", str(ext_ids.get("imdb") or ext_ids.get("imdb_id") or "")
     ):
-        tag = f"imdb-{ext_ids.get('imdb') or ext_ids['imdb_id']}"
-    folder = stem + (" {" + tag + "}" if tag else "")
-    if movie:
+        return f"imdb-{ext_ids.get('imdb') or ext_ids['imdb_id']}"
+    return None
+
+
+def plex_path(root, work, targets, suffix, naming=None):
+    """Library path of a movie or of one (merged) episode.
+
+    `naming` carries the TV folder and episode-name settings (see naming.py). Without
+    it, TV shows keep the original "Title (Year) {tmdb-ID}/S01/S01E01 - Title (Year)".
+    """
+    from .naming import LEGACY_NAMING, episode_stem, show_folder
+
+    if work["kind"] == "movie":
+        stem = work_stem(work)
+        tag = provider_tag(work)
+        folder = stem + (" {" + tag + "}" if tag else "")
         return Path(root) / folder / (stem + suffix.lower())
+    naming = naming or LEGACY_NAMING
     series = sorted((int(t["season"]), int(t["episode"])) for t in targets)
     season, first = series[0]
     if series != [(season, first + i) for i in range(len(series))]:
         raise MediaError("MAPPING_CONFLICT", "合并集只支持同一季内的连续剧集")
-    key = episode_key(season, first)
-    if len(series) > 1:
-        key += f"-E{series[-1][1]:02d}"
-    return (
-        Path(root) / folder / f"S{season:02d}" / (key + " - " + stem + suffix.lower())
-    )
+    folder = naming.folder or show_folder(work, naming.folder_format)
+    stem = episode_stem(work, targets, naming.episode_template)
+    return Path(root) / folder / f"S{season:02d}" / (stem + suffix.lower())
 
 
 def media_executable(name, config):

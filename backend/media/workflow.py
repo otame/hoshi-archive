@@ -12,6 +12,7 @@ from ..bd_structure import episode_evidence, seasons_in, titles_of
 from ..release_groups import credited_groups, preferred_name
 from .episode_audio import indexed_audio
 from .mux_publish import mux_status
+from .naming import configured_naming, show_naming
 from .core import (
     MediaError,
     VIDEO_SUFFIXES,
@@ -572,7 +573,17 @@ def _extra_names(data_dir, folder):
 
 
 def _plan_extras(
-    data_dir, assets, extras, collection, roots, root, indexed, bundles, files, issues
+    data_dir,
+    assets,
+    extras,
+    collection,
+    roots,
+    root,
+    indexed,
+    bundles,
+    files,
+    issues,
+    naming=None,
 ):
     if not extras and not bundles.get(None):
         return
@@ -593,7 +604,7 @@ def _plan_extras(
 
     def location(season):
         if season not in folders:
-            folder = other_folder(root, collection, season)
+            folder = other_folder(root, collection, season, naming)
             _validate_destination(folder, root)
             folders[season] = (folder, *_extra_names(data_dir, folder))
             for source in folders[season][2]:
@@ -602,7 +613,7 @@ def _plan_extras(
 
     # A shared transfer can belong to several orders. A previously registered
     # source must not be written again just because another order implies a season.
-    series_other = other_folder(root, collection, None)
+    series_other = other_folder(root, collection, None, naming)
     if not series_other.is_symlink() and series_other.is_dir():
         location(None)
     if collection["work"]["kind"] == "tv" and series_other.parent.is_dir():
@@ -795,6 +806,24 @@ def _qualifies_v2_swap(option, installed, allow_v2, *, roots=()):
     return True
 
 
+def _kept_destination(root, prior, key, keys, suffix):
+    """A published episode keeps its file name when the naming settings change.
+
+    Otherwise the next plan would publish a second copy under the new name. The name is
+    kept only when the published file covered exactly the same episodes.
+    """
+    previous = prior.get(key)
+    if not previous:
+        return None
+    old = Path(previous["dest"])
+    if not old.is_relative_to(root):
+        return None
+    covered = {k for k, row in prior.items() if row["dest"] == previous["dest"]}
+    if covered != set(keys):
+        return None
+    return old.with_suffix(suffix.lower())
+
+
 def build_plan(data_dir, config, collection, assets, decisions=None):
     decisions = decisions or {}
     cid = str(collection["id"])
@@ -803,6 +832,11 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     targets = {t["key"]: t for t in collection["targets"]}
     root = library_root(config, collection)
     roots = source_roots(data_dir, config)
+    try:
+        naming = show_naming(data_dir, config, collection, root)
+    except MediaError:
+        # An unusable title is reported on each episode row below.
+        naming = configured_naming(config)
     found, issues, extras = _source_entries(
         data_dir, config, collection, assets, decisions, targets
     )
@@ -995,12 +1029,15 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                 and (retired or previous["source"] == str(path))
             ):
                 suffix = ".mkv"
-            dest = plex_path(
-                root,
-                collection["work"],
-                [targets[k] for k in item["keys"]],
-                suffix,
-            )
+            dest = _kept_destination(root, prior, key, item["keys"], suffix)
+            if dest is None:
+                dest = plex_path(
+                    root,
+                    collection["work"],
+                    [targets[k] for k in item["keys"]],
+                    suffix,
+                    naming,
+                )
             if retired:
                 dest = Path(previous["dest"])
             row["destination"] = str(dest)
@@ -1256,6 +1293,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                 bundles,
                 files,
                 issues,
+                naming,
             )
         except (MediaError, OSError) as exc:
             issues.append(

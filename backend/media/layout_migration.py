@@ -12,12 +12,13 @@ from ..bd_structure import seasons_in
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
-    plex_path,
     same_stamp,
     stamp,
     stamp_tokens,
     token,
+    work_stem,
 )
+from .naming import episode_stem, show_naming
 from .publish import (
     _path_key,
     _validate_destination,
@@ -286,11 +287,26 @@ def _show_extras(
     return signatures
 
 
+def _renamed_stem(collection, key, naming):
+    """The current episode name for a legacy "S01E01" or "S01E01-E02" key."""
+    found = re.fullmatch(r"S(\d+)E(\d+)(?:-E(\d+))?", key)
+    season, first = int(found[1]), int(found[2])
+    last = int(found[3] or first)
+    known = {(int(t["season"]), int(t["episode"])): t for t in collection["targets"]}
+    episodes = [
+        known.get((season, n), {"season": season, "episode": n})
+        for n in range(first, last + 1)
+    ]
+    return episode_stem(collection["work"], episodes, naming.episode_template)
+
+
 def _legacy_files(
-    db, data_dir, root, collection, show, title, extra_videos, other_files
+    db, data_dir, root, collection, show, naming, extra_videos, other_files
 ):
     """Read only indexed paths in the saved show's selected legacy seasons."""
     targets = collection["targets"]
+    # Legacy names were "Title (Year) - S01E01", whatever the current settings say.
+    title = work_stem(collection["work"])
     episodes = {}
     cached = {}
     published = {
@@ -357,9 +373,8 @@ def _legacy_files(
                 re.escape(title) + rf" - (S{season:02d}E\d+(?:-E\d+)?)(\..+)", old.name
             )
             if episode:
-                new = show.joinpath(
-                    f"S{season:02d}", *parts[:-1], f"{episode[1]} - {title}{episode[2]}"
-                )
+                stem = _renamed_stem(collection, episode[1], naming)
+                new = show.joinpath(f"S{season:02d}", *parts[:-1], stem + episode[2])
                 episodes[old] = (new, row)
             else:
                 _conflict(old, "无法确认旧命名对应的新路径")
@@ -616,8 +631,8 @@ def _run(data_dir, config, collection, apply, reverse):
         return result
     root = library_root(config, collection)
     cid = str(collection["id"])
-    sample = plex_path(root, collection["work"], collection["targets"][:1], ".mkv")
-    show = sample.parent.parent
+    naming = show_naming(data_dir, config, collection, root)
+    show = root / naming.folder
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         tables = {
@@ -655,10 +670,9 @@ def _run(data_dir, config, collection, apply, reverse):
         else:
             rows = []
             occupied = set()
-            title = sample.stem.split(" - ", 1)[1]
             videos, sidecars = {}, []
             files = _legacy_files(
-                db, data_dir, root, collection, show, title, videos, sidecars
+                db, data_dir, root, collection, show, naming, videos, sidecars
             )
             signatures = _show_extras(
                 db,

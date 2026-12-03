@@ -5,6 +5,7 @@ import { IconName } from "./icons";
 import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
 import PlexStatus from "./PlexStatus";
 import AccountSettings from "./AccountSettings";
+import NamingSettings from "./NamingSettings";
 
 type Mapping = { remote: string; local: string };
 type FieldSpec = {
@@ -26,7 +27,7 @@ const SECTIONS: {
   { key: "proxy", name: "网络代理", about: "为外部元数据与站点请求配置代理", icon: "globe" },
   { key: "tracking", name: "新番追更", about: "Mikan 镜像、全局排除、追番分类与受限 v2 洗集开关", icon: "rss" },
   { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向", icon: "settings" },
-  { key: "paths", name: "目录与入库", about: "容器挂载路径与下载器路径映射", icon: "box" },
+  { key: "paths", name: "目录与入库", about: "容器挂载路径、整理命名与下载器路径映射", icon: "box" },
   { key: "catalog", name: "海报墙更新", about: "Bangumi 年度目录定时同步计划", icon: "refresh" },
   { key: "account", name: "账户管理", about: "管理员登录密码与访问控制", icon: "user", divider: true },
 ];
@@ -850,6 +851,14 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                   </ul>
                 </div>
               </section>
+              <NamingSettings
+                folderFormat={value("tv_folder_format")}
+                template={value("tv_episode_template")}
+                defaultTemplate={saved.default_episode_template ?? ""}
+                onChange={(key, v) =>
+                  v === saved[key] ? discardField(key) : edit(key, v)
+                }
+              />
               <section className="panel settings-panel">
                 <header className="settings-head">
                   <div>

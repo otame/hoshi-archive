@@ -155,6 +155,25 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             )
         return public_settings(config)
 
+    @app.post("/api/settings/naming-preview")
+    def naming_preview(body: dict = Body(...)):
+        from .settings import library_naming_examples
+
+        folder_format = body.get("tv_folder_format")
+        template = body.get("tv_episode_template")
+        if not isinstance(folder_format, str) or not isinstance(template, str):
+            raise HTTPException(422, "需要剧集文件夹格式和文件名模板")
+        try:
+            examples = library_naming_examples(
+                {
+                    "tv_folder_format": folder_format,
+                    "tv_episode_template": template.strip(),
+                }
+            )
+        except HTTPException as exc:
+            return {"ok": False, "message": exc.detail, "examples": []}
+        return {"ok": True, "message": "", "examples": examples}
+
     @app.post("/api/settings/test-sites")
     def test_sites(body: dict = Body(...)):
         from .settings import validated
