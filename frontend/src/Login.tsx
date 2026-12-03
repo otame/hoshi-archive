@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { Icon } from "./icons";
+import { LogoMark } from "./LogoMark";
 import "./login.css";
 
 type Session = { required: boolean; authenticated: boolean };
@@ -155,7 +156,7 @@ function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
       <PosterWall posters={wallpaper.posters} />
       <section className="hoshi-login-panel" aria-labelledby="login-heading">
         <div className="hoshi-login-mark-stage" aria-hidden="true">
-          <img className="hoshi-login-mark" src="/art/logo.svg" alt="" width="124" height="124" />
+          <LogoMark className="hoshi-login-mark" />
         </div>
         <h1 id="login-heading">星轨片库</h1>
         <form onSubmit={submit} noValidate>

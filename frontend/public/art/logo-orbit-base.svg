@@ -1,0 +1,345 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">星轨片库</title>
+  <defs>
+    <filter id="f-frost" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <feGaussianBlur stdDeviation="4.4"/>
+    </filter>
+    <filter id="f-refract" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <feGaussianBlur stdDeviation="2.9"/>
+    </filter>
+    <filter id="f-bevel" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <feGaussianBlur stdDeviation="1.65"/>
+    </filter>
+    <filter id="f-soft" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <feGaussianBlur stdDeviation="0.95"/>
+    </filter>
+
+    <path id="disc" fill-rule="evenodd" clip-rule="evenodd"
+      d="M95 66A37 37 0 1 1 21 66A37 37 0 1 1 95 66ZM64.8 66A6.8 6.8 0 1 0 51.2 66A6.8 6.8 0 1 0 64.8 66Z"/>
+    <path id="hub" fill-rule="evenodd" clip-rule="evenodd"
+      d="M72.4 66A14.4 14.4 0 1 1 43.6 66A14.4 14.4 0 1 1 72.4 66ZM64.8 66A6.8 6.8 0 1 0 51.2 66A6.8 6.8 0 1 0 64.8 66Z"/>
+    <path id="ribbon-full"
+      d="M27.5 70.0C16.5 76.2 9.4 86.2 12.6 94.6C17.6 107.6 45.0 102.6 69.4 86.8C90.0 73.4 102.2 56.4 106.2 35.4L104.2 35.2C97.6 53.6 82.6 71.0 60.8 83.4C37.8 96.4 22.0 97.4 19.6 92.2C17.8 88.2 21.8 80.4 31.2 73.8Z"/>
+    <path id="hero-star"
+      d="M105.5 15.0C106.4 28.4 108.6 32.8 122.5 34.5C108.6 36.2 106.4 40.6 105.5 51.2C104.6 40.6 102.4 36.2 88.5 34.5C102.4 32.8 104.6 28.4 105.5 15.0Z"/>
+
+    <clipPath id="disc-clip"><use href="#disc"/></clipPath>
+    <clipPath id="ribbon-clip"><use href="#ribbon-full"/></clipPath>
+    <clipPath id="star-clip"><use href="#hero-star"/></clipPath>
+    <clipPath id="disc-upper-left"><rect x="0" y="0" width="46" height="84"/></clipPath>
+
+    <!-- 飘带出盘右缘后交给动画层沿标准椭圆续画：与 LogoMark.tsx 的 TRACK_START (47°) 交叉淡出 -->
+    <linearGradient id="g-tip-fade" x1="98.62" y1="51.78" x2="100.81" y2="47.31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="white"/>
+      <stop offset="1" stop-color="black"/>
+    </linearGradient>
+    <mask id="m-ribbon-front" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="url(#g-tip-fade)"/>
+      <circle cx="58" cy="66" r="37.2" fill="black" clip-path="url(#disc-upper-left)"/>
+    </mask>
+
+    <!-- Light, airy translucent blue frosted Liquid Glass disc -->
+    <linearGradient id="g-glass-body" x1="22" y1="28" x2="94" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D8F4FF" stop-opacity=".86"/>
+      <stop offset="22%" stop-color="#90D4FF" stop-opacity=".80"/>
+      <stop offset="52%" stop-color="#56ACFF" stop-opacity=".78"/>
+      <stop offset="80%" stop-color="#4582F8" stop-opacity=".82"/>
+      <stop offset="100%" stop-color="#567AF6" stop-opacity=".86"/>
+    </linearGradient>
+    <radialGradient id="g-frost-milk" cx="46" cy="48" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".56"/>
+      <stop offset="36%" stop-color="#D6F3FF" stop-opacity=".24"/>
+      <stop offset="74%" stop-color="#72BCFF" stop-opacity=".08"/>
+      <stop offset="100%" stop-color="#4A7AF2" stop-opacity=".30"/>
+    </radialGradient>
+
+    <linearGradient id="g-sheen-tl" x1="58" y1="66" x2="25" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="32%" stop-color="#D4F6FF" stop-opacity=".44"/>
+      <stop offset="75%" stop-color="#F2FCFF" stop-opacity=".80"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity=".96"/>
+    </linearGradient>
+    <linearGradient id="g-sheen-br" x1="58" y1="66" x2="92" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A894FF" stop-opacity="0"/>
+      <stop offset="36%" stop-color="#B098FF" stop-opacity=".34"/>
+      <stop offset="70%" stop-color="#6CE8FF" stop-opacity=".54"/>
+      <stop offset="100%" stop-color="#E4FCFF" stop-opacity=".80"/>
+    </linearGradient>
+
+    <!-- Multi-color chromatic Liquid Glass edge reflections -->
+    <linearGradient id="g-edge-mint" x1="20" y1="62" x2="66" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4CFFE8" stop-opacity="0"/>
+      <stop offset="32%" stop-color="#42F8E4" stop-opacity=".74"/>
+      <stop offset="68%" stop-color="#76F4FF" stop-opacity=".82"/>
+      <stop offset="100%" stop-color="#60D4FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-edge-rose" x1="66" y1="28" x2="96" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A88CFF" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#BF92FF" stop-opacity=".68"/>
+      <stop offset="50%" stop-color="#FF8EDB" stop-opacity=".82"/>
+      <stop offset="76%" stop-color="#FFD4B8" stop-opacity=".76"/>
+      <stop offset="100%" stop-color="#78F0FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-edge-prism-br" x1="95" y1="64" x2="50" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD4B8" stop-opacity="0"/>
+      <stop offset="24%" stop-color="#FF96E2" stop-opacity=".72"/>
+      <stop offset="50%" stop-color="#C894FF" stop-opacity=".72"/>
+      <stop offset="76%" stop-color="#58F2FF" stop-opacity=".82"/>
+      <stop offset="92%" stop-color="#64FFE4" stop-opacity=".56"/>
+      <stop offset="100%" stop-color="#58B6FF" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="g-rim-chromatic" x1="24" y1="28" x2="92" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".98"/>
+      <stop offset="20%" stop-color="#A6FAFF" stop-opacity=".92"/>
+      <stop offset="42%" stop-color="#B898FF" stop-opacity=".84"/>
+      <stop offset="60%" stop-color="#FF94DF" stop-opacity=".90"/>
+      <stop offset="74%" stop-color="#FFE0C2" stop-opacity=".88"/>
+      <stop offset="88%" stop-color="#66FFE8" stop-opacity=".92"/>
+      <stop offset="100%" stop-color="#E6FCFF" stop-opacity=".98"/>
+    </linearGradient>
+    <linearGradient id="g-rim-define" x1="22" y1="30" x2="94" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60B8FF" stop-opacity=".62"/>
+      <stop offset="32%" stop-color="#8490FF" stop-opacity=".56"/>
+      <stop offset="62%" stop-color="#E082DC" stop-opacity=".56"/>
+      <stop offset="84%" stop-color="#38D4D8" stop-opacity=".62"/>
+      <stop offset="100%" stop-color="#4AB8F8" stop-opacity=".64"/>
+    </linearGradient>
+
+    <linearGradient id="g-track" x1="28" y1="32" x2="88" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".54"/>
+      <stop offset="30%" stop-color="#B8EEFF" stop-opacity=".20"/>
+      <stop offset="56%" stop-color="#CAA8FF" stop-opacity=".18"/>
+      <stop offset="80%" stop-color="#FFC2EA" stop-opacity=".24"/>
+      <stop offset="100%" stop-color="#D8FCFF" stop-opacity=".50"/>
+    </linearGradient>
+    <linearGradient id="g-hub-glass" x1="45" y1="53" x2="71" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".70"/>
+      <stop offset="38%" stop-color="#BCEBFF" stop-opacity=".28"/>
+      <stop offset="70%" stop-color="#C8AAFF" stop-opacity=".30"/>
+      <stop offset="100%" stop-color="#9CF8EE" stop-opacity=".48"/>
+    </linearGradient>
+    <linearGradient id="g-hub-rim" x1="45" y1="53" x2="71" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".96"/>
+      <stop offset="34%" stop-color="#8CE4FF" stop-opacity=".62"/>
+      <stop offset="62%" stop-color="#F2A2EE" stop-opacity=".72"/>
+      <stop offset="82%" stop-color="#FFE2C8" stop-opacity=".72"/>
+      <stop offset="100%" stop-color="#86FFEE" stop-opacity=".88"/>
+    </linearGradient>
+
+    <!-- Single-layer semi-transparent Liquid Glass star-orbit ribbon -->
+    <linearGradient id="g-ribbon-glass" x1="12" y1="98" x2="106" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4888FF" stop-opacity=".88"/>
+      <stop offset="24%" stop-color="#58B4FF" stop-opacity=".82"/>
+      <stop offset="52%" stop-color="#82DCFF" stop-opacity=".80"/>
+      <stop offset="78%" stop-color="#C8F4FF" stop-opacity=".88"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity=".96"/>
+    </linearGradient>
+    <linearGradient id="g-ribbon-prism" x1="12" y1="97" x2="104" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#586AFF" stop-opacity=".62"/>
+      <stop offset="28%" stop-color="#8A7AFF" stop-opacity=".48"/>
+      <stop offset="54%" stop-color="#FF96E0" stop-opacity=".56"/>
+      <stop offset="72%" stop-color="#FFDAB8" stop-opacity=".52"/>
+      <stop offset="86%" stop-color="#62FCEB" stop-opacity=".58"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-ribbon-specular" x1="14" y1="92" x2="105" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A8F0FF" stop-opacity=".24"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity=".88"/>
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity=".95"/>
+    </linearGradient>
+    <linearGradient id="g-ribbon-edge" x1="12" y1="98" x2="106" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#68AEFF" stop-opacity=".82"/>
+      <stop offset="28%" stop-color="#A896FF" stop-opacity=".78"/>
+      <stop offset="54%" stop-color="#FF9AE4" stop-opacity=".84"/>
+      <stop offset="72%" stop-color="#FFE0C4" stop-opacity=".82"/>
+      <stop offset="86%" stop-color="#68FFEC" stop-opacity=".88"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity=".96"/>
+    </linearGradient>
+
+    <linearGradient id="g-through-glass" x1="22" y1="74" x2="50" y2="61" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A84FF" stop-opacity=".46"/>
+      <stop offset="52%" stop-color="#8A8CFF" stop-opacity=".26"/>
+      <stop offset="100%" stop-color="#C8B6FF" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="g-orbit-top" x1="23" y1="44" x2="93" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#58F0E8" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#6CEAFF" stop-opacity=".72"/>
+      <stop offset="52%" stop-color="#C4A0FF" stop-opacity=".78"/>
+      <stop offset="76%" stop-color="#FFA0E0" stop-opacity=".72"/>
+      <stop offset="90%" stop-color="#FFE2C4" stop-opacity=".55"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-orbit-bot" x1="24" y1="106" x2="112" y2="49" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60B8FF" stop-opacity="0"/>
+      <stop offset="26%" stop-color="#5CF4E8" stop-opacity=".76"/>
+      <stop offset="54%" stop-color="#B8A0FF" stop-opacity=".78"/>
+      <stop offset="78%" stop-color="#FFA8E4" stop-opacity=".74"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Opalescent crystal hero star & chromatic flare -->
+    <radialGradient id="g-star-halo" cx="105.5" cy="34.5" r="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".96"/>
+      <stop offset="18%" stop-color="#D4F4FF" stop-opacity=".50"/>
+      <stop offset="42%" stop-color="#AEBEFF" stop-opacity=".20"/>
+      <stop offset="68%" stop-color="#FFAEE8" stop-opacity=".08"/>
+      <stop offset="100%" stop-color="#78C8FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="g-star-base" x1="89" y1="20" x2="122" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4F8FF"/>
+      <stop offset="42%" stop-color="#84D8FF"/>
+      <stop offset="74%" stop-color="#B49EFF"/>
+      <stop offset="100%" stop-color="#FF9CE2"/>
+    </linearGradient>
+    <linearGradient id="g-star-tl" x1="105.5" y1="34.5" x2="105.5" y2="15.0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#EEF9FF"/>
+      <stop offset="100%" stop-color="#72DEFF"/>
+    </linearGradient>
+    <linearGradient id="g-star-tr" x1="105.5" y1="34.5" x2="105.5" y2="15.0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8F6FF"/>
+      <stop offset="52%" stop-color="#B6AEFF"/>
+      <stop offset="100%" stop-color="#78A2FF"/>
+    </linearGradient>
+    <linearGradient id="g-star-lt" x1="105.5" y1="34.5" x2="88.5" y2="34.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#EAF9FF"/>
+      <stop offset="100%" stop-color="#68E8FF"/>
+    </linearGradient>
+    <linearGradient id="g-star-rt" x1="105.5" y1="34.5" x2="122.5" y2="34.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="54%" stop-color="#F8EEFF"/>
+      <stop offset="100%" stop-color="#FF9CE2"/>
+    </linearGradient>
+    <linearGradient id="g-star-rb" x1="105.5" y1="34.5" x2="122.5" y2="34.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8E4FF"/>
+      <stop offset="50%" stop-color="#8E9CFF"/>
+      <stop offset="100%" stop-color="#68AEFF"/>
+    </linearGradient>
+    <linearGradient id="g-star-lb" x1="105.5" y1="34.5" x2="88.5" y2="34.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C8F4FF"/>
+      <stop offset="54%" stop-color="#5CD2FF"/>
+      <stop offset="100%" stop-color="#52AAFF"/>
+    </linearGradient>
+
+    <linearGradient id="g-flare-h" x1="79" y1="34.5" x2="126.5" y2="34.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#52F2EC" stop-opacity="0"/>
+      <stop offset="26%" stop-color="#74F0FF" stop-opacity=".58"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="74%" stop-color="#F4A0FF" stop-opacity=".60"/>
+      <stop offset="100%" stop-color="#FF94DA" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-flare-d1" x1="96.5" y1="25.5" x2="114.5" y2="43.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60ECFF" stop-opacity="0"/>
+      <stop offset="34%" stop-color="#A6F4FF" stop-opacity=".68"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="66%" stop-color="#E4B0FF" stop-opacity=".68"/>
+      <stop offset="100%" stop-color="#FF9CE2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g-flare-d2" x1="114.5" y1="25.5" x2="96.5" y2="43.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFA4E4" stop-opacity="0"/>
+      <stop offset="34%" stop-color="#D8BAFF" stop-opacity=".68"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="66%" stop-color="#8EF2FF" stop-opacity=".68"/>
+      <stop offset="100%" stop-color="#58F0EE" stop-opacity="0"/>
+    </linearGradient>
+
+    <radialGradient id="g-glint-halo" cx="35.8" cy="36.2" r="7.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".96"/>
+      <stop offset="26%" stop-color="#A8F8FF" stop-opacity=".48"/>
+      <stop offset="62%" stop-color="#B8A2FF" stop-opacity=".12"/>
+      <stop offset="100%" stop-color="#74D4FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g-glint-star" cx="35.8" cy="36.2" r="7.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="40%" stop-color="#ECFDFF"/>
+      <stop offset="76%" stop-color="#64E6FF"/>
+      <stop offset="100%" stop-color="#8498FF"/>
+    </radialGradient>
+    <radialGradient id="g-micro-1" cx="92.6" cy="22.4" r="2.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="45%" stop-color="#E2C6FF"/>
+      <stop offset="100%" stop-color="#FF88DC"/>
+    </radialGradient>
+    <radialGradient id="g-micro-2" cx="87.4" cy="83.4" r="2.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="45%" stop-color="#A0FFF2"/>
+      <stop offset="100%" stop-color="#4AC8FF"/>
+    </radialGradient>
+  </defs>
+
+  <path d="M22.5 45.5C35.5 26.5 64.5 18.5 91.5 27.5"
+    fill="none" stroke="url(#g-orbit-top)" stroke-width="1.0" stroke-linecap="round"/>
+
+  <g>
+    <use href="#disc" fill="url(#g-glass-body)"/>
+    <g clip-path="url(#disc-clip)">
+      <path d="M22 74C31 68 41 63 51 59" fill="none" stroke="url(#g-through-glass)" stroke-width="7.8" stroke-linecap="round" filter="url(#f-frost)"/>
+      <use href="#disc" fill="url(#g-frost-milk)"/>
+
+      <path fill="url(#g-sheen-tl)" filter="url(#f-frost)" d="M58 66L14 48L48 16Z"/>
+      <path fill="url(#g-sheen-tl)" filter="url(#f-bevel)" opacity=".68" d="M58 66L26 34L42 22Z"/>
+      <path fill="url(#g-sheen-br)" filter="url(#f-frost)" d="M58 66L102 72L72 108Z"/>
+
+      <circle cx="58" cy="66" r="34.5" fill="none" stroke="#FFFFFF" stroke-opacity=".50" stroke-width="3.2" filter="url(#f-bevel)"/>
+      <path d="M22.2 70A36 36 0 0 0 65 101.5" fill="none" stroke="url(#g-edge-mint)" stroke-width="4.4" stroke-linecap="round" filter="url(#f-bevel)"/>
+      <path d="M66 30.5A36 36 0 0 1 93.6 76" fill="none" stroke="url(#g-edge-rose)" stroke-width="4.6" stroke-linecap="round" filter="url(#f-bevel)"/>
+      <path d="M93.5 67A36 36 0 0 1 50 101.4" fill="none" stroke="url(#g-edge-prism-br)" stroke-width="4.4" stroke-linecap="round" filter="url(#f-bevel)"/>
+
+      <g fill="none">
+        <circle cx="58" cy="66" r="32.4" stroke="url(#g-track)" stroke-width="0.45"/>
+        <circle cx="58" cy="66" r="28.4" stroke="url(#g-track)" stroke-width="0.35" opacity=".72"/>
+        <circle cx="58" cy="66" r="24.4" stroke="url(#g-track)" stroke-width="0.45"/>
+        <circle cx="58" cy="66" r="20.4" stroke="url(#g-track)" stroke-width="0.35" opacity=".76"/>
+        <circle cx="58" cy="66" r="17.2" stroke="url(#g-track)" stroke-width="0.45"/>
+      </g>
+
+      <use href="#hub" fill="url(#g-hub-glass)"/>
+      <circle cx="58" cy="66" r="14.9" fill="none" stroke="#4276F0" stroke-opacity=".26" stroke-width="0.9"/>
+      <circle cx="58" cy="66" r="14.3" fill="none" stroke="url(#g-hub-rim)" stroke-width="0.95"/>
+      <circle cx="58" cy="66" r="10.4" fill="none" stroke="#FFFFFF" stroke-opacity=".48" stroke-width="0.45"/>
+      <circle cx="58" cy="66" r="7.0" fill="none" stroke="url(#g-hub-rim)" stroke-width="0.95"/>
+
+      <path d="M16 100C34 105 58 95 79 81C91 72 99 61 104 49"
+        fill="none" stroke="#2B5CE0" stroke-opacity=".36" stroke-width="6.8" stroke-linecap="round" filter="url(#f-refract)"/>
+      <path d="M18 96C36 99 58 89 79 75C91 66 99 55 104 44"
+        fill="none" stroke="#FFFFFF" stroke-opacity=".58" stroke-width="2.2" stroke-linecap="round" filter="url(#f-bevel)"/>
+
+      <circle cx="58" cy="66" r="36.2" fill="none" stroke="url(#g-rim-chromatic)" stroke-width="1.35"/>
+    </g>
+    <circle cx="58" cy="66" r="36.8" fill="none" stroke="url(#g-rim-define)" stroke-width="0.7"/>
+  </g>
+
+  <path d="M24 106.2C44.5 109.0 69.5 98.2 90.0 81.2C101.6 71.4 108.4 59.6 111.8 49.0"
+    fill="none" stroke="url(#g-orbit-bot)" stroke-width="0.95" stroke-linecap="round"/>
+
+  <g mask="url(#m-ribbon-front)">
+    <use href="#ribbon-full" fill="url(#g-ribbon-glass)"/>
+    <g clip-path="url(#ribbon-clip)">
+      <path d="M12 96C22 103 48 97 72 83C90 72 101 57 106 38L103 36C96 54 81 71 59 83C36 96 21 97 18 91Z"
+        fill="#FFFFFF" opacity=".34" filter="url(#f-bevel)"/>
+      <path d="M9 93C19 103 46 96.5 68 83.5C88 71.5 100 56 106 39L113 46C104 66 89 82 67 95C43 109 16 113 7 98Z"
+        fill="url(#g-ribbon-prism)"/>
+      <path d="M19.5 92.4C30 97.4 53 89.0 75 75.0C91 64.8 100.2 52.4 104.8 38.6"
+        fill="none" stroke="url(#g-ribbon-specular)" stroke-width="1.35" stroke-linecap="round"/>
+    </g>
+    <use href="#ribbon-full" fill="none" stroke="url(#g-ribbon-edge)" stroke-width="0.65"/>
+  </g>
+
+  <g>
+    <circle cx="35.8" cy="36.2" r="7.5" fill="url(#g-glint-halo)"/>
+    <path fill="url(#g-glint-star)"
+      d="M35.8 28.6C36.05 34.55 37.45 35.95 43.4 36.2C37.45 36.45 36.05 37.85 35.8 43.8C35.55 37.85 34.15 36.45 28.2 36.2C34.15 35.95 35.55 34.55 35.8 28.6Z"/>
+    <path fill="#FFFFFF"
+      d="M35.8 30.8C36.0 35.0 37.0 36.0 41.2 36.2C37.0 36.4 36.0 37.4 35.8 41.6C35.6 37.4 34.6 36.4 30.4 36.2C34.6 36.0 35.6 35.0 35.8 30.8Z"/>
+    <circle cx="35.8" cy="36.2" r="1.15" fill="#FFFFFF"/>
+  </g>
+
+  <path fill="url(#g-micro-1)"
+    d="M92.6 19.6C92.75 21.65 93.35 22.25 95.4 22.4C93.35 22.55 92.75 23.15 92.6 25.2C92.45 23.15 91.85 22.55 89.8 22.4C91.85 22.25 92.45 21.65 92.6 19.6Z"/>
+  <path fill="url(#g-micro-2)"
+    d="M87.4 81.0C87.55 82.8 88.0 83.25 89.8 83.4C88.0 83.55 87.55 84.0 87.4 85.8C87.25 84.0 86.8 83.55 85.0 83.4C86.8 83.25 87.25 82.8 87.4 81.0Z"/>
+</svg>
