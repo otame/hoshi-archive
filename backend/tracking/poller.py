@@ -105,7 +105,10 @@ class RssPoller:
         parsed = decision["parsed"]
         target_key = parsed["target_key"]
         download_url = item["download_url"]
-        if classify_release_source(item.get("title") or "") in {"bd", "disc"}:
+        if classify_release_source(item.get("title") or "", explicit_only=True) in {
+            "bd",
+            "disc",
+        }:
             raise TransferError(
                 "BD_SOURCE_BLOCKED",
                 "已阻止将 BD/Remux/原盘条目作为新番追更自动提交",

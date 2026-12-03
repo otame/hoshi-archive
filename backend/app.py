@@ -15,7 +15,7 @@ from .activity import description, router as activity_router
 from .clock import AdjustableClock
 from .directory_probe import probe_directory
 from .library import Library
-from .settings import public_settings
+from .settings import known_media_roots, public_settings
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
@@ -137,8 +137,22 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     @app.put("/api/settings")
     def configure(body: dict = Body(...)):
         config = library.configure(body)
-        if "plex_url" in body or "plex_token" in body:
-            plex.snapshot(library.folder, config, force=True, activity=getattr(library, "record_activity", None))
+        plex_resync_keys = {
+            "plex_url",
+            "plex_token",
+            "download_root",
+            "tv_root",
+            "movie_root",
+            "tracking_root",
+            "plex_tracking_root",
+        }
+        if config.get("plex_url") and any(k in body for k in plex_resync_keys):
+            plex.snapshot(
+                library.folder,
+                config,
+                force=True,
+                activity=getattr(library, "record_activity", None),
+            )
         return public_settings(config)
 
     @app.post("/api/settings/test-sites")
@@ -264,11 +278,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         sizes = controls.summaries(library.folder, mode)
         empty = controls.summary([])
         cfg = library.config()
-        known_roots = [
-            cfg[k]
-            for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
-            if cfg.get(k)
-        ]
+        known_roots = known_media_roots(cfg)
         cols = [library.from_row(row) for row in rows]
         tiers = collection_source_tiers(library.folder, cols, roots=known_roots)
         return {
@@ -333,11 +343,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
         c = library.collection(cid)
         cfg = library.config()
-        known_roots = [
-            cfg[k]
-            for k in ("download_root", "tv_root", "movie_root", "tracking_tv_root")
-            if cfg.get(k)
-        ]
+        known_roots = known_media_roots(cfg)
         c["source_tier"] = collection_source_tiers(
             library.folder, [c], roots=known_roots
         ).get(cid)

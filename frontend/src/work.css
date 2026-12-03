@@ -249,6 +249,68 @@ button.work-result-card:hover .result-cover img {
 .work-hero .cover {
   grid-row: 1 / span 2;
 }
+.work-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--raised);
+  border-radius: 12px;
+}
+.work-source-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.work-source-meta {
+  font-size: 13px;
+  color: var(--muted);
+}
+.work-source-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  font: 700 11.5px/1 var(--font-num);
+  letter-spacing: 0.04em;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.work-source-pill-bd {
+  color: #eef5ff;
+  background: linear-gradient(135deg, #1d4ed8, #2563eb);
+}
+.work-source-pill-web {
+  color: #ffffff;
+  background: linear-gradient(135deg, #065f5b, #0b6e68);
+}
+.work-source-pill-mixed {
+  color: #fffbeb;
+  background: linear-gradient(135deg, #1d4ed8, #9a3e0a);
+}
+.work-source-pill-unknown {
+  color: var(--body);
+  background: var(--surface);
+}
+.work-source-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.work-source-switch {
+  flex: none;
+}
+.work-source-switch button {
+  min-height: 26px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
 .work-choice {
   min-width: 0;
   padding: 14px 16px;

@@ -260,11 +260,42 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
     setTesting("");
     setFeedback(null);
   }
+  const normalizeTiers = (raw: unknown): Record<string, string> => {
+    if (!raw || typeof raw !== "object") return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (v === "bd" || v === "web") out[k] = v;
+    }
+    return out;
+  };
+  const sameTiers = (a: Record<string, string>, b: Record<string, string>) => {
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+  };
+  const normalizeUrl = (u: unknown) => String(u || "").trim().replace(/\/+$/, "");
+  const plexEndpointChanged =
+    "plex_url" in draft && normalizeUrl(draft.plex_url) !== normalizeUrl(saved.plex_url);
   function edit(key: string, v: unknown) {
     stopTest();
-    setDraft((prev) => ({ ...prev, [key]: v }));
+    setDraft((prev) => {
+      const next = { ...prev, [key]: v };
+      if (key === "plex_url" && normalizeUrl(v) !== normalizeUrl(saved.plex_url)) {
+        delete next.plex_section_tiers;
+      }
+      return next;
+    });
     setResult("");
     action.clear();
+  }
+  function editSectionTiers(nextRaw: Record<string, string>) {
+    const cleanNext = normalizeTiers(nextRaw);
+    const cleanSaved = normalizeTiers(saved.plex_section_tiers);
+    if (sameTiers(cleanNext, cleanSaved)) {
+      discardField("plex_section_tiers");
+    } else {
+      edit("plex_section_tiers", cleanNext);
+    }
   }
   function discardField(key: string) {
     stopTest();
@@ -432,19 +463,41 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
     );
   }
   async function save() {
+    const submitted = { ...draft };
     const patch = Object.fromEntries(
-      Object.entries(draft).map(([k, v]) => [k, v === null ? "" : v]),
+      Object.entries(submitted).map(([k, v]) => [k, v === null ? "" : v]),
     );
     const newValues = await api("/settings", "PUT", patch);
     window.dispatchEvent(new Event("hoshi:settings-changed"));
-    if ("plex_url" in patch || "plex_token" in patch) {
+    const plexResyncKeys = [
+      "plex_url",
+      "plex_token",
+      "plex_tracking_root",
+      "download_root",
+      "tv_root",
+      "movie_root",
+      "tracking_root",
+    ];
+    const touchedPlex =
+      "plex_section_tiers" in patch || plexResyncKeys.some((k) => k in patch);
+    if (touchedPlex) {
       window.dispatchEvent(new Event("plex-library-changed"));
-      refreshPlex(n => n + 1);
+      if (plexResyncKeys.some((k) => k in patch)) {
+        refreshPlex((n) => n + 1);
+      }
     }
     stopTest();
     setSaved(newValues);
     setRevealed({});
-    setDraft({});
+    setDraft((prev) => {
+      const remaining: Data = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!(k in submitted) || !Object.is(v, submitted[k])) {
+          remaining[k] = v;
+        }
+      }
+      return remaining;
+    });
     const cleared = [
       ["qb_url", "qb_api_key", "qBittorrent"],
       ["prowlarr_url", "prowlarr_key", "Prowlarr"],
@@ -503,7 +556,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
               <header className="settings-head">
                 <div>
                   <h2>Plex 媒体服务器</h2>
-                  <small>保存后读取电影和剧集库。海报下沿的“已入库”腰封表示 Plex 已有该电影或对应季度的正片。</small>
+                  <small>保存后读取电影和剧集库，自动区分 BD 与 WEB 片源，并在海报墙显示简洁标签。</small>
                 </div>
                 <Pill tone={plexReady ? "ok" : "muted"}>
                   {plexReady ? "已配置" : "未配置"}
@@ -512,9 +565,17 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
               <div className="settings-fields">
                 {field({name: "plex_url", label: "Plex 服务器地址", hint: "http://你的服务器:32400"})}
                 {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
+                {field({name: "plex_tracking_root", label: "Plex 侧追番目录（可选）", hint: "远端 Plex 看到的追番路径（如 /media/tracking），同机部署可留空"})}
               </div>
               {test("plex", "Plex 连接")}
-              <PlexStatus revision={plexRevision} dirty={dirty}/>
+              <PlexStatus
+                revision={plexRevision}
+                dirty={dirty}
+                disabled={action.busy}
+                urlChanged={plexEndpointChanged}
+                sectionTiers={(value("plex_section_tiers") as Record<string, string>) || {}}
+                onChangeSectionTiers={editSectionTiers}
+              />
             </section>
           )}
           {tab === "网络代理" && (

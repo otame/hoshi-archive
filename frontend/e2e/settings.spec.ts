@@ -117,3 +117,60 @@ test("网络代理用一个按钮检测全部站点，并带上未保存的地�
     page.request.get("/licenses.html").then((r) => r.status()),
   ).resolves.toBe(200);
 });
+
+test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认片源", async ({ page }) => {
+  await page.route("**/api/plex/status", (route) =>
+    route.fulfill({
+      json: {
+        state: "ready",
+        syncing: false,
+        updated: 1790000000,
+        counts: { sections: 2, works: 42, episodes: 512 },
+        sections: [
+          { key: "1", title: "BD 番剧库", type: "show", locations: ["/media/TV Shows"] },
+          { key: "2", title: "当季追番", type: "show", locations: ["/media/Bangumi"] },
+        ],
+        message: "",
+      },
+    }),
+  );
+  let savedPatch: Record<string, unknown> | null = null;
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      savedPatch = route.request().postDataJSON();
+      const res = await route.fetch();
+      const data = await res.json();
+      await route.fulfill({
+        response: res,
+        json: { ...data, plex_section_tiers: savedPatch?.plex_section_tiers || {} },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto("/#/settings?section=plex");
+  const rules = page.locator(".plex-sections");
+  await expect(rules).toBeVisible();
+  await expect(rules).toContainText("BD 番剧库");
+  await expect(rules).toContainText("当季追番");
+
+  // 改回原值后应不再提示未保存的更改（P2-18）
+  await page.getByLabel("BD 番剧库 默认片源").selectOption("bd");
+  await expect(page.locator(".settings-summary")).toHaveText("有未保存的更改");
+  await page.getByLabel("BD 番剧库 默认片源").selectOption("auto");
+  await expect(page.locator(".settings-summary")).toHaveCount(0);
+
+  await page.getByLabel("BD 番剧库 默认片源").selectOption("bd");
+  await page.getByLabel("当季追番 默认片源").selectOption("web");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByText("设置已保存")).toBeVisible();
+  expect(savedPatch?.plex_section_tiers).toEqual({ "1": "bd", "2": "web" });
+
+  // 修改 Plex 服务器地址草稿时应冻结旧媒体库下拉框，防止把旧库规则带入新服务器（P2-17）
+  await page.getByLabel("Plex 服务器地址").fill("http://192.168.1.99:32400");
+  await expect(page.getByLabel("BD 番剧库 默认片源")).toBeDisabled();
+  await expect(rules).toContainText("检测到 Plex 服务器地址变更");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+

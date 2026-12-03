@@ -17,7 +17,7 @@ from urllib.request import (
     urlopen,
 )
 
-from ..sqlite_schema import ensure_schema
+from ..sqlite_schema import migrate_schema
 from ..settings import PROXY_HOSTS, proxy_address
 
 _ORIG_BUILD_OPENER = build_opener
@@ -131,16 +131,7 @@ def http_json(url, params=None, **kwargs):
         raise CatalogError("上游响应格式有误", 502) from None
 
 
-@contextmanager
-def db_at(root):
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(root / "catalog.sqlite3", timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        ensure_schema(
-            conn,
-            """
+_CATALOG_BASE_SCHEMA = """
         CREATE TABLE IF NOT EXISTS years(
             namespace TEXT, year INTEGER, version TEXT, updated REAL,
             cards TEXT, PRIMARY KEY(namespace, year));
@@ -167,8 +158,34 @@ def db_at(root):
             next_run REAL NOT NULL, last_success REAL, started REAL,
             status TEXT NOT NULL DEFAULT 'idle', pending TEXT NOT NULL DEFAULT '[]',
             total INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
-        """,
-            version=2,
+        CREATE TABLE IF NOT EXISTS source_overrides(
+            namespace TEXT NOT NULL, subject INTEGER NOT NULL,
+            tier TEXT NOT NULL, updated REAL NOT NULL,
+            PRIMARY KEY(namespace, subject));
+"""
+
+
+def _migrate_catalog_v3(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS source_overrides(
+               namespace TEXT NOT NULL, subject INTEGER NOT NULL,
+               tier TEXT NOT NULL, updated REAL NOT NULL,
+               PRIMARY KEY(namespace, subject))"""
+    )
+
+
+@contextmanager
+def db_at(root):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(root / "catalog.sqlite3", timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        migrate_schema(
+            conn,
+            _CATALOG_BASE_SCHEMA,
+            migrations={3: _migrate_catalog_v3},
+            base_version=2,
         )
         yield conn
         conn.commit()

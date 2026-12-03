@@ -14,6 +14,7 @@ import {
   safeSessionGet,
   safeSessionRemove,
   safeSessionSet,
+  sourceReasonLabel,
   SourceTier,
   WallCard,
   yearNow,
@@ -82,24 +83,57 @@ type Load = { path: string; data?: Data; error?: string };
 
 // Reopening a recently viewed, complete result should not need a network round trip.
 const pages = new Map<string, { data: Data; until: number }>();
-window.addEventListener("plex-library-changed", () => pages.clear());
-window.addEventListener("hoshi:tracking-changed", () => pages.clear());
-const requests = new Map<string, Promise<Data>>();
-export function invalidateWallPages() {
+const requests = new Map<string, { gen: number; promise: Promise<Data> }>();
+const wallListeners = new Set<() => void>();
+let cacheGen = 0;
+
+function clearWallCache(broadcast = false) {
+  cacheGen += 1;
   pages.clear();
+  requests.clear();
+  if (broadcast) {
+    try {
+      localStorage.setItem("hoshi:wall-cache-gen", String(Date.now()));
+    } catch {}
+  }
+  wallListeners.forEach((fn) => fn());
 }
-function fetchPage(path: string) {
+
+window.addEventListener("plex-library-changed", () => clearWallCache(true));
+window.addEventListener("hoshi:tracking-changed", () => clearWallCache(true));
+window.addEventListener("storage", (event) => {
+  if (event.key === "hoshi:wall-cache-gen") clearWallCache(false);
+});
+
+export function invalidateWallPages() {
+  clearWallCache(true);
+}
+
+function fetchPage(path: string, gen: number) {
   const pending = requests.get(path);
-  if (pending) return pending;
-  const result = api(path).finally(() => requests.delete(path));
-  requests.set(path, result);
-  return result;
+  if (pending && pending.gen === gen) return pending.promise;
+  const entry = {
+    gen,
+    promise: api(path).finally(() => {
+      if (requests.get(path)?.gen === gen) requests.delete(path);
+    }),
+  };
+  requests.set(path, entry);
+  return entry.promise;
 }
 
 function useWallPage(path: string) {
   const [view, choose] = useState<Load>({ path: "" });
   const [attempt, retry] = useState(0);
+  const [cacheEpoch, bumpEpoch] = useState(0);
   const forceNext = useRef(false);
+  useEffect(() => {
+    const onInvalidate = () => bumpEpoch((n) => n + 1);
+    wallListeners.add(onInvalidate);
+    return () => {
+      wallListeners.delete(onInvalidate);
+    };
+  }, []);
   useEffect(() => {
     if (!path) return;
     let alive = true;
@@ -112,9 +146,19 @@ function useWallPage(path: string) {
       return;
     }
     async function read(force = false) {
+      const gen = cacheGen;
       try {
-        const data = await fetchPage(path + (force ? "&refresh=true" : ""));
-        if (data.status === "ready" && !data.syncing && !data.plex?.syncing && data.plex?.state !== "error") {
+        const data = await fetchPage(path + (force ? "&refresh=true" : ""), gen);
+        if (gen !== cacheGen) {
+          if (alive) read(false);
+          return;
+        }
+        if (
+          data.status === "ready" &&
+          !data.syncing &&
+          !data.plex?.syncing &&
+          data.plex?.state !== "error"
+        ) {
           pages.delete(path);
           pages.set(path, { data, until: Date.now() + 60_000 });
           if (pages.size > 48) pages.delete(pages.keys().next().value!);
@@ -124,7 +168,8 @@ function useWallPage(path: string) {
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
           timer = setTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
       } catch (error) {
-        if (alive) choose({ path, error: (error as Error).message });
+        if (alive && gen === cacheGen)
+          choose({ path, error: (error as Error).message });
       }
     }
     read(
@@ -141,11 +186,13 @@ function useWallPage(path: string) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [path, attempt]);
+  }, [path, attempt, cacheEpoch]);
   return {
     result: view.path === path ? view : { path, data: pages.get(path)?.data },
     retry: () => {
+      cacheGen += 1;
       pages.clear();
+      requests.clear();
       forceNext.current = true;
       retry((n) => n + 1);
     },
@@ -273,56 +320,44 @@ function libraryRibbonLabel(subject: WallCard): {
     source === "bd" || source === "web" || source === "mixed"
       ? source
       : "unknown";
-  const isMovie = subject.type === "Movie";
-  const badge = subject.archive_badge;
-  const provenCount =
-    typeof subject.library_source_count === "number" &&
-    subject.library_source_count > 0
-      ? subject.library_source_count
-      : 0;
-  const unknownCount = Number(subject.plex_count || badge?.published || 0);
-  const total = Number(badge?.total || 0);
+  const reason = sourceReasonLabel(subject.library_source_reason);
+  const withReason = (base: string) => (reason ? `${base}（${reason}）` : base);
+  const countNote =
+    subject.type === "Movie"
+      ? ""
+      : subject.library_source_count && subject.library_source_count > 0
+        ? ` · ${subject.library_source_count} 集`
+        : subject.plex_count && subject.plex_count > 0
+          ? ` · Plex 在库 ${subject.plex_count} 集`
+          : subject.archive_badge?.published
+            ? ` · 本地已入库 ${subject.archive_badge.published} 集`
+            : "";
 
   if (tone === "bd") {
     return {
-      text: isMovie
-        ? "BD 已入库"
-        : provenCount > 0
-          ? `BD · ${provenCount} 集`
-          : "BD 压制",
+      text: "BD",
       tone,
-      detail: "BD 压制源",
+      detail: withReason("BD 压制源") + countNote,
     };
   }
   if (tone === "web") {
-    if (badge?.lifecycle === "tracking" && total > 0) {
-      return {
-        text: `追更 WEB ${Number(badge.published || 0)}/${total}`,
-        tone,
-        detail: "WEB 追更中",
-      };
-    }
     return {
-      text: isMovie
-        ? "WEB 已入库"
-        : provenCount > 0
-          ? `WEB · ${provenCount} 集`
-          : "WEB 源",
+      text: "WEB",
       tone,
-      detail: "WEB 源",
+      detail: withReason("WEB 源") + countNote,
     };
   }
   if (tone === "mixed") {
     return {
-      text: "BD/WEB 混合",
+      text: "BD/WEB",
       tone,
-      detail: "BD 与 WEB 混合片源",
+      detail: withReason("BD 与 WEB 混合片源") + countNote,
     };
   }
   return {
-    text: isMovie ? "已入库" : unknownCount > 0 ? `已入库 ${unknownCount} 集` : "已入库",
+    text: "",
     tone: "unknown",
-    detail: "已入库 · 片源未知",
+    detail: "已入库 · 待确认片源" + countNote,
   };
 }
 
@@ -334,9 +369,6 @@ function archiveCornerBadge(subject: WallCard): { text: string; tone: string } |
   const inLibrary = Boolean(subject.in_library || subject.plex_downloaded);
   switch (badge.lifecycle) {
     case "tracking":
-      if (inLibrary && subject.library_source === "web" && total > 0) {
-        return null;
-      }
       return { text: `追更 ${pub}/${total}`, tone: "tracking" };
     case "aired":
       return { text: "已完结", tone: "aired" };
@@ -892,7 +924,7 @@ export function Wall() {
                             aria-describedby={descId}
                             title={plexLabel + " · " + ribbon.detail}
                           >
-                            <Icon name="check" size={14} />
+                            <Icon name="check" size={12} />
                             {ribbon.text}
                           </span>
                           <span id={descId} className="sr-only">
@@ -905,9 +937,11 @@ export function Wall() {
                       return (
                         <span
                           className={"library-check library-check-" + ribbon.tone}
+                          role="img"
+                          aria-label={"本地片库：" + ribbon.detail}
                           title={"本地片库：" + ribbon.detail}
                         >
-                          <Icon name="check" size={14} />
+                          <Icon name="check" size={12} />
                           {ribbon.text}
                         </span>
                       );

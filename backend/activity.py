@@ -34,6 +34,7 @@ LABELS = {
     "subtitle_error": "字幕处理失败",
     "plex_sync": "Plex 媒体库同步",
     "plex_error": "Plex 同步失败",
+    "source_override": "调整片源标注",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
     "tracking_created": "新建追番订阅",
@@ -59,7 +60,10 @@ CATEGORIES = {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",
         "subtitle_preview", "subtitle_confirm", "subtitle_error",
     },
-    "library": {"progress", "cleanup", "source_cleanup", "map", "plex_sync", "plex_error"},
+    "library": {
+        "progress", "cleanup", "source_cleanup", "map",
+        "plex_sync", "plex_error", "source_override",
+    },
 }
 
 

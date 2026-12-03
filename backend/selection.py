@@ -2,6 +2,7 @@ from fastapi import HTTPException
 
 from . import catalog
 from .catalog import matching
+from .catalog.common import CatalogError
 
 
 def resolve(library, body):
@@ -37,22 +38,28 @@ def resolve(library, body):
     targets = [t for t in available if t["key"] in keys]
     if {t["key"] for t in targets} != keys:
         raise HTTPException(422, "所选集序不包含全部目标")
+    link_source = body.get("subject_id")
     if kind == "tv":
         seasons = {t["season"] for t in targets}
         season_keys = {t["key"] for t in available if t["season"] in seasons}
-        if len(seasons) != 1 or keys != season_keys:
-            subject = str(body.get("subject_id") or "")
-            mapped = (
-                matching.season_mapping(
+        subject = str(link_source or "")
+        mapped: list[str] = []
+        if subject.isdecimal() and len(subject) < 15:
+            try:
+                mapped = matching.season_mapping(
                     library.folder, config, int(subject), provider, kind, sid, order
                 )
-                if subject.isdecimal() and len(subject) < 15
-                else []
-            )
+            except CatalogError:
+                mapped = []
+        if len(seasons) != 1 or keys != season_keys:
             if not mapped or set(mapped) != keys:
                 raise HTTPException(
                     422, "请选择完整的一季，或海报条目已核实的完整播出季"
                 )
+        elif mapped and set(mapped) != keys:
+            # Creating a full-season (or different-season) collection from a split-cour subject
+            # must detach link_source so out-of-scope episodes never bleed into the original card.
+            link_source = None
     options = body.get("policy", {})
     if not isinstance(options, dict) or any(
         not isinstance(v, bool) for v in options.values()
@@ -71,5 +78,5 @@ def resolve(library, body):
         "order": order,
         "targets": targets,
         "policy": policy,
-        "link_source": body.get("subject_id"),
+        "link_source": link_source,
     }

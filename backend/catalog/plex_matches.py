@@ -1,31 +1,228 @@
 """Match Bangumi subjects against the last complete Plex inventory before pagination."""
 
+import hashlib
 import json
 import re
+import threading
 from collections import defaultdict
 
 from .. import plex
 from ..media.ledger import normalize_source_tier, summarize_tier
 from . import fixtures, matching
-from .common import db_at, fold, namespace
+from .common import compact, db_at, fold, namespace
+
+_index_lock = threading.Lock()
+_index_cache: dict[tuple[int, float], tuple[dict, dict, dict]] = {}
 
 
-def _work_slot_tier(work, slot):
+def _section_tier(work, section_tiers):
+    if not isinstance(section_tiers, dict) or not section_tiers:
+        return None
+    sec_key = str(work.get("section_key") or "").strip()
+    if not sec_key:
+        return None
+    val = section_tiers.get(sec_key)
+    return val if val in ("bd", "web") else None
+
+
+def _legacy_work_slot_tier_reason(work, slot):
+    """Fallback tier/reason extractor for legacy v2 snapshots or minimal unit-test mocks."""
     if slot == "movie":
-        return normalize_source_tier(work.get("source_tier"))
+        tier = normalize_source_tier(work.get("source_tier"))
+        reason = str(work.get("source_reason") or "")
+        if not reason or (tier in {"bd", "web"} and reason == "unknown"):
+            reason = f"filename_{tier}" if tier in {"bd", "web"} else tier
+        return tier, reason
     season, ep = slot
+    tier = "unknown"
     season_tiers = work.get("season_tiers")
     if isinstance(season_tiers, dict):
         per_season = season_tiers.get(str(season))
         if isinstance(per_season, dict):
-            return normalize_source_tier(per_season.get(str(ep)))
-    return "unknown"
+            tier = normalize_source_tier(per_season.get(str(ep)))
+    reason = "unknown"
+    if tier == "mixed":
+        reason = "mixed"
+    elif tier in {"bd", "web"}:
+        season_reasons = work.get("season_reasons")
+        if isinstance(season_reasons, dict):
+            per_reason = season_reasons.get(str(season))
+            if isinstance(per_reason, dict) and per_reason.get(tier):
+                reason = str(per_reason[tier])
+            elif isinstance(per_reason, str) and per_reason:
+                reason = per_reason
+        if reason == "unknown":
+            reason = f"filename_{tier}"
+    return tier, reason
 
 
-def _merge_slot_tier(slot_tiers, slot, tier):
-    normalized = normalize_source_tier(tier)
-    prev = slot_tiers.get(slot)
-    slot_tiers[slot] = summarize_tier([prev, normalized]) if prev else normalized
+def _section_specificity(work, canon_file: str) -> int:
+    if not canon_file:
+        return 0
+    best = 0
+    for loc in work.get("section_locations") or ():
+        cloc = plex.canonical_path(str(loc))
+        if cloc and plex.path_under_prefix(canon_file, cloc):
+            if len(cloc) > best:
+                best = len(cloc)
+    return best
+
+
+def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
+    """Return physical-file-aware observations for one (work, slot) in Plex."""
+    sec_tier = _section_tier(work, section_tiers)
+    sec_key = str(work.get("section_key") or "").strip()
+    raw_parts = None
+    if slot == "movie":
+        mp = work.get("movie_parts")
+        if isinstance(mp, list) and mp:
+            raw_parts = mp
+    else:
+        season, ep = slot
+        ep_parts = work.get("season_ep_parts")
+        if isinstance(ep_parts, dict):
+            per_s = ep_parts.get(str(season))
+            if isinstance(per_s, dict):
+                cand = per_s.get(str(ep))
+                if isinstance(cand, list) and cand:
+                    raw_parts = cand
+
+    obs: list[dict] = []
+    if raw_parts:
+        for idx, item in enumerate(raw_parts):
+            if not isinstance(item, (list, tuple)) or len(item) < 3:
+                continue
+            cfile = plex.canonical_path(str(item[0] or ""))
+            auto_tier = normalize_source_tier(item[1])
+            auto_reason = str(item[2] or "unknown")
+            if auto_tier in {"bd", "web"} and (not auto_reason or auto_reason == "unknown"):
+                auto_reason = f"filename_{auto_tier}"
+            file_key = cfile or f"virtual:{id(work)}:{slot}:{idx}"
+            obs.append(
+                {
+                    "file_key": file_key,
+                    "canon_file": cfile,
+                    "auto_tier": auto_tier,
+                    "auto_reason": auto_reason,
+                    "sec_tier": sec_tier,
+                    "sec_spec": _section_specificity(work, cfile),
+                    "sec_key": sec_key,
+                }
+            )
+    if not obs:
+        auto_tier, auto_reason = _legacy_work_slot_tier_reason(work, slot)
+        obs.append(
+            {
+                "file_key": f"virtual:{id(work)}:{slot}:0",
+                "canon_file": "",
+                "auto_tier": auto_tier,
+                "auto_reason": auto_reason,
+                "sec_tier": sec_tier,
+                "sec_spec": 0,
+                "sec_key": sec_key,
+            }
+        )
+    return obs
+
+
+def _work_slot_tier_reason(work, slot, section_tiers=None):
+    """Single-work convenience helper retained for tests and direct callers."""
+    tier, reason, _ = _resolve_slot_observations(
+        _work_slot_observations(work, slot, section_tiers)
+    )
+    return tier, reason
+
+
+def _work_slot_tier(work, slot, section_tiers=None):
+    return _work_slot_tier_reason(work, slot, section_tiers=section_tiers)[0]
+
+
+def _resolve_single_file_obs(file_obs: list[dict]) -> tuple[str, str, str]:
+    """Deduplicate observations pointing to ONE physical file across overlapping libraries.
+
+    A single physical file NEVER produces 'mixed' — conflicting library overrides resolve by
+    most specific section location prefix, then agreement with auto detection, then section key.
+    """
+    canon_file = next((o["canon_file"] for o in file_obs if o["canon_file"]), "")
+    known_autos = [
+        (o["auto_tier"], o["auto_reason"])
+        for o in file_obs
+        if o["auto_tier"] in {"bd", "web", "mixed"}
+    ]
+    if known_autos:
+        best_auto_tier, best_auto_reason = min(
+            known_autos, key=lambda pair: plex._REASON_PRIORITY.get(pair[1], 90)
+        )
+    else:
+        best_auto_tier, best_auto_reason = "unknown", "unknown"
+
+    sec_overrides = [o for o in file_obs if o["sec_tier"] in {"bd", "web"}]
+    if sec_overrides:
+        unique_tiers = {o["sec_tier"] for o in sec_overrides}
+        if len(unique_tiers) == 1:
+            return canon_file, next(iter(unique_tiers)), "plex_section"
+        max_spec = max(o["sec_spec"] for o in sec_overrides)
+        most_specific = [o for o in sec_overrides if o["sec_spec"] == max_spec]
+        spec_tiers = {o["sec_tier"] for o in most_specific}
+        if len(spec_tiers) == 1:
+            return canon_file, next(iter(spec_tiers)), "plex_section"
+        if best_auto_tier in spec_tiers:
+            return canon_file, best_auto_tier, "plex_section"
+        # Deterministic tie-break on lowest numeric section key so a single file is never mixed.
+        chosen = min(
+            most_specific,
+            key=lambda o: (
+                int(o["sec_key"]) if o["sec_key"].isdecimal() else 999999,
+                0 if o["sec_tier"] == "bd" else 1,
+            ),
+        )
+        return canon_file, chosen["sec_tier"], "plex_section"
+
+    return canon_file, best_auto_tier, best_auto_reason
+
+
+def _resolve_slot_observations(
+    obs_list: list[dict],
+) -> tuple[str, str, list[tuple[str, str, str]]]:
+    """Resolve one slot's Plex observations into (tier, reason, [(canon_file, tier, reason), ...])."""
+    if not obs_list:
+        return "unknown", "unknown", []
+    by_file: dict[str, list[dict]] = defaultdict(list)
+    for item in obs_list:
+        by_file[item["file_key"]].append(item)
+    resolved_files: list[tuple[str, str, str]] = [
+        _resolve_single_file_obs(group) for group in by_file.values()
+    ]
+    slot_tier = summarize_tier([t for _, t, _ in resolved_files]) or "unknown"
+    if slot_tier == "mixed":
+        slot_reason = "mixed"
+    elif slot_tier in {"bd", "web"}:
+        matching_reasons = [
+            r for _, t, r in resolved_files if t == slot_tier and r and r != "unknown"
+        ]
+        slot_reason = (
+            min(matching_reasons, key=lambda r: plex._REASON_PRIORITY.get(r, 90))
+            if matching_reasons
+            else f"filename_{slot_tier}"
+        )
+    else:
+        slot_reason = "unknown"
+    return slot_tier, slot_reason, resolved_files
+
+
+def _summarize_plex_reason(slot_reasons, summary_tier):
+    if summary_tier is None:
+        return None
+    if summary_tier == "mixed":
+        return "mixed"
+    if summary_tier not in {"bd", "web"}:
+        return "unknown"
+    matching = [
+        r for t, r in slot_reasons if t == summary_tier and r and r != "unknown"
+    ]
+    if not matching:
+        return f"filename_{summary_tier}"
+    return min(matching, key=lambda r: plex._REASON_PRIORITY.get(r, 90))
 
 
 def _matches(work, season, start=None, end=None, season_set_map=None):
@@ -68,7 +265,30 @@ def _work_multi_spans(work):
     return spans
 
 
-def _confirmed_matches(row, by_id, season_sets=None):
+def _plex_ordering_compatible(work: dict, provider: str, ordering: str) -> bool:
+    """Verify whether a Plex show's episode ordering allows safe episode-number fallback."""
+    show_ord = str(work.get("show_ordering") or "").strip().lower()
+    if ordering == "dvd":
+        if "dvd" not in show_ord:
+            return False
+        if provider == "tmdb" and "tvdb" in show_ord:
+            return False
+        if provider == "tvdb" and "tmdb" in show_ord:
+            return False
+        return True
+    # Aired ordering
+    if not show_ord:
+        return True
+    if "dvd" in show_ord or "absolute" in show_ord:
+        return False
+    if provider == "tmdb" and "tvdb" in show_ord:
+        return False
+    if provider == "tvdb" and "tmdb" in show_ord:
+        return False
+    return True
+
+
+def _confirmed_matches(row, by_id, season_sets=None, section_tiers=None, slot_obs=None):
     saved = json.loads(row["work"])
     identity = f"{row['provider']}:{row['work_id']}"
     identities = {
@@ -86,55 +306,94 @@ def _confirmed_matches(row, by_id, season_sets=None):
         ep = re.fullmatch(r"S(\d+)E(\d+)", str(key))
         if ep:
             checked_slots.add((int(ep[1]), int(ep[2])))
-    found = {}
+    if slot_obs is None:
+        slot_obs = defaultdict(list)
     for work in works.values():
         if row["kind"] == "movie":
-            _merge_slot_tier(found, "movie", _work_slot_tier(work, "movie"))
+            slot_obs["movie"].extend(
+                _work_slot_observations(work, "movie", section_tiers)
+            )
             continue
         episode_ids = work.get("episode_ids", {})
         provider = row["provider"]
-        has_episode_ids = any(guid.startswith(provider + ":") for guid in episode_ids)
-        same_aired = row["ordering"] == "aired" and identity in work["ids"]
+        ordering = row["ordering"]
+        same_order = (
+            identity in work["ids"]
+            and _plex_ordering_compatible(work, provider, ordering)
+        )
+        same_aired = ordering == "aired" and same_order
         multi_spans = _work_multi_spans(work) if same_aired else []
         s_map = season_sets.get(id(work)) if season_sets is not None else None
+        # Track ONLY the specific Plex slots already bound to a provider episode GUID, so
+        # episodes lacking GUIDs can still safely fall back by number when ordering matches.
+        slots_with_provider_guid = set()
+        for guid, pos in episode_ids.items():
+            if (
+                guid.startswith(provider + ":")
+                and isinstance(pos, (list, tuple))
+                and len(pos) >= 2
+            ):
+                s_i, ep_s = int(pos[0]), int(pos[1])
+                ep_e = int(pos[2]) if len(pos) >= 3 else ep_s
+                for ep_n in range(ep_s, ep_e + 1):
+                    slots_with_provider_guid.add((s_i, ep_n))
         for key, source_id, _ in checked:
+            ep_match = re.fullmatch(r"S(\d+)E(\d+)", str(key))
+            canonical_slot = (
+                (int(ep_match[1]), int(ep_match[2])) if ep_match else None
+            )
             # Episode GUIDs remain stable when DVD and broadcast numbering differ.
             match = episode_ids.get(f"{provider}:{source_id}")
             if match:
                 if len(match) >= 3:
-                    s_num, start_num, end_num = int(match[0]), int(match[1]), int(match[2])
-                    _merge_slot_tier(
-                        found, (s_num, start_num), _work_slot_tier(work, (s_num, start_num))
+                    s_num, start_num, end_num = (
+                        int(match[0]),
+                        int(match[1]),
+                        int(match[2]),
+                    )
+                    target_slot = canonical_slot or (s_num, start_num)
+                    slot_obs[target_slot].extend(
+                        _work_slot_observations(work, (s_num, start_num), section_tiers)
                     )
                     if same_aired and end_num > start_num:
                         for ep_num in range(start_num + 1, end_num + 1):
                             if (s_num, ep_num) in checked_slots:
-                                slot = (s_num, ep_num)
-                                _merge_slot_tier(found, slot, _work_slot_tier(work, slot))
+                                slot_obs[(s_num, ep_num)].extend(
+                                    _work_slot_observations(
+                                        work, (s_num, ep_num), section_tiers
+                                    )
+                                )
                 else:
-                    slot = (int(match[0]), int(match[1]))
-                    _merge_slot_tier(found, slot, _work_slot_tier(work, slot))
-            elif same_aired:
-                ep = re.fullmatch(r"S(\d+)E(\d+)", str(key))
-                if not ep:
-                    continue
-                s_num, ep_num = int(ep[1]), int(ep[2])
-                if not has_episode_ids:
-                    for slot in _matches(work, s_num, ep_num, ep_num, s_map):
-                        _merge_slot_tier(found, slot, _work_slot_tier(work, slot))
-                elif any(
+                    plex_slot = (int(match[0]), int(match[1]))
+                    target_slot = canonical_slot or plex_slot
+                    slot_obs[target_slot].extend(
+                        _work_slot_observations(work, plex_slot, section_tiers)
+                    )
+            elif same_aired and canonical_slot is not None:
+                s_num, ep_num = canonical_slot
+                if any(
                     span_s == s_num and span_start < ep_num <= span_end
                     for span_s, span_start, span_end in multi_spans
                 ):
-                    slot = (s_num, ep_num)
-                    _merge_slot_tier(found, slot, _work_slot_tier(work, slot))
-    return found
+                    slot_obs[(s_num, ep_num)].extend(
+                        _work_slot_observations(work, (s_num, ep_num), section_tiers)
+                    )
+                elif (s_num, ep_num) not in slots_with_provider_guid:
+                    for p_slot in _matches(work, s_num, ep_num, ep_num, s_map):
+                        slot_obs[(s_num, ep_num)].extend(
+                            _work_slot_observations(work, p_slot, section_tiers)
+                        )
+    return slot_obs
 
 
-def annotate(root, config, cards, activity=None):
-    status, works = plex.snapshot(root, config, with_works=True, activity=activity)
-    if status["state"] != "ready":
-        return status, cards
+def _build_or_get_index(status: dict, works: list[dict]):
+    updated = float(status.get("updated") or 0)
+    if updated > 0:
+        cache_key = (id(works), updated)
+        with _index_lock:
+            cached = _index_cache.get(cache_key)
+        if cached is not None:
+            return cached
     by_id, by_name = defaultdict(list), defaultdict(list)
     season_sets = {}
     for work in works:
@@ -146,12 +405,128 @@ def annotate(root, config, cards, activity=None):
             by_id[(work["kind"], identity)].append(work)
         for title in {fold(s) for s in work["titles"]}:
             by_name[(work["kind"], title, work["year"])].append(work)
+    if updated > 0:
+        with _index_lock:
+            _index_cache[(id(works), updated)] = (by_id, by_name, season_sets)
+            while len(_index_cache) > 8:
+                _index_cache.pop(next(iter(_index_cache)))
+    return by_id, by_name, season_sets
+
+
+def _cached_tmdb_cour_range(
+    conn, cred_hash: str, tmdb_id: str, season: int, card: dict
+) -> tuple[int, int] | None:
+    """Use cached TMDB episodes (zero network) to verify exact split-cour range by premiere date + count."""
+    ep_count = card.get("episode_count")
+    year_day = str(card.get("date") or "")
+    if not isinstance(ep_count, int) or ep_count <= 0 or len(year_day) != 10:
+        return None
+    cache_key = compact(["episodes", "tmdb", "tv", str(tmdb_id), "aired"])
+    row = conn.execute(
+        "SELECT value FROM metadata_cache WHERE namespace=? AND cache_key=?",
+        (cred_hash, cache_key),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        episodes = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(episodes, list):
+        return None
+    season_eps = sorted(
+        (
+            (int(e["episode"]), str(e.get("date") or ""))
+            for e in episodes
+            if isinstance(e, dict)
+            and e.get("season") == season
+            and e.get("episode") is not None
+        ),
+        key=lambda pair: pair[0],
+    )
+    if not season_eps:
+        return None
+    if len(season_eps) == ep_count and season_eps[0][1] == year_day:
+        return season_eps[0][0], season_eps[-1][0]
+    for idx, (ep_num, air_date) in enumerate(season_eps):
+        if air_date == year_day and idx + ep_count <= len(season_eps):
+            end_ep = season_eps[idx + ep_count - 1][0]
+            return ep_num, end_ep
+    return None
+
+
+def _credential_hash(config) -> str:
+    if not isinstance(config, dict):
+        return ""
+    return hashlib.sha256(
+        compact(
+            [config.get(k) for k in ("tmdb_token", "tvdb_key", "tvdb_pin")]
+        ).encode()
+    ).hexdigest()[:24]
+
+
+def _resolve_unbounded_season_range(
+    conn,
+    ns: str,
+    cred_hash: str,
+    tmdb_id: str,
+    season: int,
+    work: dict,
+    card: dict,
+    s_map,
+    *,
+    peer_starts: dict[tuple[str, int], list[int]] | None = None,
+) -> tuple[int | None, int | None, bool]:
+    """Return (start, end, allowed) for a whole-season mapping without explicit episode/episodeEnd.
+
+    Guards split-cour anime in live mode so Cour 1 (e.g. 12 eps) does not absorb Cour 2 (E13-E24)
+    and Cour 2 without verified offset does not inherit Cour 1's tier.
+    """
+    if ns != "live" or work.get("kind") == "movie":
+        return None, None, True
+    eps_set = s_map.get(str(season)) if s_map is not None else set(work["seasons"].get(str(season), ()))
+    if not eps_set:
+        return None, None, False
+    # 1. If TMDB episode metadata is locally cached, check exact premiere-date + episode_count verification.
+    verified = _cached_tmdb_cour_range(conn, cred_hash, tmdb_id, season, card)
+    if verified is not None:
+        return verified[0], verified[1], True
+    ep_count = card.get("episode_count")
+    if isinstance(ep_count, int) and ep_count > 0:
+        max_ep = max(eps_set)
+        if max_ep > ep_count or len(eps_set) > ep_count:
+            # Plex season clearly has more episodes than this Bangumi entry -> split cour!
+            card_year = str(card.get("date") or "")[:4]
+            work_year = str(work.get("year") or "")[:4]
+            if season == 1 and card_year and work_year and card_year == work_year:
+                upper = ep_count
+                if peer_starts:
+                    later = [p for p in peer_starts.get((str(tmdb_id), season), ()) if p > 1]
+                    if later:
+                        upper = min(upper, min(later) - 1)
+                return 1, max(1, upper), True
+            # Later cour or different year without explicit range or cached air-date proof:
+            # keep at series level (do not bleed Cour 1 episodes into Cour 2).
+            return None, None, False
+    return None, None, True
+
+
+def annotate(root, config, cards, activity=None):
+    status, works = plex.snapshot(root, config, with_works=True, activity=activity)
+    if status["state"] != "ready":
+        return status, cards
+    section_tiers = (
+        config.get("plex_section_tiers") if isinstance(config, dict) else None
+    ) or {}
+    by_id, by_name, season_sets = _build_or_get_index(status, works)
 
     ns = namespace(config)
+    cred_hash = _credential_hash(config) if ns == "live" else ""
     if ns == "live":
         matching._update_background(root)
     manual = defaultdict(list)
     community = {}
+    peer_starts: dict[tuple[str, int], list[int]] = defaultdict(list)
     with db_at(root) as conn:
         for offset in range(0, len(cards), 400):
             ids = [row["subject_id"] for row in cards[offset : offset + 400]]
@@ -166,59 +541,141 @@ def annotate(root, config, cards, activity=None):
                     f"SELECT subject,payload FROM community WHERE subject IN ({params})",
                     ids,
                 ):
-                    community[row["subject"]] = json.loads(row["payload"]).get(
-                        "targets", []
+                    targets = json.loads(row["payload"]).get("targets", [])
+                    community[row["subject"]] = targets
+                    for t in targets:
+                        if (
+                            isinstance(t, dict)
+                            and t.get("type") == "tv"
+                            and t.get("season") is not None
+                            and t.get("episode") is not None
+                        ):
+                            peer_starts[(str(t["id"]), int(t["season"]))].append(
+                                int(t["episode"])
+                            )
+
+        marked = []
+        for card in cards:
+            sid = card["subject_id"]
+            slot_obs: dict[object, list[dict]] = defaultdict(list)
+            decisions = manual[sid]
+            confirmed = [r for r in decisions if r["action"] == "confirm"]
+            proposals = (
+                community.get(sid, []) if ns == "live" else fixtures.fixture_map(card)
+            )
+            if confirmed:
+                for row in confirmed:
+                    _confirmed_matches(
+                        row, by_id, season_sets, section_tiers, slot_obs=slot_obs
                     )
-    marked = []
-    for card in cards:
-        sid = card["subject_id"]
-        slot_tiers = {}
-        decisions = manual[sid]
-        confirmed = [r for r in decisions if r["action"] == "confirm"]
-        proposals = (
-            community.get(sid, []) if ns == "live" else fixtures.fixture_map(card)
-        )
-        if confirmed:
-            for row in confirmed:
-                for slot, tier in _confirmed_matches(row, by_id, season_sets).items():
-                    _merge_slot_tier(slot_tiers, slot, tier)
-        elif proposals:
-            rejected = {
-                (r["kind"], r["provider"] + ":" + r["work_id"]) for r in decisions
-            }
-            for target in proposals:
-                ref = (target["type"], "tmdb:" + str(target["id"]))
-                if ref in rejected:
-                    continue
-                start = target.get("episode")
-                end = target.get("episodeEnd") or start
-                for work in by_id[ref]:
-                    for slot in _matches(
-                        work, target.get("season"), start, end, season_sets.get(id(work))
-                    ):
-                        _merge_slot_tier(slot_tiers, slot, _work_slot_tier(work, slot))
-        elif not decisions:
-            # A unique exact title, work type and premiere year can identify a movie
-            # or the first season. A series name alone cannot identify a later cour.
-            kind = "movie" if card["type"] == "Movie" else "tv"
-            candidates = {}
-            for name in (card.get("title"), card.get("original_title")):
-                if name:
-                    for work in by_name[(kind, fold(name), card["date"][:4])]:
-                        candidates[id(work)] = work
-            if len(candidates) == 1:
-                work = next(iter(candidates.values()))
-                for slot in _matches(work, 1, season_set_map=season_sets.get(id(work))):
-                    _merge_slot_tier(slot_tiers, slot, _work_slot_tier(work, slot))
-        marked.append(
-            {
-                **card,
-                "plex_downloaded": bool(slot_tiers),
-                "plex_count": len(slot_tiers),
-                "plex_source_tier": (
-                    summarize_tier(slot_tiers.values()) if slot_tiers else None
-                ),
-                "_plex_slot_tiers": slot_tiers,
-            }
-        )
+            elif proposals:
+                rejected = {
+                    (r["kind"], r["provider"] + ":" + r["work_id"]) for r in decisions
+                }
+                for target in proposals:
+                    ref = (target["type"], "tmdb:" + str(target["id"]))
+                    if ref in rejected:
+                        continue
+                    start = target.get("episode")
+                    end = target.get("episodeEnd") or start
+                    season_val = target.get("season")
+                    for work in by_id[ref]:
+                        if work["kind"] != "movie" and not _plex_ordering_compatible(
+                            work, "tmdb", "aired"
+                        ):
+                            continue
+                        s_map = season_sets.get(id(work))
+                        eff_start, eff_end = start, end
+                        if (
+                            work["kind"] != "movie"
+                            and season_val is not None
+                            and eff_start is None
+                        ):
+                            eff_start, eff_end, allowed = _resolve_unbounded_season_range(
+                                conn,
+                                ns,
+                                cred_hash,
+                                str(target["id"]),
+                                int(season_val),
+                                work,
+                                card,
+                                s_map,
+                                peer_starts=peer_starts,
+                            )
+                            if not allowed:
+                                continue
+                        for slot in _matches(
+                            work, season_val, eff_start, eff_end, s_map
+                        ):
+                            slot_obs[slot].extend(
+                                _work_slot_observations(work, slot, section_tiers)
+                            )
+            elif not decisions:
+                # A unique exact title, work type and premiere year can identify a movie
+                # or the first season. Deduplicate works sharing identical external IDs
+                # across overlapping Plex libraries while keeping anonymous duplicates ambiguous.
+                kind = "movie" if card["type"] == "Movie" else "tv"
+                candidates = {}
+                for name in (card.get("title"), card.get("original_title")):
+                    if name:
+                        for work in by_name[(kind, fold(name), card["date"][:4])]:
+                            candidates[id(work)] = work
+                groups: dict[object, list[dict]] = defaultdict(list)
+                for work in candidates.values():
+                    ext_ids = tuple(sorted(work.get("ids") or ()))
+                    gkey = ("ids", ext_ids) if ext_ids else ("anon", id(work))
+                    groups[gkey].append(work)
+                if len(groups) == 1:
+                    ep_count = card.get("episode_count")
+                    for work in next(iter(groups.values())):
+                        if work["kind"] != "movie" and not _plex_ordering_compatible(
+                            work, "tmdb", "aired"
+                        ):
+                            continue
+                        s_map = season_sets.get(id(work))
+                        start_ep = None
+                        end_ep = None
+                        if (
+                            work["kind"] != "movie"
+                            and isinstance(ep_count, int)
+                            and ep_count > 0
+                        ):
+                            s1_eps = (
+                                s_map.get("1")
+                                if s_map is not None
+                                else set(work["seasons"].get("1", ()))
+                            )
+                            if s1_eps and max(s1_eps) > ep_count:
+                                start_ep, end_ep = 1, ep_count
+                        for slot in _matches(
+                            work, 1, start_ep, end_ep, season_set_map=s_map
+                        ):
+                            slot_obs[slot].extend(
+                                _work_slot_observations(work, slot, section_tiers)
+                            )
+
+            slot_tiers: dict[object, str] = {}
+            slot_files: dict[object, list[tuple[str, str, str]]] = {}
+            slot_reasons: list[tuple[str, str]] = []
+            for slot, obs_list in slot_obs.items():
+                stier, sreason, resolved_files = _resolve_slot_observations(obs_list)
+                slot_tiers[slot] = stier
+                slot_files[slot] = resolved_files
+                if stier in {"bd", "web", "mixed"} and sreason:
+                    slot_reasons.append((stier, sreason))
+
+            summary_tier = summarize_tier(slot_tiers.values()) if slot_tiers else None
+            marked.append(
+                {
+                    **card,
+                    "plex_downloaded": bool(slot_tiers),
+                    "plex_count": len(slot_tiers),
+                    "plex_source_tier": summary_tier,
+                    "plex_source_reason": _summarize_plex_reason(
+                        slot_reasons, summary_tier
+                    ),
+                    "_plex_slot_tiers": slot_tiers,
+                    "_plex_slot_files": slot_files,
+                }
+            )
     return status, marked

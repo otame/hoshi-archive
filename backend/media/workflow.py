@@ -940,11 +940,11 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         if not retired:
             rel_text = item.get("relative") or ""
             release_text = (item["asset"] or {}).get("release") or ""
-            file_source = classify_source_text(path, roots=roots)
+            file_source = classify_source_text(path, roots=roots, explicit_only=True)
             if file_source == "unknown" and rel_text:
-                file_source = classify_source_text(rel_text)
+                file_source = classify_source_text(rel_text, explicit_only=True)
             if file_source == "unknown" and release_text:
-                file_source = classify_source_text(release_text)
+                file_source = classify_source_text(release_text, explicit_only=True)
             if asset_tier == "web" and (
                 file_source == "bd"
                 or has_bd_or_disc_source(path, roots=roots)

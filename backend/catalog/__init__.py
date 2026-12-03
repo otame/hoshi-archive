@@ -52,6 +52,16 @@ def episodes(
     work = _call(get_work, config, provider, kind, source_id)
     items = _call(get_episodes, config, provider, kind, source_id, order)
     mapped, mapping_notice = [], ""
+    subject_library = None
+    linked_subjects = []
+    lib_obj = getattr(request.app.state, "library", None)
+    activity_fn = getattr(lib_obj, "record_activity", None)
+    card = None
+    if subject_id:
+        try:
+            card = discovery.subject(root, config, subject_id)
+        except CatalogError:
+            card = None
     if subject_id and kind == "tv":
         try:
             mapped = matching.season_mapping(
@@ -59,12 +69,38 @@ def episodes(
             )
         except CatalogError:
             mapping_notice = "暂时无法核实该番的独立播出季，可选择元数据来源的完整季。"
+    if subject_id and card is not None:
+        try:
+            subject_library = discovery.subject_library_state(
+                root,
+                config,
+                subject_id,
+                activity=activity_fn,
+                library=lib_obj,
+                card=card,
+            )
+        except CatalogError:
+            subject_library = None
+    elif not subject_id:
+        linked_subjects = discovery.linked_subjects_for_work(
+            root,
+            config,
+            provider,
+            kind,
+            source_id,
+            order,
+            items=items,
+            activity=activity_fn,
+            library=lib_obj,
+        )
     return {
         "work": work,
         "orders": work["orders"],
         "items": items,
         "mapped_season_keys": mapped,
         "mapping_notice": mapping_notice,
+        "subject_library": subject_library,
+        "linked_subjects": linked_subjects,
     }
 
 
@@ -154,7 +190,44 @@ def airing(
 
 @router.get("/discovery/{subject_id}")
 def detail(request: Request, subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999)):
-    return _call(discovery.subject, *_state(request), subject_id)
+    root, config = _state(request)
+    card = _call(discovery.subject, root, config, subject_id)
+    library_state = _call(
+        discovery.subject_library_state,
+        root,
+        config,
+        subject_id,
+        activity=getattr(
+            getattr(request.app.state, "library", None), "record_activity", None
+        ),
+        library=getattr(request.app.state, "library", None),
+        card=card,
+    )
+    return {**card, "library_state": library_state}
+
+
+class SourceTierOverride(BaseModel):
+    tier: Literal["auto", "bd", "web"]
+
+
+@router.put("/discovery/{subject_id}/source-tier")
+def set_source_tier(
+    request: Request,
+    body: SourceTierOverride,
+    subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999),
+):
+    root, config = _state(request)
+    return _call(
+        discovery.set_source_override,
+        root,
+        config,
+        subject_id,
+        body.tier,
+        activity=getattr(
+            getattr(request.app.state, "library", None), "record_activity", None
+        ),
+        library=getattr(request.app.state, "library", None),
+    )
 
 
 @router.get("/discovery/{subject_id}/matches")

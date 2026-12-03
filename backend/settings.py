@@ -41,7 +41,25 @@ _MASKED_QUERY_KEYS = frozenset(
 
 BOOL_FIELDS = {"rss_v2_enabled"}
 LIST_FIELDS = {"path_mappings", "proxy_services"}
-NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS
+DICT_FIELDS = {"plex_section_tiers"}
+NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS | DICT_FIELDS
+
+
+def known_media_roots(config) -> list[str]:
+    """Return configured media/download/tracking root folders for path isolation."""
+    if not isinstance(config, dict):
+        return []
+    return [
+        str(config[k]).strip()
+        for k in (
+            "download_root",
+            "tv_root",
+            "movie_root",
+            "tracking_root",
+            "plex_tracking_root",
+        )
+        if config.get(k) and str(config[k]).strip()
+    ]
 
 
 def mask_feed_url(url: str) -> str:
@@ -248,6 +266,8 @@ def defaults(folder: Path, mode: str):
         qb_api_key="",
         plex_url="",
         plex_token="",
+        plex_section_tiers={},
+        plex_tracking_root="",
         proxy_mode="inherit",
         proxy_url="",
         proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
@@ -270,7 +290,7 @@ def defaults(folder: Path, mode: str):
         rss_v2_enabled=False,
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
-    for key in values.keys() - {"mode", *LIST_FIELDS}:
+    for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
         setting = os.environ.get("ANIMEBD_" + key.upper())
         if setting is None:
             continue
@@ -383,10 +403,51 @@ def validated(config, patch):
             for secret in secrets:
                 if secret not in patch:
                     value[secret] = ""
+            if name == "plex_url":
+                # Switching from an existing Plex server always discards old server section rules
+                # even if the client sent stale plex_section_tiers in the same PUT.
+                if config[name] or "plex_section_tiers" not in patch:
+                    value["plex_section_tiers"] = {}
+                if "plex_tracking_root" not in patch:
+                    value["plex_tracking_root"] = ""
     if "plex_token" in patch:
         value["plex_token"] = value["plex_token"].strip()
         if any(not 33 <= ord(ch) <= 126 for ch in value["plex_token"]):
             raise HTTPException(422, "Plex 访问令牌格式无效")
+    raw_section_tiers = value["plex_section_tiers"]
+    if not isinstance(raw_section_tiers, dict):
+        raise HTTPException(422, "Plex 媒体库片源规则需要是键值对映射")
+    clean_section_tiers = {}
+    for sec_key, sec_tier in raw_section_tiers.items():
+        if not isinstance(sec_key, str) or not sec_key.strip().isdecimal():
+            raise HTTPException(422, "Plex 媒体库标识无效")
+        if not isinstance(sec_tier, str):
+            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+        normalized_tier = sec_tier.strip().lower()
+        if normalized_tier not in {"auto", "bd", "web"}:
+            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+        if normalized_tier in {"bd", "web"}:
+            clean_section_tiers[sec_key.strip()] = normalized_tier
+    value["plex_section_tiers"] = clean_section_tiers
+    value["plex_tracking_root"] = value["plex_tracking_root"].strip()
+    if value["plex_tracking_root"]:
+        ptr = value["plex_tracking_root"]
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in ptr):
+            raise HTTPException(422, "Plex 侧追番目录不能包含控制字符")
+        is_posix_abs = (
+            ptr.startswith("/")
+            and not ptr.startswith("//")
+            and bool(ptr.rstrip("/"))
+        )
+        is_win_abs = bool(
+            re.match(r"^[A-Za-z]:[/\\].+", ptr)
+            and len(ptr.replace("\\", "/").rstrip("/")) > 2
+        )
+        is_unc_abs = bool(
+            re.match(r"^(?:\\\\|//)[^/\\]+[/\\][^/\\]+", ptr)
+        )
+        if not (is_posix_abs or is_win_abs or is_unc_abs):
+            raise HTTPException(422, "Plex 侧追番目录须为具体的绝对目录")
     roots = []
     for name in ("download_root", "tv_root", "movie_root"):
         raw = Path(value[name])
