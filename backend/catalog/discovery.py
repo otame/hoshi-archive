@@ -356,7 +356,8 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
     return done
 
 
-def subject(root, config, subject_id):
+def subject(root, config, subject_id, *, offline=False):
+    """One Bangumi card. ``offline`` only reads local caches and never asks Bangumi."""
     if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
         raise CatalogError("条目 ID 无效", 422)
     with db_at(root) as con:
@@ -384,6 +385,8 @@ def subject(root, config, subject_id):
     local = bundled.subject(subject_id)
     if local is not None:
         return local
+    if offline:
+        raise CatalogError("本地没有该条目", 404)
     card = to_card(
         http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
     )

@@ -7,8 +7,20 @@ import {
   Icon,
   Notice,
   params,
+  sourceRibbon,
   useLoad,
 } from "./ui";
+
+/** 搜索结果的已入库片源角标；未入库返回 null。 */
+function libraryBadge(work: Data): { text: string; tone: string; detail: string } | null {
+  const state = work.library_state;
+  if (!state?.in_library) return null;
+  const ribbon = sourceRibbon(state.library_source, state.library_source_reason);
+  const where = state.plex_downloaded ? "Plex 已入库" : "本地片库已入库";
+  const count =
+    work.kind !== "movie" && state.library_count > 0 ? ` · ${state.library_count} 集` : "";
+  return { ...ribbon, detail: `${where} · ${ribbon.detail}${count}` };
+}
 
 export function SearchBar({
   provider,
@@ -173,10 +185,20 @@ export function SearchResults({ search }: { search: string }) {
       )}
       {!loading && (
         <div className="work-result-grid">
-          {items.map((work) => (
+          {items.map((work) => {
+            const badge = libraryBadge(work);
+            return (
             <button
               className="work-result-card"
-              aria-label={[work.title, work.year, work.kind === "tv" ? "剧集" : "电影", "查看片源"].filter(Boolean).join(" · ")}
+              aria-label={[
+                work.title,
+                work.year,
+                work.kind === "tv" ? "剧集" : "电影",
+                badge && (badge.text ? "已入库 " + badge.text : "已入库"),
+                "查看片源",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               key={work.kind + work.source_id}
               onClick={() =>
                 go(
@@ -189,6 +211,16 @@ export function SearchResults({ search }: { search: string }) {
             >
               <span className="result-cover">
                 <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
+                {badge && (
+                  <span
+                    className={"library-check library-check-" + badge.tone}
+                    title={badge.detail}
+                    aria-hidden="true"
+                  >
+                    <Icon name="check" size={12} />
+                    {badge.text}
+                  </span>
+                )}
               </span>
               <span className="result-copy">
                 <strong title={work.title}>{work.title}</strong>
@@ -209,7 +241,8 @@ export function SearchResults({ search }: { search: string }) {
                 </span>
               </span>
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
       <div className="pager">

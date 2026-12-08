@@ -18,6 +18,41 @@ test("搜索结果带真实图片，可区分同名作品并进入片源页", as
   await expect(page.getByRole("button", {name: "搜索片源", exact: true})).toBeVisible();
 });
 
+test("搜索结果按已入库片源显示 BD / WEB 角标", async ({ page }) => {
+  const base = {kind: "tv", provider: "tmdb", year: 2023, poster: "/art/cover-1.jpg", overview: ""};
+  const state = (library_source: string | null, extra = {}) => ({
+    in_library: library_source !== null, plex_downloaded: false, library_source,
+    library_source_reason: library_source === "bd" ? "filename_bd" : library_source, library_count: 12, ...extra,
+  });
+  await page.route("**/api/works?**", route => route.fulfill({json: {items: [
+    {...base, source_id: "1", title: "角标蓝光", library_state: state("bd", {plex_downloaded: true})},
+    {...base, source_id: "2", title: "角标网络", library_state: state("web")},
+    {...base, source_id: "3", title: "角标混合", library_state: state("mixed")},
+    {...base, source_id: "4", title: "角标待确认", library_state: state("unknown")},
+    {...base, source_id: "5", title: "角标未入库", library_state: state(null)},
+    {...base, source_id: "6", title: "角标无状态"},
+  ]}}));
+  await page.goto("/#/wall?q=badge&provider=tmdb");
+  const results = page.getByRole("region", {name: "搜索结果"});
+  const card = (title: string) => results.locator(".work-result-card", {hasText: title});
+  await expect(card("角标蓝光").locator(".library-check-bd")).toHaveText("BD");
+  await expect(card("角标蓝光").locator(".library-check")).toHaveAttribute("title", "Plex 已入库 · BD 压制源（文件名/压制组特征） · 12 集");
+  await expect(card("角标蓝光")).toHaveAccessibleName(/已入库 BD/);
+  await expect(card("角标网络").locator(".library-check-web")).toHaveText("WEB");
+  await expect(card("角标混合").locator(".library-check-mixed")).toHaveText("BD/WEB");
+  await expect(card("角标待确认").locator(".library-check-unknown")).toBeVisible();
+  await expect(card("角标待确认")).toHaveAccessibleName(/已入库 · 查看片源/);
+  await expect(card("角标未入库").locator(".library-check")).toHaveCount(0);
+  await expect(card("角标无状态").locator(".library-check")).toHaveCount(0);
+  // 角标贴在封面左下角，不溢出封面。
+  const inside = await card("角标混合").evaluate(el => {
+    const cover = el.querySelector(".result-cover")!.getBoundingClientRect();
+    const badge = el.querySelector(".library-check")!.getBoundingClientRect();
+    return badge.left >= cover.left && badge.right <= cover.right && badge.bottom <= cover.bottom;
+  });
+  expect(inside).toBeTruthy();
+});
+
 test("搜索卡片在单、多结果与窄屏时可读，并在图片失效后使用缩略图", async ({ page }) => {
   const work = {
     title: "星际列车特别篇".repeat(15), original_title: "The Lost Rail ".repeat(12),

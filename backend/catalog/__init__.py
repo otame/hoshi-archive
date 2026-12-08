@@ -1,14 +1,16 @@
+import logging
 from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path as FastAPIPath, Query, Request
 from pydantic import BaseModel, Field
 
-from . import discovery, matching
+from . import discovery, matching, work_library
 from .common import CatalogError
 from .metadata import get_episodes, get_work, search_page
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 def _state(request):
@@ -35,8 +37,31 @@ def works(
     year: int | None = None,
     page: int = Query(1, ge=1, le=500),
 ):
-    _, config = _state(request)
-    return _call(search_page, config, provider, q, kind or None, year, page)
+    root, config = _state(request)
+    result = _call(search_page, config, provider, q, kind or None, year, page)
+    items = result.get("items") or []
+    if not items:
+        return result
+    lib_obj = getattr(request.app.state, "library", None)
+    try:
+        states = work_library.works_library_states(
+            root,
+            config,
+            items,
+            activity=getattr(lib_obj, "record_activity", None),
+            library=lib_obj,
+        )
+    except Exception:
+        # 片源角标只是附加信息，读取本地片库出错时仍照常返回搜索结果。
+        log.exception("搜索结果片源状态读取失败")
+        return result
+    # search_page 的结果可能来自缓存，复制后再附加，避免把片库状态写进缓存。
+    return {
+        **result,
+        "items": [
+            {**item, "library_state": state} for item, state in zip(items, states)
+        ],
+    }
 
 
 @router.get("/works/{provider}/{kind}/{source_id}/episodes")
