@@ -14,7 +14,7 @@ import {
   safeSessionGet,
   safeSessionRemove,
   safeSessionSet,
-  sourceReasonLabel,
+  sourceRibbon,
   SourceTier,
   WallCard,
   yearNow,
@@ -315,13 +315,7 @@ function libraryRibbonLabel(subject: WallCard): {
   tone: SourceTier;
   detail: string;
 } {
-  const source = subject.library_source;
-  const tone: SourceTier =
-    source === "bd" || source === "web" || source === "mixed"
-      ? source
-      : "unknown";
-  const reason = sourceReasonLabel(subject.library_source_reason);
-  const withReason = (base: string) => (reason ? `${base}（${reason}）` : base);
+  const ribbon = sourceRibbon(subject.library_source, subject.library_source_reason);
   const countNote =
     subject.type === "Movie"
       ? ""
@@ -332,33 +326,7 @@ function libraryRibbonLabel(subject: WallCard): {
           : subject.archive_badge?.published
             ? ` · 本地已入库 ${subject.archive_badge.published} 集`
             : "";
-
-  if (tone === "bd") {
-    return {
-      text: "BD",
-      tone,
-      detail: withReason("BD 压制源") + countNote,
-    };
-  }
-  if (tone === "web") {
-    return {
-      text: "WEB",
-      tone,
-      detail: withReason("WEB 源") + countNote,
-    };
-  }
-  if (tone === "mixed") {
-    return {
-      text: "BD/WEB",
-      tone,
-      detail: withReason("BD 与 WEB 混合片源") + countNote,
-    };
-  }
-  return {
-    text: "",
-    tone: "unknown",
-    detail: "已入库 · 待确认片源" + countNote,
-  };
+  return { ...ribbon, detail: ribbon.detail + countNote };
 }
 
 function archiveCornerBadge(subject: WallCard): { text: string; tone: string } | null {

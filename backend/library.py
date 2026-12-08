@@ -488,6 +488,8 @@ class Library:
             and all(row["published"] for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
             and not plan.get("swaps")
+            and not plan.get("extra_cleanup")
+            and not any(f.get("replaces") for f in plan["files"])
             and not any(
                 i.get("code")
                 not in {
@@ -597,8 +599,33 @@ class Library:
                     lambda: self.runnable(c["id"]),
                     clock=self.clock,
                 )
+                self._note_replaced(c, result)
             self.wake(c["id"])
             return result
+
+    def _note_replaced(self, c, result):
+        """Log BD replacements and refresh the collections that lost episodes."""
+        done = result.get("replaced") or []
+        if not done:
+            return
+        episodes = [r for r in done if r["key"] != "extras"]
+        files = sum(len(r["removed"]) for r in done)
+        tiers = sorted({t for r in episodes for t in r.get("from", ())})
+        names = {"web": "WEB", "tv": "TV", "bdrip": "BD", "remux": "BD Remux"}
+        old = "、".join(names.get(t, "旧") for t in tiers) or "旧"
+        parts = []
+        if episodes:
+            parts.append(f"已用 BD 版替换 {len(episodes)} 集{old}版本")
+        if files:
+            parts.append(f"删除 {files} 个旧文件")
+        if any(r["key"] == "extras" for r in done):
+            parts.append("清理旧版特典")
+        self.record_activity("replaced", "，".join(parts), c["id"])
+        for other in sorted({x for r in done for x in r.get("collections", ())}):
+            if other != c["id"] and self.store.one(
+                "SELECT 1 FROM collections WHERE id=?", (other,)
+            ):
+                self.wake(other)
 
     def stop_collection(self, cid):
         stamp = self.utcnow()
@@ -712,7 +739,13 @@ class Library:
             if not self.runnable(cid):
                 raise Interrupted
             issues.extend(result.get("issues", []))
-            if result.get("published") or result.get("ancillary") or result.get("swapped"):
+            self._note_replaced(c, result)
+            if (
+                result.get("published")
+                or result.get("ancillary")
+                or result.get("swapped")
+                or result.get("replaced")
+            ):
                 enriched = self._with_subscription_meta(c)
                 plan = build_plan(
                     self.folder, config, enriched, batch.get("assets", []), c["decisions"]

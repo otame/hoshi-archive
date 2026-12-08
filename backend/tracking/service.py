@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from .. import catalog, selection
 from ..library import dump
-from ..media.ledger import active_versions, tier_rank
+from ..media.ledger import active_versions, library_versions, tier_rank
 from ..settings import (
     feed_url_has_secret,
     library_root_for,
@@ -778,7 +778,7 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
     now = library.clock.now()
     cid = collection["id"]
     rows = (collection.get("report") or {}).get("rows") or []
-    installed = active_versions(library.folder, cid)
+    installed = library_versions(library.folder, cid)
     published_keys = {r["key"] for r in rows if r.get("published")} | set(installed.keys())
     if not published_keys:
         return {"completed": False, "reason": ""}

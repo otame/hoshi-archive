@@ -532,6 +532,9 @@ const stateNames: Record<string, string> = {
 };
 
 function rowState(r: Data): { label: string; tone: Tone | "muted" } {
+  if (r.replaced) return { label: "已换成 BD 版", tone: "muted" };
+  if (r.status === "ready" && r.replaces?.length)
+    return { label: "待替换旧版", tone: "info" };
   if (r.published) return { label: "已入库", tone: "ok" };
   if (r.status === "missing") return { label: "缺片", tone: "muted" };
   if (r.status === "ready") return { label: "待入库", tone: "info" };

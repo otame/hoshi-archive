@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from .. import selection
-from ..media.ledger import active_versions
+from ..media.ledger import library_versions
 from ..transfers.torrents import TransferError
 from . import feeds, rules, service
 
@@ -57,7 +57,7 @@ def subscription_preview(request: Request, body: dict = Body(...)):
     existing_feeds = []
     if cid:
         collection = library.collection(str(cid))
-        installed = active_versions(library.folder, str(cid))
+        installed = library_versions(library.folder, str(cid))
         existing_sub = service.get_subscription(
             library, str(cid), include_items=False, include_secrets=True
         )

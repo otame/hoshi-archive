@@ -105,6 +105,21 @@ export function sourceReasonLabel(reason?: string | null): string {
   if (!reason) return "";
   return SOURCE_REASON_LABELS[reason] || "";
 }
+
+/** 已入库片源角标：海报墙与作品搜索结果共用的文字、色调与说明。 */
+export function sourceRibbon(
+  source?: SourceTier | null,
+  reasonCode?: string | null,
+): { text: string; tone: SourceTier; detail: string } {
+  const reason = sourceReasonLabel(reasonCode);
+  const withReason = (base: string) => (reason ? `${base}（${reason}）` : base);
+  if (source === "bd") return { text: "BD", tone: "bd", detail: withReason("BD 压制源") };
+  if (source === "web") return { text: "WEB", tone: "web", detail: withReason("WEB 源") };
+  if (source === "mixed") {
+    return { text: "BD/WEB", tone: "mixed", detail: withReason("BD 与 WEB 混合片源") };
+  }
+  return { text: "", tone: "unknown", detail: "已入库 · 待确认片源" };
+}
 export const today = new Date();
 export const yearNow = today.getFullYear();
 export const quarterNow = Math.floor(today.getMonth() / 3);

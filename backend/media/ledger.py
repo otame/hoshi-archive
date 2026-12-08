@@ -169,6 +169,34 @@ def active_versions(data_dir, collection_id):
     return {r["target"]: _row_to_dict(r) for r in rows}
 
 
+def library_versions(data_dir, collection_id):
+    """Installed versions, plus episodes a BD release replaced (they count as BD in the library)."""
+    with database(data_dir) as db:
+        rows = db.execute(
+            "SELECT * FROM episode_versions WHERE collection=? AND state='installed'",
+            (str(collection_id),),
+        ).fetchall()
+        replaced = db.execute(
+            """SELECT item, tier, created FROM replaced
+               WHERE collection=? AND item NOT LIKE 'extra:%'""",
+            (str(collection_id),),
+        ).fetchall()
+    found = {
+        r["item"]: {
+            "id": "",
+            "target": r["item"],
+            "tier": r["tier"] or "bdrip",
+            "revision": 1,
+            "release_group": "",
+            "state": "replaced",
+            "created": r["created"],
+        }
+        for r in replaced
+    }
+    found.update({r["target"]: _row_to_dict(r) for r in rows})
+    return found
+
+
 def record_installed_version(
     db,
     collection_id,
@@ -612,12 +640,22 @@ def collection_library_summaries(
     cids = [str(c["id"]) for c in cols if c.get("id")]
     installed_by_cid: dict[str, dict[str, dict]] = {}
     proofs_by_cid: dict[str, list[tuple[str, dict]]] = {}
+    # Episodes a BD release replaced no longer count for the collection that lost them.
+    replaced_by_cid: dict[str, set[str]] = {}
     ops_path = Path(data_dir) / "media" / "operations.sqlite3"
     if cids and ops_path.is_file():
         with database(data_dir) as db:
             for offset in range(0, len(cids), 400):
                 chunk = cids[offset : offset + 400]
                 placeholders = ",".join("?" for _ in chunk)
+                for r in db.execute(
+                    f"""SELECT collection, item FROM replaced
+                        WHERE collection IN ({placeholders}) AND item NOT LIKE 'extra:%'""",
+                    chunk,
+                ):
+                    replaced_by_cid.setdefault(str(r["collection"]), set()).add(
+                        str(r["item"])
+                    )
                 rows = db.execute(
                     f"""SELECT collection, target, tier, source, dest, transfer_id
                         FROM episode_versions
@@ -735,9 +773,16 @@ def collection_library_summaries(
             return by_key if len(by_key) == 1 else []
 
         installed_map = installed_by_cid.get(cid, {})
+        gone = {
+            k
+            for k in replaced_by_cid.get(cid, set())
+            | {k for k, r in rows_by_key.items() if r.get("replaced")}
+            if k not in installed_map
+        }
         published_keys = sorted(
             set(installed_map.keys())
             | {k for k, r in rows_by_key.items() if r.get("published")}
+            - gone
         )
 
         progress_raw = report.get("progress")
@@ -746,6 +791,8 @@ def collection_library_summaries(
             if isinstance(progress_raw, dict)
             else 0
         )
+        if gone:
+            report_pub = max(0, report_pub - len(gone))
 
         if not published_keys:
             if report_pub > 0:

@@ -35,6 +35,7 @@ LABELS = {
     "plex_sync": "Plex 媒体库同步",
     "plex_error": "Plex 同步失败",
     "source_override": "调整片源标注",
+    "replaced": "BD 替换旧版本",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
     "tracking_created": "新建追番订阅",
@@ -62,7 +63,7 @@ CATEGORIES = {
     },
     "library": {
         "progress", "cleanup", "source_cleanup", "map",
-        "plex_sync", "plex_error", "source_override",
+        "plex_sync", "plex_error", "source_override", "replaced",
     },
 }
 

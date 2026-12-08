@@ -256,7 +256,8 @@
 }
 /* 紧凑胶囊标签：按片源区分 BD（深邃钴蓝）、WEB（清透青碧）、BD/WEB 混合（蓝琥珀双色），待确认仅保留极简对勾。 */
 .wall-posters .plex-check,
-.wall-posters .library-check {
+.wall-posters .library-check,
+.result-cover .library-check {
   position: absolute;
   z-index: 3;
   inset: auto auto 8px 8px;
@@ -287,18 +288,21 @@
   text-overflow: ellipsis;
 }
 .wall-posters .plex-check-unknown,
-.wall-posters .library-check-unknown {
+.wall-posters .library-check-unknown,
+.result-cover .library-check-unknown {
   width: 24px;
   padding: 0;
   gap: 0;
 }
 .wall-posters .plex-check .icon,
-.wall-posters .library-check .icon {
+.wall-posters .library-check .icon,
+.result-cover .library-check .icon {
   flex: none;
   color: #6ef2bf;
 }
 .wall-posters .plex-check-bd,
-.wall-posters .library-check-bd {
+.wall-posters .library-check-bd,
+.result-cover .library-check-bd {
   color: #eef5ff;
   background: linear-gradient(
     135deg,
@@ -311,11 +315,13 @@
     0 3px 12px rgba(15, 36, 110, 0.42);
 }
 .wall-posters .plex-check-bd .icon,
-.wall-posters .library-check-bd .icon {
+.wall-posters .library-check-bd .icon,
+.result-cover .library-check-bd .icon {
   color: #93c5fd;
 }
 .wall-posters .plex-check-web,
-.wall-posters .library-check-web {
+.wall-posters .library-check-web,
+.result-cover .library-check-web {
   color: #ffffff;
   background: linear-gradient(
     135deg,
@@ -328,11 +334,13 @@
     0 3px 12px rgba(4, 54, 56, 0.42);
 }
 .wall-posters .plex-check-web .icon,
-.wall-posters .library-check-web .icon {
+.wall-posters .library-check-web .icon,
+.result-cover .library-check-web .icon {
   color: #5eead4;
 }
 .wall-posters .plex-check-mixed,
-.wall-posters .library-check-mixed {
+.wall-posters .library-check-mixed,
+.result-cover .library-check-mixed {
   color: #fffbeb;
   background: linear-gradient(
     135deg,
@@ -345,7 +353,8 @@
     0 3px 12px rgba(30, 41, 90, 0.44);
 }
 .wall-posters .plex-check-mixed .icon,
-.wall-posters .library-check-mixed .icon {
+.wall-posters .library-check-mixed .icon,
+.result-cover .library-check-mixed .icon {
   color: #fcd34d;
 }
 .wall-posters .archive-badge {

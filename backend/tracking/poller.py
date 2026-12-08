@@ -8,7 +8,7 @@ import threading
 from fastapi import HTTPException
 
 from ..library import dump
-from ..media.ledger import active_versions, classify_release_source
+from ..media.ledger import classify_release_source, library_versions
 from ..settings import mask_feed_url
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
@@ -222,7 +222,7 @@ class RssPoller:
                     collection = self.library.collection(collection_id)
 
             config = self.library.config()
-            installed = active_versions(self.library.folder, collection_id)
+            installed = library_versions(self.library.folder, collection_id)
             in_flight = tracking_service.collect_in_flight(
                 self.library, sub["id"], collection_id
             )

@@ -424,10 +424,13 @@ def plan_version(plan):
                 f.get("audio"),
                 f.get("prior_video"),
                 bool(f.get("replace_owned")),
+                *([[r["version"], r["files"]] for r in f["replaces"]] if f.get("replaces") else []),
             ]
             for f in plan["files"]
         ],
     ]
+    if plan.get("extra_cleanup"):
+        parts.append(plan["extra_cleanup"])
     if plan.get("swaps"):
         parts.append(
             [
@@ -570,18 +573,73 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
         source = Path(source).resolve()
         if root.is_relative_to(source) or source.is_relative_to(root):
             raise MediaError("ROOT_OVERLAP", "媒体库与下载目录不得互相包含")
-    result = {"published": [], "ancillary": [], "swapped": [], "issues": []}
+    result = {
+        "published": [],
+        "ancillary": [],
+        "swapped": [],
+        "replaced": [],
+        "issues": [],
+    }
     swaps = list(plan.get("swaps") or [])
-    if not plan["files"] and not swaps:
+    if not plan["files"] and not swaps and not plan.get("extra_cleanup"):
         return result
     ensure_root(data_dir, root, demo=config.get("mode") == "demo")
     order_allowed(data_dir, root, collection, claim=True)
     mode = config.get("publish_mode", "auto")
+    now = clock.now() if clock is not None else None
+    swept = {"done": False, "releases": {tuple(r) for r in plan.get("extra_cleanup") or ()}}
+
+    def sweep_extras():
+        # Old extras go after the episodes they belong to and before the new extras.
+        if swept["done"]:
+            return
+        swept["done"] = True
+        if swept["releases"]:
+            from .replace import cleanup_extras
+
+            removed = cleanup_extras(
+                data_dir, collection, sorted(swept["releases"], key=str), tier="bdrip", now=now
+            )
+            if removed:
+                result["replaced"].append(
+                    {
+                        "key": "extras",
+                        "removed": removed,
+                        "from": [],
+                        "collections": sorted({r[0] for r in swept["releases"]}),
+                    }
+                )
+
+    from .replace import begin_episode, finish_job, recover_jobs, season_of
+
+    # A replacement this collection left half done is finished or undone first.
+    recover_jobs(data_dir, collection["id"], now)
     for key in dict.fromkeys(f["key"] for f in plan["files"]):
         if proceed is not None and not proceed():
             break
         ops = [f for f in plan["files"] if f["key"] == key]
+        job = None
         try:
+            if str(key).startswith("extra:"):
+                sweep_extras()
+            video = next((f for f in ops if f["kind"] == "video"), None)
+            if video and video.get("replaces"):
+                # Never touch the old version unless the new file is still what was planned.
+                new_src = confined(video["source"], roots)
+                if not new_src.is_file() or stamp(new_src) != video["stamp"]:
+                    raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
+                # Old files on the new paths move aside now; the rest go after publishing.
+                job = begin_episode(
+                    data_dir,
+                    config,
+                    collection,
+                    key,
+                    video["replaces"],
+                    ops=ops,
+                    tier=video.get("tier"),
+                    version_id=video.get("version_id"),
+                    now=now,
+                )
             # Refuse a conflict in the video before publishing its subtitles.
             for f in ops:
                 dst = Path(f["destination"])
@@ -678,6 +736,11 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                         version_id=video.get("version_id"),
                         now=clock.now() if clock is not None else None,
                     )
+                    # Installed again here, so no longer counted as replaced.
+                    db.execute(
+                        "DELETE FROM replaced WHERE collection=? AND item=?",
+                        (str(collection["id"]), key),
+                    )
             result["published"].append(key)
         except MediaError as exc:
             result["issues"].append(exc.issue(key=key))
@@ -685,6 +748,42 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
             code = "NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
             result["issues"].append(
                 {"key": key, "code": code, "message": f"无法写入媒体库 ({exc.errno})"}
+            )
+        finally:
+            if job is not None:
+                # New file in place: update the ledger and delete the old files.
+                # Otherwise put the moved old files back.
+                try:
+                    outcome, removed = finish_job(data_dir, job["id"], now)
+                except OSError as exc:
+                    outcome, removed = "failed", []
+                    result["issues"].append(
+                        {
+                            "key": key,
+                            "code": "WRITE_FAILED",
+                            "message": f"替换旧版本时无法处理旧文件 ({exc.errno})",
+                        }
+                    )
+                if outcome in {"deleting", "done"}:
+                    groups = job["plan"]["groups"]
+                    swept["releases"].update(
+                        (g["collection"], g["transfer_id"], season_of(g["target"]))
+                        for g in groups
+                    )
+                    result["replaced"].append(
+                        {
+                            "key": key,
+                            "removed": removed,
+                            "from": sorted({g["tier"] for g in groups}),
+                            "collections": sorted({g["collection"] for g in groups}),
+                        }
+                    )
+    if proceed is None or proceed():
+        try:
+            sweep_extras()
+        except OSError as exc:
+            result["issues"].append(
+                {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
             )
     if swaps:
         from .supersede import execute_v2_swap
