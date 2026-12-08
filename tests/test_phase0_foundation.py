@@ -107,7 +107,9 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         )
 
     with operations_db(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        # v4 adds the version ledger; v5 adds the BD replacement record.
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("SELECT count(*) FROM replaced").fetchone()[0] == 0
         pub_cols = [r[1] for r in db.execute("PRAGMA table_info(published)").fetchall()]
         assert pub_cols == ["collection", "target", "source", "dest"]
         ver = ledger.active_version(db, "c1", "S01E01")
@@ -143,7 +145,7 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         assert ledger.active_version(db, "c1", "S01E01")["tier"] == "bdrip"
 
     with operations_db(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert ledger.active_version(db, "c1", "S01E01")["id"] == "ver:bd01"
 
 

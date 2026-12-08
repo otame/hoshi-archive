@@ -1,0 +1,556 @@
+"""下载 BD 入库时，先清除媒体库里同一集的旧版本（WEB 或其他组 BD），只动本季。"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from backend.clock import ManualClock
+from backend.library import Library
+from backend.media import ledger, publish, workflow
+from backend.media.subtitles import database as operations_db
+
+ASS = (
+    "[Script Info]\nScriptType: v4.00+\n[Events]\n"
+    "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
+    "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,你好\n"
+)
+WORK = {
+    "provider": "tmdb",
+    "kind": "tv",
+    "source_id": "900001",
+    "title": "Hoshi Archive",
+    "original_title": "Hoshi Archive",
+    "year": 2023,
+}
+
+
+def _targets(*keys):
+    return [
+        {"key": k, "season": int(k[1:3]), "episode": int(k[4:6]), "title": k} for k in keys
+    ]
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        workflow,
+        "probe",
+        lambda path, cfg, require_video=True: {
+            "streams": [{"codec_type": "video"}],
+            "format": {"duration": "1440.0"},
+        },
+    )
+    return Library(tmp_path, "demo", clock=ManualClock(1767225600.0))
+
+
+def _file(lib, relative, data, transfer, tier, release):
+    path = lib.folder / "downloads" / transfer / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    else:
+        path.write_bytes(data)
+    return {
+        "path": str(path),
+        "relative": relative,
+        "size": path.stat().st_size,
+        "release": release,
+        "transfer_id": transfer,
+        "tier": tier,
+    }
+
+
+def _run(lib, c, assets):
+    """One worker cycle: plan, publish, then save the refreshed report."""
+    c = lib.collection(c["id"])
+    cfg = lib._config_for(c)
+    plan = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
+    result = publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock)
+    lib._note_replaced(c, result)
+    after = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
+    report, _ = lib._record(c, {"transfers": []}, after, [])
+    with lib.store.tx() as run:
+        run(
+            "UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"])
+        )
+    return plan, result, after, report
+
+
+def _videos(folder):
+    return sorted(p.name for p in Path(folder).iterdir() if p.suffix in {".mkv", ".mp4"})
+
+
+def test_bd_download_clears_web_versions_and_subtitles_from_another_collection(lib):
+    keys = ("S01E01", "S01E02")
+    web = lib.create(WORK, "aired", _targets(*keys), {"preview": False}, kind="tracking")
+    web_assets = []
+    for key in keys:
+        name = f"[Group] Hoshi Archive - {key} [WEB-DL 1080p]"
+        web_assets.append(
+            _file(lib, name + ".mp4", f"web-{key}".encode(), "tr_web", "web", name)
+        )
+        web_assets.append(_file(lib, name + ".chs.ass", ASS, "tr_web", "web", name))
+    plan, result, _, _ = _run(lib, web, web_assets)
+    assert result["published"] == list(keys) and not result["issues"]
+    season = Path(plan["rows"][0]["destination"]).parent
+    # 追番目录与剧集库可能不同；旧版本无论放在哪个库都会被清除。
+    assert _videos(season) == [Path(r["destination"]).name for r in plan["rows"]]
+    old_files = {p for p in season.iterdir()}
+    assert any(p.suffix == ".ass" for p in old_files)
+
+    bd = lib.create(WORK, "aired", _targets(*keys), {"preview": False, "pack": "bd"})
+    bd_assets = [
+        _file(
+            lib,
+            f"[VCB-Studio] Hoshi Archive - {key} [BDRip 1080p].mkv",
+            f"bd-{key}".encode(),
+            "tr_bd",
+            "bdrip",
+            "[VCB-Studio] Hoshi Archive [BDRip 1080p]",
+        )
+        for key in keys
+    ]
+    bd_plan, bd_result, _, bd_report = _run(lib, bd, bd_assets)
+    assert [r["key"] for r in bd_result["replaced"]] == list(keys)
+    assert bd_plan["rows"][0]["replaces"][0]["collection"] == web["id"]
+    assert not bd_result["issues"]
+    bd_season = Path(bd_plan["rows"][0]["destination"]).parent
+    # 旧 mp4 与外挂字幕全部删除，只剩 BD 正片。
+    assert not any(p.exists() for p in old_files)
+    assert _videos(bd_season) == sorted(
+        Path(r["destination"]).name for r in bd_plan["rows"]
+    )
+    assert all(
+        Path(r["destination"]).read_bytes() == f"bd-{r['key']}".encode()
+        for r in bd_plan["rows"]
+    )
+    assert bd_report["complete"] is True
+
+    # 旧片单：这两集记为已换成 BD，下载目录里的 WEB 源也不会再入库。
+    _, again, web_after, web_report = _run(lib, web, web_assets)
+    assert not again["published"] and not again["issues"]
+    assert [r["status"] for r in web_after["rows"]] == ["replaced", "replaced"]
+    assert all(r["published"] and r["replaced"] for r in web_after["rows"])
+    assert not [f for f in web_after["files"] if f["kind"] == "video"]
+    assert not any(p.exists() for p in old_files)
+    assert web_report["complete"] is True
+
+    with operations_db(lib.folder) as db:
+        states = {
+            (r["collection"], r["state"])
+            for r in db.execute("SELECT collection, state FROM episode_versions")
+        }
+        assert not db.execute(
+            "SELECT 1 FROM published WHERE collection=?", (web["id"],)
+        ).fetchone()
+    assert states == {(web["id"], "replaced"), (bd["id"], "installed")}
+
+    # 片源标签只算 BD；追更规则把这两集当作已有 BD，不会再抓 WEB。
+    summaries = ledger.collection_library_summaries(
+        lib.folder, [lib.collection(web["id"]), lib.collection(bd["id"])]
+    )
+    assert summaries[web["id"]]["published_count"] == 0
+    assert summaries[web["id"]]["source_tier"] is None
+    assert summaries[bd["id"]]["source_tier"] == "bd"
+    assert ledger.library_versions(lib.folder, web["id"])["S01E01"]["tier"] == "bdrip"
+
+    activity = lib.store.all(
+        "SELECT detail FROM audit WHERE action='replaced' AND collection_id=?", (bd["id"],)
+    )
+    assert [a["detail"] for a in activity] == ["已用 BD 版替换 2 集WEB版本，删除 4 个旧文件"]
+
+
+def test_same_name_bd_replaces_web_instead_of_target_conflict(lib):
+    web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
+    web_plan, _, _, _ = _run(
+        lib, web, [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
+    )
+    dest = Path(web_plan["rows"][0]["destination"])
+    assert dest.read_bytes() == b"web"
+
+    bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    release = "[VCB-Studio] Hoshi Archive [BDRip 1080p]"
+    bd_plan, result, _, _ = _run(
+        lib,
+        bd,
+        [_file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)],
+    )
+    # 以前这里会报「目标文件已存在且内容不同」；现在先删旧版再入库。
+    assert Path(bd_plan["rows"][0]["destination"]) == dest
+    assert not result["issues"] and result["published"] == ["S01E01"]
+    assert dest.read_bytes() == b"bd"
+    assert _videos(dest.parent) == [dest.name]
+
+
+def test_bd_replaces_other_group_bd_and_its_extras_only_in_that_season(lib):
+    a_release = "[GroupA] Hoshi Archive S1-S2 [BDRip 1080p]"
+    a = lib.create(
+        WORK, "aired", _targets("S01E01", "S01E02", "S02E01"), {"preview": False}
+    )
+    a_assets = [
+        _file(lib, f"Hoshi S1/[GroupA] Hoshi Archive - {k} [BDRip].mkv", f"A-{k}".encode(), "tr_a", "bdrip", a_release)
+        for k in ("S01E01", "S01E02")
+    ] + [
+        _file(lib, "Hoshi S2/[GroupA] Hoshi Archive - S02E01 [BDRip].mkv", b"A-S02E01", "tr_a", "bdrip", a_release),
+        _file(lib, "Hoshi S1/SPs/NCOP1.mkv", b"A-NCOP1", "tr_a", "bdrip", a_release),
+        _file(lib, "Hoshi S2/SPs/NCED1.mkv", b"A-NCED1", "tr_a", "bdrip", a_release),
+    ]
+    a_plan, a_result, _, a_report = _run(lib, a, a_assets)
+    assert not a_result["issues"]
+    show = Path(a_plan["rows"][0]["destination"]).parents[1]
+    s1_other, s2_other = show / "S01" / "Other", show / "S02" / "Other"
+    assert (s1_other / "NCOP1.mkv").read_bytes() == b"A-NCOP1"
+    assert (s2_other / "NCED1.mkv").read_bytes() == b"A-NCED1"
+    assert a_report["complete"] is True
+
+    b_release = "[GroupB] Hoshi Archive [BDRip 1080p]"
+    b = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False, "pack": "b"})
+    b_assets = [
+        _file(lib, f"[GroupB] Hoshi Archive - {k} [BDRip].mkv", f"B-{k}".encode(), "tr_b", "bdrip", b_release)
+        for k in ("S01E01", "S01E02")
+    ] + [_file(lib, "SPs/NCOP1.mkv", b"B-NCOP1", "tr_b", "bdrip", b_release)]
+    b_plan, b_result, _, b_report = _run(lib, b, b_assets)
+    assert not b_result["issues"], b_result["issues"]
+    assert b_plan["extra_cleanup"] == [[a["id"], "tr_a", 1]]
+    # 第一季：A 组正片和 Other 里的特典都换成 B 组，特典沿用干净的原名。
+    assert _videos(show / "S01") == sorted(
+        Path(r["destination"]).name for r in b_plan["rows"]
+    )
+    assert all(
+        Path(r["destination"]).read_bytes() == f"B-{r['key']}".encode()
+        for r in b_plan["rows"]
+    )
+    assert _videos(s1_other) == ["NCOP1.mkv"]
+    assert (s1_other / "NCOP1.mkv").read_bytes() == b"B-NCOP1"
+    # 第二季完全不动。
+    assert len(_videos(show / "S02")) == 1
+    assert (s2_other / "NCED1.mkv").read_bytes() == b"A-NCED1"
+    s2_video = next(Path(r["destination"]) for r in a_plan["rows"] if r["key"] == "S02E01")
+    assert s2_video.read_bytes() == b"A-S02E01"
+    assert b_report["complete"] is True
+
+    # 再跑几轮：A 组的旧特典不回来，B 组的新特典也不会被反复删除重建。
+    for _ in range(2):
+        _, again_a, a_after, _ = _run(lib, a, a_assets)
+        _, again_b, b_after, b_report = _run(lib, b, b_assets)
+        assert again_a["published"] == ["S02E01"]  # Only its own season-2 file.
+        assert not again_a["replaced"] and not again_b["replaced"]
+        assert not again_a["issues"] and not again_b["issues"]
+        assert not [f for f in a_after["files"] if f.get("mode") != "existing"]
+        assert not [f for f in b_after["files"] if f.get("mode") != "existing"]
+    assert {r["key"]: r["status"] for r in a_after["rows"]} == {
+        "S01E01": "replaced",
+        "S01E02": "replaced",
+        "S02E01": "published",
+    }
+    assert "extra_cleanup" not in b_after
+    assert b_report["complete"] is True
+    assert (s1_other / "NCOP1.mkv").read_bytes() == b"B-NCOP1"
+    assert (s2_other / "NCED1.mkv").read_bytes() == b"A-NCED1"
+
+
+def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    old = _file(lib, "[GroupA] Hoshi Archive - S01E01 [BDRip].mkv", b"A", "tr_a", "bdrip", "[GroupA] Hoshi Archive [BDRip]")
+    plan, _, _, _ = _run(lib, c, [old])
+    dest = Path(plan["rows"][0]["destination"])
+    assert dest.read_bytes() == b"A"
+
+    new = _file(lib, "[GroupB] Hoshi Archive - S01E01 [BDRip].mkv", b"B", "tr_b", "bdrip", "[GroupB] Hoshi Archive [BDRip]")
+    # 旧下载还在下载目录：新下的 BD 仍然胜出，而不是报「多个文件对应同一集」。
+    plan, result, after, _ = _run(lib, c, [old, new])
+    assert result["published"] == ["S01E01"] and not result["issues"]
+    assert result["replaced"][0]["key"] == "S01E01"
+    assert dest.read_bytes() == b"B"
+    assert _videos(dest.parent) == [dest.name]
+    with operations_db(lib.folder) as db:
+        rows = {
+            r["transfer_id"]: r["state"]
+            for r in db.execute("SELECT transfer_id, state FROM episode_versions")
+        }
+    assert rows == {"tr_a": "superseded", "tr_b": "installed"}
+    # 下一轮保持 B，不会再换回 A。
+    _, again, after, _ = _run(lib, c, [old, new])
+    assert not again["replaced"] and not again["issues"]
+    assert after["rows"][0]["source"] == new["path"]
+    assert after["rows"][0]["status"] == "published"
+    assert dest.read_bytes() == b"B"
+
+
+def test_web_download_never_replaces_an_installed_bd(lib):
+    bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    plan, _, _, _ = _run(
+        lib, bd, [_file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", "[VCB-Studio] Hoshi Archive [BDRip]")]
+    )
+    dest = Path(plan["rows"][0]["destination"])
+    web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "web"})
+    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
+    web_plan, result, _, _ = _run(
+        lib, web, [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
+    )
+    # 只有 BD 会替换旧版；WEB 遇到已入库的 BD 仍按原规则停在目标冲突。
+    assert "replaces" not in web_plan["rows"][0]
+    assert web_plan["rows"][0]["status"] == "target_conflict"
+    assert not result["replaced"] and not result["published"]
+    assert dest.read_bytes() == b"bd"
+
+
+def test_movie_bd_replaces_web_movie_and_its_extras(lib):
+    movie = {**WORK, "kind": "movie", "source_id": "900002", "title": "Hoshi Movie"}
+    targets = [{"key": "movie", "title": "Hoshi Movie"}]
+    web = lib.create(movie, "aired", targets, {"preview": False})
+    name = "[Group] Hoshi Movie [WEB-DL 1080p]"
+    web_plan, _, _, _ = _run(lib, web, [_file(lib, name + ".mp4", b"web", "tr_web", "web", name)])
+    old = Path(web_plan["rows"][0]["destination"])
+    assert old.read_bytes() == b"web"
+
+    bd = lib.create(movie, "aired", targets, {"preview": False, "pack": "bd"})
+    release = "[VCB-Studio] Hoshi Movie [BDRip 1080p]"
+    bd_plan, result, _, report = _run(
+        lib,
+        bd,
+        [
+            _file(lib, "[VCB-Studio] Hoshi Movie [BDRip 1080p].mkv", b"bd", "tr_bd", "bdrip", release),
+            _file(lib, "SPs/Trailer.mkv", b"trailer", "tr_bd", "bdrip", release),
+        ],
+    )
+    assert not result["issues"] and result["replaced"][0]["key"] == "movie"
+    new = Path(bd_plan["rows"][0]["destination"])
+    assert not old.exists() and new.read_bytes() == b"bd"
+    assert _videos(new.parent) == [new.name]
+    assert (new.parent / "Other" / "Trailer.mkv").read_bytes() == b"trailer"
+    assert report["complete"] is True
+
+
+def _bd(lib, group, key, data, transfer, extra=None):
+    release = f"[{group}] Hoshi Archive [BDRip 1080p]"
+    assets = [
+        _file(lib, f"[{group}] Hoshi Archive - {key} [BDRip].mkv", data, transfer, "bdrip", release)
+    ]
+    if extra:
+        assets.append(_file(lib, "SPs/NCOP1.mkv", extra, transfer, "bdrip", release))
+    return assets
+
+
+def _replace_rows(lib):
+    with operations_db(lib.folder) as db:
+        return [dict(r) for r in db.execute("SELECT collection, item FROM replaced")]
+
+
+def test_old_pack_still_seeding_never_takes_back_a_newer_installed_bd(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    old = _bd(lib, "GroupA", "S01E01", b"A", "tr_a")
+    new = _bd(lib, "GroupB", "S01E01", b"B", "tr_b")
+    plan, _, _, _ = _run(lib, c, old)
+    dest = Path(plan["rows"][0]["destination"])
+    _run(lib, c, old + new)
+    assert dest.read_bytes() == b"B"
+    # B 的下载已清理，只剩还在做种的 A：A 不会再把 B 换掉。
+    _, again, after, _ = _run(lib, c, old)
+    assert not again["replaced"] and not again["issues"]
+    assert dest.read_bytes() == b"B"
+    assert after["rows"][0]["status"] == "published"
+
+
+def test_unmarked_file_never_deletes_an_installed_bd(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    plan, _, _, _ = _run(lib, c, _bd(lib, "GroupA", "S01E01", b"A", "tr_a"))
+    dest = Path(plan["rows"][0]["destination"])
+    plain = _file(lib, "Hoshi Archive - S01E01.mkv", b"plain", "tr_x", "unknown", "Hoshi Archive")
+    plan, result, _, _ = _run(lib, c, [plain])
+    # 看不出片源的新文件不会继承旧版的 BD 身份去删除已入库的 BD。
+    assert "replaces" not in plan["rows"][0]
+    assert not result["replaced"]
+    assert dest.read_bytes() == b"A"
+
+
+def _web_then_bd_plan(lib, name_suffix=".mkv"):
+    web = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
+    web_assets = [
+        _file(lib, name + name_suffix, b"web", "tr_web", "web", name),
+        _file(lib, name + ".chs.ass", ASS, "tr_web", "web", name),
+    ]
+    web_plan, _, _, _ = _run(lib, web, web_assets)
+    bd = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    bd_assets = _bd(lib, "VCB-Studio", "S01E01", b"bd", "tr_bd")
+    return web, web_plan, bd, bd_assets
+
+
+def test_failed_publish_puts_the_old_files_back(lib, monkeypatch):
+    web, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
+    real_write = publish._write
+
+    def failing(data_dir, config, root, src, dst, expected, mode):
+        if Path(dst).suffix == ".mkv":
+            raise OSError(28, "No space left on device")
+        return real_write(data_dir, config, root, src, dst, expected, mode)
+
+    monkeypatch.setattr(publish, "_write", failing)
+    _, result, _, _ = _run(lib, bd, bd_assets)
+    assert [i["code"] for i in result["issues"]] == ["NO_SPACE"]
+    assert not result["replaced"]
+    # 新版没写成：同路径的旧正片放回原处，旧字幕和台账都不变。
+    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
+    with operations_db(lib.folder) as db:
+        assert db.execute(
+            "SELECT state FROM episode_versions WHERE collection=?", (web["id"],)
+        ).fetchone()[0] == "installed"
+        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
+    assert not _replace_rows(lib)
+
+    monkeypatch.setattr(publish, "_write", real_write)
+    _, result, _, _ = _run(lib, bd, bd_assets)
+    assert not result["issues"] and result["replaced"]
+    assert dest.read_bytes() == b"bd"
+    assert _videos(dest.parent) == [dest.name]
+
+
+def test_interrupted_replacement_is_undone_then_redone(lib):
+    from backend.media.replace import begin_episode
+
+    _, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    c = lib.collection(bd["id"])
+    cfg = lib._config_for(c)
+    plan = workflow.build_plan(lib.folder, cfg, c, bd_assets, c["decisions"])
+    ops = [f for f in plan["files"] if f["key"] == "S01E01"]
+    video = next(f for f in ops if f["kind"] == "video")
+    # 模拟进程在旧文件移开之后、新文件写入之前退出。
+    begin_episode(
+        lib.folder, cfg, c, "S01E01", video["replaces"], ops=ops,
+        tier="bdrip", version_id=video["version_id"],
+    )
+    assert not dest.exists()
+    _run(lib, bd, bd_assets)  # Recovery puts the old file back first.
+    _, result, _, report = _run(lib, bd, bd_assets)
+    assert not result["issues"]
+    assert dest.read_bytes() == b"bd"
+    assert report["complete"] is True
+    staging = Path(cfg["tv_root"]) / ".anime-bd-staging"
+    assert not list(staging.glob("replace-*"))
+    with operations_db(lib.folder) as db:
+        phases = sorted(r[0] for r in db.execute("SELECT phase FROM replace_jobs"))
+    assert phases == ["done", "restored"]
+
+
+def test_old_file_changed_after_preview_keeps_it_and_its_subtitles(lib):
+    web, web_plan, bd, bd_assets = _web_then_bd_plan(lib, ".mp4")
+    old = Path(web_plan["rows"][0]["destination"])
+    c = lib.collection(bd["id"])
+    cfg = lib._config_for(c)
+    plan = workflow.build_plan(lib.folder, cfg, c, bd_assets, c["decisions"])
+    assert plan["rows"][0]["replaces"]
+    with old.open("ab") as stream:
+        stream.write(b" edited by hand")
+    result = publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock)
+    assert result["published"] == ["S01E01"] and not result["replaced"]
+    # 被外部改过的旧正片整组保留：字幕不删，台账不改。
+    assert old.read_bytes() == b"web edited by hand"
+    assert len([p for p in old.parent.iterdir() if p.suffix == ".ass"]) == 1
+    with operations_db(lib.folder) as db:
+        assert db.execute(
+            "SELECT state FROM episode_versions WHERE collection=?", (web["id"],)
+        ).fetchone()[0] == "installed"
+    assert not _replace_rows(lib)
+
+
+def test_three_pack_swaps_in_one_collection_leave_one_clean_op(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    packs = [
+        _bd(lib, group, "S01E01", group.encode(), "tr_" + group, extra=b"OP-" + group.encode())
+        for group in ("A", "B", "C")
+    ]
+    plan, _, _, _ = _run(lib, c, packs[0])
+    other = Path(plan["rows"][0]["destination"]).parent / "Other"
+    assets = list(packs[0])
+    for group, pack in zip(("B", "C"), packs[1:]):
+        # 旧包仍在做种，新包整季替换：旧 OP 不会被写回，新 OP 用干净的原名。
+        assets += pack
+        _, result, _, _ = _run(lib, c, assets)
+        assert not result["issues"], result["issues"]
+        assert sorted(p.name for p in other.iterdir()) == ["NCOP1.mkv"]
+        assert (other / "NCOP1.mkv").read_bytes() == b"OP-" + group.encode()
+    _, again, _, report = _run(lib, c, assets)
+    assert not again["replaced"] and not again["issues"]
+    assert sorted(p.name for p in other.iterdir()) == ["NCOP1.mkv"]
+    assert (other / "NCOP1.mkv").read_bytes() == b"OP-C"
+    assert report["complete"] is True
+
+
+def test_web_v2_revision_never_removes_extras(lib):
+    from backend.media.core import stamp, token
+    from backend.media.publish import _path_key
+    from backend.media.replace import doomed_extras
+
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False}, kind="tracking")
+    extra = Path(lib._config_for(c)["tv_root"]) / "Hoshi Archive" / "S01" / "Other" / "NCOP1.mkv"
+    extra.parent.mkdir(parents=True)
+    extra.write_bytes(b"op")
+    report = {
+        "extras": [
+            {
+                "relative": "NCOP1.mkv",
+                "type": "extra",
+                "transfer_id": "tr_v1",
+                "extra_season": 1,
+                "destination": str(extra),
+                "source": "/dl/v1/NCOP1.mkv",
+                "published": True,
+            }
+        ]
+    }
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"]))
+    with operations_db(lib.folder) as db:
+        db.execute(
+            "INSERT INTO writes VALUES(?,?,?,'done')",
+            (_path_key(extra), "/dl/v1/NCOP1.mkv", token(stamp(extra))),
+        )
+        for transfer, tier, version in (("tr_v1", "web", "v1"), ("tr_v2", "web", "v2")):
+            ledger.record_installed_version(
+                db, c["id"], "S01E01", source=f"/dl/{version}.mkv", dest="/tv/e1.mkv",
+                tier=tier, transfer_id=transfer, version_id="ver:" + version,
+            )
+    # 同组 WEB v2 洗集：v1 的特典保留。
+    assert doomed_extras(lib.folder, c["id"], set()) == (set(), [])
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(
+            db, c["id"], "S01E01", source="/dl/bd.mkv", dest="/tv/e1.mkv",
+            tier="bdrip", transfer_id="tr_bd", version_id="ver:bd",
+        )
+    # 换成 BD 之后，v1 发行包在这一季的特典才会清理。
+    assert doomed_extras(lib.folder, c["id"], set()) == (
+        {str(extra)}, [(c["id"], "tr_v1", 1)]
+    )
+
+
+def test_sidecar_names_belong_only_to_their_own_video():
+    from backend.media.replace import is_sidecar_name
+
+    assert is_sidecar_name("NCOP", "NCOP.zh.ass")
+    assert is_sidecar_name("NCOP", "NCOP.chi.forced.srt")
+    assert is_sidecar_name("S01E01 - Hoshi", "S01E01 - Hoshi.1a2b3c4d.zh.sdh.ass")
+    assert not is_sidecar_name("NCOP", "NCOP.alt.zh.ass")
+    assert not is_sidecar_name("NCOP", "NCOP.alt.mkv")
+    assert not is_sidecar_name("NCOP", "NCOP2.zh.ass")
+
+
+def test_replaced_collection_still_installs_a_later_download(lib):
+    web, _, bd, bd_assets = _web_then_bd_plan(lib)
+    _run(lib, bd, bd_assets)
+    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
+    web_assets = [_file(lib, name + ".mkv", b"web", "tr_web", "web", name)]
+    _, _, after, _ = _run(lib, web, web_assets)
+    assert after["rows"][0]["status"] == "replaced"
+    # 之后往旧片单里又下了一个 BD：照常参与选版并入库，不被「已换成 BD」吞掉。
+    later = _bd(lib, "GroupZ", "S01E01", b"Z", "tr_z")
+    _, result, after, _ = _run(lib, web, web_assets + later)
+    assert result["published"] == ["S01E01"] and result["replaced"]
+    assert after["rows"][0]["status"] == "published"
+    assert Path(after["rows"][0]["destination"]).read_bytes() == b"Z"
+    assert _replace_rows(lib) == [{"collection": bd["id"], "item": "S01E01"}]

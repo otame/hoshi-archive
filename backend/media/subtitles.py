@@ -99,6 +99,41 @@ def _migrate_operations_v4(conn):
     )
 
 
+def _migrate_operations_v5(conn):
+    # Episodes and extras that a BD release replaced in another (or older) version.
+    # `item` is the episode key, or "extra:" + the extra's download source path.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS replaced (
+            collection TEXT NOT NULL,
+            item TEXT NOT NULL,
+            by_collection TEXT NOT NULL DEFAULT '',
+            by_version TEXT NOT NULL DEFAULT '',
+            transfer TEXT NOT NULL DEFAULT '',
+            tier TEXT NOT NULL DEFAULT '',
+            dest TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            created REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(collection, item)
+        )"""
+    )
+    # One BD replacement in progress: old files (moved aside or still in place), the
+    # new file it waits for, and the phase, so an interruption is finished or undone.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS replace_jobs (
+            id TEXT PRIMARY KEY,
+            collection TEXT NOT NULL,
+            target TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT '{}',
+            phase TEXT NOT NULL,
+            created REAL NOT NULL DEFAULT 0,
+            updated REAL NOT NULL DEFAULT 0
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_replace_jobs ON replace_jobs(collection, phase)"
+    )
+
+
 @contextmanager
 def database(data_dir):
     folder = Path(data_dir) / "media"
@@ -109,7 +144,7 @@ def database(data_dir):
         migrate_schema(
             db,
             _OPERATIONS_BASE_SCHEMA,
-            {4: _migrate_operations_v4},
+            {4: _migrate_operations_v4, 5: _migrate_operations_v5},
             base_version=3,
         )
         yield db

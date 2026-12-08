@@ -743,6 +743,20 @@ def process(library, config, collection, assets, plan, report, fonts=None):
 
 
 def restore_report(folder, cid, report):
+    from .replace import EXTRA_PREFIX, replaced_items
+
+    # Extras that a BD release deleted stay gone and do not hold the order open. A
+    # later pack's extra on the same path is told apart by its download source.
+    gone = [
+        row for item, row in replaced_items(folder, cid).items() if item.startswith(EXTRA_PREFIX)
+    ]
+    swept_sources = {row["source"] for row in gone if row["source"]}
+    swept_dests = {row["dest"] for row in gone}
+
+    def swept(extra):
+        if extra.get("source"):
+            return extra["source"] in swept_sources
+        return extra["destination"] in swept_dests
     for transfer in report["transfers"]:
         if transfer["status"] not in {"retired", "retiring"}:
             continue
@@ -756,6 +770,8 @@ def restore_report(folder, cid, report):
                 row["covering_transfers"].append(transfer["id"])
         known = {item.get("destination") for item in report["extras"]}
         for extra in proof["extras"]:
+            if swept(extra):
+                continue
             if extra["destination"] not in known:
                 report["extras"].append(
                     {**extra, "published": Path(extra["destination"]).is_file()}
