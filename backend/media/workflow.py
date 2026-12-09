@@ -193,6 +193,7 @@ from .decisions import (
     sanitize_subtitles,
 )
 from .ledger import (
+    _load_transfer_metadata,
     active_versions,
     candidate_version_id,
     classify_source_text,
@@ -822,8 +823,49 @@ def _option_revision(option):
     return 1
 
 
+_BD_LOSSLESS_AUDIO = frozenset(
+    {
+        "flac",
+        "truehd",
+        "mlp",
+        "alac",
+        "wav",
+        "pcm_s16le",
+        "pcm_s24le",
+        "pcm_s32le",
+        "pcm_bluray",
+    }
+)
+_BD_PGS_SUBTITLES = frozenset({"hdmv_pgs_subtitle", "pgs"})
+
+
+def _media_is_bd(media) -> bool:
+    """Whether ffprobe streams carry unambiguous Blu-ray markers (lossless audio or PGS)."""
+    for s in (media or {}).get("streams") or ():
+        if not isinstance(s, dict):
+            continue
+        kind = str(s.get("codec_type") or "").lower()
+        codec = str(s.get("codec_name") or "").lower()
+        if kind == "audio":
+            if codec in _BD_LOSSLESS_AUDIO or codec.startswith("pcm_"):
+                return True
+            if codec in {"dts", "dca"}:
+                profile = str(s.get("profile") or "").lower()
+                if "ma" in re.split(r"[^a-z0-9]+", profile):
+                    return True
+        elif kind == "subtitle" and codec in _BD_PGS_SUBTITLES:
+            return True
+    return False
+
+
 def _option_tier(item, roots):
-    """Source tier of a mapped file: the asset's tier, corrected by explicit BD/WEB marks."""
+    """Source tier of a mapped file: the asset's tier, corrected by BD/WEB evidence.
+
+    Overriding an explicit ``web`` transfer still requires an explicit BD/disc marker so
+    WEB tracking rules stay isolated; an ``unknown`` transfer (such as a VCB-Studio or
+    Ma10p/FLAC BD pack whose torrent title omits literal ``BDRip``) falls back to the
+    full source classifier after explicit checks return unknown.
+    """
     path = item["path"]
     asset_tier = (item["asset"] or {}).get("tier") or "unknown"
     rel_text = item.get("relative") or ""
@@ -840,9 +882,50 @@ def _option_tier(item, roots):
         or has_bd_or_disc_source(release_text)
     ):
         return "bdrip"
-    if asset_tier == "unknown" and file_source in {"bd", "web"}:
-        return "bdrip" if file_source == "bd" else "web"
+    if asset_tier == "unknown":
+        if file_source == "unknown":
+            file_source = classify_source_text(path, roots=roots, explicit_only=False)
+        if file_source == "unknown" and rel_text:
+            file_source = classify_source_text(rel_text, explicit_only=False)
+        if file_source == "unknown" and release_text:
+            file_source = classify_source_text(release_text, explicit_only=False)
+        if file_source in {"bd", "web"}:
+            return "bdrip" if file_source == "bd" else "web"
     return asset_tier
+
+
+def _resolved_installed_tier(installed, previous, roots, transfer_meta):
+    """Resolve an installed episode's tier, recovering BD/WEB evidence from its
+    recorded source path, release group, or transfer title when tier is ``unknown``."""
+    tier = str((installed or {}).get("tier") or "unknown").lower()
+    if tier != "unknown":
+        return tier
+    texts = []
+    if installed and installed.get("source"):
+        texts.append(str(installed["source"]))
+    if previous and "source" in previous.keys() and previous["source"]:
+        src = str(previous["source"])
+        if src not in texts:
+            texts.append(src)
+    tid = str((installed or {}).get("transfer_id") or "")
+    tr = transfer_meta.get(tid) if tid else None
+    if tr:
+        tr_tier = str(tr.get("tier") or "unknown").lower()
+        if tr_tier in {"tv", "web", "bdrip", "remux"}:
+            return tr_tier
+        if tr.get("title"):
+            texts.append(str(tr["title"]))
+    for explicit_only in (True, False):
+        for text in texts:
+            found = classify_source_text(text, roots=roots, explicit_only=explicit_only)
+            if found in {"bd", "web"}:
+                return "bdrip" if found == "bd" else "web"
+    group = str((installed or {}).get("release_group") or "").strip()
+    if group:
+        found = classify_source_text(f"[{group}]", explicit_only=False)
+        if found in {"bd", "web"}:
+            return "bdrip" if found == "bd" else "web"
+    return "unknown"
 
 
 def _qualifies_v2_swap(option, installed, allow_v2, *, roots=()):
@@ -922,6 +1005,14 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             for r in db.execute("SELECT * FROM published WHERE collection=?", (cid,))
         }
     installed_versions = active_versions(data_dir, cid)
+    unknown_tids = {
+        str(v["transfer_id"])
+        for v in installed_versions.values()
+        if (v.get("tier") or "unknown") == "unknown" and v.get("transfer_id")
+    }
+    transfer_meta = (
+        _load_transfer_metadata(data_dir, unknown_tids) if unknown_tids else {}
+    )
     # Items of this collection that a BD release (here or in another collection) replaced.
     swept = replaced_items(data_dir, cid)
     swept_episodes = {k: v for k, v in swept.items() if not k.startswith(EXTRA_PREFIX)}
@@ -1106,8 +1197,15 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             if retired
             else _option_tier(item, roots)
         )
+        effective_installed_tier = (
+            _resolved_installed_tier(installed, previous, roots, transfer_meta)
+            if retired
+            else installed_tier
+        )
         candidate_tier = (
-            installed_tier if retired or asset_tier == "unknown" else asset_tier
+            effective_installed_tier
+            if retired or asset_tier == "unknown"
+            else asset_tier
         )
         row["tier"] = candidate_tier
         row["revision"] = installed_rev if v2_swap else item_rev
@@ -1162,25 +1260,31 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             # A BD clears every older version of this episode, including old files that
             # were put in its season folder by hand or by another tool. A new download
             # counts only on its own evidence (an unmarked file never inherits "BD"); a
-            # BD already in place counts on the tier recorded when it was published.
-            replaces = []
-            if is_bd(installed_tier if retired else asset_tier):
+            # BD already in place counts on its recorded tier / source evidence.
+            def _plan_replaces():
+                nonlocal siblings
                 if siblings is None:
                     siblings = sibling_collections(data_dir, collection)
-                replaces = [
+                return [
                     r
                     for r in plan_episode(
                         data_dir, collection, key, path, dest, siblings, listings
                     )
                     if not (r["own"] and r["source"] == str(path))
-                ] + plan_outside(data_dir, collection, key, path, dest, listings)
+                ] + plan_outside(
+                    data_dir, collection, key, path, dest, listings, root=root
+                )
+
+            effective_tier = effective_installed_tier if retired else asset_tier
+            replaces = _plan_replaces() if is_bd(effective_tier) else []
             if not retired and any(r["own"] for r in replaces):
                 version_id = candidate_version_id(cid, key, item["asset_id"], path)
                 row["version_id"] = version_id
                 row["waived"] = is_waived(decisions, key, version_id=version_id)
             doomed = {p for r in replaces for p in r["files"]}
+            doomed_keys = {_path_key(Path(p)) for p in doomed}
             known_mux = False
-            if previous and not audio and not replaces:
+            if previous and not audio and not any(r["own"] for r in replaces):
                 with database(data_dir) as db:
                     known_mux = (
                         db.execute(
@@ -1199,9 +1303,10 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                         "stamp": stamp(old) if old.exists() else None,
                     }
             need_v2_swap = False
+            media = None
             if mux:
                 _validate_destination(dest, root)
-                if dest.exists() and str(dest) not in doomed:
+                if dest.exists() and _path_key(dest) not in doomed_keys:
                     with database(data_dir) as db:
                         summary = mux_status(db, cid, path, dest, audio)
                     if summary:
@@ -1216,11 +1321,43 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     if v2_swap and installed and Path(installed["dest"]).resolve() == dest.resolve():
                         need_v2_swap = True
                         row["published"] = True
-                    elif str(dest) not in doomed:
-                        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+                    elif _path_key(dest) not in doomed_keys:
+                        if not retired and effective_tier == "unknown":
+                            try:
+                                media = probe(path, config)
+                            except MediaError as exc:
+                                if exc.code != "PROBE_UNAVAILABLE":
+                                    raise
+                            if media is not None and _media_is_bd(media):
+                                effective_tier = asset_tier = "bdrip"
+                                row["tier"] = "bdrip"
+                                replaces = _plan_replaces()
+                                if any(r["own"] for r in replaces):
+                                    version_id = candidate_version_id(
+                                        cid, key, item["asset_id"], path
+                                    )
+                                    row["version_id"] = version_id
+                                    row["waived"] = is_waived(
+                                        decisions, key, version_id=version_id
+                                    )
+                                doomed = {p for r in replaces for p in r["files"]}
+                                doomed_keys = {_path_key(Path(p)) for p in doomed}
+                        if _path_key(dest) not in doomed_keys:
+                            raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
                 else:
                     row["published"] = True
-            media = probe(path, config)
+            if media is None:
+                media = probe(path, config)
+            if effective_tier == "unknown" and _media_is_bd(media):
+                effective_tier = "bdrip"
+                row["tier"] = "bdrip"
+                replaces = _plan_replaces()
+                if not retired and any(r["own"] for r in replaces):
+                    version_id = candidate_version_id(cid, key, item["asset_id"], path)
+                    row["version_id"] = version_id
+                    row["waived"] = is_waived(decisions, key, version_id=version_id)
+                doomed = {p for r in replaces for p in r["files"]}
+                doomed_keys = {_path_key(Path(p)) for p in doomed}
             if path.suffix.lower() == ".mkv":
                 from .matroska import external_segments
 
@@ -1359,7 +1496,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                 if (
                     side.exists()
                     and not same_content(sub, side)
-                    and str(side) not in doomed
+                    and _path_key(side) not in doomed_keys
                 ):
                     if (
                         explicit_sub
@@ -1374,6 +1511,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     row["subtitle_published"] = (
                         row["published"]
                         and side.is_file()
+                        and _path_key(side) not in doomed_keys
                         and not entry.get("replace_owned")
                     )
             files.extend(companions)
@@ -1443,8 +1581,14 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             (r["collection"], r["transfer_id"], season_of(r["target"]))
             for group in replacing.values()
             for r in group
+            if r.get("collection") and r.get("transfer_id")
         },
-        {r["version"] for group in replacing.values() for r in group},
+        {
+            r["version"]
+            for group in replacing.values()
+            for r in group
+            if not r.get("outside") and r.get("version")
+        },
     )
     # Outside extras of a season go once all its outside episode files go in this plan.
     outside_by_season = defaultdict(set)
@@ -1463,6 +1607,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             outside_extras.append({"folder": folder, "season": season, "files": found})
     extra_doomed = extra_doomed | {p for e in outside_extras for p in e["files"]}
     doomed_files |= extra_doomed
+    doomed_file_keys = {_path_key(Path(p)) for p in doomed_files}
     for row in rows:
         issues.extend(row["issues"])
     if not ordering_issue and any(row["destination"] for row in rows):
@@ -1500,7 +1645,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         if "audio" in f:
             f["size"] = f["stamp"][2] + sum(a["stamp"][2] for a in f["audio"])
             continue
-        if dest.exists() and str(dest) not in doomed_files:
+        if dest.exists() and _path_key(dest) not in doomed_file_keys:
             f["mode"] = "existing"
         elif (
             config.get("publish_mode") == "copy"

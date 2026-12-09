@@ -655,6 +655,173 @@ def test_outside_name_parsing_is_strict():
     c = {"work": WORK, "targets": _targets("S01E01", "S01E02", "S01E05")}
     assert external_keys(_old_name("S01E01"), c, "S01") == ["S01E01"]
     assert external_keys("[Sakurato] Hoshi Archive [05][1080p].mkv", c, "S01") == ["S01E05"]
+    assert external_keys("S01E01-S01E02 - Hoshi Archive.mkv", c, "S01") == [
+        "S01E01",
+        "S01E02",
+    ]
+    assert external_keys("S01E01.5 - Recap.mkv", c, "S01") == []
     assert external_keys("S01E01 vs S01E02.mkv", c, "S01") == []
     assert external_keys("S01-NCOP.mkv", c, "S01") == []
     assert external_keys("Hoshi Archive Special.mkv", c, "S01") == []
+
+
+def test_vcb_ma10p_without_literal_bdrip_replaces_moozzi2_outside_files_and_extras(lib):
+    planetarian = {
+        "provider": "tmdb",
+        "kind": "tv",
+        "source_id": "66754",
+        "title": "星之梦",
+        "original_title": "planetarian～ちいさなほしのゆめ～",
+        "english_title": "planetarian: The Reverie of a Little Planet",
+        "aliases": ["Planetarian Chiisana Hoshi no Yume"],
+        "year": 2016,
+    }
+    lib.configure({"tv_folder_format": "title"})
+    c = lib.create(planetarian, "aired", _targets("S01E01", "S01E02"), {"preview": False})
+    show = Path(lib._config_for(c)["tv_root"]) / "星之梦"
+    s1, s2, root_other = show / "S01", show / "S02", show / "Other"
+
+    old_files = []
+    for n, ep_tag in ((1, "01"), (2, "02 END")):
+        stem = f"S01E0{n}-[Moozzi2] Planetarian Chiisana Hoshi no Yume - {ep_tag} (BD 1920x1080 x.264-10Bit Flac)"
+        old_files.append(_outside(s1 / (stem + ".mkv"), f"moozzi2-{n}".encode()))
+        old_files.append(_outside(s1 / (stem + ".zh.ass"), ASS.encode()))
+    s1_root_extra = _outside(
+        root_other / "S01-[Moozzi2] Planetarian Chiisana Hoshi no Yume [SP00] Menu (BD 1920x1080 x.264-10Bit Flac).mkv",
+        b"old-menu",
+    )
+    recap = _outside(s1 / "S01E01.5 - Recap.mkv", b"recap")
+    recap_sub = _outside(s1 / "S01E01.5.zh.ass", ASS.encode())
+    s2_old = _outside(s2 / "S02E01-[Moozzi2] Planetarian - 01 (BD 1920x1080).mkv", b"s2")
+
+    # VCB-Studio 常见种子/文件名不含字面 BDRip，仅含压制组、Ma10p_1080p 与 x265_flac。
+    release = "[VCB-Studio] planetarian ~The Reverie of a Little Planet~ [Ma10p_1080p]"
+    assets = []
+    for n in (1, 2):
+        base = f"[VCB-Studio] planetarian ~The Reverie of a Little Planet~ [0{n}][Ma10p_1080p][x265_flac]"
+        assets.append(_file(lib, base + ".mkv", f"vcb-{n}".encode(), "tr_vcb", "unknown", release))
+        assets.append(_file(lib, base + ".sc.ass", ASS, "tr_vcb", "unknown", release))
+    assets.append(
+        _file(
+            lib,
+            "SPs/[VCB-Studio] planetarian ~The Reverie of a Little Planet~ [Menu][Ma10p_1080p][x265_flac].mkv",
+            b"vcb-menu",
+            "tr_vcb",
+            "unknown",
+            release,
+        )
+    )
+
+    _, result, after, report = _run(lib, c, assets)
+    assert not result["issues"], result["issues"]
+    assert result["published"] == ["S01E01", "S01E02"]
+    assert [r["key"] for r in result["replaced"]] == ["S01E01", "S01E02", "extras"]
+    assert not any(p.exists() for p in [*old_files, s1_root_extra])
+    assert sorted(p.name for p in s1.iterdir() if p.is_file()) == [
+        "S01E01 - 星之梦 (2016).mkv",
+        "S01E01 - 星之梦 (2016).zh.ass",
+        "S01E01.5 - Recap.mkv",
+        "S01E01.5.zh.ass",
+        "S01E02 - 星之梦 (2016).mkv",
+        "S01E02 - 星之梦 (2016).zh.ass",
+    ]
+    assert (s1 / "S01E01 - 星之梦 (2016).mkv").read_bytes() == b"vcb-1"
+    assert (
+        s1 / "Other" / "[VCB-Studio] planetarian ~The Reverie of a Little Planet~ [Menu][Ma10p_1080p][x265_flac].mkv"
+    ).read_bytes() == b"vcb-menu"
+    assert recap.read_bytes() == b"recap" and recap_sub.is_file()
+    assert s2_old.read_bytes() == b"s2"
+    assert report["complete"] is True
+    assert "outside_extras" not in after
+
+
+def test_retired_bd_recorded_as_unknown_tier_recovers_from_source_and_cleans_outside(lib):
+    lib.configure({"tv_folder_format": "title"})
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    release = "[VCB-Studio] Hoshi Archive [Ma10p_1080p]"
+    assets = [
+        _file(
+            lib,
+            "[VCB-Studio] Hoshi Archive [01][Ma10p_1080p][x265_flac].mkv",
+            b"vcb-1",
+            "tr_vcb",
+            "unknown",
+            release,
+        )
+    ]
+    plan, _, _, _ = _run(lib, c, assets)
+    season = Path(plan["rows"][0]["destination"]).parent
+
+    # 模拟此前旧版本入库时将 episode_versions.tier 错记为 unknown、且下载源已清理的状态。
+    with operations_db(lib.folder) as db:
+        db.execute(
+            "UPDATE episode_versions SET tier='unknown' WHERE collection=?", (c["id"],)
+        )
+    old_mkv = _outside(season / "S01E01-[Moozzi2] Hoshi Archive - 01 (BD 1920x1080).mkv")
+    old_sub = _outside(
+        season / "S01E01-[Moozzi2] Hoshi Archive - 01 (BD 1920x1080).zh.ass", ASS.encode()
+    )
+    old_menu = _outside(season.parent / "Other" / "S01-[Moozzi2] Hoshi Archive [SP00] Menu.mkv")
+
+    _, result, after, report = _run(lib, c, [])
+    assert not result["issues"], result["issues"]
+    assert not old_mkv.exists() and not old_sub.exists() and not old_menu.exists()
+    assert after["rows"][0]["tier"] == "bdrip"
+    assert report["complete"] is True
+
+
+def test_unmarked_bd_detected_from_lossless_audio_stream_clears_outside_old_files(
+    lib, monkeypatch
+):
+    monkeypatch.setattr(
+        workflow,
+        "probe",
+        lambda path, cfg, require_video=True: {
+            "streams": [
+                {"codec_type": "video", "codec_name": "hevc"},
+                {"codec_type": "audio", "codec_name": "flac"},
+            ],
+            "format": {"duration": "1440.0"},
+        },
+    )
+    lib.configure({"tv_folder_format": "title"})
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    s1 = Path(lib._config_for(c)["tv_root"]) / "Hoshi Archive" / "S01"
+    old_same = _outside(s1 / "S01E01 - Hoshi Archive (2023).mkv", b"old-same")
+    old_other = _outside(s1 / "S01E01-[Moozzi2] Hoshi Archive - 01.mkv", b"old-other")
+
+    plain_flac = _file(lib, "Hoshi Archive - S01E01.mkv", b"new-flac", "tr_x", "unknown", "Hoshi Archive")
+    _, result, after, report = _run(lib, c, [plain_flac])
+    assert not result["issues"], result["issues"]
+    assert result["replaced"] and not old_other.exists()
+    assert old_same.read_bytes() == b"new-flac"
+    assert after["rows"][0]["tier"] == "bdrip"
+    assert report["complete"] is True
+
+
+def test_outside_alias_season_dir_and_modified_after_preview_safeguard(lib):
+    lib.configure({"tv_folder_format": "title"})
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    show = Path(lib._config_for(c)["tv_root"]) / "Hoshi Archive"
+    alias = show / "Season 1"
+    old_mkv = _outside(alias / "S01E01-[Moozzi2] Hoshi Archive - 01.mkv", b"old")
+    old_sub = _outside(alias / "S01E01-[Moozzi2] Hoshi Archive - 01.zh.ass", ASS.encode())
+
+    assets = _bd(lib, "VCB-Studio", "S01E01", b"bd-1", "tr_bd")
+    cur = lib.collection(c["id"])
+    cfg = lib._config_for(cur)
+    plan = workflow.build_plan(lib.folder, cfg, cur, assets, cur["decisions"])
+    assert plan["rows"][0]["replaces"]
+    # 预览之后外部旧文件被改动：整组保留不删。
+    with old_mkv.open("ab") as stream:
+        stream.write(b" edited")
+    result = publish.apply_plan(lib.folder, cfg, cur, plan, clock=lib.clock)
+    assert not result["replaced"]
+    assert old_mkv.read_bytes() == b"old edited" and old_sub.is_file()
+
+    # 下一次刷新时旧文件未再变化，则正常清掉别名季目录里的旧文件。
+    _, result, _, report = _run(lib, c, assets)
+    assert not result["issues"]
+    assert result["replaced"] and not old_mkv.exists() and not old_sub.exists()
+    assert (show / "S01" / "S01E01 - Hoshi Archive (2023).mkv").read_bytes() == b"bd-1"
+    assert report["complete"] is True
