@@ -1,5 +1,39 @@
 import { test, expect } from "@playwright/test";
 
+test("论坛冷却时可用片名站外检索并读取公开原帖", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: {
+      work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" },
+      keys: ["movie"],
+    },
+  })).json();
+  const thread = "https://bbs.acgrip.com/thread-88-1-1.html";
+  await page.route("**/subtitle-packs?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("source") !== "vcb")
+      return route.fulfill({ json: { items: [], issues: [] } });
+    const manual = params.get("post") === thread;
+    await route.fulfill({ json: {
+      items: manual ? [{ label: "字幕.zip", source: "vcb", url: thread, supported: true }] : [],
+      issues: manual ? [] : [{ code: "FORUM_SEARCH_LIMIT", message: "论坛搜索暂时限流" }],
+    } });
+  });
+  await page.goto("/#/collections/" + collection.id);
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  const fallback = page.getByRole("link", { name: "用必应查找论坛原帖" });
+  await expect(fallback).toBeVisible();
+  const query = async () => new URL((await fallback.getAttribute("href"))!).searchParams.get("q");
+  expect(await query()).toBe("site:bbs.acgrip.com ACG字幕分享 " + collection.work.title);
+  await page.getByLabel("字幕搜索片名").fill("别名 & 续作");
+  await page.getByRole("button", { name: "搜索字幕包" }).click();
+  await expect.poll(query).toBe("site:bbs.acgrip.com ACG字幕分享 别名 & 续作");
+  await page.getByText("从 VCB 原帖读取附件", { exact: true }).click();
+  await page.getByLabel("字幕帖地址").fill(thread);
+  await page.getByRole("button", { name: "读取附件", exact: true }).click();
+  await expect(page.getByText("字幕.zip")).toBeVisible();
+  await expect(fallback).toHaveCount(0);
+});
+
 test("片源偏好对同覆盖范围的发行包生效", async ({ page, request }) => {
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "片源偏好" }).click();

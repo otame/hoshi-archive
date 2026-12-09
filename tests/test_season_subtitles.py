@@ -2,9 +2,13 @@ import base64
 import io
 import json
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import media
@@ -81,7 +85,7 @@ def test_public_keyword_search_and_one_simplified_attachment_cover_the_season(
         }
         assert result["issues"] == [] and len(result["items"]) == 12
         assert {m["language"] for m in result["items"]} == {"zh-Hans"}
-    assert searches == ["魔王 2099"] and downloads == [
+    assert searches == ["魔王 2099|魔王2099|Maou 2099"] and downloads == [
         "https://bbs.acgrip.com/attachment.php?id=2"
     ]
     imported = pool(tmp_path, c)
@@ -102,6 +106,122 @@ def test_public_keyword_search_and_one_simplified_attachment_cover_the_season(
 
         assert _select(options(1440), key, {}, {})["key"] == key
         assert _select(options(12), key, {}, {}) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        ("抱歉，没有找到匹配结果", None),
+        ("请先登录后才能继续浏览", "SUBTITLE_AUTH"),
+        ("搜索功能已关闭", "FORUM_SEARCH_MESSAGE"),
+        ("抱歉，您尚未指定要搜索的关键字", "FORUM_SEARCH_MESSAGE"),
+    ],
+)
+def test_forum_notices_keep_the_reason(tmp_path, monkeypatch, message, code):
+    def read(url, *_):
+        if "search.php" in url:
+            return f'<meta charset="utf-8"><div id="messagetext"><p>{message}</p></div>'.encode()
+        return b"<html></html>"
+
+    monkeypatch.setattr(network, "_read", read)
+    result = network.search_forum(tmp_path, series())
+    assert result["items"] == []
+    assert result["issues"] == ([{"code": code, "message": message}] if code else [])
+
+
+@pytest.mark.parametrize("http_quota", [False, True])
+def test_forum_cooldown_is_shared_but_cached_titles_still_work(
+    tmp_path, monkeypatch, http_quota
+):
+    now = 1000
+    searches = []
+    monkeypatch.setattr(network, "time", SimpleNamespace(time=lambda: now))
+
+    def read(url, *_):
+        if "forum-37-2" in url:
+            return b"<a class='xst' href='thread-88-1-1.html'>Known show / Another title</a>"
+        if "forum-37" in url:
+            return b"<html></html>"
+        searches.append(parse_qs(urlsplit(url).query)["srchtxt"][0])
+        if len(searches) == 1:
+            if http_quota:
+                error = network.MediaError("SUBTITLE_QUOTA", "HTTP 429")
+                error.delay = 120
+                raise error
+            return '<meta charset="utf-8"><div id="messagetext">您在 2 分钟内只能进行一次搜索</div>'.encode()
+        return b"<h3 class='xs3'><a href='thread-42-1-1.html'>Other show</a></h3>"
+
+    monkeypatch.setattr(network, "_read", read)
+    network.search_forum(tmp_path, series(), page=2)
+    first = network.search_forum(tmp_path, series())
+    assert first["issues"][0]["code"] == (
+        "SUBTITLE_QUOTA" if http_quota else "FORUM_SEARCH_LIMIT"
+    )
+    now += 119
+    other = {"work": {"title": "Other show"}}
+    waiting = network.search_forum(tmp_path, other)
+    assert waiting["issues"] == [
+        {"code": "FORUM_SEARCH_WAIT", "message": "论坛已要求暂停搜索，1 秒后可重试"}
+    ]
+    known = network.search_forum(tmp_path, {"work": {"title": "Another title"}})
+    assert (
+        known["items"][0]["url"].endswith("thread-88-1-1.html") and not known["issues"]
+    )
+    assert len(searches) == 1
+    now += 1
+    assert network.search_forum(tmp_path, other)["items"][0]["label"] == "Other show"
+    assert len(searches) == 2
+
+
+def test_long_aliases_continue_after_the_search_interval(tmp_path, monkeypatch):
+    now = 1000
+    calls = []
+    long_title = "An extremely long original title exceeding forty characters"
+    work = {"work": {"title": long_title, "original_title": "短片名"}}
+    monkeypatch.setattr(network, "time", SimpleNamespace(time=lambda: now))
+
+    def read(url, *_):
+        if "search.php" not in url:
+            return b"<html></html>"
+        query = parse_qs(urlsplit(url).query)["srchtxt"][0]
+        calls.append(query)
+        if query == "短片名":
+            return '<meta charset="utf-8"><h3 class="xs3"><a href="thread-55-1-1.html">短片名</a></h3>'.encode()
+        return b"<html></html>"
+
+    monkeypatch.setattr(network, "_read", read)
+    assert (
+        network.search_forum(tmp_path, work)["issues"][0]["code"] == "FORUM_SEARCH_WAIT"
+    )
+    assert calls == [long_title[:40]]
+    now += network._FORUM_SEARCH_INTERVAL
+    assert network.search_forum(tmp_path, work)["items"][0]["label"] == "短片名"
+    assert calls == [long_title[:40], "短片名"]
+
+
+def test_simultaneous_collections_share_one_forum_search_window(tmp_path, monkeypatch):
+    calls = []
+    start = Barrier(2)
+
+    def read(url, *_):
+        if "search.php" in url:
+            calls.append(url)
+        return b"<html></html>"
+
+    monkeypatch.setattr(network, "_read", read)
+    # Warm the board page, just as two users with the subtitle tab open would see it.
+    network.search_forum(tmp_path, {"work": {}})
+
+    def search(title):
+        start.wait(timeout=5)
+        return network.search_forum(tmp_path, {"work": {"title": title}})
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(search, ["First title", "Second title"]))
+    assert len(calls) == 1
+    assert [issue["code"] for result in results for issue in result["issues"]] == [
+        "FORUM_SEARCH_WAIT"
+    ]
 
 
 def test_unrelated_season_ambiguous_versions_and_incomplete_unseasoned_pack(tmp_path):
