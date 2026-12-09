@@ -23,9 +23,19 @@ from ..bd_structure import seasons_in
 SIDECARS = {".ass", ".ssa", ".srt", ".vtt", ".smi", ".sup", ".idx", ".sub"}
 
 
+def _name_key(value):
+    # Zero padding does not change a name: "Show - 1.chs.ass" is for "Show - 01.mkv".
+    return re.sub(r"(?<!\d)0+(?=\d)", "", value.casefold())
+
+
 def same_video_name(name, video):
-    value, stem = Path(name).stem.casefold(), video.stem.casefold()
-    return value == stem or value.startswith(stem + ".")
+    value, stem = _name_key(Path(name).stem), _name_key(video.stem)
+    if value == stem:
+        return True
+    # "Show - 1.5" is a recap episode, not a language track of "Show - 01".
+    return value.startswith(stem + ".") and not re.match(
+        r"\d+(?:\.|$)", value[len(stem) + 1 :]
+    )
 
 
 def association(label, videos, collection, *, release="", continuations=None):

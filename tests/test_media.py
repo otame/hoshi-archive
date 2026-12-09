@@ -28,6 +28,7 @@ from backend.media.core import (
     probe,
     stamp,
 )
+from backend.media.release_assets import same_video_name
 from backend.media.subtitles import allowed, inspect_text, pool
 
 
@@ -474,6 +475,27 @@ def test_bd_sidecar_languages_extras_and_late_subtitles(library):
     retired = build_plan(data, cfg, collection, [])
     assert all(r["published"] and r["local_simplified"] for r in retired["rows"])
     assert not [f for f in retired["files"] if f["mode"] != "existing"]
+
+
+def test_unpadded_subtitles_beside_padded_episodes(library):
+    data, cfg, collection, video = library
+    assets = [video(n, name=f"星轨档案 - {n:02d}.mkv") for n in (1, 10)]
+    for n in (1, 10):
+        (Path(cfg["download_root"]) / f"星轨档案 - {n}.chs.srt").write_bytes(SRT)
+    plan = build_plan(data, cfg, collection, assets)
+    assert [r.get("local_simplified") for r in plan["rows"]] == [True, True]
+
+
+def test_same_video_name_ignores_zero_padding_only():
+    video = Path("Show - 01.mkv")
+    assert same_video_name("Show - 1.chs.ass", video)
+    assert same_video_name("show - 001.ass", video)
+    assert same_video_name("Show - 01.chs.ass", Path("Show - 1.mkv"))
+    assert not same_video_name("Show - 10.chs.ass", video)
+    assert not same_video_name("Show - 11.ass", video)
+    # A decimal recap episode is not a track of the whole-numbered one.
+    assert not same_video_name("Show - 1.5.chs.ass", video)
+    assert not same_video_name("Show - 01.5.ass", video)
 
 
 def test_multi_season_pack_routes_each_extra_and_its_subtitles(library):
