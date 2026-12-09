@@ -157,7 +157,28 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     @app.post("/api/settings/naming-preview")
     def naming_preview(body: dict = Body(...)):
-        from .settings import library_naming_examples
+        from .settings import library_naming_examples, movie_naming_examples
+
+        is_movie = body.get("kind") == "movie" or (
+            ("movie_folder_format" in body or "movie_file_template" in body)
+            and "tv_folder_format" not in body
+            and "tv_episode_template" not in body
+        )
+        if is_movie:
+            folder_format = body.get("movie_folder_format")
+            template = body.get("movie_file_template")
+            if not isinstance(folder_format, str) or not isinstance(template, str):
+                raise HTTPException(422, "需要电影文件夹格式和文件名模板")
+            try:
+                examples = movie_naming_examples(
+                    {
+                        "movie_folder_format": folder_format,
+                        "movie_file_template": template.strip(),
+                    }
+                )
+            except HTTPException as exc:
+                return {"ok": False, "message": exc.detail, "examples": []}
+            return {"ok": True, "message": "", "examples": examples}
 
         folder_format = body.get("tv_folder_format")
         template = body.get("tv_episode_template")

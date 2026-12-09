@@ -174,27 +174,56 @@ test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("整理命名：剧集文件夹格式可选，单集文件名模板实时预览、校验并保存", async ({ page }) => {
+test("整理命名：剧集与电影文件夹格式可选，文件名模板实时预览、校验并保存", async ({ page }) => {
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "目录与入库" }).click();
   const folder = page.getByRole("combobox", { name: "剧集文件夹" });
   const template = page.getByRole("textbox", { name: "单集文件名" });
-  const preview = page.getByRole("list", { name: "命名预览" });
+  const tvPreview = page.getByRole("list", { name: "剧集命名预览" });
   await expect(folder).toHaveValue("title");
-  await expect(preview).toContainText("星轨档案/S01/S01E03 - 星轨档案 (2023).mkv");
+  await expect(tvPreview).toContainText("星轨档案/S01/S01E03 - 星轨档案 (2023).mkv");
+
+  const movieFolder = page.getByRole("combobox", { name: "电影文件夹" });
+  const movieTemplate = page.getByRole("textbox", { name: "电影文件名" });
+  const moviePreview = page.getByRole("list", { name: "电影命名预览" });
+  await expect(movieFolder).toHaveValue("title");
+  await expect(movieTemplate).toHaveValue("{{title}}");
+  await expect(moviePreview).toContainText("星轨档案 剧场版/星轨档案 剧场版.mkv");
 
   await folder.selectOption("title_year_id");
-  await expect(preview).toContainText("星轨档案 (2023) {tmdb-900001}/S01/");
+  await expect(tvPreview).toContainText("星轨档案 (2023) {tmdb-900001}/S01/");
 
   await template.fill("{{title}}");
   await expect(
     page.getByRole("alert").filter({ hasText: "季集编号" }),
   ).toBeVisible();
   await template.fill("{{title}} - ");
-  await page.getByRole("button", { name: "{{season_episode}}", exact: true }).click();
+  await page
+    .getByRole("list", { name: "剧集可用变量" })
+    .getByRole("button", { name: "{{season_episode}}", exact: true })
+    .click();
   await expect(template).toHaveValue("{{title}} - {{season_episode}}");
-  await expect(preview).toContainText(
+  await expect(tvPreview).toContainText(
     "星轨档案 (2023) {tmdb-900001}/S01/星轨档案 - S01E03.mkv",
+  );
+
+  await movieFolder.selectOption("title_year_id");
+  await expect(moviePreview).toContainText(
+    "星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版.mkv",
+  );
+  await movieTemplate.fill("movie");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "相同的文件名" }),
+  ).toBeVisible();
+  await movieTemplate.fill("{{title}} (");
+  await page
+    .getByRole("list", { name: "电影可用变量" })
+    .getByRole("button", { name: "{{year}}", exact: true })
+    .click();
+  await expect(movieTemplate).toHaveValue("{{title}} ({{year}}");
+  await movieTemplate.fill("{{title}}{% if year %} ({{year}}){% endif %}");
+  await expect(moviePreview).toContainText(
+    "星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版 (2025).mkv",
   );
 
   await page.getByRole("button", { name: "保存设置" }).click();
@@ -203,12 +232,20 @@ test("整理命名：剧集文件夹格式可选，单集文件名模板实时�
   await page.getByRole("button", { name: "目录与入库" }).click();
   await expect(folder).toHaveValue("title_year_id");
   await expect(template).toHaveValue("{{title}} - {{season_episode}}");
+  await expect(movieFolder).toHaveValue("title_year_id");
+  await expect(movieTemplate).toHaveValue(
+    "{{title}}{% if year %} ({{year}}){% endif %}",
+  );
 
   // Put the defaults back for the other specs sharing this server.
   await folder.selectOption("title");
-  await page.getByRole("button", { name: "恢复默认" }).click();
+  await page.getByRole("button", { name: "恢复默认单集文件名" }).click();
   await expect(template).toHaveValue(/^\{\{season_episode\}\} - \{\{title\}\}/);
-  await expect(preview).toContainText("星轨档案/S01/S01E03 - 星轨档案 (2023).mkv");
+  await expect(tvPreview).toContainText("星轨档案/S01/S01E03 - 星轨档案 (2023).mkv");
+  await movieFolder.selectOption("title");
+  await page.getByRole("button", { name: "恢复默认电影文件名" }).click();
+  await expect(movieTemplate).toHaveValue("{{title}}");
+  await expect(moviePreview).toContainText("星轨档案 剧场版/星轨档案 剧场版.mkv");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.getByText("设置已保存")).toBeVisible();
 });

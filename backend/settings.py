@@ -247,7 +247,11 @@ def _endpoint_key(value):
 
 def defaults(folder: Path, mode: str):
     # Imported here: the media package imports this module.
-    from .media.naming import DEFAULT_EPISODE_TEMPLATE, DEFAULT_FOLDER_FORMAT
+    from .media.naming import (
+        DEFAULT_EPISODE_TEMPLATE,
+        DEFAULT_FOLDER_FORMAT,
+        DEFAULT_MOVIE_TEMPLATE,
+    )
 
     data = (
         folder
@@ -288,6 +292,8 @@ def defaults(folder: Path, mode: str):
         font_root=str(data / "Fonts"),
         tv_folder_format=DEFAULT_FOLDER_FORMAT,
         tv_episode_template=DEFAULT_EPISODE_TEMPLATE,
+        movie_folder_format=DEFAULT_FOLDER_FORMAT,
+        movie_file_template=DEFAULT_MOVIE_TEMPLATE,
         path_mappings=[],
         mikan_base_url="https://mikanani.me",
         rss_global_exclude="720p|合集|BIG5|招募",
@@ -314,7 +320,7 @@ def library_root_for(config, work_kind, *, tracking=False):
 
 
 def public_settings(config):
-    from .media.naming import DEFAULT_EPISODE_TEMPLATE
+    from .media.naming import DEFAULT_EPISODE_TEMPLATE, DEFAULT_MOVIE_TEMPLATE
 
     return {
         **{
@@ -325,6 +331,7 @@ def public_settings(config):
         "configured": {key: bool(config.get(key)) for key in sorted(SECRET_FIELDS)},
         "supported_release_groups": GROUP_NAMES,
         "default_episode_template": DEFAULT_EPISODE_TEMPLATE,
+        "default_movie_template": DEFAULT_MOVIE_TEMPLATE,
         "proxy_inherited_address": display_address(
             os.environ.get("ANIMEBD_BANGUMI_PROXY", "")
         ),
@@ -339,6 +346,19 @@ def library_naming_examples(config):
 
     try:
         return preview_naming(config["tv_folder_format"], config["tv_episode_template"])
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+def movie_naming_examples(config):
+    """Example movie paths for the movie naming settings; 422 when they are unusable."""
+    from .media.core import MediaError
+    from .media.naming import preview_movie_naming
+
+    try:
+        return preview_movie_naming(
+            config["movie_folder_format"], config["movie_file_template"]
+        )
     except MediaError as exc:
         raise HTTPException(422, exc.message) from None
 
@@ -403,6 +423,9 @@ def validated(config, patch):
     value["tv_episode_template"] = value["tv_episode_template"].strip()
     if "tv_folder_format" in patch or "tv_episode_template" in patch:
         library_naming_examples(value)
+    value["movie_file_template"] = value["movie_file_template"].strip()
+    if "movie_folder_format" in patch or "movie_file_template" in patch:
+        movie_naming_examples(value)
     for name in ("qb_url", "prowlarr_url", "plex_url"):
         if value[name]:
             if not display_address(value[name]) or any(

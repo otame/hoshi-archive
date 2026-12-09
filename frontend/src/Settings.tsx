@@ -855,6 +855,9 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                 folderFormat={value("tv_folder_format")}
                 template={value("tv_episode_template")}
                 defaultTemplate={saved.default_episode_template ?? ""}
+                movieFolderFormat={value("movie_folder_format")}
+                movieTemplate={value("movie_file_template")}
+                defaultMovieTemplate={saved.default_movie_template ?? ""}
                 onChange={(key, v) =>
                   v === saved[key] ? discardField(key) : edit(key, v)
                 }

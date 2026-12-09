@@ -1611,7 +1611,7 @@ export function Collection({ id }: { id: string }) {
             c.work.provider === "tvdb" &&
             !(c.work.external_ids?.tmdb || c.work.external_ids?.imdb) && (
               <Notice tone="warn">
-                该电影缺少可核实的 TMDB 或 IMDb 标识，将使用片名和年份命名。请在
+                该电影缺少可核实的 TMDB 或 IMDb 标识，无法附加 ID 标签。请在
                 Plex 中核对匹配结果。
               </Notice>
             )}

@@ -280,17 +280,16 @@ def provider_tag(work):
 def plex_path(root, work, targets, suffix, naming=None):
     """Library path of a movie or of one (merged) episode.
 
-    `naming` carries the TV folder and episode-name settings (see naming.py). Without
-    it, TV shows keep the original "Title (Year) {tmdb-ID}/S01/S01E01 - Title (Year)".
+    `naming` carries the folder and file-name settings (see naming.py). Without it,
+    both TV shows and movies keep the original "Title (Year) {tmdb-ID}" layout.
     """
-    from .naming import LEGACY_NAMING, episode_stem, show_folder
+    from .naming import LEGACY_NAMING, episode_stem, movie_stem, show_folder
 
-    if work["kind"] == "movie":
-        stem = work_stem(work)
-        tag = provider_tag(work)
-        folder = stem + (" {" + tag + "}" if tag else "")
-        return Path(root) / folder / (stem + suffix.lower())
     naming = naming or LEGACY_NAMING
+    if work["kind"] == "movie":
+        folder = naming.folder or show_folder(work, naming.movie_folder_format)
+        stem = movie_stem(work, naming.movie_template)
+        return Path(root) / folder / (stem + suffix.lower())
     series = sorted((int(t["season"]), int(t["episode"])) for t in targets)
     season, first = series[0]
     if series != [(season, first + i) for i in range(len(series))]:
