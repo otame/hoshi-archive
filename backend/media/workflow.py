@@ -204,7 +204,9 @@ from .replace import (
     EXTRA_PREFIX,
     doomed_extras,
     is_bd,
+    outside_season_extras,
     plan_episode,
+    plan_outside,
     replaced_items,
     season_of,
     sibling_collections,
@@ -1157,10 +1159,12 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             if retired:
                 dest = Path(previous["dest"])
             row["destination"] = str(dest)
-            # A newly downloaded BD clears every older version of this episode. Only the
-            # new file's own evidence counts: an unmarked file never inherits "BD".
+            # A BD clears every older version of this episode, including old files that
+            # were put in its season folder by hand or by another tool. A new download
+            # counts only on its own evidence (an unmarked file never inherits "BD"); a
+            # BD already in place counts on the tier recorded when it was published.
             replaces = []
-            if not retired and is_bd(asset_tier):
+            if is_bd(installed_tier if retired else asset_tier):
                 if siblings is None:
                     siblings = sibling_collections(data_dir, collection)
                 replaces = [
@@ -1169,8 +1173,8 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                         data_dir, collection, key, path, dest, siblings, listings
                     )
                     if not (r["own"] and r["source"] == str(path))
-                ]
-            if any(r["own"] for r in replaces):
+                ] + plan_outside(data_dir, collection, key, path, dest, listings)
+            if not retired and any(r["own"] for r in replaces):
                 version_id = candidate_version_id(cid, key, item["asset_id"], path)
                 row["version_id"] = version_id
                 row["waived"] = is_waived(decisions, key, version_id=version_id)
@@ -1442,6 +1446,22 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         },
         {r["version"] for group in replacing.values() for r in group},
     )
+    # Outside extras of a season go once all its outside episode files go in this plan.
+    outside_by_season = defaultdict(set)
+    for group in replacing.values():
+        for r in group:
+            if r.get("outside"):
+                outside_by_season[(str(Path(r["dest"]).parent), season_of(r["target"]))].add(
+                    r["dest"]
+                )
+    outside_extras = []
+    for (folder, season), clearing in sorted(outside_by_season.items(), key=str):
+        found = outside_season_extras(
+            data_dir, collection, folder, season, clearing, listings
+        )
+        if found:
+            outside_extras.append({"folder": folder, "season": season, "files": found})
+    extra_doomed = extra_doomed | {p for e in outside_extras for p in e["files"]}
     doomed_files |= extra_doomed
     for row in rows:
         issues.extend(row["issues"])
@@ -1507,6 +1527,8 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     }
     if extra_cleanup:
         plan["extra_cleanup"] = [list(r) for r in extra_cleanup]
+    if outside_extras:
+        plan["outside_extras"] = outside_extras
     plan["progress"] = {
         "total": len(rows),
         "downloaded": sum(r["downloaded"] for r in rows),

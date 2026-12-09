@@ -1,13 +1,16 @@
 """下载 BD 入库时，清除同一部作品同一集的旧版本，再放入新版本。
 
 旧版本可以是 WEB 追更，也可以是其他发行组的 BD，来自本片单或同一作品、同一集序的其他
-片单（包括追番目录里的片单）。只删除本应用写入且未被外部修改的文件：
+片单（包括追番目录里的片单）：
 
-- 旧正片及其外挂字幕；
+- 本应用入库的旧正片及其外挂字幕（被外部修改过的整组保留）；
 - 旧发行包在该季 ``Other`` 目录里的特典（OP/ED、花絮及其字幕），等这个发行包在该季的
-  正片全部被 BD 替换后才删。
+  正片全部被 BD 替换后才删；
+- 手动或其他工具放进新正片所在季目录、文件名标明同一集的旧正片及其字幕；该季目录里
+  这类旧正片全部清除后，再清除该季 ``Other`` 目录和剧集根目录 ``Other`` 里标明该季
+  （如 ``S01-NCOP``）的外部特典。
 
-其他季、其他作品、剧集级 ``Other`` 目录和不是本应用放入的文件都不动。
+其他季、其他作品和剧集根目录里没有标明季的特典都不动。
 
 每次替换先写一条 ``replace_jobs`` 记录，再动文件：与新文件同路径的旧文件先移到暂存目录，
 新文件入库成功后才更新台账、删除旧文件；入库失败就把旧文件放回原处。进程中断后，下一次
@@ -25,7 +28,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from .core import VIDEO_SUFFIXES, stamp, token
+from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
     _path_key,
@@ -42,6 +45,8 @@ EXTRA_PREFIX = "extra:"
 _SIDECAR_TAIL = re.compile(
     r"(?:[0-9a-f]{8}\.)?[a-z]{2,3}(?:-[a-z0-9]{2,8})?(?:\.(?:forced|sdh))?", re.IGNORECASE
 )
+# Explicit `S01E05` or `S01E05-E06` marks in an outside file name.
+_SXE = re.compile(r"(?<![a-z0-9])S(\d{1,3})E(\d{1,4})(?:-E?(\d{1,4}))?(?!\d)", re.IGNORECASE)
 
 
 def is_bd(tier) -> bool:
@@ -222,6 +227,189 @@ def plan_episode(data_dir, collection, key, new_source, new_dest, siblings, list
     return old
 
 
+# --- Old files this app did not write -------------------------------------------
+
+
+def external_keys(name, collection, folder_name):
+    """Episode keys an outside file name stands for, or ``[]`` when unsure.
+
+    Every explicit ``SxxEyy`` mark in the name must agree; without one, the app's own
+    file-name mapping decides, read as if the file sat in this season folder.
+    """
+    relative = f"{folder_name}/{name}"
+    if classify_in(collection, relative) != "video":
+        return []
+    spans = {
+        (int(s), int(a), int(b or a)) for s, a, b in _SXE.findall(Path(name).stem)
+    }
+    if spans:
+        if len(spans) != 1:
+            return []
+        season, first, last = spans.pop()
+        if last < first or last - first > 3:
+            return []
+        return [episode_key(season, ep) for ep in range(first, last + 1)]
+    keys, reason = source_keys(relative, collection)
+    return [] if not keys or str(reason).startswith("MAPPING") else list(keys)
+
+
+def _outside(db, path):
+    """Snapshot of a file no write receipt of this app covers, or None."""
+    path = Path(path)
+    if path.is_symlink() or not path.is_file() or _writer(db, path) is not None:
+        return None
+    return {
+        "path": str(path),
+        "identity": _identity(path),
+        "writes_source": "",
+        "writes_identity": "",
+        "outside": True,
+    }
+
+
+def _outside_videos(db, folder, collection, listings):
+    """Outside episode files in one season folder: ``{path: keys}``."""
+    found = {}
+    for name in _listing(folder, listings):
+        if Path(name).suffix.lower() not in VIDEO_SUFFIXES:
+            continue
+        path = folder / name
+        if _writer(db, path) is not None or path.is_symlink():
+            continue
+        keys = external_keys(name, collection, folder.name)
+        if keys:
+            found[path] = keys
+    return found
+
+
+def _outside_subtitles(db, video, folder_videos, listings):
+    """Outside subtitles named after an outside video, never another video's."""
+    stems = sorted(
+        (Path(n).stem for n in folder_videos), key=len, reverse=True
+    )
+    found = []
+    for folder in (video.parent, video.parent / "Subs", video.parent / "Subtitles"):
+        for name in _listing(folder, listings):
+            if Path(name).suffix.lower() not in SIDECARS:
+                continue
+            owner = next(
+                (s for s in stems if name.casefold().startswith(s.casefold() + ".")),
+                None,
+            )
+            if owner == video.stem:
+                found.append(folder / name)
+    return found
+
+
+def plan_outside(data_dir, collection, key, new_source, new_dest, listings=None):
+    """Old episode files for ``key`` that something other than this app put in the
+    new file's season folder, with their subtitles. Movies are left alone."""
+    if season_of(key) is None:
+        return []
+    listings = {} if listings is None else listings
+    new_dest = Path(new_dest)
+    folder = new_dest.parent
+    groups = []
+    with database(data_dir) as db:
+        videos = _outside_videos(db, folder, collection, listings)
+        names = [p.name for p in videos] + [
+            n
+            for n in _listing(folder, listings)
+            if Path(n).suffix.lower() in VIDEO_SUFFIXES and folder / n not in videos
+        ]
+        for path, keys in sorted(videos.items()):
+            if key not in keys:
+                continue
+            if path == new_dest and same_content(Path(new_source), path):
+                continue
+            groups.append(
+                {
+                    "outside": True,
+                    "collection": "",
+                    "version": "",
+                    "target": str(key),
+                    "tier": "outside",
+                    "transfer_id": "",
+                    "dest": str(path),
+                    "source": "",
+                    "own": False,
+                    "sharing": sorted(keys),
+                    "files": [
+                        str(path),
+                        *map(str, _outside_subtitles(db, path, names, listings)),
+                    ],
+                }
+            )
+    return groups
+
+
+def _season_marked(name, season):
+    return bool(
+        re.search(
+            rf"(?<![a-z0-9])(?:S0*{season}|Season[ ._-]*0*{season})(?![0-9])",
+            name,
+            re.IGNORECASE,
+        )
+    )
+
+
+def outside_season_extras(data_dir, collection, season_folder, season, clearing, listings=None):
+    """Outside extras of one season, once all its outside episode files are being cleared.
+
+    ``clearing`` holds the outside episode paths this plan deletes. Covers the season's
+    ``Other`` folder and, in the show's root ``Other`` folder, only names that mark this
+    season (``S01-NCOP.mkv``). Returns the paths, or ``[]`` while old episodes remain.
+    """
+    listings = {} if listings is None else listings
+    season_folder = Path(season_folder)
+    with database(data_dir) as db:
+        remaining = set(_outside_videos(db, season_folder, collection, listings))
+        if not clearing or remaining - {Path(p) for p in clearing}:
+            return []
+        found = []
+        for other, marked_only in (
+            (season_folder / "Other", False),
+            (season_folder.parent / "Other", True),
+        ):
+            for folder in (other, other / "Subs", other / "Subtitles"):
+                for name in _listing(folder, listings):
+                    suffix = Path(name).suffix.lower()
+                    if suffix not in VIDEO_SUFFIXES and suffix not in SIDECARS:
+                        continue
+                    if marked_only and not _season_marked(name, season):
+                        continue
+                    if _outside(db, folder / name) is not None:
+                        found.append(str(folder / name))
+    return sorted(found)
+
+
+def cleanup_outside_extras(data_dir, collection, entries, now=None):
+    """Delete outside season extras planned in ``entries`` (season folder, season,
+    paths), but only once no outside episode file is left in that season folder."""
+    now = _now(now)
+    job = {
+        "id": uuid.uuid4().hex,
+        "collection": str(collection["id"]),
+        "target": "outside-extras",
+        "created": now,
+        "plan": {"groups": [{"files": []}]},
+    }
+    snaps = job["plan"]["groups"][0]["files"]
+    with database(data_dir) as db:
+        for entry in entries or ():
+            if _outside_videos(db, Path(entry["folder"]), collection, {}):
+                continue  # Some old episodes are still there; keep their extras.
+            for path in entry["files"]:
+                snap = _outside(db, path)
+                if snap is not None:
+                    snaps.append(snap)
+        if not snaps:
+            return []
+        db.execute("BEGIN IMMEDIATE")
+        _store(db, job, "deleting", now)
+    return finish_job(data_dir, job["id"], now)[1]
+
+
 # --- Replacement jobs ------------------------------------------------------------
 
 
@@ -291,6 +479,20 @@ def begin_episode(
     groups = []
     with database(data_dir) as db:
         for old in replaces:
+            if old.get("outside"):
+                # A file this app never wrote: still there and still not ours.
+                head = _outside(db, old["dest"])
+                if head is None:
+                    continue
+                files = [head]
+                for name in old["files"][1:]:
+                    snap = _outside(db, name)
+                    if snap is not None:
+                        files.append(snap)
+                for snap in files:
+                    snap["incoming"] = incoming.get(_path_key(Path(snap["path"])), "")
+                groups.append({**old, "files": files})
+                continue
             row = db.execute(
                 "SELECT state, dest FROM episode_versions WHERE id=?", (old["version"],)
             ).fetchone()
@@ -393,6 +595,8 @@ def _commit(db, job, now):
     """Point the ledger at the new version once its file is in place."""
     plan, cid, key = job["plan"], job["collection"], job["target"]
     for group in plan["groups"]:
+        if group.get("outside"):
+            continue  # No ledger entry: the files just go.
         if group["own"]:
             db.execute(
                 """UPDATE episode_versions SET state='superseded', updated=?
@@ -449,11 +653,15 @@ def _restore(db, snap):
             return  # Something else owns the path now; keep the old file aside.
         original.unlink()
     os.replace(moved, original)
-    # The old file keeps its own receipt, so it can still be cleared later.
-    db.execute(
-        "INSERT OR REPLACE INTO writes VALUES(?,?,?,'done')",
-        (_path_key(original), snap["writes_source"], snap["writes_identity"]),
-    )
+    # The old file keeps its own receipt, so it can still be cleared later; a file
+    # this app never wrote gets none.
+    if snap["writes_source"]:
+        db.execute(
+            "INSERT OR REPLACE INTO writes VALUES(?,?,?,'done')",
+            (_path_key(original), snap["writes_source"], snap["writes_identity"]),
+        )
+    else:
+        db.execute("DELETE FROM writes WHERE dest=?", (_path_key(original),))
 
 
 def finish_job(data_dir, job_id, now=None):
