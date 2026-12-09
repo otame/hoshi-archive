@@ -17,10 +17,12 @@ type Source = keyof typeof sources;
 
 function Online({
   base,
+  title,
   select,
   disabled,
 }: {
   base: string;
+  title: string;
   select: (pack: Data) => void;
   disabled: boolean;
 }) {
@@ -122,6 +124,20 @@ function Online({
                     {issue.message}
                   </p>
                 ))}
+                {site === "vcb" && data && !data.items.length && !query.post && (
+                  <p className="muted">
+                    <a
+                      href={"https://www.bing.com/search?" + new URLSearchParams({
+                        q: "site:bbs.acgrip.com ACG字幕分享 " + (query.keyword || title),
+                      })}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      用必应查找论坛原帖
+                    </a>
+                    ，找到后可在上方粘贴原帖地址读取附件。
+                  </p>
+                )}
                 {data?.items.map((pack: Data) => (
                   <div className="pack-option" key={pack.url}>
                     <div>
@@ -484,6 +500,7 @@ function SeasonPacks({ collection, onChange }: Props) {
         <>
           <Online
             base={base}
+            title={collection.work.title}
             disabled={disabled}
             select={(pack) =>
               read(async () => ({

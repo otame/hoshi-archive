@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import math
 import re
 import struct
 import threading
@@ -30,6 +31,9 @@ from .subtitles import (
 )
 
 FORUM = "https://bbs.acgrip.com/"
+_FORUM_CACHE = {"id": "__forum__"}
+_FORUM_SEARCH_INTERVAL = 15  # Local spacing between fresh keyword searches.
+_FORUM_TITLE_TTL = 24 * 3600
 OS_API = "https://api.opensubtitles.com/api/v1/"
 _OS_HOSTS = {"api.opensubtitles.com", "vip-api.opensubtitles.com"}
 _ORIG_REQUEST = requests.request
@@ -121,16 +125,15 @@ def _read_response(session, url, hosts, limit, allowed_types):
             if response.status_code in (401, 403):
                 raise MediaError("SUBTITLE_AUTH", "来源要求登录，请打开原帖或上传字幕")
             if response.status_code == 429:
-                DOMAIN_LIMITER.note_retry_after(
-                    target,
-                    parse_retry_after(
-                        response.headers.get("Retry-After"),
-                        clock=DOMAIN_LIMITER._clock,
-                    ),
+                delay = parse_retry_after(
+                    response.headers.get("Retry-After"), clock=DOMAIN_LIMITER._clock
                 )
-                raise MediaError(
-                    "SUBTITLE_QUOTA", "字幕站点暂时限流，请稍后重试"
+                DOMAIN_LIMITER.note_retry_after(target, delay)
+                error = MediaError(
+                    "SUBTITLE_QUOTA", f"字幕站点暂时限流，请在 {math.ceil(delay)} 秒后重试"
                 )
+                error.delay = delay
+                raise error
             if response.status_code >= 400:
                 raise MediaError(
                     "SUBTITLE_SOURCE_UNAVAILABLE",
@@ -197,6 +200,156 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
     return result
 
 
+def _forum_queries(terms):
+    # Discuz supports OR with "|" and its public search form accepts 40 characters.
+    groups = []
+    query = ""
+    seen = set()
+    for term in terms[:5]:
+        term = " ".join(term.split())[:40].strip()
+        if not term or term.casefold() in seen:
+            continue
+        seen.add(term.casefold())
+        if query and len(query) + 1 + len(term) > 40:
+            groups.append(query)
+            query = ""
+        query = query + "|" + term if query else term
+    return groups + ([query] if query else [])
+
+
+def _forum_search_window(data_dir, backoff=None):
+    # Reserve atomically across collections, including requests from other workers.
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        row = db.execute(
+            "SELECT state, updated FROM requests WHERE collection=? AND id='search-window'",
+            (_FORUM_CACHE["id"],),
+        ).fetchone()
+        until = row["updated"] if row else 0
+        if backoff is None and now < until:
+            reason = (
+                "论坛已要求暂停搜索"
+                if row["state"] == "backoff"
+                else "为避免连续向论坛提交搜索"
+            )
+            error = MediaError(
+                "FORUM_SEARCH_WAIT",
+                f"{reason}，{math.ceil(until - now)} 秒后可重试",
+            )
+            error.delay = 0  # Recheck the shared deadline on each user request.
+            raise error
+        db.execute(
+            "INSERT OR REPLACE INTO requests VALUES(?, 'search-window', ?, '{}', ?)",
+            (
+                _FORUM_CACHE["id"],
+                "backoff" if backoff is not None else "interval",
+                max(until, now + (backoff or _FORUM_SEARCH_INTERVAL)),
+            ),
+        )
+
+
+def _forum_notice(doc):
+    box = doc.select_one("#messagetext")
+    if box is None:
+        return
+    message = (box.find("p") or box).get_text(" ", strip=True)[:300]
+    simplified = message.translate(
+        str.maketrans(
+            "沒關結頻間鐘時數過權錄組尋戶後滿", "没关结频间钟时数过权录组寻户后满"
+        )
+    )
+    if re.search(
+        r"(?:没有|未|找不到).{0,8}(?:匹配|相关).{0,6}(?:结果|帖子)", simplified
+    ):
+        return
+    if re.search(
+        r"(?:只能|最多).{0,16}搜[索寻]|频繁|间隔|"
+        r"搜[索寻].{0,12}(?:次数.{0,8}(?:限制|已满|用完|上限)|已达.{0,6}上限)|"
+        r"搜[索寻].{0,12}\d+\s*(?:秒|分钟|小时)后",
+        simplified,
+    ):
+        wait = re.search(r"(\d+)\s*(秒|分钟|小时|天)", simplified)
+        if wait:
+            delay = (
+                int(wait[1]) * {"秒": 1, "分钟": 60, "小时": 3600, "天": 86400}[wait[2]]
+            )
+        elif "小时" in simplified:
+            delay = 3600
+        elif "每天" in simplified or "每日" in simplified:
+            delay = 86400
+        else:
+            delay = 60
+        error = MediaError("FORUM_SEARCH_LIMIT", message)
+        error.delay = max(1, delay)
+        raise error
+    if re.search(r"登录|登入|登陆|权限|用户组", simplified):
+        raise MediaError("SUBTITLE_AUTH", message)
+    raise MediaError("FORUM_SEARCH_MESSAGE", message or "论坛未返回搜索结果页")
+
+
+def _forum_links(html, *, board=False):
+    doc = BeautifulSoup(html, "html.parser")
+    _forum_notice(doc)
+    selector = (
+        "a.xst[href], th.common a[href*='thread-']"
+        if board
+        else "h3.xs3 a[href], #threadlist h3 a[href]"
+    )
+    found = {}
+    for link in doc.select(selector):
+        parsed = urlsplit(urljoin(FORUM, link["href"]))
+        if parsed.hostname != "bbs.acgrip.com":
+            continue
+        slug = re.fullmatch(r"/thread-(\d+)-\d+-\d+\.html", parsed.path)
+        if slug:
+            tid = slug[1]
+        elif parsed.path == "/forum.php":
+            tid = parse_qs(parsed.query).get("tid", [""])[0]
+        else:
+            continue
+        if tid.isascii() and tid.isdecimal():
+            found[tid] = {
+                "label": link.get_text(" ", strip=True),
+                "url": urljoin(FORUM, f"thread-{tid}-1-1.html"),
+            }
+    return list(found.values())
+
+
+def _cached_forum_matches(data_dir, terms):
+    # Only title listings are reusable. Attachment receipts contain signed URLs.
+    with database(data_dir) as db:
+        rows = db.execute(
+            """SELECT result FROM requests WHERE collection=? AND state='done'
+               AND (id GLOB 'title:*' OR id GLOB 'page:*') AND updated >= ?
+               ORDER BY updated DESC""",
+            (_FORUM_CACHE["id"], time.time() - _FORUM_TITLE_TTL),
+        )
+        found = {}
+        for row in rows:
+            for item in json.loads(row["result"]):
+                if title_matches(terms, item["label"]):
+                    found.setdefault(item["url"], item)
+        return list(found.values())
+
+
+def _forum_keyword(data_dir, query):
+    _forum_search_window(data_dir)
+    params = {
+        "mod": "forum",
+        "searchsubmit": "yes",
+        "srchtxt": query,
+        "srchfid[]": "37",
+    }
+    address = urljoin(FORUM, "search.php") + "?" + urlencode(params)
+    try:
+        return _forum_links(_read(address, {"bbs.acgrip.com"}, 3 * 1024**2))
+    except MediaError as exc:
+        if exc.code in {"FORUM_SEARCH_LIMIT", "SUBTITLE_QUOTA"}:
+            _forum_search_window(data_dir, backoff=exc.delay)
+        raise
+
+
 def search_forum(data_dir, collection, page=1):
     try:
         page = int(page)
@@ -207,72 +360,36 @@ def search_forum(data_dir, collection, page=1):
             html = _read(
                 urljoin(FORUM, f"forum-37-{page}.html"), {"bbs.acgrip.com"}, 3 * 1024**2
             )
-            doc = BeautifulSoup(html, "html.parser")
-            links = []
-            for a in doc.select("a.s.xst, a.xst, th.common a[href*='thread-']"):
-                url = urljoin(FORUM, a.get("href", ""))
-                if urlsplit(url).hostname == "bbs.acgrip.com":
-                    links.append({"label": a.get_text(" ", strip=True), "url": url})
-            return links
+            return _forum_links(html, board=True)
 
-        shared = {"id": "__forum__"}
         terms = title_terms(collection["work"])
+        if page == 1 and (cached := _cached_forum_matches(data_dir, terms)):
+            return {"items": cached, "page": page, "terms": terms, "issues": []}
         issues = []
         try:
-            links = _once(data_dir, shared, f"page:{page}", scan, ttl=3600)
+            links = _once(data_dir, _FORUM_CACHE, f"page:{page}", scan, ttl=3600)
         except (MediaError, requests.RequestException) as exc:
             issues.append(_issue(exc))
+            if issues[-1]["code"] in {
+                "SUBTITLE_QUOTA",
+                "SUBTITLE_RATE_LIMIT",
+                "SUBTITLE_AUTH",
+                "FORUM_SEARCH_LIMIT",
+            }:
+                return {"items": [], "page": page, "terms": terms, "issues": issues}
             links = []
         matches = [v for v in links if title_matches(terms, v["label"])]
         tried = []
         if page == 1 and not matches:
-            # The public Discuz results endpoint searches the entire board,
-            # including posts that have aged off the current listing.
-            for term in terms[:5]:
-
-                def keyword():
-                    address = (
-                        urljoin(FORUM, "search.php")
-                        + "?"
-                        + urlencode(
-                            {
-                                "mod": "forum",
-                                "searchsubmit": "yes",
-                                "srchtxt": term,
-                                "srchfid[]": "37",
-                            }
-                        )
-                    )
-                    page_html = _read(address, {"bbs.acgrip.com"}, 3 * 1024**2)
-                    doc = BeautifulSoup(page_html, "html.parser")
-                    message = doc.select_one("#messagetext")
-                    if message is not None:
-                        raise MediaError(
-                            "FORUM_SEARCH_LIMIT",
-                            "论坛当前限制搜索，请稍后再试或粘贴字幕帖地址",
-                        )
-                    found = {}
-                    for link in doc.select("h3.xs3 a[href], #threadlist h3 a[href]"):
-                        label = link.get_text(" ", strip=True)
-                        if not title_matches(terms, label):
-                            continue
-                        href = _public(urljoin(FORUM, link["href"]), {"bbs.acgrip.com"})
-                        parsed = urlsplit(href)
-                        ident = parse_qs(parsed.query).get("tid", [""])[0]
-                        slug = re.fullmatch(r"/thread-(\d+)-\d+-\d+.html", parsed.path)
-                        if slug:
-                            ident = slug[1]
-                        if ident.isdecimal():
-                            found[ident] = {
-                                "label": label,
-                                "url": urljoin(FORUM, f"thread-{ident}-1-1.html"),
-                            }
-                    return list(found.values())
-
-                tried.append(term)
+            for query in _forum_queries(terms):
+                tried.extend(query.split("|"))
                 try:
                     candidates = _once(
-                        data_dir, shared, "title:" + token(term), keyword, ttl=3600
+                        data_dir,
+                        _FORUM_CACHE,
+                        "title:" + token(query.casefold()),
+                        lambda query=query: _forum_keyword(data_dir, query),
+                        ttl=3600,
                     )
                 except (MediaError, requests.RequestException) as exc:
                     issues.append(_issue(exc))
