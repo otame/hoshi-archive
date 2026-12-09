@@ -780,7 +780,12 @@ export function Wall() {
             className="wall-filter-toggle"
             aria-expanded={showFilters}
             aria-controls="wall-filters"
-            onClick={() => setShowFilters((open) => !open)}
+            onClick={() => {
+              // 筛选浮层贴在视口顶部：先把海报墙滚到位，免得它盖在主视觉上。
+              if (!showFilters)
+                document.querySelector(".spotlight ~ .wall-view")?.scrollIntoView();
+              setShowFilters((open) => !open);
+            }}
           >
             <Icon name="filter" size={16} />
             筛选条件
@@ -898,6 +903,13 @@ export function Wall() {
                           <span id={descId} className="sr-only">
                             片源：{ribbon.detail}
                           </span>
+                          {subject.plex_watched ? (
+                            <span className="watch-chip">
+                              {subject.plex_watched >= (subject.plex_count || 0)
+                                ? "已看完"
+                                : `已看 ${subject.plex_watched} 集`}
+                            </span>
+                          ) : null}
                         </>
                       );
                     })() : subject.in_library ? (() => {
@@ -980,7 +992,10 @@ export function Wall() {
               current={data?.complete ? data.page : page}
               select={(n) => {
                 setPage(n);
-                if (window.scrollY > 0) window.scrollTo(0, 0);
+                // 有主视觉时回到海报墙顶端，而不是整页顶端。
+                const wall = document.querySelector(".spotlight ~ .wall-view");
+                if (wall) wall.scrollIntoView();
+                else if (window.scrollY > 0) window.scrollTo(0, 0);
               }}
             />
           )}

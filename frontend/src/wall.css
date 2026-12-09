@@ -823,3 +823,20 @@
     white-space: nowrap;
   }
 }
+
+/* 来自 Plex 的观看进度 */
+.wall-posters .watch-chip {
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  bottom: 8px;
+  height: 24px;
+  padding: 0 8px;
+  font: 600 11px/24px var(--font-num);
+  color: #f4f9ff;
+  background: rgba(18, 28, 48, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 7px;
+  backdrop-filter: blur(10px) saturate(1.6);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
+}

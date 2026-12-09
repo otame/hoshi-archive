@@ -249,6 +249,22 @@ class AdminSessions:
         return response
 
 
+_WEBHOOK = "/api/plex/webhook/"
+
+
+async def _plex_webhook(request: Request, path: str) -> bool:
+    if request.method != "POST" or not path.startswith(_WEBHOOK):
+        return False
+    library = getattr(request.app.state, "library", None)
+    if library is None:
+        return False
+    from . import plex
+
+    return await run_in_threadpool(
+        plex.webhook_allowed, library.folder, path[len(_WEBHOOK) :]
+    )
+
+
 def install_auth(app, store, password, published_bind):
     sessions = AdminSessions(store, password)
     required = bool(password) or sessions.credential() is not None
@@ -264,6 +280,9 @@ def install_auth(app, store, password, published_bind):
         if _foreign_write(request):
             return _json({"detail": "请从本应用页面提交操作"}, 403)
         path = request.url.path
+        if await _plex_webhook(request, path):
+            # Plex cannot log in; the secret in the address is the credential.
+            return await next_handler(request)
         if not required:
             peer = request.client.host if request.client else ""
             hostname = (request.url.hostname or "").lower()

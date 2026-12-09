@@ -672,3 +672,108 @@ html[data-theme="dark"] .selection-bar {
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48);
   }
 }
+
+/* ---- 就绪：一条进度回答「Plex 里能看了吗」 ---- */
+.ready-meter .meter-track > i.s-ready {
+  background: var(--ok);
+}
+.ready-meter .meter-track > i.s-plex {
+  background: var(--accent);
+}
+.ready-meter .meter-track > i.s-subtitle {
+  background: var(--warn);
+}
+.ready-meter .meter-track > i.s-organizing,
+.ready-meter .meter-track > i.s-downloading {
+  background: color-mix(in srgb, var(--ink) 46%, transparent);
+}
+.ready-meter .meter-track > i.s-downloading {
+  animation: stage-pulse 1.8s ease-in-out infinite;
+}
+/* 看过的集退后一步，没看的更亮。 */
+.ready-meter .meter-track > i.is-seen {
+  opacity: 0.42;
+}
+.ready-meter.is-full .meter-track .bar > i {
+  background: var(--ok);
+}
+@keyframes stage-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ready-meter .meter-track > i.s-downloading {
+    animation: none;
+  }
+}
+.ready-stages {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.watch-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--body);
+}
+.watch-line > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.watch-line .icon {
+  color: var(--muted);
+}
+.watch-line.is-watched > span,
+.watch-line.is-unwatched > span {
+  color: var(--muted);
+}
+.plex-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent);
+  text-decoration: none;
+}
+.plex-link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.collection-ready {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 14px;
+  margin-bottom: 2px;
+  border-bottom: 0.5px solid var(--group-line);
+}
+.library-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 14px;
+  padding: 7px 12px 7px 11px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--body);
+  text-decoration: none;
+  background: var(--raised);
+  border-radius: 999px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.library-pending:hover {
+  color: var(--ink);
+  background: var(--press);
+}
+.library-pending .icon:last-child {
+  color: var(--muted);
+}

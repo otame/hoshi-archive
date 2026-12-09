@@ -19,6 +19,7 @@ import {
 import Releases from "./Releases";
 import SubscribePanel from "./SubscribePanel";
 import { invalidateWallPages } from "./Wall";
+import { useTitleArt } from "./artwork";
 import "./work.css";
 export { Wall } from "./Wall";
 export { SearchBar, SearchResults } from "./Search";
@@ -586,11 +587,17 @@ function SeasonSourcePage({
           .filter(Boolean)
           .join(" · ") || undefined
       : undefined;
+  const titleArt = useTitleArt(
+    work ? { provider, kind, source_id: id } : null,
+    work?.title || "",
+    work?.poster,
+  );
   return (
     <>
       <Back href={"/wall" + (back ? "?" + back : "")}>
         {back ? "返回搜索结果" : "返回首页"}
       </Back>
+      {titleArt.banner}
       <section className="hero work-hero">
         <Backdrop src={work?.poster} fallback={work?.poster_fallback} />
         <div className="cover">
@@ -606,7 +613,12 @@ function SeasonSourcePage({
         </div>
         <div className="hero-body">
           <div className="hero-title">
-            <h1>{work?.title || "作品详情"}</h1>
+            {titleArt.banner ? (
+              <p className="hero-name">{work?.title}</p>
+            ) : (
+              <h1>{work?.title || "作品详情"}</h1>
+            )}
+            {titleArt.button}
             {activeSubjectId && (
               <a className="link" href={"#/subjects/" + activeSubjectId + "?review=1"}>
                 {subject ? "核对作品匹配" : "对应海报条目"}

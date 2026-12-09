@@ -1,0 +1,6965 @@
+{
+ "companies": [
+  50908
+ ],
+ "scraped": "2026-12-09",
+ "source": "TMDB",
+ "studio": "TRIGGER",
+ "works": [
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/gDa9fIwuBf98ZqYmTGKhJEYGpE1.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/gDa9fIwuBf98ZqYmTGKhJEYGpE1.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2012-12-25",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "912184",
+     "season": 1,
+     "title": "第 1 集"
+    },
+    {
+     "date": "2012-12-28",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "912181",
+     "season": 1,
+     "title": "第 2 集"
+    },
+    {
+     "date": "2013-01-07",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "912182",
+     "season": 1,
+     "title": "第 3 集"
+    },
+    {
+     "date": "2013-01-14",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "912183",
+     "season": 1,
+     "title": "第 4 集"
+    },
+    {
+     "date": "2013-01-21",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "912188",
+     "season": 1,
+     "title": "第 5 集"
+    },
+    {
+     "date": "2013-01-28",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "912186",
+     "season": 1,
+     "title": "第 6 集"
+    },
+    {
+     "date": "2013-02-04",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "912193",
+     "season": 1,
+     "title": "第 7 集"
+    },
+    {
+     "date": "2013-02-11",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "912189",
+     "season": 1,
+     "title": "第 8 集"
+    },
+    {
+     "date": "2013-02-18",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "912191",
+     "season": 1,
+     "title": "第 9 集"
+    },
+    {
+     "date": "2013-02-25",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "912190",
+     "season": 1,
+     "title": "第 10 集"
+    },
+    {
+     "date": "2013-03-04",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "912192",
+     "season": 1,
+     "title": "第 11 集"
+    },
+    {
+     "date": "2013-03-11",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "912187",
+     "season": 1,
+     "title": "第 12 集"
+    },
+    {
+     "date": "2013-03-18",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "912185",
+     "season": 1,
+     "title": "第 13 集"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/sL9gYE44tjKTEFJtaKBDA87RNcQ.png",
+     "height": 126,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/sL9gYE44tjKTEFJtaKBDA87RNcQ.png",
+     "width": 658
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/irp4juVv4jg9geLjU0JTuPowCo5.png",
+     "height": 253,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/irp4juVv4jg9geLjU0JTuPowCo5.png",
+     "width": 429
+    }
+   ],
+   "popularity": 3.2,
+   "runtime": null,
+   "score": 5.8,
+   "seasons": [
+    {
+     "date": "2012-12-25",
+     "episode_count": 13,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/7cmpRhty4CZ5RS07LswIVJILXtP.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 33,
+   "work": {
+    "aliases": [
+     "地狱警察",
+     "地狱刑警",
+     "地狱刑事",
+     "Inferno Cop",
+     "Пекельний поліцейський",
+     "Пекельний коп",
+     "Пекельний поліціянт"
+    ],
+    "date": "2012-12-25",
+    "english_title": "Inferno Cop",
+    "external_ids": {
+     "imdb": "tt3498252",
+     "tvdb": "265113"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "インフェルノコップ",
+    "overview": "日本Trigger社搞笑动画短片《Inferno Cop地狱刑事》，故事以正义腐朽、邪恶横行的城市“弹簧刀锋镇（Jackknife Edge Town）”作为舞台，主人公“地狱警察”要以自己的方式改变这条黑暗的街道。总制作人由《剧场版天元突破》导演今石洋之担任。",
+    "poster": "https://image.tmdb.org/t/p/w342/glDfHbIWCMtMhyUcXXS6l6Y1CCy.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Inferno Cop"
+    ],
+    "source_id": "46798",
+    "title": "地狱刑警 Inferno Cop",
+    "year": 2012
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/7yI5snbydDIB9VTgrSUYXSt7lT1.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7yI5snbydDIB9VTgrSUYXSt7lT1.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/4t5DU3E9l7zv8tBhm2kBpnAakMk.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/4t5DU3E9l7zv8tBhm2kBpnAakMk.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/saaJadiUsx734pQb83f6KzRjNkY.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/saaJadiUsx734pQb83f6KzRjNkY.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/npxeoXMoGiCKwRItvv1MnC682XY.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/npxeoXMoGiCKwRItvv1MnC682XY.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/2H3715pvUSi6sIJMjUOvxCtm0A9.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/2H3715pvUSi6sIJMjUOvxCtm0A9.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/x9xFfBozySBLZXWFX8ShGrJZu7a.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/x9xFfBozySBLZXWFX8ShGrJZu7a.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/5rH9oJkD6npUpMc0bGUhjnFPQS1.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/5rH9oJkD6npUpMc0bGUhjnFPQS1.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eNPixUZgInqiqCQRRTY0fBZmxHW.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/eNPixUZgInqiqCQRRTY0fBZmxHW.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2013-03-02",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "182131",
+     "season": null,
+     "title": "小魔女学园"
+    }
+   ],
+   "form": "OVA",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/A7CvlWpTBq4WsmJ4cFwxWpqeVNX.png",
+     "height": 264,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/A7CvlWpTBq4WsmJ4cFwxWpqeVNX.png",
+     "width": 1600
+    }
+   ],
+   "popularity": 1.59,
+   "runtime": 26,
+   "score": 7.1,
+   "seasons": [],
+   "votes": 192,
+   "work": {
+    "aliases": [
+     "Ritoru Witchi Akademia",
+     "리틀위치 아카데미아",
+     "Little Witch Academia",
+     "리틀 위치 아카데미아",
+     "ছোট্ট উইচের একাডেমি"
+    ],
+    "date": "2013-03-02",
+    "english_title": "Little Witch Academia",
+    "external_ids": {
+     "imdb": "tt2704454"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "リトルウィッチアカデミア",
+    "overview": "　童年时代目睹魔女闪光莎莉欧（日髙のり子 配音）出神入化的魔法表演，小女孩亚可（潘惠美 配音）立志成为像偶像那样出色的魔女。怀着这样的梦想，亚可如愿进入名门魔法学校修行。然而枯燥的课程让她倍感无聊，周围人对闪光莎莉的不良评价又使亚可心怀怨怼。某天，小魔女们必须参加一场迷宫寻宝的测试，途中必须与各种各样的怪物作战。高才生戴安娜（日笠陽子 配音）意外释放了以吞噬魔法为生的远古之龙，结果为学园招来了前所未有的大混乱。危急时刻，亚可无意中持有了解决一切麻烦的关键钥匙……  　　本片是Animemirai 2013公映的4部动画影片之一。",
+    "poster": "https://image.tmdb.org/t/p/w342/auEVlfTs7bE0hQsMP7xAhrcZKpV.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Ritoru Witchi Akademia",
+     "Little Witch Academia"
+    ],
+    "source_id": "182131",
+    "title": "小魔女学园",
+    "year": 2013
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/IbWtlxIqdd8OIOkUeVer6r9pCt.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/IbWtlxIqdd8OIOkUeVer6r9pCt.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/j5txUb10QhrGqx5wWBdXq5LOXKU.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/j5txUb10QhrGqx5wWBdXq5LOXKU.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2013-06-17",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "3154584",
+     "season": 1,
+     "title": "第 1 集"
+    },
+    {
+     "date": "2013-06-24",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "3154597",
+     "season": 1,
+     "title": "第 2 集"
+    },
+    {
+     "date": "2013-07-01",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "3154598",
+     "season": 1,
+     "title": "第 3 集"
+    },
+    {
+     "date": "2013-07-08",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "3154599",
+     "season": 1,
+     "title": "第 4 集"
+    },
+    {
+     "date": "2013-07-15",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "3154600",
+     "season": 1,
+     "title": "第 5 集"
+    },
+    {
+     "date": "2013-07-22",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "3154601",
+     "season": 1,
+     "title": "第 6 集"
+    },
+    {
+     "date": "2013-07-29",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "3154602",
+     "season": 1,
+     "title": "第 7 集"
+    }
+   ],
+   "form": "TV",
+   "logos": [],
+   "popularity": 0.1,
+   "runtime": null,
+   "score": null,
+   "seasons": [
+    {
+     "date": "2013-06-17",
+     "episode_count": 7,
+     "name": "第 1 季",
+     "poster": null,
+     "season": 1
+    }
+   ],
+   "votes": 0,
+   "work": {
+    "aliases": [],
+    "date": "2013-06-17",
+    "english_title": "Turning Girls",
+    "external_ids": {
+     "imdb": "tt6562204",
+     "tvdb": "270808"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ターニングガールズ",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/osED0iIiNPa6uBxXAHptdJGch4l.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "132015",
+    "title": "ターニングガールズ",
+    "year": 2013
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/yECUoiSTtm3MV6BRc5WV1bh6xS7.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 7.19,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/yECUoiSTtm3MV6BRc5WV1bh6xS7.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/kFJTEDYjm1EuowbYo7qcaJUBFXA.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 5.786,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/kFJTEDYjm1EuowbYo7qcaJUBFXA.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/iTyyOAumjstzYmRJSldzc20jtGf.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/iTyyOAumjstzYmRJSldzc20jtGf.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/lMbwKgY7fRbrDDFHvPfRdeqTNuq.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/lMbwKgY7fRbrDDFHvPfRdeqTNuq.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xB0JewHpyWMGoavqjV6tUSsj4x8.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/xB0JewHpyWMGoavqjV6tUSsj4x8.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/p3QRdxUKFxM1RmTlzUrPpnuzvRl.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/p3QRdxUKFxM1RmTlzUrPpnuzvRl.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/hsmYzDPyfiv3IlkxZsbeO92C7mP.jpg",
+     "height": 2159,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/hsmYzDPyfiv3IlkxZsbeO92C7mP.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xkabK1gBa5uaohyhMtGeRZrVjUU.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/xkabK1gBa5uaohyhMtGeRZrVjUU.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2014-09-03",
+     "episode": 1,
+     "key": "S00E01",
+     "provider_episode_id": "1718401",
+     "season": 0,
+     "title": "再一次告别"
+    },
+    {
+     "date": "2014-09-03",
+     "episode": 2,
+     "key": "S00E02",
+     "provider_episode_id": "1433808",
+     "season": 0,
+     "title": "总集篇：美木杉爱九郎的回忆"
+    },
+    {
+     "date": "2013-12-25",
+     "episode": 3,
+     "key": "S00E03",
+     "provider_episode_id": "1726995",
+     "season": 0,
+     "title": "KLK 500日纪录片 I"
+    },
+    {
+     "date": "",
+     "episode": 4,
+     "key": "S00E04",
+     "provider_episode_id": "1726997",
+     "season": 0,
+     "title": "KLK 500日纪录片 Ⅱ"
+    },
+    {
+     "date": "",
+     "episode": 5,
+     "key": "S00E05",
+     "provider_episode_id": "1726998",
+     "season": 0,
+     "title": "采访纪录片"
+    },
+    {
+     "date": "2013-10-04",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "976805",
+     "season": 1,
+     "title": "如荆棘一般多刺"
+    },
+    {
+     "date": "2013-10-11",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "976834",
+     "season": 1,
+     "title": "烦恼得令人昏厥"
+    },
+    {
+     "date": "2013-10-18",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "976835",
+     "season": 1,
+     "title": "纯洁"
+    },
+    {
+     "date": "2013-10-25",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "976836",
+     "season": 1,
+     "title": "迎接了不幸的早晨"
+    },
+    {
+     "date": "2013-11-01",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "976837",
+     "season": 1,
+     "title": "铳爪（扳机）"
+    },
+    {
+     "date": "2013-11-08",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "976838",
+     "season": 1,
+     "title": "别凭心情来责备"
+    },
+    {
+     "date": "2013-11-15",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "976839",
+     "season": 1,
+     "title": "无法恨透的无用之人"
+    },
+    {
+     "date": "2013-11-22",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "976840",
+     "season": 1,
+     "title": "我的眼泪由我来擦"
+    },
+    {
+     "date": "2013-11-29",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "976841",
+     "season": 1,
+     "title": "机会只有一次"
+    },
+    {
+     "date": "2013-12-06",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "976842",
+     "season": 1,
+     "title": "我想进一步了解你"
+    },
+    {
+     "date": "2013-12-13",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "976843",
+     "season": 1,
+     "title": "不要叫我可爱的女人"
+    },
+    {
+     "date": "2013-12-20",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "976844",
+     "season": 1,
+     "title": "唾弃悲伤"
+    },
+    {
+     "date": "2014-01-10",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "976845",
+     "season": 1,
+     "title": "蔷薇献给你…的感觉"
+    },
+    {
+     "date": "2014-01-17",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "976846",
+     "season": 1,
+     "title": "赶紧 像风一样"
+    },
+    {
+     "date": "2014-01-24",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "976847",
+     "season": 1,
+     "title": "无法停止"
+    },
+    {
+     "date": "2014-01-31",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "976848",
+     "season": 1,
+     "title": "女人无法忍受那些"
+    },
+    {
+     "date": "2014-02-07",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "976849",
+     "season": 1,
+     "title": "为何会是你"
+    },
+    {
+     "date": "2014-02-14",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "976850",
+     "season": 1,
+     "title": "赶向夜晚的人"
+    },
+    {
+     "date": "2014-02-21",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "976851",
+     "season": 1,
+     "title": "到达后一直在下雨"
+    },
+    {
+     "date": "2014-02-28",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "976852",
+     "season": 1,
+     "title": "远离众人"
+    },
+    {
+     "date": "2014-03-07",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "976853",
+     "season": 1,
+     "title": "未完成"
+    },
+    {
+     "date": "2014-03-14",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "976854",
+     "season": 1,
+     "title": "嘴唇啊，热情地讲述你"
+    },
+    {
+     "date": "2014-03-21",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "976855",
+     "season": 1,
+     "title": "伪金"
+    },
+    {
+     "date": "2014-03-28",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "976856",
+     "season": 1,
+     "title": "无尽的黑暗彼方"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/l8B8R9IqohrkFLeZLhpfSdLXTWr.png",
+     "height": 256,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/l8B8R9IqohrkFLeZLhpfSdLXTWr.png",
+     "width": 691
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qP2JwPGSTi9tMAgaZDSw867ZXjq.png",
+     "height": 297,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qP2JwPGSTi9tMAgaZDSw867ZXjq.png",
+     "width": 767
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/iLEVAEtbULtPVPknhmOQPDyeBcT.png",
+     "height": 1233,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/iLEVAEtbULtPVPknhmOQPDyeBcT.png",
+     "width": 5305
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/oPDe3lNlyp2DSMDaFuOExjG7goH.png",
+     "height": 301,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/oPDe3lNlyp2DSMDaFuOExjG7goH.png",
+     "width": 1278
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/5ApfbYvZTUAAStfIaGlw4bUXFtF.png",
+     "height": 187,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/5ApfbYvZTUAAStfIaGlw4bUXFtF.png",
+     "width": 786
+    }
+   ],
+   "popularity": 28.95,
+   "runtime": null,
+   "score": 8.2,
+   "seasons": [
+    {
+     "date": "2013-10-04",
+     "episode_count": 24,
+     "name": "斩服少女",
+     "poster": "https://image.tmdb.org/t/p/w500/wh1kApa493UpMh1HJvZS51UNsiF.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 573,
+   "work": {
+    "aliases": [
+     "双斩少女",
+     "斩服少女",
+     "Kill la Kill",
+     "Kiru ra Kiru",
+     "킬라킬",
+     "Убей или умри",
+     "Ріж рубай",
+     "Убий або помри",
+     "Вбий, бо вб'ють",
+     "Вбий або помри",
+     "Вбий, або будь вбитим",
+     "Убий, або будь вбитим",
+     "Кіру ра кіру",
+     "Кіл ла кіл",
+     "Вбий, або будь убитим",
+     "Убий, або будь убитим",
+     "KILL la KILL"
+    ],
+    "date": "2013-10-04",
+    "english_title": "Kill la Kill",
+    "external_ids": {
+     "imdb": "tt3114390",
+     "tvdb": "272074"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "キルラキル",
+    "overview": "本故事以被武力和恐怖支配的本能字学院为舞台，以为父报仇的转校生少女为中心， 围绕着在学园中“执牛耳者”的学生及学生会四大天王间的激战故事展开。\n\n缠流子和鬼龙院皋月，两人为本作的主人公。在本作中，皋月用极制服的力量支配着学园， 而流子为查明父亲死亡的真相而与皋月对抗。\n\n在这由力量支配的学园中，由于手持片太刀铗的转校生的到来，引起了动乱， 这一场各个能力者均被打倒的故事因此而开始！",
+    "poster": "https://image.tmdb.org/t/p/w342/y2OuQF4oiynNvsTlnyb40jqGMdJ.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Kiru ra Kiru",
+     "Kill la Kill"
+    ],
+    "source_id": "60728",
+    "title": "斩服少女",
+    "year": 2013
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/9jeuaDdSSe3QRUEJLQseiAnmvpy.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/9jeuaDdSSe3QRUEJLQseiAnmvpy.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/lILti6sfpBYj8rsjJ2U86QNC1pE.jpg",
+     "height": 837,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/lILti6sfpBYj8rsjJ2U86QNC1pE.jpg",
+     "width": 1488
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/csKlOGD8ZS8hAd1DxZ4ucnVYhKO.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/csKlOGD8ZS8hAd1DxZ4ucnVYhKO.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/wpQ6zNwmauwJuIeojMGWw6svKdP.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/wpQ6zNwmauwJuIeojMGWw6svKdP.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2014-03-01",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "256765",
+     "season": null,
+     "title": "阿茹茉妮"
+    }
+   ],
+   "form": "OVA",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/3hJOJvQ0u0iWkuKYuHLn5ga46V2.png",
+     "height": 298,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/3hJOJvQ0u0iWkuKYuHLn5ga46V2.png",
+     "width": 531
+    }
+   ],
+   "popularity": 1.26,
+   "runtime": 26,
+   "score": 7.7,
+   "seasons": [],
+   "votes": 35,
+   "work": {
+    "aliases": [
+     "アルモニ",
+     "arumoni",
+     "阿茹茉妮"
+    ],
+    "date": "2014-03-01",
+    "english_title": "Harmonie",
+    "external_ids": {
+     "imdb": "tt3665930"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "アルモニ",
+    "overview": "故事主人公本城彰男（松冈祯丞 配音）是一个乐感极好的普通中学生，听过一遍的曲子就能记下来，他暗恋着同班女生树里（上田丽奈 配音），却从来没有机会走进她的世界。两个本属不同圈子的人，被一首奇特的小曲牵引在一起。本城第一次触碰到树里的真实世界，发现了她柔软脆弱的一面。  　　一个关于人偶少女与人类少年的奇幻梦境，一直困扰着树里，让她深感孤独。而本城，因为那首奇异之曲，也开始梦到了相同的故事。每个人都有自己的世界，本城能否走进树里的真实世界中去？",
+    "poster": "https://image.tmdb.org/t/p/w342/hX0fRDfDUa7IKkC7KLD2QhvKfdx.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "アルモニ",
+     "arumoni"
+    ],
+    "source_id": "256765",
+    "title": "阿茹茉妮",
+    "year": 2014
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/v9Fq1xvjEbgNnpD1eIasJQ1rIGn.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/v9Fq1xvjEbgNnpD1eIasJQ1rIGn.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ouBRifyTFlTzfycRUS7saJDb7Mj.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ouBRifyTFlTzfycRUS7saJDb7Mj.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/guDa19b5NMG9sOQ2737djwz7gDb.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/guDa19b5NMG9sOQ2737djwz7gDb.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/8NQtL4Y6LkYCEgiE2a6oxmZ3Bvk.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/8NQtL4Y6LkYCEgiE2a6oxmZ3Bvk.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xvXuE7nkKimpgKpf6Wwo3jqbTiG.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/xvXuE7nkKimpgKpf6Wwo3jqbTiG.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/cY3yKTKgJUWg2n7soTz0F9BGe1S.jpg",
+     "height": 1080,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/cY3yKTKgJUWg2n7soTz0F9BGe1S.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2014-10-07",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1010743",
+     "season": 1,
+     "title": "异变"
+    },
+    {
+     "date": "2014-10-14",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1215643",
+     "season": 1,
+     "title": "误会"
+    },
+    {
+     "date": "2014-10-21",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1215645",
+     "season": 1,
+     "title": "邂逅"
+    },
+    {
+     "date": "2014-10-28",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1215646",
+     "season": 1,
+     "title": "奇行"
+    },
+    {
+     "date": "2014-11-06",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1215647",
+     "season": 1,
+     "title": "厨二"
+    },
+    {
+     "date": "2014-11-13",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1215648",
+     "season": 1,
+     "title": "罪恶"
+    },
+    {
+     "date": "2014-11-18",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1215650",
+     "season": 1,
+     "title": "觉醒"
+    },
+    {
+     "date": "2014-11-25",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1215651",
+     "season": 1,
+     "title": "战争"
+    },
+    {
+     "date": "2014-12-02",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1215653",
+     "season": 1,
+     "title": "布告"
+    },
+    {
+     "date": "2014-12-09",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1215655",
+     "season": 1,
+     "title": "迷路"
+    },
+    {
+     "date": "2014-12-16",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1215656",
+     "season": 1,
+     "title": "存在"
+    },
+    {
+     "date": "2014-12-23",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1215657",
+     "season": 1,
+     "title": "日常"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/33szETS0KIZKEO9nMzAiqOjUXpC.png",
+     "height": 295,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/33szETS0KIZKEO9nMzAiqOjUXpC.png",
+     "width": 703
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/vQCMIJgFdl6suC0QEe1iqhU7S1w.png",
+     "height": 213,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/vQCMIJgFdl6suC0QEe1iqhU7S1w.png",
+     "width": 788
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/3Fh39U3essJBn5ORNpz6nHQZsJA.png",
+     "height": 296,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/3Fh39U3essJBn5ORNpz6nHQZsJA.png",
+     "width": 788
+    }
+   ],
+   "popularity": 16.31,
+   "runtime": null,
+   "score": 5.9,
+   "seasons": [
+    {
+     "date": "2014-10-07",
+     "episode_count": 12,
+     "name": "日常系的异能战斗",
+     "poster": "https://image.tmdb.org/t/p/w500/U7W8FYPng8Yh6kuOVlCRmddTon.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 48,
+   "work": {
+    "aliases": [
+     "Inobato",
+     "Inō-Battle wa Nichijō-kei no Naka de",
+     "Inou-Battle wa Nichijou-kei no Naka de",
+     "Inou Battle wa Nichijoukei no Naka de",
+     "Inō-Batoru wa Nichijō-kei no Naka de",
+     "Когда сверхъестественные битвы становятся обычным делом",
+     "Inou Battle in the Usually Daze",
+     "Inou Battle Within Everyday Life",
+     "When Supernatural Battles Became Commonplace"
+    ],
+    "date": "2014-10-07",
+    "english_title": "When Supernatural Battles Became Commonplace",
+    "external_ids": {
+     "imdb": "tt3952100",
+     "tvdb": "283937"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "異能バトルは日常系のなかで",
+    "overview": "泉光高中文艺部生活着一群性格各异的青春男女，其中高中二年级的安藤寿来（冈本信彦 配音）是一个典型的中二病，他每天梦想拥有超能力来拯救世界，谁想到不切实际的愿望竟然真的实现了。\n\n在毫无征兆的日子里，安藤掌握了“黑焰”的能力，其他成员也各有所长，如操纵时间的隐藏宅女神崎灯代（ 山崎遥 配音）、掌握自然属性的天然少女栉川鸠子（早见沙织 配音）、可把一切事物还原的腐女部长高梨彩弓（种田梨沙 配音）、可自由创造物质和空间的文艺部顾问老师的侄女姬木千冬（山下七海 配音）。\n\n可是现实世界没有邪恶敌人对付怎么办？那就只好自娱自乐喽……",
+    "poster": "https://image.tmdb.org/t/p/w342/dZIJfoJXTFTif7nLwvFxMqFk2oJ.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Inobato",
+     "Inō-Battle wa Nichijō-kei no Naka de",
+     "Inou-Battle wa Nichijou-kei no Naka de",
+     "Inou Battle wa Nichijoukei no Naka de",
+     "Inō-Batoru wa Nichijō-kei no Naka de"
+    ],
+    "source_id": "61423",
+    "title": "日常系的异能战斗",
+    "year": 2014
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/uxD3vcCvuUEpbsAl2kuHdKoyE5Z.jpg",
+     "height": 721,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/uxD3vcCvuUEpbsAl2kuHdKoyE5Z.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-01-09",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "502424",
+     "season": null,
+     "title": "Tomorrow from there"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 0.81,
+   "runtime": 7,
+   "score": 5.5,
+   "seasons": [],
+   "votes": 4,
+   "work": {
+    "aliases": [],
+    "date": "2015-01-09",
+    "english_title": "",
+    "external_ids": {
+     "imdb": "tt8186934"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "Tomorrow from there",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/xSMswqLvvpjGTCrzWdvBKcs4ukV.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "502424",
+    "title": "Tomorrow from there",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/zvXkOWwVNd1NNZRFFYlFkMVQOUQ.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/zvXkOWwVNd1NNZRFFYlFkMVQOUQ.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-01-16",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "502448",
+     "season": null,
+     "title": "电光超人古立特 boys invent great hero"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 1.03,
+   "runtime": 5,
+   "score": 5.0,
+   "seasons": [],
+   "votes": 2,
+   "work": {
+    "aliases": [],
+    "date": "2015-01-16",
+    "english_title": "Gridman the Hyper Agent: boys invent great hero",
+    "external_ids": {
+     "imdb": "tt8186688"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "電光超人グリッドマン　boys invent great hero",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/4xZoZ8TUQluGQUGKqc7e7mWWQfu.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "502448",
+    "title": "电光超人古立特 boys invent great hero",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/8zCdroddhEJTgU2K4a7ir0TgMTw.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/8zCdroddhEJTgU2K4a7ir0TgMTw.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/hBsVwqWHOQz2Qo8sXtCxK8mZ9kt.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/hBsVwqWHOQz2Qo8sXtCxK8mZ9kt.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/8x60jmQzBGjXxuEX9Vr9nX2rL7L.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/8x60jmQzBGjXxuEX9Vr9nX2rL7L.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ah6lEyWUHpqJ3dn03K1fib94FD3.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ah6lEyWUHpqJ3dn03K1fib94FD3.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/6IzP673H3CI66zFIMNAxT1KIIox.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/6IzP673H3CI66zFIMNAxT1KIIox.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-01-30",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "502499",
+     "season": null,
+     "title": "PP33 -POWER PLANT No.33-"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 1.59,
+   "runtime": 8,
+   "score": 6.7,
+   "seasons": [],
+   "votes": 9,
+   "work": {
+    "aliases": [],
+    "date": "2015-01-30",
+    "english_title": "",
+    "external_ids": {
+     "imdb": "tt8187792"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "PP33 -POWER PLANT No.33-",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/lZ4BWV3kAtd9bMJWEu4Iuu51445.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "502499",
+    "title": "PP33 -POWER PLANT No.33-",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/h0cMLFC4iWXiYydS5b1UnLQW0cr.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/h0cMLFC4iWXiYydS5b1UnLQW0cr.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-03-13",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "502502",
+     "season": null,
+     "title": "Kanón"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 0.76,
+   "runtime": 10,
+   "score": 5.3,
+   "seasons": [],
+   "votes": 3,
+   "work": {
+    "aliases": [],
+    "date": "2015-03-13",
+    "english_title": "",
+    "external_ids": {
+     "imdb": "tt6114392"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "Kanón",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/AtUhy7Fb8QQCIhdRl9oZnvgC4Jl.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "502502",
+    "title": "Kanón",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/hnje6tYp7vDn7kvmLQsStARXyZQ.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/hnje6tYp7vDn7kvmLQsStARXyZQ.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/29QKwV5eOcu6bRTwrpyaT2piLFi.jpg",
+     "height": 720,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/29QKwV5eOcu6bRTwrpyaT2piLFi.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-03-20",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "476934",
+     "season": null,
+     "title": "马赫速度的性爱与暴力"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 1.54,
+   "runtime": 9,
+   "score": 5.9,
+   "seasons": [],
+   "votes": 16,
+   "work": {
+    "aliases": [
+     "Sex and Violence with Machspeed"
+    ],
+    "date": "2015-03-20",
+    "english_title": "Sex and Violence with Machspeed",
+    "external_ids": {
+     "imdb": "tt4622380"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "Sex & Violence with Machspeed",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/w9rlfiD8yeFbhnRB7Pp29lNOJVd.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "476934",
+    "title": "马赫速度的性爱与暴力",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/4ZLWNbWnAbvIWZ4HEAMVryuTEC1.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/4ZLWNbWnAbvIWZ4HEAMVryuTEC1.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-04-16",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1057796",
+     "season": 1,
+     "title": "红·黑·之中·诞生"
+    },
+    {
+     "date": "2015-04-23",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1057814",
+     "season": 1,
+     "title": "复仇·之·机械"
+    },
+    {
+     "date": "2015-04-30",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1057815",
+     "season": 1,
+     "title": "末代·忍者少女·降临（壹）"
+    },
+    {
+     "date": "2015-05-07",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1057816",
+     "season": 1,
+     "title": "末代·忍者少女·降临（贰）"
+    },
+    {
+     "date": "2015-05-14",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1057817",
+     "season": 1,
+     "title": "豆腐·之·怒"
+    },
+    {
+     "date": "2015-05-21",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1057818",
+     "season": 1,
+     "title": "道场·突袭"
+    },
+    {
+     "date": "2015-05-28",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1057819",
+     "season": 1,
+     "title": "蛇·之·覆灭"
+    },
+    {
+     "date": "2015-06-04",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1057820",
+     "season": 1,
+     "title": "邪恶·温床·中的·启示录"
+    },
+    {
+     "date": "2015-06-11",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1057821",
+     "season": 1,
+     "title": "狸·之前·的·一·分钟（壹）"
+    },
+    {
+     "date": "2015-06-18",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1057822",
+     "season": 1,
+     "title": "狸·之前·的·一·分钟（贰）"
+    },
+    {
+     "date": "2015-06-25",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1057823",
+     "season": 1,
+     "title": "黑暗忍者·的·威胁"
+    },
+    {
+     "date": "2015-07-02",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1057824",
+     "season": 1,
+     "title": "龙虾·之·日（壹） / 断·刀·背后·的·阴谋 / 龙虾·之·日（贰）"
+    },
+    {
+     "date": "2015-07-09",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "2237541",
+     "season": 1,
+     "title": "褪色·乌鸦·所·唱·的·天鹅·之歌（壹）"
+    },
+    {
+     "date": "2015-07-16",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "2237542",
+     "season": 1,
+     "title": "褪色·乌鸦·所·唱·的·天鹅·之歌（贰）"
+    },
+    {
+     "date": "2015-07-23",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "2237543",
+     "season": 1,
+     "title": "路障·之·中的·寿司·之夜"
+    },
+    {
+     "date": "2015-07-30",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "2237544",
+     "season": 1,
+     "title": "在·反抗者组织·之处"
+    },
+    {
+     "date": "2015-08-06",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "2237545",
+     "season": 1,
+     "title": "一·期·一·会"
+    },
+    {
+     "date": "2015-08-13",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "2237546",
+     "season": 1,
+     "title": "可曾·感受到·欺骗"
+    },
+    {
+     "date": "2015-08-20",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "2237547",
+     "season": 1,
+     "title": "比·虚构小说·更离奇·更离奇（壹）"
+    },
+    {
+     "date": "2015-08-27",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "2237548",
+     "season": 1,
+     "title": "比·虚构小说·更离奇·更离奇（贰）"
+    },
+    {
+     "date": "2015-09-03",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "2237549",
+     "season": 1,
+     "title": "火·烧·新埼玉（壹）如·离弦血箭·之·击"
+    },
+    {
+     "date": "2015-09-10",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "2237550",
+     "season": 1,
+     "title": "火·烧·新埼玉（贰）黑暗忍者·归来"
+    },
+    {
+     "date": "2015-09-17",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "2237551",
+     "season": 1,
+     "title": "火·烧·新埼玉（叁）而·汝·将·循·其·忍·道·而·知·彼"
+    },
+    {
+     "date": "2015-09-24",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "2237552",
+     "season": 1,
+     "title": "火·烧·新埼玉（肆）黑暗黄昏·更黑暗黎明（壹）"
+    },
+    {
+     "date": "2015-10-01",
+     "episode": 25,
+     "key": "S01E25",
+     "provider_episode_id": "2237553",
+     "season": 1,
+     "title": "忍者杀手杰作选"
+    },
+    {
+     "date": "2015-10-08",
+     "episode": 26,
+     "key": "S01E26",
+     "provider_episode_id": "2237554",
+     "season": 1,
+     "title": "火·烧·新埼玉（伍）黑暗黄昏·更黑暗黎明（贰）"
+    }
+   ],
+   "form": "TV",
+   "logos": [],
+   "popularity": 9.26,
+   "runtime": null,
+   "score": 6.7,
+   "seasons": [
+    {
+     "date": "2015-04-16",
+     "episode_count": 26,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/p0AiklgvZWz1LctKlMlkUtfWzcz.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 7,
+   "work": {
+    "aliases": [],
+    "date": "2015-04-16",
+    "english_title": "Ninja Slayer From Animation",
+    "external_ids": {
+     "imdb": "tt4576408",
+     "tvdb": "283611"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ニンジャスレイヤー フロムアニメイシヨン",
+    "overview": "普通的上班族藤木户健二，他的妻子在忍者斗争中丧命。\n\n在他濒死之际，竟然被神秘的忍者灵魂附身了！\n\n捡回一命的藤木户，从此成为“忍者杀手”，专门追杀忍者，为了复仇而战！\n\n以近未来都市新埼玉为舞台，忍者杀手VS忍者的生死决斗揭开序幕！",
+    "poster": "https://image.tmdb.org/t/p/w342/pJb3XGAl7XZSz8Dv9D14rNWPdja.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "62566",
+    "title": "忍者杀手",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/rOrHE6Dq8K4IedkmCcynm56GFnj.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/rOrHE6Dq8K4IedkmCcynm56GFnj.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-05-04",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "502165",
+     "season": null,
+     "title": "I can Friday by day!"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 1.4,
+   "runtime": 6,
+   "score": 5.9,
+   "seasons": [],
+   "votes": 7,
+   "work": {
+    "aliases": [],
+    "date": "2015-05-04",
+    "english_title": "",
+    "external_ids": {
+     "imdb": "tt6114410"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "I can Friday by day!",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/A2pdqh9295U2xXeCyYoUgBh0S6Q.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "502165",
+    "title": "I can Friday by day!",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/1POfVpdNPMURXomBDXbYuk4qV73.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/1POfVpdNPMURXomBDXbYuk4qV73.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/srcaBcAZVBEZqsFa9DlNTXWMHzj.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/srcaBcAZVBEZqsFa9DlNTXWMHzj.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/9FArmnRjsBA9YToK2lqWl3tXsP4.jpg",
+     "height": 720,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/9FArmnRjsBA9YToK2lqWl3tXsP4.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-07-03",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "347413",
+     "season": null,
+     "title": "小魔女学园：魔法游行"
+    }
+   ],
+   "form": "Movie",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/7iYFbsJr39HZiGAKLdq7kM0XjOC.png",
+     "height": 370,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/7iYFbsJr39HZiGAKLdq7kM0XjOC.png",
+     "width": 1600
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eREOJRHCc3dtHOyGlcfb38zHuFL.png",
+     "height": 164,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/eREOJRHCc3dtHOyGlcfb38zHuFL.png",
+     "width": 796
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xnOINQSWMpEUgEcZlhaxYOoyq5x.png",
+     "height": 292,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/xnOINQSWMpEUgEcZlhaxYOoyq5x.png",
+     "width": 303
+    }
+   ],
+   "popularity": 1.85,
+   "runtime": 55,
+   "score": 7.2,
+   "seasons": [],
+   "votes": 125,
+   "work": {
+    "aliases": [
+     "Little Witch Academia: The Enchanted Parade",
+     "Little Witch Academia - Enchanted Parade",
+     "리틀위치 아카데미아: 마법장치의 퍼레이드",
+     "리틀 위치 아카데미아: 마법 장치의 퍼레이드",
+     "Little Witch Academia: Mahou-jikake no Parade",
+     "Little Witch Academia: Mahoujikake no Parade",
+     "Little Witch Academia Movie",
+     "Little Witch Academia: Mahou Shikake no Parade",
+     "Little Witch Academia: Mahōjikake no Parade"
+    ],
+    "date": "2015-07-03",
+    "english_title": "Little Witch Academia: The Enchanted Parade",
+    "external_ids": {
+     "imdb": "tt4831682"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "リトルウィッチアカデミア 魔法仕掛けのパレード",
+    "overview": "「露娜诺娃」是聚集了所有向往成为魔女的少女们的传统魔法学校，就读于其中的主角「亚可」却还不能骑扫帚，并且每天和朋友「洛蒂」、「苏西」过着充满动荡的日子。某天，作为课程失败的处罚，一群接近留级的问题儿们被迫参与重现悲惨的魔女狩猎历史的游行，但亚可却对这无趣又让人烦闷的游行感到厌烦。她为了把魔法的优点展现给镇上的人们欣赏，带领著惊讶的伙伴及一群问题儿们，展开一场将整个小镇卷入其中的异想天开大游行！！",
+    "poster": "https://image.tmdb.org/t/p/w342/g7gCZzJm45frEK8bWMJ8Skxn93c.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Little Witch Academia: Mahou-jikake no Parade",
+     "Little Witch Academia: Mahoujikake no Parade",
+     "Little Witch Academia: Mahou Shikake no Parade",
+     "Little Witch Academia: Mahōjikake no Parade"
+    ],
+    "source_id": "347413",
+    "title": "小魔女学园：魔法游行",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/a4ZjdKNVXox4UqXSyKC8jn3xqN4.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/a4ZjdKNVXox4UqXSyKC8jn3xqN4.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/iBBICt2YxRwhSp6GhnwKistKCHI.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/iBBICt2YxRwhSp6GhnwKistKCHI.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2015-08-01",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "434365",
+     "season": null,
+     "title": "ヒストリー機関"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 0.79,
+   "runtime": 7,
+   "score": 7.0,
+   "seasons": [],
+   "votes": 4,
+   "work": {
+    "aliases": [],
+    "date": "2015-08-01",
+    "english_title": "Bureau of Proto Society",
+    "external_ids": {
+     "imdb": "tt29340960"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ヒストリー機関",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/rF9qFJaq9hamzhW807ChD7GbOe0.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "434365",
+    "title": "ヒストリー機関",
+    "year": 2015
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/3vvCtHkoa1dC1QvB9LH7ECDodN3.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/3vvCtHkoa1dC1QvB9LH7ECDodN3.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/A6mEnc7vsbvw62Tgex6ZBf2uHTf.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/A6mEnc7vsbvw62Tgex6ZBf2uHTf.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/zbzkdAu2GxbsaWldD6P7wQVtW5Z.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/zbzkdAu2GxbsaWldD6P7wQVtW5Z.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/vqgtjA99KUcYsCJCv6SQcRvTaYQ.jpg",
+     "height": 1688,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/vqgtjA99KUcYsCJCv6SQcRvTaYQ.jpg",
+     "width": 3000
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2016-09-14",
+     "episode": 1,
+     "key": "S00E01",
+     "provider_episode_id": "1483396",
+     "season": 0,
+     "title": "先行上映会特别编辑版"
+    },
+    {
+     "date": "2016-04-01",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1183424",
+     "season": 1,
+     "title": "我，普通的中学生"
+    },
+    {
+     "date": "2016-04-08",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1186451",
+     "season": 1,
+     "title": "转校生来了！"
+    },
+    {
+     "date": "2016-04-15",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1186824",
+     "season": 1,
+     "title": "战场教室"
+    },
+    {
+     "date": "2016-04-22",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1186825",
+     "season": 1,
+     "title": "向孤独的天空进发"
+    },
+    {
+     "date": "2016-04-29",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1189319",
+     "season": 1,
+     "title": "我该怎么办"
+    },
+    {
+     "date": "2016-05-06",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1189320",
+     "season": 1,
+     "title": "醒来的那部分"
+    },
+    {
+     "date": "2016-05-13",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1195067",
+     "season": 1,
+     "title": "命运之线的陷阱"
+    },
+    {
+     "date": "2016-05-20",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1195069",
+     "season": 1,
+     "title": "不可思议之力的陷阱"
+    },
+    {
+     "date": "2016-05-27",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1195072",
+     "season": 1,
+     "title": "真正的陷阱"
+    },
+    {
+     "date": "2016-06-03",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1195074",
+     "season": 1,
+     "title": "全部结束"
+    },
+    {
+     "date": "2016-06-10",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1195075",
+     "season": 1,
+     "title": "原来 我不曾明白"
+    },
+    {
+     "date": "2016-06-17",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1195076",
+     "season": 1,
+     "title": "告白"
+    },
+    {
+     "date": "2016-06-24",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "1195077",
+     "season": 1,
+     "title": "我，宇宙的……"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/jaCx49XCgUhkrWFsbfXoekqiXe3.png",
+     "height": 242,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/jaCx49XCgUhkrWFsbfXoekqiXe3.png",
+     "width": 784
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qOjR1RaaLRvSFoZgFVZJdstrVFo.png",
+     "height": 261,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qOjR1RaaLRvSFoZgFVZJdstrVFo.png",
+     "width": 788
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/gXV4eXVvITUT2gWhWhDuImdLV0j.png",
+     "height": 297,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/gXV4eXVvITUT2gWhWhDuImdLV0j.png",
+     "width": 788
+    }
+   ],
+   "popularity": 10.22,
+   "runtime": null,
+   "score": 6.7,
+   "seasons": [
+    {
+     "date": "2016-04-01",
+     "episode_count": 13,
+     "name": "宇宙巡警露露子",
+     "poster": "https://image.tmdb.org/t/p/w500/xtxJdyys5f6cE0HKDKQEjMuh7Ux.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 66,
+   "work": {
+    "aliases": [
+     "Uchuu Patrol Luluco",
+     "Đội tuần tra không gian Luluco"
+    ],
+    "date": "2016-04-01",
+    "english_title": "Space Patrol Luluco",
+    "external_ids": {
+     "imdb": "tt5446578",
+     "tvdb": "307323"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "宇宙パトロールルル子",
+    "overview": "住在银河指定宇宙移民地区OGIKUBO（荻洼）的露露子是一名极其普通的女子中学生——除了与她一起生活的父亲是宇宙巡警外。\n\n某天，露露子由于父亲突然被冰冻而奔向父亲上班的宇宙巡警OGIKUBO支部，被Over Justice本部长任命为宇宙巡警的队员。\n\n于是，身兼宇宙巡警队员的露露子开始了在精进学业与恋爱的同时，还必须从宇宙犯罪者手中守护OGIKUBO的忙碌生活。",
+    "poster": "https://image.tmdb.org/t/p/w342/i8lfi2JR9FYtuvJeAugK6VffxlW.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Uchuu Patrol Luluco"
+    ],
+    "source_id": "66107",
+    "title": "宇宙巡警露露子",
+    "year": 2016
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/wosCqZNuCSP7MnNRJOy665yXs4Z.jpg",
+     "height": 1685,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/wosCqZNuCSP7MnNRJOy665yXs4Z.jpg",
+     "width": 3000
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eU8JIZXLvWTzcPd6yQNlLwyF5wG.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/eU8JIZXLvWTzcPd6yQNlLwyF5wG.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/o4GMnymH0H42fpr5atpusBUmsYe.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/o4GMnymH0H42fpr5atpusBUmsYe.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nEEndgusM6x1hayZHkGargZ2FW4.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/nEEndgusM6x1hayZHkGargZ2FW4.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/5nP5TdsI089kKDPFKODvVf5fpd3.jpg",
+     "height": 1080,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/5nP5TdsI089kKDPFKODvVf5fpd3.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/bvn4kKu5BiH788pBqe8cirNZuz6.jpg",
+     "height": 1080,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/bvn4kKu5BiH788pBqe8cirNZuz6.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2016-04-02",
+     "episode": 1,
+     "key": "S00E01",
+     "provider_episode_id": "1183670",
+     "season": 0,
+     "title": "第 1 集"
+    },
+    {
+     "date": "2016-04-09",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1176922",
+     "season": 1,
+     "title": "从初遇的那一天开始， 羁绊之花便已绽放"
+    },
+    {
+     "date": "2016-04-16",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1190120",
+     "season": 1,
+     "title": "如果连这种异常事态都能简单地接受的话， 那我估计能随随便便喝下两桶钡了"
+    },
+    {
+     "date": "2016-04-23",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1190121",
+     "season": 1,
+     "title": "不管是多么狼狈的情况， 换个看法或许就能继续走下去了…对吧？"
+    },
+    {
+     "date": "2016-04-30",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1190122",
+     "season": 1,
+     "title": "难得连结在一起了， 我们深入地了解一下彼此吧"
+    },
+    {
+     "date": "2016-05-07",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1190123",
+     "season": 1,
+     "title": "集训啦！去踩鹿便便 玩枕头大战GOGO！"
+    },
+    {
+     "date": "2016-05-14",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1190124",
+     "season": 1,
+     "title": "跟你们在一起还真没有好事"
+    },
+    {
+     "date": "2016-05-21",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1190125",
+     "season": 1,
+     "title": "触及七分之一的疼痛 以及此七倍疼痛的原因的战斗"
+    },
+    {
+     "date": "2016-05-28",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1190126",
+     "season": 1,
+     "title": "快乐的时间总是短暂的呢"
+    },
+    {
+     "date": "2016-06-04",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1190127",
+     "season": 1,
+     "title": "能够万事休矣...吗"
+    },
+    {
+     "date": "2016-06-11",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1190128",
+     "season": 1,
+     "title": "喜欢的心意可能会没有任何回报"
+    },
+    {
+     "date": "2016-06-18",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1190129",
+     "season": 1,
+     "title": "必须要每件事都联系对方 互相确认对方的心情 因为 我们是朋友啊！"
+    },
+    {
+     "date": "2016-06-25",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1190130",
+     "season": 1,
+     "title": "羁绊系统扩展到世界范围内"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/qPAWbUY4asoPdim2zbdSAReDEsn.png",
+     "height": 295,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qPAWbUY4asoPdim2zbdSAReDEsn.png",
+     "width": 514
+    }
+   ],
+   "popularity": 14.63,
+   "runtime": null,
+   "score": 7.6,
+   "seasons": [
+    {
+     "date": "2016-04-09",
+     "episode_count": 12,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/cPKou2yu3tCVx1E2XP119taaVUe.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 169,
+   "work": {
+    "aliases": [
+     "羈絆者",
+     "Раноєднані"
+    ],
+    "date": "2016-04-09",
+    "english_title": "Kiznaiver",
+    "external_ids": {
+     "imdb": "tt5225712",
+     "tvdb": "305679"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "キズナイーバー",
+    "overview": "故事的舞台设定在虚构的日本都市、建立在开拓之地、城市人口锐减的洲笼市。住在那里的高中生阿形胜平，不知为何拥有了感知不到疼痛的身体。在暑假将至的某天，胜平通过谜之少女园崎 法子的指点，获悉自己已被选为了疼痛共享的系统“羁绊者”中的一员。园崎说过：“这是一个为了将充满纷争的世界，导向和平的实验。”于是，背负着彼此疼痛的少年少女们，开始了这个夏天的故事！",
+    "poster": "https://image.tmdb.org/t/p/w342/2CWwdv8rO06DUx0VKfhrGpYAAfd.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "65950",
+    "title": "羁绊者",
+    "year": 2016
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/u9wiLQNyI3FBjyNnXJka56ndG2F.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/u9wiLQNyI3FBjyNnXJka56ndG2F.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nEN58YlBIKYwPJw8F7Wxy1W6Omt.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/nEN58YlBIKYwPJw8F7Wxy1W6Omt.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ra6aGM9kmP0XRnWFg1ML2VzpM3W.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ra6aGM9kmP0XRnWFg1ML2VzpM3W.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nT3eKls8RcUoks3oqN5dMkULopB.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/nT3eKls8RcUoks3oqN5dMkULopB.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ncUeLwByCmKE10ujwVKkPp0xymT.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ncUeLwByCmKE10ujwVKkPp0xymT.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/zUnciOnmJDqh7XgiAJLzmh9tU7l.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/zUnciOnmJDqh7XgiAJLzmh9tU7l.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/20I7iWhRK5RCWjYBWRf4yGA25b6.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/20I7iWhRK5RCWjYBWRf4yGA25b6.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/oFABicdT2j0o7tAwZEI3BQyVkcu.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/oFABicdT2j0o7tAwZEI3BQyVkcu.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2017-01-09",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1250598",
+     "season": 1,
+     "title": "新的开始"
+    },
+    {
+     "date": "2017-01-16",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1257639",
+     "season": 1,
+     "title": "展凤蝶"
+    },
+    {
+     "date": "2017-01-23",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1259752",
+     "season": 1,
+     "title": "现在别阻止我"
+    },
+    {
+     "date": "2017-01-30",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1262456",
+     "season": 1,
+     "title": "日暮"
+    },
+    {
+     "date": "2017-02-05",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1265474",
+     "season": 1,
+     "title": "新月学园与白龙"
+    },
+    {
+     "date": "2017-02-12",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1266460",
+     "season": 1,
+     "title": "北极星之泉"
+    },
+    {
+     "date": "2017-02-19",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1266461",
+     "season": 1,
+     "title": "橙色潜水员"
+    },
+    {
+     "date": "2017-02-26",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1266462",
+     "season": 1,
+     "title": "沉眠梦中的苏西"
+    },
+    {
+     "date": "2017-03-05",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1266463",
+     "season": 1,
+     "title": "布莱顿贝利亡灵游记"
+    },
+    {
+     "date": "2017-03-12",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1266464",
+     "season": 1,
+     "title": "蜜蜂骚乱"
+    },
+    {
+     "date": "2017-03-19",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1266465",
+     "season": 1,
+     "title": "蓝月"
+    },
+    {
+     "date": "2017-03-26",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1266466",
+     "season": 1,
+     "title": "随心所欲"
+    },
+    {
+     "date": "2017-04-02",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "1266467",
+     "season": 1,
+     "title": "萨温节的魔法"
+    },
+    {
+     "date": "2017-04-09",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "1266468",
+     "season": 1,
+     "title": "新时代魔法"
+    },
+    {
+     "date": "2017-04-16",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "1266469",
+     "season": 1,
+     "title": "烈火夏莉奥"
+    },
+    {
+     "date": "2017-04-23",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "1266470",
+     "season": 1,
+     "title": "波赫尤拉的试炼"
+    },
+    {
+     "date": "2017-04-30",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "1266471",
+     "season": 1,
+     "title": "阿曼达·奥尼尔与圣杯"
+    },
+    {
+     "date": "2017-05-07",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "1266472",
+     "season": 1,
+     "title": "空中大战斯坦飞船"
+    },
+    {
+     "date": "2017-05-14",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "1266473",
+     "season": 1,
+     "title": "卡文迪什"
+    },
+    {
+     "date": "2017-05-21",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "1266474",
+     "season": 1,
+     "title": "知性与感性"
+    },
+    {
+     "date": "2017-05-28",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "1266475",
+     "season": 1,
+     "title": "瓦冈蒂亚"
+    },
+    {
+     "date": "2017-06-04",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "1266476",
+     "season": 1,
+     "title": "夏莉奥与库洛瓦"
+    },
+    {
+     "date": "2017-06-11",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "1266477",
+     "season": 1,
+     "title": "昨天"
+    },
+    {
+     "date": "2017-06-18",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "1266478",
+     "season": 1,
+     "title": "前往阿尔克图拉斯之路"
+    },
+    {
+     "date": "2017-06-26",
+     "episode": 25,
+     "key": "S01E25",
+     "provider_episode_id": "1332735",
+     "season": 1,
+     "title": "言叶之树"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/jw3cucsPvgutwZq2Bd604vyGZJA.png",
+     "height": 122,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/jw3cucsPvgutwZq2Bd604vyGZJA.png",
+     "width": 681
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nQ6I1Y9eDNCY2yH3Jo4v6nCG4SF.png",
+     "height": 684,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/nQ6I1Y9eDNCY2yH3Jo4v6nCG4SF.png",
+     "width": 2560
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/aRFsPTh6bK2t0hJYQoTBcdhylMs.png",
+     "height": 202,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/aRFsPTh6bK2t0hJYQoTBcdhylMs.png",
+     "width": 1275
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/A7CvlWpTBq4WsmJ4cFwxWpqeVNX.png",
+     "height": 264,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/A7CvlWpTBq4WsmJ4cFwxWpqeVNX.png",
+     "width": 1600
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/gitiIC9ax349NsHO6qSYesoTZIr.png",
+     "height": 135,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/gitiIC9ax349NsHO6qSYesoTZIr.png",
+     "width": 625
+    }
+   ],
+   "popularity": 18.76,
+   "runtime": null,
+   "score": 7.9,
+   "seasons": [
+    {
+     "date": "2017-01-09",
+     "episode_count": 25,
+     "name": "小魔女学园",
+     "poster": "https://image.tmdb.org/t/p/w500/9LIqTSnepdXCRy2tbEG9PADwH5m.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 179,
+   "work": {
+    "aliases": [
+     "Little Witch Academia",
+     "Академия на малките вещици",
+     "Академия за малките вещици",
+     "小魔女学园 (2017）",
+     "리틀위치 아카데미아",
+     "리틀 위치 아카데미아",
+     "Academia micilor vrăjitoare",
+     "Küçük Cadı Akademisi"
+    ],
+    "date": "2017-01-09",
+    "english_title": "Little Witch Academia",
+    "external_ids": {
+     "imdb": "tt6352180",
+     "tvdb": "318161"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "リトルウィッチアカデミア",
+    "overview": "自从幼年目睹夏依妮·莎莉温的魔法表演后，梦想成为魔女的亚可，进入了与莎莉温相同的传统魔女育成名门校“露娜诺娃魔法学校”。\n\n新的城镇，新的学校生活，以及新遇到的朋友。魔女学校中的扫帚飞行课程以及充满魔法气息的不可思议的授课等等，在这些只有魔女学校中才有的课程当中，亚可与洛蒂、苏西等人引发了大骚动！\n\n将露娜诺娃卷入其中，亚可成为魔女的第一步就此开始——",
+    "poster": "https://image.tmdb.org/t/p/w342/dBQiZ1laTtdd8zL9mrrWUctfm7N.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "69293",
+    "title": "小魔女学园",
+    "year": 2017
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/tKh3pc5MEjCIGV7hSJX76qi8aGA.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 5.778,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/tKh3pc5MEjCIGV7hSJX76qi8aGA.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nDLUjFPSsOqXZJwPT04HzdKXz89.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/nDLUjFPSsOqXZJwPT04HzdKXz89.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/2n7DYaqpjxD2Sx13fD2pmapLScb.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 2.278,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/2n7DYaqpjxD2Sx13fD2pmapLScb.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/gQOCiBe69fsJudIaMVxBrI8Vm8w.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/gQOCiBe69fsJudIaMVxBrI8Vm8w.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/i7XN39X7LUYvKpLLVpDE4eRA9lz.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/i7XN39X7LUYvKpLLVpDE4eRA9lz.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/1M4gGsbJTeRP5jXLojsdEMX3mBt.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/1M4gGsbJTeRP5jXLojsdEMX3mBt.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/22qDioHdPjnPBcrHtV88iyhh6n9.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/22qDioHdPjnPBcrHtV88iyhh6n9.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/vMIR7VwxDtheH2z3d8adZig9Ku2.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/vMIR7VwxDtheH2z3d8adZig9Ku2.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2018-01-06",
+     "episode": 1,
+     "key": "S00E01",
+     "provider_episode_id": "3353533",
+     "season": 0,
+     "title": "Program01：播出前特别节目"
+    },
+    {
+     "date": "2018-04-28",
+     "episode": 2,
+     "key": "S00E02",
+     "provider_episode_id": "3353529",
+     "season": 0,
+     "title": "Program02：前半段回顾特辑"
+    },
+    {
+     "date": "2018-06-02",
+     "episode": 3,
+     "key": "S00E03",
+     "provider_episode_id": "3353531",
+     "season": 0,
+     "title": "Program03：幕后特番"
+    },
+    {
+     "date": "2018-06-09",
+     "episode": 4,
+     "key": "S00E04",
+     "provider_episode_id": "3452361",
+     "season": 0,
+     "title": "幕后创作访谈（Creator's Voice）"
+    },
+    {
+     "date": "2018-06-16",
+     "episode": 5,
+     "key": "S00E05",
+     "provider_episode_id": "3452362",
+     "season": 0,
+     "title": "制作纪录片（Making Documentary）"
+    },
+    {
+     "date": "2018-01-13",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1415192",
+     "season": 1,
+     "title": "「孤身与一人」"
+    },
+    {
+     "date": "2018-01-20",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1421607",
+     "season": 1,
+     "title": "「名为连接之事」"
+    },
+    {
+     "date": "2018-01-27",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1421606",
+     "season": 1,
+     "title": "「战斗人偶」"
+    },
+    {
+     "date": "2018-02-03",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1427994",
+     "season": 1,
+     "title": "「振翅」"
+    },
+    {
+     "date": "2018-02-09",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1431142",
+     "season": 1,
+     "title": "「你的尖刺，我的印记」"
+    },
+    {
+     "date": "2018-02-16",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1434287",
+     "season": 1,
+     "title": "「DARLING in the FRANX」"
+    },
+    {
+     "date": "2018-02-23",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1434288",
+     "season": 1,
+     "title": "「流星之延停」"
+    },
+    {
+     "date": "2018-03-02",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1434289",
+     "season": 1,
+     "title": "「男孩子×女孩子」"
+    },
+    {
+     "date": "2018-03-09",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1434290",
+     "season": 1,
+     "title": "「三角·炸弹」"
+    },
+    {
+     "date": "2018-03-16",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1455996",
+     "season": 1,
+     "title": "「永恒之城」"
+    },
+    {
+     "date": "2018-03-23",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1455997",
+     "season": 1,
+     "title": "「搭档交换」"
+    },
+    {
+     "date": "2018-03-30",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1459879",
+     "season": 1,
+     "title": "「花园初始的庭院」"
+    },
+    {
+     "date": "2018-04-06",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "1459880",
+     "season": 1,
+     "title": "「魔物与王子」"
+    },
+    {
+     "date": "2018-04-14",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "1459881",
+     "season": 1,
+     "title": "「罪人与告白」"
+    },
+    {
+     "date": "2018-04-20",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "1459882",
+     "season": 1,
+     "title": "「比翼鸟」"
+    },
+    {
+     "date": "2018-04-27",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "1459883",
+     "season": 1,
+     "title": "「我们的每一天」"
+    },
+    {
+     "date": "2018-05-11",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "1479192",
+     "season": 1,
+     "title": "「乐园」"
+    },
+    {
+     "date": "2018-05-18",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "1479193",
+     "season": 1,
+     "title": "「樱花盛开之时」"
+    },
+    {
+     "date": "2018-05-25",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "1479194",
+     "season": 1,
+     "title": "「无法成为人的人们」"
+    },
+    {
+     "date": "2018-06-08",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "1479195",
+     "season": 1,
+     "title": "「新世界」"
+    },
+    {
+     "date": "2018-06-15",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "1479196",
+     "season": 1,
+     "title": "「为了最爱的你」"
+    },
+    {
+     "date": "2018-06-22",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "1479198",
+     "season": 1,
+     "title": "「观星者」"
+    },
+    {
+     "date": "2018-06-29",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "1479199",
+     "season": 1,
+     "title": "「DARLING in the FRANXX」"
+    },
+    {
+     "date": "2018-07-06",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "1479200",
+     "season": 1,
+     "title": "「别离开我」"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/fcNXVxPUJqwuJ68LztOiuIuMU9b.png",
+     "height": 124,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/fcNXVxPUJqwuJ68LztOiuIuMU9b.png",
+     "width": 490
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/f7f3HxjglduwLOpPNbEWfmGKgfK.png",
+     "height": 283,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/f7f3HxjglduwLOpPNbEWfmGKgfK.png",
+     "width": 907
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/2o8tGlJg6xjBRLyigXlzbQPBxWK.png",
+     "height": 172,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/2o8tGlJg6xjBRLyigXlzbQPBxWK.png",
+     "width": 541
+    }
+   ],
+   "popularity": 29.59,
+   "runtime": null,
+   "score": 8.5,
+   "seasons": [
+    {
+     "date": "2018-01-13",
+     "episode_count": 24,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/eQG4HfuNCxF4ngPjGENv8zhflKw.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 1965,
+   "work": {
+    "aliases": [
+     "比翼之吻",
+     "国家队",
+     "情迷弗兰克斯",
+     "DARLING in the FRANXX",
+     "Darling in the Franxx",
+     "МИЛЫЙ ВО ФРАНКCЕ",
+     "Любимый во Франксе",
+     "親愛的弗蘭克斯",
+     "Darling in the FranXX",
+     "DariFura"
+    ],
+    "date": "2018-01-13",
+    "english_title": "DARLING in the FRANXX",
+    "external_ids": {
+     "imdb": "tt7865090",
+     "tvdb": "337017"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ダーリン・イン・ザ・フランキス",
+    "overview": "他们拥有梦想。总有一天，飞向广阔天空的梦想。知晓被玻璃遮盖的这片天空有多么遥远。遥远的未来，人类在荒废的大地上建设了移动要塞都市“种植园”，并讴歌着文明。在那当中建造的驾驶员居住设施“米斯特汀”，通称“鸟笼”。孩子们就住在那里，对外面的世界一无所知，对自由的天空一无所知。他们被告知的使命，只有战斗而已。敌人是一切都被谜团覆盖的巨大生命体“叫龙”。为了对抗尚未见过的敌人，孩子们乘上被称为“FRANXX”的机器人。他们坚信，乘坐其中，就是对自己存在的证明。有一位曾被称作神童的少年，代号016，名字是广。但他现在却跌落谷底，是不被人需要的存在。如果没有乘上FRANXX，就如同不存在一样。在这样的广面前，某天，一位被称作02的神秘少女出现了。她的额头，长着两根艳丽的角。“——找到了哦，我的DARLING”",
+    "poster": "https://image.tmdb.org/t/p/w342/wwk3zyeXdyCx68oJ7ncjDkLNkU9.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Darling in the Franxx"
+    ],
+    "source_id": "76121",
+    "title": "DARLING in the FRANXX",
+    "year": 2018
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/daqQkmsrwwO3W8RV5hsmMaGU0bx.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 6.722,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/daqQkmsrwwO3W8RV5hsmMaGU0bx.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/2bdlbDJSldIQPCQHbOTcGl1uwgF.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/2bdlbDJSldIQPCQHbOTcGl1uwgF.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/4vaDCVSvBgE2qOePi9etbQY4wQ8.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.542,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/4vaDCVSvBgE2qOePi9etbQY4wQ8.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/bs6Hd0ktNDMjS09VOJia2mAt8ik.jpg",
+     "height": 810,
+     "language": "",
+     "region": "",
+     "score": 1.066,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/bs6Hd0ktNDMjS09VOJia2mAt8ik.jpg",
+     "width": 1440
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/odiUKFnP2jTOOgydsAyjT59qbah.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/odiUKFnP2jTOOgydsAyjT59qbah.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/e4vOLrX9cNpZTF4Urm8ka31u8qf.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/e4vOLrX9cNpZTF4Urm8ka31u8qf.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/7g40vSoo6WRlHfcRNwkYsZvSX1u.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7g40vSoo6WRlHfcRNwkYsZvSX1u.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/zEQM65HQO9gcQUXyjCWDHgrJgSY.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/zEQM65HQO9gcQUXyjCWDHgrJgSY.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2018-10-07",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1587206",
+     "season": 1,
+     "title": "觉・醒"
+    },
+    {
+     "date": "2018-10-14",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "1591490",
+     "season": 1,
+     "title": "修・复"
+    },
+    {
+     "date": "2018-10-21",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "1591494",
+     "season": 1,
+     "title": "败・北"
+    },
+    {
+     "date": "2018-10-28",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "1591495",
+     "season": 1,
+     "title": "疑・心"
+    },
+    {
+     "date": "2018-11-04",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "1604854",
+     "season": 1,
+     "title": "挑・衅"
+    },
+    {
+     "date": "2018-11-11",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "1604855",
+     "season": 1,
+     "title": "接・触"
+    },
+    {
+     "date": "2018-11-18",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "1604856",
+     "season": 1,
+     "title": "策・略"
+    },
+    {
+     "date": "2018-11-25",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "1604857",
+     "season": 1,
+     "title": "对・立"
+    },
+    {
+     "date": "2018-12-02",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "1604858",
+     "season": 1,
+     "title": "梦・想"
+    },
+    {
+     "date": "2018-12-09",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "1604859",
+     "season": 1,
+     "title": "崩・坏"
+    },
+    {
+     "date": "2018-12-16",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "1604860",
+     "season": 1,
+     "title": "决・战"
+    },
+    {
+     "date": "2018-12-23",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "1604861",
+     "season": 1,
+     "title": "觉醒"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/l0IEzv3ptNLPv5VOYKgIrOsYUtP.png",
+     "height": 55,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/l0IEzv3ptNLPv5VOYKgIrOsYUtP.png",
+     "width": 321
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/kTFnu1Doza7bauvxN5mFXwRuNaQ.png",
+     "height": 55,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/kTFnu1Doza7bauvxN5mFXwRuNaQ.png",
+     "width": 321
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/fAiekyWCWVBQsuRga3yTayXykqB.png",
+     "height": 138,
+     "language": "en",
+     "region": "US",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/fAiekyWCWVBQsuRga3yTayXykqB.png",
+     "width": 786
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/wFwzsk68X7V0nUqDCWgTv592lmf.png",
+     "height": 145,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/wFwzsk68X7V0nUqDCWgTv592lmf.png",
+     "width": 791
+    }
+   ],
+   "popularity": 29.98,
+   "runtime": null,
+   "score": 7.3,
+   "seasons": [
+    {
+     "date": "2018-10-07",
+     "episode_count": 12,
+     "name": "SSSS.古立特",
+     "poster": "https://image.tmdb.org/t/p/w500/4l9EA3CCn9BQi95Rj2xlj5PSZB.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 100,
+   "work": {
+    "aliases": [
+     "SSSS 古立特",
+     "电光超人古立特",
+     "SSSS.グリッドマン",
+     "SSSS.GRIDMɅN",
+     "SSSS.그리드맨",
+     "Ґрідмен",
+     "SSSS.Ґрідмен",
+     "Special Signature to Save a Soul GRIDMAN"
+    ],
+    "date": "2018-10-07",
+    "english_title": "Special Signature to Save a Soul GRIDMAN",
+    "external_ids": {
+     "imdb": "tt8747928",
+     "tvdb": "349418"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "SSSS.GRIDMAN",
+    "overview": "住在杜鹃台的高中一年级生响裕太，某天醒来之时发现自己丧失记忆，之后裕太与老旧电脑所放映的“Hyper Agent・古立特”相遇了。古立特在谈到其使命时，裕太则是开始寻找这个词的意义与记忆。即使对突然的事情感到困惑，但同班的内海将、宝多六花和新条茜等人仍在帮助裕太。这安稳的日子，却因突然出现的怪兽而遭到践踏……",
+    "poster": "https://image.tmdb.org/t/p/w342/mV3AOQptdjJDPhmnZN0rUBtutlt.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "SSSS.グリッドマン",
+     "SSSS.GRIDMɅN"
+    ],
+    "source_id": "82895",
+    "title": "SSSS.古立特",
+    "year": 2018
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/f2KgbKxSgOUfHxH434pfpzWC0N1.jpg",
+     "height": 2052,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/f2KgbKxSgOUfHxH434pfpzWC0N1.jpg",
+     "width": 3648
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/kHLwXs6d9R54xhK7VA9BY4ljdXR.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.278,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/kHLwXs6d9R54xhK7VA9BY4ljdXR.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eAWuDbZAYQY0PM0hL7zoO3aoF3T.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.066,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/eAWuDbZAYQY0PM0hL7zoO3aoF3T.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/mctv0DMJcXPOJHPfhaMRJAAHIBM.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/mctv0DMJcXPOJHPfhaMRJAAHIBM.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/6mRX3NT4fuccOsULB6g6hYbCIPz.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/6mRX3NT4fuccOsULB6g6hYbCIPz.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eHZ4fCPz5MUXcdUVAANqco54tIE.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/eHZ4fCPz5MUXcdUVAANqco54tIE.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/6szqKVnm13MGZOOZaJQWHg0RE4K.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.5,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/6szqKVnm13MGZOOZaJQWHg0RE4K.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/3Ft93ygtgesrE1UnHjd7MdXNODy.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/3Ft93ygtgesrE1UnHjd7MdXNODy.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2019-05-24",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "553600",
+     "season": null,
+     "title": "普罗米亚"
+    }
+   ],
+   "form": "Movie",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/5SJkvTHM5o4fi3Hui1A1CvAhxg3.png",
+     "height": 1194,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/5SJkvTHM5o4fi3Hui1A1CvAhxg3.png",
+     "width": 2885
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nB9uyqsonLaxalrrbmpLlP9AdZk.png",
+     "height": 620,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/nB9uyqsonLaxalrrbmpLlP9AdZk.png",
+     "width": 1488
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/5KurpGwJGN1Wb6iKJ9bH1Pb4SLN.png",
+     "height": 524,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/5KurpGwJGN1Wb6iKJ9bH1Pb4SLN.png",
+     "width": 1272
+    }
+   ],
+   "popularity": 3.3,
+   "runtime": 111,
+   "score": 7.1,
+   "seasons": [],
+   "votes": 344,
+   "work": {
+    "aliases": [
+     "Puromea",
+     "Promare"
+    ],
+    "date": "2019-05-24",
+    "english_title": "Promare",
+    "external_ids": {
+     "imdb": "tt9116358"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "プロメア",
+    "overview": "世界大炎上——引起半个世界被烧毁这种未曾有的事态是由于突然变异而诞生的能够操纵火焰的人种〈Burnish〉。  在那之后过了30年，〈Burnish〉中一部分具有攻击性的人们以〈Mad Burnish〉之名，再次袭击世界。  为了熄灭〈Mad Burnish〉引起的火灾，自治共和国Proma Police的司政官Kray Foresight组建了针对Burnish的高机动急救消防队〈Burning Rescue〉。  在高层大楼的大火灾中，持有灭火之魂的新人队员Galo Thymos，和〈Mad Burnish〉的领袖，正受到通缉的炎上恐怖分子Lio Fotia相遇，并发生激烈的碰撞。Galo成功逮捕了Lio，其功绩得到了Kray的认可——对Galo来说，Kray是他小时候的救命恩人，憧憬的英雄——Galo因此高兴不已。  但是，Lio和〈Mad Burnish〉的干部Gueira、Reis带着一同被捉住的〈Burnish〉逃走了。紧追其后的Lio最后来到了他们的基地，在那里看到的是为了生存而拼命的〈Burnish〉们的身姿。并且，Lio告诉Galo围绕着〈Burnish〉的冲击性事实。  到底什么才是正确——  就在这时，Galo他们知道了波及全球、正在实行中的“某个计划”的存在——",
+    "poster": "https://image.tmdb.org/t/p/w342/fHHPvzKXdr7DuTj0P9HY9qUkEac.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Puromea"
+    ],
+    "source_id": "553600",
+    "title": "普罗米亚",
+    "year": 2019
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/f9Jyyan5eQZJHUzxx63jBGFmgXG.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/f9Jyyan5eQZJHUzxx63jBGFmgXG.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/wO3NH9PmEBhHwjbDK4EmxGCboeI.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/wO3NH9PmEBhHwjbDK4EmxGCboeI.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/tI9RxwRobHbULAjqVkcvzL5WoVz.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/tI9RxwRobHbULAjqVkcvzL5WoVz.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/dAoiYYOzZPEFhR68rXMxRqSnT5u.jpg",
+     "height": 1072,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/dAoiYYOzZPEFhR68rXMxRqSnT5u.jpg",
+     "width": 1912
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qnIBNcE2c4IPvjuhauaRomKcHq8.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/qnIBNcE2c4IPvjuhauaRomKcHq8.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/v49NGVeWJGgaPlSdQbWtEcWl7sG.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/v49NGVeWJGgaPlSdQbWtEcWl7sG.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/oE7PMm18saGgKpIIWioEoy85aOq.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/oE7PMm18saGgKpIIWioEoy85aOq.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/unbe6u5xLpCnoTM0s9hcuKx7BU7.jpg",
+     "height": 2160,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/unbe6u5xLpCnoTM0s9hcuKx7BU7.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2019-05-24",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "629014",
+     "season": null,
+     "title": "普罗米亚：加洛篇"
+    }
+   ],
+   "form": "OVA",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/j93z38WpEPOdbpi0HIFQLrNBpXn.png",
+     "height": 620,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/j93z38WpEPOdbpi0HIFQLrNBpXn.png",
+     "width": 1088
+    }
+   ],
+   "popularity": 1.13,
+   "runtime": 11,
+   "score": 7.3,
+   "seasons": [],
+   "votes": 28,
+   "work": {
+    "aliases": [
+     "Promare Side: Galo",
+     "Promare: Galo-hen",
+     "プロメア SIDE ガロ"
+    ],
+    "date": "2019-05-24",
+    "english_title": "Promare / Side: Galo",
+    "external_ids": {
+     "imdb": "tt11803614"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "プロメア ガロ編",
+    "overview": "讲述普罗米亚本篇一天之前故事的前日谈。",
+    "poster": "https://image.tmdb.org/t/p/w342/bAlPJjI1COf97J8EfToYGsFgqFc.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Promare: Galo-hen",
+     "プロメア SIDE ガロ"
+    ],
+    "source_id": "629014",
+    "title": "普罗米亚：加洛篇",
+    "year": 2019
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/s5iVLw37fte4qrfYH0fwvreapaI.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/s5iVLw37fte4qrfYH0fwvreapaI.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/hol6WslFvNdYHLjiyDGj85WtFt4.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/hol6WslFvNdYHLjiyDGj85WtFt4.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xpQALbQ8eiQQ5C7MOPCpqMxSWEc.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/xpQALbQ8eiQQ5C7MOPCpqMxSWEc.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/pJKhz2F07Z6CtqTmwnGQS3jYlcr.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/pJKhz2F07Z6CtqTmwnGQS3jYlcr.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/waZ87QxGfgbXJeqPhjjSLVQHbW2.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/waZ87QxGfgbXJeqPhjjSLVQHbW2.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2019-05-24",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "631193",
+     "season": null,
+     "title": "普罗米亚：里欧篇"
+    }
+   ],
+   "form": "OVA",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/vMUCfQdK0cSh96tKVIHX0oR2UA2.png",
+     "height": 620,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/vMUCfQdK0cSh96tKVIHX0oR2UA2.png",
+     "width": 1084
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/edbGpsJdkOPncmB91hfv2kxtU1v.png",
+     "height": 290,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/edbGpsJdkOPncmB91hfv2kxtU1v.png",
+     "width": 440
+    }
+   ],
+   "popularity": 1.54,
+   "runtime": 10,
+   "score": 6.8,
+   "seasons": [],
+   "votes": 28,
+   "work": {
+    "aliases": [
+     "Promare Side: Lio",
+     "Promare: Lio-hen",
+     "プロメア SIDE リオ",
+     "Promare / Side: Lio"
+    ],
+    "date": "2019-05-24",
+    "english_title": "Promare / Side: Lio",
+    "external_ids": {
+     "imdb": "tt11803654"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "プロメア リオ編",
+    "overview": "讲述普罗米亚本篇一天之前故事的前日谈。",
+    "poster": "https://image.tmdb.org/t/p/w342/3VXKsnZmn3VJ9DB8wHSG1qZLUcH.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Promare: Lio-hen",
+     "プロメア SIDE リオ"
+    ],
+    "source_id": "631193",
+    "title": "普罗米亚：里欧篇",
+    "year": 2019
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/45bPhpF6dsONWpzCchS674w87PH.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/45bPhpF6dsONWpzCchS674w87PH.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/pI8o8WUZAdwtV1E97hG63UcKhwG.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.958,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/pI8o8WUZAdwtV1E97hG63UcKhwG.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/hn02iWxtsEps9MUBzVrvYpFf9xw.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/hn02iWxtsEps9MUBzVrvYpFf9xw.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/7lkiBFcVMcrY7fXdUosuphUQvoJ.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7lkiBFcVMcrY7fXdUosuphUQvoJ.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/vO3qKtAOC0JwVnPDwWy0NYVwb3l.jpg",
+     "height": 1080,
+     "language": "en",
+     "region": "US",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/vO3qKtAOC0JwVnPDwWy0NYVwb3l.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qpIKUa9EU7D97sq1fRHqmi9XIcy.jpg",
+     "height": 1124,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/qpIKUa9EU7D97sq1fRHqmi9XIcy.jpg",
+     "width": 2000
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/k2TnkUYvTWxYEUM4QseLirAnI7x.jpg",
+     "height": 1080,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/k2TnkUYvTWxYEUM4QseLirAnI7x.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2020-04-09",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "1895769",
+     "season": 1,
+     "title": "逃跑的狸兽人"
+    },
+    {
+     "date": "2020-04-16",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "2197112",
+     "season": 1,
+     "title": "狡兔镇"
+    },
+    {
+     "date": "2020-04-23",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "2197113",
+     "season": 1,
+     "title": "犀牛兽人的悲哀"
+    },
+    {
+     "date": "2020-04-30",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "2197114",
+     "season": 1,
+     "title": "海豚兽人的幻想"
+    },
+    {
+     "date": "2020-05-07",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "2197115",
+     "season": 1,
+     "title": "贪婪的猛熊队"
+    },
+    {
+     "date": "2020-05-14",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "2197116",
+     "season": 1,
+     "title": "狐狸的胜利"
+    },
+    {
+     "date": "2020-05-21",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "2197117",
+     "season": 1,
+     "title": "逍遥的信天翁"
+    },
+    {
+     "date": "2020-05-28",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "2197118",
+     "season": 1,
+     "title": "裸鼹鼠兽人的陈述"
+    },
+    {
+     "date": "2020-06-04",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "2197119",
+     "season": 1,
+     "title": "人类替罪羊"
+    },
+    {
+     "date": "2020-06-11",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "2197120",
+     "season": 1,
+     "title": "狂暴的狼"
+    },
+    {
+     "date": "2020-06-18",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "2197121",
+     "season": 1,
+     "title": "兽人的盛会"
+    },
+    {
+     "date": "2020-06-25",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "2197122",
+     "season": 1,
+     "title": "兽人之城"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/5qWDmqbvZ8oCdrJtCH3usOn5Vjj.png",
+     "height": 229,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/5qWDmqbvZ8oCdrJtCH3usOn5Vjj.png",
+     "width": 494
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/AvqKXLszQliuWYffFVttUzgbsM8.png",
+     "height": 736,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/AvqKXLszQliuWYffFVttUzgbsM8.png",
+     "width": 2000
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xKXlGQxBKb4ueLWrcEGwrkT3nUE.png",
+     "height": 602,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/xKXlGQxBKb4ueLWrcEGwrkT3nUE.png",
+     "width": 1600
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/6VGeePP9I2EANEKTTipbip8J7zV.png",
+     "height": 219,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/6VGeePP9I2EANEKTTipbip8J7zV.png",
+     "width": 542
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/a1QfvxcMLEDnDZOFCqNQGgIscfV.png",
+     "height": 243,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/a1QfvxcMLEDnDZOFCqNQGgIscfV.png",
+     "width": 621
+    }
+   ],
+   "popularity": 22.63,
+   "runtime": null,
+   "score": 8.1,
+   "seasons": [
+    {
+     "date": "2020-04-09",
+     "episode_count": 12,
+     "name": "动物新世代",
+     "poster": "https://image.tmdb.org/t/p/w500/zGs540bUuJaG2E7r6eIAcyhDt2U.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 453,
+   "work": {
+    "aliases": [
+     "BNA全新动物",
+     "Brand New Animal",
+     "ビー・エヌ・エー",
+     "BNA",
+     "브랜드 뉴 애니멀",
+     "BNA(비엔에이)",
+     "BNA: Абсолютно новий звір",
+     "АНЗ: Абсолютно новий звір",
+     "АНЗ",
+     "BNA: Brand New Animal"
+    ],
+    "date": "2020-04-09",
+    "english_title": "BNA",
+    "external_ids": {
+     "imdb": "tt12013558",
+     "tvdb": "366460"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "BNA ビー・エヌ・エー",
+    "overview": "21世纪，一直以来隐藏在历史暗处的兽人们的存在开始为人所知。曾是普通人类的影森满，某天突然变成了狸兽人。她为了逃避人类而前往的兽人特区“动物都市”，是十年前兽人为了像兽人一样活着而建造的兽人专属的城镇。满在那里与厌恶人类的狼兽人·大神士郎相遇，并和他一起行动。在此期间，她学习到自己在人类世界所不知道的“兽人们”的烦恼、生活以及喜悦。满为何会变成兽人呢？就在追寻谜底的过程中，她自身也被卷入了意想不到的巨大事件当中。",
+    "poster": "https://image.tmdb.org/t/p/w342/wraqQWbJNA8IZYhKwypHkYu8XEI.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "ビー・エヌ・エー"
+    ],
+    "source_id": "92592",
+    "title": "动物新世代",
+    "year": 2020
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/etA0YB6g0ww63Wu1DyWl2ppMpQI.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 8.77,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/etA0YB6g0ww63Wu1DyWl2ppMpQI.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/mTdEzrsxdZNEAg76lAyzmREQ5Ah.jpg",
+     "height": 1125,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/mTdEzrsxdZNEAg76lAyzmREQ5Ah.jpg",
+     "width": 2000
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nSZ6V5DRG2WnLCl0hdpshK7f0V4.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/nSZ6V5DRG2WnLCl0hdpshK7f0V4.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/npAm8252uJdzCV8ssNKqcMu2dhD.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.958,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/npAm8252uJdzCV8ssNKqcMu2dhD.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/beSjJ4L3KMKTK0WZpu6kXNPNyvc.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/beSjJ4L3KMKTK0WZpu6kXNPNyvc.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/r8MVvQeu1wxsybUeGrLntazOffP.jpg",
+     "height": 1080,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/r8MVvQeu1wxsybUeGrLntazOffP.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2021-04-02",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "2015336",
+     "season": 1,
+     "title": "怪兽操控者，是什么？"
+    },
+    {
+     "date": "2021-04-09",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "2844871",
+     "season": 1,
+     "title": "战斗的理由，是什么？"
+    },
+    {
+     "date": "2021-04-16",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "2844872",
+     "season": 1,
+     "title": "叛徒，是什么？"
+    },
+    {
+     "date": "2021-04-23",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "2844873",
+     "season": 1,
+     "title": "这内心的悸动，是什么？"
+    },
+    {
+     "date": "2021-04-30",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "2844963",
+     "season": 1,
+     "title": "像情侣一样，是什么？"
+    },
+    {
+     "date": "2021-05-07",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "2844964",
+     "season": 1,
+     "title": "这份伤感，是什么？"
+    },
+    {
+     "date": "2021-05-14",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "2844965",
+     "season": 1,
+     "title": "聚在一起的意义，是什么？"
+    },
+    {
+     "date": "2021-05-21",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "2844966",
+     "season": 1,
+     "title": "动摇的心情，是什么？"
+    },
+    {
+     "date": "2021-05-28",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "2844967",
+     "season": 1,
+     "title": "交叠的心意，是什么？"
+    },
+    {
+     "date": "2021-06-04",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "2844968",
+     "season": 1,
+     "title": "留在心中的记忆，是什么？"
+    },
+    {
+     "date": "2021-06-11",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "2844969",
+     "season": 1,
+     "title": "无法实现的愿望，是什么？"
+    },
+    {
+     "date": "2021-06-18",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "2844970",
+     "season": 1,
+     "title": "受托之物，是什么？"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/y1uFSAwiVJ9P4G1eS7rmzx81DZp.png",
+     "height": 1177,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/y1uFSAwiVJ9P4G1eS7rmzx81DZp.png",
+     "width": 3657
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/khjq8WLx37fXaIwQjNTUuKri0wt.png",
+     "height": 183,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/khjq8WLx37fXaIwQjNTUuKri0wt.png",
+     "width": 477
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/mklFBTH3tJJxkb8kSlvYPorc0S2.png",
+     "height": 29,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/mklFBTH3tJJxkb8kSlvYPorc0S2.png",
+     "width": 155
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/mZNEwf5LKUp0Tdg1oc3e4Jk3bBo.png",
+     "height": 29,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/mZNEwf5LKUp0Tdg1oc3e4Jk3bBo.png",
+     "width": 155
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/crxA84SPLLxloKqWdnGThtNVfJt.png",
+     "height": 110,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/crxA84SPLLxloKqWdnGThtNVfJt.png",
+     "width": 788
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/l4fk02UxGO24spEjQBpJLYlMwpJ.png",
+     "height": 107,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/l4fk02UxGO24spEjQBpJLYlMwpJ.png",
+     "width": 785
+    }
+   ],
+   "popularity": 21.57,
+   "runtime": null,
+   "score": 7.3,
+   "seasons": [
+    {
+     "date": "2021-04-02",
+     "episode_count": 12,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/nxysJpFUiDWncDnBsTwH1QNUUuV.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 71,
+   "work": {
+    "aliases": [
+     "SSSS.戴拿赛诺",
+     "SSSS.戴纳泽昂",
+     "SSSS.DYNɅZENON",
+     "SSSS.다이나제논",
+     "SSSS.DYNAZENON",
+     "Scarred Souls Shine like Stars DYNAZENON"
+    ],
+    "date": "2021-04-02",
+    "english_title": "SSSS.DYNAZENON",
+    "external_ids": {
+     "imdb": "tt11443824",
+     "tvdb": "392925"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "SSSS.DYNAZENON",
+    "overview": "不如归台高中一年生的麻中蓬，在某日回家的路上，与自称「怪兽操纵者」的谜之男子失马相遇。突然出现的怪兽以及巨型机器人戴拿赛诺。在那里的南梦芽、山中历、飞鸟川千濑也共同被卷入战斗中。",
+    "poster": "https://image.tmdb.org/t/p/w342/t87HAGrAGY0AdJAcD06CxyuSaqe.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "SSSS.DYNɅZENON"
+    ],
+    "source_id": "96451",
+    "title": "SSSS.电光机王",
+    "year": 2021
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/m2QTmJhe36uKrkQjC1MsNV7Dcqp.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 10.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/m2QTmJhe36uKrkQjC1MsNV7Dcqp.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/aWJNpo7VybuAyuD4RG3mXhFgdDB.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 7.19,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/aWJNpo7VybuAyuD4RG3mXhFgdDB.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/7Q0diljpwSnUuHfxrZmexxztrEZ.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 6.312,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7Q0diljpwSnUuHfxrZmexxztrEZ.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/285SD5D2xE2x0W96dYHyRNF2YNK.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 5.786,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/285SD5D2xE2x0W96dYHyRNF2YNK.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/quKl9NIwGeDqQApXqpaB0t791ob.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/quKl9NIwGeDqQApXqpaB0t791ob.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/3ne6YeoDPDfVyZF9jgM2CCVyM4D.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/3ne6YeoDPDfVyZF9jgM2CCVyM4D.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qEEpOksXMHkzMpuFz5CjphZSBPa.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/qEEpOksXMHkzMpuFz5CjphZSBPa.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/4FuSkhgdlEaUJBGJYwFdgBu5vk.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.542,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/4FuSkhgdlEaUJBGJYwFdgBu5vk.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2021-09-22",
+     "episode": 1,
+     "key": "S00E01",
+     "provider_episode_id": "4798215",
+     "season": 0,
+     "title": "第 1 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 2,
+     "key": "S00E02",
+     "provider_episode_id": "4798241",
+     "season": 0,
+     "title": "第 2 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 3,
+     "key": "S00E03",
+     "provider_episode_id": "4798242",
+     "season": 0,
+     "title": "第 3 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 4,
+     "key": "S00E04",
+     "provider_episode_id": "4798243",
+     "season": 0,
+     "title": "第 4 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 5,
+     "key": "S00E05",
+     "provider_episode_id": "4798244",
+     "season": 0,
+     "title": "第 5 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 6,
+     "key": "S00E06",
+     "provider_episode_id": "4798245",
+     "season": 0,
+     "title": "第 6 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 7,
+     "key": "S00E07",
+     "provider_episode_id": "4798246",
+     "season": 0,
+     "title": "第 7 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 8,
+     "key": "S00E08",
+     "provider_episode_id": "4798247",
+     "season": 0,
+     "title": "第 8 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 9,
+     "key": "S00E09",
+     "provider_episode_id": "4798248",
+     "season": 0,
+     "title": "第 9 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 10,
+     "key": "S00E10",
+     "provider_episode_id": "4798249",
+     "season": 0,
+     "title": "第 10 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 11,
+     "key": "S00E11",
+     "provider_episode_id": "4828148",
+     "season": 0,
+     "title": "第 11 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 12,
+     "key": "S00E12",
+     "provider_episode_id": "4828149",
+     "season": 0,
+     "title": "第 12 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 13,
+     "key": "S00E13",
+     "provider_episode_id": "4828152",
+     "season": 0,
+     "title": "第 13 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 14,
+     "key": "S00E14",
+     "provider_episode_id": "4828155",
+     "season": 0,
+     "title": "第 14 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 15,
+     "key": "S00E15",
+     "provider_episode_id": "4828157",
+     "season": 0,
+     "title": "第 15 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 16,
+     "key": "S00E16",
+     "provider_episode_id": "4828159",
+     "season": 0,
+     "title": "第 16 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 17,
+     "key": "S00E17",
+     "provider_episode_id": "4828162",
+     "season": 0,
+     "title": "第 17 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 18,
+     "key": "S00E18",
+     "provider_episode_id": "4828164",
+     "season": 0,
+     "title": "第 18 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 19,
+     "key": "S00E19",
+     "provider_episode_id": "4828167",
+     "season": 0,
+     "title": "第 19 集"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 20,
+     "key": "S00E20",
+     "provider_episode_id": "4828170",
+     "season": 0,
+     "title": "第 20 集"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "2553139",
+     "season": 1,
+     "title": "决斗"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "3054370",
+     "season": 1,
+     "title": "塔图因狂想曲"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "3054371",
+     "season": 1,
+     "title": "双生"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "3054373",
+     "season": 1,
+     "title": "山村的新娘"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "3054376",
+     "season": 1,
+     "title": "第九绝地"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "3054375",
+     "season": 1,
+     "title": "T0-B1"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "3054372",
+     "season": 1,
+     "title": "老人"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "3054369",
+     "season": 1,
+     "title": "阿落与阿蝶"
+    },
+    {
+     "date": "2021-09-22",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "3054374",
+     "season": 1,
+     "title": "赤雾"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 1,
+     "key": "S02E01",
+     "provider_episode_id": "4208714",
+     "season": 2,
+     "title": "西斯"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 2,
+     "key": "S02E02",
+     "provider_episode_id": "4208729",
+     "season": 2,
+     "title": "哀嚎山"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 3,
+     "key": "S02E03",
+     "provider_episode_id": "4208733",
+     "season": 2,
+     "title": "星辰中"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 4,
+     "key": "S02E04",
+     "provider_episode_id": "4208739",
+     "season": 2,
+     "title": "我是你母亲"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 5,
+     "key": "S02E05",
+     "provider_episode_id": "4208741",
+     "season": 2,
+     "title": "黑暗之头旅程"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 6,
+     "key": "S02E06",
+     "provider_episode_id": "4208743",
+     "season": 2,
+     "title": "间谍舞者"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 7,
+     "key": "S02E07",
+     "provider_episode_id": "4208746",
+     "season": 2,
+     "title": "戈拉克土匪"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 8,
+     "key": "S02E08",
+     "provider_episode_id": "4208748",
+     "season": 2,
+     "title": "深坑"
+    },
+    {
+     "date": "2023-05-04",
+     "episode": 9,
+     "key": "S02E09",
+     "provider_episode_id": "4208751",
+     "season": 2,
+     "title": "阿乌之歌"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 1,
+     "key": "S03E01",
+     "provider_episode_id": "6145136",
+     "season": 3,
+     "title": "决斗：复仇"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 2,
+     "key": "S03E02",
+     "provider_episode_id": "6145140",
+     "season": 3,
+     "title": "四翼之歌"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 3,
+     "key": "S03E03",
+     "provider_episode_id": "6145138",
+     "season": 3,
+     "title": "第九绝地：希望之子"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 4,
+     "key": "S03E04",
+     "provider_episode_id": "6145143",
+     "season": 3,
+     "title": "赏金猎人"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 5,
+     "key": "S03E05",
+     "provider_episode_id": "6145139",
+     "season": 3,
+     "title": "裕子的宝藏"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 6,
+     "key": "S03E06",
+     "provider_episode_id": "6145137",
+     "season": 3,
+     "title": "迷失者"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 7,
+     "key": "S03E07",
+     "provider_episode_id": "6145142",
+     "season": 3,
+     "title": "走私者"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 8,
+     "key": "S03E08",
+     "provider_episode_id": "6145141",
+     "season": 3,
+     "title": "天堂之鸟"
+    },
+    {
+     "date": "2025-10-29",
+     "episode": 9,
+     "key": "S03E09",
+     "provider_episode_id": "6145144",
+     "season": 3,
+     "title": "黑"
+    }
+   ],
+   "form": "WEB",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/rCaeNJmAE2C6Jqpd5mrgQFWaTjT.png",
+     "height": 805,
+     "language": "zh",
+     "region": "CN",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/rCaeNJmAE2C6Jqpd5mrgQFWaTjT.png",
+     "width": 1403
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/d2JPy3qNS6SMeWxR8qLu5UAsCqZ.png",
+     "height": 1294,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/d2JPy3qNS6SMeWxR8qLu5UAsCqZ.png",
+     "width": 2414
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/4lAjmyaKicAUJ6MSDcAfc7L4z1M.png",
+     "height": 1500,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/4lAjmyaKicAUJ6MSDcAfc7L4z1M.png",
+     "width": 4310
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/cJPFoJ6C7mJMiJXzSzUPHmhbOBc.png",
+     "height": 1294,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/cJPFoJ6C7mJMiJXzSzUPHmhbOBc.png",
+     "width": 2412
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/3n206kYi07B7hMLherznEna6nvf.png",
+     "height": 1296,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/3n206kYi07B7hMLherznEna6nvf.png",
+     "width": 4273
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/tgqLfqxSaswObYGsUkFoT1QW8cW.png",
+     "height": 1295,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/tgqLfqxSaswObYGsUkFoT1QW8cW.png",
+     "width": 4233
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/8Tu46GinPioLitQMXXHwusM3y4A.png",
+     "height": 1292,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/8Tu46GinPioLitQMXXHwusM3y4A.png",
+     "width": 4225
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/h6ihEbmJdNZFPS99kQl0xHwIrjm.png",
+     "height": 1292,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/h6ihEbmJdNZFPS99kQl0xHwIrjm.png",
+     "width": 4225
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/lz2Pq9Oy1ad2nPFXqayaB8akjj0.png",
+     "height": 1022,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/lz2Pq9Oy1ad2nPFXqayaB8akjj0.png",
+     "width": 4312
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/jPxsartxjm8ZVRjpSk3ilgdVGk0.png",
+     "height": 1025,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/jPxsartxjm8ZVRjpSk3ilgdVGk0.png",
+     "width": 4310
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/i0ZTkV6fdpIP2jiqB6B4CkUq14N.png",
+     "height": 1027,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/i0ZTkV6fdpIP2jiqB6B4CkUq14N.png",
+     "width": 4316
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qAIaofV2mSGHHeUFtAoeXI5I6FY.png",
+     "height": 1025,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qAIaofV2mSGHHeUFtAoeXI5I6FY.png",
+     "width": 4310
+    }
+   ],
+   "popularity": 47.38,
+   "runtime": null,
+   "score": 7.1,
+   "seasons": [
+    {
+     "date": "2021-09-22",
+     "episode_count": 9,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/rlfArvK4vTxaDuNfWk7t9SorGlA.jpg",
+     "season": 1
+    },
+    {
+     "date": "2023-05-04",
+     "episode_count": 9,
+     "name": "第 2 季",
+     "poster": "https://image.tmdb.org/t/p/w500/ohkCJIFPhBctlVsfDoLdheAoyfD.jpg",
+     "season": 2
+    },
+    {
+     "date": "2025-10-29",
+     "episode_count": 9,
+     "name": "第 3 季",
+     "poster": "https://image.tmdb.org/t/p/w500/jnHbBNsahanZkgjBINUlZE0sxgm.jpg",
+     "season": 3
+    }
+   ],
+   "votes": 511,
+   "work": {
+    "aliases": [
+     "星球大战：幻象",
+     "סטאר וורס: חזיונות",
+     "สตาร์ วอร์ส: วิชั่นส์",
+     "星際大戰：VISIONS",
+     "Star Wars: Visions Filmmaker Focus"
+    ],
+    "date": "2021-09-22",
+    "english_title": "Star Wars: Visions Filmmaker Focus",
+    "external_ids": {
+     "imdb": "tt13622982",
+     "tvdb": "393190"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "Star Wars: Visions",
+    "overview": "《星球大战：幻境》动画短片合集作为《星球大战》系列首个跨国动画企划，该作以日本动画风格重新诠释星战宇宙，融合武士道与科幻元素构建文化对话。",
+    "poster": "https://image.tmdb.org/t/p/w342/rlfArvK4vTxaDuNfWk7t9SorGlA.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "114478",
+    "title": "星球大战：幻境",
+    "year": 2021
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/bknKZO7DWVYKeByuJMnGI46PFZg.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 7.19,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/bknKZO7DWVYKeByuJMnGI46PFZg.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qHYdWT5NYqtlYpvQKOqZaq2mTrk.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 6.2,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/qHYdWT5NYqtlYpvQKOqZaq2mTrk.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/gLlemMoIN4vbKvZvOWInWGxeQNL.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 5.928,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/gLlemMoIN4vbKvZvOWInWGxeQNL.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/3UbHGmu9vIMSC5uNfnGt7DjetqT.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 5.778,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/3UbHGmu9vIMSC5uNfnGt7DjetqT.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/bRE6zX4iOAejLOQCHryoV5WNu8G.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 5.778,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/bRE6zX4iOAejLOQCHryoV5WNu8G.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/9Mo7R35rv14LVYLHdU5Cq7dJuGv.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 5.778,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/9Mo7R35rv14LVYLHdU5Cq7dJuGv.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/w0lU7U89Fm4K8BQD4hJQpQthxu9.jpg",
+     "height": 1503,
+     "language": "",
+     "region": "",
+     "score": 5.778,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/w0lU7U89Fm4K8BQD4hJQpQthxu9.jpg",
+     "width": 2672
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/aQJW88GolybGrVqzIC2hI6coUr.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 4.3,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/aQJW88GolybGrVqzIC2hI6coUr.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2022-09-13",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "2320905",
+     "season": 1,
+     "title": "令人失望"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "3894660",
+     "season": 1,
+     "title": "假小子"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "3894661",
+     "season": 1,
+     "title": "犯罪高手"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "3894662",
+     "season": 1,
+     "title": "算你“走”运"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "3894663",
+     "season": 1,
+     "title": "众目睽睽"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "3894664",
+     "season": 1,
+     "title": "烈火之女"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "3894665",
+     "season": 1,
+     "title": "更加强大"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "3894666",
+     "season": 1,
+     "title": "留下"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "3894667",
+     "season": 1,
+     "title": "人性"
+    },
+    {
+     "date": "2022-09-13",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "3894668",
+     "season": 1,
+     "title": "得偿所愿"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 1,
+     "key": "S02E01",
+     "provider_episode_id": "7900174",
+     "season": 2,
+     "title": "危险边缘的慢舞"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 2,
+     "key": "S02E02",
+     "provider_episode_id": "7900176",
+     "season": 2,
+     "title": "给我一个明天"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 3,
+     "key": "S02E03",
+     "provider_episode_id": "7900177",
+     "season": 2,
+     "title": "0+2=1"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 4,
+     "key": "S02E04",
+     "provider_episode_id": "7900178",
+     "season": 2,
+     "title": "记忆留痕"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 5,
+     "key": "S02E05",
+     "provider_episode_id": "7900180",
+     "season": 2,
+     "title": "如梦似幻"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 6,
+     "key": "S02E06",
+     "provider_episode_id": "7900181",
+     "season": 2,
+     "title": "恣意之恨"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 7,
+     "key": "S02E07",
+     "provider_episode_id": "7900183",
+     "season": 2,
+     "title": "共赴深渊"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 8,
+     "key": "S02E08",
+     "provider_episode_id": "7900184",
+     "season": 2,
+     "title": "心脏"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 9,
+     "key": "S02E09",
+     "provider_episode_id": "7900185",
+     "season": 2,
+     "title": "掠食者与猎物"
+    },
+    {
+     "date": "2026-10-20",
+     "episode": 10,
+     "key": "S02E10",
+     "provider_episode_id": "7900186",
+     "season": 2,
+     "title": "各自的归宿"
+    }
+   ],
+   "form": "WEB",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/vFHeVQrodfedHbcVbICI57fDUO.png",
+     "height": 155,
+     "language": "zh",
+     "region": "CN",
+     "score": 2.066,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/vFHeVQrodfedHbcVbICI57fDUO.png",
+     "width": 639
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/be34LJtl3doeWW36FGxNO0DKmWz.png",
+     "height": 736,
+     "language": "zh",
+     "region": "CN",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/be34LJtl3doeWW36FGxNO0DKmWz.png",
+     "width": 3040
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qhMqbNtQxIQyXBOy0MoQh7NzMyo.png",
+     "height": 205,
+     "language": "zh",
+     "region": "SG",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qhMqbNtQxIQyXBOy0MoQh7NzMyo.png",
+     "width": 514
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/svlEGMDy2whymKjA4wcJvQTc4qI.png",
+     "height": 205,
+     "language": "zh",
+     "region": "TW",
+     "score": 5.786,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/svlEGMDy2whymKjA4wcJvQTc4qI.png",
+     "width": 606
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/bztqAwIqUrNBaRNlc7bSusWzUVP.png",
+     "height": 360,
+     "language": "ja",
+     "region": "JP",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/bztqAwIqUrNBaRNlc7bSusWzUVP.png",
+     "width": 1465
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/sNhrCQwDbvu6hGm8yKNQAh3njKf.png",
+     "height": 2250,
+     "language": "en",
+     "region": "US",
+     "score": 8.362,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/sNhrCQwDbvu6hGm8yKNQAh3njKf.png",
+     "width": 9148
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/2wgUnrYEGtbcpZCl83ta2hS8d6J.png",
+     "height": 223,
+     "language": "en",
+     "region": "US",
+     "score": 2.278,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/2wgUnrYEGtbcpZCl83ta2hS8d6J.png",
+     "width": 804
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/zeR1hMVMyooYGtAxK13HOkUOysD.png",
+     "height": 2235,
+     "language": "en",
+     "region": "US",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/zeR1hMVMyooYGtAxK13HOkUOysD.png",
+     "width": 9142
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ikdPQtux4mfLwc0aw5nuFPyqm2p.png",
+     "height": 2250,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/ikdPQtux4mfLwc0aw5nuFPyqm2p.png",
+     "width": 9148
+    }
+   ],
+   "popularity": 45.38,
+   "runtime": null,
+   "score": 8.5,
+   "seasons": [
+    {
+     "date": "2022-09-13",
+     "episode_count": 10,
+     "name": "赛博朋克：边缘行者",
+     "poster": "https://image.tmdb.org/t/p/w500/bKsV45PHSu1BdhhlThQQ9fZi6As.jpg",
+     "season": 1
+    },
+    {
+     "date": "2026-10-20",
+     "episode_count": 10,
+     "name": "赛博朋克：边缘行者 2",
+     "poster": "https://image.tmdb.org/t/p/w500/kL0jycZo9QAIhempGbsb88uw1E1.jpg",
+     "season": 2
+    }
+   ],
+   "votes": 2191,
+   "work": {
+    "aliases": [
+     "Cyberpunk: Mercenários",
+     "Cyberpunk: Mercenários 2",
+     "Cyberpunk: Mercenários II",
+     "赛博朋克：边缘行者",
+     "赛博朋克：边缘行者2",
+     "סייברפאנק: אדג’ראנרס",
+     "サイバーパンク: エッジランナーズ",
+     "Saibāpanku Edjirannāzu",
+     "サイバーパンク: エッジランナーズ２",
+     "Cyberpunk: Edgerunners II (サイバーパンク: エッジランナーズ２)",
+     "Saibāpanku Edjirannāzu２",
+     "Киберпанк: Бегущие по краю",
+     "Киберпанк: Бегущие по краю 2",
+     "Cyberpunk: Edgerunners II",
+     "Cyberpunk: Edgerunners 2"
+    ],
+    "date": "2022-09-13",
+    "english_title": "Cyberpunk: Edgerunners II",
+    "external_ids": {
+     "imdb": "tt12590266",
+     "tvdb": "384541"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "Cyberpunk: Edgerunners",
+    "overview": "夜之城每一季都有新故事，也总有一群特立独行的新角色登场，讲述属于他们的传奇。",
+    "poster": "https://image.tmdb.org/t/p/w342/kL0jycZo9QAIhempGbsb88uw1E1.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "サイバーパンク: エッジランナーズ",
+     "Saibāpanku Edjirannāzu",
+     "サイバーパンク: エッジランナーズ２",
+     "Cyberpunk: Edgerunners II (サイバーパンク: エッジランナーズ２)",
+     "Saibāpanku Edjirannāzu２"
+    ],
+    "source_id": "105248",
+    "title": "赛博朋克：边缘行者",
+    "year": 2022
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/pG5cEhnlDxlpiZthtVnV1kemJaK.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/pG5cEhnlDxlpiZthtVnV1kemJaK.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/7Bs2JuomrVdfsjBv5wmMjZejUZf.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7Bs2JuomrVdfsjBv5wmMjZejUZf.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/rbU2TpfpFKjQvTGmdIWmv21K8KJ.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/rbU2TpfpFKjQvTGmdIWmv21K8KJ.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qnuImTMNSDA3KD6iuVNIewVSMOP.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/qnuImTMNSDA3KD6iuVNIewVSMOP.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ztt5eGRvqOtygFgt2CqbXDLI9u3.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ztt5eGRvqOtygFgt2CqbXDLI9u3.jpg",
+     "width": 1280
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2023-01-20",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "1068602",
+     "season": null,
+     "title": "SSSS.古立特 剧场总集篇"
+    }
+   ],
+   "form": "OVA",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/AwBIzyn9sggQ4ImC0pY7TLcgL3n.png",
+     "height": 293,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/AwBIzyn9sggQ4ImC0pY7TLcgL3n.png",
+     "width": 890
+    }
+   ],
+   "popularity": 1.25,
+   "runtime": 0,
+   "score": 3.6,
+   "seasons": [],
+   "votes": 8,
+   "work": {
+    "aliases": [
+     "SSSS.Gridman Gekijou Soushuuhen",
+     "SSSS.Gridman [ฉบับภาพยนตร์]",
+     "SSSS กริดแมน มูฟวี่"
+    ],
+    "date": "2023-01-20",
+    "english_title": "SSSS.GRIDMAN Grand Episode",
+    "external_ids": {
+     "imdb": "tt24657462"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "劇場総集編「SSSS.GRIDMAN」",
+    "overview": "在都立杜鹃台高中放学后的教室里，响裕太反复在笔记本上画着又擦去那个应该存在于他记忆中的GRIDMAN。这个世界曾经被一名少女创造并破坏，最后是来自异次元的电光超人GRIDMAN，和那名少女制造出来拥有心的怪兽，以及裕太一行人，拯救了那名少女的心。\r 升上高中二年级后，裕太决定向分发到不同班级的六花（宫本侑芽 配音）告白。然而，和平的世界与日常生活却随着轰隆巨响开始崩坏。就在裕太等人面临危机之时，GRIDMAN突然现身，并说道“这个世界的平衡即将瓦解。”。\r 不久，深红的强龙DYNAREX、GRIDMAN的助手‧新世纪中学生，以及来自另一个世界的麻中蓬等人出现在裕太面前。",
+    "poster": "https://image.tmdb.org/t/p/w342/mZrJk8P1pXZzntwvdV9trB7OQSd.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "SSSS.Gridman Gekijou Soushuuhen"
+    ],
+    "source_id": "1068602",
+    "title": "SSSS.古立特 剧场总集篇",
+    "year": 2023
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/gCkSjWRG9ebP89Ha20Lm8BRuZTN.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/gCkSjWRG9ebP89Ha20Lm8BRuZTN.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2023-03-10",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "1068607",
+     "season": null,
+     "title": "SSSS.电光机王 剧场总集篇"
+    }
+   ],
+   "form": "Movie",
+   "logos": [],
+   "popularity": 1.81,
+   "runtime": 121,
+   "score": 5.1,
+   "seasons": [],
+   "votes": 12,
+   "work": {
+    "aliases": [
+     "SSSS.Dynazenon Gekijou Soushuuhen",
+     "SSSS.Dynazenon [ฉบับภาพยนตร์]",
+     "SSSS ไดนาเซนอน มูฟวี่",
+     "SSSS. 다이나제논"
+    ],
+    "date": "2023-03-10",
+    "english_title": "SSSS.DYNAZENON Grand Episode",
+    "external_ids": {
+     "imdb": "tt25399466"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "劇場総集編「SSSS.DYNAZENON」",
+    "overview": "就读不如归台高中一年级的麻中蓬，某日放学后偶然与自称『怪兽操控者』的谜样男子失马邂逅。此时，一只巨大怪兽突然现身城镇之中，失马随即变身为巨大机器人「DYNAZENON」迎战，麻中蓬与在场的同学们南梦芽、山中历、飞鸟川千濑等人因而被卷入这场激烈战斗之中，众人之后与失马一同组成「失马队」迎战接二连三来袭的怪兽……",
+    "poster": "https://image.tmdb.org/t/p/w342/mLD1XxCcaZUMXWgnx2b36ABWVsf.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "SSSS.Dynazenon Gekijou Soushuuhen"
+    ],
+    "source_id": "1068607",
+    "title": "SSSS.电光机王 剧场总集篇",
+    "year": 2023
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/cu4RB859vbrim0GCM0swmGAKN70.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 10.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/cu4RB859vbrim0GCM0swmGAKN70.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/R7QS7SNJhrDPbFxygxJ0axuLFf.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 2.066,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/R7QS7SNJhrDPbFxygxJ0axuLFf.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/iCa9eNSkuO8lp62kpMMDGNG4Ua4.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/iCa9eNSkuO8lp62kpMMDGNG4Ua4.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/7mHaDWhKXqJ2pONhd7uJkY7JmlK.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/7mHaDWhKXqJ2pONhd7uJkY7JmlK.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/1BZvtnbooO0AzKhUm7cn2AhHVIV.jpg",
+     "height": 2160,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/1BZvtnbooO0AzKhUm7cn2AhHVIV.jpg",
+     "width": 3840
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2023-03-24",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "915403",
+     "season": null,
+     "title": "古立特宇宙"
+    }
+   ],
+   "form": "Movie",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/rkq0cIngVmqchrVKyXge0JqcK8p.png",
+     "height": 77,
+     "language": "ja",
+     "region": "JP",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/rkq0cIngVmqchrVKyXge0JqcK8p.png",
+     "width": 430
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/5ULOmrnSPgTNR75rksL304xo3nA.png",
+     "height": 153,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/5ULOmrnSPgTNR75rksL304xo3nA.png",
+     "width": 859
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/t6Bsdxp8cUF4t8PacOPyQfhQwFC.png",
+     "height": 55,
+     "language": "en",
+     "region": "US",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/t6Bsdxp8cUF4t8PacOPyQfhQwFC.png",
+     "width": 690
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/6EVpVwxL0aLOTV7RwWSduMko9k3.png",
+     "height": 63,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/6EVpVwxL0aLOTV7RwWSduMko9k3.png",
+     "width": 483
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/iHz6CQ9CUwt4Fv9zcXkacZZyWex.png",
+     "height": 51,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/iHz6CQ9CUwt4Fv9zcXkacZZyWex.png",
+     "width": 80
+    }
+   ],
+   "popularity": 2.71,
+   "runtime": 118,
+   "score": 8.0,
+   "seasons": [],
+   "votes": 27,
+   "work": {
+    "aliases": [
+     "GRIDMAN X DYNAZENON",
+     "GRIDMAN×DYNAZENON",
+     "GRIDMAN UNIVERSE"
+    ],
+    "date": "2023-03-24",
+    "english_title": "Gridman Universe",
+    "external_ids": {
+     "imdb": "tt16418362"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "グリッドマン ユニバース",
+    "overview": "由少女．新条茜所创造的世界一度是「怪兽」肆虐之地，经过「Gridman同盟」的一番努力，成功开解少女封闭的内心，世界才恢复和平，不致毁灭。  危机结束一年后，响裕太决定向六花告白，谁知怪兽突然来袭，再次打破他们的日常。而Gridman亦再度回归，告知裕太「世界的平衡正在崩坍」。随着真红之强龙Dyna Rex、Gridman的支援者「新世纪中学生」，甚至异世界的居民陆续出现。谜样的敌人藏于暗处，「世界崩塌」的真相未明，Gridman同盟应如何应战？裕太珍藏已久的感情又能否成功传达？",
+    "poster": "https://image.tmdb.org/t/p/w342/dPALPAJoQ6y9W8TTMvem50vU2ID.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "GRIDMAN X DYNAZENON",
+     "GRIDMAN×DYNAZENON",
+     "GRIDMAN UNIVERSE"
+    ],
+    "source_id": "915403",
+    "title": "古立特宇宙",
+    "year": 2023
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/xC5GyeIzLsSRizJE5LedGShNgBa.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 5.25,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/xC5GyeIzLsSRizJE5LedGShNgBa.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/lFR5QTAO9xhOM9AHI3KP1h7FnYU.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/lFR5QTAO9xhOM9AHI3KP1h7FnYU.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/smqn0O1kC5Sv8dx84zKq4hM1TjY.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/smqn0O1kC5Sv8dx84zKq4hM1TjY.jpg",
+     "width": 2048
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/fOcSRQFQPlEiqSHiuWr9vu4XcBf.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/fOcSRQFQPlEiqSHiuWr9vu4XcBf.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/kzJgEZZ2T8hbtCrsyip93CKor4E.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/kzJgEZZ2T8hbtCrsyip93CKor4E.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/foLRVFCsbm8Y3cbanU1D1YOzrC6.jpg",
+     "height": 721,
+     "language": "",
+     "region": "",
+     "score": 1.75,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/foLRVFCsbm8Y3cbanU1D1YOzrC6.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/9qngg89Hohbdib3bZEdLZa5qhOl.jpg",
+     "height": 720,
+     "language": "",
+     "region": "",
+     "score": 1.434,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/9qngg89Hohbdib3bZEdLZa5qhOl.jpg",
+     "width": 1280
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/e3GyQwh6H6YY01oYGy19OeEW8j4.jpg",
+     "height": 1152,
+     "language": "",
+     "region": "",
+     "score": 1.222,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/e3GyQwh6H6YY01oYGy19OeEW8j4.jpg",
+     "width": 2048
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2024-01-04",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "3882309",
+     "season": 1,
+     "title": "清汤锅、挞"
+    },
+    {
+     "date": "2024-01-11",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "4789144",
+     "season": 1,
+     "title": "烤蛇尾鸡、蛋包饭、什锦天妇罗"
+    },
+    {
+     "date": "2024-01-18",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "4789145",
+     "season": 1,
+     "title": "活动铠甲"
+    },
+    {
+     "date": "2024-01-25",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "4789146",
+     "season": 1,
+     "title": "炖煮卷心菜、兽人"
+    },
+    {
+     "date": "2024-02-01",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "4789147",
+     "season": 1,
+     "title": "点心、冰糕"
+    },
+    {
+     "date": "2024-02-08",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "4789148",
+     "season": 1,
+     "title": "宫廷菜式、盐煮"
+    },
+    {
+     "date": "2024-02-15",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "4789149",
+     "season": 1,
+     "title": "水栖马、杂烩粥、蒲烧"
+    },
+    {
+     "date": "2024-02-22",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "4789150",
+     "season": 1,
+     "title": "木莓、烤肉"
+    },
+    {
+     "date": "2024-02-29",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "4789151",
+     "season": 1,
+     "title": "触手怪、浓汤"
+    },
+    {
+     "date": "2024-03-07",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "4789152",
+     "season": 1,
+     "title": "巨蛙、地面诸事"
+    },
+    {
+     "date": "2024-03-14",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "4789153",
+     "season": 1,
+     "title": "炎龙1"
+    },
+    {
+     "date": "2024-03-21",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "4789154",
+     "season": 1,
+     "title": "炎龙2"
+    },
+    {
+     "date": "2024-03-28",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "5024995",
+     "season": 1,
+     "title": "炎龙 3、良药"
+    },
+    {
+     "date": "2024-04-04",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "5024996",
+     "season": 1,
+     "title": "大海蛇"
+    },
+    {
+     "date": "2024-04-11",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "5024997",
+     "season": 1,
+     "title": "树精、鸡蛇"
+    },
+    {
+     "date": "2024-04-18",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "5024998",
+     "season": 1,
+     "title": "清道夫、味淋鱼干"
+    },
+    {
+     "date": "2024-04-25",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "5024999",
+     "season": 1,
+     "title": "鹰身女妖、合成兽"
+    },
+    {
+     "date": "2024-05-02",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "5025001",
+     "season": 1,
+     "title": "变形怪"
+    },
+    {
+     "date": "2024-05-09",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "5025002",
+     "season": 1,
+     "title": "山姥、梦魔"
+    },
+    {
+     "date": "2024-05-16",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "5025003",
+     "season": 1,
+     "title": "冰魔像、植生羊"
+    },
+    {
+     "date": "2024-05-23",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "5025004",
+     "season": 1,
+     "title": "蛋、黄金国"
+    },
+    {
+     "date": "2024-05-30",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "5025005",
+     "season": 1,
+     "title": "狮鹫、使魔"
+    },
+    {
+     "date": "2024-06-06",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "5025007",
+     "season": 1,
+     "title": "狮鹫肉汤、饺子1"
+    },
+    {
+     "date": "2024-06-13",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "5025008",
+     "season": 1,
+     "title": "饺子2、培根煎蛋"
+    },
+    {
+     "date": "2027-10-01",
+     "episode": 1,
+     "key": "S02E01",
+     "provider_episode_id": "7464655",
+     "season": 2,
+     "title": "第 1 集"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/rhheruivJrkVK9fB14dDYAd9TYW.png",
+     "height": 205,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/rhheruivJrkVK9fB14dDYAd9TYW.png",
+     "width": 375
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/nNMDC3Gz5Zd4odGvcQUHUAk1qpp.png",
+     "height": 205,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/nNMDC3Gz5Zd4odGvcQUHUAk1qpp.png",
+     "width": 375
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/qGz1U4KpQTS7vR2d8vQMO11P4r8.png",
+     "height": 483,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/qGz1U4KpQTS7vR2d8vQMO11P4r8.png",
+     "width": 1439
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/wtHwpskJx0021ylcIJFFcDPBrcg.png",
+     "height": 483,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/wtHwpskJx0021ylcIJFFcDPBrcg.png",
+     "width": 1439
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/ttpFTp299DKNbj6iU8TcjbiNZBi.png",
+     "height": 403,
+     "language": "ja",
+     "region": "JP",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/ttpFTp299DKNbj6iU8TcjbiNZBi.png",
+     "width": 1993
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/1WvJJGpWZFiILOPnHUFi2R6w7VS.png",
+     "height": 247,
+     "language": "ja",
+     "region": "JP",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/1WvJJGpWZFiILOPnHUFi2R6w7VS.png",
+     "width": 1276
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/4F8xObvbghU3YMDqXyoKKXKkuqc.png",
+     "height": 247,
+     "language": "ja",
+     "region": "JP",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/4F8xObvbghU3YMDqXyoKKXKkuqc.png",
+     "width": 1276
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/8LLLUb2y2Fw6SAI8zKBqezxLXNq.png",
+     "height": 1723,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/8LLLUb2y2Fw6SAI8zKBqezxLXNq.png",
+     "width": 349
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/rIEILsWo5ARUeThCc4hGYzG9SGo.png",
+     "height": 708,
+     "language": "en",
+     "region": "US",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/rIEILsWo5ARUeThCc4hGYzG9SGo.png",
+     "width": 2037
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/xiNezajnlUlKafC9Au3IMwmOICK.png",
+     "height": 206,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/xiNezajnlUlKafC9Au3IMwmOICK.png",
+     "width": 609
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/gp1prePy16rmwSSotYDQz9yHfg.png",
+     "height": 205,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/gp1prePy16rmwSSotYDQz9yHfg.png",
+     "width": 609
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/d0Eg04011yEqpodFfDN6lnyJbxG.png",
+     "height": 205,
+     "language": "en",
+     "region": "US",
+     "score": 0.166,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/d0Eg04011yEqpodFfDN6lnyJbxG.png",
+     "width": 609
+    }
+   ],
+   "popularity": 31.59,
+   "runtime": null,
+   "score": 8.4,
+   "seasons": [
+    {
+     "date": "2024-01-04",
+     "episode_count": 24,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/xBQK95axIdaOmfsJE7PM5bnioym.jpg",
+     "season": 1
+    },
+    {
+     "date": "2027-10-01",
+     "episode_count": 1,
+     "name": "第 2 季",
+     "poster": "https://image.tmdb.org/t/p/w500/A6CW5OBnCl2uoIkRF01qdIegEPN.jpg",
+     "season": 2
+    }
+   ],
+   "votes": 383,
+   "work": {
+    "aliases": [
+     "迷宮飯",
+     "迷宫饭",
+     "Gloutons & Dragons",
+     "Dungeon Meshi",
+     "Tragones y mazmorras",
+     "Dungeon Meshi - Lochy i smakołyki",
+     "Dungeon Food",
+     "Delicious in Dungeon",
+     "Mỹ vị hầm ngục"
+    ],
+    "date": "2024-01-04",
+    "english_title": "Delicious in Dungeon",
+    "external_ids": {
+     "imdb": "tt21621494",
+     "tvdb": "423257"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ダンジョン飯",
+    "overview": "迷宫饭。是“吃”，还是“被吃”，这是一个问题。在迷宫深处，莱欧斯眼看着红龙吃掉了妹妹，自己在将死之际回到了地面。尽管他想要马上再次挑战迷宫，但是钱和粮食都被留在了最深处。面对妹妹可能会被消化掉的危机，莱欧斯下定了决心。“食物就在迷宫中自给自足吧！”史莱姆，蛇尾鸡，宝箱怪，还有龙！吃着来袭的魔物们，打通迷宫吧，冒险者！",
+    "poster": "https://image.tmdb.org/t/p/w342/xBQK95axIdaOmfsJE7PM5bnioym.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Dungeon Meshi"
+    ],
+    "source_id": "207784",
+    "title": "迷宫饭",
+    "year": 2024
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/sfTByQTd2D8KoKq2KsUk1bEgUnT.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/sfTByQTd2D8KoKq2KsUk1bEgUnT.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2024-09-12",
+     "episode": null,
+     "key": "movie",
+     "provider_episode_id": "1771045",
+     "season": null,
+     "title": "トランスフォーマー40周年記念 スペシャルムービー"
+    }
+   ],
+   "form": "OVA",
+   "logos": [],
+   "popularity": 0.53,
+   "runtime": 4,
+   "score": null,
+   "seasons": [],
+   "votes": 0,
+   "work": {
+    "aliases": [],
+    "date": "2024-09-12",
+    "english_title": "Transformers 40th Anniversary Special Movie",
+    "external_ids": {
+     "imdb": "tt33371948"
+    },
+    "kind": "movie",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "トランスフォーマー40周年記念 スペシャルムービー",
+    "overview": "",
+    "poster": "https://image.tmdb.org/t/p/w342/tanBsWZlqas6x3mprjeQQDIxcKT.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [],
+    "source_id": "1771045",
+    "title": "トランスフォーマー40周年記念 スペシャルムービー",
+    "year": 2024
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/gy5b64sYb2xsyEESVInfeBE1jcC.jpg",
+     "height": 2160,
+     "language": "",
+     "region": "",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/gy5b64sYb2xsyEESVInfeBE1jcC.jpg",
+     "width": 3840
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/fm54HqrfKS6MxP6lBt9PBOG1nAr.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.278,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/fm54HqrfKS6MxP6lBt9PBOG1nAr.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/eXxgT33OitzfmYol1kbTy7TKNOR.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 2.278,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/eXxgT33OitzfmYol1kbTy7TKNOR.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/dbKunAeu9e4lCoVXxEZvEXSbxms.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/dbKunAeu9e4lCoVXxEZvEXSbxms.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/u2fYbcXYyczbXLr6pzGFDbZu7dx.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/u2fYbcXYyczbXLr6pzGFDbZu7dx.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/rAzdmzSAViKTD9gb9rUcEiDuakN.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/rAzdmzSAViKTD9gb9rUcEiDuakN.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/i6N9uPyTt9WLcbi4ttPRDfcCbPg.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/i6N9uPyTt9WLcbi4ttPRDfcCbPg.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/byiThIufBZMSFF4y5AM7e61oTHK.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/byiThIufBZMSFF4y5AM7e61oTHK.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2025-07-10",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "5158279",
+     "season": 1,
+     "title": "Panty和Stocking强势归来"
+    },
+    {
+     "date": "2025-07-17",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "6368195",
+     "season": 1,
+     "title": "绝地女流氓"
+    },
+    {
+     "date": "2025-07-17",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "6370327",
+     "season": 1,
+     "title": "保镖卡牌"
+    },
+    {
+     "date": "2025-07-24",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "6370328",
+     "season": 1,
+     "title": "S计划 史上最恶道场"
+    },
+    {
+     "date": "2025-07-24",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "6370329",
+     "season": 1,
+     "title": "完美贱货"
+    },
+    {
+     "date": "2025-07-24",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "6370330",
+     "season": 1,
+     "title": "“操”纵与激情"
+    },
+    {
+     "date": "2025-07-31",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "6370331",
+     "season": 1,
+     "title": "堕天城大统领"
+    },
+    {
+     "date": "2025-07-31",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "6370332",
+     "season": 1,
+     "title": "宠物公墓山"
+    },
+    {
+     "date": "2025-07-31",
+     "episode": 9,
+     "key": "S01E09",
+     "provider_episode_id": "6370333",
+     "season": 1,
+     "title": "为昨日而战"
+    },
+    {
+     "date": "2025-08-07",
+     "episode": 10,
+     "key": "S01E10",
+     "provider_episode_id": "6370334",
+     "season": 1,
+     "title": "终极雷霆姊妹"
+    },
+    {
+     "date": "2025-08-07",
+     "episode": 11,
+     "key": "S01E11",
+     "provider_episode_id": "6370335",
+     "season": 1,
+     "title": "变种Garterbelt"
+    },
+    {
+     "date": "2025-08-07",
+     "episode": 12,
+     "key": "S01E12",
+     "provider_episode_id": "6370336",
+     "season": 1,
+     "title": "婊子连环杀人！"
+    },
+    {
+     "date": "2025-08-14",
+     "episode": 13,
+     "key": "S01E13",
+     "provider_episode_id": "6370337",
+     "season": 1,
+     "title": "天使兄弟现身"
+    },
+    {
+     "date": "2025-08-21",
+     "episode": 14,
+     "key": "S01E14",
+     "provider_episode_id": "6449053",
+     "season": 1,
+     "title": "男子独立日"
+    },
+    {
+     "date": "2025-08-21",
+     "episode": 15,
+     "key": "S01E15",
+     "provider_episode_id": "6470833",
+     "season": 1,
+     "title": "婊子最长的一码"
+    },
+    {
+     "date": "2025-08-28",
+     "episode": 16,
+     "key": "S01E16",
+     "provider_episode_id": "6470834",
+     "season": 1,
+     "title": "大闹互联网"
+    },
+    {
+     "date": "2025-08-28",
+     "episode": 17,
+     "key": "S01E17",
+     "provider_episode_id": "6485844",
+     "season": 1,
+     "title": "沉默的互联网"
+    },
+    {
+     "date": "2025-08-28",
+     "episode": 18,
+     "key": "S01E18",
+     "provider_episode_id": "6485847",
+     "season": 1,
+     "title": "法！法！法克！"
+    },
+    {
+     "date": "2025-09-04",
+     "episode": 19,
+     "key": "S01E19",
+     "provider_episode_id": "6485850",
+     "season": 1,
+     "title": "荻饼末日"
+    },
+    {
+     "date": "2025-09-04",
+     "episode": 20,
+     "key": "S01E20",
+     "provider_episode_id": "6502053",
+     "season": 1,
+     "title": "小鬼不当家"
+    },
+    {
+     "date": "2025-09-04",
+     "episode": 21,
+     "key": "S01E21",
+     "provider_episode_id": "6502055",
+     "season": 1,
+     "title": "666支蜡烛"
+    },
+    {
+     "date": "2025-09-11",
+     "episode": 22,
+     "key": "S01E22",
+     "provider_episode_id": "6502056",
+     "season": 1,
+     "title": "异世界性别"
+    },
+    {
+     "date": "2025-09-11",
+     "episode": 23,
+     "key": "S01E23",
+     "provider_episode_id": "6521579",
+     "season": 1,
+     "title": "野蛮人格罗因"
+    },
+    {
+     "date": "2025-09-18",
+     "episode": 24,
+     "key": "S01E24",
+     "provider_episode_id": "6521580",
+     "season": 1,
+     "title": "是Chuck的穴？！"
+    },
+    {
+     "date": "2025-09-18",
+     "episode": 25,
+     "key": "S01E25",
+     "provider_episode_id": "6537014",
+     "season": 1,
+     "title": "夺宝奇兵：魔根传说"
+    },
+    {
+     "date": "2025-09-18",
+     "episode": 26,
+     "key": "S01E26",
+     "provider_episode_id": "6537015",
+     "season": 1,
+     "title": "布偶侠"
+    },
+    {
+     "date": "2025-09-25",
+     "episode": 27,
+     "key": "S01E27",
+     "provider_episode_id": "6537016",
+     "season": 1,
+     "title": "圣诞夜兼职"
+    },
+    {
+     "date": "2025-09-25",
+     "episode": 28,
+     "key": "S01E28",
+     "provider_episode_id": "6550425",
+     "season": 1,
+     "title": "天界大战I：家族危机"
+    },
+    {
+     "date": "2025-09-25",
+     "episode": 29,
+     "key": "S01E29",
+     "provider_episode_id": "6550429",
+     "season": 1,
+     "title": "天界大战II：叔叔的进攻"
+    },
+    {
+     "date": "2025-09-25",
+     "episode": 30,
+     "key": "S01E30",
+     "provider_episode_id": "6550495",
+     "season": 1,
+     "title": "天界大战III：婊子的复仇"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/nChLUB9gXUFukjGlvpNISiclYui.png",
+     "height": 324,
+     "language": "zh",
+     "region": "CN",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/nChLUB9gXUFukjGlvpNISiclYui.png",
+     "width": 588
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/amtvUi3ikAMpmSyplgtjewCszpT.png",
+     "height": 1073,
+     "language": "zh",
+     "region": "TW",
+     "score": 3.334,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/amtvUi3ikAMpmSyplgtjewCszpT.png",
+     "width": 1952
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/jdO92fzYCiSKra1CqKdX1m8joTt.png",
+     "height": 2884,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/jdO92fzYCiSKra1CqKdX1m8joTt.png",
+     "width": 5769
+    }
+   ],
+   "popularity": 17.74,
+   "runtime": null,
+   "score": 8.6,
+   "seasons": [
+    {
+     "date": "2025-07-10",
+     "episode_count": 30,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/hCOYjAsPuZeJUH9iMSor7RhJBd6.jpg",
+     "season": 1
+    }
+   ],
+   "votes": 41,
+   "work": {
+    "aliases": [
+     "新 吊带袜天使",
+     "新しいパンティ＆ストッキングwithガーターベルト",
+     "뉴 팬스가",
+     "New 팬티 스타킹 with 가터벨트",
+     "Труська, Чулко и пресвятой Подвяз",
+     "Панти, Стокинг и Гартербелт",
+     "New Panty and Stocking with Garterbelt",
+     "New PSG",
+     "Panty and Stocking with Garterbelt Season 2"
+    ],
+    "date": "2025-07-10",
+    "english_title": "New Panty and Stocking with Garterbelt",
+    "external_ids": {},
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "New PANTY & STOCKING with GARTERBELT",
+    "overview": "堕天市：位于天堂和地狱之间的断层线上。可怕的鬼魂再次悄无声息地腐蚀着这座城镇。在这样的时代，有些人用人类无法理解的光驱逐了从人类欲望和怨恨中诞生的鬼魂。她们的名字是天使——Panty与Stocking！！堕落天使姐妹的使命是净化地球上无处不在的黑暗。他们真的是真主的使者吗…还是魔鬼的仆人？",
+    "poster": "https://image.tmdb.org/t/p/w342/iCKyoA65JrbYytIC4esGQI27EyM.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "新しいパンティ＆ストッキングwithガーターベルト"
+    ],
+    "source_id": "246862",
+    "title": "新吊带袜天使",
+    "year": 2025
+   }
+  },
+  {
+   "backdrops": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/ednbj8nPU6Ugnzh0uNR7TOVZuOt.jpg",
+     "height": 1080,
+     "language": "",
+     "region": "",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/ednbj8nPU6Ugnzh0uNR7TOVZuOt.jpg",
+     "width": 1920
+    },
+    {
+     "full": "https://image.tmdb.org/t/p/original/um2sJUlo1a2581BiV5rEs6sYElG.jpg",
+     "height": 1080,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w1280/um2sJUlo1a2581BiV5rEs6sYElG.jpg",
+     "width": 1920
+    }
+   ],
+   "episodes": [
+    {
+     "date": "2025-10-31",
+     "episode": 1,
+     "key": "S01E01",
+     "provider_episode_id": "6648841",
+     "season": 1,
+     "title": "#1 a「劳保手套也是手套」"
+    },
+    {
+     "date": "2025-11-07",
+     "episode": 2,
+     "key": "S01E02",
+     "provider_episode_id": "6663882",
+     "season": 1,
+     "title": "#2 a「结束亦是开始」"
+    },
+    {
+     "date": "2025-11-14",
+     "episode": 3,
+     "key": "S01E03",
+     "provider_episode_id": "6666866",
+     "season": 1,
+     "title": "#3 a「一只手好暖和」"
+    },
+    {
+     "date": "2025-11-21",
+     "episode": 4,
+     "key": "S01E04",
+     "provider_episode_id": "6685955",
+     "season": 1,
+     "title": "#4 a「让人心痛的关照」"
+    },
+    {
+     "date": "2025-11-28",
+     "episode": 5,
+     "key": "S01E05",
+     "provider_episode_id": "6707412",
+     "season": 1,
+     "title": "#5 a「讨厌自己」"
+    },
+    {
+     "date": "2025-12-05",
+     "episode": 6,
+     "key": "S01E06",
+     "provider_episode_id": "6723881",
+     "season": 1,
+     "title": "#6 a「扭曲的发生」"
+    },
+    {
+     "date": "2025-12-12",
+     "episode": 7,
+     "key": "S01E07",
+     "provider_episode_id": "6741097",
+     "season": 1,
+     "title": "#7 a「人类就是会有矛盾」"
+    },
+    {
+     "date": "2025-12-19",
+     "episode": 8,
+     "key": "S01E08",
+     "provider_episode_id": "6759464",
+     "season": 1,
+     "title": "#8 a「春天......」"
+    },
+    {
+     "date": "2026-08-21",
+     "episode": 1,
+     "key": "S02E01",
+     "provider_episode_id": "7734687",
+     "season": 2,
+     "title": "第 1 集"
+    },
+    {
+     "date": "2026-09-18",
+     "episode": 2,
+     "key": "S02E02",
+     "provider_episode_id": "7826320",
+     "season": 2,
+     "title": "第 2 集"
+    },
+    {
+     "date": "2026-10-02",
+     "episode": 3,
+     "key": "S02E03",
+     "provider_episode_id": "7920594",
+     "season": 2,
+     "title": "第 3 集"
+    },
+    {
+     "date": "2026-11-06",
+     "episode": 4,
+     "key": "S02E04",
+     "provider_episode_id": "8124501",
+     "season": 2,
+     "title": "第 4 集"
+    }
+   ],
+   "form": "TV",
+   "logos": [
+    {
+     "full": "https://image.tmdb.org/t/p/original/A8qu06tMvmCTJ3lf8OM26CLUnoo.png",
+     "height": 100,
+     "language": "ja",
+     "region": "JP",
+     "score": 0.0,
+     "source": "tmdb",
+     "url": "https://image.tmdb.org/t/p/w500/A8qu06tMvmCTJ3lf8OM26CLUnoo.png",
+     "width": 856
+    }
+   ],
+   "popularity": 1.1,
+   "runtime": null,
+   "score": null,
+   "seasons": [
+    {
+     "date": "2025-10-31",
+     "episode_count": 8,
+     "name": "第 1 季",
+     "poster": "https://image.tmdb.org/t/p/w500/lWl2JaPTYeHMMQeTDqZ0gXyVsZ6.jpg",
+     "season": 1
+    },
+    {
+     "date": "2026-08-21",
+     "episode_count": 4,
+     "name": "第 2 季",
+     "poster": null,
+     "season": 2
+    }
+   ],
+   "votes": 0,
+   "work": {
+    "aliases": [
+     "Za Renchikyuraazu"
+    ],
+    "date": "2025-10-31",
+    "english_title": "The Lenticulars",
+    "external_ids": {
+     "imdb": "tt38819206",
+     "tvdb": "470050"
+    },
+    "kind": "tv",
+    "orders": [
+     "aired"
+    ],
+    "original_title": "ザ・レンチキュラーズ",
+    "overview": "雨宫哲原创新作网络动画《恋透镜》",
+    "poster": "https://image.tmdb.org/t/p/w342/lWl2JaPTYeHMMQeTDqZ0gXyVsZ6.jpg",
+    "poster_fallback": null,
+    "provider": "tmdb",
+    "romanized_titles": [
+     "Za Renchikyuraazu"
+    ],
+    "source_id": "304577",
+    "title": "恋透镜",
+    "year": 2025
+   }
+  }
+ ]
+}

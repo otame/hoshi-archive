@@ -5,7 +5,9 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Path as FastAPIPath, Query, Request
 from pydantic import BaseModel, Field
 
-from . import discovery, matching, work_library
+from fastapi.responses import FileResponse
+
+from . import artwork, discovery, matching, spotlight, work_library
 from .common import CatalogError
 from .metadata import get_episodes, get_work, search_page
 
@@ -127,6 +129,71 @@ def episodes(
         "subject_library": subject_library,
         "linked_subjects": linked_subjects,
     }
+
+
+class ArtworkChoice(BaseModel):
+    logo_mode: Literal["auto", "image", "text"] | None = None
+    logo_url: str | None = Field(None, max_length=2000)
+    backdrop_url: str | None = Field(None, max_length=2000)
+
+
+class ArtworkUpload(BaseModel):
+    content_base64: str = Field(..., max_length=artwork.UPLOAD_LIMIT * 4 // 3 + 8)
+
+
+@router.get("/works/{provider}/{kind}/{source_id}/artwork")
+def work_artwork(request: Request, provider: str, kind: str, source_id: str, detail: bool = False):
+    root, config = _state(request)
+    return _call(artwork.resolve, root, config, provider, kind, source_id, detail=detail)
+
+
+@router.put("/works/{provider}/{kind}/{source_id}/artwork")
+def choose_artwork(request: Request, provider: str, kind: str, source_id: str, body: ArtworkChoice):
+    root, config = _state(request)
+    return _call(
+        artwork.choose,
+        root,
+        config,
+        provider,
+        kind,
+        source_id,
+        logo_mode=body.logo_mode,
+        logo_url=body.logo_url,
+        backdrop_url=body.backdrop_url,
+    )
+
+
+@router.post("/artwork/custom")
+def upload_artwork(request: Request, body: ArtworkUpload):
+    root, _ = _state(request)
+    return _call(artwork.save_upload, root, body.content_base64)
+
+
+@router.get("/artwork/custom/{name}")
+def custom_artwork(request: Request, name: str):
+    root, _ = _state(request)
+    path, media = _call(artwork.upload_path, root, name)
+    return FileResponse(
+        path,
+        media_type=media,
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/spotlight")
+def home_spotlight(request: Request):
+    root, config = _state(request)
+    library = getattr(request.app.state, "library", None)
+    return _call(
+        spotlight.build,
+        root,
+        config,
+        library=library,
+        activity=getattr(library, "record_activity", None),
+    )
 
 
 @router.get("/discovery")

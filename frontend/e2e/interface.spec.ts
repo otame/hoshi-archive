@@ -128,24 +128,32 @@ test("确认条固定在视口底部，不遮挡所选发行包，错误显示�
   ).toBeFocused();
 });
 
-test("片单可按状态筛选，详情页指出下一步", async ({ page, request }) => {
+test("没选片源的片单在「进行中」等你处理，详情页指出下一步", async ({ page, request }) => {
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { preview: true, text_only: true } },
   });
   const id = (await reply.json()).id;
   try {
-    await page.goto("/#/collections");
     const card = page
       .locator(".download-card")
       .filter({ has: page.locator('a[href="#/collections/' + id + '"]') });
-    const filter = page.getByRole("group", { name: "按状态筛选" });
-    await expect(card.getByText("等待选择片源", { exact: true })).toBeVisible();
-    await filter.getByRole("button", { name: /^待处理/ }).click();
-    await expect(card).toBeVisible();
-    await filter.getByRole("button", { name: /^已归档/ }).click();
+    // 片库只列整理好的；这一张还没开始，只在那里留一个去「进行中」的入口。
+    await page.goto("/#/collections");
+    await expect(page.getByRole("heading", { level: 1, name: "片库" })).toBeVisible();
+    await expect(page.getByRole("link", { name: /另有 \d+ 部还在进行中/ })).toBeVisible();
     await expect(card).toHaveCount(0);
-    await filter.getByRole("button", { name: /^全部/ }).click();
+    await page.getByRole("link", { name: /另有 \d+ 部还在进行中/ }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "进行中" })).toBeVisible();
+    const waiting = page.getByRole("region", { name: "等你处理" });
+    await expect(waiting.locator(card)).toBeVisible();
+    await expect(card.getByText("等待选择片源", { exact: true })).toBeVisible();
+    // 一条进度回答「能看了吗」，并说出卡在哪一步。
+    const meter = card.getByRole("group", { name: /^已就绪 0\/\d+$/ });
+    await expect(meter).toContainText("待选片源");
     await card.getByRole("link").click();
+    await expect(
+      page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "进行中" }),
+    ).toHaveAttribute("aria-current", "page");
     await page.getByRole("button", { name: "去选片源" }).click();
     await expect(page.getByRole("heading", { name: "搜索发行包" })).toBeVisible();
     await page.getByRole("button", { name: "目标集", exact: true }).click();

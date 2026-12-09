@@ -1,11 +1,33 @@
-"""Fictional demo records. Their IDs are never issued to a live service."""
+"""Demo records.
 
+Two catalogues live here. The showcase is what people see in demo mode: Studio TRIGGER's
+works as scraped from TMDB (see ``showcase.py``). The fictional records below, whose IDs
+are never issued to a live service, are what the tests run on: ``ANIMEBD_DEMO_PACK=fixtures``.
+"""
+
+import os
 from datetime import date, timedelta
 
+from . import showcase
 from .common import fold
 
 
+# The test suite pins this; otherwise the environment chooses.
+PACK = None
+
+
+def pack():
+    wanted = (PACK or os.environ.get("ANIMEBD_DEMO_PACK", "showcase")).strip().lower()
+    return "showcase" if wanted != "fixtures" and showcase.available() else "fixtures"
+
+
+def _real():
+    return pack() == "showcase"
+
+
 def targets(work, order="aired"):
+    if _real():
+        return showcase.targets(work) or []
     if work["kind"] == "movie":
         return [
             {
@@ -48,7 +70,16 @@ def targets(work, order="aired"):
     return rows
 
 
+_SYNOPSES = {
+    2: "海岬尽头的小电台只在涨潮时开播。暑假返乡的少女接过话筒，把小镇的心事一封封读进海风里。",
+    3: "一趟只在黄昏发车的夜行列车，载着各怀去处的乘客，驶过那座望不见尽头的跨海大桥。",
+    5: "地图上没有标注的山顶天文台里，观测员们守着一颗只在零点出现的星。",
+}
+
+
 def works(provider):
+    if _real():
+        return showcase.works(provider)
     ids = (
         ["900001", "900002", "900003", "900013"]
         if provider == "tmdb"
@@ -127,7 +158,7 @@ def works(provider):
                 aliases=[],
                 date=f"2026-10-{index + 1:02}",
                 poster=f"/art/cover-{index + 1}.jpg",
-                overview="",
+                overview=_SYNOPSES[index],
                 orders=["aired", "dvd"] if provider == "tvdb" else ["aired"],
                 external_ids={"tmdb": tmdb_id, "tvdb": tvdb_id},
             )
@@ -135,7 +166,16 @@ def works(provider):
     return core
 
 
+def artwork(provider, kind, source_id):
+    """Scraped logos and backdrops. The fictional records have none."""
+    if _real():
+        return showcase.artwork(provider, kind, str(source_id))
+    return {"logos": [], "backdrops": []}
+
+
 def find_works(provider, query, kind=None, year=None):
+    if _real():
+        return showcase.find_works(provider, query, kind, year)
     q = fold(query)
     return [
         w
@@ -161,6 +201,9 @@ TITLES = [
 
 
 def cards(year):
+    if _real():
+        return showcase.cards(year)
+
     def one(sid, title, original, when, score, votes, kind, art):
         return dict(
             subject_id=sid,
@@ -300,7 +343,31 @@ def cards(year):
     return []
 
 
+def years():
+    """Every year the demo wall has something in."""
+    if _real():
+        return showcase.years()
+    return sorted({2001, 2023, 2025, 2026, date.today().year})
+
+
+def subject(subject_id):
+    if _real():
+        return showcase.subject(subject_id)
+    for year in years():
+        for card in cards(year):
+            if card["subject_id"] == subject_id:
+                return card
+    return None
+
+
+def calendar(today):
+    """What the demo's broadcast calendar lists this season."""
+    return showcase.lineup(today) if _real() else cards(today.year)
+
+
 def fixture_map(subject):
+    if _real():
+        return showcase.targets_of(subject["subject_id"])
     ident = subject["subject_id"]
     first_parts = {3101, 3303, date.today().year * 100}
     second_parts = {3102, 3304, date.today().year * 100 + 1}

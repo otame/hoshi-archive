@@ -1,0 +1,628 @@
+@charset "UTF-8";
+
+/* 星夜 · 最后一层：白天是暖纸与墨，夜里是夜空与星光。
+   颜色仍然交给海报；界面只提供一张安静的纸、一片安静的天，和几道长曝光的星轨。
+   所有颜色用 light-dark() 写一次，跟随 :root 的 color-scheme（由 theme.ts 与前面的样式表决定）。 */
+
+/* ======================================================================
+   一、色彩
+   ====================================================================== */
+html:root:root:root {
+  /* 纸 / 夜空 */
+  --bg: light-dark(#f4f2ec, #0b0c11);
+  --surface: light-dark(#fffefb, #15161d);
+  --surface-solid: light-dark(#fffefb, #15161d);
+  --surface-strong: light-dark(rgba(255, 254, 251, 0.9), rgba(29, 30, 40, 0.88));
+  --raised: light-dark(rgba(108, 98, 78, 0.1), rgba(150, 156, 186, 0.16));
+  --field: light-dark(rgba(108, 98, 78, 0.09), rgba(150, 156, 186, 0.14));
+  --hover: light-dark(rgba(70, 58, 34, 0.055), rgba(222, 226, 255, 0.07));
+  --press: light-dark(rgba(108, 98, 78, 0.18), rgba(150, 156, 186, 0.26));
+  --topbar-bg: light-dark(rgba(244, 242, 236, 0.78), rgba(11, 12, 17, 0.72));
+  --material: light-dark(rgba(255, 254, 250, 0.68), rgba(38, 40, 52, 0.56));
+  --material-line: light-dark(rgba(70, 58, 34, 0.08), rgba(222, 226, 255, 0.09));
+  --line: light-dark(rgba(70, 58, 34, 0.09), rgba(212, 217, 242, 0.1));
+  --line-strong: light-dark(rgba(70, 58, 34, 0.16), rgba(212, 217, 242, 0.18));
+  --group-line: light-dark(rgba(70, 58, 34, 0.12), rgba(196, 202, 232, 0.13));
+  --veil: light-dark(rgba(40, 34, 22, 0.32), rgba(4, 5, 10, 0.66));
+
+  /* 墨 / 星光 */
+  --ink: light-dark(#1b1a1e, #f3f1ea);
+  --body: light-dark(#403e43, rgba(238, 235, 226, 0.82));
+  --muted: light-dark(#78746b, rgba(228, 226, 218, 0.54));
+  --sel-bg: light-dark(#1b1a1e, #f3f1ea);
+  --sel-ink: light-dark(#fffefb, #0b0c11);
+  --btn-primary-bg: var(--sel-bg);
+  --btn-primary-hover: light-dark(#000, #fff);
+  --accent-ink: var(--sel-ink);
+
+  /* 一点蓝（链接与焦点），一点金（评分与今天） */
+  --accent: light-dark(#2a5cc4, #8fb8ff);
+  --accent-hover: light-dark(#1f4cab, #add0ff);
+  --accent-soft: light-dark(rgba(70, 58, 34, 0.07), rgba(222, 226, 255, 0.1));
+  --accent-soft-solid: light-dark(rgba(42, 92, 196, 0.2), rgba(143, 184, 255, 0.28));
+  --star: light-dark(#b57710, #ecc16e);
+
+  /* 状态色只表达状态 */
+  --ok: light-dark(#22804a, #58cf8c);
+  --warn: light-dark(#b55a00, #f2a64e);
+  --danger: light-dark(#c62f27, #ff7166);
+  --track: light-dark(rgba(108, 98, 78, 0.17), rgba(150, 156, 186, 0.24));
+
+  --shadow-lift:
+    0 18px 48px -8px light-dark(rgba(58, 46, 22, 0.22), rgba(0, 0, 0, 0.62)),
+    0 0 0 0.5px light-dark(rgba(70, 58, 34, 0.1), rgba(222, 226, 255, 0.12));
+  --card-shadow:
+    0 0 0 0.5px light-dark(rgba(70, 58, 34, 0.07), rgba(222, 226, 255, 0.06)),
+    0 1px 2px light-dark(rgba(58, 46, 22, 0.03), transparent),
+    0 10px 28px -18px light-dark(rgba(58, 46, 22, 0.18), transparent);
+
+  /* 星轨的三种光：星光、蓝、金 */
+  --trail-ink: light-dark(rgba(64, 54, 36, 0.17), rgba(243, 241, 234, 0.2));
+  --trail-blue: light-dark(rgba(42, 92, 196, 0.24), rgba(143, 184, 255, 0.34));
+  --trail-gold: light-dark(rgba(181, 119, 16, 0.3), rgba(236, 193, 110, 0.36));
+}
+
+::selection {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  outline-offset: 2px;
+}
+html {
+  scrollbar-color: var(--line-strong) transparent;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* ======================================================================
+   二、星轨
+   ====================================================================== */
+.star-trails {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--trail-ink);
+  stroke-linecap: round;
+  -webkit-mask-image: radial-gradient(74% 96% at 80% -6%, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.3) 66%, transparent 92%);
+  mask-image: radial-gradient(74% 96% at 80% -6%, #000 0%, rgba(0, 0, 0, 0.72) 38%, rgba(0, 0, 0, 0.3) 66%, transparent 92%);
+}
+.star-trails .is-blue {
+  stroke: var(--trail-blue);
+}
+.star-trails .is-gold {
+  stroke: var(--trail-gold);
+}
+/* 打开片库的那一刻，快门刚好合上：弧线沿着转动方向画出来，之后静止不动。 */
+.star-trails path {
+  stroke-dasharray: 1;
+  animation: trail-expose 2.6s cubic-bezier(0.22, 0.7, 0.2, 1) backwards;
+}
+@keyframes trail-expose {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .star-trails path {
+    animation: none;
+  }
+}
+@media (max-width: 760px) {
+  .star-trails {
+    opacity: 0.8;
+  }
+}
+
+/* ======================================================================
+   三、基础控件：默认就是安静的胶囊，页面样式只需要写差异
+   ====================================================================== */
+button {
+  color: var(--ink);
+  background: var(--raised);
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  font-weight: 500;
+  transition:
+    background-color 0.2s,
+    color 0.2s,
+    transform 0.25s var(--spring);
+}
+button:hover:not(:disabled) {
+  background: var(--press);
+}
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+button.quiet,
+button.textbtn,
+button.back {
+  background: transparent;
+}
+button.textbtn:active:not(:disabled) {
+  transform: none;
+}
+button.danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+}
+button.back {
+  font-size: 13.5px;
+}
+
+input:not([type="checkbox"]):not([type="file"]),
+textarea,
+select {
+  background-color: var(--field);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+input:not([type="checkbox"]):hover,
+select:hover {
+  border-color: var(--line-strong);
+}
+input:not([type="checkbox"]):not([type="file"]):focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: 0 0 0 3.5px var(--accent-soft-solid);
+}
+select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238a867d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px;
+}
+input[type="checkbox"] {
+  border-radius: 6px;
+  border-color: var(--line-strong);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--sel-bg);
+  border-color: var(--sel-bg);
+}
+.link,
+a.link {
+  color: var(--accent);
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.link:hover {
+  text-decoration-color: currentColor;
+}
+code {
+  font-size: 12.5px;
+}
+
+/* 面板：一张纸，带一道几乎看不见的边 */
+.panel,
+.download-list {
+  box-shadow: var(--card-shadow);
+}
+.notice {
+  border: 0;
+  border-radius: 12px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.toast.notice {
+  background: var(--surface-strong);
+  backdrop-filter: var(--blur-strong);
+  -webkit-backdrop-filter: var(--blur-strong);
+  border-radius: 999px;
+  padding: 10px 18px;
+  box-shadow: var(--shadow-lift);
+}
+
+/* 空状态：一小幅星轨，一句话，一个去处 */
+.empty {
+  gap: 12px;
+  min-height: 15rem;
+  padding: 36px 28px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--muted);
+  text-wrap: balance;
+  background: transparent;
+  border: 0;
+  border-radius: 14px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.empty button {
+  margin-top: 6px;
+}
+.trail-mark {
+  display: block;
+  margin-bottom: 4px;
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+.trail-mark-star {
+  fill: var(--star);
+  stroke: none;
+}
+.trail-mark path:not(.trail-mark-star) {
+  stroke-dasharray: 60;
+  animation: mark-expose 1.4s cubic-bezier(0.22, 0.7, 0.2, 1) 0.15s backwards;
+}
+@keyframes mark-expose {
+  from {
+    stroke-dashoffset: 60;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trail-mark path {
+    animation: none !important;
+  }
+}
+
+/* ======================================================================
+   四、顶栏
+   ====================================================================== */
+.brand:hover {
+  background: transparent;
+}
+.brand-mark {
+  transition: transform 0.6s var(--spring);
+}
+.brand:hover .brand-mark {
+  transform: rotate(-10deg) scale(1.04);
+}
+.brand-name b {
+  letter-spacing: 0.04em;
+}
+@media (min-width: 761px) {
+  .sidebar nav {
+    box-shadow:
+      0 0 0 0.5px var(--material-line),
+      0 8px 28px -6px light-dark(rgba(58, 46, 22, 0.14), rgba(0, 0, 0, 0.4));
+    border: 0;
+  }
+  .sidebar nav a {
+    letter-spacing: 0.02em;
+    transition:
+      background-color 0.3s var(--ease-out),
+      color 0.2s;
+  }
+  .sidebar nav a:active {
+    transform: scale(0.96);
+  }
+  .search-bar {
+    transition:
+      box-shadow 0.25s,
+      background-color 0.25s !important;
+  }
+  .search-bar:focus-within {
+    background: var(--surface-strong) !important;
+    box-shadow: 0 0 0 3.5px var(--accent-soft-solid) !important;
+  }
+}
+html:root:root:root .search-bar {
+  background: var(--material) !important;
+}
+.nav-badge,
+.sidebar nav a.selected .nav-badge {
+  color: #fff;
+}
+.topmenu-list a:active,
+.topmenu-list > button:active {
+  transform: none;
+}
+
+/* ======================================================================
+   五、海报墙
+   ====================================================================== */
+/* 年份轻、季节重：数字退后半步，让「秋季」来说话 */
+.wall-stepper p {
+  align-items: baseline;
+  gap: 10px;
+}
+.wall-stepper p b {
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.wall-airing-title p b {
+  font-weight: 700;
+  letter-spacing: -0.022em;
+}
+.wall-stepper p span {
+  letter-spacing: 0.01em;
+}
+
+.wall-posters .posterart {
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow:
+    0 1px 2px light-dark(rgba(58, 46, 22, 0.1), rgba(0, 0, 0, 0.3)),
+    0 10px 24px -12px light-dark(rgba(58, 46, 22, 0.3), rgba(0, 0, 0, 0.6));
+}
+/* 印刷品的边：一道极细的内描边，让浅色封面不融进纸里，深色封面不融进夜里 */
+.wall-posters .posterart::after {
+  display: block;
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.16), rgba(255, 255, 255, 0.14));
+}
+.poster:hover .posterart,
+.poster:focus-visible .posterart {
+  box-shadow:
+    0 2px 4px light-dark(rgba(58, 46, 22, 0.1), rgba(0, 0, 0, 0.3)),
+    0 28px 48px -14px light-dark(rgba(58, 46, 22, 0.42), rgba(0, 0, 0, 0.75));
+}
+.poster:hover .posterart::after,
+.poster:focus-visible .posterart::after {
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.2), rgba(255, 255, 255, 0.24));
+}
+.wall-posters .poster h3 {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.wall-posters .postertext {
+  padding-top: 10px;
+}
+.posterfacts {
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+/* 评分的星是全页唯一的金色 */
+.posterfacts .rating strong:not(.none)::first-letter {
+  color: var(--star);
+}
+.posterfacts .rating::before {
+  opacity: 0.5;
+}
+
+/* 角标：收成一枚小印章 */
+.wall-posters .plex-check,
+.wall-posters .library-check,
+.result-cover .library-check,
+.wall-posters .archive-badge {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  border-width: 0.5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.wall-posters .plex-check-unknown,
+.wall-posters .library-check-unknown,
+.result-cover .library-check-unknown {
+  width: 22px;
+  padding: 0;
+}
+.wall-posters .archive-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+}
+
+/* 分页胶囊与浮层共用一种材质 */
+html:root:root:root .wall-pagination {
+  background: var(--material);
+  border: 0;
+  box-shadow:
+    0 0 0 0.5px var(--material-line),
+    0 10px 30px -6px light-dark(rgba(58, 46, 22, 0.2), rgba(0, 0, 0, 0.5));
+}
+.wall-filters.is-open {
+  border-radius: 18px;
+}
+.wall-filters-head h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.wall-field,
+.wall-filters legend {
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+}
+.wall-weekdays .is-today:not(.chosen) {
+  color: var(--star);
+}
+.tracking-days .today-dot {
+  background: var(--star);
+}
+
+/* ======================================================================
+   六、分段控件、标签与进度
+   ====================================================================== */
+.segments button,
+.tabs button,
+.switch button {
+  letter-spacing: 0.01em;
+}
+.segments button:active:not(:disabled),
+.tabs button:active:not(:disabled),
+.switch button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.pill,
+.tag {
+  letter-spacing: 0.02em;
+}
+.meter-track > i,
+.meter-track .bar > i,
+progress::-webkit-progress-value {
+  transition:
+    background-color 0.4s,
+    width 0.5s var(--ease-out);
+}
+
+/* ======================================================================
+   七、日志与设置：图标块改成同色系的淡底，不再是一排高饱和色块
+   ====================================================================== */
+.cat-all { --cat: light-dark(#5d5a54, #b9b6ad); }
+.cat-system, .set-account { --cat: light-dark(#77736b, #a3a09a); }
+.cat-tracking, .set-tracking { --cat: light-dark(#0f8a7c, #4fd0c0); }
+.cat-download, .set-connections { --cat: light-dark(#2a5cc4, #8fb8ff); }
+.set-proxy { --cat: light-dark(#1c84b8, #6cc7f0); }
+.cat-subtitle, .set-release { --cat: light-dark(#8a48c8, #c79bf5); }
+.cat-library, .set-paths { --cat: light-dark(#22804a, #58cf8c); }
+.set-catalog { --cat: light-dark(#4f4cc9, #a3a2ff); }
+.set-media { --cat: light-dark(#b57710, #ecc16e); }
+.cat-attention, .needs-attention { --cat: light-dark(#b55a00, #f2a64e); }
+
+.activity-badge,
+.settings-badge {
+  color: var(--cat);
+  background: color-mix(in srgb, var(--cat) 15%, transparent);
+  border-radius: 9px;
+}
+.activity-filters .activity-badge,
+.settings-badge {
+  border-radius: 8px;
+}
+.activity-filters button[aria-pressed="true"],
+.activity-filters button[aria-pressed="true"]:hover:not(:disabled),
+.settings-tabs button.chosen,
+.settings-tabs button.chosen:hover:not(:disabled) {
+  box-shadow: var(--card-shadow) !important;
+}
+.activity-filters button:active:not(:disabled),
+.settings-tabs button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.activity-feed h2,
+.settings-section-head h2 {
+  letter-spacing: 0;
+}
+
+/* ======================================================================
+   八、作品页与片单
+   ====================================================================== */
+.hero .cover {
+  border-radius: 12px;
+  box-shadow:
+    0 24px 48px -16px rgba(0, 0, 0, 0.55),
+    0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.16), rgba(255, 255, 255, 0.14));
+}
+.download-card .cover,
+.tracking-decision-row .cover {
+  box-shadow:
+    0 2px 8px light-dark(rgba(58, 46, 22, 0.2), rgba(0, 0, 0, 0.4)),
+    0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.12), rgba(255, 255, 255, 0.12));
+}
+.pagehead h1,
+.hero-title h1,
+.hero h1 {
+  letter-spacing: -0.01em;
+}
+.pagehead-tag {
+  font-size: 13.5px;
+  letter-spacing: 0.01em;
+}
+
+/* ======================================================================
+   九、收尾：玻璃面板、搜索结果、菜单
+   ====================================================================== */
+/* 叠在封面取色背景上的面板用同一种磨砂材质，浅色下是一片薄雾而不是一块灰 */
+.work-choice,
+.work-source-bar {
+  background: var(--material);
+  border: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 0.5px var(--material-line);
+  backdrop-filter: blur(30px) saturate(1.7);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+}
+.collection-progress {
+  box-shadow: 0 0 0 0.5px var(--material-line);
+  border: 0;
+}
+button.work-result-card {
+  border: 0;
+  border-radius: 16px;
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+button.work-result-card:hover:not(:disabled) {
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+}
+button.work-result-card:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+/* 打开「更多」菜单时按钮不再上跳 */
+.topmenu[open] > summary {
+  margin: 0;
+}
+.download-list:empty {
+  display: none;
+}
+.trail-mark {
+  width: 84px;
+  height: 56px;
+}
+
+/* ======================================================================
+   十、手机
+   ====================================================================== */
+@media (max-width: 760px) {
+  /* 底部标签栏：一条贴底的磨砂玻璃，高度只取标签本身加安全区 */
+  .sidebar {
+    padding: 0 6px env(safe-area-inset-bottom, 0px);
+    background: var(--material) !important;
+    backdrop-filter: blur(30px) saturate(1.8);
+    -webkit-backdrop-filter: blur(30px) saturate(1.8);
+    border: 0;
+    box-shadow: 0 -0.5px 0 var(--material-line);
+  }
+  .sidebar nav {
+    margin: 0;
+  }
+  .sidebar nav a:active {
+    transform: scale(0.94);
+  }
+  .topbar.is-raised {
+    background: var(--topbar-bg) !important;
+  }
+  .pagehead h1 {
+    font-size: 30px;
+  }
+  /* 追番页的星期筛选：四列两行，不再挤成一团 */
+  .segments.tracking-days {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    margin-inline: 0;
+    padding: 3px;
+    border-radius: 14px;
+  }
+  .segments.tracking-days button {
+    justify-content: center;
+    padding: 0 4px;
+    border-radius: 11px !important;
+  }
+}
+@media (max-width: 500px) {
+  /* 手机上两列海报，一屏能看到四张而不是一张 */
+  .wall-view .wall-posters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 14px;
+  }
+}

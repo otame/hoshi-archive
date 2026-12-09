@@ -21,6 +21,8 @@ import {
 import Releases from "./Releases";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
+import { useTitleArt } from "./artwork";
+import { isDone, ReadyMeter, WatchLine } from "./readiness";
 import "./collections.css";
 
 const stages = [
@@ -72,7 +74,15 @@ function awaitsPreview(c: Data) {
   );
 }
 
-function isActiveTracking(c: Data): boolean {
+// 文件都已入库，只差字幕：不会自己往下走了，得有人来补或者标记不需要。
+function lacksSubtitles(c: Data): number {
+  const r = c.readiness;
+  const stages = r?.stages || {};
+  if (!r || r.done || stages.downloading || stages.organizing || stages.waiting) return 0;
+  return stages.subtitle || 0;
+}
+
+export function isActiveTracking(c: Data): boolean {
   if (c.cancelled || c.state !== "active" || c.lifecycle !== "tracking") {
     return false;
   }
@@ -88,6 +98,12 @@ function isActiveTracking(c: Data): boolean {
 function downloadStatus(c: Data) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
+  // 连着 Plex 时，整理完的作品只需要回答一件事：Plex 里看得到了吗。
+  const r = c.readiness;
+  if (r?.done && r.plex !== "off") {
+    return r.ready >= r.total ? "Plex 就绪" : "已入库 · 等 Plex 扫描";
+  }
+  if (lacksSubtitles(c)) return `缺字幕 ${lacksSubtitles(c)} 集`;
   if (c.lifecycle === "aired") {
     const pub = c.progress?.published || 0;
     const total = c.progress?.total || 0;
@@ -124,7 +140,8 @@ function downloadStatus(c: Data) {
 }
 
 type Group = "tracking" | "aired" | "attention" | "archived" | "active";
-function groupOf(c: Data): Group {
+export function groupOf(c: Data): Group {
+  if (lacksSubtitles(c)) return "attention";
   if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
     return "archived";
   }
@@ -352,10 +369,12 @@ function DownloadActions({
   collection: c,
   changed,
   removed,
+  notify,
 }: {
   collection: Data;
   changed: () => void;
   removed: (message: string) => void;
+  notify?: (text: string, tone: Tone) => void;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
@@ -463,7 +482,9 @@ function DownloadActions({
           onClose={() => setConfirmCleanup(false)}
           onDone={(text, tone) => {
             setConfirmCleanup(false);
-            setCleaned({ text, tone });
+            // 清理后卡片可能换到页面的另一组里重新渲染，结果交给页面来说。
+            if (notify) notify(text, tone);
+            else setCleaned({ text, tone });
             changed();
           }}
         />
@@ -476,29 +497,24 @@ function DownloadActions({
   );
 }
 
-type ListFilter = "all" | "tracking" | "aired" | "attention" | "archived";
-const groups: [ListFilter, string][] = [
+type WatchFilter = "all" | "unwatched" | "watching" | "watched";
+const watchFilters: [WatchFilter, string][] = [
   ["all", "全部"],
-  ["tracking", "追更中"],
-  ["aired", "已完结"],
-  ["attention", "待处理"],
-  ["archived", "已归档"],
+  ["unwatched", "没看过"],
+  ["watching", "在看"],
+  ["watched", "已看完"],
 ];
 
-type SourceFilter = "all" | "bd" | "web" | "unknown" | "none";
+type SourceFilter = "all" | "bd" | "web" | "unknown";
 const sourceFilters: [SourceFilter, string][] = [
   ["all", "全部片源"],
   ["bd", "BD 压制"],
   ["web", "WEB 源"],
   ["unknown", "片源未知"],
-  ["none", "未入库"],
 ];
 
-function matchesListFilter(c: Data, key: ListFilter): boolean {
-  if (key === "all") return true;
-  if (key === "tracking") return isActiveTracking(c);
-  if (key === "aired") return c.lifecycle === "aired";
-  return groupOf(c) === key;
+function matchesWatchFilter(c: Data, key: WatchFilter): boolean {
+  return key === "all" || c.readiness?.watch?.state === key;
 }
 
 function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
@@ -506,30 +522,101 @@ function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
   const tier = sourceTierOf(c);
   if (key === "bd") return tier === "bd" || tier === "mixed";
   if (key === "web") return tier === "web" || tier === "mixed";
-  if (key === "unknown") return tier === "unknown";
-  if (key === "none") return tier === null;
-  return true;
+  return tier === "unknown" || tier === null;
 }
 
+/** 一部作品的卡片；「进行中」和「片库」两页共用。 */
+export function CollectionCard({
+  collection: c,
+  changed,
+  removed,
+  notify,
+  select,
+}: {
+  collection: Data;
+  changed: () => void;
+  removed: (message: string) => void;
+  notify?: (text: string, tone: Tone) => void;
+  select?: { chosen: boolean; toggle: () => void };
+}) {
+  return (
+    <article
+      className={
+        "download-card" +
+        (select ? " selecting" : "") +
+        (select && !hasSources(c) ? " unavailable" : "")
+      }
+    >
+      {select && (
+        <label
+          className="card-select"
+          title={hasSources(c) ? undefined : "没有已下载完成、待清理的任务"}
+        >
+          <input
+            type="checkbox"
+            aria-label={`选择《${c.work.title}》`}
+            disabled={!hasSources(c)}
+            checked={hasSources(c) && select.chosen}
+            onChange={select.toggle}
+          />
+        </label>
+      )}
+      <div className="cover">
+        <Cover src={c.work.poster} fallback={c.work.poster_fallback} alt="" />
+      </div>
+      <div className="download-card-title">
+        <h2>
+          <a href={"#/collections/" + c.id}>{c.work.title}</a>
+        </h2>
+        <small>
+          {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
+          · {c.work.provider.toUpperCase()}
+        </small>
+        <div className="collection-badges">
+          <StatusPill collection={c} />
+          <SourceTierBadge collection={c} />
+        </div>
+      </div>
+      <div className="download-card-state">
+        <ReadyMeter collection={c} />
+        <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} />
+        <DownloadProgress collection={c} />
+      </div>
+      {!select && (
+        <DownloadActions
+          collection={c}
+          changed={changed}
+          removed={removed}
+          notify={notify}
+        />
+      )}
+    </article>
+  );
+}
+
+// 片库：已经整理好、可以在 Plex 里看的作品。还在路上的都在「进行中」。
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
     () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
   );
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
-  const [group, setGroup] = useState<ListFilter>("all");
+  const [watchFilter, setWatchFilter] = useState<WatchFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [name, setName] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
-  const pollAction = useAction();
   useEffect(() => {
     const t = setInterval(() => T((v) => v + 1), 3500);
     return () => clearInterval(t);
   }, []);
   const { data, error } = useLoad("/collections", tick);
-  const all: Data[] = data?.items || [];
+  const everything: Data[] = data?.items || [];
+  const all = everything.filter(isDone);
+  const pending = everything.length - all.length;
+  // 观看状态只有连上 Plex 才有。
+  const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
   const matchesSearch = (c: Data) =>
     !needle ||
@@ -538,16 +625,16 @@ export function Collections() {
       .toLowerCase()
       .includes(needle);
   const searchMatched = all.filter(matchesSearch);
-  const statusCountBase = searchMatched.filter((c) =>
+  const watchCountBase = searchMatched.filter((c) =>
     matchesSourceFilter(c, sourceFilter),
   );
   const sourceCountBase = searchMatched.filter((c) =>
-    matchesListFilter(c, group),
+    matchesWatchFilter(c, watchFilter),
   );
   const items = sourceCountBase.filter((c) =>
     matchesSourceFilter(c, sourceFilter),
   );
-  const hasFilters = group !== "all" || sourceFilter !== "all" || needle !== "";
+  const hasFilters = watchFilter !== "all" || sourceFilter !== "all" || needle !== "";
   // Only orders that are on screen are cleaned, so a filter change never hides a choice.
   const cleanable = items.filter(hasSources);
   const chosen = cleanable.filter((c) => selected.has(c.id)).map((c) => c.id);
@@ -568,7 +655,7 @@ export function Collections() {
   }
   return (
     <>
-      <Frame title="片单">
+      <Frame title="片库" tag={all.length ? `${all.length} 部已就绪` : undefined}>
         <div className="inline">
           {all.length > 0 && (
             <button
@@ -580,28 +667,11 @@ export function Collections() {
               {selecting ? "退出多选" : "多选清理"}
             </button>
           )}
-          {group === "tracking" && (
-            <button
-              type="button"
-              disabled={pollAction.busy}
-              onClick={() =>
-                pollAction.run(async () => {
-                  const res = await api("/tracking/poll-all", "POST", {});
-                  setReceipt(`已拉取 ${res.total || 0} 个活跃订阅`);
-                  window.dispatchEvent(new Event("hoshi:tracking-changed"));
-                  T((v) => v + 1);
-                })
-              }
-            >
-              <Icon name="refresh" size={15} />
-              {pollAction.busy ? "拉取中…" : "立即拉取全部订阅"}
-            </button>
-          )}
           {(all.length > 6 || name.trim() !== "") && (
             <input
               type="search"
               className="collections-find"
-              aria-label="按片名查找片单"
+              aria-label="按片名查找"
               placeholder="按片名查找"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -609,23 +679,32 @@ export function Collections() {
           )}
         </div>
       </Frame>
+      {pending > 0 && (
+        <a className="library-pending" href="#/tracking">
+          <Icon name="download" size={15} />
+          另有 {pending} 部还在进行中
+          <Icon name="right" size={14} />
+        </a>
+      )}
       {all.length > 0 && (
         <div className="collections-filters">
-          <div className="segments" role="group" aria-label="按状态筛选">
-            {groups.map(([key, label]) => (
-              <button
-                key={key}
-                className={group === key ? "chosen" : ""}
-                aria-pressed={group === key}
-                onClick={() => setGroup(key)}
-              >
-                {label}
-                <span className="count">
-                  {statusCountBase.filter((c) => matchesListFilter(c, key)).length}
-                </span>
-              </button>
-            ))}
-          </div>
+          {watchKnown && (
+            <div className="segments" role="group" aria-label="按观看进度筛选">
+              {watchFilters.map(([key, label]) => (
+                <button
+                  key={key}
+                  className={watchFilter === key ? "chosen" : ""}
+                  aria-pressed={watchFilter === key}
+                  onClick={() => setWatchFilter(key)}
+                >
+                  {label}
+                  <span className="count">
+                    {watchCountBase.filter((c) => matchesWatchFilter(c, key)).length}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="segments" role="group" aria-label="按片源筛选">
             {sourceFilters.map(([key, label]) => (
               <button
@@ -643,14 +722,17 @@ export function Collections() {
           </div>
         </div>
       )}
-      <Notice tone={error || pollAction.message ? "error" : receiptTone}>
-        {error || pollAction.message || receipt}
-      </Notice>
+      <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
       {data && !all.length && (
         <Empty>
-          还没有片单。在首页选择作品、季并订阅新番追更或搜索发行包，确认后会显示在这里。
-          <button className="primary" onClick={() => go("/wall")}>
-            浏览海报墙
+          {pending > 0
+            ? "还没有整理好的作品。下载、字幕和入库都完成后，它们会出现在这里。"
+            : "片库还是空的。在首页挑一部作品，订阅追更或下载 BD，整理好之后会出现在这里。"}
+          <button
+            className="primary"
+            onClick={() => go(pending > 0 ? "/tracking" : "/wall")}
+          >
+            {pending > 0 ? "查看进行中" : "去首页挑片"}
           </button>
         </Empty>
       )}
@@ -661,7 +743,7 @@ export function Collections() {
             <button
               type="button"
               onClick={() => {
-                setGroup("all");
+                setWatchFilter("all");
                 setSourceFilter("all");
                 setName("");
               }}
@@ -673,64 +755,21 @@ export function Collections() {
       )}
       <div className="download-list">
         {items.map((c) => (
-          <article
+          <CollectionCard
             key={c.id}
-            className={
-              "download-card" +
-              (selecting ? " selecting" : "") +
-              (selecting && !hasSources(c) ? " unavailable" : "")
+            collection={c}
+            select={
+              selecting
+                ? { chosen: selected.has(c.id), toggle: () => toggle(c.id) }
+                : undefined
             }
-          >
-            {selecting && (
-              <label
-                className="card-select"
-                title={hasSources(c) ? undefined : "没有已下载完成、待清理的任务"}
-              >
-                <input
-                  type="checkbox"
-                  aria-label={`选择《${c.work.title}》`}
-                  disabled={!hasSources(c)}
-                  checked={hasSources(c) && selected.has(c.id)}
-                  onChange={() => toggle(c.id)}
-                />
-              </label>
-            )}
-            <div className="cover">
-              <Cover
-                src={c.work.poster}
-                fallback={c.work.poster_fallback}
-                alt=""
-              />
-            </div>
-            <div className="download-card-title">
-              <h2>
-                <a href={"#/collections/" + c.id}>{c.work.title}</a>
-              </h2>
-              <small>
-                {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
-                · {c.work.provider.toUpperCase()}
-              </small>
-              <div className="collection-badges">
-                <StatusPill collection={c} />
-                <SourceTierBadge collection={c} />
-              </div>
-            </div>
-            <div className="download-card-state">
-              <Counts collection={c} />
-              <DownloadProgress collection={c} />
-            </div>
-            {!selecting && (
-              <DownloadActions
-                collection={c}
-                changed={() => T((v) => v + 1)}
-                removed={(message) => {
-                  setReceipt(message);
-                  setReceiptTone("ok");
-                  T((v) => v + 1);
-                }}
-              />
-            )}
-          </article>
+            changed={() => T((v) => v + 1)}
+            removed={(message) => {
+              setReceipt(message);
+              setReceiptTone("ok");
+              T((v) => v + 1);
+            }}
+          />
         ))}
       </div>
       {selecting && (
@@ -1208,10 +1247,22 @@ export function Collection({ id }: { id: string }) {
     await api("/issues/" + id + ".manual/resolve", "POST", payload);
     change();
   };
+  const titleArt = useTitleArt(
+    c?.work?.source_id
+      ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id }
+      : null,
+    c?.work?.title || "",
+    c?.work?.poster,
+  );
+  // 导航跟着这部作品所在的那一页亮：整理好的在片库，其余在进行中。
+  const shelf = c ? (isDone(c) ? "collections" : "tracking") : "";
+  useEffect(() => {
+    if (shelf) window.dispatchEvent(new CustomEvent("hoshi:shelf", { detail: shelf }));
+  }, [shelf]);
   if (!c)
     return (
       <Notice tone={error ? "error" : "info"}>
-        {error || "正在读取片单…"}
+        {error || "正在读取…"}
       </Notice>
     );
   const report = c.report || {},
@@ -1233,7 +1284,12 @@ export function Collection({ id }: { id: string }) {
   ].filter(Boolean);
   return (
     <>
-      <Back href="/collections">片单</Back>
+      {isDone(c) ? (
+        <Back href="/collections">片库</Back>
+      ) : (
+        <Back href="/tracking">进行中</Back>
+      )}
+      {titleArt.banner}
       <section className="hero collection-hero">
         <Backdrop src={c.work.poster} fallback={c.work.poster_fallback} />
         <div className="cover">
@@ -1246,7 +1302,11 @@ export function Collection({ id }: { id: string }) {
         <div className="hero-body">
           <div className="hero-title">
             <div>
-              <h1>{c.work.title}</h1>
+              {titleArt.banner ? (
+                <p className="hero-name">{c.work.title}</p>
+              ) : (
+                <h1>{c.work.title}</h1>
+              )}
               <div className="hero-meta">
                 <StatusPill collection={c} />
                 <SourceTierBadge collection={c} />
@@ -1266,12 +1326,20 @@ export function Collection({ id }: { id: string }) {
               collection={c}
               changed={change}
               removed={(message) =>
-                go("/collections?notice=" + encodeURIComponent(message))
+                go(
+                  (isDone(c) ? "/collections" : "/tracking") +
+                    "?notice=" +
+                    encodeURIComponent(message),
+                )
               }
             />
           </div>
         </div>
         <div className="collection-progress">
+          <div className="collection-ready">
+            <ReadyMeter collection={c} />
+            <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} />
+          </div>
           <Counts collection={c} />
           <DownloadProgress collection={c} />
         </div>
@@ -1349,6 +1417,9 @@ export function Collection({ id }: { id: string }) {
               const open = expand === r.key;
               const sub = subtitleState(r);
               const state = rowState(r);
+              const seen = (c.readiness?.episodes || []).find(
+                (e: Data) => e.key === r.key,
+              );
               return (
                 <div className={"ep" + (open ? " is-open" : "")} key={r.key}>
                   <button
@@ -1370,6 +1441,12 @@ export function Collection({ id }: { id: string }) {
                       </Pill>
                       <Pill tone={sub.tone}>{sub.label}</Pill>
                       <Pill tone={state.tone}>{state.label}</Pill>
+                      {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}
+                      {seen?.watched ? (
+                        <Pill tone="muted">已看</Pill>
+                      ) : seen?.progress > 0 ? (
+                        <Pill tone="muted">看到 {Math.round(seen.progress * 100)}%</Pill>
+                      ) : null}
                     </span>
                     <Icon name="down" size={16} />
                   </button>

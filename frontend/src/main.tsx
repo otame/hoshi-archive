@@ -10,9 +10,13 @@ import Activity from "./Activity";
 import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
 import { LogoMark } from "./LogoMark";
+import { StarTrails } from "./StarTrails";
+import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
 import "./quiet.css";
+// Last, so the palette and finishing touches apply on top of every page stylesheet.
+import "./starlight.css";
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -57,8 +61,8 @@ class ErrorBoundary extends React.Component<
 
 const navItems: { route: string; label: string; icon: IconName }[] = [
   { route: "wall", label: "首页", icon: "home" },
-  { route: "tracking", label: "追番", icon: "calendar" },
-  { route: "collections", label: "片单", icon: "download" },
+  { route: "tracking", label: "进行中", icon: "download" },
+  { route: "collections", label: "片库", icon: "box" },
   { route: "activity", label: "日志", icon: "log" },
   { route: "settings", label: "设置", icon: "settings" },
 ];
@@ -183,21 +187,34 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     loading: settingsLoading,
   } = useLoad("/settings", settingsTick);
   const { data: navBadges } = useLoad("/tracking/badges", badgeTick);
+  // 作品详情页自己知道它属于「进行中」还是「片库」。
+  const [shelf, setShelf] = useState("");
+  useEffect(() => {
+    const heard = (event: Event) => setShelf((event as CustomEvent).detail || "");
+    window.addEventListener("hoshi:shelf", heard);
+    return () => window.removeEventListener("hoshi:shelf", heard);
+  }, []);
+  useEffect(() => setShelf(""), [path]);
   const badgeCount = (k: string): number =>
+    // 要人处理的事都在「进行中」；片库里只有已经整理好的。
     k === "tracking"
-      ? Number(navBadges?.tracking_decisions || 0)
-      : k === "collections"
-        ? Number(navBadges?.collections_issues || 0)
-        : 0;
+      ? Number(navBadges?.tracking_decisions || 0) +
+        Number(navBadges?.collections_issues || 0)
+      : 0;
   const scrolled = useScrolled();
   const preferred = settings?.default_provider || "tmdb";
   const active =
-    !tab || ["subjects", "work", "search"].includes(tab) ? "wall" : tab;
+    !tab || ["subjects", "work", "search"].includes(tab)
+      ? "wall"
+      : tab === "collections" && id && shelf
+        ? shelf
+        : tab;
   const home = !tab || tab === "wall" || tab === "search";
   const query = home && new URLSearchParams(search).has("q") ? search : "";
   const validWork = Boolean(parts[2] && parts[3] && parts[4]);
   return (
     <div className="workspace-shell">
+      <StarTrails />
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
           <LogoMark className="brand-mark" />
@@ -313,7 +330,10 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           ) : tab === "settings" ? (
             <Settings accountEnabled={Boolean(onLogout)} />
           ) : (
-            <Wall />
+            <>
+              <Spotlight />
+              <Wall />
+            </>
           )}
         </main>
       </div>

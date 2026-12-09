@@ -377,10 +377,9 @@ def subject(root, config, subject_id, *, offline=False):
     if row:
         return json.loads(row[0])
     if namespace(config) == "demo":
-        for year in {2026, 2025, 2023, 2001, date.today().year}:
-            for card in fixtures.cards(year):
-                if card["subject_id"] == subject_id:
-                    return card
+        card = fixtures.subject(subject_id)
+        if card:
+            return card
         raise CatalogError("找不到演示条目", 404)
     local = bundled.subject(subject_id)
     if local is not None:
@@ -877,7 +876,7 @@ def linked_subjects_for_work(
 
         if ns == "demo":
             demo_cards = {}
-            for yr in {2023, 2025, 2026, date.today().year}:
+            for yr in fixtures.years():
                 for c in fixtures.cards(yr):
                     demo_cards[c["subject_id"]] = c
             for sid, c in demo_cards.items():
@@ -1402,6 +1401,8 @@ _CARD_FIELDS = (
     "regions",
     "plex_downloaded",
     "plex_count",
+    "plex_watched",
+    "plex_open",
     "plex_source_tier",
     "plex_source_reason",
     "in_library",
@@ -1711,7 +1712,7 @@ def _calendar_cards(config):
 
 def _demo_calendar_cards(today):
     cards = []
-    for card in fixtures.cards(today.year):
+    for card in fixtures.calendar(today):
         try:
             aired = date.fromisoformat(card["date"])
         except ValueError:

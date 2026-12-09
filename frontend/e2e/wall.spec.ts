@@ -142,6 +142,8 @@ test("筛选浮层无查看结果按钮，点击外部自动收起；未满页�
   });
   await page.goto("/#/wall");
   await expect(page.locator(".wall-posters .poster")).toHaveCount(24);
+  // 首页以主视觉开场，海报墙在其下：先滚到海报墙，再测页码栏的基准位置。
+  await page.locator(".wall-view").evaluate((wall) => wall.scrollIntoView());
   // 等待入场动画结束再测基准位置。
   await page.waitForTimeout(650);
   const nav = page.getByRole("navigation", { name: "海报墙分页" });
@@ -515,9 +517,22 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("片单页五种片源筛选、交叉计数一致性、片源未知徽标与暂停追更计数剔除", async ({
+test("片库只列已就绪的片单：按观看进度和片源交叉筛选，其余留在进行中", async ({
   page,
 }) => {
+  const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
+    done,
+    total: 12,
+    ready: done ? 12 : 0,
+    settled: done ? 12 : 0,
+    stages: done ? { ready: 12 } : { [stage]: 12 },
+    plex: watch ? "listed" : "off",
+    watch: watch
+      ? { state: watch, watched: watch === "watched" ? 12 : watch === "watching" ? 5 : 0, available: 12, next: null, last_viewed: 0 }
+      : null,
+    open_url: "",
+    episodes: [],
+  });
   const mkCol = (
     id: string,
     title: string,
@@ -554,21 +569,23 @@ test("片单页五种片源筛选、交叉计数一致性、片源未知徽标�
     await route.fulfill({
       json: {
         items: [
-          mkCol("c1", "星轨 BD 归档", { source_tier: "bd", lifecycle: "archived" }),
+          mkCol("c1", "星轨 BD 归档", { source_tier: "bd", readiness: readiness(true, "watched") }),
           mkCol("c2", "潮汐 WEB 追更", {
             kind: "tracking",
             lifecycle: "tracking",
             source_tier: "web",
             report: { complete: false, rows: [], issues: [] },
             subscription: { enabled: true, status: "active", subgroup: "喵萌", last_error: "" },
+            readiness: readiness(false, null, "waiting"),
           }),
-          mkCol("c3", "混合归档片", { source_tier: "mixed", lifecycle: "archived" }),
-          mkCol("c4", "片源未知旧藏", { source_tier: "unknown", lifecycle: "archived" }),
+          mkCol("c3", "混合归档片", { source_tier: "mixed", readiness: readiness(true, "watching") }),
+          mkCol("c4", "片源未知旧藏", { source_tier: "unknown", readiness: readiness(true, "unwatched") }),
           mkCol("c5", "显式空片源未入库", {
             lifecycle: "collecting",
             source_tier: null,
             report: { complete: false, source_tier: "bd", rows: [], issues: [] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+            readiness: readiness(false, null, "downloading"),
           }),
           mkCol("c6", "已暂停追更片", {
             kind: "tracking",
@@ -577,6 +594,7 @@ test("片单页五种片源筛选、交叉计数一致性、片源未知徽标�
             report: { complete: false, rows: [], issues: [] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
             subscription: { enabled: false, status: "paused", subgroup: "喵萌", last_error: "" },
+            readiness: readiness(false, null, "waiting"),
           }),
         ],
       },
@@ -584,41 +602,57 @@ test("片单页五种片源筛选、交叉计数一致性、片源未知徽标�
   });
 
   await page.goto("/#/collections");
-  const statusGroup = page.getByRole("group", { name: "按状态筛选" });
+  const watchGroup = page.getByRole("group", { name: "按观看进度筛选" });
   const sourceGroup = page.getByRole("group", { name: "按片源筛选" });
 
-  // 验证五种片源筛选按钮与初始交叉计数（已暂停追更不计入追更中）
-  await expect(statusGroup.getByRole("button", { name: /^追更中/ })).toContainText("1");
-  await expect(statusGroup.getByRole("button", { name: /^已归档/ })).toContainText("3");
-  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("6");
-  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
-  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("2");
-  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^未入库/ })).toContainText("2");
-
-  // 验证片源未知徽标可见，且显式 source_tier: null 不会被旧 report.source_tier 污染
-  await expect(
-    page.locator(".download-card", { hasText: "片源未知旧藏" }),
-  ).toContainText("已入库 · 片源未知");
-  await expect(
-    page.locator(".download-card", { hasText: "显式空片源未入库" }).locator(".source-badge"),
-  ).toHaveCount(0);
-  await expect(
-    page.locator(".download-card", { hasText: "已暂停追更片" }),
-  ).toContainText("追更已暂停");
-
-  // 点击「已归档」后，片源按钮计数同步按已归档交叉重算
-  await statusGroup.getByRole("button", { name: /^已归档/ }).click();
+  // 六张片单里三张整理好了；另外三张只留一个去「进行中」的入口
+  await expect(page.locator(".download-card")).toHaveCount(3);
+  await expect(page.getByRole("link", { name: "另有 3 部还在进行中" })).toHaveAttribute(
+    "href",
+    "#/tracking",
+  );
+  await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("3");
+  await expect(watchGroup.getByRole("button", { name: /^没看过/ })).toContainText("1");
+  await expect(watchGroup.getByRole("button", { name: /^在看/ })).toContainText("1");
+  await expect(watchGroup.getByRole("button", { name: /^已看完/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("3");
   await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
   await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("1");
   await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^未入库/ })).toContainText("0");
 
-  // 交叉筛选为空态时，点「重置筛选」恢复全部 6 条
-  await sourceGroup.getByRole("button", { name: /^未入库/ }).click();
+  // 连着 Plex 时，卡片直接说 Plex 里的状态和看到哪了
+  const mixed = page.locator(".download-card", { hasText: "混合归档片" });
+  await expect(mixed.getByRole("group", { name: "Plex 就绪 12/12" })).toBeVisible();
+  await expect(mixed).toContainText("已看 5 集");
+  await expect(mixed.locator(".pill")).toContainText("Plex 就绪");
+  await expect(
+    page.locator(".download-card", { hasText: "片源未知旧藏" }),
+  ).toContainText("已入库 · 片源未知");
+
+  // 点「已看完」后，片源按钮的计数按它交叉重算
+  await watchGroup.getByRole("button", { name: /^已看完/ }).click();
+  await expect(page.locator(".download-card")).toHaveCount(1);
+  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("0");
+  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("0");
+
+  // 交叉筛选为空时，「重置筛选」恢复全部三张
+  await sourceGroup.getByRole("button", { name: /^片源未知/ }).click();
   await expect(page.getByText("这里没有符合条件的片单。")).toBeVisible();
   await page.getByRole("button", { name: "重置筛选" }).click();
-  await expect(page.locator(".download-card")).toHaveCount(6);
+  await expect(page.locator(".download-card")).toHaveCount(3);
+
+  // 没整理好的在「进行中」：显式 source_tier: null 不会被旧 report.source_tier 污染
+  await page.goto("/#/tracking");
+  const working = page.getByRole("region", { name: "下载与整理中" });
+  await expect(working.locator(".download-card")).toHaveCount(2);
+  await expect(
+    working.locator(".download-card", { hasText: "显式空片源未入库" }).locator(".source-badge"),
+  ).toHaveCount(0);
+  await expect(
+    working.locator(".download-card", { hasText: "已暂停追更片" }),
+  ).toContainText("追更已暂停");
+  await expect(page.locator(".download-card", { hasText: "星轨 BD 归档" })).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

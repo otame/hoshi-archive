@@ -741,6 +741,24 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                     <option value="tvdb">TheTVDB</option>
                   </select>
                 </label>
+                <label className="settings-choice" htmlFor="setting-title_logo">
+                  <span className="settings-choice-copy">
+                    <strong>标题 Logo</strong>
+                    <small>
+                      从 TMDB / TheTVDB 刮削作品的标题艺术字，代替纯文字标题；单部作品可在详情页的「标题样式」里另选或上传
+                    </small>
+                  </span>
+                  <select
+                    id="setting-title_logo"
+                    value={value("title_logo")}
+                    onChange={(e) => edit("title_logo", e.target.value)}
+                  >
+                    <option value="zh">中文优先</option>
+                    <option value="ja">日文原版优先</option>
+                    <option value="en">英文优先</option>
+                    <option value="off">不使用 Logo</option>
+                  </select>
+                </label>
               </section>
               <div className="settings-grid">
                 {connections.map((c) => {

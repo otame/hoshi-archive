@@ -24,7 +24,17 @@ export default function PlexStatus({
     const timer = setTimeout(() => refresh(n => n + 1), 1200);
     return () => clearTimeout(timer);
   }, [data]);
+  // 填好 Webhook 后回到这里，不用刷新就能看到「最近一次通知」，确认它确实接通了。
+  const [beat, setBeat] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setBeat(n => n + 1), 5000);
+    return () => clearInterval(timer);
+  }, []);
+  const hook = useLoad("/plex/webhook", tick + revision + beat);
+  const [copied, setCopied] = useState(false);
   if (!data || data.state === "unconfigured") return <Notice tone="error">{error}</Notice>;
+  const hookUrl = hook.data?.path ? location.origin + hook.data.path : "";
+  const lastEvent = hook.data?.last;
   const sections: PlexSection[] = Array.isArray(data.sections) ? data.sections : [];
   const sectionsLocked = disabled || urlChanged || action.busy || Boolean(data.syncing);
 
@@ -64,6 +74,56 @@ export default function PlexStatus({
       >
         {data.syncing ? "正在同步…" : "同步 Plex 媒体库"}
       </button>
+      {hookUrl && (
+        <div className="plex-webhook" role="group" aria-label="Plex 实时通知">
+          <h3>实时通知（Webhook）</h3>
+          <p>
+            把下面的地址填到 Plex 的「设置 → Webhooks」里（需要 Plex Pass）。之后新文件被
+            Plex 扫到、或者你看完一集，这里几秒内就会更新；不填的话每 15 分钟同步一次。
+          </p>
+          <div className="plex-webhook-url">
+            <input
+              type="text"
+              readOnly
+              aria-label="Webhook 地址"
+              value={hookUrl}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                navigator.clipboard?.writeText(hookUrl).then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1600);
+                })
+              }
+            >
+              {copied ? "已复制" : "复制"}
+            </button>
+            <button
+              type="button"
+              className="quiet"
+              disabled={action.busy}
+              title="旧地址会立刻失效，需要到 Plex 里换成新的"
+              onClick={() =>
+                action.run(async () => {
+                  await api("/plex/webhook/rotate", "POST");
+                  refresh(n => n + 1);
+                })
+              }
+            >
+              换一个地址
+            </button>
+          </div>
+          <small>
+            {lastEvent
+              ? `最近一次通知：${new Date(lastEvent.at * 1000).toLocaleString("zh-CN")}（${lastEvent.event}）`
+              : "还没有收到过通知。"}
+            {" "}
+            这个地址本身就是凭证，不要公开；观看进度读取的是当前令牌所属的 Plex 账户。
+          </small>
+        </div>
+      )}
       {sections.length > 0 && onChangeSectionTiers && (
         <div className="plex-sections" aria-label="Plex 媒体库片源规则">
           <div className="plex-sections-head">

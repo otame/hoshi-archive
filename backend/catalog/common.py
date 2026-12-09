@@ -162,6 +162,12 @@ _CATALOG_BASE_SCHEMA = """
             namespace TEXT NOT NULL, subject INTEGER NOT NULL,
             tier TEXT NOT NULL, updated REAL NOT NULL,
             PRIMARY KEY(namespace, subject));
+        CREATE TABLE IF NOT EXISTS artwork_overrides(
+            namespace TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL,
+            work_id TEXT NOT NULL, logo_mode TEXT NOT NULL DEFAULT 'auto',
+            logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
+            updated REAL NOT NULL,
+            PRIMARY KEY(namespace, provider, kind, work_id));
 """
 
 
@@ -171,6 +177,17 @@ def _migrate_catalog_v3(conn):
                namespace TEXT NOT NULL, subject INTEGER NOT NULL,
                tier TEXT NOT NULL, updated REAL NOT NULL,
                PRIMARY KEY(namespace, subject))"""
+    )
+
+
+def _migrate_catalog_v4(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS artwork_overrides(
+               namespace TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL,
+               work_id TEXT NOT NULL, logo_mode TEXT NOT NULL DEFAULT 'auto',
+               logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
+               updated REAL NOT NULL,
+               PRIMARY KEY(namespace, provider, kind, work_id))"""
     )
 
 
@@ -184,7 +201,7 @@ def db_at(root):
         migrate_schema(
             conn,
             _CATALOG_BASE_SCHEMA,
-            migrations={3: _migrate_catalog_v3},
+            migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4},
             base_version=2,
         )
         yield conn
