@@ -285,8 +285,7 @@ def _collect_candidates(
             options = [o for o in options if o["id"] != item["remote_id"]]
         elif any(o.get("remote_id") == item["id"] for o in options):
             continue
-        basename = Path(item["label"]).name.casefold()
-        same_release = basename.startswith(path.stem.casefold() + ".")
+        same_release = same_video_name(item["label"], path)
         group = re.match(r"\[([^\]]+)\]", path.stem)
         publisher = str(item.get("attribution", ""))
         explicit_release = group and bool(
