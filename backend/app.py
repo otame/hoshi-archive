@@ -324,6 +324,18 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     def delete_download(cid: str):
         return library.control_download(cid, "delete")
 
+    @app.post("/api/source-cleanup/preview")
+    def source_cleanup_preview(body: dict = Body(...)):
+        from .media import manual_cleanup
+
+        return manual_cleanup.preview(library, body.get("ids"))
+
+    @app.post("/api/source-cleanup")
+    def source_cleanup(body: dict = Body(...)):
+        from .media import manual_cleanup
+
+        return manual_cleanup.run(library, body.get("ids"), body.get("token"))
+
     @app.get("/api/collections/scopes")
     def collection_scopes(provider: str, kind: str, source_id: str, order: str):
         config = library.config()

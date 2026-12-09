@@ -305,3 +305,22 @@ def test_output_disappears_while_downloader_acknowledges_removal(setup, monkeypa
     monkeypatch.setattr(qb, "control", command)
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert (pack / "Show S01E01.mkv").is_file()
+
+
+def clutter(root):
+    """What keeps a cleaned folder around: NAS index data, OS files and an empty folder."""
+    thumbs = root / "SPs/@eaDir/NCOP.mkv"
+    thumbs.mkdir(parents=True)
+    (thumbs / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumbnail")
+    (root / "Scans/Thumbs.db").write_bytes(b"cache")
+    (root / "Scans/._scan.jpg").write_bytes(b"resource fork")
+    (root / "CDs/Disc 1").mkdir(parents=True)
+
+
+def test_retirement_leaves_no_empty_folders(setup):
+    _lib, root, _qb, add, refresh = setup
+    clutter(root)
+    (root / "keep.txt").unlink()
+    cid, _ = add()
+    assert refresh(cid)["source_cleanup"]["status"] == "completed"
+    assert not root.exists() and root.parent.is_dir()

@@ -13,7 +13,7 @@ from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
 from ..transfers.torrents import TransferError
-from .cleanup import _receipt, _unlink_recorded
+from .cleanup import _receipt, _unlink_recorded, prune
 from .core import (
     AUDIO_SUFFIXES,
     FONT_SUFFIXES,
@@ -515,23 +515,14 @@ def _remove(library, cfg, row, qb, torrents, proofs, journal):
                     (tid,),
                 )
         raise
-    directories = set()
     for name, sig in journal["records"].items():
-        path = Path(name)
         _check_member_outputs(proofs, name)
         try:
-            _unlink_recorded(base, path, sig)
+            _unlink_recorded(base, Path(name), sig)
         except FileNotFoundError:
             pass
-        directories.update(
-            parent for parent in path.parents if parent.is_relative_to(pack)
-        )
-    for path in sorted(directories, key=lambda p: len(p.parts), reverse=True):
-        if path.resolve() == path:
-            try:
-                path.rmdir()
-            except OSError:
-                pass  # nonempty directories may contain a user's own files
+    # Folders with a user's own file stay; empty ones and system metadata go.
+    prune(pack)
     with transfer_db(library.folder, "live") as db:
         db.execute(
             "UPDATE transfers SET status='retired',progress=1,message='已入库并清理下载源文件' WHERE id=?",
@@ -641,11 +632,10 @@ def process(library, config, collection, assets, plan, report, fonts=None):
     for row in list_transfers(library.folder, config, collection["id"]):
         tid = row["id"]
         try:
-            journal = _stored(library.folder, "source-cleanup", tid)
             if row["status"] == "retired":
-                records = journal["records"] if isinstance(journal, dict) else {}
-                results.append(_result("completed", records=records))
+                results.append(retired_result(library.folder, tid))
                 continue
+            journal = _stored(library.folder, "source-cleanup", tid)
             if row["status"] not in {"retiring", "ready"} or (
                 row["status"] != "retiring"
                 and not _transfer_ready(collection, row, report, library.folder)
@@ -728,18 +718,29 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 )
             )
     if results:
-        summary = next(
-            (r.copy() for r in results if r["status"] != "completed"),
-            _result("completed", "已停止做种并清理下载源文件"),
-        )
-        counted = (
-            [r for r in results if r["status"] == "completed"]
-            if summary["status"] == "completed"
-            else [r for r in results if r["status"] != "completed"]
-        )
-        summary["files"] = sum(r["files"] for r in counted)
-        summary["bytes"] = sum(r["bytes"] for r in counted)
-        return summary
+        return summarize(results)
+
+
+def retired_result(folder, tid):
+    """The cleanup result of a download whose sources are already gone."""
+    journal = _stored(folder, "source-cleanup", tid)
+    records = journal["records"] if isinstance(journal, dict) else {}
+    return _result("completed", records=records)
+
+
+def summarize(results):
+    summary = next(
+        (r.copy() for r in results if r["status"] != "completed"),
+        _result("completed", "已停止做种并清理下载源文件"),
+    )
+    counted = (
+        [r for r in results if r["status"] == "completed"]
+        if summary["status"] == "completed"
+        else [r for r in results if r["status"] != "completed"]
+    )
+    summary["files"] = sum(r["files"] for r in counted)
+    summary["bytes"] = sum(r["bytes"] for r in counted)
+    return summary
 
 
 def restore_report(folder, cid, report):

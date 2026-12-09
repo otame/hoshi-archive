@@ -41,6 +41,14 @@ def summary(rows):
     return {
         "count": len(effective),
         "known": len(known),
+        # Downloads that have every byte and still hold their files: these can be cleaned.
+        "finished": sum(
+            1
+            for row in effective
+            if row["status"] not in {"retired", "retiring"}
+            and row["total"]
+            and row["completed"] >= row["total"]
+        ),
         "completed_bytes": completed,
         "total_bytes": total,
         "fraction": completed / total if total and len(known) == len(effective) else None,

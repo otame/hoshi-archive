@@ -203,6 +203,151 @@ function DownloadProgress({ collection: c }: { collection: Data }) {
   );
 }
 
+// At least one download has every byte and still holds its files. Downloads in
+// progress are left alone; the preview lists them as skipped.
+function hasSources(c: Data): boolean {
+  return (c.download_progress?.finished || 0) > 0 && c.state !== "deleting";
+}
+
+function cleanupReceipt(result: Data): { text: string; tone: Tone } {
+  const items: Data[] = result.items || [];
+  const kept = items.flatMap((i) => i.kept || []);
+  const errors = items.flatMap((i) => i.errors || []);
+  const parts: string[] = [];
+  if (result.transfers) {
+    parts.push(`已清理 ${result.files} 个下载源文件（${bytes(result.bytes)}）`);
+  }
+  if (kept.length) parts.push(`保留 ${kept.length} 个文件：${kept[0].reason}`);
+  if (errors.length) {
+    parts.push(`${result.failed} 个下载任务未能清理：${errors[0].reason}`);
+  }
+  return {
+    text: parts.join("；") || "没有清理任何文件",
+    tone: errors.length ? "warn" : "ok",
+  };
+}
+
+function CleanupConfirm({
+  ids,
+  title,
+  onClose,
+  onDone,
+}: {
+  ids: string[];
+  title?: string;
+  onClose: () => void;
+  onDone: (text: string, tone: Tone) => void;
+}) {
+  const [preview, setPreview] = useState<Data | null>(null);
+  const [error, setError] = useState("");
+  const action = useAction();
+  const key = ids.join(",");
+  useEffect(() => {
+    const abort = new AbortController();
+    setPreview(null);
+    setError("");
+    api("/source-cleanup/preview", "POST", { ids }, abort.signal)
+      .then(setPreview)
+      .catch((e) => {
+        if (!abort.signal.aborted) setError((e as Error).message);
+      });
+    return () => abort.abort();
+  }, [key]);
+  const items: Data[] = preview?.items || [];
+  const several = ids.length > 1;
+  const ready = !!preview && preview.transfers > 0;
+  const fonts = items.reduce((n, i) => n + (i.fonts || 0), 0);
+  // One line per order and reason, so twelve episodes with the same reason read as one.
+  const skipped = new Map<string, number>();
+  for (const item of items) {
+    for (const s of item.skipped || []) {
+      const line = (several ? `《${item.title}》` : "") + s.reason;
+      skipped.set(line, (skipped.get(line) || 0) + 1);
+    }
+  }
+  const skippedLines = [...skipped.entries()];
+  return (
+    <div
+      className="delete-confirm cleanup-confirm"
+      role="group"
+      aria-label="确认清理源文件"
+    >
+      <strong>
+        {several
+          ? `清理 ${ids.length} 个片单的下载源文件？`
+          : `清理《${title || items[0]?.title || ""}》的下载源文件？`}
+      </strong>
+      {!preview && !error && <p>正在核对下载器任务和源文件…</p>}
+      {preview && ready && (
+        <p>
+          将从下载器移除 {preview.transfers} 个任务并停止做种，删除其中{" "}
+          {preview.files} 个下载文件，共 {bytes(preview.bytes)}
+          。媒体库里的文件不受影响。
+          {preview.shared_bytes > 0 &&
+            ` 其中 ${bytes(preview.shared_bytes)} 还有其他硬链接（例如媒体库里的成品），删除后不会释放这部分空间。`}
+        </p>
+      )}
+      {preview && !ready && <p>没有可清理的源文件。</p>}
+      {ready &&
+        items
+          .filter((i) => i.unlinked_count > 0)
+          .map((i) => (
+            <p className="cleanup-warn" key={i.id}>
+              {several && `《${i.title}》`}有 {i.unlinked_count}{" "}
+              个视频没有入库记录（{i.unlinked.slice(0, 3).join("、")}
+              {i.unlinked_count > 3 ? " 等" : ""}
+              ），删除后需要重新下载。
+            </p>
+          ))}
+      {ready && fonts > 0 && (
+        <p>
+          {preview.font_root
+            ? `${fonts} 个字体文件会先收集到字体目录，再删除。`
+            : `尚未设置字体目录，${fonts} 个字体文件会保留。`}
+        </p>
+      )}
+      {skippedLines.length > 0 && (
+        <>
+          <p>以下下载任务不会清理：</p>
+          <ul className="cleanup-skipped">
+            {skippedLines.slice(0, 6).map(([line, count]) => (
+              <li key={line}>
+                {line}
+                {count > 1 && `（${count} 个任务）`}
+              </li>
+            ))}
+            {skippedLines.length > 6 && <li>另有 {skippedLines.length - 6} 项</li>}
+          </ul>
+        </>
+      )}
+      <Notice tone="error">{error || action.message}</Notice>
+      <div className="actions">
+        <button disabled={action.busy} onClick={onClose}>
+          {ready ? "取消" : "关闭"}
+        </button>
+        {ready && (
+          <button
+            className="danger"
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const result = await api("/source-cleanup", "POST", {
+                  ids,
+                  token: preview.token,
+                });
+                const receipt = cleanupReceipt(result);
+                onDone(receipt.text, receipt.tone);
+              })
+            }
+          >
+            {action.busy ? "正在清理…" : "确认清理"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function DownloadActions({
   collection: c,
   changed,
@@ -213,6 +358,10 @@ function DownloadActions({
   removed: (message: string) => void;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [cleaned, setCleaned] = useState<{ text: string; tone: Tone } | null>(
+    null,
+  );
   const action = useAction();
   const deleting = c.state === "deleting";
   const resume =
@@ -239,8 +388,20 @@ function DownloadActions({
   }
   return (
     <div className="download-actions">
-      {!confirmDelete && (
+      {!confirmDelete && !confirmCleanup && (
         <div className="actions">
+          {hasSources(c) && (
+            <button
+              disabled={action.busy}
+              onClick={() => {
+                setCleaned(null);
+                setConfirmCleanup(true);
+              }}
+            >
+              <Icon name="box" size={15} />
+              清理源文件
+            </button>
+          )}
           {!deleting && (c.cancelled || !c.report?.complete) && (
             <button
               disabled={action.busy}
@@ -295,9 +456,22 @@ function DownloadActions({
           </div>
         </div>
       )}
+      {confirmCleanup && (
+        <CleanupConfirm
+          ids={[c.id]}
+          title={c.work.title}
+          onClose={() => setConfirmCleanup(false)}
+          onDone={(text, tone) => {
+            setConfirmCleanup(false);
+            setCleaned({ text, tone });
+            changed();
+          }}
+        />
+      )}
       <Notice tone={action.message ? "error" : "warn"}>
         {action.message || (c.failure && controlNames[c.state] && c.failure)}
       </Notice>
+      {cleaned && <Notice tone={cleaned.tone}>{cleaned.text}</Notice>}
     </div>
   );
 }
@@ -342,9 +516,13 @@ export function Collections() {
   const [receipt, setReceipt] = useState(
     () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
   );
+  const [receiptTone, setReceiptTone] = useState<Tone>("ok");
   const [group, setGroup] = useState<ListFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [name, setName] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [confirmBatch, setConfirmBatch] = useState(false);
   const pollAction = useAction();
   useEffect(() => {
     const t = setInterval(() => T((v) => v + 1), 3500);
@@ -370,10 +548,38 @@ export function Collections() {
     matchesSourceFilter(c, sourceFilter),
   );
   const hasFilters = group !== "all" || sourceFilter !== "all" || needle !== "";
+  // Only orders that are on screen are cleaned, so a filter change never hides a choice.
+  const cleanable = items.filter(hasSources);
+  const chosen = cleanable.filter((c) => selected.has(c.id)).map((c) => c.id);
+  const allChosen = cleanable.length > 0 && chosen.length === cleanable.length;
+  function stopSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+    setConfirmBatch(false);
+  }
+  function toggle(id: string) {
+    setConfirmBatch(false);
+    setSelected((old) => {
+      const next = new Set(old);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   return (
     <>
       <Frame title="片单">
         <div className="inline">
+          {all.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={selecting}
+              onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+            >
+              <Icon name={selecting ? "close" : "check"} size={15} />
+              {selecting ? "退出多选" : "多选清理"}
+            </button>
+          )}
           {group === "tracking" && (
             <button
               type="button"
@@ -437,7 +643,7 @@ export function Collections() {
           </div>
         </div>
       )}
-      <Notice tone={error || pollAction.message ? "error" : "ok"}>
+      <Notice tone={error || pollAction.message ? "error" : receiptTone}>
         {error || pollAction.message || receipt}
       </Notice>
       {data && !all.length && (
@@ -467,7 +673,28 @@ export function Collections() {
       )}
       <div className="download-list">
         {items.map((c) => (
-          <article key={c.id} className="download-card">
+          <article
+            key={c.id}
+            className={
+              "download-card" +
+              (selecting ? " selecting" : "") +
+              (selecting && !hasSources(c) ? " unavailable" : "")
+            }
+          >
+            {selecting && (
+              <label
+                className="card-select"
+                title={hasSources(c) ? undefined : "没有已下载完成、待清理的任务"}
+              >
+                <input
+                  type="checkbox"
+                  aria-label={`选择《${c.work.title}》`}
+                  disabled={!hasSources(c)}
+                  checked={hasSources(c) && selected.has(c.id)}
+                  onChange={() => toggle(c.id)}
+                />
+              </label>
+            )}
             <div className="cover">
               <Cover
                 src={c.work.poster}
@@ -492,17 +719,67 @@ export function Collections() {
               <Counts collection={c} />
               <DownloadProgress collection={c} />
             </div>
-            <DownloadActions
-              collection={c}
-              changed={() => T((v) => v + 1)}
-              removed={(message) => {
-                setReceipt(message);
-                T((v) => v + 1);
-              }}
-            />
+            {!selecting && (
+              <DownloadActions
+                collection={c}
+                changed={() => T((v) => v + 1)}
+                removed={(message) => {
+                  setReceipt(message);
+                  setReceiptTone("ok");
+                  T((v) => v + 1);
+                }}
+              />
+            )}
           </article>
         ))}
       </div>
+      {selecting && (
+        <div className="selection-bar" role="region" aria-label="多选清理">
+          {confirmBatch && chosen.length > 0 ? (
+            <CleanupConfirm
+              ids={chosen}
+              onClose={() => setConfirmBatch(false)}
+              onDone={(text, tone) => {
+                setReceipt(text);
+                setReceiptTone(tone);
+                stopSelecting();
+                T((v) => v + 1);
+              }}
+            />
+          ) : (
+            <div className="actions">
+              <span className="selection-count">
+                {cleanable.length
+                  ? `已选 ${chosen.length} 个片单`
+                  : "当前列表没有已下载完成、待清理的片单"}
+              </span>
+              <button
+                type="button"
+                disabled={!cleanable.length}
+                onClick={() =>
+                  setSelected(
+                    allChosen ? new Set() : new Set(cleanable.map((c) => c.id)),
+                  )
+                }
+              >
+                {allChosen ? "取消全选" : "全选"}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={!chosen.length}
+                onClick={() => setConfirmBatch(true)}
+              >
+                <Icon name="box" size={15} />
+                清理源文件
+              </button>
+              <button type="button" className="quiet" onClick={stopSelecting}>
+                取消
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }
