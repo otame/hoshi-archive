@@ -14,6 +14,7 @@ from .core import (
     source_keys,
     stamp,
     token,
+    transfer_continuations,
 )
 from .naming import LEGACY_NAMING, show_folder
 from ..bd_structure import seasons_in
@@ -27,13 +28,19 @@ def same_video_name(name, video):
     return value == stem or value.startswith(stem + ".")
 
 
-def association(label, videos, collection, *, release=""):
-    """Use only the videos in this transfer, with explicit season/episode scope."""
+def association(label, videos, collection, *, release="", continuations=None):
+    """Use only the videos in this transfer, with explicit season/episode scope.
+
+    ``continuations`` are the transfer's ``season_continuations``: an "S2" subtitle
+    then follows its "S2" video into the selected season it continues.
+    """
+    continuations = continuations or {}
     rel = PurePosixPath(label.replace("\\", "/"))
     season_hints = [hints for part in rel.parts if (hints := seasons_in(part))]
     seasons = set.intersection(*season_hints) if season_hints else set()
     if season_hints and not seasons:
         return None
+    seasons |= {continuations[s][0] for s in seasons if s in continuations}
     include_specials = any(t.get("season") == 0 for t in collection["targets"])
     subtitle_as_video = str(rel.with_suffix(".mkv"))
     is_extra = classify_in(collection, subtitle_as_video) == "extra"
@@ -69,7 +76,13 @@ def association(label, videos, collection, *, release=""):
         and (not special_only or key and key.startswith("S00"))
         and (
             not seasons
-            or (key is None and extra_season(collection, name, release) in seasons)
+            or (
+                key is None
+                and extra_season(
+                    collection, name, release, continuations=continuations
+                )
+                in seasons
+            )
             or (
                 key is None
                 and len(seasons) > 1
@@ -95,7 +108,9 @@ def association(label, videos, collection, *, release=""):
         return next(iter(exact)) if len(exact) == 1 else None
     if is_extra:
         return None
-    keys, _ = source_keys(rel, collection, release=release)
+    keys, _ = source_keys(
+        rel, collection, release=release, continuations=continuations
+    )
     options = {path for path, key, _ in candidates if key in keys}
     return next(iter(options)) if len(options) == 1 else None
 
@@ -115,13 +130,18 @@ def indexed_subtitles(assets, found, roots, collection):
         ):
             videos[a.get("transfer_id")].append((path, None, rel))
     assigned = defaultdict(dict)
+    continuations = transfer_continuations(assets, collection)
     for a in assets:
         path = Path(a["path"])
         if path.suffix.lower() not in SIDECARS or not a.get("complete", True):
             continue
         rel = a.get("relative") or path.name
         dest = association(
-            rel, videos[a.get("transfer_id")], collection, release=a.get("release", "")
+            rel,
+            videos[a.get("transfer_id")],
+            collection,
+            release=a.get("release", ""),
+            continuations=continuations.get(a.get("transfer_id")),
         )
         if dest is not None:
             try:
@@ -207,8 +227,14 @@ def sidecar_files(dest, key, options, chosen, kind="subtitle"):
     return files
 
 
-def extra_season(collection, relative="", release="", transfer_seasons=None):
-    """Return a proven target season, including zero; shared extras have no season."""
+def extra_season(
+    collection, relative="", release="", transfer_seasons=None, continuations=None
+):
+    """Return a proven target season, including zero; shared extras have no season.
+
+    With the release's ``season_continuations``, an "S2" bonus of a pack that numbers
+    one long season as S1 and S2 belongs to that season.
+    """
     if collection["work"]["kind"] != "tv":
         return None
     selected = {
@@ -222,6 +248,8 @@ def extra_season(collection, relative="", release="", transfer_seasons=None):
     ]
     # An S01-S02 pack with one selected season still contains show-level extras.
     possible = set.intersection(*scopes) if scopes else (transfer_seasons or selected)
+    if continuations:
+        possible = {continuations.get(s, (s, 0))[0] for s in possible}
     if len(possible) == 1:
         season = next(iter(possible))
         if season in selected:

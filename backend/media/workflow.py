@@ -29,6 +29,7 @@ from .core import (
     source_keys,
     stamp,
     token,
+    transfer_continuations,
 )
 from .publish import (
     _path_key,
@@ -377,8 +378,10 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
     found, issues, extras = defaultdict(list), [], []
     roots = source_roots(data_dir, config)
     include_specials = any(k.startswith("S00") for k in all_keys)
+    continuations = transfer_continuations(assets, collection)
     for a in assets:
         rel = str(a.get("relative") or Path(a["path"]).name)
+        continued = continuations.get(a.get("transfer_id")) or {}
         category = classify_in(collection, rel)
         manual_map = decisions.get("mappings") or {}
         asset_id = str(a.get("transfer_id", "")) + ":" + rel
@@ -495,9 +498,16 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
                 else:
                     keys, reason = [], "MAPPING_CONFLICT"
             else:
-                keys, reason = source_keys(rel, collection, release=a.get("release", ""))
+                keys, reason = source_keys(
+                    rel,
+                    collection,
+                    release=a.get("release", ""),
+                    continuations=continued,
+                )
         else:
-            keys, reason = source_keys(rel, collection, release=a.get("release", ""))
+            keys, reason = source_keys(
+                rel, collection, release=a.get("release", ""), continuations=continued
+            )
             if keys and (
                 collection.get("order") == "dvd"
                 and a.get("order") != "dvd"
@@ -610,6 +620,7 @@ def _plan_extras(
     by_rel = defaultdict(list)
     transfer_seasons = defaultdict(set)
     releases = {}
+    continuations = transfer_continuations(assets, collection)
     for a in assets:
         transfer = a.get("transfer_id")
         relative = a.get("relative") or Path(a["path"]).name
@@ -657,7 +668,11 @@ def _plan_extras(
 
     def destination_season(source, relative, transfer, release):
         requested = extra_season(
-            collection, relative, release, transfer_seasons.get(transfer)
+            collection,
+            relative,
+            release,
+            transfer_seasons.get(transfer),
+            continuations.get(transfer),
         )
         already = published_seasons.get(source)
         if not already or requested in already:
@@ -1064,10 +1079,16 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             "bundle_transfer" not in o and (o["label"], o.get("sha256")) not in replaced
         )
     ]
+    continuations = transfer_continuations(assets, collection) if archived else {}
     for item in archived:
         if item["bundle_transfer"] in videos:
             member = item["bundle_label"] + "/" + item["label"]
-            matched = association(member, videos[item["bundle_transfer"]], collection)
+            matched = association(
+                member,
+                videos[item["bundle_transfer"]],
+                collection,
+                continuations=continuations.get(item["bundle_transfer"]),
+            )
             bundles[matched].append(item)
     rows, files, swaps = [], [], []
     ordering_issue = None

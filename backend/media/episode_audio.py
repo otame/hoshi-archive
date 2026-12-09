@@ -16,6 +16,7 @@ from .core import (
     probe,
     source_keys,
     stamp,
+    transfer_continuations,
 )
 from .matroska import external_segments
 from .release_assets import association, same_video_name
@@ -75,6 +76,7 @@ def indexed_audio(assets, found, roots, collection):
                 (path, key, item["relative"])
             )
 
+    continuations = transfer_continuations(assets, collection)
     # An equally named video in an unselected season or alternate edition also
     # participates in ambiguity detection, even though it cannot be a destination.
     for asset in assets:
@@ -84,7 +86,10 @@ def indexed_audio(assets, found, roots, collection):
         path = Path(asset["path"]).resolve()
         if path not in selected:
             keys, _ = source_keys(
-                relative, collection, release=asset.get("release", "")
+                relative,
+                collection,
+                release=asset.get("release", ""),
+                continuations=continuations.get(asset.get("transfer_id")),
             )
             for key in keys:
                 by_transfer[asset.get("transfer_id")].append((path, key, relative))
@@ -97,8 +102,11 @@ def indexed_audio(assets, found, roots, collection):
             continue
         release = asset.get("release", "")
         candidates = by_transfer[asset.get("transfer_id")]
+        continued = continuations.get(asset.get("transfer_id"))
         label = _identity_label(relative)
-        dest = association(label, candidates, collection, release=release)
+        dest = association(
+            label, candidates, collection, release=release, continuations=continued
+        )
         if dest not in selected:
             continue
         # "01 - Song title" is a common album track; an episode number alone
@@ -108,7 +116,9 @@ def indexed_audio(assets, found, roots, collection):
             for path, _, name in candidates
         ):
             continue
-        keys, reason = source_keys(label, collection, release=release)
+        keys, reason = source_keys(
+            label, collection, release=release, continuations=continued
+        )
         if reason == "MAPPING_CONFLICT" or (keys and set(keys) != selected[dest]):
             continue
         record = {"path": str(path), "relative": relative, "stamp": None}

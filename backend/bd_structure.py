@@ -310,6 +310,8 @@ class EpisodeEvidence:
     title_prefix: str = ""
     revision: int = 1
     is_decimal_or_recap: bool = False
+    # The running number since season one, when a label also gives one: "[01(13)]".
+    running: tuple = ()
 
 
 def fold_title(value):
@@ -361,7 +363,10 @@ def episode_title_conflicts(work, prefix, release="", relative=""):
             r"(?:show|episodes?|ep|video|raw|bd|bdrip|本編|正片)", words, re.IGNORECASE
         ):
             return False
-        return not _release_alias(aliases, fold_title(words), release)
+        return not (
+            _release_alias(aliases, fold_title(words), release)
+            or _shortened_folder_title(aliases, words, relative, release)
+        )
 
     # [Group][Title][01] declares the work. A bare [01] may get that evidence
     # from its containing release directory. Generic directories say nothing.
@@ -382,6 +387,34 @@ def episode_title_conflicts(work, prefix, release="", relative=""):
         or _release_alias(aliases, fold_title(t), release)
         for t in titles
     )
+
+
+def _title_words(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _shortened_folder_title(aliases, words, relative, release=""):
+    """A file that shortens the title its own folder spells out.
+
+    "Komi-san S1 [01]" inside "[Group] Komi-san wa, Komyushou Desu. S1 [Ma10p_1080p]":
+    the folder names this work, and the file keeps only the leading words of that name.
+    """
+    short = _title_words(words)
+    if len("".join(short)) < 4:
+        return False
+    for part in PurePosixPath(str(relative).replace("\\", "/")).parts[:-1]:
+        title = _season.sub(" ", re.sub(r"\[[^\]]*\]", " ", part))
+        full = _title_words(title)
+        if (
+            len(full) > len(short)
+            and full[: len(short)] == short
+            and (
+                fold_title(title) in aliases
+                or _release_alias(aliases, fold_title(title), release)
+            )
+        ):
+            return True
+    return False
 
 
 def _sequel_season(aliases, title, primary_titles=()):
@@ -464,7 +497,7 @@ def episode_evidence(
     names = titles_of(work)
     masked_stem = mask_titles(stem, names) if names else stem
     aliases = {fold_title(n) for n in work_names(work or {}) if n}
-    revision = 1
+    revision, running = 1, ()
     scoped = _scoped.search(stem)
     if scoped:
         season = int(scoped[1] or scoped[2])
@@ -517,10 +550,15 @@ def episode_evidence(
             first = number(
                 next(match[k] for k in ("ep", "cjk", "bracket", "bare") if match[k])
             )
-            if match["absolute"] and (match["last"] or int(match["absolute"]) < first):
-                # Only "[episode(running number)]" is understood; never guess
-                # which number of "[57(09)]" or a range like "[09(57)-10]" is meant.
-                return EpisodeEvidence()
+            if match["absolute"]:
+                if match["last"]:
+                    # Never guess what a range like "[09(57)-10]" covers.
+                    return EpisodeEvidence()
+                # "[09(57)]" and "[57(09)]" both pair the season's episode with the
+                # running number since season one, and the running number is never
+                # the smaller of the two.
+                first, total = sorted((first, int(match["absolute"])))
+                running = (total,)
             last = int(match["last"] or first)
             revision = _parse_rev(
                 match["ep_rev"],
@@ -576,4 +614,6 @@ def episode_evidence(
         season = common.pop()
     elif default_season is not None:
         season, reason = default_season, "selected_season"
-    return EpisodeEvidence(season, tuple(numbers), reason, stem[:start], revision, False)
+    return EpisodeEvidence(
+        season, tuple(numbers), reason, stem[:start], revision, False, running
+    )
