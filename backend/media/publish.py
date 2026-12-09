@@ -424,7 +424,18 @@ def plan_version(plan):
                 f.get("audio"),
                 f.get("prior_video"),
                 bool(f.get("replace_owned")),
-                *([[r["version"], r["files"]] for r in f["replaces"]] if f.get("replaces") else []),
+                *(
+                    [
+                        [
+                            r["version"],
+                            r["files"],
+                            *([r["identities"]] if r.get("identities") else []),
+                        ]
+                        for r in f["replaces"]
+                    ]
+                    if f.get("replaces")
+                    else []
+                ),
             ]
             for f in plan["files"]
         ],
@@ -786,6 +797,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                     swept["releases"].update(
                         (g["collection"], g["transfer_id"], season_of(g["target"]))
                         for g in groups
+                        if g.get("collection") and g.get("transfer_id")
                     )
                     result["replaced"].append(
                         {

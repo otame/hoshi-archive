@@ -24,10 +24,17 @@ import re
 import shutil
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import closing
 from pathlib import Path
 
+from ..bd_structure import (
+    has_decimal_episode,
+    has_recap_marker,
+    mask_titles,
+    titles_of,
+)
 from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
@@ -45,8 +52,18 @@ EXTRA_PREFIX = "extra:"
 _SIDECAR_TAIL = re.compile(
     r"(?:[0-9a-f]{8}\.)?[a-z]{2,3}(?:-[a-z0-9]{2,8})?(?:\.(?:forced|sdh))?", re.IGNORECASE
 )
-# Explicit `S01E05` or `S01E05-E06` marks in an outside file name.
-_SXE = re.compile(r"(?<![a-z0-9])S(\d{1,3})E(\d{1,4})(?:-E?(\d{1,4}))?(?!\d)", re.IGNORECASE)
+# Explicit `S01E05`, `S01E05-E06`, or `S01E05-S01E06` marks in an outside file name
+# (excluding decimal episodes such as `S01E01.5`).
+_SXE = re.compile(
+    r"(?<![a-z0-9])S(\d{1,3})E(\d{1,4})(?:-(?:S(\d{1,3})E|E?)(\d{1,4}))?(?!\d|\.\d)",
+    re.IGNORECASE,
+)
+_PLEX_EXTRA_TAG = re.compile(
+    r"-(?:behindthescenes|deleted|featurette|interview|other|scene|short|trailer)$",
+    re.IGNORECASE,
+)
+_SEASON_DIR_RE = re.compile(r"^(?:s|season[ ._-]*)0*(\d+)$", re.IGNORECASE)
+_SPECIALS_DIR_RE = re.compile(r"^(?:s0+|season[ ._-]*0+|specials?)$", re.IGNORECASE)
 
 
 def is_bd(tier) -> bool:
@@ -138,9 +155,17 @@ def _listing(folder, listings):
     if key not in listings:
         names = []
         if folder.is_dir() and not folder.is_symlink():
-            names = [entry.name for entry in os.scandir(folder) if entry.is_file()]
+            names = [
+                entry.name
+                for entry in os.scandir(folder)
+                if entry.is_file(follow_symlinks=False)
+            ]
         listings[key] = names
     return listings[key]
+
+
+def _folded(text):
+    return unicodedata.normalize("NFC", text).casefold()
 
 
 def is_sidecar_name(video_stem, name):
@@ -148,10 +173,13 @@ def is_sidecar_name(video_stem, name):
     suffix = Path(name).suffix
     if suffix.lower() not in SIDECARS:
         return False
-    head = video_stem.casefold() + "."
-    if not name.casefold().startswith(head):
+    folded_name = _folded(name)
+    head = _folded(video_stem) + "."
+    if not folded_name.startswith(head):
         return False
-    return bool(_SIDECAR_TAIL.fullmatch(name[len(head) : len(name) - len(suffix)]))
+    return bool(
+        _SIDECAR_TAIL.fullmatch(folded_name[len(head) : len(folded_name) - len(suffix)])
+    )
 
 
 def _sidecars(db, video, recorded=(), listings=None):
@@ -234,15 +262,28 @@ def external_keys(name, collection, folder_name):
     """Episode keys an outside file name stands for, or ``[]`` when unsure.
 
     Every explicit ``SxxEyy`` mark in the name must agree; without one, the app's own
-    file-name mapping decides, read as if the file sat in this season folder.
+    file-name mapping decides, read as if the file sat in this season folder. Decimal
+    episodes, recaps, and Plex extra suffixes are never matched.
     """
     relative = f"{folder_name}/{name}"
     if classify_in(collection, relative) != "video":
         return []
-    spans = {
-        (int(s), int(a), int(b or a)) for s, a, b in _SXE.findall(Path(name).stem)
-    }
-    if spans:
+    stem = unicodedata.normalize("NFKC", Path(name).stem)
+    if _PLEX_EXTRA_TAG.search(stem):
+        return []
+    work = collection.get("work") or {}
+    masked = mask_titles(stem, titles_of(work)) if titles_of(work) else stem
+    if has_decimal_episode(masked) or has_recap_marker(masked):
+        return []
+    matches = list(_SXE.finditer(stem))
+    if matches:
+        spans = set()
+        for match in matches:
+            season, first = int(match[1]), int(match[2])
+            if match[3] and int(match[3]) != season:
+                return []
+            last = int(match[4]) if match[4] else first
+            spans.add((season, first, last))
         if len(spans) != 1:
             return []
         season, first, last = spans.pop()
@@ -253,14 +294,22 @@ def external_keys(name, collection, folder_name):
     return [] if not keys or str(reason).startswith("MAPPING") else list(keys)
 
 
-def _outside(db, path):
-    """Snapshot of a file no write receipt of this app covers, or None."""
+def _is_owned_write(db, path):
+    writer = _writer(db, path)
+    return bool(writer and writer["phase"] == "done")
+
+
+def _outside(db, path, expected_identity=""):
+    """Snapshot of a file no completed write receipt of this app covers, or None."""
     path = Path(path)
-    if path.is_symlink() or not path.is_file() or _writer(db, path) is not None:
+    if path.is_symlink() or not path.is_file() or _is_owned_write(db, path):
+        return None
+    current = _identity(path)
+    if expected_identity and current != expected_identity:
         return None
     return {
         "path": str(path),
-        "identity": _identity(path),
+        "identity": current,
         "writes_source": "",
         "writes_identity": "",
         "outside": True,
@@ -274,7 +323,7 @@ def _outside_videos(db, folder, collection, listings):
         if Path(name).suffix.lower() not in VIDEO_SUFFIXES:
             continue
         path = folder / name
-        if _writer(db, path) is not None or path.is_symlink():
+        if _is_owned_write(db, path) or path.is_symlink():
             continue
         keys = external_keys(name, collection, folder.name)
         if keys:
@@ -285,61 +334,141 @@ def _outside_videos(db, folder, collection, listings):
 def _outside_subtitles(db, video, folder_videos, listings):
     """Outside subtitles named after an outside video, never another video's."""
     stems = sorted(
-        (Path(n).stem for n in folder_videos), key=len, reverse=True
+        (_folded(Path(n).stem) for n in folder_videos), key=len, reverse=True
     )
+    video_stem = _folded(video.stem)
     found = []
     for folder in (video.parent, video.parent / "Subs", video.parent / "Subtitles"):
         for name in _listing(folder, listings):
-            if Path(name).suffix.lower() not in SIDECARS:
+            suffix = Path(name).suffix.lower()
+            if suffix not in SIDECARS:
                 continue
+            folded_name = _folded(name)
             owner = next(
-                (s for s in stems if name.casefold().startswith(s.casefold() + ".")),
+                (s for s in stems if folded_name.startswith(s + ".")),
                 None,
             )
-            if owner == video.stem:
-                found.append(folder / name)
-    return found
+            if owner != video_stem:
+                continue
+            # Do not attach a decimal episode subtitle (e.g. `S01E01.5.zh.ass`) to `S01E01`.
+            tail = folded_name[len(video_stem) + 1 : len(folded_name) - len(suffix)]
+            if tail and tail.split(".", 1)[0].isdecimal():
+                continue
+            candidate = folder / name
+            if candidate.is_symlink() or _is_owned_write(db, candidate):
+                continue
+            found.append(candidate)
+    return sorted(found)
 
 
-def plan_outside(data_dir, collection, key, new_source, new_dest, listings=None):
+def _matches_season_dir(name, season):
+    if season == 0:
+        return bool(_SPECIALS_DIR_RE.fullmatch(name))
+    match = _SEASON_DIR_RE.fullmatch(name)
+    return bool(match and int(match[1]) == season)
+
+
+def _season_directories(new_dest, season, root=None):
+    """Target season folder plus same-season alias dirs (e.g. ``Season 1``) in the same show."""
+    parent = new_dest.parent
+    root_resolved = Path(root).resolve() if root is not None else None
+    if root_resolved is not None:
+        try:
+            parent_resolved = parent.resolve()
+        except OSError:
+            return []
+        if parent_resolved == root_resolved or not parent_resolved.is_relative_to(
+            root_resolved
+        ):
+            return []
+    dirs, seen = [], set()
+
+    def add(folder):
+        if not folder.is_dir() or folder.is_symlink():
+            return
+        k = _path_key(folder)
+        if k not in seen:
+            seen.add(k)
+            dirs.append(folder)
+
+    add(parent)
+    show_dir = parent.parent
+    if not show_dir.is_dir() or show_dir.is_symlink():
+        return dirs
+    if root_resolved is not None:
+        show_resolved = show_dir.resolve()
+        if show_resolved == root_resolved or not show_resolved.is_relative_to(
+            root_resolved
+        ):
+            return dirs
+    elif not _matches_season_dir(parent.name, season):
+        return dirs
+    try:
+        entries = list(os.scandir(show_dir))
+    except OSError:
+        return dirs
+    for entry in sorted(entries, key=lambda e: e.name):
+        if entry.is_dir(follow_symlinks=False) and _matches_season_dir(
+            entry.name, season
+        ):
+            add(Path(entry.path))
+    return dirs
+
+
+def _same_exact_target(candidate, new_dest, new_source):
+    try:
+        return (
+            candidate.name == new_dest.name
+            and candidate.parent.resolve() == new_dest.parent.resolve()
+            and same_content(Path(new_source), candidate)
+        )
+    except OSError:
+        return False
+
+
+def plan_outside(
+    data_dir, collection, key, new_source, new_dest, listings=None, *, root=None
+):
     """Old episode files for ``key`` that something other than this app put in the
-    new file's season folder, with their subtitles. Movies are left alone."""
-    if season_of(key) is None:
+    new file's season folder (or same-season alias folder), with their subtitles.
+    Movies are left alone."""
+    season = season_of(key)
+    if season is None:
         return []
     listings = {} if listings is None else listings
     new_dest = Path(new_dest)
-    folder = new_dest.parent
     groups = []
     with database(data_dir) as db:
-        videos = _outside_videos(db, folder, collection, listings)
-        names = [p.name for p in videos] + [
-            n
-            for n in _listing(folder, listings)
-            if Path(n).suffix.lower() in VIDEO_SUFFIXES and folder / n not in videos
-        ]
-        for path, keys in sorted(videos.items()):
-            if key not in keys:
-                continue
-            if path == new_dest and same_content(Path(new_source), path):
-                continue
-            groups.append(
-                {
-                    "outside": True,
-                    "collection": "",
-                    "version": "",
-                    "target": str(key),
-                    "tier": "outside",
-                    "transfer_id": "",
-                    "dest": str(path),
-                    "source": "",
-                    "own": False,
-                    "sharing": sorted(keys),
-                    "files": [
-                        str(path),
-                        *map(str, _outside_subtitles(db, path, names, listings)),
-                    ],
-                }
-            )
+        for folder in _season_directories(new_dest, season, root):
+            videos = _outside_videos(db, folder, collection, listings)
+            names = [p.name for p in videos] + [
+                n
+                for n in _listing(folder, listings)
+                if Path(n).suffix.lower() in VIDEO_SUFFIXES and folder / n not in videos
+            ]
+            for path, keys in sorted(videos.items()):
+                if key not in keys:
+                    continue
+                if _same_exact_target(path, new_dest, new_source):
+                    continue
+                subtitles = _outside_subtitles(db, path, names, listings)
+                group_files = [path, *subtitles]
+                groups.append(
+                    {
+                        "outside": True,
+                        "collection": "",
+                        "version": "outside:" + _path_key(path),
+                        "target": str(key),
+                        "tier": "outside",
+                        "transfer_id": "",
+                        "dest": str(path),
+                        "source": "",
+                        "own": False,
+                        "sharing": sorted(keys),
+                        "identities": {str(p): _identity(p) for p in group_files},
+                        "files": [str(p) for p in group_files],
+                    }
+                )
     return groups
 
 
@@ -480,13 +609,14 @@ def begin_episode(
     with database(data_dir) as db:
         for old in replaces:
             if old.get("outside"):
-                # A file this app never wrote: still there and still not ours.
-                head = _outside(db, old["dest"])
+                # A file this app never wrote: still there, still not ours, and unmodified since preview.
+                expected = old.get("identities") or {}
+                head = _outside(db, old["dest"], expected.get(old["dest"], ""))
                 if head is None:
                     continue
                 files = [head]
                 for name in old["files"][1:]:
-                    snap = _outside(db, name)
+                    snap = _outside(db, name, expected.get(name, ""))
                     if snap is not None:
                         files.append(snap)
                 for snap in files:
