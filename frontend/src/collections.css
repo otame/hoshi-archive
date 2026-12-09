@@ -577,3 +577,98 @@ html[data-theme="dark"] .source-badge-unknown {
   color: #cbd5e1;
   background: rgba(148, 163, 184, 0.22);
 }
+
+/* ---- 清理源文件：单张片单的确认面板与多选清理 ---- */
+.cleanup-confirm {
+  max-width: 32rem;
+}
+.cleanup-confirm p.cleanup-warn {
+  color: var(--warn);
+}
+.cleanup-skipped {
+  margin: -6px 0 10px;
+  padding-left: 1.2em;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.cleanup-confirm .notice {
+  margin: 0 0 10px;
+}
+.download-card.selecting {
+  cursor: pointer;
+}
+.download-card .card-select {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  cursor: pointer;
+}
+.download-card .card-select input {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.download-card.selecting:has(.card-select input:checked) {
+  background: var(--accent-soft);
+}
+.download-card.unavailable {
+  opacity: 0.5;
+}
+.download-card.unavailable,
+.download-card.unavailable .card-select {
+  cursor: default;
+}
+.selection-bar {
+  position: sticky;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 12;
+  width: fit-content;
+  max-width: 100%;
+  max-height: calc(100dvh - 120px);
+  overflow: auto;
+  margin: 20px auto 0;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 0.5px solid rgba(0, 0, 0, 0.08);
+  border-radius: 22px;
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+}
+.selection-bar:has(.cleanup-confirm) {
+  padding: 16px 18px;
+}
+.selection-bar > .actions {
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.selection-count {
+  padding: 0 6px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--body);
+}
+@media (max-width: 760px) {
+  /* Clear the phone tab bar: --tabbar-h plus its 54px of padding and margin (quiet.css). */
+  .selection-bar {
+    bottom: calc(var(--tabbar-h) + 66px + env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - var(--tabbar-h) - 200px);
+  }
+}
+html[data-theme="dark"] .selection-bar {
+  background: rgba(28, 28, 30, 0.86);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48);
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .selection-bar {
+    background: rgba(28, 28, 30, 0.86);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.48);
+  }
+}

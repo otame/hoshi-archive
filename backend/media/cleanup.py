@@ -4,9 +4,45 @@ import json
 import os
 import stat
 import time
+from pathlib import Path
 
 from .core import MediaError, same_stamp, stamp
 from .subtitles import database
+
+# Hidden entries a NAS or desktop OS adds beside media: Synology's index data, netatalk's
+# resource forks, and the files Windows and macOS write when a folder is browsed. A
+# folder holding only these looks empty to the user, so they go with the download.
+SYSTEM_DIRS = frozenset({"@eadir", ".appledouble"})
+SYSTEM_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def _system_file(name):
+    folded = name.casefold()
+    return folded in SYSTEM_FILES or folded.startswith("._")
+
+
+def prune(pack):
+    """Remove the folders a cleaned download left behind, deepest first.
+
+    A folder goes only when nothing but system metadata is left in it; any other file
+    keeps it and its parents. Links are never followed.
+    """
+    pack = Path(pack)
+    if pack.is_symlink() or not pack.is_dir():
+        return
+    for top, _dirs, files in os.walk(pack, topdown=False):
+        here = Path(top)
+        metadata = any(p.casefold() in SYSTEM_DIRS for p in here.relative_to(pack).parts)
+        for name in files:
+            if metadata or _system_file(name):
+                try:
+                    (here / name).unlink()
+                except OSError:
+                    pass
+        try:
+            here.rmdir()
+        except OSError:
+            pass  # Still holds a file of the user's, a kept file, or a link.
 
 
 def _unlink_recorded(pack, path, expected):

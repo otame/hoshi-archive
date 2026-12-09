@@ -555,8 +555,11 @@ button.primary, .primary { background: var(--btn-primary-bg) !important; color: 
 button.primary:hover:not(:disabled) { background: var(--btn-primary-hover) !important; }
 
 /* ---- 下载单：列对齐 + 逐集状态降噪 ---- */
-.download-card { grid-template-columns: 52px minmax(0, 1fr) minmax(240px, 1.5fr) 168px; }
+.download-card { grid-template-columns: 52px minmax(0, 1fr) minmax(240px, 1.5fr) 200px; }
+@media (max-width: 760px) { .download-card, .download-card:has(.delete-confirm) { grid-template-columns: 52px minmax(0, 1fr); } }
 .download-actions .actions { justify-content: flex-end; }
+.download-actions button { white-space: nowrap; }
+.download-card .download-actions .actions { flex-wrap: wrap; row-gap: 2px; }
 .ep-states .pill { background: transparent !important; padding: 0; gap: 6px; color: var(--body); font-weight: 400; }
 .ep-states .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--track); flex: none; }
 .ep-states .pill-ok::before { background: var(--ok); }

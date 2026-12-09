@@ -86,6 +86,7 @@ def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
     assert get(a)["download_progress"] == dict(
         count=1,
         known=1,
+        finished=0,
         completed_bytes=1024,
         total_bytes=4096,
         fraction=0.25,
