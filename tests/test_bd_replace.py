@@ -554,3 +554,107 @@ def test_replaced_collection_still_installs_a_later_download(lib):
     assert after["rows"][0]["status"] == "published"
     assert Path(after["rows"][0]["destination"]).read_bytes() == b"Z"
     assert _replace_rows(lib) == [{"collection": bd["id"], "item": "S01E01"}]
+
+
+def _outside(path, data=b"old"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def _old_name(key):
+    return f"{key}-Hoshi Archive 2023 {key}-[1080p][BDRIP][AV1.OPUS].mkv"
+
+
+def _season_layout(lib, keys, extras=True):
+    c = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
+    assets = [a for key in keys for a in _bd(lib, "VCB-Studio", key, f"bd-{key}".encode(), "tr_bd")]
+    if extras:
+        assets.append(_file(lib, "SPs/NCOP1.mkv", b"new-op", "tr_bd", "bdrip", "[VCB-Studio] Hoshi Archive"))
+    c = lib.collection(c["id"])
+    plan = workflow.build_plan(lib.folder, lib._config_for(c), c, assets, c["decisions"])
+    season = Path(plan["rows"][0]["destination"]).parent
+    return c, assets, season, season.parent
+
+
+def test_bd_clears_outside_old_files_and_that_seasons_outside_extras(lib):
+    keys = ("S01E01", "S01E02", "S01E03")
+    c, assets, season, show = _season_layout(lib, keys)
+    old = [_outside(season / _old_name(k)) for k in keys]
+    old_sub = _outside(season / (Path(_old_name("S01E01")).stem + ".chs.ass"))
+    gone = [
+        _outside(show / "Other" / "S01-NCOP.mkv"),
+        _outside(show / "Other" / "S01-EP02 Non Credit Insert Song.mkv"),
+        _outside(season / "Other" / "Menu old.mkv"),
+    ]
+    kept = [
+        _outside(show / "Other" / "S02-NCED.mkv"),
+        _outside(show / "Other" / "Bonus.mkv"),
+        _outside(show / "S02" / _old_name("S02E01")),
+        _outside(season / "Hoshi Archive Notes.txt"),
+    ]
+    plan, result, after, report = _run(lib, c, assets)
+    assert not result["issues"], result["issues"]
+    assert [r["key"] for r in result["replaced"]][:3] == list(keys)
+    # 外部放入的同集旧正片、它的字幕，以及这一季的外部特典都已清除。
+    assert not any(p.exists() for p in [*old, old_sub, *gone])
+    # 其他季、没有标明季的根目录特典和非视频文件都还在。
+    assert all(p.exists() for p in kept)
+    assert _videos(season) == sorted(Path(r["destination"]).name for r in plan["rows"])
+    assert (season / "Other" / "NCOP1.mkv").read_bytes() == b"new-op"
+    assert report["complete"] is True
+    assert "extra_cleanup" not in after and "outside_extras" not in after
+    [activity] = lib.store.all(
+        "SELECT detail FROM audit WHERE action='replaced' AND collection_id=?", (c["id"],)
+    )
+    assert activity["detail"].startswith("已用 BD 版替换 3 集外部放入的版本")
+
+
+def test_bd_already_in_place_clears_outside_old_files_later(lib):
+    keys = ("S01E01", "S01E02")
+    c, assets, season, show = _season_layout(lib, keys, extras=False)
+    _run(lib, c, assets)
+    # 下载已清理后才发现库里还有外部旧版：下一轮照样清掉。
+    old = [_outside(season / _old_name(k)) for k in keys]
+    op = _outside(show / "Other" / "S01-NCOP.mkv")
+    _, result, after, report = _run(lib, c, [])
+    assert not result["issues"], result["issues"]
+    assert not any(p.exists() for p in [*old, op])
+    assert all(Path(r["destination"]).read_bytes() == f"bd-{r['key']}".encode() for r in after["rows"])
+    assert report["complete"] is True
+
+
+def test_partial_bd_keeps_the_rest_of_the_outside_season(lib):
+    c, assets, season, show = _season_layout(lib, ("S01E01",), extras=False)
+    old = {k: _outside(season / _old_name(k)) for k in ("S01E01", "S01E02", "S01E03")}
+    op = _outside(show / "Other" / "S01-NCOP.mkv")
+    plan, result, _, _ = _run(lib, c, assets)
+    assert not result["issues"]
+    assert "outside_extras" not in plan
+    # 只换了第 1 集：其余外部旧集还在，所以这一季的外部特典也保留。
+    assert not old["S01E01"].exists()
+    assert old["S01E02"].exists() and old["S01E03"].exists() and op.exists()
+
+
+def test_outside_file_on_the_new_name_is_replaced_not_a_conflict(lib):
+    c, assets, season, _ = _season_layout(lib, ("S01E01",), extras=False)
+    c = lib.collection(c["id"])
+    plan = workflow.build_plan(lib.folder, lib._config_for(c), c, assets, c["decisions"])
+    dest = Path(plan["rows"][0]["destination"])
+    _outside(dest, b"hand-placed")
+    _, result, _, _ = _run(lib, c, assets)
+    assert not result["issues"], result["issues"]
+    assert dest.read_bytes() == b"bd-S01E01"
+    assert _videos(season) == [dest.name]
+    assert not list((Path(lib._config_for(c)["tv_root"]) / ".anime-bd-staging").glob("replace-*"))
+
+
+def test_outside_name_parsing_is_strict():
+    from backend.media.replace import external_keys
+
+    c = {"work": WORK, "targets": _targets("S01E01", "S01E02", "S01E05")}
+    assert external_keys(_old_name("S01E01"), c, "S01") == ["S01E01"]
+    assert external_keys("[Sakurato] Hoshi Archive [05][1080p].mkv", c, "S01") == ["S01E05"]
+    assert external_keys("S01E01 vs S01E02.mkv", c, "S01") == []
+    assert external_keys("S01-NCOP.mkv", c, "S01") == []
+    assert external_keys("Hoshi Archive Special.mkv", c, "S01") == []

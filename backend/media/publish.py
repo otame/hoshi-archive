@@ -431,6 +431,8 @@ def plan_version(plan):
     ]
     if plan.get("extra_cleanup"):
         parts.append(plan["extra_cleanup"])
+    if plan.get("outside_extras"):
+        parts.append(plan["outside_extras"])
     if plan.get("swaps"):
         parts.append(
             [
@@ -581,7 +583,12 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
         "issues": [],
     }
     swaps = list(plan.get("swaps") or [])
-    if not plan["files"] and not swaps and not plan.get("extra_cleanup"):
+    if (
+        not plan["files"]
+        and not swaps
+        and not plan.get("extra_cleanup")
+        and not plan.get("outside_extras")
+    ):
         return result
     ensure_root(data_dir, root, demo=config.get("mode") == "demo")
     order_allowed(data_dir, root, collection, claim=True)
@@ -594,21 +601,26 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
         if swept["done"]:
             return
         swept["done"] = True
-        if swept["releases"]:
-            from .replace import cleanup_extras
+        from .replace import cleanup_extras, cleanup_outside_extras
 
-            removed = cleanup_extras(
+        removed = []
+        if swept["releases"]:
+            removed += cleanup_extras(
                 data_dir, collection, sorted(swept["releases"], key=str), tier="bdrip", now=now
             )
-            if removed:
-                result["replaced"].append(
-                    {
-                        "key": "extras",
-                        "removed": removed,
-                        "from": [],
-                        "collections": sorted({r[0] for r in swept["releases"]}),
-                    }
-                )
+        if plan.get("outside_extras"):
+            removed += cleanup_outside_extras(
+                data_dir, collection, plan["outside_extras"], now=now
+            )
+        if removed:
+            result["replaced"].append(
+                {
+                    "key": "extras",
+                    "removed": removed,
+                    "from": [],
+                    "collections": sorted({r[0] for r in swept["releases"]}),
+                }
+            )
 
     from .replace import begin_episode, finish_job, recover_jobs, season_of
 
@@ -625,7 +637,12 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
             video = next((f for f in ops if f["kind"] == "video"), None)
             if video and video.get("replaces"):
                 # Never touch the old version unless the new file is still what was planned.
-                new_src = confined(video["source"], roots)
+                # A BD already in place is its own library file.
+                new_src = (
+                    Path(video["source"])
+                    if video["source"] == video["destination"]
+                    else confined(video["source"], roots)
+                )
                 if not new_src.is_file() or stamp(new_src) != video["stamp"]:
                     raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
                 # Old files on the new paths move aside now; the rest go after publishing.
@@ -775,7 +792,9 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                             "key": key,
                             "removed": removed,
                             "from": sorted({g["tier"] for g in groups}),
-                            "collections": sorted({g["collection"] for g in groups}),
+                            "collections": sorted(
+                                {g["collection"] for g in groups if g["collection"]}
+                            ),
                         }
                     )
     if proceed is None or proceed():

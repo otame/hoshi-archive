@@ -489,6 +489,7 @@ class Library:
             and all(f.get("mode") == "existing" for f in plan["files"])
             and not plan.get("swaps")
             and not plan.get("extra_cleanup")
+            and not plan.get("outside_extras")
             and not any(f.get("replaces") for f in plan["files"])
             and not any(
                 i.get("code")
@@ -611,8 +612,14 @@ class Library:
         episodes = [r for r in done if r["key"] != "extras"]
         files = sum(len(r["removed"]) for r in done)
         tiers = sorted({t for r in episodes for t in r.get("from", ())})
-        names = {"web": "WEB", "tv": "TV", "bdrip": "BD", "remux": "BD Remux"}
-        old = "、".join(names.get(t, "旧") for t in tiers) or "旧"
+        names = {
+            "web": "WEB",
+            "tv": "TV",
+            "bdrip": "BD",
+            "remux": "BD Remux",
+            "outside": "外部放入的",
+        }
+        old = "、".join(dict.fromkeys(names.get(t, "旧") for t in tiers)) or "旧"
         parts = []
         if episodes:
             parts.append(f"已用 BD 版替换 {len(episodes)} 集{old}版本")
