@@ -546,6 +546,96 @@ def test_multi_season_pack_routes_each_extra_and_its_subtitles(library):
     }
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        "{total:02d}",
+        "{local:02d}",
+        "{local:02d}({total:02d})",
+        "{total:02d}({local:02d})",
+    ],
+)
+def test_second_cour_folder_publishes_into_the_long_season(library, label):
+    """A 24-episode provider season from a pack split into "S1" and "S2" folders."""
+    data, cfg, c, video = library
+    c["work"].update(
+        title="古见同学有交流障碍症",
+        original_title="古見さんは、コミュ症です。",
+        romanized_titles=["Komi-san wa, Komyushou desu."],
+    )
+    group = "[Nekomoe kissaten&VCB-Studio]"
+    release = (
+        "[喵萌奶茶屋&VCB-Studio] 古见同学有交流障碍 / Komi-san wa, Komyushou Desu. / "
+        "古見さんは、コミュ症です。 10-bit 1080p HEVC BDRip [S1-2 Fin]"
+    )
+    root = Path(cfg["download_root"])
+    assets, labels = [], {}
+
+    def folder(season):
+        return f"Komi-san/{group} Komi-san wa, Komyushou Desu. S{season} [Ma10p_1080p]"
+
+    for n in range(1, 25):
+        season = 1 if n <= 12 else 2
+        tag = f"{n:02d}" if season == 1 else label.format(local=n - 12, total=n)
+        stem = f"{group} Komi-san S{season} [{tag}][Ma10p_1080p][x265_flac]"
+        labels[f"S01E{n:02d}"] = stem
+        episode = video(n, name=f"{folder(season)}/{stem}.mkv")
+        subtitle = root / folder(season) / f"{stem}.jpsc.ass"
+        subtitle.write_bytes(SRT)
+        assets += [
+            {**episode, "release": release},
+            {
+                "path": str(subtitle),
+                "relative": f"{folder(season)}/{subtitle.name}",
+                "release": release,
+                "transfer_id": "torrent",
+            },
+        ]
+    bonus = {}
+    for season in (1, 2):
+        relative = f"{folder(season)}/SPs/{group} Komi-san S{season} [NCOP][Ma10p_1080p][x265_flac].mkv"
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(MOVIE.read_bytes())
+        bonus[season] = path
+        assets.append(
+            {
+                "path": str(path),
+                "relative": relative,
+                "release": release,
+                "transfer_id": "torrent",
+            }
+        )
+    plan = build_plan(data, cfg, c, assets)
+    assert not plan["issues"]
+    assert all(not r["issues"] for r in plan["rows"])
+    sources = {
+        Path(f["destination"]).name.split(" ")[0]: Path(f["source"]).stem
+        for f in plan["files"]
+        if f["kind"] == "video"
+    }
+    assert sources == labels
+    # Each "S2" subtitle sits beside its episode, not loose under Other.
+    assert not [f for f in plan["files"] if f["kind"] == "extra_subtitle"]
+    beside = {
+        Path(f["source"]).name: Path(f["destination"]).name
+        for f in plan["files"]
+        if f["kind"] == "subtitle"
+    }
+    assert len(beside) == 24
+    assert beside[labels["S01E13"] + ".jpsc.ass"].startswith("S01E13")
+    # The bonus reels of both folders belong to season one.
+    extras = {
+        Path(f["source"]): Path(f["destination"])
+        for f in plan["files"]
+        if f["kind"] == "extra"
+    }
+    season_one = Path(plan["rows"][0]["destination"]).parent
+    assert {extras[bonus[s]].parent for s in (1, 2)} == {season_one / "Other"}
+    assert not apply_plan(data, cfg, c, plan)["issues"]
+    assert len(list((Path(cfg["tv_root"])).rglob("S01E*.mkv"))) == 24
+
+
 def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
     data, cfg, c, video = library
     feature = video(1)

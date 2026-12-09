@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from backend.bd_structure import episode_evidence
-from backend.media.core import classify, source_keys
-from backend.media.release_assets import association
+from backend.media.core import classify, season_continuations, source_keys
+from backend.media.release_assets import association, extra_season
 from backend.transfers.season_pack import manifest_status
 
 
@@ -189,3 +189,146 @@ def test_same_named_special_subtitle_never_claims_the_main_episode():
     c["targets"].append({"season": 0, "episode": 1, "key": "S00E01"})
     videos[1] = (extra, "S00E01", extra.as_posix())
     assert association("SPs/01.chs.srt", videos, c) == extra
+
+
+KOMI = "[Nekomoe kissaten&VCB-Studio]"
+KOMI_RELEASE = (
+    "[喵萌奶茶屋&VCB-Studio] 古见同学有交流障碍 / Komi-san wa, Komyushou Desu. / "
+    "古見さんは、コミュ症です。 10-bit 1080p HEVC BDRip [S1-2 Fin]"
+)
+
+
+# How "S2" can number episodes 13-24 of one 24-episode season.
+SECOND_COUR = {
+    "running": [f"{n + 12:02d}" for n in range(1, 13)],
+    "restart": [f"{n:02d}" for n in range(1, 13)],
+    "local(running)": [f"{n:02d}({n + 12:02d})" for n in range(1, 13)],
+    "running(local)": [f"{n + 12:02d}({n:02d})" for n in range(1, 13)],
+}
+
+
+def komi_pack(second=SECOND_COUR["running"], first=None, labelled=True):
+    """The S1-2 BD pack, with each folder's own bonus reels."""
+    first = first or [f"{n:02d}" for n in range(1, 13)]
+    paths = []
+    for season, labels in ((1, first), (2, second)):
+        tag = f"S{season} " if labelled or season > 1 else ""
+        folder = (
+            f"[VCB-Studio] Komi-san/{KOMI} Komi-san wa, Komyushou Desu. "
+            f"{tag}[Ma10p_1080p]"
+        )
+        paths += [
+            f"{folder}/{KOMI} Komi-san {tag}[{label}][Ma10p_1080p][x265_flac].mkv"
+            for label in labels
+        ]
+        paths += [
+            f"{folder}/SPs/{KOMI} Komi-san {tag}[{name}][Ma10p_1080p][x265_flac].mkv"
+            for name in ("Menu01", "NCOP", "NCED", "PV01")
+        ]
+    return paths
+
+
+def komi_order(episodes=24):
+    return {
+        "work": {
+            "kind": "tv",
+            "title": "古见同学有交流障碍症",
+            "original_title": "古見さんは、コミュ症です。",
+            "english_title": "Komi Can't Communicate",
+            "romanized_titles": ["Komi-san wa, Komyushou desu."],
+        },
+        "targets": [
+            {"season": 1, "episode": n, "key": f"S01E{n:02d}"}
+            for n in range(1, episodes + 1)
+        ],
+        "policy": {"season_pack": True},
+        "order": "aired",
+    }
+
+
+def test_running_number_pairs_name_the_season_episode_either_way_round():
+    for label in ("[01(13)]", "[13(01)]"):
+        evidence = episode_evidence(f"[Group] Show S2 {label}[1080p].mkv")
+        assert (evidence.season, evidence.numbers, evidence.running) == (2, (1,), (13,))
+    assert episode_evidence("[Group] Show [09(57)-10].mkv").numbers == ()
+
+
+@pytest.mark.parametrize("style", SECOND_COUR)
+def test_second_cour_labelled_as_a_season_joins_the_long_season(style):
+    c, paths = komi_order(), komi_pack(SECOND_COUR[style])
+    videos = [p for p in paths if "/SPs/" not in p]
+    assert manifest_status(paths, c, release=KOMI_RELEASE) == "season"
+    continued = season_continuations(paths, c, KOMI_RELEASE)
+    assert continued == {2: (1, 0 if style == "running" else 12)}
+    assert [
+        source_keys(p, c, release=KOMI_RELEASE, continuations=continued)[0]
+        for p in videos
+    ] == [[t["key"]] for t in c["targets"]]
+
+    # A subtitle labelled "S2" follows its video into season one.
+    video = Path(videos[12])
+    named = [(Path(p), f"S01E{i:02d}", p) for i, p in enumerate(videos, 1)]
+    subtitle = video.with_suffix(".jpsc.ass").as_posix()
+    assert association(subtitle, named, c, release=KOMI_RELEASE) is None
+    assert (
+        association(subtitle, named, c, release=KOMI_RELEASE, continuations=continued)
+        == video
+    )
+    # So does the bonus material of its folder.
+    second_op = next(p for p in paths if " S2 [NCOP]" in p)
+    assert extra_season(c, second_op, KOMI_RELEASE) is None
+    assert extra_season(c, second_op, KOMI_RELEASE, continuations=continued) == 1
+
+
+def test_short_file_title_needs_the_folder_that_spells_out_the_full_one():
+    c, video = komi_order(), komi_pack()[0]
+    assert source_keys(video, c, release=KOMI_RELEASE)[0] == ["S01E01"]
+    assert source_keys(Path(video).name, c, release=KOMI_RELEASE) == (
+        [],
+        "MAPPING_CONFLICT",
+    )
+    elsewhere = video.replace("Komi-san wa, Komyushou Desu.", "Kaguya-sama")
+    assert source_keys(elsewhere, c, release=KOMI_RELEASE) == ([], "MAPPING_CONFLICT")
+
+
+def test_unlabelled_first_season_opens_the_long_season():
+    c = komi_order()
+    paths = komi_pack(SECOND_COUR["restart"], labelled=False)
+    assert manifest_status(paths, c, release=KOMI_RELEASE) == "season"
+    continued = season_continuations(paths, c, KOMI_RELEASE)
+    assert continued == {2: (1, 12)}
+    first, second = paths[0], paths[16]
+    # Without the pack's own layout, "[S1-2 Fin]" leaves an unlabelled file undecided.
+    assert source_keys(first, c, release=KOMI_RELEASE)[0] == []
+    assert [
+        source_keys(p, c, release=KOMI_RELEASE, continuations=continued)[0]
+        for p in (first, second)
+    ] == [["S01E01"], ["S01E13"]]
+
+
+def test_later_season_joins_only_when_its_numbers_fit_straight_on():
+    c = komi_order()
+    for second in (
+        # Skipped, repeated or shifted numbers.
+        [f"{n:02d}" for n in range(14, 26)],
+        [f"{n:02d}" for n in range(12, 24)],
+        [f"{n:02d}" for n in range(2, 14)],
+        # Running numbers that contradict where season one ends.
+        [f"{n:02d}({n + 13:02d})" for n in range(1, 13)],
+        [f"{n:02d}({n + 12 + (n == 5):02d})" for n in range(1, 13)],
+    ):
+        paths = komi_pack(second)
+        assert season_continuations(paths, c, KOMI_RELEASE) == {}, second
+        assert manifest_status(paths, c, release=KOMI_RELEASE) == "incompatible"
+    # Season one lacks its last episode, so "S2 [01(13)]" cannot follow on from 11.
+    gap = komi_pack(SECOND_COUR["local(running)"], first=[f"{n:02d}" for n in range(1, 12)])
+    assert season_continuations(gap, c, KOMI_RELEASE) == {}
+    # A twelve-episode provider season never reaches a thirteenth episode.
+    twelve = komi_order(12)
+    for second in SECOND_COUR.values():
+        assert season_continuations(komi_pack(second), twelve, KOMI_RELEASE) == {}
+        assert manifest_status(komi_pack(second), twelve, release=KOMI_RELEASE) == "season"
+    # Without season one's files, "S2" proves nothing about season one.
+    second_only = [p for p in komi_pack() if " S2 " in p]
+    assert season_continuations(second_only, c, KOMI_RELEASE) == {}
+    assert manifest_status(second_only, c, release=KOMI_RELEASE) == "incompatible"

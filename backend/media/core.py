@@ -225,8 +225,114 @@ def episode_identity_conflicts(work, relative):
     )
 
 
-def source_keys(relative, collection, *, release=""):
-    """Map a selected release member to the provider's saved season/episode numbering."""
+def _running_drift(block, offset, drift):
+    """Running number minus selected episode, which a whole season shares.
+
+    Returns ``(True, drift)``, with ``drift`` still None while no file gives a running
+    number, or ``(False, None)`` when the files disagree.
+    """
+    for evidence in block:
+        for local, total in zip(evidence.numbers, evidence.running):
+            value = total - (local + offset)
+            if drift is None:
+                drift = value
+            elif value != drift:
+                return False, None
+    return True, drift
+
+
+def season_continuations(paths, collection, release=""):
+    """Release season labels that are only later episodes of one selected season.
+
+    A BD pack can label the second cour of one long provider season as a season of
+    its own: for a 24-episode season 1, "S1 [01]-[12]" is followed by "S2 [13]-[24]",
+    "S2 [01]-[12]", "S2 [01(13)]" or "S2 [13(01)]". A label joins the selected season
+    when, in the same release, its numbers either carry straight on from the previous
+    label or restart at 01, the selection reaches that far, and any running numbers
+    agree. Returns ``{release season: (selected season, episode offset)}``.
+    """
+    work = collection.get("work") or {}
+    if work.get("kind") == "movie":
+        return {}
+    reach = {}
+    for target in collection.get("targets") or []:
+        if target.get("season") and target.get("episode") is not None:
+            season = int(target["season"])
+            reach[season] = max(reach.get(season, 0), int(target["episode"]))
+    if not reach:
+        return {}
+    blocks = {}
+    for raw in paths:
+        rel = unicodedata.normalize("NFKC", str(raw)).replace("\\", "/")
+        if PurePosixPath(rel).suffix.lower() not in VIDEO_SUFFIXES or bonus_material(
+            rel, None, work
+        ):
+            continue
+        evidence = episode_evidence(rel, release, work=work, use_release_season=False)
+        if not evidence.numbers:
+            continue
+        if episode_title_conflicts(work, evidence.title_prefix, release, rel):
+            continue
+        blocks.setdefault(evidence.season, []).append(evidence)
+    if len(reach) == 1 and None in blocks:
+        # "Title [01]" beside "Title S2 [01]": the unlabelled files open the season.
+        blocks.setdefault(next(iter(reach)), blocks[None])
+    continued = {}
+    for season, last_selected in reach.items():
+        if season not in blocks:
+            continue
+        # Counted since season one, the running number of season one is its episode.
+        agree, drift = _running_drift(blocks[season], 0, 0 if season == 1 else None)
+        if not agree:
+            continue
+        last = max(n for evidence in blocks[season] for n in evidence.numbers)
+        label = season + 1
+        while label in blocks:
+            numbers = {n for evidence in blocks[label] for n in evidence.numbers}
+            if min(numbers) == last + 1:
+                offset = 0
+            elif min(numbers) == 1:
+                offset = last
+            else:
+                break
+            if min(numbers) + offset > last_selected:
+                break
+            agree, drift = _running_drift(blocks[label], offset, drift)
+            if not agree:
+                break
+            continued[label] = (season, offset)
+            last, label = max(numbers) + offset, label + 1
+    return continued
+
+
+def transfer_continuations(assets, collection):
+    """``season_continuations`` of each download's files, keyed by transfer ID."""
+    manifests, releases = {}, {}
+    for asset in assets:
+        transfer = asset.get("transfer_id")
+        if not transfer:
+            continue
+        manifests.setdefault(transfer, []).append(
+            asset.get("relative") or Path(asset["path"]).name
+        )
+        if asset.get("release"):
+            releases.setdefault(transfer, asset["release"])
+    return {
+        transfer: continued
+        for transfer, paths in manifests.items()
+        if (
+            continued := season_continuations(
+                paths, collection, releases.get(transfer, "")
+            )
+        )
+    }
+
+
+def source_keys(relative, collection, *, release="", continuations=None):
+    """Map a selected release member to the provider's saved season/episode numbering.
+
+    ``continuations`` comes from ``season_continuations`` over the member's release.
+    """
     work = collection["work"]
     path = PurePosixPath(str(relative).replace("\\", "/"))
     if work["kind"] == "movie":
@@ -245,14 +351,21 @@ def source_keys(relative, collection, *, release=""):
         return [], "MAPPING_REQUIRED"
     seasons = {t["season"] for t in collection["targets"]}
     default = next(iter(seasons)) if len(seasons) == 1 else None
-    evidence = episode_evidence(relative, release, default, work=work)
+    continuations = continuations or {}
+    # A pack whose own labels were read as one season outranks its "S1-2" title.
+    evidence = episode_evidence(
+        relative, release, default, work=work, use_release_season=not continuations
+    )
     if evidence.season is None or not evidence.numbers:
         return [], evidence.reason if evidence.reason.startswith(
             "MAPPING"
         ) else "MAPPING_REQUIRED"
     if episode_title_conflicts(work, evidence.title_prefix, release, relative):
         return [], "MAPPING_CONFLICT"
-    return [episode_key(evidence.season, n) for n in evidence.numbers], evidence.reason
+    season, offset = continuations.get(evidence.season, (evidence.season, 0))
+    return [
+        episode_key(season, n + offset) for n in evidence.numbers
+    ], evidence.reason
 
 
 def work_stem(work):

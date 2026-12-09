@@ -13,7 +13,7 @@ from ..bd_structure import (
     number,
     seasons_in,
 )
-from ..media.core import VIDEO_SUFFIXES
+from ..media.core import VIDEO_SUFFIXES, season_continuations
 from .torrents import TransferError
 
 _range = re.compile(
@@ -150,6 +150,8 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
     wanted = {t["episode"] for t in targets}
     covered, relative = set(), set()
     unknown = False
+    # "S2 [01]-[12]" after "S1 [01]-[12]" can be the second half of one long season.
+    continued = season_continuations(paths, collection, release)
     for path in paths:
         # A file the user has already assigned needs no further evidence.
         if transfer_id is not None:
@@ -176,10 +178,11 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
         evidence = episode_evidence(rel, release, work=work, use_release_season=False)
         if episode_title_conflicts(work, evidence.title_prefix, release, rel):
             continue
-        if evidence.season is not None and evidence.season != season:
+        target, offset = continued.get(evidence.season, (evidence.season, 0))
+        if evidence.season is not None and target != season:
             continue
         if evidence.numbers:
-            covered.update(evidence.numbers)
+            covered.update(n + offset for n in evidence.numbers)
             if evidence.season is None:
                 relative.update(evidence.numbers)
         else:

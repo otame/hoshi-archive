@@ -361,9 +361,10 @@ def test_running_episode_number_in_parentheses_maps_to_the_season_episode():
     result = rules.evaluate_item(item, {"rules": {}}, col)
     assert result["verdict"] == "submit"
     assert result["parsed"]["target_key"] == "S03E09"
-    # Neither number of a reversed pair or a range with a running number is guessed.
-    for label in ("[57(09)]", "[09(57)-10]"):
-        assert episode_evidence(f"[Grp][潮汐电台]{label}[1080P]").numbers == ()
+    # The running number is the larger of a reversed pair; a range is never guessed.
+    reversed_pair = episode_evidence("[Grp][潮汐电台][57(09)][1080P]")
+    assert (reversed_pair.numbers, reversed_pair.running) == ((9,), (57,))
+    assert episode_evidence("[Grp][潮汐电台][09(57)-10][1080P]").numbers == ()
 
 
 def test_skip_specials_toggle_controls_recap_while_blocking_decimals():
