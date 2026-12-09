@@ -1,12 +1,12 @@
-"""Names chosen in settings for TV show folders and episode files.
+"""Names chosen in settings for TV show / movie folders and video files.
 
-The show folder uses one of a few fixed formats. The episode file name is a small
-Jinja2 template, rendered in a sandbox that only allows variables, filters and if
-blocks. The season folder (S01) and the file extension are always added here.
+Show and movie folders use one of a few fixed formats. Episode and movie file names
+are small Jinja2 templates, rendered in a sandbox that only allows variables, filters
+and if blocks. The TV season folder (S01) and the file extension are always added here.
 
-A show that already has files in the library keeps its folder, and a published
-episode keeps its file name (see workflow.build_plan), so changing the settings only
-affects shows and episodes organized afterwards.
+A work that already has files in the library keeps its folder, and a published video
+keeps its file name (see workflow.build_plan), so changing the settings only affects
+works and files organized afterwards.
 """
 
 import json
@@ -32,6 +32,8 @@ DEFAULT_FOLDER_FORMAT = "title"
 DEFAULT_EPISODE_TEMPLATE = (
     "{{season_episode}} - {{title}}{% if year %} ({{year}}){% endif %}"
 )
+DEFAULT_MOVIE_TEMPLATE = "{{title}}"
+LEGACY_MOVIE_TEMPLATE = "{{title}}{% if year %} ({{year}}){% endif %}"
 TEMPLATE_LIMIT = 500
 # Room is left for the extension and subtitle suffixes such as ".zh-Hans.forced.ass".
 STEM_LIMIT = 200
@@ -41,19 +43,29 @@ STEM_LIMIT = 200
 class Naming:
     folder_format: str
     episode_template: str
-    # A show folder already in use, which takes precedence over the format.
+    movie_folder_format: str = "title_year_id"
+    movie_template: str = LEGACY_MOVIE_TEMPLATE
+    # A work folder already in use, which takes precedence over the format.
     folder: str | None = None
 
 
 # The layout before these settings existed: "Title (Year) {tmdb-ID}".
-LEGACY_NAMING = Naming("title_year_id", DEFAULT_EPISODE_TEMPLATE)
+LEGACY_NAMING = Naming(
+    "title_year_id",
+    DEFAULT_EPISODE_TEMPLATE,
+    "title_year_id",
+    LEGACY_MOVIE_TEMPLATE,
+)
 
 
 def configured_naming(config):
-    """Naming from settings. Saved settings always carry a folder format (the default
-    is title only); a config without one keeps the original layout."""
+    """Naming from settings. Saved settings always carry folder formats and templates
+    (the defaults use title only for folders and movie files); a config without them
+    keeps the original layout."""
     folder_format = config.get("tv_folder_format")
     template = config.get("tv_episode_template")
+    movie_folder_format = config.get("movie_folder_format")
+    movie_template = config.get("movie_file_template")
     return Naming(
         folder_format
         if folder_format in FOLDER_FORMATS
@@ -61,6 +73,12 @@ def configured_naming(config):
         template
         if isinstance(template, str) and template.strip()
         else DEFAULT_EPISODE_TEMPLATE,
+        movie_folder_format
+        if movie_folder_format in FOLDER_FORMATS
+        else LEGACY_NAMING.movie_folder_format,
+        movie_template
+        if isinstance(movie_template, str) and movie_template.strip()
+        else LEGACY_MOVIE_TEMPLATE,
     )
 
 
@@ -152,6 +170,12 @@ TEMPLATE_VARIABLES = (
     ("season_episode", "季集编号，如 S01E03、S01E01-E02"),
     ("episode_title", "单集标题，没有时为空"),
 )
+MOVIE_TEMPLATE_VARIABLES = (
+    ("title", "作品标题"),
+    ("original_title", "原名"),
+    ("year", "年份，没有时为空"),
+    ("tmdbid", "TMDB ID，没有时为空"),
+)
 
 
 def _template_error(message):
@@ -232,17 +256,29 @@ def template_values(work, targets):
     }
 
 
+def movie_template_values(work):
+    title = clean_segment(work.get("title") or work.get("original_title"))
+    return {
+        "title": title,
+        "original_title": _text(work.get("original_title")) or title,
+        "year": _year(work),
+        "tmdbid": _tmdb_id(work),
+    }
+
+
 def _cut(text, size):
     """Drop `size` bytes from the end of the text on a character boundary."""
     raw = text.encode("utf-8")
     return raw[: max(0, len(raw) - size)].decode("utf-8", "ignore").rstrip(" ._-")
 
 
-def _finish(rendered):
+def _finish(rendered, *, movie=False):
     text = " ".join(rendered.split())
     if "/" in text or "\\" in text:
         raise _template_error(
-            "不能包含 / 或 \\：季文件夹固定为 S01 这类名称，剧集文件夹在上方单独设置"
+            "不能包含 / 或 \\：电影文件夹在上方单独设置"
+            if movie
+            else "不能包含 / 或 \\：季文件夹固定为 S01 这类名称，剧集文件夹在上方单独设置"
         )
     if not text.strip(" ."):
         raise _template_error("的结果为空")
@@ -250,6 +286,7 @@ def _finish(rendered):
 
 
 _SHORTENABLE = ("title", "original_title", "episode_title")
+_MOVIE_SHORTENABLE = ("title", "original_title")
 
 
 def episode_stem(work, targets, template=DEFAULT_EPISODE_TEMPLATE):
@@ -267,7 +304,24 @@ def episode_stem(work, targets, template=DEFAULT_EPISODE_TEMPLATE):
         if room <= 0:
             break
         values[longest] = _cut(values[longest], min(excess, room))
-    return _cut(stem, len(stem.encode("utf-8")) - STEM_LIMIT)
+    return _finish(_cut(stem, len(stem.encode("utf-8")) - STEM_LIMIT))
+
+
+def movie_stem(work, template=DEFAULT_MOVIE_TEMPLATE):
+    """The movie file name without its extension."""
+    compiled = _compiled(template)
+    values = movie_template_values(work)
+    for _ in range(8):
+        stem = _finish(_render(compiled, values), movie=True)
+        excess = len(stem.encode("utf-8")) - STEM_LIMIT
+        if excess <= 0:
+            return stem
+        longest = max(_MOVIE_SHORTENABLE, key=lambda k: len(values[k].encode("utf-8")))
+        room = len(values[longest].encode("utf-8")) - 12
+        if room <= 0:
+            break
+        values[longest] = _cut(values[longest], min(excess, room))
+    return _finish(_cut(stem, len(stem.encode("utf-8")) - STEM_LIMIT), movie=True)
 
 
 # --- Settings validation and preview ----------------------------------------
@@ -289,6 +343,22 @@ _SAMPLES = (
     [{"season": 0, "episode": 1, "title": "特别篇"}],
     [{"season": 2, "episode": 1, "title": ""}],
 )
+_SAMPLE_MOVIE = {
+    "kind": "movie",
+    "provider": "tmdb",
+    "source_id": "900002",
+    "title": "星轨档案 剧场版",
+    "original_title": "Hoshi no Kiroku: The Movie",
+    "year": 2025,
+}
+_SAMPLE_MOVIE_NO_META = {
+    "kind": "movie",
+    "provider": "tvdb",
+    "source_id": "810002",
+    "title": "白银航路 剧场版",
+    "original_title": "Shirogane Kouro",
+    "year": None,
+}
 
 
 def preview_naming(folder_format, template):
@@ -322,6 +392,30 @@ def preview_naming(folder_format, template):
     return examples
 
 
+def preview_movie_naming(folder_format, template):
+    """Example movie paths for the settings page. Raises MediaError for unusable settings."""
+    if folder_format not in FOLDER_FORMATS:
+        raise MediaError("NAMING_FOLDER", "电影文件夹格式无效")
+    if not isinstance(template, str) or not template.strip():
+        raise _template_error("不能为空")
+    long_movie = {
+        **_SAMPLE_MOVIE_NO_META,
+        "source_id": "810003",
+        "title": "星轨档案 剧场版" * 30,
+        "original_title": "Hoshi no Kiroku " * 20,
+    }
+    examples, seen = [], set()
+    for work in (_SAMPLE_MOVIE, _SAMPLE_MOVIE_NO_META, long_movie):
+        folder = show_folder(work, folder_format)
+        stem = movie_stem(work, template)
+        if stem.casefold() in seen:
+            raise _template_error("让不同的电影得到了相同的文件名，建议包含 {{title}}")
+        seen.add(stem.casefold())
+        if work is not long_movie:
+            examples.append(f"{folder}/{stem}.mkv")
+    return examples
+
+
 # --- Folder already used in the library --------------------------------------
 
 
@@ -348,9 +442,9 @@ def _collection_works(data_dir, ids):
 
 
 def show_naming(data_dir, config, collection, root):
-    """Naming for one collection, with the show folder resolved.
+    """Naming for one collection, with the work folder resolved.
 
-    The folder this work's episodes already occupy in `root` is kept (preferring this
+    The folder this work's files already occupy in `root` is kept (preferring this
     collection's own), as is an existing folder named with its provider ID. Otherwise
     the configured format is used, adding the year and then the provider ID when
     another work already uses the shorter name.
@@ -360,7 +454,8 @@ def show_naming(data_dir, config, collection, root):
 
     naming = configured_naming(config)
     work = collection["work"]
-    if work["kind"] != "tv":
+    kind = work.get("kind")
+    if kind not in ("tv", "movie"):
         return naming
     root = Path(root).resolve()
     prefix = str(root) + os.sep
@@ -387,7 +482,7 @@ def show_naming(data_dir, config, collection, root):
             own_rows[folder] += 1
         elif (
             other is not None
-            and other.get("kind") == "tv"
+            and other.get("kind") == kind
             and _work_identities(other) & mine
         ):
             kin_rows[folder] += 1
@@ -401,7 +496,8 @@ def show_naming(data_dir, config, collection, root):
     tagged = show_folder(work, "title_year_id")
     if provider_tag(work) and (root / tagged).is_dir():
         return replace(naming, folder=tagged)
-    start = FOLDER_FORMATS.index(naming.folder_format)
+    base_format = naming.movie_folder_format if kind == "movie" else naming.folder_format
+    start = FOLDER_FORMATS.index(base_format)
     for folder_format in FOLDER_FORMATS[start:]:
         name = show_folder(work, folder_format)
         if _fold(name) not in taken:

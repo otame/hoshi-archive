@@ -11,7 +11,6 @@ from .core import (
     classify_in,
     clean_segment,
     confined,
-    plex_path,
     source_keys,
     stamp,
     token,
@@ -234,9 +233,12 @@ def other_folder(root, collection, season, naming=None):
     targets = collection["targets"]
     if not targets:
         raise MediaError("TARGET_OUTSIDE", "片单没有目标剧集")
-    if collection["work"]["kind"] == "movie":
-        return plex_path(root, collection["work"], targets[:1], ".mkv").parent / "Other"
     naming = naming or LEGACY_NAMING
+    if collection["work"]["kind"] == "movie":
+        folder = naming.folder or show_folder(
+            collection["work"], naming.movie_folder_format
+        )
+        return Path(root) / folder / "Other"
     show = Path(root) / (
         naming.folder or show_folder(collection["work"], naming.folder_format)
     )

@@ -892,6 +892,18 @@
 }
 
 /* ---- 整理命名 ---- */
+.naming-group + .naming-group {
+  border-top: 0.5px solid var(--group-line);
+}
+.naming-group-head {
+  margin: 0;
+  padding: 10px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raised);
+  border-bottom: 0.5px solid var(--group-line);
+}
 .naming-template {
   display: grid;
   gap: 8px;
