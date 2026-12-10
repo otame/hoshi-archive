@@ -72,6 +72,48 @@ def test_combined_episodes_only_accept_matching_combined_audio(tmp_path):
     assert [r["path"] for r in result[item["path"]]] == [good["path"]]
 
 
+def test_movie_audio_is_scoped_to_the_feature_or_named_extra(tmp_path):
+    collection = {
+        "work": {"kind": "movie", "title": "Fly"},
+        "targets": [{"key": "movie"}],
+    }
+    assets = []
+
+    def member(relative, transfer="bd"):
+        path = tmp_path / transfer / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"media")
+        asset = {"path": str(path), "relative": relative, "transfer_id": transfer}
+        assets.append(asset)
+        return path
+
+    film = member("Fly.mkv")
+    item = {"path": film, "asset": assets[0], "relative": "Fly.mkv"}
+    bonus = member("Extras/Fly.mkv")
+    jp = member("Audio/Fly [Japanese] [DTS-HD MA 5.1].mka")
+    en = member("Audio/Fly.en.DELAY -24ms.ac3")
+    surround = member("Audio/Japanese 5.1.mka")
+    extra = member("Extras/Fly.jpn.flac")
+    member("Fly.Theme.mka")
+    member("Fly - Credits.flac")
+    member("OST/Fly.flac")
+    member("Fly.en.ac3", "another-pack")
+    result = indexed_audio(assets, {"movie": [item]}, [tmp_path], collection)
+    assert {
+        video: {Path(a["path"]) for a in tracks} for video, tracks in result.items()
+    } == {
+        film: {jp, en, surround},
+        bonus: {extra},
+    }
+
+    # Once a second cut is present, only audio next to a specific cut is unambiguous.
+    member("Director's Cut/Fly.mp4")
+    local = member("Fly.eng.mka")
+    member("Alternate.mkv")
+    result = indexed_audio(assets, {"movie": [item]}, [tmp_path], collection)
+    assert [Path(a["path"]) for a in result[film]] == [local]
+
+
 @pytest.fixture
 def ff(tmp_path):
     try:
@@ -222,6 +264,44 @@ def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_pa
     assert not out.exists() and bad.read_bytes() == b"Invalid MKA"
 
 
+def test_highest_channel_internal_default_beats_external_tracks(features, tmp_path, ff):
+    video, two_tracks = features
+    primary = tmp_path / "original-surround.mkv"
+    ff(
+        "-i",
+        str(video),
+        "-i",
+        str(two_tracks),
+        "-map",
+        "0",
+        "-map",
+        "1:a:1",
+        "-c",
+        "copy",
+        "-disposition:a:0",
+        "0",
+        "-disposition:a:1",
+        "default",
+        str(primary),
+    )
+    stereo = tmp_path / "stereo.ac3"
+    ff("-i", str(video), "-map", "0:a:0", "-c:a", "ac3", str(stereo))
+    output = tmp_path / "all.mkv"
+    assert mux_episode(primary, [stereo, two_tracks], output, {}) == {
+        "channels": 6,
+        "track": 2,
+        "added": 3,
+    }
+    tracks = [s for s in probe(output, {})["streams"] if s["codec_type"] == "audio"]
+    assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [
+        (2, 0),
+        (6, 1),
+        (2, 0),
+        (2, 0),
+        (6, 0),
+    ]
+
+
 def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path, ff):
     video, audio = features
     ff(
@@ -280,3 +360,59 @@ def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypat
         mux_episode(features[0], [features[1]], out, {})
     assert not out.exists()
     assert originals == [digest(p) for p in features]
+
+
+@pytest.mark.parametrize(
+    ("mapping", "stem", "season", "episodes"),
+    [
+        ("offset", "Show S01E01", 1, [13]),
+        ("manual", "01", 2, [13]),
+        ("manual", "Show S01E01-E02", 1, [13, 14]),
+    ],
+)
+def test_remapped_video_keeps_its_source_companion(
+    tmp_path, mapping, stem, season, episodes
+):
+    from backend.media.workflow import _source_entries
+
+    keys = [f"S{season:02}E{n:02}" for n in episodes]
+    collection = {
+        "work": {"kind": "tv", "title": "Show"},
+        "order": "aired",
+        "targets": [{"season": season, "episode": n} for n in episodes],
+    }
+
+    def member(relative):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"release member")
+        return {"transfer_id": "pack", "relative": relative, "path": str(path)}
+
+    video = member(f"Season 01/{stem}.mkv")
+    audio_dir = "Season 01" if mapping == "offset" else "Season 01/Audio"
+    audio = member(f"{audio_dir}/{stem}.jpn.mka")
+    assets = [
+        video,
+        audio,
+        member(f"Season 02/Audio/{stem}.mka"),
+        member(f"Show {keys[0]}.mka"),
+        member("Season 01/Audio/S01E02.mka"),
+    ]
+    decisions = {}
+    if mapping == "manual":
+        decisions["mappings"] = {video["relative"]: keys}
+    else:
+        video.update(link_role="episode", link_target_keys=keys, episode_offset=12)
+        # A shared sidecar cannot choose between two cuts bearing the source number.
+        assets.extend([member(f"Other Cut/{stem}.mkv"), member(f"Audio/{stem}.ac3")])
+    found, issues, _ = _source_entries(
+        tmp_path,
+        {"download_root": str(tmp_path)},
+        collection,
+        assets,
+        decisions,
+        set(keys),
+    )
+    assert not issues and list(found) == keys
+    result = indexed_audio(assets, found, [tmp_path], collection)
+    assert [r["relative"] for r in result[Path(video["path"])]] == [audio["relative"]]

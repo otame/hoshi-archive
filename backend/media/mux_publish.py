@@ -19,6 +19,17 @@ def _owned(db, cid, dst, src):
     owners = db.execute(
         "SELECT collection,source FROM published WHERE dest=?", (str(dst),)
     ).fetchall()
+    if cid is None:
+        # Extras can be shared by several orders. Their owner is the source
+        # recorded by the extra-name reservation, once publishing has finished.
+        return (
+            not owners
+            and db.execute(
+                "SELECT 1 FROM writes WHERE dest=? AND source=? AND phase='done'",
+                (_path_key(dst), str(src)),
+            ).fetchone()
+            is not None
+        )
     return bool(owners) and all(
         row["collection"] == cid and row["source"] in {str(src), str(dst)}
         for row in owners
@@ -229,15 +240,16 @@ def publish_mux(data_dir, config, cid, root, roots, op):
                 (_path_key(dst), str(src), token(stamp(dst))),
             )
             if old:
-                from .ledger import update_installed_dest
-
                 old.unlink(missing_ok=True)
                 db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
-                db.execute(
-                    "UPDATE published SET dest=? WHERE collection=? AND dest=?",
-                    (str(dst), cid, str(old)),
-                )
-                update_installed_dest(db, cid, str(old), str(dst))
+                if cid is not None:
+                    from .ledger import update_installed_dest
+
+                    db.execute(
+                        "UPDATE published SET dest=? WHERE collection=? AND dest=?",
+                        (str(dst), cid, str(old)),
+                    )
+                    update_installed_dest(db, cid, str(old), str(dst))
             db.execute(
                 "DELETE FROM episode_mux WHERE dest=? AND output<>?",
                 (_path_key(dst), token(stamp(dst))),

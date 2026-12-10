@@ -1,6 +1,7 @@
 """下载 BD 入库时，先清除媒体库里同一集的旧版本（WEB 或其他组 BD），只动本季。"""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from backend.clock import ManualClock
 from backend.library import Library
 from backend.media import ledger, publish, workflow
+from backend.media.core import media_executable, probe
 from backend.media.subtitles import database as operations_db
 
 ASS = (
@@ -277,6 +279,33 @@ def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
     assert after["rows"][0]["source"] == new["path"]
     assert after["rows"][0]["status"] == "published"
     assert dest.read_bytes() == b"B"
+
+
+def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    old = _file(lib, "Hoshi Archive S01E01.mp4", b"web", "tr_web", "web", "WEB-DL")
+    plan, result, _, _ = _run(lib, c, [old])
+    assert not result["issues"]
+    old_dest = Path(plan["rows"][0]["destination"])
+
+    sample = Path(workflow.__file__).parent / "fixtures/sample.mkv"
+    feature = _file(
+        lib, "Hoshi Archive S01E01.mkv", sample.read_bytes(), "tr_bd", "bdrip", "BDRip"
+    )
+    surround = subprocess.check_output([
+        media_executable("ffmpeg", {}), "-nostdin", "-v", "error", "-f", "lavfi",
+        "-i", "anullsrc=r=48000:cl=5.1:d=4", "-c:a", "flac", "-f", "matroska", "pipe:1",
+    ])
+    sidecar = _file(lib, "Hoshi Archive S01E01.mka", surround, "tr_bd", "bdrip", "BDRip")
+    _, result, after, _ = _run(lib, c, [old, feature, sidecar])
+
+    assert not result["issues"] and result["published"] == ["S01E01"]
+    assert result["replaced"][0]["removed"] == [str(old_dest)]
+    dest = Path(after["rows"][0]["destination"])
+    assert _videos(dest.parent) == [dest.name] and dest == old_dest.with_suffix(".mkv")
+    assert after["rows"][0]["audio_mux"] == {"added": 1, "channels": 6, "track": 1}
+    tracks = [s for s in probe(dest, {})["streams"] if s["codec_type"] == "audio"]
+    assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [(6, 1)]
 
 
 def test_web_download_never_replaces_an_installed_bd(lib):

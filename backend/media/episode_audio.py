@@ -1,4 +1,4 @@
-"""Match separate episode soundtracks and stream-copy them into verified Matroska files."""
+"""Match a release's external soundtracks and stream-copy them into verified Matroska files."""
 
 import re
 import subprocess
@@ -44,82 +44,143 @@ def collectible_audio(relative):
 _COMMENTARY = (
     r"(?:audio[ _-]*)?commentar(?:y|ies)|オーディオコメンタリー|评论音轨|評論音軌"
 )
+_AUDIO_ROLE = r"audio(?:[ _-]*tracks?)?|音[轨軌]|音声|音聲"
 _AUDIO_LABEL = re.compile(
-    r"(?:[ ._\[\]()\-]+(?:" + _COMMENTARY + r"|[1257]\.[01](?:ch)?|"
-    r"dts(?:[ _.-]*hd(?:[ _.-]*ma)?)?|truehd|atmos|aac|ac3|eac3|flac|jpn|eng|chi|chs|cht)"
+    rf"(?:[ ._\[\]()\-]+(?:{_COMMENTARY}|{_AUDIO_ROLE}|{_DELAY.pattern}|[1257]\.[01](?:ch)?|"
+    r"dts(?:[ _.-]*hd(?:[ _.-]*ma)?)?|truehd|atmos|aac|ac3|eac3|flac|"
+    r"jpn|eng|chi|chs|cht|ja|en|zh(?:[-_](?:cn|tw|hant|hans))?|"
+    r"japanese|english|mandarin|cantonese|日语|日語|国语|國語|粤语|粵語)"
     r"[\] )]*)+$",
     re.IGNORECASE,
 )
 
 
-def _identity_label(relative):
-    path = PurePosixPath(unicodedata.normalize("NFKC", relative).replace("\\", "/"))
-    # Commentary as a sidecar role is different from a standalone commentary bonus video.
+def _audio_destination(relative, candidates, folders, selected, collection, release, continuations):
+    # A film title or a bonus label alone can also describe a song or another cut.
+    # Prefer the longest complete video stem followed only by audio labels.
+    name = PurePosixPath(unicodedata.normalize("NFKC", relative).replace("\\", "/"))
+    stem = name.stem.casefold()
+    named = defaultdict(list)
+    for candidate in candidates:
+        video_stem = PurePosixPath(candidate[2]).stem.casefold()
+        if stem.startswith(video_stem) and (
+            stem == video_stem or _AUDIO_LABEL.fullmatch(stem[len(video_stem) :])
+        ):
+            named[video_stem].append(candidate)
+    if named:
+        candidates = named[max(named, key=len)]
+        video_name = PurePosixPath(candidates[0][2]).stem
+    elif _AUDIO_LABEL.fullmatch(" " + name.stem):
+        # A label such as Japanese 5.1 has no episode identity. It needs one
+        # video beside it, or one beside its dedicated Audio directory.
+        folder = name.parent
+        neighbors = folders.get(folder, set())
+        if not neighbors and re.fullmatch(_AUDIO_ROLE, folder.name, re.IGNORECASE):
+            neighbors = folders.get(folder.parent, set())
+        if len(neighbors) == 1:
+            video = next(iter(neighbors))
+            return video if video in selected else None
+        return None
+    else:
+        video_name = _AUDIO_LABEL.sub("", name.stem) or name.stem
+    # A Commentary folder can hold sidecars for the main feature.
     parents = [
         "Audio" if re.fullmatch(_COMMENTARY, p, re.IGNORECASE) else p
-        for p in path.parts[:-1]
+        for p in name.parts[:-1]
     ]
-    stem = _AUDIO_LABEL.sub("", path.stem) or path.stem
-    return str(PurePosixPath(*parents, stem + path.suffix))
+    label = PurePosixPath(*parents, video_name + name.suffix)
+    movie = collection["work"]["kind"] == "movie"
+    if not named and (
+        movie or classify_in(collection, label.with_suffix(".mkv")) == "extra"
+    ):
+        return None
+    dest = association(
+        str(label), candidates, collection, release=release, continuations=continuations
+    )
+    if dest not in selected:
+        return None
+    # Movie features and extras have no episode numbers to check.
+    if movie or not selected[dest]:
+        return dest
+    # "01 - Song title" is often an album track. An episode number alone is insufficient.
+    if re.match(r"^\d{1,3}\s+[-–]\s+\S", label.stem) and not any(
+        path == dest and same_video_name(label, PurePosixPath(name))
+        for path, _, name in candidates
+    ):
+        return None
+    keys, reason = source_keys(
+        label, collection, release=release, continuations=continuations
+    )
+    if reason == "MAPPING_CONFLICT":
+        return None
+    if keys:
+        source_numbers = {key for path, key, _ in candidates if path == dest}
+        if set(keys) != source_numbers:
+            return None
+        if source_numbers != selected[dest] and not named:
+            return None
+    return dest
 
 
 def indexed_audio(assets, found, roots, collection):
-    if collection["work"]["kind"] != "tv":
+    sidecars = [a for a in assets if Path(a["path"]).suffix.lower() in AUDIO_SUFFIXES]
+    if not sidecars:
         return {}
     by_transfer = defaultdict(list)
+    folders = defaultdict(lambda: defaultdict(set))
     selected = defaultdict(set)
     for key, items in found.items():
         for item in items:
-            path = item["path"]
-            selected[path].add(key)
-            by_transfer[item["asset"].get("transfer_id")].append(
-                (path, key, item["relative"])
-            )
+            selected[item["path"]].add(key)
 
     continuations = transfer_continuations(assets, collection)
     # An equally named video in an unselected season or alternate edition also
     # participates in ambiguity detection, even though it cannot be a destination.
     for asset in assets:
         relative = asset.get("relative") or Path(asset["path"]).name
-        if classify_in(collection, relative) != "video":
+        category = classify_in(collection, relative)
+        if category not in {"video", "extra"}:
             continue
         path = Path(asset["path"]).resolve()
-        if path not in selected:
-            keys, _ = source_keys(
+        transfer = asset.get("transfer_id")
+        name = unicodedata.normalize("NFKC", relative).replace("\\", "/")
+        folders[transfer][PurePosixPath(name).parent].add(path)
+        if category == "extra" and not selected.get(path):
+            selected[path] = set()
+            keys = [None]
+        elif collection["work"]["kind"] == "movie":
+            keys = ["movie"]
+        else:
+            # Sidecars carry the release's episode numbering, including when
+            # the user mapped that source episode to a different library season.
+            source_numbers, _ = source_keys(
                 relative,
                 collection,
                 release=asset.get("release", ""),
-                continuations=continuations.get(asset.get("transfer_id")),
+                continuations=continuations.get(transfer),
             )
-            for key in keys:
-                by_transfer[asset.get("transfer_id")].append((path, key, relative))
+            keys = source_numbers or selected.get(path, ())
+        for key in keys:
+            by_transfer[transfer].append((path, key, name))
 
     assigned = defaultdict(dict)
-    for asset in assets:
+    for asset in sidecars:
         path = Path(asset["path"])
         relative = asset.get("relative") or path.name
-        if path.suffix.lower() not in AUDIO_SUFFIXES or collectible_audio(relative):
+        if collectible_audio(relative) or classify_in(collection, relative) != "audio":
             continue
         release = asset.get("release", "")
-        candidates = by_transfer[asset.get("transfer_id")]
-        continued = continuations.get(asset.get("transfer_id"))
-        label = _identity_label(relative)
-        dest = association(
-            label, candidates, collection, release=release, continuations=continued
+        transfer = asset.get("transfer_id")
+        dest = _audio_destination(
+            relative,
+            by_transfer[transfer],
+            folders[transfer],
+            selected,
+            collection,
+            release,
+            continuations.get(transfer),
         )
-        if dest not in selected:
-            continue
-        # "01 - Song title" is a common album track; an episode number alone
-        # cannot tie that recording to a differently named episode.
-        if re.match(r"^\d{1,3}\s+[-–]\s+\S", PurePosixPath(label).stem) and not any(
-            path == dest and same_video_name(label, PurePosixPath(name))
-            for path, _, name in candidates
-        ):
-            continue
-        keys, reason = source_keys(
-            label, collection, release=release, continuations=continued
-        )
-        if reason == "MAPPING_CONFLICT" or (keys and set(keys) != selected[dest]):
+        if dest is None:
             continue
         record = {"path": str(path), "relative": relative, "stamp": None}
         try:
