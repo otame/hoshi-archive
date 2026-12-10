@@ -528,7 +528,8 @@ def annotate(root, config, cards, activity=None):
     ns = namespace(config)
     cred_hash = _credential_hash(config) if ns == "live" else ""
     if ns == "live":
-        matching._update_background(root)
+        # 带上设置：对照表的下载要按设置里的代理走。
+        matching._update_background(root, config)
     manual = defaultdict(list)
     community = {}
     peer_starts: dict[tuple[str, int], list[int]] = defaultdict(list)

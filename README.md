@@ -86,7 +86,7 @@ docker compose up --build -d
 <details>
 <summary><b>网络代理</b></summary>
 
-「设置 → 网络代理」可以继承 `.env` 中的 `ANIMEBD_BANGUMI_PROXY`，也可以填写自定义 HTTP(S) 地址或关闭代理。Bangumi、TMDB、TheTVDB、Nyaa、动漫花园、Mikan、AniBT、AnimeGarden、自定义 RSS 和在线字幕可以分别选择是否走代理。点「一键测试全部站点」可以用还没保存的代理设置检测这些站点的连通性。
+「设置 → 网络代理」可以继承 `.env` 中的 `ANIMEBD_BANGUMI_PROXY`，也可以填写自定义 HTTP(S) 地址或关闭代理。Bangumi、TMDB、TheTVDB、Nyaa、动漫花园、Mikan、AniBT、AnimeGarden、自定义 RSS 和在线字幕可以分别选择是否走代理。TMDB 的开关同时管 GitHub 上 Bangumi 与 TMDB 条目对照表的下载，对照表下不来时海报墙对不上 TMDB 作品，也拿不到标题 Logo 和横幅图。点「一键测试全部站点」可以用还没保存的代理设置检测这些站点的连通性。
 
 Nyaa 会自动用英文标题或罗马字别名查询，动漫花园优先用中文片名。搜索单个后续季时会加上季号，再用不带季号的片名补查一次。也可以手动填写搜索词。
 </details>

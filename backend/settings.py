@@ -23,6 +23,9 @@ SECRET_FIELDS = {
 PROXY_HOSTS = {
     "api.bgm.tv": "bangumi",
     "api.themoviedb.org": "tmdb",
+    # Bangumi 条目和 TMDB 作品的对照表发布在 GitHub Releases 上。没有它就对不上 TMDB，
+    # 首页也拿不到标题 Logo 和横幅图，所以它和 TMDB 走同一条路。
+    "github.com": "tmdb",
     "api4.thetvdb.com": "tvdb",
     "nyaa.si": "nyaa",
     "share.dmhy.org": "dmhy",

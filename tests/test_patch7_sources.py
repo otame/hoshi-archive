@@ -259,3 +259,12 @@ def test_calendar_images_are_upgraded_to_https():
     assert discovery._https_image("http://lain.bgm.tv/pic/cover/c/1.jpg") == "https://lain.bgm.tv/pic/cover/c/1.jpg"
     assert discovery._https_image("http://evil.example/x.jpg") is None
     assert discovery._https_image("https://lain.bgm.tv/x.jpg") == "https://lain.bgm.tv/x.jpg"
+
+
+def test_the_id_map_download_follows_the_tmdb_proxy_choice():
+    # 直连不了 TMDB 的网络通常也直连不了 GitHub；对照表下不来，海报墙就对不上 TMDB 作品。
+    from urllib.parse import urlsplit
+
+    from backend.catalog import matching
+
+    assert PROXY_HOSTS[urlsplit(matching._release).hostname] == "tmdb"
