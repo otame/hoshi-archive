@@ -2,16 +2,17 @@
 
 import gzip
 import json
-import sqlite3
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
+
+from ..db import connect
 
 PATH = Path(__file__).with_name("data") / "bangumi.sqlite3"
 
 
 def _open(path):
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    return connect(path, immutable=True, row_factory=None)
 
 
 @lru_cache(maxsize=8)

@@ -7,7 +7,6 @@ import json
 import lzma
 import os
 import re
-import sqlite3
 import stat
 import struct
 import tempfile
@@ -21,7 +20,7 @@ from ..bd_structure import mask_titles, titles_of
 from .core import MediaError, infer_keys, token
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
-from ..sqlite_schema import migrate_schema
+from ..db import open_migrated, operations_path
 
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024
@@ -136,17 +135,16 @@ def _migrate_operations_v5(conn):
 
 @contextmanager
 def database(data_dir):
-    folder = Path(data_dir) / "media"
-    folder.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(folder / "operations.sqlite3", timeout=30)
-    db.row_factory = sqlite3.Row
+    path = operations_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = open_migrated(
+        path,
+        _OPERATIONS_BASE_SCHEMA,
+        {4: _migrate_operations_v4, 5: _migrate_operations_v5},
+        base_version=3,
+        timeout=30,
+    )
     try:
-        migrate_schema(
-            db,
-            _OPERATIONS_BASE_SCHEMA,
-            {4: _migrate_operations_v4, 5: _migrate_operations_v5},
-            base_version=3,
-        )
         yield db
         db.commit()
     finally:

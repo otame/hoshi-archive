@@ -11,7 +11,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import closing
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
@@ -23,7 +23,7 @@ from .media.ledger import (
     summarize_tier,
 )
 from .settings import known_media_roots
-from .sqlite_schema import add_column_if_missing, migrate_schema
+from .db import add_column_if_missing, open_migrated, plex_path
 
 router = APIRouter()
 _lock = threading.Lock()
@@ -1222,16 +1222,13 @@ def _migrate_plex_v4(conn):
 
 
 def _db(root):
-    conn = sqlite3.connect(Path(root) / "plex.sqlite3", timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000")
-    migrate_schema(
-        conn,
+    return open_migrated(
+        plex_path(root),
         _PLEX_BASE_SCHEMA,
         migrations={2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4},
         base_version=1,
+        timeout=15,
     )
-    return conn
 
 
 def _load_stream_caches(root, server) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[str, str]]]:

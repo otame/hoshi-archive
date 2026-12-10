@@ -4,14 +4,14 @@ import errno
 import json
 import os
 import shutil
-import sqlite3
 import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 
+from ..db import readonly_library
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -497,16 +497,13 @@ def _claim_extra(data_dir, operation):
 
 def _claim_is_stale(data_dir, db, root, identity, ordering):
     """Whether every order behind this claim was deleted and left no file in the library."""
-    path = Path(data_dir) / "library.sqlite3"
-    if not path.is_file():
-        return False
-    target_root = Path(root).resolve()
-    with closing(
-        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    ) as core_db:
+    with readonly_library(data_dir, timeout=30, row_factory=None) as core_db:
+        if core_db is None:
+            return False
         rows = core_db.execute(
             "SELECT id,work,ordering,state,library_root FROM collections"
         ).fetchall()
+    target_root = Path(root).resolve()
     owners = 0
     for cid, work, order, state, lib_root in rows:
         if Path(lib_root).resolve() != target_root:

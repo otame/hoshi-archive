@@ -8,6 +8,7 @@ import unicodedata
 import uuid
 from pathlib import Path, PurePosixPath
 
+from ..db import TRANSFER, TRANSFER_DEMO, connect, operations_path
 from .core import token
 from .subtitles import database
 
@@ -592,14 +593,13 @@ def _load_transfer_metadata(data_dir, transfer_ids: set[str]) -> dict[str, dict]
     folder = Path(data_dir)
     found: dict[str, dict] = {}
     tids = sorted(transfer_ids)
-    for name in ("transfer.sqlite3", "transfer-demo.sqlite3"):
+    for name in (TRANSFER, TRANSFER_DEMO):
         path = folder / name
         if not path.is_file():
             continue
         conn = None
         try:
-            conn = sqlite3.connect(path, timeout=5)
-            conn.row_factory = sqlite3.Row
+            conn = connect(path, timeout=5)
             cols = {
                 r[1] for r in conn.execute("PRAGMA table_info(transfers)").fetchall()
             }
@@ -642,7 +642,7 @@ def collection_library_summaries(
     proofs_by_cid: dict[str, list[tuple[str, dict]]] = {}
     # Episodes a BD release replaced no longer count for the collection that lost them.
     replaced_by_cid: dict[str, set[str]] = {}
-    ops_path = Path(data_dir) / "media" / "operations.sqlite3"
+    ops_path = operations_path(data_dir)
     if cids and ops_path.is_file():
         with database(data_dir) as db:
             for offset in range(0, len(cids), 400):

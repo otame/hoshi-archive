@@ -7,14 +7,13 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
-import sqlite3
 from uuid import uuid4
 
 from . import archive as bundled
 from . import fixtures
+from ..db import readonly_library
 from ..settings import known_media_roots
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .cover_cache import wall_poster
@@ -464,15 +463,9 @@ def _load_collection_headers(root, library=None):
             return library.store.all(query)
         except Exception:
             return []
-    db_path = Path(root) / "library.sqlite3"
-    if not db_path.is_file():
-        return []
     try:
-        with closing(
-            sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        ) as con:
-            con.row_factory = sqlite3.Row
-            return con.execute(query).fetchall()
+        with readonly_library(root, timeout=5) as con:
+            return [] if con is None else con.execute(query).fetchall()
     except Exception:
         return []
 
@@ -496,14 +489,10 @@ def _load_collection_reports(root, cids, library=None):
             return reports
         except Exception:
             return {}
-    db_path = Path(root) / "library.sqlite3"
-    if not db_path.is_file():
-        return {}
     try:
-        with closing(
-            sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        ) as con:
-            con.row_factory = sqlite3.Row
+        with readonly_library(root, timeout=5) as con:
+            if con is None:
+                return {}
             for offset in range(0, len(ids), 400):
                 chunk = ids[offset : offset + 400]
                 placeholders = ",".join("?" for _ in chunk)

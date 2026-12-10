@@ -22,11 +22,9 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import time
 import unicodedata
 import uuid
-from contextlib import closing
 from pathlib import Path
 
 from ..bd_structure import (
@@ -35,6 +33,7 @@ from ..bd_structure import (
     mask_titles,
     titles_of,
 )
+from ..db import readonly_library
 from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
@@ -92,26 +91,16 @@ def _work_ref(work):
     )
 
 
-def _library_db(data_dir):
-    path = Path(data_dir) / "library.sqlite3"
-    if not path.is_file():
-        return None
-    return closing(
-        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    )
-
-
 def sibling_collections(data_dir, collection):
     """Collections (this one included) holding the same work in the same episode order."""
     own = str(collection["id"])
     found = {own}
-    conn = _library_db(data_dir)
-    if conn is None:
-        return found
+    with readonly_library(data_dir, timeout=30, row_factory=None) as db:
+        if db is None:
+            return found
+        rows = db.execute("SELECT id, work, ordering FROM collections").fetchall()
     wanted = _work_ref(collection["work"])
     order = str(collection.get("order") or "aired")
-    with conn as db:
-        rows = db.execute("SELECT id, work, ordering FROM collections").fetchall()
     for cid, work, ordering in rows:
         try:
             parsed = json.loads(work or "{}")
@@ -123,11 +112,12 @@ def sibling_collections(data_dir, collection):
 
 
 def _reports(data_dir, ids):
-    conn = _library_db(data_dir)
-    if not ids or conn is None:
+    if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
-    with conn as db:
+    with readonly_library(data_dir, timeout=30, row_factory=None) as db:
+        if db is None:
+            return {}
         rows = db.execute(
             f"SELECT id, report FROM collections WHERE id IN ({marks})", list(ids)
         ).fetchall()

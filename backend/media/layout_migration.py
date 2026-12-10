@@ -4,11 +4,11 @@ import errno
 import json
 import os
 import re
-import sqlite3
 import unicodedata
 from pathlib import Path
 
 from ..bd_structure import seasons_in
+from ..db import readonly_library
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -68,10 +68,8 @@ def _shared_season(db, data_dir, root, collection, season, old_season):
         (cid, prefix, prefix + "\U0010ffff"),
     ).fetchone():
         return True
-    path = Path(data_dir) / "library.sqlite3"
-    if path.is_file():
-        core_db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-        try:
+    with readonly_library(data_dir, row_factory=None) as core_db:
+        if core_db is not None:
             orders = core_db.execute(
                 "SELECT work,targets FROM collections WHERE library_root=? AND id<>?",
                 (str(collection.get("library_root") or root), cid),
@@ -84,8 +82,6 @@ def _shared_season(db, data_dir, root, collection, season, old_season):
                     for k in ("provider", "kind", "source_id")
                 ) and any(t.get("season") == season for t in json.loads(targets)):
                     return True
-        finally:
-            core_db.close()
     return False
 
 
@@ -103,10 +99,8 @@ def _companion(dest, video):
 def _related_orders(data_dir, root, collection):
     """Read other owners' claims only when the show still has root-level extras."""
     orders = [collection]
-    path = Path(data_dir) / "library.sqlite3"
-    if path.is_file():
-        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-        try:
+    with readonly_library(data_dir, row_factory=None) as db:
+        if db is not None:
             work = collection["work"]
             for cid, targets, report in db.execute(
                 "SELECT id,targets,report FROM collections WHERE library_root=? AND id<>? "
@@ -128,8 +122,6 @@ def _related_orders(data_dir, root, collection):
                         "report": json.loads(report or "{}"),
                     }
                 )
-        finally:
-            db.close()
     return orders
 
 
