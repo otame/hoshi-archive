@@ -301,6 +301,7 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 - 接口的请求体和主要响应写在 [`backend/schemas/`](backend/schemas) 里（只作文档，不过滤返回值），`/api/docs` 据此生成；`tests/test_api_contract.py` 会用演示数据核对真实响应，文档里没写的字段会让测试失败。改了模型或路由的 `responses=` 后，运行 `npm --prefix frontend run gen:api` 重新生成前端类型，并提交 `frontend/src/api/openapi.json` 和 `schema.ts`；CI 用 `check:api` 检查它们是否最新。页面代码从 `frontend/src/api/types.ts` 引用类型。
 - 直接调用 API 的脚本请注意：请求校验失败（422）时 `detail` 是一句中文说明，不再是 FastAPI 默认的错误列表；字幕、字幕包和自定义图片上传改为 `multipart/form-data`（文件放在 `file` 字段），旧的 base64 JSON 写法暂时还能用，但已弃用。导出接口文档：`python scripts/export_openapi.py [输出文件]`。
 - 样式用 CSS 级联层，层序在 `frontend/src/style.css` 开头一次声明：`base, pages, quiet, starlight, reduced-motion`。新页面的样式放进 `@layer pages { … }`。规则谁生效由所在的层决定，与样式表加载顺序无关，所以页面可以按需加载。尽量不用 `!important`：在层里它只对行内样式有用，而且跨层时优先级是反过来的（前面层的 `!important` 反而更高）。
+- 订阅、片库、日志、设置四个页面按需加载，首屏渲染后在空闲时预加载。新增只从导航进入的页面时，在 `frontend/src/main.tsx` 的 `lazyRoutes` 里加一项，并用 `lazyModule(...).page(...)` 包装。
 - 新代码在 `DEBUG` 级别可以记录完整异常（日志会脱敏），`ERROR` 级别只写异常类型，不写异常原文。
 - 产品边界和模块分工见[产品需求](docs/01-product.md)和[开发任务书](docs/02-agent-handoff.md)。
 
@@ -309,11 +310,14 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 
 ```sh
 python -m pytest -q
+ruff check                           # 后端 lint，配置在 ruff.toml，只检查不格式化
+npm --prefix frontend run lint       # 前端 ESLint，警告不算失败
+npm --prefix frontend run check:api  # 前端接口类型是否与后端文档一致
 npm --prefix frontend run build
 npm --prefix frontend run test:e2e   # 没装 Playwright 自带的浏览器时，用 CHROME_PATH 指向已安装的 Chrome
 ```
 
-CI（`.github/workflows/checks.yml`）把后端、前端、端到端测试和镜像构建分成四个并行作业；镜像作业还会启动演示模式做一次健康检查。
+CI（`.github/workflows/checks.yml`）把 lint、后端、前端、端到端测试和镜像构建分成五个并行作业；镜像作业还会启动演示模式做一次健康检查。ruff 的版本钉在 `constraints.txt`，升级时同时改 `requirements-dev.txt` 里的范围。
 
 浏览器回归会在临时目录和独立端口上构造虚构条目库（另起一个端口跑 TRIGGER 演示片库，检查主视觉和标题 Logo），覆盖目标集缺失、强制字幕、同名电影、跨库拆季和不同集序等情况。在 Windows 上重现实机下载与清理：
 
