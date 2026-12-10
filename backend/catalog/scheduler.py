@@ -9,50 +9,32 @@ from datetime import date
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from ..background import BackgroundService
 from . import discovery
 from .common import db_at
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/catalog-refresh")
 DAY = 86400
 
 
-class RefreshSchedule:
+class RefreshSchedule(BackgroundService):
+    thread_name = "catalog-refresh"
+    join_timeout = 5
+    failure_message = "海报墙定时更新循环发生异常"
+    logger = log
+
     def __init__(self, library, mode):
         self.library = library
         self.root = library.folder
         self.mode = mode
         self.wake = threading.Event()
-        self.stopped = threading.Event()
-        self.guard = threading.Lock()
-        self.thread = None
-        self.failures = 0
+        BackgroundService.__init__(self, wake=self.wake)
         with db_at(self.root) as db:
             db.execute(
                 "INSERT OR IGNORE INTO catalog_schedule(namespace, next_run) VALUES(?,?)",
                 (mode, time.time() + 7 * DAY),
             )
-
-    def health(self):
-        if self.thread is None:
-            return "disabled"
-        if not self.thread.is_alive():
-            return "stopped"
-        return "failing" if self.failures >= 3 else "running"
-
-    def start(self):
-        with self.guard:
-            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
-                return
-            self.thread = threading.Thread(
-                target=self._loop, daemon=True, name="catalog-refresh"
-            )
-            self.thread.start()
-
-    def close(self):
-        self.stopped.set()
-        self.wake.set()
-        if self.thread:
-            self.thread.join(timeout=5)
 
     def _row(self, db):
         return db.execute(
@@ -193,17 +175,8 @@ class RefreshSchedule:
         )
         return 0
 
-    def _loop(self):
-        while not self.stopped.is_set():
-            self.wake.clear()
-            try:
-                delay = self._step()
-                self.failures = 0
-            except Exception:
-                self.failures += 1
-                logging.getLogger(__name__).exception("海报墙定时更新循环发生异常")
-                delay = min(300, 15 * self.failures)
-            self.wake.wait(delay)
+    def _failure_delay(self, failures):
+        return min(300, 15 * failures)
 
 
 class Interval(BaseModel):

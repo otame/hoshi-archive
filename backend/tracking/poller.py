@@ -7,6 +7,7 @@ import threading
 
 from fastapi import HTTPException
 
+from ..background import BackgroundService
 from ..library import dump
 from ..media.ledger import classify_release_source, library_versions
 from ..settings import mask_feed_url
@@ -49,18 +50,21 @@ def backoff_seconds(consecutive_errors: int) -> float:
     return float(min(3600, 120 * (2 ** min(n, 6))))
 
 
-class RssPoller:
+class RssPoller(BackgroundService):
     """Isolated RSS polling daemon thread that never competes for Library.work."""
+
+    thread_name = "rss-poller"
+    join_timeout = 5
+    failure_message = "RSS 追番轮询循环发生异常"
+    logger = log
 
     def __init__(self, library, mode: str):
         self.library = library
         self.mode = mode
         self.wake = threading.Event()
-        self.stopped = threading.Event()
+        BackgroundService.__init__(self, wake=self.wake)
         self.guard = threading.Lock()
         self._sub_locks: dict[str, threading.Lock] = {}
-        self.thread: threading.Thread | None = None
-        self.failures = 0
         self._error_counts: dict[str, int] = {}
 
     def _lock_for(self, collection_id: str) -> threading.Lock:
@@ -70,28 +74,6 @@ class RssPoller:
                 lock = threading.Lock()
                 self._sub_locks[collection_id] = lock
             return lock
-
-    def health(self) -> str:
-        if self.thread is None:
-            return "disabled"
-        if not self.thread.is_alive():
-            return "stopped"
-        return "failing" if self.failures >= 3 else "running"
-
-    def start(self) -> None:
-        with self.guard:
-            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
-                return
-            self.thread = threading.Thread(
-                target=self._loop, daemon=True, name="rss-poller"
-            )
-            self.thread.start()
-
-    def close(self) -> None:
-        self.stopped.set()
-        self.wake.set()
-        if self.thread:
-            self.thread.join(timeout=5)
 
     def _submit_episode(
         self,
@@ -515,15 +497,5 @@ class RssPoller:
             return max(0.5, min(30.0, float(upcoming["due_at"]) - now))
         return 30.0
 
-    def _loop(self) -> None:
-        while not self.stopped.is_set():
-            self.wake.clear()
-            try:
-                delay = self._step()
-                self.failures = 0
-            except Exception:
-                self.failures += 1
-                log.exception("RSS 追番轮询循环发生异常")
-                delay = min(300.0, 15.0 * self.failures)
-            if delay > 0:
-                self.wake.wait(delay)
+    def _failure_delay(self, failures: int) -> float:
+        return min(300.0, 15.0 * failures)

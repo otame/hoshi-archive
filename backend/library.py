@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .activity import log_changes
+from .background import BackgroundService
 from .clock import SystemClock
 from .settings import defaults, known_media_roots, library_root_for, validated
 from .storage import Storage, compute_owner_key
@@ -56,7 +57,18 @@ def progress(total):
     return dict(total=total, downloaded=0, subtitled=0, published=0, waived=0)
 
 
-class Library:
+class Library(BackgroundService):
+    # 后台 worker：逐张处理到期的片单。忙的时候连续处理，空闲时等 0.6 秒或被
+    # changed 唤醒；出错后的退避只有 close() 能打断。
+    thread_name = "archive-worker"
+    join_timeout = 30
+    failure_message = "后台处理暂时失败，将自动重试"
+    # 不能写成 `logger = log`：类体里查名字先查类自己的命名空间，本类下面定义了
+    # log() 方法，一旦它挪到这行之前，logger 就会变成那个方法。
+    logger = logging.getLogger(__name__)
+    clear_wake_before_step = False
+    wake_interrupts_backoff = False
+
     def __init__(self, folder, mode, clock=None):
         self.folder = Path(folder).resolve()
         self.clock = clock or SystemClock()
@@ -66,14 +78,12 @@ class Library:
             for k in ("download_root", "tv_root", "movie_root"):
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
         self.changed = threading.Event()
-        self.stopped = threading.Event()
+        BackgroundService.__init__(self, wake=self.changed)
         # `guard` protects order state and is only held briefly. `work` is held while
         # files are hashed, copied or muxed, which can take an hour. Always take `work`
         # first, and never wait for it while holding `guard`.
         self.guard = threading.RLock()
         self.work = threading.RLock()
-        self.thread = None
-        self.failures = 0
         self.maintained = 0.0
 
     def now(self):
@@ -90,13 +100,6 @@ class Library:
             yield
         finally:
             self.work.release()
-
-    def health(self):
-        if self.thread is None:
-            return "disabled"
-        if not self.thread.is_alive():
-            return "stopped"
-        return "failing" if self.failures >= 3 else "running"
 
     def config(self):
         row = self.store.one("SELECT value FROM settings WHERE id=1")
@@ -1001,25 +1004,18 @@ class Library:
         prune(self.folder, self.store, self.default["mode"])
         self.maintained = self.clock.monotonic() + 24 * 3600
 
-    def loop(self):
-        while not self.stopped.is_set():
-            try:
-                busy = self._work_once()
-                if not busy:
-                    self._maintain()
-                self.failures = 0
-            except Exception as exc:
-                # A locked or full database must not end the only worker thread. The
-                # order stays leased for at most two minutes and is then retried.
-                self.failures += 1
-                log.error("后台处理暂时失败，将自动重试：%s", type(exc).__name__)
-                self.stopped.wait(min(30, 2 * self.failures))
-                continue
-            if not busy:
-                self.changed.wait(0.6)
-                self.changed.clear()
+    def _step(self):
+        busy = self._work_once()
+        if not busy:
+            self._maintain()
+        return 0 if busy else 0.6
 
-    def start(self):
+    def _failure_delay(self, failures):
+        # A locked or full database must not end the only worker thread. The
+        # order stays leased for at most two minutes and is then retried.
+        return min(30, 2 * failures)
+
+    def _before_start(self):
         try:
             from .media.supersede import recover_pending_swaps
 
@@ -1030,15 +1026,8 @@ class Library:
             self.record_activity("startup", "片库已启动，开始检查下载任务")
         except Exception as exc:
             log.error("无法写入启动记录：%s", type(exc).__name__)
-        self.thread = threading.Thread(
-            target=self.loop, daemon=True, name="archive-worker"
-        )
-        self.thread.start()
 
-    def close(self):
-        self.stopped.set()
-        self.changed.set()
-        if self.thread:
-            self.thread.join(timeout=30)
-        if not self.thread or not self.thread.is_alive():
+    def close(self, timeout=None):
+        # 线程真的停了才释放数据库连接；还在处理文件时交给进程退出收尾。
+        if super().close(timeout):
             self.store.engine.dispose()

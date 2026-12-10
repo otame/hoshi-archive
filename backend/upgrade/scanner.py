@@ -14,6 +14,7 @@ import threading
 import uuid
 from collections import defaultdict
 
+from ..background import BackgroundService
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..library import dump
@@ -63,52 +64,28 @@ class _Stop(Exception):
     """搜索期间情况变了（关掉了洗版、手动开始了下载），这次不再提交。"""
 
 
-class UpgradeScanner:
+class UpgradeScanner(BackgroundService):
+    thread_name = "upgrade-scanner"
+    join_timeout = 5
+    failure_message = "自动洗版检查失败"
+    logger = log
+
     def __init__(self, library):
         self.library = library
         self.wake = threading.Event()
-        self.stopped = threading.Event()
-        self.guard = threading.Lock()
+        BackgroundService.__init__(self, wake=self.wake)
         # 一次只检查一张片单：搜索要打外站，提交要改下载记录。
         self.checking = threading.Lock()
-        self.thread = None
-        self.failures = 0
 
     # ---- 线程 ----
 
-    def health(self):
-        if self.thread is None:
-            return "disabled"
-        if not self.thread.is_alive():
-            return "stopped"
-        return "failing" if self.failures >= 3 else "running"
+    def _step(self):
+        self.run_once()
+        return TICK
 
-    def start(self):
-        with self.guard:
-            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
-                return
-            self.thread = threading.Thread(
-                target=self._loop, daemon=True, name="upgrade-scanner"
-            )
-            self.thread.start()
-
-    def close(self):
-        self.stopped.set()
-        self.wake.set()
-        if self.thread:
-            self.thread.join(timeout=5)
-
-    def _loop(self):
-        while not self.stopped.is_set():
-            self.wake.clear()
-            try:
-                self.run_once()
-                self.failures = 0
-            except Exception:  # 后台线程不能因为一张片单出错就停
-                self.failures += 1
-                log.exception("自动洗版检查失败")
-            # 连续出错时放慢，最多隔十分钟。
-            self.wake.wait(TICK * min(1 + self.failures, 10))
+    def _failure_delay(self, failures):
+        # 连续出错时放慢，最多隔十分钟。
+        return TICK * min(1 + failures, 10)
 
     # ---- 状态读写 ----
 
