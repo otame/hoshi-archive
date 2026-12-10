@@ -147,6 +147,7 @@ docker compose exec archive python -m backend.backup /state/backups/2026-12-10
 ```
 
 - 目标目录必须不存在或为空。`/state/backups` 和原数据在同一块盘上，备份完请把它拷到别处。
+- `docker compose exec` 默认以 root 执行，命令会先切换到状态卷的所有者（`PUID:PGID`）再读写，备份文件也归它所有。备份到状态卷以外的目录时，要让这个账户能写入。
 - 不包含 TLS 证书和内网 CA 私钥，请另行保管；也不包含可以重新生成的缓存。
 - 退出码：`0` 完成；`1` 被拒绝或失败（不留下半成品）；`3` 已写出，但有数据库没通过完整性检查，请检查原数据库。
 

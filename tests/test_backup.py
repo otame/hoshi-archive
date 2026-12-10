@@ -348,3 +348,70 @@ def test_module_entry_point_reads_animebd_state(state, tmp_path):
     )
     assert again.returncode == 1
     assert "目标文件夹不是空的" in again.stderr
+
+
+class _Identity:
+    """记录 drop_root 的系统调用，不真的切换身份。"""
+
+    def __init__(self, monkeypatch, euid):
+        self.calls = []
+        monkeypatch.setattr(backup.os, "geteuid", lambda: euid)
+        monkeypatch.setattr(backup.os, "setgroups", lambda g: self.calls.append(("groups", g)))
+        monkeypatch.setattr(backup.os, "setgid", lambda g: self.calls.append(("gid", g)))
+        monkeypatch.setattr(backup.os, "setuid", lambda u: self.calls.append(("uid", u)))
+
+
+def _owned_stat(uid, gid):
+    real = os.lstat
+
+    def fake(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        return os.stat_result((result.st_mode, result.st_ino, result.st_dev, result.st_nlink,
+                               uid, gid, *tuple(result)[6:]))
+
+    return fake
+
+
+def test_drop_root_switches_to_the_state_owner_before_any_file_work(tmp_path, monkeypatch):
+    identity = _Identity(monkeypatch, euid=0)
+    monkeypatch.setattr(backup.os, "lstat", _owned_stat(1026, 100))
+    assert backup.drop_root(tmp_path) == (1026, 100)
+    # 先清附加组、再换组、最后换用户：换了用户之后就没有权限再换组了。
+    assert identity.calls == [("groups", []), ("gid", 100), ("uid", 1026)]
+
+
+def test_drop_root_keeps_identity_when_not_root_or_state_owned_by_root(tmp_path, monkeypatch):
+    identity = _Identity(monkeypatch, euid=1000)
+    assert backup.drop_root(tmp_path) is None
+    identity = _Identity(monkeypatch, euid=0)
+    monkeypatch.setattr(backup.os, "lstat", _owned_stat(0, 0))
+    assert backup.drop_root(tmp_path) is None
+    assert backup.drop_root(tmp_path / "missing") is None
+    assert identity.calls == []
+
+
+def test_main_drops_root_before_backing_up(tmp_path, monkeypatch):
+    order = []
+    monkeypatch.setattr(backup, "drop_root", lambda state: order.append(("drop", state)) or None)
+
+    def fake_backup(state, dest):
+        order.append(("backup", state))
+        raise backup.BackupError("停在这里")
+
+    monkeypatch.setattr(backup, "backup", fake_backup)
+    with pytest.raises(SystemExit):
+        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
+    assert order == [("drop", str(tmp_path)), ("backup", str(tmp_path))]
+
+
+def test_main_explains_permission_errors_after_switching(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(backup, "drop_root", lambda state: (1026, 100))
+
+    def denied(state, dest):
+        raise PermissionError(13, "Permission denied", str(dest))
+
+    monkeypatch.setattr(backup, "backup", denied)
+    with pytest.raises(SystemExit) as exit_info:
+        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
+    assert "1026:100" in str(exit_info.value.code)
+    assert "能写入目标文件夹" in str(exit_info.value.code)
