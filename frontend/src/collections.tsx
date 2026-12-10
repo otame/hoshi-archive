@@ -656,30 +656,7 @@ export function Collections() {
   }
   return (
     <>
-      <Frame title="片库" tag={all.length ? `${all.length} 部已就绪` : undefined}>
-        <div className="inline">
-          {all.length > 0 && (
-            <button
-              type="button"
-              aria-pressed={selecting}
-              onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
-            >
-              <Icon name={selecting ? "close" : "check"} size={15} />
-              {selecting ? "退出多选" : "多选清理"}
-            </button>
-          )}
-          {(all.length > 6 || name.trim() !== "") && (
-            <input
-              type="search"
-              className="collections-find"
-              aria-label="按片名查找"
-              placeholder="按片名查找"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          )}
-        </div>
-      </Frame>
+      <Frame title="片库" tag={all.length ? `${all.length} 部已就绪` : undefined} />
       {pending > 0 && (
         <a className="library-pending" href="#/tracking">
           <Icon name="download" size={15} />
@@ -720,6 +697,27 @@ export function Collections() {
                 </span>
               </button>
             ))}
+          </div>
+          {/* 多选和查找跟筛选放在同一行、靠右，和左边的分段控件上下对齐。 */}
+          <div className="collections-tools">
+            <button
+              type="button"
+              aria-pressed={selecting}
+              onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+            >
+              <Icon name={selecting ? "close" : "check"} size={15} />
+              {selecting ? "退出多选" : "多选清理"}
+            </button>
+            {(all.length > 6 || name.trim() !== "") && (
+              <input
+                type="search"
+                className="collections-find"
+                aria-label="按片名查找"
+                placeholder="按片名查找"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            )}
           </div>
         </div>
       )}

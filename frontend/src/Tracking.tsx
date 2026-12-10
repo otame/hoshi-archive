@@ -146,8 +146,8 @@ export default function Tracking() {
         title="订阅"
         tag={ready && !idle ? `${open.length} 部还没就绪` : undefined}
       >
-        <div className="inline">
-          {totalActive > 0 && (
+        {totalActive > 0 && (
+          <div className="inline">
             <button
               type="button"
               disabled={action.busy}
@@ -164,12 +164,8 @@ export default function Tracking() {
               <Icon name="refresh" size={15} />
               {action.busy ? "拉取中…" : "立即拉取全部"}
             </button>
-          )}
-          <button type="button" onClick={() => go("/wall?view=airing")}>
-            <Icon name="calendar" size={15} />
-            浏览当季在播
-          </button>
-        </div>
+          </div>
+        )}
       </Frame>
 
       <Notice
@@ -352,9 +348,9 @@ export default function Tracking() {
           </section>
 
           <div className="tracking-side">
-            <section className="panel tracking-arrivals" aria-label="最近到货">
+            <section className="panel tracking-arrivals" aria-label="最近订阅">
               <div className="sectionline">
-                <h2>最近到货</h2>
+                <h2>最近订阅</h2>
                 <small className="muted">近 7 天</small>
               </div>
               {arrivals.length > 0 ? (

@@ -74,7 +74,7 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     await expect(following).toBeVisible();
     await expect(following).toContainText(/已就绪 [2-9] \/ \d+ 集/);
     await expect(following).toContainText("等更新");
-    await expect(page.getByRole("region", { name: "最近到货" })).toContainText("已就绪");
+    await expect(page.getByRole("region", { name: "最近订阅" })).toContainText("已就绪");
 
     // Demo 推送 FIN 末集并推进时钟 8 天触发自动完结停订
     expect(

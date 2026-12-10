@@ -228,10 +228,6 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
         <div className="spot-scrim" />
       </div>
       <div className="spot-body" key={item.key}>
-        <p className="spot-label">
-          {item.label || "精选"}
-          <span className={"spot-standing is-" + place.tone}>{place.text}</span>
-        </p>
         <h2 className={"spot-title" + (logo ? " has-logo" : "")}>
           {logo ? (
             <img className={tone} src={logo} alt={item.title} onError={() => images.fail(logo)} />
@@ -249,6 +245,8 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           {meta.map((text) => (
             <span key={text}>{text}</span>
           ))}
+          {/* 「未收 / 追更中 / Plex 就绪」跟在这一行最后，不再单独占一行。 */}
+          <span className={"spot-standing is-" + place.tone}>{place.text}</span>
         </p>
         {item.overview ? <p className="spot-overview">{item.overview}</p> : null}
         <div className="spot-actions">
@@ -267,17 +265,6 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
               管理文件
             </a>
           )}
-          <a
-            className="spot-quiet"
-            href="#/wall"
-            onClick={(event) => {
-              event.preventDefault();
-              document.querySelector(".wall-view")?.scrollIntoView({ behavior: "smooth" });
-            }}
-          >
-            浏览本季新番
-            <Icon name="down" />
-          </a>
         </div>
       </div>
       {count > 1 && (
@@ -389,8 +376,133 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
   );
 }
 
+// 电脑上按住鼠标左右拖动片架；手机上的手指滑动交给浏览器原生滚动。
+// 松手后顺着甩出去的速度再滑一段，平滑停在最近一张卡片的左边（和手指滑动的吸附一致，不会突然跳一下）。
+// 拖过之后的那一下点击不算数，免得拖完就点进了某部作品。
+function useDragScroll(row: React.RefObject<HTMLDivElement | null>) {
+  const still = useStillMotion();
+  const calm = useRef(still);
+  calm.current = still;
+  useEffect(() => {
+    const element = row.current;
+    if (!element) return;
+    let start: { id: number; x: number; left: number } | null = null;
+    let dragging = false;
+    let dragged = false;
+    let trail: { x: number; t: number }[] = [];
+    // 每次松手都换一个号，上一次滑动的收尾不会误关这一次的。
+    let settling = 0;
+    // 离 goal 最近的停靠点：每张卡片的左边，以及滑到底的位置。
+    const nearestStop = (goal: number) => {
+      const end = element.scrollWidth - element.clientWidth;
+      const origin = element.getBoundingClientRect().left - element.scrollLeft;
+      let best = Math.max(0, Math.min(end, goal));
+      let gap = Infinity;
+      const stops = [end, ...Array.from(element.children, (card) => card.getBoundingClientRect().left - origin)];
+      for (const stop of stops) {
+        const place = Math.max(0, Math.min(end, stop));
+        if (Math.abs(place - goal) < gap) {
+          gap = Math.abs(place - goal);
+          best = place;
+        }
+      }
+      return best;
+    };
+    const settle = (goal: number) => {
+      const ticket = ++settling;
+      // 先挂上「滑行中」再摘「拖动中」：中间不能有一刻打开吸附，否则浏览器会直接跳过去。
+      element.classList.add("is-gliding");
+      element.classList.remove("is-dragging");
+      const target = nearestStop(goal);
+      const deadline = performance.now() + 1500;
+      // 真滑到停靠点了（或者被别的滚动打断、等太久了）才把吸附还回去。
+      const check = () => {
+        if (ticket !== settling) return;
+        if (Math.abs(element.scrollLeft - target) >= 1 && performance.now() < deadline) {
+          window.setTimeout(check, 120);
+          return;
+        }
+        element.classList.remove("is-gliding");
+      };
+      element.scrollTo({ left: target, behavior: calm.current ? "auto" : "smooth" });
+      check();
+    };
+    const down = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" || event.button !== 0) return;
+      start = { id: event.pointerId, x: event.clientX, left: element.scrollLeft };
+      dragging = false;
+      dragged = false;
+      trail = [{ x: event.clientX, t: event.timeStamp }];
+    };
+    const move = (event: PointerEvent) => {
+      if (!start || event.pointerId !== start.id) return;
+      const moved = event.clientX - start.x;
+      if (!dragging) {
+        // 手抖几个像素还算点击。
+        if (Math.abs(moved) < 6) return;
+        dragging = dragged = true;
+        settling++;
+        element.setPointerCapture(event.pointerId);
+        element.classList.add("is-dragging");
+        element.classList.remove("is-gliding");
+        window.getSelection()?.removeAllRanges();
+        // 上一次松手的滑动还没停的话，从它此刻的位置接着拖。
+        start.left = element.scrollLeft + moved;
+      }
+      element.scrollLeft = start.left - moved;
+      trail.push({ x: event.clientX, t: event.timeStamp });
+      if (trail.length > 8) trail.shift();
+    };
+    const release = (event: PointerEvent) => {
+      if (!start || event.pointerId !== start.id) return;
+      start = null;
+      if (!dragging) return;
+      dragging = false;
+      if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
+      // 松手后紧跟着的那次点击才吞掉；没有点击（比如在窗口外松手）也不留到下一次。
+      window.setTimeout(() => {
+        dragged = false;
+      });
+      // 最后 100 毫秒的平均速度（像素 / 毫秒），按减速滑行估算还能再滑多远。
+      const recent = trail.filter((point) => event.timeStamp - point.t < 100);
+      let velocity = 0;
+      if (event.type === "pointerup" && !calm.current && recent.length > 1) {
+        const first = recent[0];
+        const last = recent[recent.length - 1];
+        if (last.t > first.t) velocity = -(last.x - first.x) / (last.t - first.t);
+      }
+      const carry = Math.abs(velocity) > 0.3 ? Math.max(-4, Math.min(4, velocity)) * 260 : 0;
+      settle(element.scrollLeft + carry);
+    };
+    const swallowClick = (event: MouseEvent) => {
+      if (!dragged) return;
+      dragged = false;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    // 不让浏览器把链接、图片当成要拖走的东西，否则拖动会被它打断。
+    const noNativeDrag = (event: DragEvent) => event.preventDefault();
+    element.addEventListener("pointerdown", down);
+    element.addEventListener("pointermove", move);
+    element.addEventListener("pointerup", release);
+    element.addEventListener("pointercancel", release);
+    element.addEventListener("click", swallowClick, true);
+    element.addEventListener("dragstart", noNativeDrag);
+    return () => {
+      settling++;
+      element.removeEventListener("pointerdown", down);
+      element.removeEventListener("pointermove", move);
+      element.removeEventListener("pointerup", release);
+      element.removeEventListener("pointercancel", release);
+      element.removeEventListener("click", swallowClick, true);
+      element.removeEventListener("dragstart", noNativeDrag);
+    };
+  }, [row]);
+}
+
 function ShelfRow({ shelf, today }: { shelf: Shelf; today?: number | null }) {
   const row = useRef<HTMLDivElement>(null);
+  useDragScroll(row);
   const [edge, setEdge] = useState({ start: true, end: true });
   useEffect(() => {
     const element = row.current;

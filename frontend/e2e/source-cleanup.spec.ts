@@ -203,6 +203,17 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   const done = card(page, "done");
   const clean = card(page, "clean");
   await expect(card(page, "busy")).toHaveCount(0);
+  // 「多选清理」和筛选条在同一行，靠右，上下对齐，不再一高一低。
+  // 两者在同一帧里量：页面入场时整页还在上滑，分两次量会差几个像素。
+  await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
+  const [sources, pick] = await page.evaluate(() =>
+    ['[aria-label="按片源筛选"]', ".collections-tools > button"].map((selector) => {
+      const box = document.querySelector(selector)!.getBoundingClientRect();
+      return { left: box.left, middle: Math.round(box.top + box.height / 2) };
+    }),
+  );
+  expect(pick.middle).toBe(sources.middle);
+  expect(pick.left).toBeGreaterThan(sources.left);
   await expect(done.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
   await expect(clean.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
 

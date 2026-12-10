@@ -129,24 +129,6 @@ main.workspace-content:has(> .spotlight) {
     transform: translateY(16px);
   }
 }
-.spot-label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 0;
-  color: rgba(255, 255, 255, 0.74);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-}
-.spot-label::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--spot-gold);
-  box-shadow: 0 0 12px var(--spot-gold);
-}
 .spot-title {
   margin: 0;
   color: #fff;
@@ -173,6 +155,7 @@ main.workspace-content:has(> .spotlight) {
 .spot-facts {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 2px 10px;
   margin: 0;
   color: rgba(255, 255, 255, 0.84);
@@ -184,6 +167,13 @@ main.workspace-content:has(> .spotlight) {
   content: "·";
   margin-right: 10px;
   opacity: 0.5;
+}
+/* 状态胶囊跟在评分、年份后面，本身就有边框，不再加圆点分隔。 */
+.spot-facts .spot-standing {
+  margin-left: 2px;
+}
+.spot-facts span + .spot-standing::before {
+  content: none;
 }
 .spot-score b {
   margin-right: 4px;
@@ -367,13 +357,12 @@ main.workspace-content:has(> .spotlight) {
 }
 
 /* ── 片架 ── */
+/* 片架和下面的海报墙同宽：左右留白一致，滑动时卡片也不会露到两侧留白里（只有主视觉通栏）。 */
 .shelves {
   display: grid;
   /* 片架不能被自己的卡片撑宽，否则就滑不动了 */
   grid-template-columns: minmax(0, 1fr);
   gap: 30px;
-  width: 100vw;
-  margin-left: calc(50% - 50vw);
   padding: 30px 0 4px;
 }
 .spotlight + .wall-view,
@@ -386,7 +375,6 @@ main.workspace-content:has(> .spotlight) {
 }
 .shelf-head {
   margin: 0 0 8px;
-  padding: 0 var(--spot-edge);
 }
 .shelf-head h2 {
   margin: 0;
@@ -415,18 +403,36 @@ main.workspace-content:has(> .spotlight) {
   position: relative;
   isolation: isolate;
 }
+/* 横向滑动：手机上手指左右滑，电脑上按住鼠标左右拖（见 Spotlight.tsx 的 useDragScroll），
+   都不显示滚动条。 */
 .shelf-row {
   display: flex;
   gap: 18px;
-  padding: 8px var(--spot-edge) 16px;
+  padding: 8px 0 16px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scroll-padding-inline: var(--spot-edge);
   scroll-snap-type: x proximity;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 .shelf-row::-webkit-scrollbar {
   display: none;
+}
+/* 拖动中：关掉吸附免得和手抢位置，不选中文字，不拖出图片和链接。 */
+.shelf-row.is-dragging {
+  cursor: grabbing;
+  scroll-snap-type: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.shelf-row.is-dragging .shelf-card {
+  pointer-events: none;
+}
+.shelf-row.is-gliding {
+  scroll-snap-type: none;
+}
+.shelf-row img {
+  -webkit-user-drag: none;
 }
 .shelf-card {
   display: grid;
@@ -486,10 +492,11 @@ main.workspace-content:has(> .spotlight) {
 .shelf-card:focus-visible {
   outline: none;
 }
+/* 焦点框画在图里面：片架两端贴着留白边界，画在外面会被裁掉一半。 */
 .shelf-card:focus-visible .shelf-art,
 .shelf-card:focus-visible .lockup-art {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .shelf-name {
   overflow: hidden;
@@ -635,11 +642,12 @@ main.workspace-content:has(> .spotlight) {
     opacity 0.2s,
     background-color 0.2s;
 }
+/* 翻页箭头收在片架里面，不伸进两侧留白。 */
 .shelf-frame button.shelf-arrow.is-prev {
-  left: calc(var(--spot-edge) - 22px);
+  left: 10px;
 }
 .shelf-frame button.shelf-arrow.is-next {
-  right: calc(var(--spot-edge) - 22px);
+  right: 10px;
 }
 .shelf-frame:hover button.shelf-arrow,
 .shelf-frame button.shelf-arrow:focus-visible {

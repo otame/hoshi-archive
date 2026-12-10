@@ -189,15 +189,19 @@ test("筛选浮层无查看结果按钮，点击外部自动收起；未满页�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("当季在播：海报墙一键切换、按放送星期筛选，追番页可直达", async ({ page }) => {
+test("当季在播：海报墙一键切换、按放送星期筛选，直达链接可用", async ({ page }) => {
+  // 订阅页页头不再放「浏览当季在播」，当季在播从首页海报墙进。
+  await page.goto("/#/tracking");
+  await expect(page.getByRole("heading", { name: "订阅", exact: true, level: 1 })).toBeVisible();
+  await expect(page.getByRole("button", { name: "浏览当季在播", exact: true })).toHaveCount(0);
+
   const airing: string[] = [];
   const seasonal: string[] = [];
   page.on("request", (req) => {
     if (req.url().includes("/api/discovery/airing")) airing.push(req.url());
     else if (req.url().includes("/api/discovery?")) seasonal.push(req.url());
   });
-  await page.goto("/#/tracking");
-  await page.getByRole("button", { name: "浏览当季在播", exact: true }).click();
+  await page.goto("/#/wall?view=airing");
   // 直达链接只在进入时生效，地址栏回到干净的 #/wall。
   await expect(page).toHaveURL(/#\/wall$/);
   const mode = page.getByRole("group", { name: "海报墙视图" });

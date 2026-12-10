@@ -34,7 +34,9 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       TMDB_WIDE,
     );
     // 这里不播放：还没收的作品，主按钮就是去收它。
-    await expect(hero.locator(".spot-standing")).toHaveText("未收");
+    // 「未收」跟在评分、年份那一行最后，标题上方不再有「当季在播」标签。
+    await expect(hero.locator(".spot-facts .spot-standing")).toHaveText("未收");
+    await expect(hero.getByText("当季在播", { exact: true })).toHaveCount(0);
     await expect(hero.getByRole("link", { name: "订阅追更" })).toHaveAttribute(
       "href",
       /^#\/subjects\/\d+$/,
@@ -49,8 +51,9 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(chart.getByRole("link").nth(3)).toBeVisible();
     await expect(chart.locator(".shelf-rank").first()).toHaveText("1");
 
-    // 海报墙原有的操作都还在，从主视觉可以一步滑下去。
-    await hero.getByRole("link", { name: "浏览本季新番" }).click();
+    // 主视觉里不再有「浏览本季新番」；海报墙原有的操作都还在下面。
+    await expect(hero.getByRole("link", { name: "浏览本季新番" })).toHaveCount(0);
+    await page.getByRole("button", { name: "上一季" }).scrollIntoViewIfNeeded();
     await expect(page.getByRole("button", { name: "上一季" })).toBeInViewport();
     await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
 
@@ -60,6 +63,60 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await hero.getByRole("link", { name: "订阅追更" }).click();
     await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${KLK}\\?subject=\\d+`));
     await expect(page.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
+  });
+
+  test("片架和海报墙左右留白一致，按住鼠标可以左右拖动，不显示滚动条", async ({ page }) => {
+    await page.goto("/#/wall");
+    const chart = page.getByRole("region", { name: "本季口碑榜" });
+    await expect(chart).toBeVisible();
+    await expect(page.locator(".wall-posters")).toBeVisible();
+    // 片架（标题和滑动区）与下面的海报墙左右对齐，卡片不会露到两侧留白里；主视觉仍然通栏。
+    const edges = await page.evaluate(() => {
+      const box = (el: Element) => {
+        const b = el.getBoundingClientRect();
+        return [Math.round(b.left), Math.round(b.right)];
+      };
+      return {
+        wall: box(document.querySelector(".wall-view")!),
+        rows: [...document.querySelectorAll(".shelf-row")].map(box),
+        heads: [...document.querySelectorAll(".shelf-head")].map(box),
+        hero: box(document.querySelector(".spotlight")!),
+      };
+    });
+    for (const edge of [...edges.rows, ...edges.heads]) expect(edge).toEqual(edges.wall);
+    expect(edges.hero).toEqual([0, page.viewportSize()!.width]);
+
+    const row = chart.locator(".shelf-row");
+    // 不显示滚动条。
+    expect(await row.evaluate((e) => e.offsetHeight - e.clientHeight)).toBe(0);
+    expect(await row.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+
+    // 按住鼠标往左拖，片架跟着走；拖完松手不会点进作品。
+    await row.scrollIntoViewIfNeeded();
+    const box = (await row.boundingBox())!;
+    const y = box.y + box.height / 2;
+    const url = page.url();
+    await page.mouse.move(box.x + box.width * 0.7, y);
+    await page.mouse.down();
+    for (let step = 1; step <= 8; step++) {
+      await page.mouse.move(box.x + box.width * 0.7 - step * 50, y);
+    }
+    await expect(row).toHaveClass(/is-dragging/);
+    expect(await row.evaluate((e) => e.scrollLeft)).toBeGreaterThan(200);
+    await page.mouse.up();
+    // 松手后平滑停在某张卡片的左边，吸附恢复。
+    await expect(row).not.toHaveClass(/is-dragging|is-gliding/);
+    const stopped = await row.evaluate((e) => {
+      const origin = e.getBoundingClientRect().left;
+      return [...e.children].some((card) => Math.abs(card.getBoundingClientRect().left - origin) < 1.5);
+    });
+    expect(stopped).toBe(true);
+    expect(await row.evaluate((e) => e.scrollLeft)).toBeGreaterThan(100);
+    expect(page.url()).toBe(url);
+
+    // 不拖、直接点，照常进作品页。
+    await row.locator(".shelf-card").nth(4).click();
+    await expect(page).not.toHaveURL(url);
   });
 
   test("历年的海报墙和搜索都是 TRIGGER 的作品", async ({ page }) => {
@@ -162,6 +219,15 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
         .locator(".shelf-ranked .shelf-row")
         .evaluate((row) => row.scrollWidth > row.clientWidth),
     ).toBe(true);
+    // 手机上片架和海报墙一样留着页边，不贴屏幕边。
+    const sides = await page.evaluate(() =>
+      [".shelf-ranked .shelf-row", ".wall-view"].map((selector) => {
+        const b = document.querySelector(selector)!.getBoundingClientRect();
+        return [Math.round(b.left), Math.round(b.right)];
+      }),
+    );
+    expect(sides[0]).toEqual(sides[1]);
+    expect(sides[0][0]).toBeGreaterThan(0);
   });
 });
 
