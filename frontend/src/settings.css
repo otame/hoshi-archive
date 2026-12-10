@@ -1028,3 +1028,45 @@
   line-height: 1.6;
   color: var(--muted);
 }
+
+/* ---- 自动洗版 ---- */
+.upgrade-groups {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.upgrade-group-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+.upgrade-overview {
+  border-top: 0.5px solid var(--group-line);
+}
+.upgrade-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 20px 12px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.upgrade-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+  gap: 20px;
+  color: var(--muted);
+}
+.upgrade-list a,
+.upgrade-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .upgrade-list li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}

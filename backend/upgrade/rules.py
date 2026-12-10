@@ -1,0 +1,388 @@
+"""自动洗版的判断：这张片单要不要洗，搜到的发行包里挑哪一个。
+
+全是纯函数，不碰网络和文件。自动下载没有人把关，所以宁可漏掉也不能下错：
+
+- 发行包标题里必须有一段「就是这部作品的名字」，名字后面只能跟季号、集数范围和技术标记。
+  「作品名 2」「作品名 外传」这类多出一截名字的一律不要。
+- 第二季及以后必须在标题里写明季号；没写季号的只当作第一季。
+- 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
+- 标题写的集数比这一季多的不要；只有 OVA / SP 的包不要。
+- 只要 BDRip / BD Remux，不要原盘、WEB 和认不出类型的。
+"""
+
+import re
+import unicodedata
+from datetime import datetime
+
+from ..bd_structure import (
+    NUMERAL,
+    SEASON_RANGE,
+    mask_titles,
+    seasons_in,
+    titles_of,
+    work_names,
+)
+from ..media.ledger import classify_release_source
+from ..release_groups import canonical_name, preferred_name
+from ..transfers import season_pack
+
+_GROUP_SPLIT = re.compile(r"[,，、;；\n\r]+")
+_BRACKETS = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）")
+_BILINGUAL = re.compile(r"\s*[/／|｜]\s*")
+# 出现这些之后的内容都是技术参数，不再当作名字看。
+_HARD_TECH = re.compile(
+    r"(?<![a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|4k|uhd|bd[- .]?(?:rip|remux|box)|blu[- .]?ray|"
+    r"remux|hevc|avc|av1|[xh][. ]?26[45]|flac|aac|ac3|dts|opus|(?:8|10|12)[- ]?bit|hi10p|"
+    r"ma10p|ma444)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+# 名字后面允许出现、但不算名字的内容。单独的数字不在其中：「作品名 2」是续作。
+_NEUTRAL = re.compile(
+    rf"(?<![a-z0-9])s(?:eason[ ._-]*)?\d{{1,2}}(?![a-z0-9])"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)\s+season\b"
+    rf"|第\s*{NUMERAL}\s*(?:季|期|シリーズ)"
+    rf"|\d{{1,3}}\s*[-–~～]\s*\d{{1,3}}"
+    rf"|全\s*{NUMERAL}\s*[話话集回]|\b\d{{1,3}}\s+episodes\b"
+    rf"|(?<!\d)(?:19|20)\d{{2}}(?!\d)"
+    rf"|(?<![a-z0-9])(?:tv|bd|dvd|fin|end|batch|the\s+complete\s+series|"
+    rf"complete(?:\s+series)?|series)(?![a-z0-9])"
+    # 特典只能跟在正片后面（「TV + SP」）；单独写 OVA / SP 的是另一个包。
+    rf"|[+&＋]\s*(?:sps?|ovas?|oads?|specials?)(?![a-z0-9])"
+    rf"|全集|合集|完结|完結|[tT][vV]全集",
+    re.IGNORECASE,
+)
+_MOVIE_LEAD = re.compile(
+    r"^(?:劇場版|剧场版|gekijou?ban|eiga|(?:the\s+)?movie)[\s:：._-]*", re.IGNORECASE
+)
+_MOVIE_TAIL = re.compile(
+    r"(?<![a-z0-9])(?:the\s+)?movie(?![a-z0-9])|劇場版|剧场版", re.IGNORECASE
+)
+_YEAR = re.compile(r"(?<![0-9a-z])(19[5-9]\d|20\d{2})(?![0-9a-z])", re.IGNORECASE)
+# 判断电影标题是不是其实在说一部剧集：借用整季包的集数识别。
+_ANY_SERIES = {
+    "policy": {"season_pack": True},
+    "targets": [{"season": 1, "episode": 1}, {"season": 1, "episode": 2}],
+}
+_RESOLUTION = re.compile(r"\d{3,4}x\d{3,4}", re.IGNORECASE)
+_LOW_RESOLUTIONS = frozenset({"720p", "480p"})
+BD_TYPES = frozenset({"bdrip", "remux"})
+
+
+def parse_groups(text):
+    """「指定压制组」设置里的组名，按填写顺序，越靠前越优先。"""
+    names, seen = [], set()
+    for part in _GROUP_SPLIT.split(str(text or "")):
+        name = canonical_name(part)
+        key = preferred_name(part)
+        if name and key not in seen:
+            seen.add(key)
+            names.append(name)
+    return names
+
+
+def group_keys(names):
+    return [preferred_name(name) for name in names]
+
+
+def enabled(config):
+    return config.get("upgrade_web", "off") != "off" or bool(config.get("upgrade_bd"))
+
+
+def wanted(config, tiers, groups):
+    """这张片单现在该不该洗版。
+
+    ``tiers``：已入库各集的片源（``bd`` / ``web`` / ``unknown``）。
+    ``groups``：已入库各集的压制组（``preferred_name`` 归一后的集合）。
+    返回 ``(want, reason)``；不需要洗时 ``want`` 是 ``None``，``reason`` 说明原因。
+    ``want["accept"]`` 是只接受的组名列表，``None`` 表示任意组。
+    """
+    listed = parse_groups(config.get("upgrade_groups"))
+    keys = group_keys(listed)
+    if not tiers:
+        return None, "还没有入库的集"
+
+    def rank(key):
+        """这一集的压制组在名单里排第几；不在名单里算最后。"""
+        ranks = [keys.index(g) for g in groups.get(key, ()) if g in keys]
+        return min(ranks) if ranks else len(keys)
+
+    kinds = set(tiers.values())
+    if "web" in kinds:
+        mode = config.get("upgrade_web", "off")
+        if mode == "off":
+            return None, "「WEB 换成 BD」没有开启"
+        if mode == "groups" and not listed:
+            return None, "还没有填写指定压制组"
+        accept = listed if mode == "groups" else None
+        # 已经有几集是名单里的 BD：新的整季包会把它们一起换掉，不能换成更靠后的组。
+        best = min((rank(k) for k, tier in tiers.items() if tier == "bd"), default=len(keys))
+        if best < len(keys):
+            accept = listed[: best + 1]
+        return {"rule": "web", "accept": accept, "prefer": listed}, ""
+    if kinds == {"bd"}:
+        if not config.get("upgrade_bd") or not listed:
+            return None, "「BD 换成指定压制组」没有开启"
+        worst = max(rank(key) for key in tiers)
+        if worst == 0:
+            return None, f"已经是首选压制组 {listed[0]}"
+        return {"rule": "group", "accept": listed[:worst], "prefer": listed[:worst]}, ""
+    return None, "认不出已入库文件是 WEB 还是 BD"
+
+
+def target_season(collection):
+    """片单对应的季号；电影返回 ``None``。跨季或特别篇片单抛 ``ValueError``。"""
+    if (collection.get("work") or {}).get("kind") == "movie":
+        return None
+    seasons = {
+        t.get("season")
+        for t in collection.get("targets") or []
+        if isinstance(t.get("season"), int)
+    }
+    if len(seasons) != 1 or min(seasons) < 1:
+        raise ValueError("只支持单独一季的片单")
+    return next(iter(seasons))
+
+
+def _words(name):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", str(name)))
+
+
+def _name_patterns(work):
+    patterns = []
+    for name in work_names(work or {}):
+        if not isinstance(name, str):
+            continue
+        words = _words(name)
+        if len("".join(words)) < 2:
+            continue
+        # 拉丁字母的名字后面不能紧跟字母数字（Title ≠ Titles）；中日文名字后面常常
+        # 不留空格直接写「第二季」，多出来的字交给 _neutral 判断。
+        boundary = "" if ord(words[-1][-1]) >= 0x2E80 else r"(?![^\W_])"
+        patterns.append(
+            re.compile(
+                r"[\W_]*" + r"[\W_]*".join(map(re.escape, words)) + boundary,
+                re.IGNORECASE,
+            )
+        )
+    return patterns
+
+
+def _neutral(tail):
+    """名字后面这一截是否只有季号、集数、年份这类不算名字的内容。"""
+    hard = _HARD_TECH.search(tail)
+    if hard:
+        tail = tail[: hard.start()]
+    tail = SEASON_RANGE.sub(" ", tail)
+    tail = _NEUTRAL.sub(" ", tail)
+    return not re.search(r"[^\W_]", tail)
+
+
+def _segments(title):
+    """标题里可能写着作品名的各段：括号外的文字，以及括号里的内容。"""
+    text = unicodedata.normalize("NFKC", str(title or "")).replace("_", " ")
+    inside = [next(p for p in m.groups() if p is not None) for m in _BRACKETS.finditer(text)]
+    outside = _BRACKETS.sub("\n", text).split("\n")
+    for chunk in [*outside, *inside]:
+        # 整段也算一个候选：「Fate/stay night」里的斜杠不是双语分隔。
+        for part in dict.fromkeys([chunk, *_BILINGUAL.split(chunk)]):
+            part = part.strip(" \t-–._")
+            if part:
+                yield part
+
+
+def names_work(title, work):
+    """标题里是否有一段正好是这部作品的名字（后面只跟季号、集数或技术标记）。"""
+    patterns = _name_patterns(work)
+    if not patterns:
+        return False
+    movie = (work or {}).get("kind") == "movie"
+    for part in _segments(title):
+        variants = [part]
+        if movie and (lead := _MOVIE_LEAD.match(part)):
+            variants.append(part[lead.end() :])
+        for text in variants:
+            for pattern in patterns:
+                match = pattern.match(text)
+                if not match:
+                    continue
+                tail = text[match.end() :]
+                if movie:
+                    tail = _MOVIE_TAIL.sub(" ", tail)
+                if _neutral(tail):
+                    return True
+    return False
+
+
+def _air_years(collection):
+    years = set()
+    work_year = (collection.get("work") or {}).get("year")
+    for target in collection.get("targets") or []:
+        raw = str(target.get("date") or target.get("air_date") or "")[:4]
+        if raw.isdecimal():
+            years.add(int(raw))
+    if not years and isinstance(work_year, int):
+        years.add(work_year)
+    elif not years and str(work_year or "").isdecimal():
+        years.add(int(work_year))
+    return years
+
+
+def _title_years(title, collection):
+    text = _RESOLUTION.sub(" ", unicodedata.normalize("NFKC", str(title or "")))
+    # 作品名里自带的数字（如「机甲 2087」）不是年份。
+    text = mask_titles(text, titles_of(collection.get("work") or {}))
+    return {int(y) for y in _YEAR.findall(text)}
+
+
+def year_conflicts(title, collection):
+    """标题里写了年份，但和这一季的播出年份对不上（多半是同名的另一部）。"""
+    aired = _air_years(collection)
+    found = _title_years(title, collection)
+    if not aired or not found:
+        return False
+    low, high = min(aired) - 1, max(aired) + 3
+    return not any(low <= year <= high for year in found)
+
+
+def _name_key(name):
+    return "".join(_words(name)).casefold()
+
+
+def namesake(work, other):
+    """``other`` 是不是和 ``work`` 同名的另一部作品（重制版、同名旧作）。"""
+    if str(other.get("source_id")) == str(work.get("source_id")):
+        return False
+    mine = {key for key in map(_name_key, titles_of(work)) if len(key) >= 2}
+    return bool(mine.intersection(map(_name_key, titles_of(other))))
+
+
+def _runs_past_season(title, season, size):
+    """标题写的集数比这一季实际的集数多。不知道这一季有几集时，按片单里的集算。"""
+    if not size:
+        return True
+    whole = {
+        "policy": {"season_pack": True},
+        "targets": [{"season": season, "episode": i} for i in range(1, size + 1)],
+    }
+    return season_pack.title_evidence(title, whole)[1] == "wider"
+
+
+def reject_reason(
+    item,
+    collection,
+    *,
+    accept=None,
+    config=None,
+    skip=(),
+    require_year=False,
+    season_size=None,
+):
+    """这个搜索结果不能用来自动洗版的原因；可以用时返回 ``None``。
+
+    ``require_year``：元数据里有同名的另一部作品，标题必须写明年份才能分清。
+    ``season_size``：这一季实际有几集（片单可能只选了其中几集）。
+    """
+    config = config or {}
+    title = item.get("title") or ""
+    work = collection.get("work") or {}
+    if item.get("id") in skip:
+        return "已经试过"
+    kind = item.get("type")
+    # VCB-Studio 这类只出 BD 的组，标题里常常不写 BDRip。
+    if kind not in BD_TYPES and not (
+        kind == "unknown" and classify_release_source(title) == "bd"
+    ):
+        return "不是 BDRip 或 BD Remux"
+    if item.get("seeders") == 0:
+        return "没有做种"
+    resolution = item.get("resolution")
+    if resolution in _LOW_RESOLUTIONS and resolution != config.get("release_resolution"):
+        return "分辨率低于 1080p"
+    name = unicodedata.normalize("NFKC", title)
+    try:
+        season = target_season(collection)
+    except ValueError as exc:
+        return str(exc)
+    if season is None:
+        cause = season_pack.title_evidence(title, _ANY_SERIES)[1]
+        if seasons_in(name) or cause in {"episodes", "wider", "ambiguous"}:
+            return "标题像是剧集而不是电影"
+    else:
+        disposition, cause = season_pack.title_evidence(title, collection)
+        if disposition == "incompatible":
+            return "没有覆盖整季"
+        if cause == "wider" and _runs_past_season(title, season, season_size):
+            return "标题里的集数比这一季多"
+        if disposition == "review" and cause != "vague":
+            return "标题里的季或集数需要人工核对"
+        advertised = seasons_in(name)
+        if advertised and advertised != {season}:
+            return "不是单独这一季的发行包"
+        if not advertised and season != 1:
+            return "标题没有写明是第几季"
+    if not names_work(title, work):
+        return "标题和作品名对不上"
+    if year_conflicts(title, collection):
+        return "标题里的年份和播出年份对不上"
+    if require_year and not _title_years(title, collection):
+        return "有同名作品，标题里没写年份"
+    if accept is not None:
+        allowed = set(group_keys(accept))
+        if not allowed.intersection(preferred_name(g) for g in item.get("groups") or []):
+            return "不是指定压制组"
+    return None
+
+
+def pick(
+    items,
+    collection,
+    *,
+    accept=None,
+    prefer=(),
+    config=None,
+    skip=(),
+    require_year=False,
+    season_size=None,
+):
+    """可以自动下载的候选，最合适的排最前。"""
+    config = config or {}
+    order = group_keys(prefer or [])
+    wanted_type = config.get("release_type", "bdrip")
+    wanted_resolution = config.get("release_resolution", "")
+
+    def rank(item):
+        ranks = [
+            order.index(key)
+            for key in (preferred_name(g) for g in item.get("groups") or [])
+            if key in order
+        ]
+        try:
+            published = datetime.fromisoformat(item.get("published") or "").timestamp()
+        except (ValueError, OSError, OverflowError):
+            published = float("-inf")
+        seeders = item.get("seeders")
+        return (
+            min(ranks) if ranks else len(order),
+            item.get("type") != wanted_type,
+            bool(wanted_resolution) and item.get("resolution") != wanted_resolution,
+            item.get("pack_status") == "review",
+            -(seeders if seeders is not None else -1),
+            -published,
+            str(item.get("id")),
+        )
+
+    found = [
+        item
+        for item in items
+        if reject_reason(
+            item,
+            collection,
+            accept=accept,
+            config=config,
+            skip=skip,
+            require_year=require_year,
+            season_size=season_size,
+        )
+        is None
+    ]
+    return sorted(found, key=rank)

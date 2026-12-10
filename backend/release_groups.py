@@ -42,9 +42,14 @@ _spec = re.compile(
 )
 
 
+def canonical_name(value):
+    """A known group in its usual spelling; a custom group as the user wrote it."""
+    return _names.get(_spelling(value), value.strip())
+
+
 def preferred_name(value):
     """Normalize a known alias while preserving a user's custom release group."""
-    return _names.get(_spelling(value), value.strip()).casefold()
+    return canonical_name(value).casefold()
 
 
 def credited_groups(title):

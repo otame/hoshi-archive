@@ -1226,6 +1226,48 @@ function NextStep({
   ) : null;
 }
 
+// 自动洗版在这张片单上的状态：在等什么、正在下什么，或者为什么不洗。
+function UpgradeStrip({
+  collection: c,
+  changed,
+}: {
+  collection: Data;
+  changed: () => void;
+}) {
+  const info = c.upgrade_watch;
+  const action = useAction();
+  if (!info?.enabled) return null;
+  const call = (path: string, method: string, body?: Data) =>
+    action.run(async () => {
+      await api("/collections/" + c.id + path, method, body);
+      changed();
+    });
+  return (
+    <div className="upgrade-strip" role="group" aria-label="自动洗版">
+      <Pill tone={info.attention ? "warn" : info.busy ? "info" : info.rule ? "ok" : "muted"}>
+        自动洗版
+      </Pill>
+      <span className="upgrade-strip-text">{action.message || info.text}</span>
+      {!info.disabled && (info.rule || info.state === "partial") && !info.busy && (
+        <button
+          className="textbtn"
+          disabled={action.busy || info.state === "queued"}
+          onClick={() => call("/upgrade/check", "POST")}
+        >
+          立即检查
+        </button>
+      )}
+      <button
+        className="textbtn"
+        disabled={action.busy}
+        onClick={() => call("/upgrade", "PUT", { disabled: !info.disabled })}
+      >
+        {info.disabled ? "恢复洗版" : "这部不洗"}
+      </button>
+    </div>
+  );
+}
+
 export function Collection({ id }: { id: string }) {
   const [tick, T] = useState(0),
     [tab, B] = useState("targets"),
@@ -1342,6 +1384,7 @@ export function Collection({ id }: { id: string }) {
         </div>
       </section>
       <NextStep collection={c} rows={rows} open={B} />
+      <UpgradeStrip collection={c} changed={change} />
       {notes.length > 0 && (
         <ul className="collection-notes">
           {notes.map((note) => (

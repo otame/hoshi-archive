@@ -1,0 +1,656 @@
+"""自动洗版：WEB 扫到 BD 就换成 BD，BD 换成指定压制组。"""
+
+import hashlib
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.clock import ManualClock
+from backend.media import ledger, publish, workflow
+from backend.settings import defaults, validated
+from backend.transfers import demo, service
+from backend.transfers.sources import make_item
+from backend.transfers.store import db as transfer_db
+from backend.upgrade import rules, scanner as scanner_mod
+
+# 虚构作品。名字里带撇号和冒号，用来核对英文名的各种写法。
+CARAVAN = {
+    "provider": "tmdb",
+    "kind": "tv",
+    "source_id": "900301",
+    "title": "星屑旅团",
+    "original_title": "星屑の旅団",
+    "english_title": "Stardust Caravan: Beyond the Traveler's Road",
+    "romanized_titles": ["Hoshikuzu no Ryodan"],
+    "year": 2023,
+}
+
+
+def _season(work, season, count, year=2023):
+    return {
+        "work": work,
+        "policy": {"season_pack": work["kind"] == "tv"},
+        "targets": [
+            {
+                "key": f"S{season:02d}E{i:02d}",
+                "season": season,
+                "episode": i,
+                "date": f"{year}-10-01",
+            }
+            for i in range(1, count + 1)
+        ],
+    }
+
+
+def _item(title, seeders=5, digest_seed=None):
+    infohash = hashlib.sha1((digest_seed or title).encode()).hexdigest()
+    return make_item(
+        "nyaa", title, "/view/1", "magnet:?xt=urn:btih:" + infohash, infohash, 1, seeders
+    )
+
+
+@pytest.fixture(autouse=True)
+def _probe(monkeypatch):
+    import shutil
+
+    if not shutil.which("ffprobe"):
+        fake = lambda path, cfg, require_video=True: {  # noqa: E731
+            "streams": [{"codec_type": "video"}],
+            "format": {"duration": "1440.0"},
+        }
+        monkeypatch.setattr(workflow, "probe", fake)
+        monkeypatch.setattr(publish, "probe", fake, raising=False)
+
+
+# ---------------------------------------------------------------------------
+# 设置
+# ---------------------------------------------------------------------------
+
+
+def test_groups_are_canonical_ordered_and_required_when_a_rule_needs_them(tmp_path):
+    assert rules.parse_groups("vcb studio， Moozzi2、自家压制\nVCB-Studio") == [
+        "VCB-Studio",
+        "Moozzi2",
+        "自家压制",
+    ]
+    config = defaults(tmp_path, "demo")
+    assert (config["upgrade_web"], config["upgrade_bd"], config["upgrade_groups"]) == (
+        "off",
+        False,
+        "",
+    )
+    saved = validated(config, {"upgrade_bd": True, "upgrade_groups": "mozzi2, vcb-studio"})
+    assert saved["upgrade_groups"] == "Moozzi2, VCB-Studio"
+    for patch in ({"upgrade_bd": True}, {"upgrade_web": "groups"}, {"upgrade_web": "bd"}):
+        with pytest.raises(HTTPException):
+            validated(config, patch)
+    assert validated(config, {"upgrade_web": "any"})["upgrade_web"] == "any"
+
+
+# ---------------------------------------------------------------------------
+# 要不要洗
+# ---------------------------------------------------------------------------
+
+
+def test_wanted_follows_the_two_rules():
+    web = {"S01E01": "web", "S01E02": "web"}
+    bd = {"S01E01": "bd", "S01E02": "bd"}
+    none = {}
+    off = {"upgrade_web": "off", "upgrade_bd": False, "upgrade_groups": ""}
+    assert rules.wanted(off, web, none)[0] is None
+
+    any_bd = {**off, "upgrade_web": "any", "upgrade_groups": "VCB-Studio"}
+    want, _ = rules.wanted(any_bd, web, none)
+    assert want == {"rule": "web", "accept": None, "prefer": ["VCB-Studio"]}
+    # 有一集还是 WEB 就算 WEB。
+    assert rules.wanted(any_bd, {**bd, "S01E02": "web"}, none)[0]["rule"] == "web"
+    # 已经是 BD：没开「BD 换指定组」就不动。
+    assert rules.wanted(any_bd, bd, none)[0] is None
+
+    only = {**off, "upgrade_web": "groups", "upgrade_groups": "VCB-Studio, Moozzi2"}
+    assert rules.wanted(only, web, none)[0]["accept"] == ["VCB-Studio", "Moozzi2"]
+
+    regroup = {**off, "upgrade_bd": True, "upgrade_groups": "VCB-Studio, Moozzi2, Snow-Raws"}
+    key = rules.group_keys
+    # 不在名单里的组：换成名单里任意一个。
+    groups = {k: set(key(["Orbit"])) for k in bd}
+    assert rules.wanted(regroup, bd, groups)[0]["accept"] == [
+        "VCB-Studio",
+        "Moozzi2",
+        "Snow-Raws",
+    ]
+    # 在名单第二位：只换成排在它前面的。
+    groups = {k: set(key(["Moozzi2"])) for k in bd}
+    assert rules.wanted(regroup, bd, groups)[0]["accept"] == ["VCB-Studio"]
+    # 已经是首选，或者其中一集落后，按最落后的那一集算。
+    groups = {k: set(key(["VCB-Studio"])) for k in bd}
+    assert rules.wanted(regroup, bd, groups)[0] is None
+    groups["S01E02"] = set(key(["Snow-Raws"]))
+    assert rules.wanted(regroup, bd, groups)[0]["accept"] == ["VCB-Studio", "Moozzi2"]
+    # 认不出片源的不动。
+    assert rules.wanted(regroup, {"S01E01": "unknown"}, none)[0] is None
+
+    # 一部分已经是首选组的 BD、还剩一集 WEB：新的整季包会把 BD 那几集一起换掉，
+    # 所以只能是同组或更靠前的组，不管 WEB 那条规则怎么设。
+    mixed = {**bd, "S01E02": "web"}
+    vcb = {"S01E01": set(key(["VCB-Studio"])), "S01E02": set()}
+    listed = {**off, "upgrade_groups": "VCB-Studio, Moozzi2"}
+    for mode in ("any", "groups"):
+        want, _ = rules.wanted({**listed, "upgrade_web": mode}, mixed, vcb)
+        assert want["rule"] == "web" and want["accept"] == ["VCB-Studio"]
+    # 已有的 BD 不是名单里的组：「任意压制组」照旧。
+    orbit = {"S01E01": set(key(["Orbit"])), "S01E02": set()}
+    assert rules.wanted({**listed, "upgrade_web": "any"}, mixed, orbit)[0]["accept"] is None
+
+
+# ---------------------------------------------------------------------------
+# 挑哪一个发行包
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]",
+        "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 / 星屑の旅団 10-bit 1080p HEVC BDRip [Fin]",
+        "[Moozzi2] Hoshikuzu no Ryodan [ x265-10Bit Ver. ] - TV + SP",
+        "[DBD-Raws][星屑旅团/Hoshikuzu no Ryodan/星屑の旅団][01-28TV全集][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
+        "Stardust.Caravan.Beyond.the.Travelers.Road.S01.1080p.BluRay.x265-Group",
+        "[Judas] Hoshikuzu no Ryodan (Stardust Caravan: Beyond the Traveler's Road) (Season 1) [BD 1080p][HEVC x265 10bit] (Batch)",
+        "[EMBER] Hoshikuzu no Ryodan (2023-2024) (Season 1) [BDRip] [1080p Dual Audio HEVC 10 bits DDP]",
+        "[ANK-Raws] 星屑の旅団 (BDrip 1920x1080 HEVC-YUV420P10 FLAC)",
+    ],
+)
+def test_first_season_packs_of_the_work_are_accepted(title):
+    assert rules.reject_reason(_item(title), _season(CARAVAN, 1, 28)) is None
+
+
+@pytest.mark.parametrize(
+    "title, reason",
+    [
+        # 多出一截名字的是另一部作品或续作。
+        ("[Group] Hoshikuzu no Ryodan Gaiden [BDRip 1080p]", "标题和作品名对不上"),
+        ("[Group] Hoshikuzu no Ryodan 2 [01-28] [BDRip 1080p]", "标题和作品名对不上"),
+        ("[Group] Another Show [01-28] [BDRip 1080p]", "标题和作品名对不上"),
+        ("[Group] Hoshikuzu no Ryodan 2nd Season [BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Hoshikuzu no Ryodan S1-S2 [BDRip 1080p]", "标题里的季或集数需要人工核对"),
+        ("[Group] Hoshikuzu no Ryodan [01-12] [BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Hoshikuzu no Ryodan (2011) [BDRip 1080p]", "标题里的年份和播出年份对不上"),
+        ("[Group] Hoshikuzu no Ryodan [WEB-DL 1080p]", "不是 BDRip 或 BD Remux"),
+        ("[Group] Hoshikuzu no Ryodan [BDMV]", "不是 BDRip 或 BD Remux"),
+        ("[SubsPlease] Hoshikuzu no Ryodan [01-28] (1080p)", "不是 BDRip 或 BD Remux"),
+        ("[Group] Hoshikuzu no Ryodan [BDRip 720p]", "分辨率低于 1080p"),
+        # 只有特典的包；特典要跟在正片后面（「TV + SP」）才算整季。
+        ("[Group] Hoshikuzu no Ryodan OVA [BDRip 1080p]", "标题和作品名对不上"),
+        ("[Group] Hoshikuzu no Ryodan SPs [BDRip 1080p]", "标题和作品名对不上"),
+        # 集数比这一季多：可能是同名的另一部。
+        ("[Group] Hoshikuzu no Ryodan [01-30] [BDRip 1080p]", "标题里的集数比这一季多"),
+        ("[Group] 星屑旅团 全30话 [BDRip 1080p]", "标题里的集数比这一季多"),
+    ],
+)
+def test_wrong_or_doubtful_packs_are_rejected(title, reason):
+    assert rules.reject_reason(_item(title), _season(CARAVAN, 1, 28)) == reason
+
+
+def test_later_seasons_must_be_named_in_the_title():
+    second = _season(CARAVAN, 2, 12, year=2026)
+    assert (
+        rules.reject_reason(_item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]"), second)
+        == "标题没有写明是第几季"
+    )
+    for title in (
+        "[VCB-Studio] Hoshikuzu no Ryodan S2 [Ma10p_1080p]",
+        "[Group] Hoshikuzu no Ryodan 2nd Season [BDRip 1080p]",
+        "[Group] 星屑旅团第二季 [BDRip 1080p]",
+    ):
+        assert rules.reject_reason(_item(title), second) is None, title
+
+
+def test_episode_counts_are_checked_against_the_whole_season():
+    # 片单只选了前 14 集，整季有 28 集：标 [01-28] 的整季包没有问题。
+    first_half = {**_season(CARAVAN, 1, 28), "targets": _season(CARAVAN, 1, 14)["targets"]}
+    pack = _item("[Group] Hoshikuzu no Ryodan [01-28] [BDRip 1080p]")
+    assert rules.reject_reason(pack, first_half, season_size=28) is None
+    # 不知道整季有几集时按片单的集数算，宁可不下。
+    assert rules.reject_reason(pack, first_half) == "标题里的集数比这一季多"
+    assert rules.reject_reason(pack, first_half, season_size=26) == "标题里的集数比这一季多"
+
+
+def test_a_namesake_needs_the_year_in_the_title():
+    older = {"source_id": "900302", "title": "星屑旅团", "original_title": "星屑の旅団"}
+    other = {"source_id": "900303", "title": "星屑旅团外传"}
+    assert rules.namesake(CARAVAN, older)
+    assert not rules.namesake(CARAVAN, other)
+    assert not rules.namesake(CARAVAN, CARAVAN)
+
+    season = _season(CARAVAN, 1, 28)
+    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]")
+    assert rules.reject_reason(plain, season) is None
+    assert rules.reject_reason(plain, season, require_year=True) == "有同名作品，标题里没写年份"
+    dated = _item("[VCB-Studio] Hoshikuzu no Ryodan (2023) [Ma10p_1080p]")
+    assert rules.reject_reason(dated, season, require_year=True) is None
+
+
+def test_dead_torrents_tried_ones_and_other_groups_are_skipped():
+    season = _season(CARAVAN, 1, 28)
+    vcb = _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]")
+    assert rules.reject_reason(_item(vcb["title"], seeders=0), season) == "没有做种"
+    assert rules.reject_reason(vcb, season, skip={vcb["id"]}) == "已经试过"
+    assert rules.reject_reason(vcb, season, accept=["Moozzi2"]) == "不是指定压制组"
+    assert rules.reject_reason(vcb, season, accept=["vcb studio"]) is None
+
+
+def test_a_number_in_the_work_title_is_not_a_year_and_slash_titles_match():
+    mecha = {"kind": "tv", "title": "机甲2087", "original_title": "机甲2087", "year": 2024}
+    assert (
+        rules.reject_reason(_item("[Group] 机甲2087 [01-12] [BDRip 1080p]"), _season(mecha, 1, 12, 2024))
+        is None
+    )
+    rune = {"kind": "tv", "title": "Rune/blue sky", "year": 2006}
+    assert rules.names_work("[Group] Rune/blue sky [BDRip 1080p]", rune)
+    assert not rules.names_work("[Group] Rune/Zero [BDRip 1080p]", rune)
+
+
+def test_movies_reject_series_packs_of_the_same_name():
+    movie = {"kind": "movie", "title": "星轨档案 剧场版", "aliases": ["Hoshi Kiroku Movie"], "year": 2025}
+    scope = {"work": movie, "policy": {"season_pack": False}, "targets": [{"key": "movie"}]}
+    assert rules.reject_reason(_item("[Orbit] Hoshi Kiroku Movie [BDRip 1080p]"), scope) is None
+    assert (
+        rules.reject_reason(_item("[Orbit] Hoshi Kiroku Movie [01-12] [BDRip 1080p]"), scope)
+        == "标题像是剧集而不是电影"
+    )
+    assert (
+        rules.reject_reason(_item("[Orbit] Hoshi Kiroku [BDRip 1080p]"), scope)
+        == "标题和作品名对不上"
+    )
+
+
+def test_pick_puts_the_preferred_group_first():
+    season = _season(CARAVAN, 1, 28)
+    items = [
+        _item("[Moozzi2] Hoshikuzu no Ryodan [ x265-10Bit Ver. ] - TV + SP", seeders=90),
+        _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", seeders=3),
+        _item("[Group] Hoshikuzu no Ryodan [WEB-DL 1080p]", seeders=500),
+    ]
+    best = rules.pick(items, season, prefer=["VCB-Studio", "Moozzi2"])
+    assert [i["groups"][0] for i in best] == ["VCB-Studio", "Moozzi2"]
+    # 没有偏好时看做种数。
+    assert rules.pick(items, season)[0]["groups"] == ["Moozzi2"]
+
+
+# ---------------------------------------------------------------------------
+# 整条链路（演示模式）
+# ---------------------------------------------------------------------------
+
+
+def _app(tmp_path):
+    clock = ManualClock(1_791_000_000.0)
+    app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False, clock=clock)
+    return app, TestClient(app), clock
+
+
+def _web_season(client, keys):
+    """追更下载一季 WEB 并入库，然后取消订阅（相当于已完结）。"""
+    res = client.post(
+        "/api/subscriptions",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
+            "order": "aired",
+            "keys": keys,
+            "feeds": [
+                {
+                    "type": "mikan",
+                    "bangumi_id": "9004",
+                    "subgroup_id": "382",
+                    "subgroup_name": "喵萌奶茶屋",
+                    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
+                }
+            ],
+            "rules": {"skip_batches": True},
+        },
+    )
+    assert res.status_code == 200, res.text
+    cid = res.json()["collection"]["id"]
+    done = client.post(
+        "/api/demo/tracking/advance",
+        json={
+            "collection_id": cid,
+            "action": "fin",
+            "episode": len(keys),
+            "poll": True,
+            "run_worker": True,
+        },
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["collection"]["progress"]["published"] == len(keys)
+    return cid
+
+
+def _drain(library, rounds=6):
+    for _ in range(rounds):
+        library._work_once()
+
+
+@pytest.mark.parametrize("separate_tracking_root", [False, True])
+def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
+    tmp_path, monkeypatch, separate_tracking_root
+):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    # 演示的追番作品第一季只有 6 集，演示片源的包却一律写 [01-12]：这里按 12 集算，
+    # 否则会因为「标题里的集数比这一季多」被拒。
+    monkeypatch.setattr(scan, "_season_size", lambda collection, config: 12)
+    if separate_tracking_root:
+        # 追番目录和剧集库分开：BD 进剧集库的新片单，追番目录里的 WEB 被清掉。
+        bangumi = tmp_path / "Bangumi"
+        bangumi.mkdir()
+        saved = client.put("/api/settings", json={"tracking_root": str(bangumi)})
+        assert saved.status_code == 200, saved.text
+    keys = [f"S01E{i:02d}" for i in range(1, 7)]
+    cid = _web_season(client, keys)
+    assert client.get(f"/api/collections/{cid}").json()["source_tier"] == "web"
+
+    # 没开洗版：什么都不做。
+    assert scan.run_once() == []
+    assert client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["enabled"] is False
+
+    assert client.put("/api/settings", json={"upgrade_web": "any"}).status_code == 200
+    # 还在追更的不洗。
+    waiting = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert waiting["rule"] is None and "追更" in waiting["text"]
+    assert not any(r.get("searched") for r in scan.run_once())
+
+    assert client.delete(f"/api/collections/{cid}/subscription").status_code == 200
+    clock.advance(scanner_mod.IDLE_INTERVAL + 1)
+    assert client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["rule"] == "web"
+    hit = [r for r in scan.run_once() if r.get("submitted")]
+    assert len(hit) == 1 and hit[0]["collection_id"] == cid
+    assert "BDRip" in hit[0]["title"]
+    busy = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert busy["state"] == "submitted" and busy["busy"] is True
+
+    # 下载没入库之前再扫也不会重复下。
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("submitted") for r in scan.run_once(limit=5))
+
+    _drain(library)
+    target = hit[0]["target_collection"]
+    bd = client.get(f"/api/collections/{target}").json()
+    assert bd["source_tier"] == "bd"
+    assert bd["progress"]["published"] == len(keys)
+    versions = ledger.active_versions(library.folder, target)
+    assert {v["tier"] for v in versions.values()} == {"bdrip"}
+    for version in versions.values():
+        assert Path(version["dest"]).is_file()
+    assert (target != cid) is separate_tracking_root
+    labels = [e["label"] for e in client.get("/api/activity").json()["items"]]
+    assert "洗版命中新版本" in labels
+    if separate_tracking_root:
+        old = client.get(f"/api/collections/{cid}").json()
+        assert all(r.get("replaced") for r in old["report"]["rows"])
+        assert not ledger.active_versions(library.folder, cid)
+        assert "BD 替换旧版本" in labels
+        assert not [p for p in bangumi.rglob("*") if p.suffix in {".mkv", ".mp4"}]
+    # 旧的 WEB 文件已经不在媒体库里。
+    folder = Path(next(iter(versions.values()))["dest"]).parent
+    assert sorted(p.suffix for p in folder.iterdir() if p.suffix in {".mkv", ".mp4"}) == [
+        ".mkv"
+    ] * len(keys)
+
+    done = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert done["busy"] is False and done["rule"] is None
+    assert done["state"] == "done" and done["text"].startswith("已换成")
+
+    # 已经是 BD，之后不再找。
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("searched") for r in scan.run_once(limit=5))
+
+
+def _with_group_pack(monkeypatch, group, year=None):
+    """演示片源里多放一个指定组的 BD 整季包；``year`` 给了就写进标题。"""
+    real = demo.search
+
+    def search(collection, source, query, page):
+        rows, more = real(collection, source, query, page)
+        if rows and page == 0:
+            season = collection["targets"][0]["season"]
+            name = collection["work"]["title"] + (f" ({year})" if year else "")
+            title = f"[{group}] {name} S{season:02d} [01-12] [BDRip 1080p HEVC 10bit]"
+            infohash = hashlib.sha1(title.encode()).hexdigest()
+            row = make_item(
+                source,
+                title,
+                "/view/424242" if source == "nyaa" else "/topics/view/424242.html",
+                "magnet:?xt=urn:btih:" + infohash + "&dn=" + quote(title),
+                infohash,
+                30 * 1024**3,
+                7,
+                "2026-05-01T10:00:00+00:00",
+            )
+            row["_recipe"], row["_season"] = "full", season
+            rows.append(row)
+        return rows, more
+
+    monkeypatch.setattr(demo, "search", search)
+
+    # 演示文件都是同一份样片；另一个组的压制字节必然不同，这里也让它不同。
+    produce = demo.materialize
+    mark = b"\xec" + bytes([0x80 | len(group)]) + group.encode("ascii")
+
+    def materialize(data_dir, row, collection):
+        files = produce(data_dir, row, collection)
+        if row["title"].startswith(f"[{group}]"):
+            for entry in files:
+                path = Path(entry["path"])
+                if path.suffix == ".mkv" and not path.read_bytes().endswith(mark):
+                    path.write_bytes(path.read_bytes() + mark)
+                    entry["size"] = path.stat().st_size
+        return files
+
+    monkeypatch.setattr(demo, "materialize", materialize)
+
+
+def _bd_season(client, library):
+    """手动下载一季 Orbit 组的 BD 并入库。"""
+    keys = [f"S01E{i:02d}" for i in range(1, 13)]
+    found = client.post(
+        "/api/work-searches",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "sources": ["nyaa"],
+            "keys": keys,
+        },
+    ).json()
+    chosen = next(i for i in found["items"] if i["type"] == "bdrip")
+    accepted = client.post(
+        f"/api/work-searches/{found['id']}/download",
+        json={"release_id": chosen["id"], "origin_id": chosen["origins"][0]["id"]},
+    )
+    assert accepted.status_code == 202, accepted.text
+    cid = accepted.json()["collection_id"]
+    _drain(library)
+    assert client.get(f"/api/collections/{cid}").json()["progress"]["published"] == 12
+    return cid
+
+
+def test_bd_is_replaced_by_the_named_group_and_then_left_alone(tmp_path, monkeypatch):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _bd_season(client, library)
+    before = ledger.active_versions(library.folder, cid)
+    assert {v["release_group"] for v in before.values()} == {"Orbit"}
+
+    saved = client.put(
+        "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "vcb-studio"}
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["upgrade_groups"] == "VCB-Studio"
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["rule"] == "group" and info["accept"] == ["VCB-Studio"]
+
+    # 演示目录里有一部同名的「星轨档案」（2001 年）。VCB 的包没写年份，分不清是哪一部，
+    # 不下；也不会把已有的 Orbit 包再下一遍。
+    _with_group_pack(monkeypatch, "VCB-Studio")
+    first = scan.run_once()
+    assert [r["searched"] for r in first] == [True] and not first[0]["submitted"]
+    assert "还没有找到" in client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["text"]
+
+    _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+    # 没到下次检查时间不会重搜；点「立即检查」可以提前。
+    assert scan.run_once() == []
+    assert client.post(f"/api/collections/{cid}/upgrade/check").status_code == 202
+    hit = scan.run_once()
+    assert hit[0]["submitted"] and hit[0]["title"].startswith("[VCB-Studio] 星轨档案 (2023)")
+    assert hit[0]["target_collection"] == cid
+    _drain(library)
+
+    after = ledger.active_versions(library.folder, cid)
+    assert set(after) == set(before)
+    assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
+    assert {v["transfer_id"] for v in after.values()} == {hit[0]["transfer_id"]}
+    for version in after.values():
+        assert Path(version["dest"]).is_file()
+    final = client.get(f"/api/collections/{cid}").json()
+    assert final["progress"]["published"] == 12
+    assert final["upgrade_watch"]["rule"] is None
+    assert final["upgrade_watch"]["state"] == "done"
+
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("searched") for r in scan.run_once(limit=5))
+
+
+def test_one_collection_can_opt_out_and_overview_counts(tmp_path, monkeypatch):
+    app, client, _ = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _bd_season(client, library)
+    _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+    assert client.post("/api/upgrade/scan").status_code == 409
+    client.put("/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"})
+    overview = client.get("/api/upgrade").json()
+    assert overview["enabled"] and overview["waiting"] == 1 and overview["downloading"] == 0
+
+    off = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": True})
+    assert off.status_code == 200 and off.json()["disabled"] is True
+    assert scan.run_once() == []
+    assert client.get("/api/upgrade").json()["waiting"] == 0
+
+    on = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": False})
+    assert on.json()["rule"] == "group"
+    assert client.post("/api/upgrade/scan").status_code == 202
+    assert scan.run_once()[0]["submitted"]
+    assert client.get("/api/upgrade").json()["downloading"] == 1
+
+
+def _upgrade_to_vcb(client, library, monkeypatch, groups="VCB-Studio"):
+    """已有一季 Orbit 的 BD，开「BD 换成指定压制组」，片源里有写了年份的 VCB 包。"""
+    cid = _bd_season(client, library)
+    _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+    saved = client.put("/api/settings", json={"upgrade_bd": True, "upgrade_groups": groups})
+    assert saved.status_code == 200, saved.text
+    return cid
+
+
+def _set_status(library, tid, status, message=""):
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute(
+            "UPDATE transfers SET status=?, message=? WHERE id=?", (status, message, tid)
+        )
+
+
+def test_a_stuck_upgrade_download_waits_for_the_user_instead_of_doubling(
+    tmp_path, monkeypatch
+):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch, "VCB-Studio, Moozzi2")
+    _with_group_pack(monkeypatch, "Moozzi2", year=2023)
+    hit = scan.run_once()[0]
+    assert hit["submitted"] and hit["title"].startswith("[VCB-Studio]")
+    tid = hit["transfer_id"]
+
+    # 下载器里报错：等人处理，不会因此再下一个 Moozzi2 的整季包。
+    _set_status(library, tid, "blocked", "请检查下载器中的任务状态")
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("submitted") for r in scan.run_once(limit=5))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["busy"] and info["attention"] and "需要你处理" in info["text"]
+    assert client.get("/api/upgrade").json()["attention"] == 1
+
+    # 文件清单对不上整季、停下来等人核对：同样等着，而且不占洗版下载的名额。
+    _set_status(library, tid, "paused_remote", "已在下载器暂停")
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute("INSERT INTO season_metadata_holds VALUES(?)", (tid,))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["attention"] and "核对文件" in info["text"]
+    overview = client.get("/api/upgrade").json()
+    assert (overview["downloading"], overview["attention"]) == (0, 1)
+    assert scan._active_count(scan.config()) == 0
+    assert not any(r.get("submitted") for r in scan.run_once(limit=5))
+
+
+def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch)
+    hit = scan.run_once()[0]
+    assert hit["submitted"]
+    _drain(library)
+
+    # 假设第 12 集没能入库：新包只换上了 11 集。
+    real = scanner_mod.active_versions
+
+    def missing_last(root, owner):
+        found = real(root, owner)
+        found.pop("S01E12", None)
+        return found
+
+    monkeypatch.setattr(scanner_mod, "active_versions", missing_last)
+    _set_status(library, hit["transfer_id"], "ready")
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["busy"] and "11/12" in info["text"]
+
+    # 任务结束了还差一集：不再自动下整季包，等人处理后点「立即检查」。
+    _set_status(library, hit["transfer_id"], "retired")
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("searched") for r in scan.run_once(limit=5))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["state"] == "partial" and info["attention"] and "11/12" in info["text"]
+    assert scan._watch(cid)["state"] == "partial"
+    assert client.post(f"/api/collections/{cid}/upgrade/check").status_code == 202
+    assert scan._watch(cid)["state"] == "queued"
+
+
+def test_opting_out_during_the_search_cancels_the_download(tmp_path, monkeypatch):
+    app, client, _ = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch)
+    real = scan._search
+
+    def search_then_opt_out(context, config):
+        found = real(context, config)
+        off = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": True})
+        assert off.status_code == 200
+        return found
+
+    monkeypatch.setattr(scan, "_search", search_then_opt_out)
+    result = scan.check(cid)
+    assert result["searched"] and not result["submitted"]
+    titles = [t["title"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+    assert not [t for t in titles if t.startswith("[VCB-Studio]")]
+    watch = scan._watch(cid)
+    assert watch["disabled"] and watch["message"] == "自动洗版已关闭"
+
+
+def test_the_download_limit_is_explained_and_the_thread_is_in_health(tmp_path, monkeypatch):
+    app, client, _ = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    assert client.get("/api/health").json()["upgrade_scanner"] == "disabled"
+    cid = _upgrade_to_vcb(client, library, monkeypatch)
+    monkeypatch.setattr(scanner_mod, "MAX_ACTIVE", 0)
+    result = scan.run_once()
+    assert result[0]["searched"] is False and "排队" in result[0]["reason"]
+    assert "排队" in client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["text"]

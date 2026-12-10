@@ -19,7 +19,7 @@ from .settings import known_media_roots, public_settings
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
-    from . import catalog, media, tracking, transfers
+    from . import catalog, media, tracking, transfers, upgrade
     from .catalog import scheduler
     from .media import library_roots
 
@@ -37,6 +37,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     schedule = scheduler.RefreshSchedule(library, mode)
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
+    upgrade_scanner = upgrade.UpgradeScanner(library)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -44,9 +45,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             library.start()
             schedule.start()
             rss_poller.start()
+            upgrade_scanner.start()
         try:
             yield
         finally:
+            upgrade_scanner.close()
             rss_poller.close()
             schedule.close()
             library.close()
@@ -61,6 +64,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.library = library
     app.state.catalog_schedule = schedule
     app.state.rss_poller = rss_poller
+    app.state.upgrade_scanner = upgrade_scanner
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -71,6 +75,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(activity_router, prefix="/api")
     app.include_router(transfers.router, prefix="/api")
     app.include_router(tracking.router, prefix="/api")
+    app.include_router(upgrade.router, prefix="/api")
     from .media.pack_routes import router as subtitle_pack_router
 
     app.include_router(subtitle_pack_router, prefix="/api")
@@ -106,10 +111,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         worker = library.health()
         sched = getattr(schedule, "health", lambda: "running")()
         poller_state = getattr(rss_poller, "health", lambda: "disabled")()
+        upgrade_state = upgrade_scanner.health()
         ok = (
             worker in {"running", "disabled"}
             and sched in {"running", "disabled"}
             and poller_state in {"running", "disabled"}
+            and upgrade_state in {"running", "disabled"}
         )
         return JSONResponse(
             {
@@ -118,6 +125,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
                 "worker": worker,
                 "scheduler": sched,
                 "rss_poller": poller_state,
+                "upgrade_scanner": upgrade_state,
             },
             200 if ok else 503,
         )
@@ -130,6 +138,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             library.health() in {"running", "disabled"}
             and sched in {"running", "disabled"}
             and poller_state in {"running", "disabled"}
+            and upgrade_scanner.health() in {"running", "disabled"}
         ):
             return {"status": "ok"}
         return JSONResponse({"status": "error"}, 503)
@@ -141,6 +150,9 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     @app.put("/api/settings")
     def configure(body: dict = Body(...)):
         config = library.configure(body)
+        if any(key.startswith("upgrade_") for key in body):
+            # 洗版规则变了：所有片单尽快按新规则重新判断。
+            upgrade_scanner.request()
         plex_resync_keys = {
             "plex_url",
             "plex_token",
@@ -407,6 +419,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             cid, controls.summary([])
         )
         c["subscription"] = get_subscription(library, cid, include_items=False)
+        c["upgrade_watch"] = upgrade_scanner.describe(c)
         readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
         c["history"] = [
             {**r, **description(r)}
