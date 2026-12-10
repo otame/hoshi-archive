@@ -170,7 +170,7 @@ function Online({
                       disabled={disabled || !pack.supported}
                       onClick={() => select(pack)}
                     >
-                      {pack.supported ? "预览匹配" : "RAR 需手动解压"}
+                      {pack.supported ? "预览匹配" : "缺少 RAR 解压组件"}
                     </button>
                   </div>
                 ))}
@@ -519,10 +519,10 @@ function SeasonPacks({ collection, onChange }: Props) {
         </>
       ) : (
         <label className="pack-upload">
-          <span>选择 ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕</span>
+          <span>选择 ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕</span>
           <input
             type="file"
-            accept=".zip,.7z,.srt,.ass,.ssa"
+            accept=".zip,.7z,.rar,.srt,.ass,.ssa"
             disabled={disabled}
             onChange={(e) => {
               const f = e.currentTarget.files?.[0];

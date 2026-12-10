@@ -19,6 +19,7 @@ from bs4 import BeautifulSoup
 from ..bd_structure import titles_of
 from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..settings import proxy_address
+from . import rar
 from .core import MediaError, stamp, token
 from .season_subtitles import pack_script, title_matches, title_terms
 from .subtitles import (
@@ -456,7 +457,8 @@ def _forum_post(url):
                         "url": href,
                         "script": script,
                         "priority": priority,
-                        "supported": Path(name).suffix.lower() != ".rar",
+                        "supported": Path(name).suffix.lower() != ".rar"
+                        or rar.available(),
                     }
                 )
     if not items:
@@ -521,7 +523,7 @@ def _fetch_listed(data_dir, collection, post_url, post_title, item):
     if not item.get("supported", True):
         raise MediaError(
             "SUBTITLE_ARCHIVE_UNSUPPORTED",
-            "RAR 附件需要手动解压，再上传字幕或重新打包为 ZIP",
+            "未安装 RAR 解压组件，请手动解压后上传字幕或重新打包为 ZIP",
         )
 
     def fetch():

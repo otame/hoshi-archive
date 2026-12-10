@@ -8,3 +8,4 @@ requests>=2.31,<3
 beautifulsoup4>=4.12,<5
 python-multipart>=0.0.20,<1
 py7zr>=0.21,<2
+rarfile>=4.5,<5

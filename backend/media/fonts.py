@@ -9,6 +9,7 @@ import zipfile
 from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 
+from . import rar
 from .cleanup import _receipt
 from .core import FONT_SUFFIXES, MediaError, clean_segment, confined, digest, stamp, token
 from .library_roots import ensure_root
@@ -21,7 +22,7 @@ from .subtitles import (
     stream_zip_bounded,
 )
 
-ARCHIVES = {".zip", ".7z"}
+ARCHIVES = {".zip", ".7z", ".rar"}
 LIMIT_FONT = 128 * 1024 * 1024
 LIMIT_TOTAL = 4 * 1024 * 1024 * 1024
 _TEMPORARY = ".hoshi-font-"
@@ -148,6 +149,19 @@ def _add_chunks(data_dir, root, name, chunks, *, budget=None):
         temporary.unlink(missing_ok=True)
 
 
+class _Unclosed:
+    """Lend an already open stream to `_add`, which closes what it opens."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __enter__(self):
+        return self.stream
+
+    def __exit__(self, *exc):
+        return False
+
+
 def _add(data_dir, root, name, open_source, *, budget=None):
     with open_source() as source:
         def _iter():
@@ -158,10 +172,12 @@ def _add(data_dir, root, name, open_source, *, budget=None):
 
 
 def archive_fonts(path):
-    """Names of the font members in a ZIP or 7z, without extracting anything."""
+    """Names of the font members in a ZIP, 7z or RAR, without extracting anything."""
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive:
             return [m.filename for m in archive.infolist() if not m.is_dir() and _is_font(m.filename)]
+    if path.suffix.lower() == ".rar":
+        return [name for name in rar.files(path) if _is_font(name)]
     import py7zr
 
     with py7zr.SevenZipFile(path) as archive:
@@ -171,6 +187,28 @@ def archive_fonts(path):
 def _from_archive(data_dir, root, path):
     files, added = {}, 0
     budget = [LIMIT_TOTAL]
+    if path.suffix.lower() == ".rar":
+        with rar.opened(path) as archive:
+            entries, infos = rar.listing(archive)
+            chosen = _safe_members(
+                entries,
+                FONT_SUFFIXES,
+                limit_file=LIMIT_FONT,
+                limit_total=LIMIT_TOTAL,
+                nested=True,
+            )
+            for name in chosen:
+                sha, dest, created = rar.extract(
+                    archive,
+                    infos[name],
+                    lambda stream, n=name: _add(
+                        data_dir, root, n, lambda: _Unclosed(stream), budget=budget
+                    ),
+                    budget,
+                )
+                files[sha] = str(dest)
+                added += int(created)
+        return files, added
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive:
             members = {}
@@ -290,6 +328,8 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
         suffix = Path(asset["path"]).suffix.lower()
         if suffix not in FONT_SUFFIXES and suffix not in ARCHIVES:
             continue
+        if rar.continues(asset["path"]):
+            continue  # its fonts are read through the first volume
         try:
             path = confined(asset["path"], roots)
             signature = stamp(path)

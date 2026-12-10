@@ -18,7 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from ..bd_structure import mask_titles, titles_of
-from .core import MediaError, infer_keys, token
+from . import rar
+from .core import MediaError, infer_keys, stamp, token
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
 from ..sqlite_schema import migrate_schema
@@ -202,7 +203,12 @@ def _match_language(text):
         ),
         (r"(?<![a-z])(?:zh|zho|chi|chinese)(?![a-z])|中文|汉语|漢語", "zh"),
         (r"(?<![a-z])(?:eng|en|english)(?![a-z])|英文|英语", "en"),
-        (r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])|日文|日语", "ja"),
+        # A bare "jp" counts only as a language suffix ("01.jp.ass") or a folder ("JP/").
+        (
+            r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])|(?<![a-z])jp(?=\.[a-z0-9]+$|/)"
+            r"|日文|日语|日本語|日語",
+            "ja",
+        ),
         (r"(?<![a-z])ze(?![a-z])", "zh"),
     ]:
         if re.search(pattern, text):
@@ -540,12 +546,32 @@ def read_zip_bounded(archive, member, limit, budget=None):
 
 
 def unpack(name, content, extensions=TEXT):
+    """`content` is the file's bytes. A RAR may instead be the Path of its first volume,
+    so that its later volumes are read from beside it."""
     ext = Path(name).suffix.lower()
     if ext in extensions:
         return [(Path(name).name, content)]
-    if len(content) > LIMIT_ARCHIVE:
+    if not isinstance(content, Path) and len(content) > LIMIT_ARCHIVE:
         raise MediaError("ARCHIVE_LIMIT", "压缩包超过大小限制")
     try:
+        if ext == ".rar":
+            source = content if isinstance(content, Path) else io.BytesIO(content)
+            with rar.opened(source) as archive:
+                entries, infos = rar.listing(archive)
+                chosen = _safe_members(entries, extensions)
+                budget = [LIMIT_ARCHIVE]
+                return [
+                    (
+                        n,
+                        rar.extract(
+                            archive,
+                            infos[n],
+                            lambda stream: rar.read_bounded(stream, LIMIT_FILE, budget),
+                            budget,
+                        ),
+                    )
+                    for n in chosen
+                ]
         if ext == ".zip":
             with zipfile.ZipFile(io.BytesIO(content)) as z:
                 members = {}
@@ -618,7 +644,19 @@ def unpack(name, content, extensions=TEXT):
         raise MediaError(
             "SUBTITLE_INVALID", "字幕压缩包无效或所需的解包组件不可用"
         ) from exc
-    raise MediaError("SUBTITLE_FORMAT", "字幕支持 ASS、SSA、SRT、ZIP 和 7z")
+    raise MediaError("SUBTITLE_FORMAT", "字幕支持 ASS、SSA、SRT、ZIP、7z 和 RAR")
+
+
+def bundle_key(path, signature, transfer, later_volumes=()):
+    """Receipt of one subtitle archive imported from a download.
+
+    A RAR set also binds the identity of its later volumes, so that a changed volume
+    is read again; a single archive keeps the key it always had.
+    """
+    parts = [str(path), signature, transfer]
+    if later_volumes:
+        parts.append([[str(v), stamp(v)] for v in later_volumes])
+    return "bundle-v2:" + token(parts)
 
 
 def import_subtitles(
@@ -700,7 +738,11 @@ def import_subtitles(
                 if number:
                     item["episode_hint"] = int(number[1])
                 items.append(item)
-            if source == "vcb" and Path(filename).suffix.lower() in {".zip", ".7z"}:
+            if source == "vcb" and Path(filename).suffix.lower() in {
+                ".zip",
+                ".7z",
+                ".rar",
+            }:
                 if purpose(filename, names) == "partial":
                     for item in items:
                         item["purpose"] = "partial"

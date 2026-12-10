@@ -13,9 +13,10 @@ from fastapi.testclient import TestClient
 
 from backend import media
 from backend.app import create_app
-from backend.media import network
+from backend.media import network, rar
 from backend.media.subtitles import database, import_subtitles, pool
 from backend.media.workflow import _collect_candidates, _select
+from rar_samples import rar5
 
 
 def series(season=1):
@@ -264,10 +265,33 @@ def test_rar_only_thread_explains_manual_extraction_without_downloading(
         return b"<a href='attachment.php?id=10'>Maou 2099 SC.rar</a>"
 
     monkeypatch.setattr(network, "_read", read)
+    monkeypatch.setattr(rar, "available", lambda: False)  # no RAR decoder installed
     result = network.import_forum(tmp_path, series(), post)
     assert result["issues"][0]["code"] == "SUBTITLE_ARCHIVE_UNSUPPORTED"
     assert not result["attachments"][0]["supported"]
     assert not result["season"]["matched"]
+
+
+def test_rar_season_pack_from_a_thread_matches_like_zip(tmp_path, monkeypatch):
+    post = "https://bbs.acgrip.com/thread-16-1-1.html"
+    (archive,) = rar5(
+        tmp_path / "pack",
+        {f"Maou 2099 - {i:02d} [BD].srt": episode(i) for i in range(1, 13)},
+    )
+
+    def read(url, *_):
+        if url == post:
+            return b"""<h1 id='thread_subject'>\xe9\xad\x94\xe7\x8e\x8b 2099 / Maou 2099</h1>
+            <a href='attachment.php?id=11'>Maou 2099 SC.rar</a>"""
+        return archive.read_bytes()
+
+    monkeypatch.setattr(network, "_read", read)
+    monkeypatch.setattr(rar, "available", lambda: True)
+    c = series()
+    result = network.import_forum(tmp_path, c, post)
+    assert result["issues"] == [] and result["attachments"][0]["supported"]
+    assert result["season"]["matched"] == [t["key"] for t in c["targets"]]
+    assert {m["language"] for m in result["items"]} == {"zh-Hans"}
 
 
 def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(

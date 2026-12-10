@@ -53,10 +53,12 @@ from .release_assets import (
     same_video_name,
     sidecar_files,
 )
+from . import rar
 from .subtitles import (
     LIMIT_FILE,
     TEXT,
     allowed,
+    bundle_key,
     database,
     fits_episode,
     import_subtitles,
@@ -373,6 +375,52 @@ def _select(options, key, decisions, policy, *, version_id=None):
     return None
 
 
+def _bundled_subtitles(data_dir, collection, asset, rel, roots, assets):
+    """Import the subtitles of a ZIP, 7z or RAR that came with the download.
+
+    Members go to the private subtitle pool, never next to the download, so a torrent
+    that is still seeding stays byte-for-byte unchanged.
+    """
+    from .network import _once
+
+    path = confined(asset["path"], roots)
+    if not path.is_file():
+        return []
+    tid = asset.get("transfer_id")
+    later = []
+    if path.suffix.lower() == ".rar":
+        if any(
+            other.get("complete") is False
+            and other.get("transfer_id") == tid
+            and rar.is_volume(other.get("relative") or other["path"])
+            for other in assets
+        ):
+            return []  # wait for every volume
+        later = rar.volumes(path)[1:]
+        for volume in later:
+            confined(volume, roots)
+    if sum(p.stat().st_size for p in (path, *later)) > 96 * 1024**2:
+        return []
+
+    def run():
+        result = import_subtitles(
+            data_dir,
+            collection,
+            path.name,
+            path if path.suffix.lower() == ".rar" else path.read_bytes(),
+            "bundled",
+            {"bundle_label": rel, "bundle_transfer": tid},
+        )
+        for problem in result["issues"]:
+            if problem["code"] == "RAR_TOOL":
+                # A decoder installed later reads it then: do not keep this result.
+                raise MediaError(problem["code"], problem["message"])
+        return result
+
+    key = bundle_key(path, stamp(path), tid, later)
+    return _once(data_dir, collection, key, run)["issues"]
+
+
 def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
     found, issues, extras = defaultdict(list), [], []
     roots = source_roots(data_dir, config)
@@ -393,35 +441,28 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
             )
             if category == "disc":
                 issues.append(issue("DISC_UNSUPPORTED", "原盘待处理", relative=rel))
-            if category in ("auxiliary", "fonts") and Path(rel).suffix.lower() in (
-                ".zip",
-                ".7z",
+            suffix = Path(rel).suffix.lower()
+            if (
+                category in ("auxiliary", "fonts")
+                and suffix in (".zip", ".7z", ".rar")
+                and not rar.continues(rel)  # read through the set's first volume
             ):
                 try:
-                    path = confined(a["path"], roots)
-                    if not path.is_file() or path.stat().st_size > 96 * 1024**2:
-                        continue
-                    from .network import _once
-
-                    result = _once(
-                        data_dir,
-                        collection,
-                        "bundle-v2:"
-                        + token([str(path), stamp(path), a.get("transfer_id")]),
-                        lambda: import_subtitles(
-                            data_dir,
-                            collection,
-                            path.name,
-                            path.read_bytes(),
-                            "bundled",
-                            {
-                                "bundle_label": rel,
-                                "bundle_transfer": a.get("transfer_id"),
-                            },
-                        ),
+                    issues.extend(
+                        _bundled_subtitles(data_dir, collection, a, rel, roots, assets)
                     )
-                    issues.extend(result["issues"])
-                except (MediaError, OSError):
+                except MediaError as exc:
+                    issues.append(
+                        exc.issue(relative=rel)
+                        if exc.code == "RAR_TOOL"
+                        else issue(
+                            "SUBTITLE_ARCHIVE",
+                            "同包字幕归档无法读取"
+                            + ("：" + exc.message if suffix == ".rar" else ""),
+                            relative=rel,
+                        )
+                    )
+                except OSError:
                     issues.append(
                         issue("SUBTITLE_ARCHIVE", "同包字幕归档无法读取", relative=rel)
                     )

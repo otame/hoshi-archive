@@ -7,7 +7,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from . import network
+from . import network, rar
 from .core import MediaError
 from .season_subtitles import pack_script, title_matches, title_terms
 
@@ -95,7 +95,7 @@ def group_packages(folder, collection):
             "post": GROUP_PAGE,
             "title": "喵萌奶茶屋 · 官方字幕包",
             "label": name,
-            "supported": not name.lower().endswith(".rar"),
+            "supported": not name.lower().endswith(".rar") or rar.available(),
             "script": pack_script(name),
         }
         for address, name in group_index(folder).items()
@@ -133,9 +133,10 @@ def get_package(folder, staged, source, post, address):
     if address not in packages:
         raise MediaError("SUBTITLE_SOURCE", "请从公开字幕包列表选择有效来源")
     name = packages[address]
-    if name.lower().endswith(".rar"):
+    if name.lower().endswith(".rar") and not rar.available():
         raise MediaError(
-            "SUBTITLE_ARCHIVE_UNSUPPORTED", "此 RAR 请手动解压后上传为 ZIP"
+            "SUBTITLE_ARCHIVE_UNSUPPORTED",
+            "未安装 RAR 解压组件，请手动解压后上传为 ZIP",
         )
 
     def fetch():
