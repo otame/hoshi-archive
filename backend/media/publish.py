@@ -646,6 +646,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
             if str(key).startswith("extra:"):
                 sweep_extras()
             video = next((f for f in ops if f["kind"] == "video"), None)
+            mux_owner = str(collection["id"]) if video else None
             if video and video.get("replaces"):
                 # Never touch the old version unless the new file is still what was planned.
                 # A BD already in place is its own library file.
@@ -698,7 +699,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                         if not side.is_file() or stamp(side) != audio["stamp"]:
                             raise MediaError("STALE_PLAN", "外挂音频已变化，请重新预览")
                     with database(data_dir) as db:
-                        mux_status(db, str(collection["id"]), src, dst, f["audio"])
+                        mux_status(db, mux_owner, src, dst, f["audio"])
                 elif dst.exists() and not same_content(src, dst):
                     if not (
                         f["kind"] == "subtitle"
@@ -712,7 +713,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                 src = Path(f["source"])
                 dst = Path(f["destination"])
                 if "audio" in f:
-                    publish_mux(data_dir, config, str(collection["id"]), root, roots, f)
+                    publish_mux(data_dir, config, mux_owner, root, roots, f)
                 elif src != dst:
                     if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
                         _replace_owned_subtitle(

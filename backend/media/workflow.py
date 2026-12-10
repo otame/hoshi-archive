@@ -560,17 +560,16 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
     return found, issues, extras
 
 
-def _extra_names(data_dir, folder):
+def _extra_names(db, folder):
     # Keep reservations as well as the exact casing of already published names.
     prefix = _path_key(folder) + os.sep
-    with database(data_dir) as db:
-        written = {
-            path: Path(source)
-            for path, source in db.execute(
-                "SELECT dest,source FROM writes WHERE dest>=? AND dest<?",
-                (prefix, prefix + "\U0010ffff"),
-            )
-        }
+    written = {
+        path: Path(source)
+        for path, source in db.execute(
+            "SELECT dest,source FROM writes WHERE dest>=? AND dest<?",
+            (prefix, prefix + "\U0010ffff"),
+        )
+    }
     owners = {
         Path(path).stem: source
         for path, source in written.items()
@@ -593,14 +592,56 @@ def _extra_names(data_dir, folder):
     return owners, previous
 
 
+def _extra_video_operation(db, key, src, dst, audio, info, doomed):
+    mkv = dst.with_suffix(".mkv")
+    if (
+        not audio
+        and not db.execute(
+            "SELECT 1 FROM episode_mux WHERE dest=? AND source=? LIMIT 1",
+            (_path_key(mkv), str(src)),
+        ).fetchone()
+    ):
+        return file_operation(key, "extra", src, dst)
+    if audio:
+        info["external_audio"] = [a["relative"] for a in audio]
+        if any(a.get("error") or not a.get("stamp") for a in audio):
+            raise MediaError(
+                "AUDIO_FILE_UNAVAILABLE", "请等待特典外挂音频下载完整或检查文件路径"
+            )
+    summary = None if str(mkv) in doomed else mux_status(db, None, src, mkv, audio)
+    if not summary and not audio:
+        raise MediaError("AUDIO_FILE_UNAVAILABLE", "需要原有外挂音频才能重新生成此特典")
+    op = file_operation(key, "extra", src, mkv)
+    op.update(audio=audio, mode="existing" if summary else "mux")
+    if summary:
+        info["audio_mux"] = summary
+    # Look up the original reservation even when a crash already installed the
+    # MKV or removed the old file before committing the write receipts.
+    old = dst if dst != mkv else dst.with_suffix(src.suffix.lower())
+    if (
+        old != mkv
+        and db.execute(
+            "SELECT 1 FROM writes WHERE dest=? AND source=? AND phase='done'",
+            (_path_key(old), str(src)),
+        ).fetchone()
+    ):
+        op["prior_video"] = {
+            "path": str(old),
+            "stamp": stamp(old) if old.exists() else None,
+        }
+        op["mode"] = "mux"
+    return op
+
+
 def _plan_extras(
-    data_dir,
+    db,
     assets,
     extras,
     collection,
     roots,
     root,
     indexed,
+    audio_index,
     bundles,
     files,
     issues,
@@ -636,7 +677,7 @@ def _plan_extras(
         if season not in folders:
             folder = other_folder(root, collection, season, naming)
             _validate_destination(folder, root)
-            owners, previous = _extra_names(data_dir, folder)
+            owners, previous = _extra_names(db, folder)
             if doomed:
                 previous = {s: p for s, p in previous.items() if str(p) not in doomed}
                 for path in doomed:
@@ -730,6 +771,10 @@ def _plan_extras(
                 folder, owners, previous = location(season)
                 if info["type"] == "extra":
                     dst = extra_destination(folder, season, rel, src, owners, previous)
+                    video = _extra_video_operation(
+                        db, key, src, dst, audio_index.get(src, []), info, doomed
+                    )
+                    dst = Path(video["destination"])
                     extrasubs = [
                         *_nearby(
                             src,
@@ -741,7 +786,7 @@ def _plan_extras(
                     ]
                     entries = [
                         *sidecar_files(dst, key, extrasubs, None, "extra_subtitle"),
-                        file_operation(key, "extra", src, dst),
+                        video,
                     ]
                 else:
                     # Keep unassigned subtitles away from the episode sidecars.
@@ -766,13 +811,14 @@ def _plan_extras(
                     if (
                         target.exists()
                         and str(target) not in doomed
+                        and "audio" not in entry
                         and not same_content(Path(entry["source"]), target)
                     ):
                         raise MediaError(
                             "TARGET_CONFLICT", "附属文件的目标位置已有其他内容"
                         )
                 info["published"] = all(
-                    Path(e["destination"]).is_file() for e in entries
+                    Path(e["destination"]).is_file() and e.get("mode") != "mux" for e in entries
                 )
                 files.extend(entries)
             except (MediaError, OSError) as exc:
@@ -1008,11 +1054,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         data_dir, config, collection, assets, decisions, targets
     )
     indexed, videos = indexed_subtitles(assets, found, roots, collection)
-    audio_index = (
-        indexed_audio(assets, found, roots, collection)
-        if collection["work"]["kind"] == "tv"
-        else {}
-    )
+    audio_index = indexed_audio(assets, found, roots, collection)
     with database(data_dir) as db:
         prior = {
             r["target"]: r
@@ -1256,7 +1298,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                 if any(a.get("error") or not a.get("stamp") for a in audio):
                     raise MediaError(
                         "AUDIO_FILE_UNAVAILABLE",
-                        "请等待本集外挂音频下载完整或检查文件路径",
+                        "请等待外挂音轨下载完整或检查文件路径",
                     )
             suffix = ".mkv" if audio else path.suffix
             if (
@@ -1315,7 +1357,8 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                     )
             mux = bool(audio) or known_mux
             prior_video = None
-            if mux and previous:
+            # A BD replacement job retires the old release after the new MKV is installed.
+            if mux and previous and previous["dest"] not in doomed:
                 old = Path(previous["dest"])
                 if old != dest and old.with_suffix(".mkv") == dest:
                     prior_video = {
@@ -1334,7 +1377,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
                         row["published"] = not prior_video
                 elif not audio:
                     raise MediaError(
-                        "AUDIO_FILE_UNAVAILABLE", "需要原有外挂音频才能重新生成此集"
+                        "AUDIO_FILE_UNAVAILABLE", "需要原有外挂音轨才能重新生成视频"
                     )
             elif dest.exists():
                 if not same_content(path, dest):
@@ -1632,22 +1675,24 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         issues.extend(row["issues"])
     if not ordering_issue and any(row["destination"] for row in rows):
         try:
-            _plan_extras(
-                data_dir,
-                assets,
-                extras,
-                collection,
-                roots,
-                root,
-                indexed,
-                bundles,
-                files,
-                issues,
-                naming,
-                doomed=extra_doomed,
-                swept_sources=swept_extras,
-                retiring={(t, s) for o, t, s in extra_cleanup if o == cid},
-            )
+            with database(data_dir) as db:
+                _plan_extras(
+                    db,
+                    assets,
+                    extras,
+                    collection,
+                    roots,
+                    root,
+                    indexed,
+                    audio_index,
+                    bundles,
+                    files,
+                    issues,
+                    naming,
+                    doomed=extra_doomed,
+                    swept_sources=swept_extras,
+                    retiring={(t, s) for o, t, s in extra_cleanup if o == cid},
+                )
         except (MediaError, OSError) as exc:
             issues.append(
                 exc.issue()

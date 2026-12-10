@@ -115,8 +115,8 @@ def test_a01_download_probe_subtitle_preview_publish_and_resume(library):
     assert len(list(Path(config["tv_root"]).rglob("*.mkv"))) == 12
 
 
-def _surround_asset(config, episode, layout="5.1"):
-    path = Path(episode["path"]).with_suffix(".mka")
+def _surround_asset(config, episode, layout="5.1", *, suffix=".mka"):
+    path = Path(episode["path"]).with_suffix(suffix)
     subprocess.run(
         [
             media_executable("ffmpeg", config),
@@ -138,9 +138,118 @@ def _surround_asset(config, episode, layout="5.1"):
     )
     return {
         **episode,
-        "relative": str(Path(episode["relative"]).with_suffix(".mka")),
+        "relative": str(Path(episode["relative"]).with_suffix(suffix)),
         "path": str(path),
     }
+
+
+def _video_with_stereo(config, source):
+    subprocess.run(
+        [
+            media_executable("ffmpeg", config),
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(MOVIE),
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-shortest",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+    )
+
+
+def test_bd_movie_publishes_with_external_surround_audio(library):
+    data, config, coll, _ = library
+    title = coll["work"]["title"]
+    coll["work"]["kind"] = "movie"
+    coll["targets"] = [{"key": "movie", "title": title}]
+    coll["policy"]["pack"] = "bd"
+    source = Path(config["download_root"]) / f"{title} [BDRip].mp4"
+    _video_with_stereo(config, source)
+    movie = {
+        "path": str(source),
+        "relative": source.name,
+        "release": source.stem,
+        "transfer_id": "movie-bd",
+    }
+    audio = _surround_asset(config, movie, suffix=".jpn.mka")
+    sources = [movie, audio]
+    plan = build_plan(data, config, coll, sources)
+    assert plan["rows"][0]["external_audio"] == [audio["relative"]]
+    assert apply_plan(data, config, coll, plan)["published"] == ["movie"]
+    dest = Path(plan["rows"][0]["destination"])
+    assert dest.suffix == ".mkv" and dest.is_relative_to(config["movie_root"])
+    tracks = [s for s in probe(dest, config)["streams"] if s["codec_type"] == "audio"]
+    assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [
+        (2, 0),
+        (6, 1),
+    ]
+    resume = build_plan(data, config, coll, sources)
+    assert resume["progress"]["published"] == 1
+    assert resume["rows"][0]["audio_mux"] == {"channels": 6, "track": 2, "added": 1}
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+def test_extra_mux_upgrades_an_owned_copy_and_proves_cleanup(library, suffix):
+    from backend.media.retirement import _proof
+
+    data, config, coll, video = library
+    feature = video(1)
+    coll["library_root"] = config["tv_root"]
+    extra_path = Path(config["download_root"]) / ("NCOP01" + suffix)
+    _video_with_stereo(config, extra_path)
+    extra = {**feature, "relative": extra_path.name, "path": str(extra_path)}
+    plain = build_plan(data, config, coll, [feature, extra])
+    assert not apply_plan(data, config, coll, plain)["issues"]
+    old = Path(next(f["destination"] for f in plain["files"] if f["kind"] == "extra"))
+    assert old.samefile(extra_path)
+
+    sound = _surround_asset(config, extra)
+    assets = [feature, extra, sound]
+    pending = build_plan(
+        data, config, coll, [feature, extra, {**sound, "complete": False}]
+    )
+    assert {i["code"] for i in pending["issues"]} == {"AUDIO_FILE_UNAVAILABLE"}
+    assert all(f["kind"] != "extra" for f in pending["files"])
+    plan = build_plan(data, config, coll, assets)
+    op = next(f for f in plan["files"] if f["kind"] == "extra")
+    assert op["mode"] == "mux"
+    assert all("audio" not in f for f in plan["files"] if f["kind"] == "video")
+    output = old.with_suffix(".mkv")
+    if old != output:
+        output.write_bytes(b"foreign")
+        conflict = apply_plan(data, config, coll, plan)
+        assert {i["code"] for i in conflict["issues"]} == {"TARGET_CONFLICT"}
+        assert old.samefile(extra_path) and output.read_bytes() == b"foreign"
+        output.unlink()
+    assert not apply_plan(data, config, coll, plan)["issues"]
+    tracks = [s for s in probe(output, config)["streams"] if s["codec_type"] == "audio"]
+    assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [
+        (2, 0),
+        (6, 1),
+    ]
+    assert not output.samefile(extra_path) and (old == output or not old.exists())
+    signature = stamp(output)
+    for remaining in (assets, [feature, extra]):
+        resumed = build_plan(data, config, coll, remaining)
+        assert not resumed["issues"]
+        assert all(f["mode"] == "existing" for f in resumed["files"])
+        assert not apply_plan(data, config, coll, resumed)["issues"]
+        assert stamp(output) == signature
+    proof = _proof(
+        data, coll, build_plan(data, config, coll, assets), assets, "torrent"
+    )
+    assert proof["destinations"][sound["path"]] == [str(output)]
+    assert proof["covered"][sound["path"]] == stamp(sound["path"])
 
 
 @pytest.mark.parametrize("suffix", [".mkv", ".mp4"])
