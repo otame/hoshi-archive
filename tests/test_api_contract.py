@@ -146,7 +146,7 @@ DOCUMENTED = [
     ("get", "/api/plex/status", rs.PlexStatus, "/api/plex/status", []),
     ("get", "/api/catalog-refresh", rs.CatalogRefreshStatus, "/api/catalog-refresh", []),
 ]
-NOT_YET_IN_DOCS = {"/api/plex/status", "/api/catalog-refresh"}
+NOT_YET_IN_DOCS: set[str] = set()
 
 
 @pytest.mark.parametrize(

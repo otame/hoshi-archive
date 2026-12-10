@@ -10,6 +10,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from ..background import BackgroundService
+from ..schemas import responses as rs
+from ..schemas.base import returns
 from . import discovery
 from .common import db_at
 
@@ -183,16 +185,16 @@ class Interval(BaseModel):
     days: int = Field(ge=1, le=365, strict=True)
 
 
-@router.get("")
+@router.get("", responses=returns(rs.CatalogRefreshStatus))
 def status(request: Request):
     return request.app.state.catalog_schedule.status()
 
 
-@router.put("")
+@router.put("", responses=returns(rs.CatalogRefreshStatus))
 def configure(request: Request, body: Interval):
     return request.app.state.catalog_schedule.configure(body.days)
 
 
-@router.post("", status_code=202)
+@router.post("", status_code=202, responses={202: {"model": rs.CatalogRefreshStatus, "description": "已开始更新"}})
 def refresh(request: Request):
     return request.app.state.catalog_schedule.request()

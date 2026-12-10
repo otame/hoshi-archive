@@ -27,6 +27,8 @@ from .media.ledger import (
 )
 from .settings import known_media_roots
 from .db import add_column_if_missing, open_migrated, plex_path
+from .schemas import responses as rs
+from .schemas.base import returns
 
 router = APIRouter()
 _lock = threading.Lock()
@@ -1644,7 +1646,7 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
     return status, works
 
 
-@router.get("/plex/status")
+@router.get("/plex/status", responses=returns(rs.PlexStatus))
 def current(request: Request):
     lib = request.app.state.library
     return snapshot(lib.folder, lib.config(), activity=lib.record_activity)[0]

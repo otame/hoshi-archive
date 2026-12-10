@@ -1361,6 +1361,39 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** CatalogRefreshStatus */
+        CatalogRefreshStatus: {
+            /** Completed */
+            completed: number;
+            /** Error */
+            error?: string | null;
+            /** Interval Days */
+            interval_days: number;
+            /** Last Success */
+            last_success?: number | null;
+            /** Next Run */
+            next_run: number;
+            /** Page Read */
+            page_read: number;
+            /** Page Total */
+            page_total: number;
+            /** Started */
+            started?: number | null;
+            /**
+             * Status
+             * @description idle、running、error
+             */
+            status: string;
+            /** Total */
+            total: number;
+            /**
+             * Year
+             * @description 正在读取的年份
+             */
+            year?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** CodedDetail */
         CodedDetail: {
             /**
@@ -4097,13 +4130,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CatalogRefreshStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -4130,13 +4163,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CatalogRefreshStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -4159,13 +4192,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 已开始更新 */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CatalogRefreshStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -5518,13 +5551,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PlexStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

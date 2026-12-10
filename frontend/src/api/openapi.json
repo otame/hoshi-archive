@@ -424,6 +424,96 @@
         "title": "AudioMux",
         "type": "object"
       },
+      "CatalogRefreshStatus": {
+        "additionalProperties": true,
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "interval_days": {
+            "title": "Interval Days",
+            "type": "integer"
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success"
+          },
+          "next_run": {
+            "title": "Next Run",
+            "type": "number"
+          },
+          "page_read": {
+            "title": "Page Read",
+            "type": "integer"
+          },
+          "page_total": {
+            "title": "Page Total",
+            "type": "integer"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started"
+          },
+          "status": {
+            "description": "idle、running、error",
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "正在读取的年份",
+            "title": "Year"
+          }
+        },
+        "required": [
+          "interval_days",
+          "next_run",
+          "status",
+          "total",
+          "completed",
+          "page_read",
+          "page_total"
+        ],
+        "title": "CatalogRefreshStatus",
+        "type": "object"
+      },
       "CodedDetail": {
         "additionalProperties": true,
         "properties": {
@@ -7660,10 +7750,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogRefreshStatus"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {
@@ -7684,10 +7776,12 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogRefreshStatus"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "已开始更新"
           },
           "422": {
             "content": {
@@ -7718,10 +7812,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogRefreshStatus"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {
@@ -9880,10 +9976,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PlexStatus"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {

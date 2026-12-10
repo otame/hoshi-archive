@@ -73,6 +73,7 @@ export type AiringPage = Model<"AiringPage">;
 export type WallCard = Model<"WallCard">;
 /** GET /api/plex/status；同样的对象也嵌在海报墙响应的 plex 里。 */
 export type PlexStatus = Model<"PlexStatus">;
+export type CatalogRefreshStatus = Model<"CatalogRefreshStatus">;
 export type PlexSection = Model<"PlexSection">;
 export type Spotlight = Model<"Spotlight">;
 export type SpotItem = Model<"SpotItem">;
