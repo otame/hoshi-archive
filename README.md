@@ -47,13 +47,19 @@
 
 ## 快速开始
 
-需要 Docker 和 Docker Compose。
+需要 Docker、Docker Compose 和 [Git LFS](https://git-lfs.com)（内置的 Bangumi 索引和海报缩略图用 Git LFS 存储）。
 
 ```sh
+git lfs install
 git clone https://github.com/otame/hoshi-archive.git
 cd hoshi-archive
 docker compose up --build -d
 ```
+
+> [!TIP]
+> 克隆前没装 git-lfs 的话，仓库里只有指针文件，镜像构建会直接报错。装好后在仓库目录运行 `git lfs pull` 再构建即可。
+>
+> 仓库每推送一个 `v*` 标签，都会自动往 GHCR 发布 amd64 和 arm64 双架构镜像。想跳过本地构建，可以把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（或固定版本，如 `:0.2.0`），然后 `docker compose pull && docker compose up -d`。
 
 打开 <http://127.0.0.1:8787>。首次启动是**演示模式**，不需要任何账号：片库是从 TMDB 刮削的 TRIGGER 全部作品（《斩服少女》《小魔女学园》《普罗米亚》《赛博朋克：边缘行者》《迷宫饭》等），标题、简介、分集、海报、标题 Logo 和横幅都是真实刮削结果；下载、字幕和入库仍是模拟的，自带可播放的小 MKV 和字幕样本。
 
@@ -116,6 +122,39 @@ python backend/lan_certificate.py ./tls 192.0.2.23 --reader-uid 1000
 - 下载目录必须以读写方式挂载，因为入库后要删除下载源。
 - 设置页只显示密钥是否已配置，不回显内容。但 SQLite 和配置卷中保存着凭据和私有种子引用，请限制这个卷的读取权限。
 - 镜像自带健康检查 `GET /healthz`，后台任务线程停止或持续出错时返回 503。
+- 备份里同样有凭据，备份目录以 `0700` 权限创建，拷走后也请妥善保管。
+</details>
+
+<details>
+<summary><b>日志与排错</b></summary>
+
+日志写到 stderr，用 `docker compose logs archive` 查看（群晖套件写进套件日志文件）。每行带时间、级别和来源，例如 `2026-12-10 23:40:50,578 INFO uvicorn.error: Application startup complete.`
+
+- `ANIMEBD_LOG_LEVEL` 设置日志级别，可选 `DEBUG`、`INFO`、`WARNING`、`ERROR`、`CRITICAL`，不区分大小写，默认 `INFO`。写错时按 `INFO` 处理，并在日志开头提示一次。
+- 这个级别只作用于星轨片库自身和 Uvicorn。httpx 等第三方库始终只输出 `WARNING` 及以上，不会把每个外部请求的地址都记下来。HTTP 访问日志保持关闭。
+- 每一行日志写出前（包括异常堆栈）都会把这些内容遮盖成 `***`：地址里的 `api_key`、`token`、`X-Plex-Token`、`passkey`、`password` 等参数；`Authorization`、`X-Api-Key` 请求头和 Cookie；地址里的账号密码；私有 Tracker 路径里的 passkey；以及设置页保存的各项密钥原文、`ANIMEBD_ADMIN_PASSWORD` 和代理地址里的密码。修改密钥后约 30 秒内开始按新值遮盖。脱敏按模式匹配进行，只是额外防护，贴日志求助前请自己再检查一遍。
+</details>
+
+<details>
+<summary><b>备份与恢复</b></summary>
+
+需要备份的是状态卷：容器里的 `/state`，默认对应宿主机的 `./.state/container`（`ANIMEBD_STATE_VOLUME`）。设置、管理员密码、会话、订阅、片单和入库记录都在这里。媒体库本身在数据卷里，按你平时备份媒体的方式处理。
+
+应用运行中就可以备份，命令会用 SQLite 的在线备份接口拷贝每种模式（showcase、demo、live）的全部数据库，逐个做完整性检查，并写一份带 SHA-256 的 `manifest.json`：
+
+```sh
+docker compose exec archive python -m backend.backup /state/backups/2026-12-10
+```
+
+- 目标目录必须不存在或为空。`/state/backups` 和原数据在同一块盘上，备份完请把它拷到别处。
+- 不包含 TLS 证书和内网 CA 私钥，请另行保管；也不包含可以重新生成的缓存。
+- 退出码：`0` 完成；`1` 被拒绝或失败（不留下半成品）；`3` 已写出，但有数据库没通过完整性检查，请检查原数据库。
+
+恢复步骤：
+
+1. `docker compose stop archive`。
+2. 把状态卷里要恢复的模式文件夹（如 `live`）挪开，再把备份里同名的文件夹复制进去。如果目标文件夹里还留有 `*-wal`、`*-shm` 文件，先删掉。
+3. `docker compose up -d`。启动时会自动修正文件所有者，旧版本的备份也会自动迁移到当前结构。不要恢复比当前应用版本更新的备份（看 `manifest.json` 里的 `app_version`）。
 </details>
 
 ## 新番追更
@@ -245,7 +284,7 @@ BD 下载完成、入库时，会先删除媒体库里同一部作品同一集�
 
 ## 本地开发
 
-后端使用 Python 3.12（3.11 也能跑回归），前端使用 Node 22 或以上版本。检查真实媒体和合并音轨需要 `ffprobe` 和 `ffmpeg`，放在 PATH 中即可，也可以用 `FFPROBE_PATH`、`FFMPEG_PATH` 指定路径。
+后端使用 Python 3.12（3.11 也能跑回归），前端使用 Node 22 或以上版本，克隆前先装好 [Git LFS](https://git-lfs.com)。检查真实媒体和合并音轨需要 `ffprobe` 和 `ffmpeg`，放在 PATH 中即可，也可以用 `FFPROBE_PATH`、`FFMPEG_PATH` 指定路径。
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
@@ -256,7 +295,10 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 ```
 
 - 接口文档在 <http://127.0.0.1:8787/api/docs>，前端热更新用 `npm --prefix frontend run dev`。
-- 运行状态默认保存在 `.state/showcase`（演示）、`.state/demo`（虚构条目库）或 `.state/live`，启动时自动执行 Alembic 迁移。
+- 运行状态默认保存在 `.state/showcase`（演示）、`.state/demo`（虚构条目库）或 `.state/live`，启动时自动执行迁移。每个文件夹里有哪些数据库、各自存什么、为什么主库用 Alembic 而其余用 `user_version`，见 [`backend/db.py`](backend/db.py) 开头的说明；备份用 `python -m backend.backup <目录>`（`--state` 指定状态目录）。
+- 后台任务（下载处理、海报墙更新、RSS 追番、自动洗版）共用 [`backend/background.py`](backend/background.py) 的线程生命周期；`create_app` 只负责组装，接口按领域放在 `backend/routes/` 等路由模块里。
+- 前端的定时刷新统一用 [`frontend/src/polling.ts`](frontend/src/polling.ts)，标签页切到后台时会自动暂停，新增轮询请不要直接用 `setInterval`。
+- 新代码在 `DEBUG` 级别可以记录完整异常（日志会脱敏），`ERROR` 级别只写异常类型，不写异常原文。
 - 产品边界和模块分工见[产品需求](docs/01-product.md)和[开发任务书](docs/02-agent-handoff.md)。
 
 <details>
@@ -265,8 +307,10 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 ```sh
 python -m pytest -q
 npm --prefix frontend run build
-npm --prefix frontend run test:e2e   # 已有 Chrome 时可设置 CHROME_PATH
+npm --prefix frontend run test:e2e   # 没装 Playwright 自带的浏览器时，用 CHROME_PATH 指向已安装的 Chrome
 ```
+
+CI（`.github/workflows/checks.yml`）把后端、前端、端到端测试和镜像构建分成四个并行作业；镜像作业还会启动演示模式做一次健康检查。
 
 浏览器回归会在临时目录和独立端口上构造虚构条目库（另起一个端口跑 TRIGGER 演示片库，检查主视觉和标题 Logo），覆盖目标集缺失、强制字幕、同名电影、跨库拆季和不同集序等情况。在 Windows 上重现实机下载与清理：
 
