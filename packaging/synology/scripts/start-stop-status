@@ -1,0 +1,118 @@
+#!/bin/sh
+# 星轨片库：直接跑在群晖上的 Python 服务，由套件自己的账号运行（DSM 7 不给套件 root）。
+# Python 和 ffmpeg 来自依赖的 python314、ffmpeg8 套件；其余依赖随套件带在 vendor/ 里。
+
+PKG="hoshi-archive"
+TARGET="/var/packages/${PKG}/target"
+VAR="/var/packages/${PKG}/var"
+PID_FILE="${VAR}/${PKG}.pid"
+LOG_FILE="${VAR}/${PKG}.log"
+SECRET="${VAR}/bootstrap-password"
+
+# 构建时写好的端口和目录。
+. "${TARGET}/package.env"
+
+pid_of() {
+    [ -r "${PID_FILE}" ] || return 1
+    pid="$(cat "${PID_FILE}" 2>/dev/null)"
+    [ -n "${pid}" ] || return 1
+    # 进程号可能被别的程序复用，要确认它确实是我们启动的那个。
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "backend.server" || return 1
+    echo "${pid}"
+}
+
+healthy() {
+    # 和容器版用同一个探针：网页能应答，后台任务线程也活着。
+    "${PYTHON}" -m backend.healthcheck >/dev/null 2>&1
+}
+
+start() {
+    pid_of >/dev/null && return 0
+    [ -x "${PYTHON}" ] || { echo "找不到 Python：${PYTHON}，请先安装 python314 套件"; return 1; }
+    mkdir -p "${VAR}/state" "${VAR}/media" "${VAR}/fonts" "${VAR}/tmp"
+    # 数据库里存着下载器密钥和 Plex 令牌，只让套件账号自己进得去。
+    chmod 700 "${VAR}/state"
+    # 日志只留最近一份，避免越写越大。
+    if [ -f "${LOG_FILE}" ] && [ "$(wc -c < "${LOG_FILE}")" -gt 5242880 ]; then
+        mv -f "${LOG_FILE}" "${LOG_FILE}.1"
+    fi
+    echo "==== $(date '+%F %T') start ====" >> "${LOG_FILE}"
+
+    # 没有图形环境、没有登录壳：需要的变量在这里一次写全。
+    # DSM 没有 C.UTF-8 语言环境，让 Python 自己按 UTF-8 处理文件名和输出。
+    export HOME="${VAR}" TMPDIR="${VAR}/tmp" PYTHONUTF8=1
+    unset LC_ALL
+    export PATH="$(dirname "${FFPROBE}"):/usr/local/bin:/usr/bin:/bin"
+    export PYTHONPATH="${TARGET}/app:${TARGET}/vendor"
+    export PYTHONUNBUFFERED=1 PYTHONPYCACHEPREFIX="${VAR}/pycache"
+    export ANIMEBD_MODE="live"
+    export ANIMEBD_STATE="${VAR}/state"
+    export ANIMEBD_MEDIA_DIR="${VAR}/media"
+    export ANIMEBD_BIND="0.0.0.0" ANIMEBD_LISTEN_HOST="0.0.0.0" ANIMEBD_LISTEN_PORT="${PORT}"
+    export FFPROBE_PATH="${FFPROBE}"
+    # 下面几项只是初始值，设置页里改过之后以设置页为准。
+    export ANIMEBD_DOWNLOAD_ROOT="${DOWNLOAD_ROOT}"
+    export ANIMEBD_TV_ROOT="${TV_ROOT}"
+    export ANIMEBD_MOVIE_ROOT="${MOVIE_ROOT}"
+    export ANIMEBD_TRACKING_ROOT="${TRACKING_ROOT}"
+    export ANIMEBD_FONT_ROOT="${VAR}/fonts"
+    # 安装向导里设的密码只在还没有账号时生效，之后以应用里保存的为准。
+    if [ -r "${SECRET}" ]; then
+        ANIMEBD_ADMIN_PASSWORD="$(cat "${SECRET}")"
+        export ANIMEBD_ADMIN_PASSWORD
+    fi
+
+    cd "${TARGET}/app" || return 1
+    nohup "${PYTHON}" -m backend.server >> "${LOG_FILE}" 2>&1 < /dev/null &
+    pid=$!
+    echo "${pid}" > "${PID_FILE}"
+
+    # 等它真的能应答再告诉套件中心「已启动」；第一次启动要建库，给足时间。
+    i=0
+    while [ "${i}" -lt 60 ]; do
+        sleep 1
+        # 这里看进程还在不在就够了：刚拉起的一瞬间命令行还没换成 Python。
+        kill -0 "${pid}" 2>/dev/null || { rm -f "${PID_FILE}"; echo "启动失败，详见 ${LOG_FILE}"; tail -n 20 "${LOG_FILE}"; return 1; }
+        healthy && return 0
+        i=$((i + 1))
+    done
+    echo "启动超时，详见 ${LOG_FILE}"
+    stop
+    return 1
+}
+
+stop() {
+    pid="$(pid_of)" || { rm -f "${PID_FILE}"; return 0; }
+    kill -TERM "${pid}" 2>/dev/null
+    # 正在整理文件时要等它收尾，和容器版一样最多等 40 秒。
+    i=0
+    while [ "${i}" -lt 40 ] && kill -0 "${pid}" 2>/dev/null; do
+        sleep 1
+        i=$((i + 1))
+    done
+    kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null
+    rm -f "${PID_FILE}"
+    return 0
+}
+
+case "$1" in
+    start)
+        start
+        exit $?
+        ;;
+    stop)
+        stop
+        exit 0
+        ;;
+    status)
+        pid_of >/dev/null && exit 0
+        exit 3
+        ;;
+    log)
+        echo "${LOG_FILE}"
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac
