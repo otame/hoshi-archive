@@ -4,6 +4,8 @@
    颜色仍然交给海报；界面只提供一张安静的纸、一片安静的天，和几道长曝光的星轨。
    所有颜色用 light-dark() 写一次，跟随 :root 的 color-scheme（由 theme.ts 与前面的样式表决定）。 */
 
+@layer starlight {
+
 /* ======================================================================
    一、色彩
    ====================================================================== */
@@ -68,10 +70,19 @@ html:root:root:root {
   color: var(--ink);
   background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
+
+} /* @layer starlight */
+
+/* 默认焦点环放进 base：各页更具体的 :focus-visible 写法照旧优先。 */
+@layer base {
 :focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent);
   outline-offset: 2px;
 }
+} /* @layer base */
+
+@layer starlight {
+
 html {
   scrollbar-color: var(--line-strong) transparent;
   -webkit-text-size-adjust: 100%;
@@ -128,9 +139,14 @@ body {
   }
 }
 
+} /* @layer starlight */
+
 /* ======================================================================
    三、基础控件：默认就是安静的胶囊，页面样式只需要写差异
+   这些是默认值，放在 base 层：各页的写法无论先后加载都能覆盖它们。
    ====================================================================== */
+@layer base {
+
 button {
   color: var(--ink);
   background: var(--raised);
@@ -217,11 +233,17 @@ code {
   font-size: 12.5px;
 }
 
-/* 面板：一张纸，带一道几乎看不见的边 */
+} /* @layer base */
+
+/* 面板：一张纸，带一道几乎看不见的边（要压过 quiet 层的 box-shadow: none，留在 starlight 层） */
+@layer starlight {
 .panel,
 .download-list {
   box-shadow: var(--card-shadow);
 }
+} /* @layer starlight */
+
+@layer base {
 .notice {
   border: 0;
   border-radius: 12px;
@@ -277,11 +299,16 @@ code {
     stroke-dashoffset: 60;
   }
 }
+/* 减少动态效果时的重置，保留 !important：也要压过行内 style 和其他层的动画写法 */
 @media (prefers-reduced-motion: reduce) {
   .trail-mark path {
     animation: none !important;
   }
 }
+
+} /* @layer base */
+
+@layer starlight {
 
 /* ======================================================================
    四、顶栏
@@ -315,17 +342,18 @@ code {
     transform: scale(0.96);
   }
   .search-bar {
+    /* 保留 !important：减少动态效果时 reduced-motion 层的重置也压不过它（与分层前一致） */
     transition:
       box-shadow 0.25s,
       background-color 0.25s !important;
   }
   .search-bar:focus-within {
-    background: var(--surface-strong) !important;
-    box-shadow: 0 0 0 3.5px var(--accent-soft-solid) !important;
+    background: var(--surface-strong);
+    box-shadow: 0 0 0 3.5px var(--accent-soft-solid);
   }
 }
 html:root:root:root .search-bar {
-  background: var(--material) !important;
+  background: var(--material);
 }
 .nav-badge,
 .sidebar nav a.selected .nav-badge {
@@ -448,7 +476,7 @@ html:root:root:root .wall-pagination {
 }
 .segments.wall-weekdays .chosen.is-today,
 .segments.wall-weekdays .chosen.is-today:hover:not(:disabled) {
-  color: var(--star-on-sel) !important;
+  color: var(--star-on-sel);
 }
 .tracking-days .today-dot {
   background: var(--star);
@@ -507,7 +535,7 @@ progress::-webkit-progress-value {
 .activity-filters button[aria-pressed="true"]:hover:not(:disabled),
 .settings-tabs button.chosen,
 .settings-tabs button.chosen:hover:not(:disabled) {
-  box-shadow: var(--card-shadow) !important;
+  box-shadow: var(--card-shadow);
 }
 .activity-filters button:active:not(:disabled),
 .settings-tabs button:active:not(:disabled) {
@@ -593,7 +621,7 @@ button.work-result-card:active:not(:disabled) {
   /* 底部标签栏：一条贴底的磨砂玻璃，高度只取标签本身加安全区 */
   .sidebar {
     padding: 0 6px env(safe-area-inset-bottom, 0px);
-    background: var(--material) !important;
+    background: var(--material);
     backdrop-filter: blur(30px) saturate(1.8);
     -webkit-backdrop-filter: blur(30px) saturate(1.8);
     border: 0;
@@ -606,7 +634,7 @@ button.work-result-card:active:not(:disabled) {
     transform: scale(0.94);
   }
   .topbar.is-raised {
-    background: var(--topbar-bg) !important;
+    background: var(--topbar-bg);
   }
   .pagehead h1 {
     font-size: 30px;
@@ -623,7 +651,7 @@ button.work-result-card:active:not(:disabled) {
   .segments.tracking-days button {
     justify-content: center;
     padding: 0 4px;
-    border-radius: 11px !important;
+    border-radius: 11px;
   }
 }
 @media (max-width: 500px) {
@@ -633,3 +661,5 @@ button.work-result-card:active:not(:disabled) {
     gap: 22px 14px;
   }
 }
+
+} /* @layer starlight */

@@ -1,3 +1,5 @@
+@layer pages {
+
 .switch {
   display: inline-flex;
   flex: none;
@@ -44,9 +46,14 @@
   flex: 1;
   min-width: 0;
 }
+} /* @layer pages */
+/* 只是默认值：放在面板里时 .panel > details 的间距照旧优先，所以放 base 层 */
+@layer base {
 .pack-link {
   margin-top: 12px;
 }
+} /* @layer base */
+@layer pages {
 .pack-link .pack-search {
   margin-top: 0;
 }
@@ -121,8 +128,15 @@
 }
 .pack-review header p {
   font-size: 14px;
+}
+} /* @layer pages */
+@layer base {
+/* 放面板里时，分层前 style.css 的 .panel p:not(.muted)（更具体）压过这里的颜色；颜色放进 base 层保持原样 */
+.pack-review header p {
   color: var(--muted);
 }
+} /* @layer base */
+@layer pages {
 .pack-review header b {
   font: 600 20px/1.2 var(--font-num);
   white-space: nowrap;
@@ -185,3 +199,5 @@
     flex: 1;
   }
 }
+
+} /* @layer pages */

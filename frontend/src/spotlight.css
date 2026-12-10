@@ -1,6 +1,8 @@
 /* 首页开场：通栏主视觉 + 横向片架，以及各页共用的标题 Logo。
    主视觉始终是「暗场」——画面上的字一律用白色，不随浅色 / 深色主题变。 */
 
+@layer pages {
+
 :root {
   --spot-edge: max(48px, calc((100vw - 1760px) / 2 + 48px));
   --spot-night: 7, 8, 13;
@@ -340,6 +342,13 @@ main.workspace-content:has(> .spotlight) {
     transform: scaleX(0.22);
   }
 }
+/* all: unset 之后的悬停底色和按下缩放：分层前同等优先级下靠 starlight.css 后加载的全局按钮规则得到，这里写明 */
+.spotlight .spot-dots button:hover:not(:disabled) {
+  background: var(--press);
+}
+.spotlight .spot-dots button:active:not(:disabled) {
+  transform: scale(0.97);
+}
 .spotlight .spot-dots button:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
@@ -652,6 +661,10 @@ main.workspace-content:has(> .spotlight) {
 .shelf-frame:hover button.shelf-arrow,
 .shelf-frame button.shelf-arrow:focus-visible {
   opacity: 1;
+}
+/* 悬停底色沿用全局按钮的 --press：分层前同等优先级下靠 starlight.css 后加载得到，这里写明 */
+.shelf-frame button.shelf-arrow:hover:not(:disabled) {
+  background: var(--press);
 }
 .shelf-frame button.shelf-arrow:active:not(:disabled) {
   transform: translateY(-50%) scale(0.94);
@@ -1068,10 +1081,10 @@ dialog.art-dialog::backdrop {
 /* ── 深色字的官方 Logo：压在深色主视觉上要看得清 ── */
 img.is-dark-logo {
   /* 明暗反转、色相转回，黑字变白字，彩色部分大致保持原色 */
-  filter: invert(1) hue-rotate(180deg) drop-shadow(0 4px 20px rgba(0, 0, 0, 0.45)) !important;
+  filter: invert(1) hue-rotate(180deg) drop-shadow(0 4px 20px rgba(0, 0, 0, 0.45));
 }
 img.is-mixed-logo {
-  filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.92)) drop-shadow(0 0 14px rgba(255, 255, 255, 0.38)) !important;
+  filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.92)) drop-shadow(0 0 14px rgba(255, 255, 255, 0.38));
 }
 
 /* ---- 这部作品现在到哪一步了 ---- */
@@ -1127,3 +1140,5 @@ img.is-mixed-logo {
 .shelf-flag.is-ready {
   background: rgba(16, 122, 76, 0.86);
 }
+
+} /* @layer pages */

@@ -1,6 +1,8 @@
 /* 设置：左栏是标题与分类导航（与日志页同一套两栏骨架），右栏是铺满宽度的圆角分组卡片。
    每个分类一个 iOS 设置式的彩色图标块；连接页宽屏采用双列编排，避免右侧大片留白。 */
 
+@layer pages {
+
 /* ---- 分类图标颜色 ---- */
 .set-connections { --cat: #0a84ff; }
 .set-media { --cat: #ff9500; }
@@ -65,24 +67,24 @@
   font-weight: 500;
   text-align: left;
   color: var(--body);
-  background: transparent !important;
-  border: 0 !important;
+  background: transparent;
+  border: 0;
   border-radius: 10px;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transition: background-color 0.2s, color 0.2s;
 }
 .settings-tabs button:hover:not(:disabled) {
   color: var(--ink);
-  background: var(--raised) !important;
+  background: var(--raised);
 }
 .settings-tabs button.chosen,
 .settings-tabs button.chosen:hover:not(:disabled) {
   font-weight: 600;
   color: var(--ink);
-  background: var(--surface) !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line) !important;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
 }
 .settings-tab-divider {
   position: relative;
@@ -201,14 +203,14 @@
   height: 34px;
   min-height: 34px;
   min-width: 148px;
-  background-color: var(--field) !important;
-  border: 0 !important;
+  background-color: var(--field);
+  border: 0;
   border-radius: 8px;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 .settings-choice select:focus,
 .settings-panel select:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 /* ---- 连接卡片网格：宽屏双列，末项单出时通栏三列 ---- */
@@ -272,6 +274,10 @@
 .settings-inline-hint {
   font-size: 13px;
 }
+} /* @layer pages */
+/* 输入框尺寸和按钮位移只是默认值，和全局 input、按钮 :active 规则按优先级比较（与分层前一致），放 base 层；
+   底色、边框和阴影要压过全局样式，留在下面的 pages 层 */
+@layer base {
 .settings-entry input {
   flex: 1;
   width: 100%;
@@ -280,13 +286,20 @@
   min-height: 34px;
   padding: 0 12px;
   font-size: 14px;
-  background: var(--field) !important;
-  border: 0 !important;
   border-radius: 8px;
-  box-shadow: none !important;
+}
+.settings-entry .key-visibility {
+  transform: translateY(-50%);
+}
+} /* @layer base */
+@layer pages {
+.settings-entry input {
+  background: var(--field);
+  border: 0;
+  box-shadow: none;
 }
 .settings-entry input:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .settings-entry input.masked-secret {
   -webkit-text-security: disc;
@@ -295,18 +308,17 @@
   position: absolute;
   right: 4px;
   top: 50%;
-  transform: translateY(-50%);
   flex: none;
   min-height: 26px;
   padding: 0 10px;
   font-size: 12.5px;
   color: var(--accent);
-  background: transparent !important;
-  border: 0 !important;
+  background: transparent;
+  border: 0;
   border-radius: 6px;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .settings-entry .key-visibility:disabled {
   color: var(--muted);
@@ -344,16 +356,16 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink);
-  background: var(--raised) !important;
-  border: 0 !important;
+  background: var(--raised);
+  border: 0;
   border-radius: 999px;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .settings-test button:not(.primary):hover:not(:disabled),
 .settings-panel .refresh-entry button:not(.primary):hover:not(:disabled) {
-  background: rgba(120, 120, 128, 0.24) !important;
+  background: rgba(120, 120, 128, 0.24);
 }
 .settings-tests {
   display: flex;
@@ -369,9 +381,14 @@
 .probe-ok {
   color: var(--ok);
 }
+} /* @layer pages */
+@layer base {
+/* 用在面板里的 <p> 上时，分层前 style.css 的 .panel p:not(.muted)（更具体）压过这条颜色；放进 base 层保持原样，其他地方照旧生效 */
 .probe-failed {
   color: var(--danger);
 }
+} /* @layer base */
+@layer pages {
 
 /* ---- 一键站点检测 ---- */
 .site-check {
@@ -398,13 +415,13 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink);
-  background: var(--raised) !important;
-  border: 0 !important;
+  background: var(--raised);
+  border: 0;
   border-radius: 999px;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 .site-check-bar button:hover:not(:disabled) {
-  background: rgba(120, 120, 128, 0.24) !important;
+  background: rgba(120, 120, 128, 0.24);
 }
 .site-check-list {
   display: grid;
@@ -543,13 +560,20 @@
 }
 .mapping-row input {
   width: 100%;
+  background: var(--field);
+  border: 0;
+  box-shadow: none;
+}
+} /* @layer pages */
+@layer base {
+/* 高度和圆角仍由 style.css / starlight.css 里更具体的 input 默认值决定（分层前就是这样），所以放进 base 层 */
+.mapping-row input {
   height: 34px;
   min-height: 34px;
-  background: var(--field) !important;
-  border: 0 !important;
   border-radius: 8px;
-  box-shadow: none !important;
 }
+} /* @layer base */
+@layer pages {
 
 /* ---- Plex 媒体库状态 ---- */
 .plex-index {
@@ -566,8 +590,15 @@
 }
 .plex-index p {
   font-size: 13.5px;
+}
+} /* @layer pages */
+@layer base {
+/* 放面板里时，分层前 style.css 的 .panel p:not(.muted)（更具体）压过这里的颜色；颜色放进 base 层保持原样 */
+.plex-index p {
   color: var(--muted);
 }
+} /* @layer base */
+@layer pages {
 .plex-index .notice {
   margin: 0;
 }
@@ -577,10 +608,10 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink);
-  background: var(--raised) !important;
-  border: 0 !important;
+  background: var(--raised);
+  border: 0;
   border-radius: 999px;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 .plex-sections {
   width: 100%;
@@ -601,8 +632,15 @@
 .plex-sections-head p {
   font-size: 13px;
   line-height: 1.5;
+}
+} /* @layer pages */
+@layer base {
+/* 放面板里时，分层前 style.css 的 .panel p:not(.muted)（更具体）压过这里的颜色；颜色放进 base 层保持原样 */
+.plex-sections-head p {
   color: var(--muted);
 }
+} /* @layer base */
+@layer pages {
 .plex-section-list {
   display: grid;
   gap: 0;
@@ -703,12 +741,12 @@
   gap: 10px;
   max-width: 620px;
   padding: 12px 12px 12px 20px;
-  background: var(--material) !important;
-  border: 0.5px solid var(--material-line) !important;
-  border-radius: 999px !important;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25) !important;
-  backdrop-filter: blur(30px) saturate(1.8) !important;
-  -webkit-backdrop-filter: blur(30px) saturate(1.8) !important;
+  background: var(--material);
+  border: 0.5px solid var(--material-line);
+  border-radius: 999px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
 }
 .settings-dock > span {
   flex: 1;
@@ -807,13 +845,13 @@
     min-height: 36px;
     padding: 0 12px 0 5px;
     border-radius: 999px;
-    background: var(--raised) !important;
+    background: var(--raised);
   }
   .settings-tabs button.chosen,
   .settings-tabs button.chosen:hover:not(:disabled) {
     color: var(--sel-ink);
-    background: var(--sel-bg) !important;
-    box-shadow: none !important;
+    background: var(--sel-bg);
+    box-shadow: none;
   }
   .settings-badge {
     border-radius: 50%;
@@ -925,14 +963,14 @@
   font-family: var(--font-code);
   font-size: 13px;
   line-height: 1.5;
-  background: var(--field) !important;
-  border: 0 !important;
+  background: var(--field);
+  border: 0;
   border-radius: 8px;
-  box-shadow: none !important;
+  box-shadow: none;
   resize: vertical;
 }
 .naming-template textarea:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .naming-tools {
   display: flex;
@@ -960,12 +998,19 @@
   gap: 8px;
   min-width: 0;
 }
+} /* @layer pages */
+/* 底色只是默认值：悬停时全局按钮的底色照旧优先（与分层前一致），放 base 层 */
+@layer base {
+.naming-vars button {
+  background: var(--raised);
+}
+} /* @layer base */
+@layer pages {
 .naming-vars button {
   flex: none;
   min-height: 0;
   padding: 1px 6px;
   font-size: 12px;
-  background: var(--raised);
   border: 0;
   border-radius: 6px;
   box-shadow: none;
@@ -995,9 +1040,14 @@
   margin: 0;
   font-size: 13px;
 }
+} /* @layer pages */
+@layer base {
+/* 同上：面板里的 <p>，颜色以 style.css 的 .panel p:not(.muted) 为准 */
 .naming-preview .probe-failed {
   color: var(--danger);
 }
+} /* @layer base */
+@layer pages {
 .settings-default .settings-choice + .settings-choice {
   margin-top: 14px;
   padding-top: 14px;
@@ -1021,8 +1071,15 @@
 .plex-webhook-url input {
   flex: 1 1 280px;
   min-width: 0;
+}
+} /* @layer pages */
+@layer base {
+/* 字号仍由 style.css 里更具体的 input 默认值决定（分层前就是这样），所以这条放进 base 层 */
+.plex-webhook-url input {
   font: 400 12.5px/1.4 var(--font-mono, ui-monospace, monospace);
 }
+} /* @layer base */
+@layer pages {
 .plex-webhook small {
   font-size: 12.5px;
   line-height: 1.6;
@@ -1070,3 +1127,5 @@
     gap: 0;
   }
 }
+
+} /* @layer pages */

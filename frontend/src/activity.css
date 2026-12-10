@@ -2,6 +2,8 @@
    每类事件一个 iOS 设置式的彩色图标块；作品名放在行尾，可直接跳到下载单。
    列表保持一层 <ol>（便于读屏和测试），每天的圆角卡片由每行的 ::before 拼出来。 */
 
+@layer pages {
+
 /* ---- 类别颜色 ---- */
 .cat-all { --cat: #636366; }
 .cat-tracking { --cat: #00a896; }
@@ -65,24 +67,24 @@
   font-weight: 500;
   text-align: left;
   color: var(--body);
-  background: transparent !important;
-  border: 0 !important;
+  background: transparent;
+  border: 0;
   border-radius: 10px;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transition: background-color 0.2s, color 0.2s;
 }
 .activity-filters button:hover:not(:disabled) {
   color: var(--ink);
-  background: var(--raised) !important;
+  background: var(--raised);
 }
 .activity-filters button[aria-pressed="true"],
 .activity-filters button[aria-pressed="true"]:hover:not(:disabled) {
   font-weight: 600;
   color: var(--ink);
-  background: var(--surface) !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line) !important;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
 }
 .activity-filters .activity-badge {
   width: 26px;
@@ -119,10 +121,10 @@
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink);
-  background: var(--raised) !important;
-  border: 0 !important;
+  background: var(--raised);
+  border: 0;
   border-radius: 999px;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 
 /* ---- 右栏时间线 ---- */
@@ -303,13 +305,13 @@ a.activity-work:hover {
     min-height: 36px;
     padding: 0 12px 0 5px;
     border-radius: 999px;
-    background: var(--raised) !important;
+    background: var(--raised);
   }
   .activity-filters button[aria-pressed="true"],
   .activity-filters button[aria-pressed="true"]:hover:not(:disabled) {
     color: var(--sel-ink);
-    background: var(--sel-bg) !important;
-    box-shadow: none !important;
+    background: var(--sel-bg);
+    box-shadow: none;
   }
   .activity-filters button[aria-pressed="true"] .activity-count {
     color: inherit;
@@ -353,6 +355,7 @@ a.activity-work:hover {
     grid-column: 3;
     line-height: 21px;
   }
+  /* grid-row 保留 !important：同一文件里要压过选择器更具体的 .activity-feed li > :not(h2) */
   .activity-work,
   a.activity-work {
     grid-column: 2 / -1;
@@ -367,3 +370,5 @@ a.activity-work:hover {
     grid-row: 3 !important;
   }
 }
+
+} /* @layer pages */

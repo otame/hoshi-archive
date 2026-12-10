@@ -1,5 +1,7 @@
 /* 动态 Logo：尺寸、滤镜与位移由使用处的类名决定（.brand-mark / .hoshi-login-mark 等） */
 
+@layer pages {
+
 .logo-mark {
   --lm-c-mid: #c8f8ff;
   --lm-c-edge: #5cdcff;
@@ -196,3 +198,5 @@
     display: block;
   }
 }
+
+} /* @layer pages */

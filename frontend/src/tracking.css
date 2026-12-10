@@ -1,5 +1,7 @@
 /* 追番仪表盘：左主周表 + 右侧最近订阅与追番统计，全部卡片直达唯一季档案。 */
 
+@layer pages {
+
 .tracking-page {
   min-width: 0;
 }
@@ -319,3 +321,5 @@
 .tracking-arrivals > button.quiet {
   margin-top: 12px;
 }
+
+} /* @layer pages */

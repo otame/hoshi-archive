@@ -1,4 +1,7 @@
 /* ---- 顶部毛玻璃搜索胶囊 ---- */
+
+@layer pages {
+
 .search-bar {
   display: flex;
   align-items: center;
@@ -306,11 +309,7 @@ button.work-result-card:hover .result-cover img {
 .work-source-switch {
   flex: none;
 }
-.work-source-switch button {
-  min-height: 26px;
-  padding: 0 11px;
-  font-size: 12.5px;
-}
+/* 按钮尺寸沿用 quiet.css 里 .segments button 的写法：分层前这里同等优先级、先加载，从未生效，所以不再单独写 */
 .work-choice {
   min-width: 0;
   padding: 14px 16px;
@@ -438,3 +437,5 @@ button.work-result-card:hover .result-cover img {
     gap: 14px;
   }
 }
+
+} /* @layer pages */

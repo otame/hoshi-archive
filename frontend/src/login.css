@@ -1,4 +1,7 @@
 /* 登录页：居中的窄列表单，背后是一面调暗、缓慢漂移的海报墙。跟随系统深浅色。 */
+
+@layer pages {
+
 .hoshi-login {
   --wall-veil: #0b0c11;
   --wall-opacity: 0.42;
@@ -162,6 +165,9 @@
   20%, 60% { transform: translateX(-6px); }
   40%, 80% { transform: translateX(6px); }
 }
+} /* @layer pages */
+/* 输入框的基础样式和全局 input 规则按优先级比较（与分层前一致），放 base 层；需要压过全局样式的部分见文件末尾 */
+@layer base {
 .hoshi-login-field input {
   width: 100%;
   height: 48px;
@@ -175,6 +181,8 @@
   box-shadow: none;
   transition: background-color 0.2s, box-shadow 0.2s;
 }
+} /* @layer base */
+@layer pages {
 .hoshi-login-field input::placeholder {
   color: var(--login-muted);
 }
@@ -194,13 +202,20 @@
   width: 36px;
   height: 36px;
   padding: 0;
-  transform: translateY(-50%);
   color: var(--login-muted);
   background: transparent;
   border: 0;
   border-radius: 8px;
   box-shadow: none;
 }
+} /* @layer pages */
+/* 位移放 base 层：按下时全局按钮的 :active 位移照旧优先（与分层前一致） */
+@layer base {
+.hoshi-login-eye {
+  transform: translateY(-50%);
+}
+} /* @layer base */
+@layer pages {
 .hoshi-login-eye:hover:not(:disabled),
 .hoshi-login-eye[aria-pressed="true"] {
   color: var(--login-ink);
@@ -280,6 +295,10 @@
   border-radius: 999px;
   box-shadow: none;
 }
+/* 悬停底色沿用全局按钮的 --press：分层前靠 starlight.css 里更具体的 button:hover 得到，这里写明 */
+.hoshi-login-status button:hover:not(:disabled) {
+  background: var(--press);
+}
 .hoshi-session-notice {
   position: fixed;
   z-index: 40;
@@ -308,35 +327,35 @@
 /* 盖过全局输入框与按钮样式 */
 .hoshi-login .hoshi-login-field input,
 .hoshi-login .hoshi-login-field input:hover {
-  background: var(--login-field) !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: var(--login-field);
+  border: 0;
+  box-shadow: none;
 }
 .hoshi-login .hoshi-login-field input:focus {
-  background: var(--login-field-focus) !important;
-  box-shadow: 0 0 0 3px var(--login-ring) !important;
+  background: var(--login-field-focus);
+  box-shadow: 0 0 0 3px var(--login-ring);
 }
 .hoshi-login .hoshi-login-field input[aria-invalid="true"] {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--login-error) 70%, transparent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--login-error) 70%, transparent);
 }
 .hoshi-login .hoshi-login-eye,
 .hoshi-login .hoshi-login-eye:hover:not(:disabled) {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 .hoshi-login .hoshi-login-submit,
 .hoshi-login .hoshi-login-submit:hover:not(:disabled) {
-  background: var(--login-btn) !important;
-  color: var(--login-btn-ink) !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: var(--login-btn);
+  color: var(--login-btn-ink);
+  border: 0;
+  box-shadow: none;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .hoshi-login { --wall-opacity: 0.36; }
 }
 :root[data-theme="light"] .hoshi-login { --wall-opacity: 0.36; }
-.hoshi-login button { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.hoshi-login button { backdrop-filter: none; -webkit-backdrop-filter: none; }
 /* 海报墙整体同向匀速漂移：相邻列的错位固定，不会并排出现同一张 */
 .hoshi-wall-column,
 .hoshi-wall-column:nth-child(even) { animation: hoshi-wall-drift 140s linear infinite; }
@@ -465,3 +484,5 @@
   font-size: 30px;
   letter-spacing: 0.015em;
 }
+
+} /* @layer pages */
