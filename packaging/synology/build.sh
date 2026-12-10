@@ -36,6 +36,13 @@ target="${work}/target"
 spk="${work}/spk"
 mkdir -p "${target}/app/frontend" "${target}/ui/images" "${spk}/scripts" "${spk}/conf" "${spk}/WIZARD_UIFILES" "${out}"
 
+# 索引和海报走 Git LFS，没拉取时只有指针文件，打出来的套件会缺数据。
+if [ "$(head -c 15 "${repo}/backend/catalog/data/bangumi.sqlite3")" != "SQLite format 3" ] \
+    || grep -rlq "^version https://git-lfs.github.com/spec/v1" "${repo}/frontend/public/art"; then
+    echo "仓库里还有 Git LFS 指针文件：请安装 git-lfs 后运行 git lfs pull" >&2
+    exit 1
+fi
+
 echo "==> 构建前端"
 if [ "${SKIP_UI_BUILD:-}" != 1 ]; then
     [ -d "${repo}/frontend/node_modules" ] || npm --prefix "${repo}/frontend" ci --no-audit --no-fund

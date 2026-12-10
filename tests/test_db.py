@@ -292,3 +292,22 @@ def test_transfer_metadata_reads_both_transfer_databases(tmp_path):
         "t-live": {"id": "t-live", "title": "标题 live", "tier": "bd"},
         "t-demo": {"id": "t-demo", "title": "标题 demo", "tier": "bd"},
     }
+
+
+def test_bundled_archive_lfs_pointer_reads_as_unavailable(tmp_path, monkeypatch, caplog):
+    # 没装 git-lfs 就克隆时，索引文件只是一段 LFS 指针文本。
+    pointer = tmp_path / "bangumi.sqlite3"
+    pointer.write_text(
+        "version https://git-lfs.github.com/spec/v1\n"
+        "oid sha256:dc056c4a75197909c11368b22396782fe6dcd003b6ba37ccaee85b68c630e3b2\n"
+        "size 8159232\n"
+    )
+    monkeypatch.setattr(archive, "PATH", pointer)
+    with caplog.at_level("WARNING", logger=archive.__name__):
+        assert archive.year(2024) is None
+        assert archive.subject(1) is None
+    assert "git lfs pull" in caplog.text
+
+
+def test_bundled_archive_is_a_real_database_in_this_checkout():
+    assert archive._available(archive.PATH), "请安装 git-lfs 后运行 git lfs pull"

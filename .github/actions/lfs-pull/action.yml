@@ -1,0 +1,19 @@
+name: 拉取 Git LFS 文件（带缓存）
+description: >-
+  按 LFS 对象清单缓存 .git/lfs。清单不变时直接用缓存，不再消耗 GitHub 的 LFS 流量配额；
+  在 actions/checkout（不带 lfs: true）之后使用。
+runs:
+  using: composite
+  steps:
+    - name: 列出 LFS 对象
+      shell: bash
+      run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-assets-id
+    - name: 缓存 LFS 对象
+      uses: actions/cache@v6
+      with:
+        path: .git/lfs
+        key: lfs-${{ hashFiles('.lfs-assets-id') }}
+        restore-keys: lfs-
+    - name: 拉取并检出 LFS 文件
+      shell: bash
+      run: git lfs pull

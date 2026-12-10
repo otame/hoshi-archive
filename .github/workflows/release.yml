@@ -22,8 +22,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
+      - uses: ./.github/actions/lfs-pull
       # 镜像名必须小写，而仓库所有者可能带大写字母。
       - name: 计算镜像名
         id: image
