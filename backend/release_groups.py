@@ -49,7 +49,7 @@ def canonical_name(value):
 
 def preferred_name(value):
     """Normalize a known alias while preserving a user's custom release group."""
-    return _names.get(_spelling(value), value.strip()).casefold()
+    return canonical_name(value).casefold()
 
 
 def credited_groups(title):

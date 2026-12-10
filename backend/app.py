@@ -37,7 +37,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     schedule = scheduler.RefreshSchedule(library, mode)
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
-    upgrade_scanner = upgrade.UpgradeScanner(library, mode)
+    upgrade_scanner = upgrade.UpgradeScanner(library)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -111,10 +111,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         worker = library.health()
         sched = getattr(schedule, "health", lambda: "running")()
         poller_state = getattr(rss_poller, "health", lambda: "disabled")()
+        upgrade_state = upgrade_scanner.health()
         ok = (
             worker in {"running", "disabled"}
             and sched in {"running", "disabled"}
             and poller_state in {"running", "disabled"}
+            and upgrade_state in {"running", "disabled"}
         )
         return JSONResponse(
             {
@@ -123,6 +125,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
                 "worker": worker,
                 "scheduler": sched,
                 "rss_poller": poller_state,
+                "upgrade_scanner": upgrade_state,
             },
             200 if ok else 503,
         )
@@ -135,6 +138,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             library.health() in {"running", "disabled"}
             and sched in {"running", "disabled"}
             and poller_state in {"running", "disabled"}
+            and upgrade_scanner.health() in {"running", "disabled"}
         ):
             return {"status": "ok"}
         return JSONResponse({"status": "error"}, 503)

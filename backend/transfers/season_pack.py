@@ -55,7 +55,8 @@ def status(title, collection):
 def title_evidence(title, collection):
     """``status`` plus why: ``vague`` means the title says nothing about episodes at all
     (typical of "[Group] Title [1080p]" BD packs), as opposed to a title whose episode or
-    season labels are ambiguous."""
+    season labels are ambiguous; ``wider`` means the labelled episodes cover the season
+    but run past it ("[01-26]" for a 25-episode season)."""
     if not (collection.get("policy") or {}).get("season_pack"):
         return None, ""
     targets = collection["targets"]
@@ -82,7 +83,9 @@ def title_evidence(title, collection):
         if first == last:
             return "incompatible", "episodes"
         if all(first <= ep <= last for ep in episodes):
-            return "season", "episodes"
+            # 「wider」：范围盖住了这一季，但比这一季多（可能是同名的另一部或带了特典）。
+            exact = first == min(episodes) and last == max(episodes)
+            return "season", "episodes" if exact else "wider"
         # Some independent cours restart local numbering within their metadata season.
         if (
             collection.get("link_source")
@@ -96,11 +99,10 @@ def title_evidence(title, collection):
     if counts:
         if _single.search(_count.sub(" ", name)):
             return "incompatible", "episodes"
-        return (
-            ("season", "episodes")
-            if number(counts[1] or counts[2]) >= max(2, len(episodes))
-            else ("incompatible", "episodes")
-        )
+        total = number(counts[1] or counts[2])
+        if total < max(2, len(episodes)):
+            return "incompatible", "episodes"
+        return "season", "episodes" if total == len(episodes) else "wider"
     if _single.search(name):
         return "incompatible", "episodes"
     return ("season", "complete") if _complete.search(name) else ("review", "vague")

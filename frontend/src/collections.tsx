@@ -1244,9 +1244,11 @@ function UpgradeStrip({
     });
   return (
     <div className="upgrade-strip" role="group" aria-label="自动洗版">
-      <Pill tone={info.busy ? "info" : info.rule ? "ok" : "muted"}>自动洗版</Pill>
+      <Pill tone={info.attention ? "warn" : info.busy ? "info" : info.rule ? "ok" : "muted"}>
+        自动洗版
+      </Pill>
       <span className="upgrade-strip-text">{action.message || info.text}</span>
-      {!info.disabled && info.rule && !info.busy && (
+      {!info.disabled && (info.rule || info.state === "partial") && !info.busy && (
         <button
           className="textbtn"
           disabled={action.busy || info.state === "queued"}

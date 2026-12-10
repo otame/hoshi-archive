@@ -5,7 +5,8 @@
 - 发行包标题里必须有一段「就是这部作品的名字」，名字后面只能跟季号、集数范围和技术标记。
   「作品名 2」「作品名 外传」这类多出一截名字的一律不要。
 - 第二季及以后必须在标题里写明季号；没写季号的只当作第一季。
-- 标题里的年份和作品播出年份对不上的不要（同名重制版）。
+- 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
+- 标题写的集数比这一季多的不要；只有 OVA / SP 的包不要。
 - 只要 BDRip / BD Remux，不要原盘、WEB 和认不出类型的。
 """
 
@@ -43,8 +44,10 @@ _NEUTRAL = re.compile(
     rf"|\d{{1,3}}\s*[-–~～]\s*\d{{1,3}}"
     rf"|全\s*{NUMERAL}\s*[話话集回]|\b\d{{1,3}}\s+episodes\b"
     rf"|(?<!\d)(?:19|20)\d{{2}}(?!\d)"
-    rf"|(?<![a-z0-9])(?:tv|bd|dvd|sps?|ovas?|oads?|fin|end|batch|the\s+complete\s+series|"
+    rf"|(?<![a-z0-9])(?:tv|bd|dvd|fin|end|batch|the\s+complete\s+series|"
     rf"complete(?:\s+series)?|series)(?![a-z0-9])"
+    # 特典只能跟在正片后面（「TV + SP」）；单独写 OVA / SP 的是另一个包。
+    rf"|[+&＋]\s*(?:sps?|ovas?|oads?|specials?)(?![a-z0-9])"
     rf"|全集|合集|完结|完結|[tT][vV]全集",
     re.IGNORECASE,
 )
@@ -97,23 +100,29 @@ def wanted(config, tiers, groups):
     keys = group_keys(listed)
     if not tiers:
         return None, "还没有入库的集"
+
+    def rank(key):
+        """这一集的压制组在名单里排第几；不在名单里算最后。"""
+        ranks = [keys.index(g) for g in groups.get(key, ()) if g in keys]
+        return min(ranks) if ranks else len(keys)
+
     kinds = set(tiers.values())
     if "web" in kinds:
         mode = config.get("upgrade_web", "off")
         if mode == "off":
             return None, "「WEB 换成 BD」没有开启"
-        if mode == "groups":
-            if not listed:
-                return None, "还没有填写指定压制组"
-            return {"rule": "web", "accept": listed, "prefer": listed}, ""
-        return {"rule": "web", "accept": None, "prefer": listed}, ""
+        if mode == "groups" and not listed:
+            return None, "还没有填写指定压制组"
+        accept = listed if mode == "groups" else None
+        # 已经有几集是名单里的 BD：新的整季包会把它们一起换掉，不能换成更靠后的组。
+        best = min((rank(k) for k, tier in tiers.items() if tier == "bd"), default=len(keys))
+        if best < len(keys):
+            accept = listed[: best + 1]
+        return {"rule": "web", "accept": accept, "prefer": listed}, ""
     if kinds == {"bd"}:
         if not config.get("upgrade_bd") or not listed:
             return None, "「BD 换成指定压制组」没有开启"
-        worst = 0
-        for key in tiers:
-            ranks = [keys.index(g) for g in groups.get(key, ()) if g in keys]
-            worst = max(worst, min(ranks) if ranks else len(keys))
+        worst = max(rank(key) for key in tiers)
         if worst == 0:
             return None, f"已经是首选压制组 {listed[0]}"
         return {"rule": "group", "accept": listed[:worst], "prefer": listed[:worst]}, ""
@@ -218,23 +227,61 @@ def _air_years(collection):
     return years
 
 
+def _title_years(title, collection):
+    text = _RESOLUTION.sub(" ", unicodedata.normalize("NFKC", str(title or "")))
+    # 作品名里自带的数字（如「机甲 2087」）不是年份。
+    text = mask_titles(text, titles_of(collection.get("work") or {}))
+    return {int(y) for y in _YEAR.findall(text)}
+
+
 def year_conflicts(title, collection):
     """标题里写了年份，但和这一季的播出年份对不上（多半是同名的另一部）。"""
     aired = _air_years(collection)
-    if not aired:
-        return False
-    text = _RESOLUTION.sub(" ", unicodedata.normalize("NFKC", str(title or "")))
-    # 作品名里自带的数字（如「魔王 2099」）不是年份。
-    text = mask_titles(text, titles_of(collection.get("work") or {}))
-    found = {int(y) for y in _YEAR.findall(text)}
-    if not found:
+    found = _title_years(title, collection)
+    if not aired or not found:
         return False
     low, high = min(aired) - 1, max(aired) + 3
     return not any(low <= year <= high for year in found)
 
 
-def reject_reason(item, collection, *, accept=None, config=None, skip=()):
-    """这个搜索结果不能用来自动洗版的原因；可以用时返回 ``None``。"""
+def _name_key(name):
+    return "".join(_words(name)).casefold()
+
+
+def namesake(work, other):
+    """``other`` 是不是和 ``work`` 同名的另一部作品（重制版、同名旧作）。"""
+    if str(other.get("source_id")) == str(work.get("source_id")):
+        return False
+    mine = {key for key in map(_name_key, titles_of(work)) if len(key) >= 2}
+    return bool(mine.intersection(map(_name_key, titles_of(other))))
+
+
+def _runs_past_season(title, season, size):
+    """标题写的集数比这一季实际的集数多。不知道这一季有几集时，按片单里的集算。"""
+    if not size:
+        return True
+    whole = {
+        "policy": {"season_pack": True},
+        "targets": [{"season": season, "episode": i} for i in range(1, size + 1)],
+    }
+    return season_pack.title_evidence(title, whole)[1] == "wider"
+
+
+def reject_reason(
+    item,
+    collection,
+    *,
+    accept=None,
+    config=None,
+    skip=(),
+    require_year=False,
+    season_size=None,
+):
+    """这个搜索结果不能用来自动洗版的原因；可以用时返回 ``None``。
+
+    ``require_year``：元数据里有同名的另一部作品，标题必须写明年份才能分清。
+    ``season_size``：这一季实际有几集（片单可能只选了其中几集）。
+    """
     config = config or {}
     title = item.get("title") or ""
     work = collection.get("work") or {}
@@ -258,12 +305,14 @@ def reject_reason(item, collection, *, accept=None, config=None, skip=()):
         return str(exc)
     if season is None:
         cause = season_pack.title_evidence(title, _ANY_SERIES)[1]
-        if seasons_in(name) or cause in {"episodes", "ambiguous"}:
+        if seasons_in(name) or cause in {"episodes", "wider", "ambiguous"}:
             return "标题像是剧集而不是电影"
     else:
         disposition, cause = season_pack.title_evidence(title, collection)
         if disposition == "incompatible":
             return "没有覆盖整季"
+        if cause == "wider" and _runs_past_season(title, season, season_size):
+            return "标题里的集数比这一季多"
         if disposition == "review" and cause != "vague":
             return "标题里的季或集数需要人工核对"
         advertised = seasons_in(name)
@@ -275,6 +324,8 @@ def reject_reason(item, collection, *, accept=None, config=None, skip=()):
         return "标题和作品名对不上"
     if year_conflicts(title, collection):
         return "标题里的年份和播出年份对不上"
+    if require_year and not _title_years(title, collection):
+        return "有同名作品，标题里没写年份"
     if accept is not None:
         allowed = set(group_keys(accept))
         if not allowed.intersection(preferred_name(g) for g in item.get("groups") or []):
@@ -282,7 +333,17 @@ def reject_reason(item, collection, *, accept=None, config=None, skip=()):
     return None
 
 
-def pick(items, collection, *, accept=None, prefer=(), config=None, skip=()):
+def pick(
+    items,
+    collection,
+    *,
+    accept=None,
+    prefer=(),
+    config=None,
+    skip=(),
+    require_year=False,
+    season_size=None,
+):
     """可以自动下载的候选，最合适的排最前。"""
     config = config or {}
     order = group_keys(prefer or [])
@@ -313,6 +374,15 @@ def pick(items, collection, *, accept=None, prefer=(), config=None, skip=()):
     found = [
         item
         for item in items
-        if reject_reason(item, collection, accept=accept, config=config, skip=skip) is None
+        if reject_reason(
+            item,
+            collection,
+            accept=accept,
+            config=config,
+            skip=skip,
+            require_year=require_year,
+            season_size=season_size,
+        )
+        is None
     ]
     return sorted(found, key=rank)

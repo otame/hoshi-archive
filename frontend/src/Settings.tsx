@@ -263,7 +263,8 @@ function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean 
             (queued
               ? "已排队，后台每分钟检查一部"
               : data
-                ? `${data.waiting} 部在等新版本 · ${data.downloading} 部正在下载`
+                ? `${data.waiting} 部在等新版本 · ${data.downloading} 部正在下载` +
+                  (data.attention ? ` · ${data.attention} 部等你处理` : "")
                 : "")}
         </span>
       </div>

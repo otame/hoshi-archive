@@ -16,7 +16,7 @@ def overview(request: Request):
     """设置页用：洗版开没开，有多少张片单在等、在下。"""
     library = request.app.state.library
     scanner = _scanner(request)
-    config = scanner._config()
+    config = scanner.config()
     on = rules.enabled(config)
     items = []
     if on:
@@ -26,7 +26,7 @@ def overview(request: Request):
         for row in rows:
             collection = library.from_row(row)
             info = scanner.describe(collection, config)
-            if info["rule"] or info["busy"] or info["state"] in {"submitted", "done", "error"}:
+            if info["rule"] or info["busy"] or info["state"] in {"submitted", "done", "error", "partial"}:
                 items.append(
                     {
                         "collection_id": collection["id"],
@@ -38,7 +38,11 @@ def overview(request: Request):
         "enabled": on,
         "groups": rules.parse_groups(config.get("upgrade_groups")),
         "waiting": sum(1 for i in items if i["rule"] and not i["busy"]),
-        "downloading": sum(1 for i in items if i["busy"]),
+        # 只算洗版自己提交的下载；手动开始的下载不算在这里。
+        "downloading": sum(
+            1 for i in items if i["state"] == "submitted" and i["busy"] and not i["attention"]
+        ),
+        "attention": sum(1 for i in items if i["attention"]),
         "items": items,
     }
 
@@ -46,7 +50,7 @@ def overview(request: Request):
 @router.post("/upgrade/scan", status_code=202)
 def scan_all(request: Request):
     scanner = _scanner(request)
-    if not rules.enabled(scanner._config()):
+    if not rules.enabled(scanner.config()):
         raise HTTPException(409, "请先在「设置 → 片源偏好」开启自动洗版")
     scanner.request()
     return {"queued": True}
@@ -65,7 +69,7 @@ def configure(cid: str, request: Request, body: dict = Body(...)):
 @router.post("/collections/{cid}/upgrade/check", status_code=202)
 def check_now(cid: str, request: Request):
     scanner = _scanner(request)
-    if not rules.enabled(scanner._config()):
+    if not rules.enabled(scanner.config()):
         raise HTTPException(409, "请先在「设置 → 片源偏好」开启自动洗版")
     scanner.request(cid)
     return scanner.describe(request.app.state.library.collection(cid))
