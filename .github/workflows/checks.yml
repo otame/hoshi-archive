@@ -114,14 +114,12 @@ jobs:
         run: npm run test:e2e -- --reporter=list,github,html
       # 设置 ANIMEBD_ACCEPTANCE_CHROME 的 pytest 用例要真实 Chromium 加已构建的 frontend/dist，
       # 只有这个作业同时具备。端到端测试失败时照样跑，一次看全两边的结果。
-      # tests/test_acceptance_browser.py 的断言落后于现在的首页（“暂无封面”会匹配到多处），
-      # 修好之后再加进来。
       - name: Python 真实浏览器验收
         if: ${{ !cancelled() && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
         run: |
           ANIMEBD_ACCEPTANCE_CHROME="$(node -p "require('playwright-core').chromium.executablePath()")"
           export ANIMEBD_ACCEPTANCE_CHROME
-          cd .. && python -m pytest -q tests/test_browser_sessions.py
+          cd .. && python -m pytest -q tests/test_acceptance_browser.py tests/test_browser_sessions.py
       - name: 上传 Playwright 报告与追踪
         if: failure()
         uses: actions/upload-artifact@v7
