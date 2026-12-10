@@ -6,6 +6,7 @@ import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
 import PlexStatus from "./PlexStatus";
 import AccountSettings from "./AccountSettings";
 import NamingSettings from "./NamingSettings";
+import { usePollTick } from "./polling";
 
 type Mapping = { remote: string; local: string };
 type FieldSpec = {
@@ -226,14 +227,10 @@ function SiteCheck({ draft, disabled }: { draft: Data; disabled: boolean }) {
 // 自动洗版的现状：有几部在等新版本、几部正在下。读的是已保存的设置。
 function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
   const [tick, setTick] = useState(0);
-  const { data } = useLoad("/upgrade", tick);
+  const poll = usePollTick(5000, { enabled });
+  const { data } = useLoad("/upgrade", tick + poll);
   const action = useAction();
   const [queued, setQueued] = useState(false);
-  useEffect(() => {
-    if (!enabled) return;
-    const timer = setInterval(() => setTick((n) => n + 1), 5000);
-    return () => clearInterval(timer);
-  }, [enabled]);
   useEffect(() => {
     if (!queued) return;
     const timer = setTimeout(() => setQueued(false), 6000);

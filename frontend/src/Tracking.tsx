@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   api,
   Cover,
@@ -15,6 +15,7 @@ import {
 } from "./ui";
 import { CollectionCard, groupOf, isActiveTracking } from "./collections";
 import { isDone, readyCount, stageSummary, watchText } from "./readiness";
+import { usePollTick } from "./polling";
 import "./collections.css";
 import "./tracking.css";
 
@@ -95,13 +96,10 @@ export default function Tracking() {
   const action = useAction();
   const refresh = () => setTick((n) => n + 1);
 
-  useEffect(() => {
-    const timer = window.setInterval(refresh, 4000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const poll = usePollTick(4000);
 
-  const { data, error, loading } = useLoad("/tracking/dashboard", tick);
-  const library = useLoad("/collections", tick);
+  const { data, error, loading } = useLoad("/tracking/dashboard", tick + poll);
+  const library = useLoad("/collections", tick + poll);
   const collections: Data[] = library.data?.items || [];
   const byId = new Map<string, Data>(collections.map((c) => [c.id, c]));
   const schedule: Data[] = data?.schedule || [];

@@ -23,6 +23,7 @@ import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import { useTitleArt } from "./artwork";
 import { isDone, ReadyMeter } from "./readiness";
+import { usePollTick } from "./polling";
 import "./collections.css";
 
 const stages = [
@@ -607,11 +608,8 @@ export function Collections() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
-  useEffect(() => {
-    const t = setInterval(() => T((v) => v + 1), 3500);
-    return () => clearInterval(t);
-  }, []);
-  const { data, error } = useLoad("/collections", tick);
+  const poll = usePollTick(3500);
+  const { data, error } = useLoad("/collections", tick + poll);
   const everything: Data[] = data?.items || [];
   const all = everything.filter(isDone);
   const pending = everything.length - all.length;
@@ -1276,11 +1274,8 @@ export function Collection({ id }: { id: string }) {
   const [rel, R] = useState(""),
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
-  useEffect(() => {
-    const t = setInterval(() => T((x) => x + 1), 2500);
-    return () => clearInterval(t);
-  }, [id]);
-  const { data: c, error } = useLoad("/collections/" + id, tick);
+  const poll = usePollTick(2500, { restartOn: id });
+  const { data: c, error } = useLoad("/collections/" + id, tick + poll);
   const action = useAction(),
     change = () => T((v) => v + 1);
   const issueAction = async (payload: Data) => {

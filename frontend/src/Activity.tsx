@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Data, Empty, Frame, Icon, Notice, useLoad } from "./ui";
 import { IconName } from "./icons";
+import { usePollTick } from "./polling";
 import "./activity.css";
 
 const formatTime = new Intl.DateTimeFormat("zh-CN", {
@@ -62,15 +63,11 @@ export default function Activity() {
   const [tick, refresh] = useState(0);
   const [filter, setFilter] = useState<Filter>("all");
   const before = cursors[cursors.length - 1];
+  const poll = usePollTick(5000, { enabled: !before });
   const { data, error, loading } = useLoad(
     "/activity" + (before ? "?before=" + before : ""),
-    tick,
+    tick + poll,
   );
-  useEffect(() => {
-    if (before) return;
-    const timer = window.setInterval(() => refresh((n) => n + 1), 5000);
-    return () => window.clearInterval(timer);
-  }, [before]);
   const all: Data[] = data?.items || [];
   const items = all.filter((entry) => matches(entry, filter));
   const chosen = [...KINDS, ATTENTION].find((kind) => kind.key === filter)!;

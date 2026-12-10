@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, Data, Notice, useAction } from "./ui";
 import { invalidateWallPages } from "./Wall";
+import { pollTimeout } from "./polling";
 
 function formatted(seconds: number) {
   return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });
@@ -13,7 +14,7 @@ export default function CatalogRefresh() {
   const action = useAction();
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let stop = () => {};
     async function read() {
       try {
         const current = await api(
@@ -27,18 +28,18 @@ export default function CatalogRefresh() {
         setError("");
         if (current.status === "running" || current.last_success)
           invalidateWallPages();
-        timer = setTimeout(read, current.status === "running" ? 1200 : 15000);
+        stop = pollTimeout(read, current.status === "running" ? 1200 : 15000);
       } catch (e) {
         if (!controller.signal.aborted) {
           setError((e as Error).message);
-          timer = setTimeout(read, 10000);
+          stop = pollTimeout(read, 10000);
         }
       }
     }
     read();
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      stop();
     };
   }, [status?.started]);
   const busy = status?.status === "running";

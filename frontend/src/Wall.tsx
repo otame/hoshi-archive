@@ -21,6 +21,7 @@ import {
 } from "./ui";
 import "./wall.css";
 import { flushSync } from "react-dom";
+import { pollTimeout } from "./polling";
 
 const types: Record<string, string> = {
   TV: "TV",
@@ -137,7 +138,7 @@ function useWallPage(path: string) {
   useEffect(() => {
     if (!path) return;
     let alive = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let stop = () => {};
     const forced = forceNext.current;
     forceNext.current = false;
     const saved = forced ? undefined : pages.get(path);
@@ -166,7 +167,7 @@ function useWallPage(path: string) {
         if (!alive) return;
         choose({ path, data });
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
-          timer = setTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
+          stop = pollTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
       } catch (error) {
         if (alive && gen === cacheGen)
           choose({ path, error: (error as Error).message });
@@ -184,7 +185,7 @@ function useWallPage(path: string) {
     );
     return () => {
       alive = false;
-      clearTimeout(timer);
+      stop();
     };
   }, [path, attempt, cacheEpoch]);
   return {

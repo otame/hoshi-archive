@@ -16,6 +16,7 @@ import {
   useAction,
 } from "./ui";
 import "./releases.css";
+import { pollTimeout } from "./polling";
 
 const sourceNames: Record<string, string> = {
   nyaa: "Nyaa",
@@ -150,7 +151,7 @@ export default function Releases({
       pollFailures.current > 0
         ? Math.min(5000, 1200 * pollFailures.current)
         : 900;
-    const timer = setTimeout(
+    const stop = pollTimeout(
       () =>
         api("/searches/" + result.id)
           .then((r) => {
@@ -175,7 +176,7 @@ export default function Releases({
     );
     return () => {
       active = false;
-      clearTimeout(timer);
+      stop();
     };
   }, [result, pollAttempt]);
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, Notice, PlexSection, useAction, useLoad } from "./ui";
+import { pollTimeout, usePollTick } from "./polling";
 
 // 浏览器只在 HTTPS 或 localhost 下提供 navigator.clipboard；局域网里用 http://NAS地址 打开时
 // 它不存在，所以退回到选中输入框再执行复制。
@@ -42,15 +43,10 @@ export default function PlexStatus({
   const action = useAction();
   useEffect(() => {
     if (!data?.syncing) return;
-    const timer = setTimeout(() => refresh(n => n + 1), 1200);
-    return () => clearTimeout(timer);
+    return pollTimeout(() => refresh(n => n + 1), 1200);
   }, [data]);
   // 填好 Webhook 后回到这里，不用刷新就能看到「最近一次通知」，确认它确实接通了。
-  const [beat, setBeat] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setBeat(n => n + 1), 5000);
-    return () => clearInterval(timer);
-  }, []);
+  const beat = usePollTick(5000);
   const hook = useLoad("/plex/webhook", tick + revision + beat);
   const [copied, setCopied] = useState(false);
   if (!data || data.state === "unconfigured") return <Notice tone="error">{error}</Notice>;

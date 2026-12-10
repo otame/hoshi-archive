@@ -14,6 +14,7 @@ import { StarTrails } from "./StarTrails";
 import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
+import { usePollTick } from "./polling";
 import "./quiet.css";
 // Last, so the palette and finishing touches apply on top of every page stylesheet.
 import "./starlight.css";
@@ -171,13 +172,12 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     const refreshBadges = () => setBadgeTick((n) => n + 1);
     window.addEventListener("hoshi:settings-changed", refresh);
     window.addEventListener("hoshi:tracking-changed", refreshBadges);
-    const timer = window.setInterval(refreshBadges, 12000);
     return () => {
       window.removeEventListener("hoshi:settings-changed", refresh);
       window.removeEventListener("hoshi:tracking-changed", refreshBadges);
-      window.clearInterval(timer);
     };
   }, []);
+  const badgePoll = usePollTick(12000);
   useEffect(() => {
     setBadgeTick((n) => n + 1);
   }, [path]);
@@ -186,7 +186,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     error: settingsError,
     loading: settingsLoading,
   } = useLoad("/settings", settingsTick);
-  const { data: navBadges } = useLoad("/tracking/badges", badgeTick);
+  const { data: navBadges } = useLoad("/tracking/badges", badgeTick + badgePoll);
   // 作品详情页自己知道它属于「订阅」还是「片库」。
   const [shelf, setShelf] = useState("");
   useEffect(() => {
