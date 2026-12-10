@@ -38,6 +38,9 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
     upgrade_scanner = upgrade.UpgradeScanner(library)
+    from . import bangumi
+
+    bangumi_worker = bangumi.BangumiWorker(library)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -46,9 +49,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             schedule.start()
             rss_poller.start()
             upgrade_scanner.start()
+            bangumi_worker.start()
         try:
             yield
         finally:
+            bangumi_worker.close()
             upgrade_scanner.close()
             rss_poller.close()
             schedule.close()
@@ -65,6 +70,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.catalog_schedule = schedule
     app.state.rss_poller = rss_poller
     app.state.upgrade_scanner = upgrade_scanner
+    app.state.bangumi = bangumi_worker
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -82,6 +88,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from . import plex, readiness
 
     app.include_router(plex.router, prefix="/api")
+    app.include_router(bangumi.router, prefix="/api")
 
     @app.get("/api/auth/wallpapers")
     def login_wallpapers():
@@ -153,6 +160,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         if any(key.startswith("upgrade_") for key in body):
             # 洗版规则变了：所有片单尽快按新规则重新判断。
             upgrade_scanner.request()
+        if any(key.startswith("bangumi_") for key in body):
+            bangumi_worker.request()
         plex_resync_keys = {
             "plex_url",
             "plex_token",
@@ -234,6 +243,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         config["probe_timeout"] = 8
         if service == "plex":
             return plex.test_connection(config)
+        if service == "bangumi":
+            return bangumi.test_connection(config)
         if service == "proxy":
             try:
                 # Exercise the chosen proxy even when the user selected TMDB alone.

@@ -1413,6 +1413,7 @@ _CARD_FIELDS = (
     "library_source_count",
     "archive_badge",
     "weekday",
+    "bangumi",
 )
 
 
@@ -1461,6 +1462,7 @@ def listed(
     page=1,
     downloaded="all",
     source_tier="all",
+    bangumi="all",
     activity=None,
     library=None,
 ):
@@ -1568,6 +1570,9 @@ def listed(
         filtered = [
             card for card in filtered if _matches_source_tier(card, source_tier)
         ]
+    from ..bangumi import mark_cards
+
+    filtered = mark_cards(root, config, filtered, bangumi)
 
     key = _sort_key(sort)
     filtered.sort(key=key)
@@ -1592,6 +1597,7 @@ def listed(
                 version,
                 downloaded,
                 source_tier,
+                bangumi,
                 plex_status.get("updated")
                 if (downloaded != "all" or source_tier != "all")
                 else None,
@@ -1599,6 +1605,11 @@ def listed(
                 if (source_tier != "all" and isinstance(config, dict))
                 else None,
                 local_tier_digest,
+                hashlib.sha256(
+                    compact(sorted(c["subject_id"] for c in filtered)).encode()
+                ).hexdigest()[:16]
+                if bangumi != "all"
+                else None,
             ]
         ).encode()
     ).hexdigest()
@@ -1634,6 +1645,7 @@ def listed(
         snapshot=version,
         status=status,
         plex=plex_status,
+        bangumi_linked=bool(str(config.get("bangumi_token") or "").strip()),
         updated_at=datetime.fromtimestamp(archive["updated"], timezone.utc).isoformat()
         if archive
         else None,
@@ -1770,6 +1782,7 @@ def airing(
     weekday=None,
     downloaded="all",
     source_tier="all",
+    bangumi="all",
     force=False,
     activity=None,
     library=None,
@@ -1831,6 +1844,9 @@ def airing(
         filtered = [
             card for card in filtered if _matches_source_tier(card, source_tier)
         ]
+    from ..bangumi import mark_cards
+
+    filtered = mark_cards(root, config, filtered, bangumi)
     filtered.sort(key=_sort_key(sort))
     total_pages = (len(filtered) + limit - 1) // limit
     page_number = min(page, max(1, total_pages))
@@ -1846,6 +1862,7 @@ def airing(
         snapshot=None,
         status="ready",
         plex=plex_status,
+        bangumi_linked=bool(str(config.get("bangumi_token") or "").strip()),
         updated_at=datetime.fromtimestamp(fetched, timezone.utc).isoformat(),
         syncing=False,
         message="",

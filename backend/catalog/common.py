@@ -64,7 +64,14 @@ def numeric_id(value):
 
 
 def read_url(
-    url, *, headers=None, data=None, limit=16 * 1024 * 1024, timeout=15, config=None
+    url,
+    *,
+    headers=None,
+    data=None,
+    limit=16 * 1024 * 1024,
+    timeout=15,
+    config=None,
+    method=None,
 ):
     base_headers = {
         "User-Agent": "AnimeBD/1.0 (personal Blu-ray catalog)",
@@ -76,6 +83,7 @@ def read_url(
         url,
         data=json.dumps(data).encode() if data is not None else None,
         headers={**base_headers, **(headers or {})},
+        method=method,
     )
     open_request = urlopen
     routing = config or {}
