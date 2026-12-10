@@ -39,7 +39,8 @@ _MASKED_QUERY_KEYS = frozenset(
     {"token", "apikey", "api_key", "key", "passkey", "auth", "secret"}
 )
 
-BOOL_FIELDS = {"rss_v2_enabled"}
+BOOL_FIELDS = {"rss_v2_enabled", "upgrade_bd"}
+UPGRADE_WEB_MODES = {"off", "any", "groups"}
 LIST_FIELDS = {"path_mappings", "proxy_services"}
 DICT_FIELDS = {"plex_section_tiers"}
 NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS | DICT_FIELDS
@@ -302,6 +303,12 @@ def defaults(folder: Path, mode: str):
         rss_global_exclude="720p|合集|BIG5|招募",
         rss_default_category="",
         rss_v2_enabled=False,
+        # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
+        # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
+        # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。
+        upgrade_web="off",
+        upgrade_bd=False,
+        upgrade_groups="",
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
     for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
@@ -425,6 +432,16 @@ def validated(config, patch):
         "release_resolution"
     ] not in {"", "2160p", "1080p", "720p", "480p"}:
         raise HTTPException(422, "片源类型或分辨率偏好无效")
+    if value["upgrade_web"] not in UPGRADE_WEB_MODES:
+        raise HTTPException(422, "WEB 洗版方式无效")
+    from .upgrade.rules import parse_groups
+
+    wanted_groups = parse_groups(value["upgrade_groups"])
+    if len(wanted_groups) > 20 or any(len(name) > 64 for name in wanted_groups):
+        raise HTTPException(422, "指定压制组最多 20 个，每个组名不超过 64 字")
+    value["upgrade_groups"] = ", ".join(wanted_groups)
+    if not wanted_groups and (value["upgrade_web"] == "groups" or value["upgrade_bd"]):
+        raise HTTPException(422, "请先填写洗版要换成的指定压制组")
     value["tv_episode_template"] = value["tv_episode_template"].strip()
     if "tv_folder_format" in patch or "tv_episode_template" in patch:
         library_naming_examples(value)

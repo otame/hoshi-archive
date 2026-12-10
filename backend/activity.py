@@ -45,6 +45,7 @@ LABELS = {
     "tracking_v2": "洗集修订更新",
     "tracking_completed": "追番完结停订",
     "tracking_error": "订阅拉取异常",
+    "upgrade_hit": "洗版命中新版本",
 }
 
 # 日志页按类别配色和筛选；没列出的动作归入「系统」
@@ -55,7 +56,7 @@ CATEGORIES = {
     },
     "download": {
         "created", "cancelled", "paused", "active", "deleted",
-        "transfer", "retry", "reconcile", "issue",
+        "transfer", "retry", "reconcile", "issue", "upgrade_hit",
     },
     "subtitle": {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",

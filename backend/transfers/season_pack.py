@@ -49,8 +49,15 @@ _complete = re.compile(
 
 def status(title, collection):
     """Classify a title as covering the season, requiring review, or incompatible."""
+    return title_evidence(title, collection)[0]
+
+
+def title_evidence(title, collection):
+    """``status`` plus why: ``vague`` means the title says nothing about episodes at all
+    (typical of "[Group] Title [1080p]" BD packs), as opposed to a title whose episode or
+    season labels are ambiguous."""
     if not (collection.get("policy") or {}).get("season_pack"):
-        return None
+        return None, ""
     targets = collection["targets"]
     episodes = {t["episode"] for t in targets}
     seasons = {t["season"] for t in targets}
@@ -58,7 +65,7 @@ def status(title, collection):
     advertised = seasons_in(name)
     name = _season_range.sub(" ", name)
     if advertised and not seasons.intersection(advertised):
-        return "incompatible"
+        return "incompatible", "season"
     # Exclude dates, bit depths and resolutions from episode labels.
     name = re.sub(
         r"(?<!\d)\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)|\b(?:8|10|12)[- ]bit\b|\[(?:480|720|1080|2160)\]",
@@ -69,13 +76,13 @@ def status(title, collection):
     name = _volumes.sub(" ", name)
     spans = [(int(a), int(b)) for a, b in _range.findall(name) if int(a) <= int(b)]
     if len(spans) > 1 or len(advertised) > 1:
-        return "review"
+        return "review", "ambiguous"
     if spans:
         first, last = spans[0]
         if first == last:
-            return "incompatible"
+            return "incompatible", "episodes"
         if all(first <= ep <= last for ep in episodes):
-            return "season"
+            return "season", "episodes"
         # Some independent cours restart local numbering within their metadata season.
         if (
             collection.get("link_source")
@@ -83,20 +90,20 @@ def status(title, collection):
             and first == 1
             and last >= len(episodes)
         ):
-            return "review"
-        return "incompatible"
+            return "review", "ambiguous"
+        return "incompatible", "episodes"
     counts = _count.search(name)
     if counts:
         if _single.search(_count.sub(" ", name)):
-            return "incompatible"
+            return "incompatible", "episodes"
         return (
-            "season"
+            ("season", "episodes")
             if number(counts[1] or counts[2]) >= max(2, len(episodes))
-            else "incompatible"
+            else ("incompatible", "episodes")
         )
     if _single.search(name):
-        return "incompatible"
-    return "season" if _complete.search(name) else "review"
+        return "incompatible", "episodes"
+    return ("season", "complete") if _complete.search(name) else ("review", "vague")
 
 
 def require(title, collection):

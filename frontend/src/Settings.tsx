@@ -26,7 +26,7 @@ const SECTIONS: {
   { key: "media", name: "媒体服务器", about: "连接 Plex 以同步片库与已入库标记", icon: "play" },
   { key: "proxy", name: "网络代理", about: "为外部元数据与站点请求配置代理", icon: "globe" },
   { key: "tracking", name: "新番追更", about: "Mikan 镜像、全局排除、追番分类与受限 v2 洗集开关", icon: "rss" },
-  { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向", icon: "settings" },
+  { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向，以及自动洗版", icon: "settings" },
   { key: "paths", name: "目录与入库", about: "容器挂载路径、整理命名与下载器路径映射", icon: "box" },
   { key: "catalog", name: "海报墙更新", about: "Bangumi 年度目录定时同步计划", icon: "refresh" },
   { key: "account", name: "账户管理", about: "管理员登录密码与访问控制", icon: "user", divider: true },
@@ -215,6 +215,64 @@ function SiteCheck({ draft, disabled }: { draft: Data; disabled: boolean }) {
                 {i.route}
                 {i.ms > 0 ? ` · ${(i.ms / 1000).toFixed(1)} 秒` : ""}
               </small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+// 自动洗版的现状：有几部在等新版本、几部正在下。读的是已保存的设置。
+function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
+  const [tick, setTick] = useState(0);
+  const { data } = useLoad("/upgrade", tick);
+  const action = useAction();
+  const [queued, setQueued] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => setTick((n) => n + 1), 5000);
+    return () => clearInterval(timer);
+  }, [enabled]);
+  useEffect(() => {
+    if (!queued) return;
+    const timer = setTimeout(() => setQueued(false), 6000);
+    return () => clearTimeout(timer);
+  }, [queued]);
+  if (!enabled) return null;
+  const items: Data[] = data?.items ?? [];
+  return (
+    <div className="upgrade-overview">
+      <div className="settings-test">
+        <button
+          type="button"
+          disabled={action.busy || dirty}
+          title={dirty ? "先保存更改" : undefined}
+          onClick={() =>
+            action.run(async () => {
+              await api("/upgrade/scan", "POST");
+              setQueued(true);
+              setTick((n) => n + 1);
+            })
+          }
+        >
+          立即扫描全部片单
+        </button>
+        <span role="status" className={action.message ? "probe-failed" : "probe-ok"}>
+          {action.message ||
+            (queued
+              ? "已排队，后台每分钟检查一部"
+              : data
+                ? `${data.waiting} 部在等新版本 · ${data.downloading} 部正在下载`
+                : "")}
+        </span>
+      </div>
+      {items.length > 0 && (
+        <ul className="upgrade-list" aria-label="洗版中的片单">
+          {items.slice(0, 30).map((i) => (
+            <li key={i.collection_id}>
+              <a href={"#/collections/" + i.collection_id}>{i.title}</a>
+              <span>{i.text}</span>
             </li>
           ))}
         </ul>
@@ -786,6 +844,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
             </>
           )}
           {tab === "片源偏好" && (
+            <>
             <section className="panel settings-panel">
               <header className="settings-head">
                 <div>
@@ -841,6 +900,103 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                 </div>
               </div>
             </section>
+            <section className="panel settings-panel">
+              <header className="settings-head">
+                <div>
+                  <h2>自动洗版</h2>
+                  <small>
+                    后台每天给已入库的片单搜一次 Nyaa 和动漫花园，找到更好的 BD 整季包就自动下载。新版本入库后才删除旧文件；还在追更的番等完结后再洗。
+                  </small>
+                </div>
+                <Pill
+                  tone={
+                    saved.upgrade_web !== "off" || saved.upgrade_bd ? "ok" : "muted"
+                  }
+                >
+                  {saved.upgrade_web !== "off" || saved.upgrade_bd ? "已开启" : "未开启"}
+                </Pill>
+              </header>
+              <div className="settings-fields">
+                <div className="settings-field">
+                  <label htmlFor="setting-upgrade_web">WEB 换成 BD</label>
+                  <div className="settings-entry">
+                    <select
+                      id="setting-upgrade_web"
+                      value={value("upgrade_web") || "off"}
+                      onChange={(e) => edit("upgrade_web", e.target.value)}
+                    >
+                      <option value="off">不换</option>
+                      <option value="any">扫到 BD 就换（任意压制组）</option>
+                      <option value="groups">只换成指定压制组的 BD</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="settings-field settings-field-check">
+                  <label className="settings-check-row" htmlFor="setting-upgrade_bd">
+                    <input
+                      id="setting-upgrade_bd"
+                      type="checkbox"
+                      checked={boolValue("upgrade_bd")}
+                      onChange={(e) => edit("upgrade_bd", e.target.checked)}
+                    />
+                    <span>
+                      <strong>BD 换成指定压制组</strong>
+                      <small>
+                        已入库的 BD 不是指定压制组、或者排在名单靠后时，扫到排名更靠前的组就换过去。
+                      </small>
+                    </span>
+                  </label>
+                </div>
+                <div className="settings-field settings-field-top">
+                  <label htmlFor="setting-upgrade_groups">指定压制组</label>
+                  <div className="upgrade-groups">
+                    <div className="settings-entry">
+                      <input
+                        id="setting-upgrade_groups"
+                        aria-label="指定压制组"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={value("upgrade_groups")}
+                        onChange={(e) => edit("upgrade_groups", e.target.value)}
+                        placeholder="例如 VCB-Studio, Moozzi2（逗号分隔，越靠前越优先）"
+                      />
+                    </div>
+                    <div className="upgrade-group-picks" aria-label="常见压制组">
+                      {(saved.supported_release_groups ?? [])
+                        .filter(
+                          (name: string) =>
+                            !String(value("upgrade_groups"))
+                              .split(/[,，、;；]/)
+                              .some((g) => g.trim().toLowerCase() === name.toLowerCase()),
+                        )
+                        .slice(0, 10)
+                        .map((name: string) => (
+                          <button
+                            type="button"
+                            key={name}
+                            className="textbtn"
+                            onClick={() =>
+                              edit(
+                                "upgrade_groups",
+                                [String(value("upgrade_groups")).trim().replace(/[,，、;；]\s*$/, ""), name]
+                                  .filter(Boolean)
+                                  .join(", "),
+                              )
+                            }
+                          >
+                            + {name}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <UpgradeOverview
+                enabled={saved.upgrade_web !== "off" || Boolean(saved.upgrade_bd)}
+                dirty={dirty}
+              />
+            </section>
+            </>
           )}
           {tab === "目录与入库" && (
             <>
