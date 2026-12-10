@@ -298,6 +298,9 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 - 运行状态默认保存在 `.state/showcase`（演示）、`.state/demo`（虚构条目库）或 `.state/live`，启动时自动执行迁移。每个文件夹里有哪些数据库、各自存什么、为什么主库用 Alembic 而其余用 `user_version`，见 [`backend/db.py`](backend/db.py) 开头的说明；备份用 `python -m backend.backup <目录>`（`--state` 指定状态目录）。
 - 后台任务（下载处理、海报墙更新、RSS 追番、自动洗版）共用 [`backend/background.py`](backend/background.py) 的线程生命周期；`create_app` 只负责组装，接口按领域放在 `backend/routes/` 等路由模块里。
 - 前端的定时刷新统一用 [`frontend/src/polling.ts`](frontend/src/polling.ts)，标签页切到后台时会自动暂停，新增轮询请不要直接用 `setInterval`。
+- 接口的请求体和主要响应写在 [`backend/schemas/`](backend/schemas) 里（只作文档，不过滤返回值），`/api/docs` 据此生成；`tests/test_api_contract.py` 会用演示数据核对真实响应，文档里没写的字段会让测试失败。改了模型或路由的 `responses=` 后，运行 `npm --prefix frontend run gen:api` 重新生成前端类型，并提交 `frontend/src/api/openapi.json` 和 `schema.ts`；CI 用 `check:api` 检查它们是否最新。页面代码从 `frontend/src/api/types.ts` 引用类型。
+- 直接调用 API 的脚本请注意：请求校验失败（422）时 `detail` 是一句中文说明，不再是 FastAPI 默认的错误列表；字幕、字幕包和自定义图片上传改为 `multipart/form-data`（文件放在 `file` 字段），旧的 base64 JSON 写法暂时还能用，但已弃用。导出接口文档：`python scripts/export_openapi.py [输出文件]`。
+- 样式用 CSS 级联层，层序在 `frontend/src/style.css` 开头一次声明：`base, pages, quiet, starlight, reduced-motion`。新页面的样式放进 `@layer pages { … }`。规则谁生效由所在的层决定，与样式表加载顺序无关，所以页面可以按需加载。尽量不用 `!important`：在层里它只对行内样式有用，而且跨层时优先级是反过来的（前面层的 `!important` 反而更高）。
 - 新代码在 `DEBUG` 级别可以记录完整异常（日志会脱敏），`ERROR` 级别只写异常类型，不写异常原文。
 - 产品边界和模块分工见[产品需求](docs/01-product.md)和[开发任务书](docs/02-agent-handoff.md)。
 
