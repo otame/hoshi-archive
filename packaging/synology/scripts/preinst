@@ -1,0 +1,9 @@
+#!/bin/sh
+# 两个依赖套件装了但被停用、或者装的版本目录不同，都在这里说清楚，而不是装完起不来。
+for tool in /var/packages/python314/target/bin/python3 /var/packages/ffmpeg8/target/bin/ffprobe; do
+    if [ ! -x "${tool}" ]; then
+        echo "找不到 ${tool}。请先在套件中心安装并启用 python314 和 ffmpeg8（SynoCommunity）。" > "${SYNOPKG_TEMP_LOGFILE}"
+        exit 1
+    fi
+done
+exit 0

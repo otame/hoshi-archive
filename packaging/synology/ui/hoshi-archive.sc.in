@@ -1,0 +1,5 @@
+[hoshi-archive]
+title="Hoshi Archive (HTTP)"
+desc="星轨片库"
+port_forward="yes"
+dst.ports="@PORT@/tcp"

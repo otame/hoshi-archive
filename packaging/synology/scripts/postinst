@@ -1,0 +1,8 @@
+#!/bin/sh
+# 向导里填的密码写进只有套件账号能读的文件，启动时作为初始密码交给应用。
+# 升级时没有这一步向导，变量为空，保留原来的文件。
+if [ -n "${wizard_admin_password}" ]; then
+    umask 077
+    printf '%s' "${wizard_admin_password}" > "${SYNOPKG_PKGVAR}/bootstrap-password"
+fi
+exit 0

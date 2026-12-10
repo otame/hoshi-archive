@@ -1,0 +1,33 @@
+[
+  {
+    "step_title": "管理员密码",
+    "invalid_next_disabled": true,
+    "items": [
+      {
+        "desc": "星轨片库会在局域网的 @PORT@ 端口提供网页，所以必须有登录密码。账号固定为 <b>admin</b>，密码之后可以在「设置 → 账户管理」里修改。"
+      },
+      {
+        "type": "password",
+        "desc": "至少 8 位",
+        "subitems": [
+          {
+            "key": "wizard_admin_password",
+            "desc": "管理员密码",
+            "validator": {
+              "allowBlank": false,
+              "minLength": 8
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "step_title": "会用到的共享文件夹",
+    "items": [
+      {
+        "desc": "安装后，套件自己的账号 <b>hoshi-archive</b> 会获得下面这些共享文件夹的读写权限，用来读取下载好的文件、整理进媒体库，并在入库后清理下载源：<br><br>@SHARE_LIST@<br><br>这些目录已经作为默认值写好，装完可以在「设置 → 目录与入库」里查看。"
+      }
+    ]
+  }
+]

@@ -18,3 +18,4 @@ frontend/playwright-report/
 *.pfx
 .work/
 *.tsbuildinfo
+/dist/

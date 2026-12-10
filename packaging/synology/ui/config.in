@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "SYNO.SDS.HoshiArchive.Application": {
+      "title": "星轨片库",
+      "desc": "Hoshi Archive",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "@PORT@",
+      "url": "/",
+      "allUsers": false
+    }
+  }
+}
