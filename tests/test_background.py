@@ -137,6 +137,27 @@ def test_failures_are_counted_reset_and_reported_through_health(services, caplog
     assert "SECRET" not in caplog.text
 
 
+def test_debug_level_keeps_the_full_traceback_and_it_is_redacted(services, caplog):
+    from backend.logging_setup import RedactingFormatter
+
+    secret = "https://example.invalid/rss?token=SECRET"
+    service = Scripted([ValueError(secret)], idle=600)
+    services.append(service)
+    with caplog.at_level(logging.DEBUG, logger="backend.background"):
+        service.start()
+        assert eventually(lambda: service.steps >= 2 and service.failures == 0)
+    ours = [r for r in caplog.records if r.name == "backend.background"]
+    errors = [r for r in ours if r.levelno == logging.ERROR]
+    details = [r for r in ours if r.levelno == logging.DEBUG and r.exc_info]
+    assert [r.getMessage() for r in errors] == ["测试线程出错：ValueError"]
+    assert all(r.exc_info is None for r in errors)
+    assert len(details) == 1
+    # 经过应用的日志格式化器输出时，调用栈还在，令牌被遮盖。
+    text = RedactingFormatter("%(message)s").format(details[0])
+    assert "Traceback (most recent call last)" in text and "ValueError" in text
+    assert "SECRET" not in text
+
+
 def test_health_turns_failing_at_the_threshold_and_recovers(services):
     gate = threading.Event()
     failing = threading.Event()

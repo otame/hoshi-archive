@@ -24,7 +24,8 @@ class BackgroundService:
     join_timeout = 5.0
     #: 连续失败到这个次数，health() 报告 "failing"。
     failure_threshold = 3
-    #: 主循环捕获异常后写的日志。只附上异常类型名：异常内容可能带着令牌或密码。
+    #: 主循环捕获异常后写的日志。ERROR 只附上异常类型名：异常内容可能带着令牌或密码。
+    #: 完整的异常和调用栈写在 DEBUG 级别（ANIMEBD_LOG_LEVEL=DEBUG），输出前会脱敏。
     failure_message = "后台线程发生异常"
     #: 写日志用的 logger；子类换成自己模块的，日志来源保持不变。
     logger = log
@@ -97,6 +98,7 @@ class BackgroundService:
                 # 出错不能结束这个唯一的线程：记下次数，退避之后再试。
                 self.failures += 1
                 self.logger.error("%s：%s", self.failure_message, type(exc).__name__)
+                self.logger.debug("%s，详细信息：", self.failure_message, exc_info=True)
                 delay = self._failure_delay(self.failures)
                 if not self.wake_interrupts_backoff:
                     self.stopped.wait(delay)
