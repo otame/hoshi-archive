@@ -40,13 +40,22 @@ export function episodeLabel(key: string): string {
   return key === "movie" ? "电影" : key;
 }
 
-/** 「等 Plex 扫描 2 集 · 缺字幕 1 集」；全部就绪时为空。 */
-export function stageSummary(c: Data): string {
+/** 还没就绪的集各卡在哪一步，离就绪最近的在前；全部就绪时为空。 */
+export function pendingStages(c: Data): { stage: Stage; text: string }[] {
   const stages: Record<string, number> = c.readiness?.stages || {};
   const movie = c.work?.kind === "movie";
   return order
     .filter((stage) => stages[stage])
-    .map((stage) => stageName(stage, c) + (movie ? "" : ` ${stages[stage]} 集`))
+    .map((stage) => ({
+      stage,
+      text: stageName(stage, c) + (movie ? "" : ` ${stages[stage]} 集`),
+    }));
+}
+
+/** 「等 Plex 扫描 2 集 · 缺字幕 1 集」；全部就绪时为空。 */
+export function stageSummary(c: Data): string {
+  return pendingStages(c)
+    .map((item) => item.text)
     .join(" · ");
 }
 
@@ -61,47 +70,80 @@ export function readyCount(c: Data): { label: string; done: number; total: numbe
   };
 }
 
-export function ReadyMeter({ collection: c }: { collection: Data }) {
+// 进度条上从左到右的顺序，和一集往前走的顺序相反：已经到位的在前。
+const drawn: Stage[] = ["ready", "plex", "subtitle", "organizing", "downloading", "waiting"];
+
+/**
+ * 一条进度加一行说明。颜色只有三种意思：绿＝文件已经到位（实心是 Plex 也看到了，
+ * 浅色是还在等它扫描），琥珀＝等你处理，灰＝还在路上。下面那行是图例，也是待办。
+ * 观看进度来自 Plex，只写字，不往进度条上叠。
+ */
+export function ReadyMeter({ collection: c, link = false }: { collection: Data; link?: boolean }) {
   const r = c.readiness;
   if (!r) return null;
   const { label, done, total } = readyCount(c);
   const episodes: Data[] = r.episodes || [];
-  const ticks = episodes.length > 1 && episodes.length <= 64;
-  const summary = stageSummary(c);
+  const stages: Record<string, number> = r.stages || {};
+  const full = total > 0 && done >= total;
+  const pending = pendingStages(c);
+  const watch = watchText(r, c.work?.kind === "movie");
+  const url: string = link ? r.open_url || "" : "";
   return (
     <div
-      className={"meter ready-meter" + (total > 0 && done >= total ? " is-full" : "")}
+      className={"meter ready-meter" + (full ? " is-full" : "")}
       role="group"
       aria-label={`${label} ${done}/${total}`}
     >
       <div className="meter-head">
-        <span>{label}</span>
+        <span>
+          {full && <Icon name="check" size={13} />}
+          {label}
+        </span>
         <b>
           {done}
           <i> / {total}</i>
         </b>
       </div>
       <div className="meter-track" aria-hidden="true">
-        {ticks ? (
-          episodes.map((episode) => (
-            <i
-              key={episode.key}
-              className={"s-" + episode.stage + (episode.watched ? " is-seen" : "")}
-              title={
-                episodeLabel(episode.key) +
-                " · " +
-                stageName(episode.stage, c) +
-                (episode.watched ? " · 已看" : "")
-              }
-            />
-          ))
-        ) : (
-          <i className="bar">
-            <i style={{ width: (total ? (done / total) * 100 : 0) + "%" }} />
-          </i>
-        )}
+        {episodes.length > 0 && episodes.length <= 64
+          ? episodes.map((episode) => (
+              <i
+                key={episode.key}
+                className={"s-" + episode.stage}
+                title={
+                  episodeLabel(episode.key) +
+                  " · " +
+                  stageName(episode.stage, c) +
+                  (episode.watched ? " · 已看" : "")
+                }
+              />
+            ))
+          : // 集数太多画不下一集一格，改成按比例分段。
+            drawn
+              .filter((stage) => stages[stage])
+              .map((stage) => (
+                <i key={stage} className={"s-" + stage} style={{ flexGrow: stages[stage] }} />
+              ))}
       </div>
-      {summary && <p className="ready-stages">{summary}</p>}
+      {(pending.length > 0 || watch || url) && (
+        <div className="ready-foot">
+          {pending.length > 0 && (
+            <ul className="ready-stages">
+              {pending.map((item) => (
+                <li key={item.stage} className={"s-" + item.stage}>
+                  {item.text}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(watch || url) && (
+            <p className={"watch-line" + (r.watch ? " is-" + r.watch.state : "")}>
+              {watch && <span>{watch}</span>}
+              {url && <PlexLink href={url} />}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -132,26 +174,6 @@ export function watchText(r: Data | undefined, movie = false): string {
     return watch.watched ? `${seen} · ${key} ${percent}` : `${key} ${percent}`;
   }
   return `${seen} · 下一集 ${key} ${nextNames[next.stage as Stage] || ""}`.trim();
-}
-
-export function WatchLine({
-  readiness: r,
-  movie = false,
-  link = true,
-}: {
-  readiness: Data | undefined;
-  movie?: boolean;
-  link?: boolean;
-}) {
-  const text = watchText(r, movie);
-  const url = r?.watch?.next?.open_url || r?.open_url;
-  if (!text && !(link && url)) return null;
-  return (
-    <p className={"watch-line" + (r?.watch ? " is-" + r.watch.state : "")}>
-      {text && <span>{text}</span>}
-      {link && url && <PlexLink href={url} />}
-    </p>
-  );
 }
 
 export function PlexLink({ href, className = "" }: { href: string; className?: string }) {

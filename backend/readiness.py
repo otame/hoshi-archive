@@ -49,7 +49,7 @@ def _tracking(collection):
     )
 
 
-def describe(collection, *, by_id=None, watch=None, machine=""):
+def describe(collection, *, by_id=None, watch=None, machine="", web=""):
     """`by_id` is the Plex index, or None while no Plex library has been read."""
     work = collection.get("work") or {}
     movie = work.get("kind") == "movie"
@@ -70,6 +70,7 @@ def describe(collection, *, by_id=None, watch=None, machine=""):
     busy = int(transfers.get("count") or 0) > int(transfers.get("finished") or 0)
 
     episodes = []
+    holds = Counter()
     for target in collection.get("targets") or []:
         row = rows.get(target.get("key")) or {}
         slot = "movie" if movie else _slot(target, row)
@@ -94,6 +95,8 @@ def describe(collection, *, by_id=None, watch=None, machine=""):
         else:
             stage = "downloading" if busy else "waiting"
         seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
+        if holder is not None:
+            holds[id(holder)] += 1
         episodes.append(
             {
                 "key": target.get("key"),
@@ -102,7 +105,6 @@ def describe(collection, *, by_id=None, watch=None, machine=""):
                 "watched": bool(seen and seen["watched"]),
                 "progress": seen["progress"] if seen else 0,
                 "viewed": seen["viewed"] if seen else 0,
-                "open_url": plex.open_url(machine, seen["key"]) if seen else "",
             }
         )
 
@@ -132,7 +134,7 @@ def describe(collection, *, by_id=None, watch=None, machine=""):
             else "unwatched",
             "watched": watched,
             "available": len(playable),
-            "next": {key: upcoming[key] for key in ("key", "stage", "progress", "open_url")}
+            "next": {key: upcoming[key] for key in ("key", "stage", "progress")}
             if upcoming and started
             else None,
             "last_viewed": max(episode["viewed"] for episode in playable),
@@ -146,10 +148,15 @@ def describe(collection, *, by_id=None, watch=None, machine=""):
         # off: no Plex library to compare with; unseen: Plex does not list this work yet.
         "plex": "off" if not connected else "listed" if found else "unseen",
         "watch": viewing,
+        # The work itself, not an episode: Plex's own page knows best where to resume.
+        # Where several libraries list it, the one that holds these episodes.
         "open_url": next(
             (
                 link
-                for link in (plex.open_url(machine, item.get("rating_key") or "") for item in found)
+                for link in (
+                    plex.open_url(machine, item.get("rating_key") or "", web)
+                    for item in sorted(found, key=lambda item: -holds[id(item)])
+                )
                 if link
             ),
             "",
@@ -166,12 +173,13 @@ def annotate(root, config, collections, *, activity=None):
     status, works = plex.snapshot(root, config, with_works=True, activity=activity)
     by_id = watch = None
     machine = ""
+    web = plex.web_base(config)
     if status.get("state") == "ready":
         by_id = _build_or_get_index(status, works)[0]
         watch = plex.watch_index(root, config)
         machine = plex.machine(root, config)
     for collection in collections:
-        collection["readiness"] = describe(collection, by_id=by_id, watch=watch, machine=machine)
+        collection["readiness"] = describe(collection, by_id=by_id, watch=watch, machine=machine, web=web)
     return collections
 
 

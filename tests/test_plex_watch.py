@@ -294,15 +294,13 @@ def test_a_connected_plex_must_list_an_episode_before_it_counts_as_ready():
         "state": "watching",
         "watched": 1,
         "available": 2,
-        "next": {
-            "key": "S01E02",
-            "stage": "ready",
-            "progress": 0.4,
-            "open_url": f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F102",
-        },
+        "next": {"key": "S01E02", "stage": "ready", "progress": 0.4},
         "last_viewed": 60,
     }
-    assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F1")
+    # The link opens the show; Plex's own page knows where to resume.
+    assert state["open_url"] == (
+        f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F1"
+    )
     assert "viewed" not in state["episodes"][0]
 
     unseen = readiness.describe(collection(rows), by_id={}, watch={})
@@ -347,3 +345,42 @@ def test_collections_carry_their_readiness(tmp_path):
             {"key": "movie", "stage": "waiting", "watched": False, "progress": 0}
         ]
         assert client.get(f"/api/collections/{cid}").json()["readiness"] == listed
+
+
+def test_the_link_opens_the_library_copy_that_holds_these_episodes():
+    # The same show sits in two Plex libraries; only the second has this season's files.
+    twice = {
+        ("tv", "tmdb:900001"): [
+            {"kind": "tv", "rating_key": "40", "seasons": {"2": [1, 2, 3]}},
+            {"kind": "tv", "rating_key": "41", "seasons": {"1": [1, 2]}},
+        ]
+    }
+    state = readiness.describe(
+        collection({1: DONE, 2: DONE}), by_id=twice, watch={}, machine=MACHINE
+    )
+    assert state["ready"] == 2
+    assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
+
+
+def test_links_can_point_at_the_servers_own_web_app(tmp_path):
+    # app.plex.tv only reaches a server through the account it is claimed by.
+    assert plex.open_url(MACHINE, "7") == (
+        f"https://app.plex.tv/desktop/#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F7"
+    )
+    own = plex.web_base({"plex_web_url": "http://nas.lan:32400/"})
+    assert plex.open_url(MACHINE, "7", own) == (
+        f"http://nas.lan:32400/web/index.html#!/server/{MACHINE}/details?key=%2Flibrary%2Fmetadata%2F7"
+    )
+    assert plex.open_url("", "7", own) == "" and plex.open_url(MACHINE, "x/../7", own) == ""
+    state = readiness.describe(
+        collection({1: DONE}), by_id=PLEX, watch={}, machine=MACHINE, web=own
+    )
+    assert state["open_url"].startswith("http://nas.lan:32400/web/index.html#!/server/")
+
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        assert client.get("/api/settings").json()["plex_web_url"] == ""
+        for bad in ("nas:32400", "http://user:pw@nas:32400", "http://nas:32400/?x=1"):
+            assert client.put("/api/settings", json={"plex_web_url": bad}).status_code == 422
+        saved = client.put("/api/settings", json={"plex_web_url": " http://nas.lan:32400 "})
+        assert saved.status_code == 200 and saved.json()["plex_web_url"] == "http://nas.lan:32400"
+

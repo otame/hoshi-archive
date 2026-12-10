@@ -22,7 +22,7 @@ import Releases from "./Releases";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import { useTitleArt } from "./artwork";
-import { isDone, ReadyMeter, WatchLine } from "./readiness";
+import { isDone, ReadyMeter } from "./readiness";
 import "./collections.css";
 
 const stages = [
@@ -578,9 +578,8 @@ export function CollectionCard({
         </div>
       </div>
       <div className="download-card-state">
-        <ReadyMeter collection={c} />
         {/* 列表里只说看到哪了；去 Plex 的入口留在作品详情页。 */}
-        <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} link={false} />
+        <ReadyMeter collection={c} />
         <DownloadProgress collection={c} />
       </div>
       {!select && (
@@ -1336,8 +1335,7 @@ export function Collection({ id }: { id: string }) {
         </div>
         <div className="collection-progress">
           <div className="collection-ready">
-            <ReadyMeter collection={c} />
-            <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} />
+            <ReadyMeter collection={c} link />
           </div>
           <Counts collection={c} />
           <DownloadProgress collection={c} />
