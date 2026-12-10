@@ -19,3 +19,4 @@ frontend/playwright-report/
 .work/
 *.tsbuildinfo
 /dist/
+.DS_Store
