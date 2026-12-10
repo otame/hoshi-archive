@@ -31,9 +31,9 @@
 * 列出之后、复制之前被应用删掉的文件：照常完成备份，在 manifest 的 skipped 里列出。
 
 以只读方式备份 WAL 库时，SQLite 可能在原库旁留下空的 -wal/-shm 文件，下次应用写库后会
-自动清理。以 root 运行（例如 docker compose exec）时，先切换到状态文件夹的所有者再读写：
-状态文件夹里的目录归应用的运行账户，root 照着路径建目录、复制文件可能被符号链接引到别处。
-所以目标文件夹要让这个账户能写入，新建的文件也归它所有。
+自动清理。以 root 运行（例如 docker compose exec）而应用以普通账户运行时，先切换到应用的
+运行账户再读写（见 drop_root）：root 照着那个账户能改动的路径建目录、复制文件，可能被符号
+链接引到别处。所以目标文件夹要让这个账户能写入，新建的文件也归它所有。
 
 目标文件夹必须不存在或为空，也不能放在模式文件夹里。
 
@@ -199,27 +199,42 @@ def _discard(dest, created):
 
 
 def drop_root(state):
-    """以 root 运行时切换到状态文件夹的所有者，返回切换到的 (uid, gid)；没有切换时返回 None。
+    """以 root 运行时切换到应用的运行账户，返回切换到的 (uid, gid)；没有切换时返回 None。
 
-    状态文件夹归应用的运行账户（容器里是 PUID:PGID），这个账户能改动里面的目录：在 root
-    建目录、复制、改所有者的间隙，把路径换成指向别处的符号链接，就能借 root 的权限读写
-    任意文件。切换之后备份只能做应用自己能做的事，新建的文件也自然归它所有。
+    应用的运行账户由模式文件夹（showcase、demo、live）的所有者判断：应用自己建这些文件夹，
+    容器以非 root 运行时入口脚本还会把整个状态卷交给 PUID:PGID。只看状态文件夹本身不可靠：
+    它可能是用户在宿主机上建的、root 建的符号链接，或者 root 所有但对应用的组可写。
 
-    用 lstat 取所有者：状态文件夹本身若是别人建的符号链接，按链接的所有者切换。
-    所有者就是 root（应用本来以 root 运行）时不切换。
+    * 模式文件夹归同一个非 root 账户：切换过去。这个账户能改动模式文件夹里的路径，root
+      照着路径读写时可能被换成指向别处的符号链接；切换之后备份只能做应用自己能做的事，
+      新建的文件也自然归它所有。
+    * 全归 root：应用本来就以 root 运行，没有更低权限的账户需要防，照旧以 root 备份。
+    * 所有者不一致：无法判断以谁的身份备份才安全，抛出 BackupError，什么都不写。
     """
     if not hasattr(os, "geteuid") or os.geteuid() != 0:
         return None
-    try:
-        owner = os.lstat(state)
-    except OSError:
-        return None  # 状态文件夹不存在：backup() 会报「没有找到数据库」，什么都不写。
-    if owner.st_uid == 0:
+    owners = {}
+    for mode in MODES:
+        try:
+            owners[mode] = os.lstat(Path(state) / mode)
+        except OSError:
+            continue  # 没有这种模式的数据；一个都没有时 backup() 会报「没有找到数据库」。
+    uids = {st.st_uid for st in owners.values()}
+    if not uids or uids == {0}:
         return None
+    if len(uids) > 1:
+        listed = "，".join(f"{mode} 归 {st.st_uid}:{st.st_gid}" for mode, st in owners.items())
+        raise BackupError(
+            f"状态文件夹里各模式文件夹的所有者不一致（{listed}），无法判断以哪个账户备份。"
+            "重启容器会把状态卷交给 PUID:PGID；不用容器时请手动统一所有者后再备份"
+        )
+    # 组取第一个模式文件夹的；所有者相同时，组不同也不影响这个账户读写。
+    first = next(iter(owners.values()))
+    uid, gid = first.st_uid, first.st_gid
     os.setgroups([])
-    os.setgid(owner.st_gid)
-    os.setuid(owner.st_uid)
-    return owner.st_uid, owner.st_gid
+    os.setgid(gid)
+    os.setuid(uid)
+    return uid, gid
 
 
 def _human(size):
@@ -329,20 +344,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         switched = drop_root(args.state)
+    except BackupError as exc:
+        sys.exit(str(exc))
     except OSError as exc:
-        sys.exit(f"无法从 root 切换到状态文件夹的所有者：{exc}")
+        sys.exit(f"无法从 root 切换到应用的运行账户：{exc}")
+    hint = ""
+    if switched:
+        uid, gid = switched
+        hint = f"（已从 root 切换到应用的运行账户 {uid}:{gid}，它需要能读取状态文件夹、写入目标文件夹）"
     try:
         manifest = backup(args.state, args.dest)
     except BackupError as exc:
         sys.exit(str(exc))
-    except PermissionError as exc:
-        hint = ""
-        if switched:
-            uid, gid = switched
-            hint = f"（已切换到状态文件夹的所有者 {uid}:{gid}，请确认它能写入目标文件夹）"
-        sys.exit(f"备份失败：{exc}{hint}")
     except (OSError, sqlite3.Error) as exc:
-        sys.exit(f"备份失败：{exc}")
+        sys.exit(f"备份失败：{exc}{hint}")
     files = manifest["files"]
     bad = [f["path"] for f in files if f["type"] == "sqlite" and f["integrity"] != "ok"]
     count = sum(f["type"] == "sqlite" for f in files)

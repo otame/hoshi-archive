@@ -361,32 +361,63 @@ class _Identity:
         monkeypatch.setattr(backup.os, "setuid", lambda u: self.calls.append(("uid", u)))
 
 
-def _owned_stat(uid, gid):
+def _owners(table):
+    """让 os.lstat 对 table 里的路径报告指定的 (uid, gid)，其余照常。"""
     real = os.lstat
 
     def fake(path, *args, **kwargs):
         result = real(path, *args, **kwargs)
-        return os.stat_result((result.st_mode, result.st_ino, result.st_dev, result.st_nlink,
-                               uid, gid, *tuple(result)[6:]))
+        uid, gid = table.get(Path(path), (result.st_uid, result.st_gid))
+        fields = list(result)
+        fields[4], fields[5] = uid, gid
+        return os.stat_result(fields)
 
     return fake
 
 
-def test_drop_root_switches_to_the_state_owner_before_any_file_work(tmp_path, monkeypatch):
+def _state(tmp_path, *modes):
+    for mode in modes:
+        (tmp_path / mode).mkdir()
+    return tmp_path
+
+
+def test_drop_root_switches_to_the_account_that_owns_the_mode_folders(tmp_path, monkeypatch):
+    state = _state(tmp_path, "demo", "live")
     identity = _Identity(monkeypatch, euid=0)
-    monkeypatch.setattr(backup.os, "lstat", _owned_stat(1026, 100))
-    assert backup.drop_root(tmp_path) == (1026, 100)
+    # 状态文件夹本身归 root（例如 root 建的符号链接、对应用的组可写的文件夹）也照样切换。
+    monkeypatch.setattr(backup.os, "lstat", _owners({
+        state: (0, 0), state / "demo": (1026, 100), state / "live": (1026, 100),
+    }))
+    assert backup.drop_root(state) == (1026, 100)
     # 先清附加组、再换组、最后换用户：换了用户之后就没有权限再换组了。
     assert identity.calls == [("groups", []), ("gid", 100), ("uid", 1026)]
 
 
-def test_drop_root_keeps_identity_when_not_root_or_state_owned_by_root(tmp_path, monkeypatch):
-    identity = _Identity(monkeypatch, euid=1000)
-    assert backup.drop_root(tmp_path) is None
+def test_drop_root_stays_root_when_the_app_itself_runs_as_root(tmp_path, monkeypatch):
+    # PUID=0 时入口脚本不改所有者：状态文件夹可能归宿主机用户，里面的数据归 root。
+    state = _state(tmp_path, "demo")
     identity = _Identity(monkeypatch, euid=0)
-    monkeypatch.setattr(backup.os, "lstat", _owned_stat(0, 0))
-    assert backup.drop_root(tmp_path) is None
+    monkeypatch.setattr(backup.os, "lstat", _owners({state: (1026, 100), state / "demo": (0, 0)}))
+    assert backup.drop_root(state) is None
+    assert identity.calls == []
+
+
+def test_drop_root_does_nothing_when_not_root_or_nothing_to_back_up(tmp_path, monkeypatch):
+    identity = _Identity(monkeypatch, euid=1000)
+    assert backup.drop_root(_state(tmp_path, "demo")) is None
+    identity = _Identity(monkeypatch, euid=0)
     assert backup.drop_root(tmp_path / "missing") is None
+    assert identity.calls == []
+
+
+def test_drop_root_refuses_mode_folders_with_different_owners(tmp_path, monkeypatch):
+    state = _state(tmp_path, "demo", "live")
+    identity = _Identity(monkeypatch, euid=0)
+    monkeypatch.setattr(backup.os, "lstat", _owners({
+        state / "demo": (1026, 100), state / "live": (0, 0),
+    }))
+    with pytest.raises(backup.BackupError, match="所有者不一致"):
+        backup.drop_root(state)
     assert identity.calls == []
 
 
@@ -404,14 +435,32 @@ def test_main_drops_root_before_backing_up(tmp_path, monkeypatch):
     assert order == [("drop", str(tmp_path)), ("backup", str(tmp_path))]
 
 
-def test_main_explains_permission_errors_after_switching(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(13, "Permission denied", "/backups/x"),
+        sqlite3.OperationalError("attempt to write a readonly database"),
+    ],
+)
+def test_main_explains_access_errors_after_switching(tmp_path, monkeypatch, error):
     monkeypatch.setattr(backup, "drop_root", lambda state: (1026, 100))
 
     def denied(state, dest):
-        raise PermissionError(13, "Permission denied", str(dest))
+        raise error
 
     monkeypatch.setattr(backup, "backup", denied)
     with pytest.raises(SystemExit) as exit_info:
         backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
-    assert "1026:100" in str(exit_info.value.code)
-    assert "能写入目标文件夹" in str(exit_info.value.code)
+    message = str(exit_info.value.code)
+    assert "1026:100" in message and "读取状态文件夹、写入目标文件夹" in message
+
+
+def test_main_reports_inconsistent_owners_without_writing(tmp_path, monkeypatch):
+    def inconsistent(state):
+        raise backup.BackupError("状态文件夹里各模式文件夹的所有者不一致")
+
+    monkeypatch.setattr(backup, "drop_root", inconsistent)
+    with pytest.raises(SystemExit) as exit_info:
+        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
+    assert "所有者不一致" in str(exit_info.value.code)
+    assert not (tmp_path / "dest").exists()
