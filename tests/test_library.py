@@ -26,14 +26,14 @@ def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
             barrier = threading.Barrier(12)
 
             def first_connection(writer):
-                barrier.wait(timeout=8)
-                with open_store(root) as conn:
+                barrier.wait(timeout=8)  # noqa: B023 — 线程池在本轮的 with 块内跑完
+                with open_store(root) as conn:  # noqa: B023 — 同上
                     if writer:
                         conn.execute("BEGIN IMMEDIATE")
                     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-                    assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+                    assert conn.execute("PRAGMA user_version").fetchone()[0] == version  # noqa: B023 — 同上
                     assert (
-                        conn.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
+                        conn.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0  # noqa: B023 — 同上
                     )
 
             with ThreadPoolExecutor(max_workers=12) as pool:

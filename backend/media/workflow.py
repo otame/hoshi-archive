@@ -12,12 +12,9 @@ from typing import NamedTuple
 
 from ..bd_structure import episode_evidence, seasons_in, titles_of
 from ..release_groups import credited_groups, preferred_name
-from .episode_audio import indexed_audio
-from .mux_publish import mux_status
-from .naming import configured_naming, show_naming
 from .core import (
-    MediaError,
     VIDEO_SUFFIXES,
+    MediaError,
     classify,
     classify_in,
     clean_segment,
@@ -33,6 +30,24 @@ from .core import (
     token,
     transfer_continuations,
 )
+from .decisions import (
+    chosen_subtitle_id,
+    is_hardsub_confirmed,
+    is_waived,
+    sanitize_subtitles,
+)
+from .episode_audio import indexed_audio
+from .ledger import (
+    _load_transfer_metadata,
+    active_versions,
+    candidate_version_id,
+    classify_source_text,
+    has_bd_or_disc_source,
+    legacy_version_id,
+    tier_rank,
+)
+from .mux_publish import mux_status
+from .naming import configured_naming, show_naming
 from .publish import (
     _path_key,
     _validate_destination,
@@ -54,6 +69,17 @@ from .release_assets import (
     other_folder,
     same_video_name,
     sidecar_files,
+)
+from .replace import (
+    EXTRA_PREFIX,
+    doomed_extras,
+    is_bd,
+    outside_season_extras,
+    plan_episode,
+    plan_outside,
+    replaced_items,
+    season_of,
+    sibling_collections,
 )
 from .subtitles import (
     LIMIT_FILE,
@@ -187,34 +213,6 @@ def _nearby(path, roots, indexed=None, published_db=None, names=()):
             "format": ext[1:],
             "trusted": True,
         }
-
-
-from .decisions import (
-    chosen_subtitle_id,
-    is_hardsub_confirmed,
-    is_waived,
-    sanitize_subtitles,
-)
-from .ledger import (
-    _load_transfer_metadata,
-    active_versions,
-    candidate_version_id,
-    classify_source_text,
-    has_bd_or_disc_source,
-    legacy_version_id,
-    tier_rank,
-)
-from .replace import (
-    EXTRA_PREFIX,
-    doomed_extras,
-    is_bd,
-    outside_season_extras,
-    plan_episode,
-    plan_outside,
-    replaced_items,
-    season_of,
-    sibling_collections,
-)
 
 
 def _collect_candidates(

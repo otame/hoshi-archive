@@ -5,6 +5,7 @@ import { TrailMark } from "./StarTrails";
 export { Icon } from "./icons";
 
 /** 宽松的接口数据类型，只留给还没在 api/types.ts 里写明响应形状的接口。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- 有意宽松，换成 unknown 要先给各调用处补类型。
 export type Data = Record<string, any>;
 export type SourceTier = "bd" | "web" | "mixed" | "unknown";
 export interface SubjectLibraryState {
@@ -109,13 +110,17 @@ export function safeSessionGet(key: string): string | null {
 export function safeSessionSet(key: string, value: string): void {
   try {
     sessionStorage.setItem(key, value);
-  } catch {}
+  } catch {
+    // 存储不可用（如隐私模式）时静默跳过，与 safeSessionGet 返回 null 对应。
+  }
 }
 
 export function safeSessionRemove(key: string): void {
   try {
     sessionStorage.removeItem(key);
-  } catch {}
+  } catch {
+    // 同上，存储不可用时静默跳过。
+  }
 }
 
 export async function api<T = Data>(

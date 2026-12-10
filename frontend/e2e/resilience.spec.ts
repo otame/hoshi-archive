@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 
 const work = { provider: "tmdb", kind: "tv", source_id: "900001" };
 const keys = Array.from(
@@ -6,7 +6,7 @@ const keys = Array.from(
   (_, i) => "S01E" + String(i + 1).padStart(2, "0"),
 );
 
-async function createOrder(request: any, policy: Record<string, boolean>) {
+async function createOrder(request: APIRequestContext, policy: Record<string, boolean>) {
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy },
   });

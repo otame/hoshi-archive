@@ -19,16 +19,16 @@ from typing import NamedTuple
 import requests
 from fastapi import APIRouter, HTTPException, Request
 
+from .db import add_column_if_missing, open_migrated, plex_path
 from .media.ledger import (
     _CONTAINER_SUBFOLDER_RE,
     _is_windows_path,
     classify_source_text,
     summarize_tier,
 )
-from .settings import known_media_roots
-from .db import add_column_if_missing, open_migrated, plex_path
 from .schemas import responses as rs
 from .schemas.base import returns
+from .settings import known_media_roots
 
 router = APIRouter()
 _lock = threading.Lock()

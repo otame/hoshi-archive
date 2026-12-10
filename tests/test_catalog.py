@@ -337,6 +337,7 @@ def test_active_search_returns_usable_pagination(monkeypatch):
 def test_configured_proxy_only_routes_the_bangumi_api(monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace
+
     from backend.catalog import common
 
     routes = []

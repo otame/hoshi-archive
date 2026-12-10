@@ -3,10 +3,10 @@
 import errno
 import json
 import os
-from pathlib import Path
 import shutil
 import time
 import uuid
+from pathlib import Path
 from typing import NamedTuple
 
 from ..release_groups import preferred_name

@@ -8,8 +8,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .auth import install_auth
 from .activity import router as activity_router
+from .auth import install_auth
 from .clock import AdjustableClock
 from .library import Library
 from .schemas.base import ERRORS

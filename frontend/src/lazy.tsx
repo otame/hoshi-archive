@@ -52,6 +52,7 @@ export function lazyModule<M>(load: () => Promise<M>) {
     ));
   function page<P extends object>(pick: (module: M) => ComponentType<P>): ComponentType<P> {
     // 泛型 P 过不了 lazy() 对 ref 属性的推导，这里放宽成 any；对外的类型仍是 ComponentType<P>。
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 见上一行
     const Lazy = lazy<ComponentType<any>>(() =>
       fetchModule().then((module) => ({ default: pick(module) })),
     );

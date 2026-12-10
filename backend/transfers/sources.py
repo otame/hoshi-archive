@@ -1,6 +1,6 @@
 import hashlib
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
@@ -56,7 +56,7 @@ def timestamp(text):
             date = datetime.fromisoformat(text.strip().replace("/", "-"))
         except (TypeError, ValueError):
             return None
-    return date.replace(tzinfo=date.tzinfo or timezone.utc).isoformat()
+    return date.replace(tzinfo=date.tzinfo or UTC).isoformat()
 
 
 def classify(title):

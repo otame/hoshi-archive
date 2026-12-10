@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 from collections import defaultdict
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -124,6 +124,6 @@ if __name__ == "__main__":
     if published.tzinfo is None:
         p.error("--updated 必须包含时区")
     years, subjects = build(
-        args.source, args.output, published.astimezone(timezone.utc)
+        args.source, args.output, published.astimezone(UTC)
     )
     print(f"{args.output} · {years} years / {subjects} subjects")

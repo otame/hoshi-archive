@@ -11,7 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import catalog, media, readiness
 from ..activity import description
-from ..schemas import requests as rq, responses as rs, uploads
+from ..schemas import requests as rq
+from ..schemas import responses as rs
+from ..schemas import uploads
 from ..schemas.base import returns
 from ..settings import known_media_roots
 
@@ -359,6 +361,6 @@ def _subtitle_json(library, c, body):
         raise HTTPException(413, "单次上传上限为 36 MiB")
     try:
         raw = base64.b64decode(content, validate=True)
-    except (ValueError, binascii.Error):
-        raise HTTPException(422, "字幕内容编码无效")
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "字幕内容编码无效") from exc
     return media.import_subtitles(library.folder, c, filename, raw)

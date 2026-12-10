@@ -81,8 +81,13 @@ def setup(tmp_path, monkeypatch):
 def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
     api, lib, qb, make = setup
     a, b = make(1), make(2)
-    get = lambda cid: api.get("/api/collections/" + cid).json()
-    action = lambda cid, op: api.post(f"/api/collections/{cid}/{op}")
+
+    def get(cid):
+        return api.get("/api/collections/" + cid).json()
+
+    def action(cid, op):
+        return api.post(f"/api/collections/{cid}/{op}")
+
     assert get(a)["download_progress"] == dict(
         count=1,
         known=1,

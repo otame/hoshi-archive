@@ -7,15 +7,15 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
 
-from . import archive as bundled
-from . import fixtures
 from ..db import readonly_library
 from ..settings import known_media_roots
+from . import archive as bundled
+from . import fixtures
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .cover_cache import wall_poster
 
@@ -405,7 +405,7 @@ _SOURCE_TIER_FILTERS = ("all", "bd", "web", "unknown", "none")
 
 def _today(library=None) -> date:
     if library is not None and getattr(library, "clock", None) is not None:
-        return datetime.fromtimestamp(library.clock.now(), timezone.utc).date()
+        return datetime.fromtimestamp(library.clock.now(), UTC).date()
     return date.today()
 
 
@@ -1893,7 +1893,7 @@ def listed(
         snapshot=snap.version,
         status=snap.status,
         plex=plex_status,
-        updated_at=datetime.fromtimestamp(snap.archive["updated"], timezone.utc).isoformat()
+        updated_at=datetime.fromtimestamp(snap.archive["updated"], UTC).isoformat()
         if snap.archive
         else None,
         syncing=active,
@@ -2098,7 +2098,7 @@ def airing(
         snapshot=None,
         status="ready",
         plex=plex_status,
-        updated_at=datetime.fromtimestamp(fetched, timezone.utc).isoformat(),
+        updated_at=datetime.fromtimestamp(fetched, UTC).isoformat(),
         syncing=False,
         message="",
         progress=None,

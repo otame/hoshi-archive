@@ -37,7 +37,6 @@ async function statuses(request: APIRequestContext, id: string) {
 }
 
 const movie = { provider: "tmdb", kind: "movie", source_id: "900002" };
-const series = { provider: "tmdb", kind: "tv", source_id: "900001" };
 
 test("进行中的片单可以预览并清理下载源文件", async ({ page, request }) => {
   const id = await orderWithDownload(

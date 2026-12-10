@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
-from backend.app import create_app
 from backend.activity import log_changes
+from backend.app import create_app
 
 
 def test_activity_translates_existing_audit_rows_and_paginates_without_secrets(

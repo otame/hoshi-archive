@@ -17,10 +17,10 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from ..bd_structure import mask_titles, titles_of
+from ..db import open_migrated, operations_path
 from .core import MediaError, infer_keys, token
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
-from ..db import open_migrated, operations_path
 
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024

@@ -53,7 +53,7 @@ import re
 import shutil
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__, db
@@ -286,7 +286,7 @@ def backup(state, dest, *, log=print):
         manifest = {
             "format": 1,
             "app_version": APP_VERSION,
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "state_dir": str(state.resolve()),
             "modes": [folder.name for folder, _ in plan],
             "files": entries,

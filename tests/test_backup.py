@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -103,7 +103,7 @@ def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path
         writer.execute("BEGIN IMMEDIATE")
         writer.execute("INSERT INTO audit(time, action, detail) VALUES ('t', 'uncommitted', '')")
         dest = tmp_path / "backups" / "2026-12-10"
-        before = datetime.now(timezone.utc).replace(microsecond=0)
+        before = datetime.now(UTC).replace(microsecond=0)
         backup.main([str(dest), "--state", str(state)])
         writer.rollback()
 
@@ -143,7 +143,7 @@ def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path
     assert manifest["state_dir"] == str(state.resolve())
     created = datetime.fromisoformat(manifest["created_at"])
     assert created.utcoffset() == timedelta(0)
-    assert before <= created <= datetime.now(timezone.utc) + timedelta(seconds=1)
+    assert before <= created <= datetime.now(UTC) + timedelta(seconds=1)
 
     written = sorted(
         p.relative_to(dest).as_posix()

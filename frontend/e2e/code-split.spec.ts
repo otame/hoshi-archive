@@ -26,7 +26,7 @@ test("首页空闲时预加载分包页面，标签页在后台时不下载", as
       configurable: true,
       get: () => (hidden ? "hidden" : "visible"),
     });
-    (window as any).__show = () => {
+    (window as unknown as { __show: () => void }).__show = () => {
       hidden = false;
       document.dispatchEvent(new Event("visibilitychange"));
     };
@@ -39,7 +39,7 @@ test("首页空闲时预加载分包页面，标签页在后台时不下载", as
   await expect(page.getByRole("button", { name: "上一季" })).toBeVisible();
   await page.waitForTimeout(2500);
   expect([...requested]).toEqual([]);
-  await page.evaluate(() => (window as any).__show());
+  await page.evaluate(() => (window as unknown as { __show: () => void }).__show());
   await expect.poll(() => requested.size, { timeout: 15000 }).toBe(4);
   // 预加载过的页面打开时不再下载。
   await page.getByRole("link", { name: "日志", exact: true }).click();

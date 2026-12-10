@@ -1,7 +1,7 @@
 """Drop expired caches and old history. Receipts and user decisions are never removed."""
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from .catalog.common import db_at
 from .media.subtitles import database
@@ -36,7 +36,7 @@ def prune(folder, store, mode, now=None):
         db.execute(
             "DELETE FROM metadata_cache WHERE updated<?", (now - CACHE_DAYS * DAY,)
         )
-    oldest = datetime.fromtimestamp(now, timezone.utc) - timedelta(days=AUDIT_DAYS)
+    oldest = datetime.fromtimestamp(now, UTC) - timedelta(days=AUDIT_DAYS)
     with store.tx() as run:
         run("DELETE FROM browser_sessions WHERE expires<?", (now,))
         run("DELETE FROM known_devices WHERE expires<?", (now,))

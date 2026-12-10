@@ -70,7 +70,7 @@ def tls_authority():
         begin = raw.index(ssl.PEM_HEADER)
         end = raw.index(ssl.PEM_FOOTER, begin) + len(ssl.PEM_FOOTER)
         certificate = ssl.PEM_cert_to_DER_cert(raw[begin:end])
-    except (OSError, ValueError):
-        raise HTTPException(404, "局域网 CA 证书不可用")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(404, "局域网 CA 证书不可用") from exc
     return Response(certificate, media_type="application/pkix-cert",
                     headers={"Content-Disposition": 'attachment; filename="Hoshi-Archive-LAN-CA.crt"'})

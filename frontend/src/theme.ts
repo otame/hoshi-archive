@@ -58,7 +58,9 @@ export function useTheme(): [Theme, (theme: Theme) => void] {
     (next) => {
       try {
         localStorage.setItem(KEY, next);
-      } catch {}
+      } catch {
+        // 存储不可用时只在本次会话里生效。
+      }
       apply(next);
       listeners.forEach((notify) => notify(next));
     },

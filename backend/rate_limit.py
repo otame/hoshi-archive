@@ -1,11 +1,11 @@
 """Process-wide per-domain token-bucket rate limiter shared by all outbound HTTP layers."""
 
-from dataclasses import dataclass
-from datetime import timezone
-from email.utils import parsedate_to_datetime
 import ipaddress
 import threading
 import time
+from dataclasses import dataclass
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 from .clock import SYSTEM_CLOCK
@@ -59,7 +59,7 @@ def parse_retry_after(value, default: float = 60.0, *, clock=None) -> float:
     try:
         dt = parsedate_to_datetime(text)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         now_epoch = (clock or SYSTEM_CLOCK).now()
         delta = dt.timestamp() - now_epoch
         return max(1.0, min(3600.0, delta))

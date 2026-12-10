@@ -269,7 +269,6 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
 function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf["style"]; rank: number; today?: number | null }) {
   const images = useBroken();
   const poster = [item.poster, item.poster_fallback].find((url) => images.ok(url));
-  const year = (item.date || "").slice(0, 4);
   const logo = images.ok(item.logo) ? item.logo : null;
   const tone = useLogoTone(style === "lockup" ? logo : null);
   const place = standing(item);

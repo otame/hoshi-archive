@@ -402,7 +402,7 @@ def _extra_targets(extra_videos, other_files):
         moves[old] = (new, row)
         chosen[old] = new
     taken = set()
-    for old, new, season, row in other_files:
+    for old, new, _season, row in other_files:
         # Extra sidecars can live alongside their video or under Subs/Subtitles.
         for parent in (old.parent, old.parent.parent):
             matches = [
@@ -499,7 +499,9 @@ def _new_name(origin, target):
             if err in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
                 # Fallback for filesystems without hard links or renameat2 (e.g. SMB/exFAT).
                 if target.exists() or target.is_symlink():
-                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
+                    raise FileExistsError(
+                        errno.EEXIST, os.strerror(errno.EEXIST), str(target)
+                    ) from exc
                 os.rename(origin, target)
                 return
             raise OSError(err, os.strerror(err), str(target)) from exc

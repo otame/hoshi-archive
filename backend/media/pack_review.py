@@ -135,10 +135,12 @@ def make_draft(library, collection, name, result):
         current = current_rows.get(key, {})
         keep = bool(decisions.get(key) or current.get("subtitle_satisfied"))
         candidates = [item for item in grouped[key] if not _too_long(item, current)]
-        rank = lambda item: (
-            {"zh-Hans": 0, "zh": 1, "zh-Hant": 2}.get(item["language"], 3),
-            not item.get("season_matched"),
-        )
+        def rank(item):
+            return (
+                {"zh-Hans": 0, "zh": 1, "zh-Hant": 2}.get(item["language"], 3),
+                not item.get("season_matched"),
+            )
+
         if candidates:
             best_rank = min(map(rank, candidates))
             candidates = [item for item in candidates if rank(item) == best_rank]

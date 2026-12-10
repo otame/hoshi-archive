@@ -1,7 +1,7 @@
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -17,7 +17,7 @@ TIMEOUT = 15
 
 
 def utcnow():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def owner_scope_label(work, targets):

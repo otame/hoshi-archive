@@ -43,7 +43,6 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-
 DEFAULT_TIMEOUT = 5.0
 
 LIBRARY = "library.sqlite3"

@@ -2,7 +2,8 @@
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ..schemas import requests as rq, responses as rs
+from ..schemas import requests as rq
+from ..schemas import responses as rs
 from ..schemas.base import returns
 from . import rules
 

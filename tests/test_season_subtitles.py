@@ -94,8 +94,8 @@ def test_public_keyword_search_and_one_simplified_attachment_cover_the_season(
 
         def options(duration):
             return _collect_candidates(
-                key,
-                Path(tmp_path) / (key + ".mkv"),
+                key,  # noqa: B023 — options 只在本轮迭代内调用
+                Path(tmp_path) / (key + ".mkv"),  # noqa: B023 — 同上
                 {},
                 {"streams": [], "format": {"duration": duration}},
                 imported,
@@ -231,7 +231,7 @@ def test_unrelated_season_ambiguous_versions_and_incomplete_unseasoned_pack(tmp_
     for coll, files, matched in [
         (series(2), names, set()),
         (c, names[:6], set()),
-        (c, [("Other Series - %02d.srt" % i, episode(i)) for i in range(1, 13)], set()),
+        (c, [(f"Other Series - {i:02d}.srt", episode(i)) for i in range(1, 13)], set()),
         (
             c,
             names + [("Maou 2099 - 01 alternate.srt", episode(42))],

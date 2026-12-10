@@ -7,7 +7,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from ..schemas import requests as rq, uploads
+from ..schemas import requests as rq
+from ..schemas import uploads
 from . import network, pack_review, pack_sources
 from .core import MediaError
 from .subtitles import import_subtitles

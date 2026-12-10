@@ -7,7 +7,8 @@ from fastapi import APIRouter, HTTPException, Request
 from .. import plex, transfers
 from ..directory_probe import probe_directory
 from ..media import library_roots
-from ..schemas import requests as rq, responses as rs
+from ..schemas import requests as rq
+from ..schemas import responses as rs
 from ..schemas.base import returns
 from ..settings import public_settings
 
@@ -106,8 +107,8 @@ def test_sites(request: Request, payload: rq.SiteTest):
 
 @router.post("/settings/test")
 def test_config(request: Request, payload: rq.ConnectionTest):
-    from ..settings import validated
     from ..catalog import common, metadata
+    from ..settings import validated
 
     body = payload.raw()
     library = request.app.state.library

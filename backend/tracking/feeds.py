@@ -1,16 +1,16 @@
 """RSS feed fetchers, Mikan adapter, SSRF-protected custom RSS, and demo fixtures."""
 
-from datetime import datetime, timezone
 import hashlib
 import http.client
 import ipaddress
 import json
-from pathlib import Path
 import re
 import socket
 import ssl
 import threading
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib import error, request
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 from xml.etree import ElementTree
@@ -18,8 +18,8 @@ from xml.sax.saxutils import escape as xml_escape
 
 from bs4 import BeautifulSoup
 
-from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..bd_structure import episode_evidence
+from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..release_groups import credited_groups
 from ..settings import MIKAN_ALLOWED_BASES, mask_feed_url, proxy_address
 from ..transfers.sources import (
@@ -1039,7 +1039,7 @@ def mutate_demo_feed(
                     "title": f"[{group}][{title}][{ep_num:02d}v2][1080p][简日双语][WEB-DL]",
                     "size": 438 * 1024 * 1024,
                     "recipe": f"rss_ep:{eff_season}:{ep_num}:2",
-                    "pub": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "pub": datetime.now(UTC).isoformat(timespec="seconds"),
                 }
             )
         elif action == "next_episode":
@@ -1057,7 +1057,7 @@ def mutate_demo_feed(
                     "title": f"[{group}][{title}][{ep_num:02d}{fin_tag}][1080p][简日双语][WEB-DL]",
                     "size": 440 * 1024 * 1024,
                     "recipe": f"rss_ep:{eff_season}:{ep_num}:1",
-                    "pub": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "pub": datetime.now(UTC).isoformat(timespec="seconds"),
                 }
             )
         elif action == "fin":
@@ -1085,7 +1085,7 @@ def mutate_demo_feed(
                         "title": f"[{group}][{title}][{ep_num:02d}{fin_tag}][1080p][简日双语][WEB-DL]",
                         "size": 442 * 1024 * 1024,
                         "recipe": f"rss_ep:{eff_season}:{ep_num}:1",
-                        "pub": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        "pub": datetime.now(UTC).isoformat(timespec="seconds"),
                     }
                 )
         state[key] = entries
@@ -1103,7 +1103,7 @@ def _build_demo_rss_xml(entries: list[dict], base: str, channel_title: str) -> b
     for idx, entry in enumerate(entries):
         title = entry["title"]
         ih = entry.get("infohash") or hashlib.sha1(
-            f"demo-rss:{title}:{entry.get('recipe', '')}".encode("utf-8")
+            f"demo-rss:{title}:{entry.get('recipe', '')}".encode()
         ).hexdigest()
         magnet = f"magnet:?xt=urn:btih:{ih}&dn={quote(title)}"
         guid = entry.get("guid") or f"demo-guid-{ih[:16]}-{idx}"

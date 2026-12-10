@@ -73,7 +73,9 @@ function SourceTierControl({
           setState(libState);
           onUpdated?.(libState);
         }
-      } catch {}
+      } catch {
+        // 这次刷新失败就保持现有状态，不打扰用户。
+      }
     }, 1500);
     return () => {
       active = false;

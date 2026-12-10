@@ -2,7 +2,7 @@ import json
 import threading
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zipfile import ZipFile
 
 import pytest
@@ -145,7 +145,7 @@ def test_bundled_archive_filters_and_pages_on_first_request_without_network(
     tmp_path, monkeypatch
 ):
     archive = tmp_path / "archive.zip"
-    updated = datetime.now(timezone.utc)
+    updated = datetime.now(UTC)
     # Include a separate film, production region, WEB, excluded adult and non-anime.
     records = [
         {

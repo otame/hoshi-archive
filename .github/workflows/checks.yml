@@ -56,6 +56,38 @@ jobs:
       - name: 类型检查与构建
         run: npm run build
 
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 只检查源码，用不到 LFS 里的索引和图片。
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      # 版本取 constraints.txt 里钉住的那个，与本地 requirements-dev.txt 装到的一致。
+      # 那一行不在就直接失败：pip install ruff -c 遇到没钉的包会悄悄装最新版，规则可能跟着变。
+      - name: 安装 ruff
+        run: |
+          pin="$(grep -E '^ruff==' constraints.txt)" || { echo "::error file=constraints.txt::constraints.txt 缺少 ruff== 钉版"; exit 1; }
+          python -m pip install "$pin"
+      # 规则与检查范围见仓库根目录的 ruff.toml；只做 lint，不检查格式。
+      - name: ruff check
+        run: ruff check
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      # 只有 error 让作业失败；react-hooks/exhaustive-deps 这类 warning 只在日志里提示。
+      - name: ESLint
+        working-directory: frontend
+        run: npm run lint
+
   e2e:
     name: e2e
     runs-on: ubuntu-latest

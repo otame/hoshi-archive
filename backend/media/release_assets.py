@@ -1,10 +1,11 @@
 """Associate a torrent's subtitle files to its videos and plan Plex companion assets."""
 
-from collections import defaultdict
-from pathlib import Path, PurePosixPath
 import re
 import unicodedata
+from collections import defaultdict
+from pathlib import Path, PurePosixPath
 
+from ..bd_structure import seasons_in
 from .core import (
     MediaError,
     classify,
@@ -17,8 +18,6 @@ from .core import (
     transfer_continuations,
 )
 from .naming import LEGACY_NAMING, show_folder
-from ..bd_structure import seasons_in
-
 
 SIDECARS = {".ass", ".ssa", ".srt", ".vtt", ".smi", ".sup", ".idx", ".sub"}
 

@@ -2,12 +2,13 @@ import logging
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path as FastAPIPath, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Path as FastAPIPath
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from fastapi.responses import FileResponse
-
-from ..schemas import responses as rs, uploads
+from ..schemas import responses as rs
+from ..schemas import uploads
 from ..schemas.base import returns
 from . import artwork, discovery, matching, spotlight, work_library
 from .common import CatalogError

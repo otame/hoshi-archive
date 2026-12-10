@@ -15,7 +15,8 @@ from backend.settings import defaults, validated
 from backend.transfers import demo, service
 from backend.transfers.sources import make_item
 from backend.transfers.store import db as transfer_db
-from backend.upgrade import rules, scanner as scanner_mod
+from backend.upgrade import rules
+from backend.upgrade import scanner as scanner_mod
 
 # 虚构作品。名字里带撇号和冒号，用来核对英文名的各种写法。
 CARAVAN = {

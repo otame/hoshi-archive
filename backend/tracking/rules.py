@@ -320,7 +320,7 @@ def evaluate_batch(
         def _rank(idx: int):
             p = decisions[idx]["parsed"]
             grp = preferred_name(str(p.get("group") or ""))
-            exact_match = 1 if (grp and grp in {inst_group, flight_group} - {""}) else 0
+            exact_match = 1 if (grp and grp in {inst_group, flight_group} - {""}) else 0  # noqa: B023 — _rank 只在本轮的 max() 里调用
             pref_match = 1 if (grp and grp in pref_groups) else 0
             rev = int(p.get("revision") or 1)
             # Highest exact/preferred group match, then highest revision, then earliest index.

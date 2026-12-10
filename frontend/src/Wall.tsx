@@ -95,7 +95,9 @@ function clearWallCache(broadcast = false) {
   if (broadcast) {
     try {
       localStorage.setItem("hoshi:wall-cache-gen", String(Date.now()));
-    } catch {}
+    } catch {
+      // 存储不可用时只是其他标签页收不到通知，本页缓存已经清空。
+    }
   }
   wallListeners.forEach((fn) => fn());
 }
