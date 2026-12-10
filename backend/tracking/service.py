@@ -1,5 +1,6 @@
 """Subscription lifecycle, split-cour offset suggestion, dynamic target adoption, and dashboard."""
 
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 import json
 import re
@@ -386,113 +387,153 @@ def _guard_archive_owner_conflict(library, existing_col: dict, config: dict) -> 
         )
 
 
-def upsert_subscription(library, body: dict, *, collection_id: str | None = None) -> dict:
-    """Create or update an RSS subscription bound 1:1 to its unique season archive."""
-    if not isinstance(body, dict):
-        raise HTTPException(422, "订阅请求格式无效")
-    config = library.config()
-    mode = config.get("mode", "demo")
+@dataclass(frozen=True)
+class _UpsertTarget:
+    """一次保存落到哪里：已有片单，或尚待创建片单的选集解析结果。"""
 
-    existing_sub: dict | None = None
-    existing_stored_feeds: list[dict] = []
-    resolved = None
-    lib_root = None
+    collection: dict | None
+    existing_sub: dict | None
+    resolved: dict | None = None
+    lib_root: str | None = None
+
+
+@dataclass(frozen=True)
+class _SubscriptionSettings:
+    """校验后待写入 subscriptions 的字段。"""
+
+    enabled: bool
+    feeds: list[dict]
+    rules: dict
+    episode_offset: int
+    start_episode: int
+    expected_total: int | None
+    air_weekday: int | None
+    subtitle_assumption: str
+    allow_v2_replace: bool
+    skip_specials: bool
+    auto_complete_days: int
+
+
+def _find_owner_collection(library, config: dict, resolved: dict) -> tuple:
+    """找出这一季已有的片单；返回新片单应放的库根目录和已有片单的行（没有则为 None）。"""
+    kind = resolved["work"]["kind"]
+    # New subscriptions go to 追番目录; a season that already has a collection in the
+    # Plex library keeps it (and its files) there instead of starting a second copy.
+    lib_root = library_root_for(config, kind, tracking=True)
+    owner_row = None
+    for candidate in dict.fromkeys([lib_root, library_root_for(config, kind)]):
+        owner_row = library.store.one(
+            "SELECT * FROM collections WHERE owner_key=? AND state<>'deleted' AND cancelled=0",
+            (
+                compute_owner_key(
+                    candidate, resolved["work"], resolved["order"], resolved["targets"]
+                ),
+            ),
+        )
+        if owner_row:
+            lib_root = owner_row["library_root"]
+            break
+    return lib_root, owner_row
+
+
+def _resolve_upsert_target(
+    library, body: dict, config: dict, collection_id: str | None
+) -> _UpsertTarget:
+    """定位保存对象和已有订阅；片单还没有订阅时先拦下 BD 归档片单。"""
     if collection_id is not None:
         collection = library.collection(collection_id)
         existing_sub = get_subscription(
             library, collection_id, include_items=False, include_secrets=True
         )
-        if existing_sub:
-            existing_stored_feeds = list(existing_sub["feeds"])
-        else:
+        if not existing_sub:
             _guard_archive_owner_conflict(library, collection, config)
-    else:
-        resolved = selection.resolve(library, body)
-        kind = resolved["work"]["kind"]
-        # New subscriptions go to 追番目录; a season that already has a collection in the
-        # Plex library keeps it (and its files) there instead of starting a second copy.
-        lib_root = library_root_for(config, kind, tracking=True)
-        owner_row = None
-        for candidate in dict.fromkeys([lib_root, library_root_for(config, kind)]):
-            owner_row = library.store.one(
-                "SELECT * FROM collections WHERE owner_key=? AND state<>'deleted' AND cancelled=0",
-                (
-                    compute_owner_key(
-                        candidate, resolved["work"], resolved["order"], resolved["targets"]
-                    ),
-                ),
-            )
-            if owner_row:
-                lib_root = owner_row["library_root"]
-                break
-        if owner_row:
-            existing_col = library.from_row(owner_row)
-            _guard_archive_owner_conflict(library, existing_col, config)
-            existing_sub = get_subscription(
-                library, existing_col["id"], include_items=False, include_secrets=True
-            )
-            if existing_sub:
-                existing_stored_feeds = list(existing_sub["feeds"])
+        return _UpsertTarget(collection, existing_sub)
 
-    if "rules" in body:
-        rules = _normalize_rules(body.get("rules"))
-    elif existing_sub:
-        rules = dict(existing_sub["rules"])
-    else:
-        rules = _normalize_rules(None)
-
-    episode_offset = (
-        _int_field(body, "episode_offset", 0, -200, 2000)
-        if "episode_offset" in body
-        else (int(existing_sub["episode_offset"]) if existing_sub else 0)
-    )
-    start_episode = (
-        _int_field(body, "start_episode", 1, 1, 2000)
-        if "start_episode" in body
-        else (int(existing_sub["start_episode"]) if existing_sub else 1)
-    )
-    expected_total = (
-        _int_field(body, "expected_total", None, 1, 2000)
-        if "expected_total" in body
-        else (existing_sub["expected_total"] if existing_sub else None)
-    )
-    air_weekday = (
-        _int_field(body, "air_weekday", None, 0, 6)
-        if "air_weekday" in body
-        else (existing_sub["air_weekday"] if existing_sub else None)
-    )
-    auto_complete_days = (
-        _int_field(body, "auto_complete_days", 21, 3, 180)
-        if "auto_complete_days" in body
-        else (int(existing_sub["auto_complete_days"]) if existing_sub else 21)
-    )
-    subtitle_assumption = (
-        str(body.get("subtitle_assumption") or "hardsub_zh_hans").strip()
-        if "subtitle_assumption" in body
-        else (
-            existing_sub["subtitle_assumption"]
-            if existing_sub
-            else "hardsub_zh_hans"
+    resolved = selection.resolve(library, body)
+    lib_root, owner_row = _find_owner_collection(library, config, resolved)
+    existing_sub = None
+    if owner_row:
+        existing_col = library.from_row(owner_row)
+        _guard_archive_owner_conflict(library, existing_col, config)
+        existing_sub = get_subscription(
+            library, existing_col["id"], include_items=False, include_secrets=True
         )
-    )
-    if subtitle_assumption not in SUBTITLE_ASSUMPTIONS:
-        raise HTTPException(422, "字幕形态声明无效")
+    return _UpsertTarget(None, existing_sub, resolved, lib_root)
 
-    allow_v2_replace = (
-        body["allow_v2_replace"]
-        if "allow_v2_replace" in body
-        else (bool(existing_sub["allow_v2_replace"]) if existing_sub else False)
+
+def _rules_setting(body: dict, existing_sub: dict | None) -> dict:
+    if "rules" in body:
+        return _normalize_rules(body.get("rules"))
+    if existing_sub:
+        return dict(existing_sub["rules"])
+    return _normalize_rules(None)
+
+
+def _int_setting(
+    body: dict,
+    existing_sub: dict | None,
+    key: str,
+    default: int | None,
+    low: int,
+    high: int,
+    *,
+    nullable: bool = False,
+) -> int | None:
+    """请求里给了就校验后采用，否则沿用已存值，再否则取默认值。"""
+    if key in body:
+        return _int_field(body, key, default, low, high)
+    if not existing_sub:
+        return default
+    return existing_sub[key] if nullable else int(existing_sub[key])
+
+
+def _subtitle_setting(body: dict, existing_sub: dict | None) -> str:
+    if "subtitle_assumption" in body:
+        value = str(body.get("subtitle_assumption") or "hardsub_zh_hans").strip()
+    elif existing_sub:
+        value = existing_sub["subtitle_assumption"]
+    else:
+        value = "hardsub_zh_hans"
+    if value not in SUBTITLE_ASSUMPTIONS:
+        raise HTTPException(422, "字幕形态声明无效")
+    return value
+
+
+def _flag_setting(body: dict, existing_sub: dict | None, key: str, default: bool):
+    """开关字段：请求值原样返回（由调用方校验类型），否则沿用已存值或默认值。"""
+    if key in body:
+        return body[key]
+    return bool(existing_sub[key]) if existing_sub else default
+
+
+def _feeds_setting(body: dict, existing_sub: dict | None, config: dict, mode: str) -> list[dict]:
+    """规范化请求里的订阅源（掩码占位沿用已存的真实地址）；没给时沿用已存的源。"""
+    stored_feeds = list(existing_sub["feeds"]) if existing_sub else []
+    if "feeds" in body:
+        merged_raw_feeds = _merge_preserved_feed_secrets(body.get("feeds"), stored_feeds)
+        return _normalize_feeds(merged_raw_feeds, config, mode=mode)
+    if stored_feeds:
+        return list(stored_feeds)
+    return _normalize_feeds(body.get("feeds"), config, mode=mode)
+
+
+def _subscription_settings(
+    body: dict, existing_sub: dict | None, config: dict, mode: str
+) -> _SubscriptionSettings:
+    """按固定顺序逐项校验请求字段，未给出的沿用已存订阅，再否则取默认值。"""
+    rules = _rules_setting(body, existing_sub)
+    episode_offset = _int_setting(body, existing_sub, "episode_offset", 0, -200, 2000)
+    start_episode = _int_setting(body, existing_sub, "start_episode", 1, 1, 2000)
+    expected_total = _int_setting(
+        body, existing_sub, "expected_total", None, 1, 2000, nullable=True
     )
-    skip_specials = (
-        body["skip_specials"]
-        if "skip_specials" in body
-        else (bool(existing_sub["skip_specials"]) if existing_sub else True)
-    )
-    enabled = (
-        body["enabled"]
-        if "enabled" in body
-        else (bool(existing_sub["enabled"]) if existing_sub else True)
-    )
+    air_weekday = _int_setting(body, existing_sub, "air_weekday", None, 0, 6, nullable=True)
+    auto_complete_days = _int_setting(body, existing_sub, "auto_complete_days", 21, 3, 180)
+    subtitle_assumption = _subtitle_setting(body, existing_sub)
+
+    allow_v2_replace = _flag_setting(body, existing_sub, "allow_v2_replace", False)
+    skip_specials = _flag_setting(body, existing_sub, "skip_specials", True)
+    enabled = _flag_setting(body, existing_sub, "enabled", True)
     for flag_name, flag_val in (
         ("allow_v2_replace", allow_v2_replace),
         ("skip_specials", skip_specials),
@@ -501,122 +542,141 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
         if not isinstance(flag_val, bool):
             raise HTTPException(422, f"{flag_name} 需要布尔值")
 
-    if "feeds" in body:
-        merged_raw_feeds = _merge_preserved_feed_secrets(
-            body.get("feeds"), existing_stored_feeds
-        )
-        feeds = _normalize_feeds(merged_raw_feeds, config, mode=mode)
-    elif existing_stored_feeds:
-        feeds = list(existing_stored_feeds)
-    else:
-        feeds = _normalize_feeds(body.get("feeds"), config, mode=mode)
+    feeds = _feeds_setting(body, existing_sub, config, mode)
+    return _SubscriptionSettings(
+        enabled=enabled,
+        feeds=feeds,
+        rules=rules,
+        episode_offset=episode_offset,
+        start_episode=start_episode,
+        expected_total=expected_total,
+        air_weekday=air_weekday,
+        subtitle_assumption=subtitle_assumption,
+        allow_v2_replace=allow_v2_replace,
+        skip_specials=skip_specials,
+        auto_complete_days=auto_complete_days,
+    )
 
+
+def _with_target_defaults(
+    settings: _SubscriptionSettings, targets: list[dict]
+) -> _SubscriptionSettings:
+    """没设播出日和总集数时，按片单目标集推断。"""
+    air_weekday = settings.air_weekday
+    if air_weekday is None:
+        air_weekday = _infer_air_weekday(targets)
+    expected_total = settings.expected_total
+    if expected_total is None and targets:
+        expected_total = len(targets)
+    return replace(settings, air_weekday=air_weekday, expected_total=expected_total)
+
+
+def _write_subscription_row(run, cid: str, settings: _SubscriptionSettings, stamp: str) -> bool:
+    """更新或插入片单的订阅行（重置轮询时间和错误）；返回是否新建。"""
+    existing = run(
+        "SELECT id, status, last_polled_at, last_item_at, created FROM subscriptions WHERE collection_id=?",
+        (cid,),
+    ).mappings().first()
+    sub_status = "active" if settings.enabled else "paused"
+    columns = (
+        int(settings.enabled),
+        sub_status,
+        dump(settings.feeds),
+        dump(settings.rules),
+        settings.episode_offset,
+        settings.start_episode,
+        settings.expected_total,
+        settings.air_weekday,
+        settings.subtitle_assumption,
+        int(settings.allow_v2_replace),
+        int(settings.skip_specials),
+        settings.auto_complete_days,
+    )
+    if existing:
+        run(
+            """UPDATE subscriptions
+               SET enabled=?, status=?, feeds=?, rules=?, episode_offset=?,
+                   start_episode=?, expected_total=?, air_weekday=?,
+                   subtitle_assumption=?, allow_v2_replace=?, skip_specials=?,
+                   auto_complete_days=?, next_poll_at=0, last_error='', updated=?
+               WHERE id=?""",
+            (*columns, stamp, existing["id"]),
+        )
+        return False
+    sub_id = uuid.uuid4().hex
+    run(
+        """INSERT INTO subscriptions(
+               id, collection_id, enabled, status, feeds, rules,
+               episode_offset, start_episode, expected_total, air_weekday,
+               subtitle_assumption, allow_v2_replace, skip_specials,
+               auto_complete_days, last_polled_at, next_poll_at, last_item_at,
+               last_error, created, updated
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,'',?,?)""",
+        (sub_id, cid, *columns, stamp, stamp),
+    )
+    return True
+
+
+def _tracking_lifecycle(collection: dict, enabled: bool) -> tuple[str, str]:
+    """保存订阅后片单的生命周期和目标模式：启用即回到追更（已归档的除外）。"""
+    next_lifecycle = collection.get("lifecycle") or "tracking"
+    next_target_mode = collection.get("target_mode") or "dynamic"
+    if next_lifecycle != "archived" and enabled:
+        return "tracking", "dynamic"
+    if next_lifecycle not in {"tracking", "aired", "collecting", "archived"}:
+        next_lifecycle = "aired"
+    return next_lifecycle, next_target_mode
+
+
+def _feed_summary_detail(feeds: list[dict]) -> str:
+    """审计里描述订阅源的文案（字幕组名、关键词、掩码后的地址或类型）。"""
+    feed_summary = ", ".join(
+        f.get("subgroup_name")
+        or f.get("keyword")
+        or mask_feed_url(f.get("url", ""))
+        or f["type"]
+        for f in feeds
+    )
+    return f"订阅源：{feed_summary}" if feed_summary else "已保存追番订阅规则"
+
+
+def upsert_subscription(library, body: dict, *, collection_id: str | None = None) -> dict:
+    """Create or update an RSS subscription bound 1:1 to its unique season archive."""
+    if not isinstance(body, dict):
+        raise HTTPException(422, "订阅请求格式无效")
+    config = library.config()
+    mode = config.get("mode", "demo")
+
+    target = _resolve_upsert_target(library, body, config, collection_id)
+    settings = _subscription_settings(body, target.existing_sub, config, mode)
+    collection = target.collection
     if collection_id is None:
         collection = library.create(
-            **resolved,
+            **target.resolved,
             kind="tracking",
             lifecycle="tracking",
             target_mode="dynamic",
             reuse_owner=True,
-            root=lib_root,
+            root=target.lib_root,
         )
-
     cid = collection["id"]
-    if air_weekday is None:
-        air_weekday = _infer_air_weekday(collection["targets"])
-    if expected_total is None and collection["targets"]:
-        expected_total = len(collection["targets"])
+    settings = _with_target_defaults(settings, collection["targets"])
 
     stamp = library.utcnow()
-    created_new = False
     with library.guard, library.store.tx() as run:
-        existing = run(
-            "SELECT id, status, last_polled_at, last_item_at, created FROM subscriptions WHERE collection_id=?",
-            (cid,),
-        ).mappings().first()
-        sub_status = "active" if enabled else "paused"
-        if existing:
-            sub_id = existing["id"]
-            run(
-                """UPDATE subscriptions
-                   SET enabled=?, status=?, feeds=?, rules=?, episode_offset=?,
-                       start_episode=?, expected_total=?, air_weekday=?,
-                       subtitle_assumption=?, allow_v2_replace=?, skip_specials=?,
-                       auto_complete_days=?, next_poll_at=0, last_error='', updated=?
-                   WHERE id=?""",
-                (
-                    int(enabled),
-                    sub_status,
-                    dump(feeds),
-                    dump(rules),
-                    episode_offset,
-                    start_episode,
-                    expected_total,
-                    air_weekday,
-                    subtitle_assumption,
-                    int(allow_v2_replace),
-                    int(skip_specials),
-                    auto_complete_days,
-                    stamp,
-                    sub_id,
-                ),
-            )
-        else:
-            created_new = True
-            sub_id = uuid.uuid4().hex
-            run(
-                """INSERT INTO subscriptions(
-                       id, collection_id, enabled, status, feeds, rules,
-                       episode_offset, start_episode, expected_total, air_weekday,
-                       subtitle_assumption, allow_v2_replace, skip_specials,
-                       auto_complete_days, last_polled_at, next_poll_at, last_item_at,
-                       last_error, created, updated
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,0,'',?,?)""",
-                (
-                    sub_id,
-                    cid,
-                    int(enabled),
-                    sub_status,
-                    dump(feeds),
-                    dump(rules),
-                    episode_offset,
-                    start_episode,
-                    expected_total,
-                    air_weekday,
-                    subtitle_assumption,
-                    int(allow_v2_replace),
-                    int(skip_specials),
-                    auto_complete_days,
-                    stamp,
-                    stamp,
-                ),
-            )
-
-        next_lifecycle = collection.get("lifecycle") or "tracking"
-        next_target_mode = collection.get("target_mode") or "dynamic"
-        if next_lifecycle != "archived" and enabled:
-            next_lifecycle = "tracking"
-            next_target_mode = "dynamic"
-        elif next_lifecycle not in {"tracking", "aired", "collecting", "archived"}:
-            next_lifecycle = "aired"
+        created_new = _write_subscription_row(run, cid, settings, stamp)
+        next_lifecycle, next_target_mode = _tracking_lifecycle(collection, settings.enabled)
         run(
             """UPDATE collections
                SET kind='tracking', lifecycle=?, target_mode=?, next_run=0, updated=?
                WHERE id=?""",
             (next_lifecycle, next_target_mode, stamp, cid),
         )
-        feed_summary = ", ".join(
-            f.get("subgroup_name")
-            or f.get("keyword")
-            or mask_feed_url(f.get("url", ""))
-            or f["type"]
-            for f in feeds
-        )
         library.log(
             run,
             cid,
             "tracking_created" if created_new else "tracking_updated",
-            f"订阅源：{feed_summary}" if feed_summary else "已保存追番订阅规则",
+            _feed_summary_detail(settings.feeds),
             now=stamp,
         )
     library.changed.set()
