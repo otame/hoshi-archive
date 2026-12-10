@@ -16,6 +16,24 @@ from .schemas.base import ERRORS
 from .schemas.errors import validation_error
 
 
+class FrontendFiles(StaticFiles):
+    """前端构建产物，按文件类型加缓存头。
+
+    assets/ 下的文件名带内容哈希，内容变了文件名就变，可以长期缓存；
+    HTML 每次都要向服务器确认（仍可用 ETag 得到 304），否则升级后浏览器可能拿着旧的
+    index.html 去请求已经删掉的代码块。
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            if path.startswith("assets/"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif path in ("", ".") or path.endswith(".html") or response.media_type == "text/html":
+                response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from . import catalog, media, plex, tracking, transfers, upgrade
     from .catalog import scheduler
@@ -108,7 +126,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
     if dist.is_dir():
-        app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
+        app.mount("/", FrontendFiles(directory=dist, html=True), name="ui")
     else:
 
         @app.get("/")
