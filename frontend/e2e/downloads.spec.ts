@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("片单显示字节进度且支持暂停、继续和确认删除", async ({
+test("进行中的片单显示字节进度且支持暂停、继续和确认删除", async ({
   page,
   request,
 }) => {
@@ -27,12 +27,13 @@ test("片单显示字节进度且支持暂停、继续和确认删除", async ({
       })
     ).ok(),
   ).toBeTruthy();
-  await page.goto("/#/collections");
+  // 还没整理好的片单在「订阅」，不在片库。
+  await page.goto("/#/tracking");
   await expect(
     page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("link", { name: "片单" }),
-  ).toBeVisible();
+      .getByRole("link", { name: "订阅" }),
+  ).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("button", { name: /新建收藏/ })).toHaveCount(0);
   const card = page
     .locator(".download-card")

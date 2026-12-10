@@ -1,9 +1,11 @@
 """Read a Plex server's accessible movie and TV libraries into an atomic local snapshot."""
 
 import hashlib
+import hmac
 import json
 import math
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -12,7 +14,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 
 import requests
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from .media.ledger import (
     _CONTAINER_SUBFOLDER_RE,
@@ -33,7 +35,15 @@ _interval = 15 * 60
 _batch = 200
 _meta_batch = 50
 _max_response = 32 * 1024 * 1024
-PLEX_SCHEMA_VERSION = 3
+# 4: works carry their Plex rating key, and every episode's watch state is stored beside them.
+PLEX_SCHEMA_VERSION = 4
+# A webhook only says that something changed; these bound what it may cost us.
+_webhook_limit = 4 * 1024 * 1024
+_webhook_settle = 1.0
+_again: set[tuple[str, str]] = set()
+_watch_lock = threading.Lock()
+_watch_cache: dict[tuple[str, str], tuple[int, dict]] = {}
+_watch_generation: dict[tuple[str, str], int] = defaultdict(int)
 
 _LOSSLESS_AUDIO_CODECS = frozenset(
     {
@@ -868,6 +878,7 @@ def _read_library_full(
     *,
     stream_cache: dict[str, tuple[str, str]] | None = None,
     fallback_cache: dict[str, tuple[str, str]] | None = None,
+    watch: list | None = None,
 ):
     base = config["plex_url"].rstrip("/")
     base_roots = known_media_roots(config)
@@ -958,8 +969,11 @@ def _read_library_full(
                     "year": str(meta.get("year") or "")[:4],
                     "seasons": {},
                     "episode_ids": {},
+                    "rating_key": str(meta.get("ratingKey") or ""),
                 }
                 if movie:
+                    if watch is not None and work["rating_key"]:
+                        watch.append((work["rating_key"], "", 0, 0, 0, *_watch_fields(meta)))
                     tier, reason, needs_enrich, parts_obs = _classify_item_versions(
                         meta,
                         roots=sec_roots,
@@ -1002,6 +1016,17 @@ def _read_library_full(
                     for gid in show["ids"]:
                         global_show_seasons[gid].add(season)
                     buffered_episodes.append((show, season, start_num, last, item))
+                    if watch is not None and item.get("ratingKey"):
+                        watch.append(
+                            (
+                                str(item["ratingKey"]),
+                                show["rating_key"],
+                                int(season),
+                                start_num,
+                                last,
+                                *_watch_fields(item),
+                            )
+                        )
                     pos = (
                         [int(season), start_num, last]
                         if last > start_num
@@ -1135,6 +1160,25 @@ def read_library(config):
     return works, counts
 
 
+# One row per playable Plex item. `parent_key` is the show for an episode and empty for a
+# movie; `last` is the final episode number of a file that holds several.
+_WATCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS watch (
+    server TEXT NOT NULL,
+    rating_key TEXT NOT NULL,
+    parent_key TEXT NOT NULL DEFAULT '',
+    season INTEGER NOT NULL DEFAULT 0,
+    episode INTEGER NOT NULL DEFAULT 0,
+    last INTEGER NOT NULL DEFAULT 0,
+    view_count INTEGER NOT NULL DEFAULT 0,
+    view_offset INTEGER NOT NULL DEFAULT 0,
+    duration INTEGER NOT NULL DEFAULT 0,
+    last_viewed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (server, rating_key)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+"""
+
 _PLEX_BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS library (
     server TEXT PRIMARY KEY, updated REAL DEFAULT 0, attempted REAL DEFAULT 0,
@@ -1149,7 +1193,7 @@ CREATE TABLE IF NOT EXISTS stream_cache (
     updated REAL NOT NULL,
     PRIMARY KEY (server, part_sig)
 );
-"""
+""" + _WATCH_SCHEMA
 
 
 def _migrate_plex_v2(conn):
@@ -1171,6 +1215,12 @@ def _migrate_plex_v3(conn):
     )
 
 
+def _migrate_plex_v4(conn):
+    for statement in _WATCH_SCHEMA.split(";"):
+        if statement.strip():
+            conn.execute(statement)
+
+
 def _db(root):
     conn = sqlite3.connect(Path(root) / "plex.sqlite3", timeout=15)
     conn.row_factory = sqlite3.Row
@@ -1178,7 +1228,7 @@ def _db(root):
     migrate_schema(
         conn,
         _PLEX_BASE_SCHEMA,
-        migrations={2: _migrate_plex_v2, 3: _migrate_plex_v3},
+        migrations={2: _migrate_plex_v2, 3: _migrate_plex_v3, 4: _migrate_plex_v4},
         base_version=1,
     )
     return conn
@@ -1208,9 +1258,11 @@ def _sync(root, config, server, cfg_hash, activity):
     failure = ""
     try:
         strict_cache, fallback_cache = _load_stream_caches(root, server)
+        watch: list = []
         works, counts, sections, cache_writes = _read_library_full(
-            config, stream_cache=strict_cache, fallback_cache=fallback_cache
+            config, stream_cache=strict_cache, fallback_cache=fallback_cache, watch=watch
         )
+        machine = _machine(config)
         # Skip writing if a newer configuration already superseded this background sync.
         with _lock:
             latest = _latest_config_hash.get((str(root), server))
@@ -1244,6 +1296,17 @@ def _sync(root, config, server, cfg_hash, activity):
                 "DELETE FROM stream_cache WHERE server=? AND updated < ?",
                 (server, now - 30 * 86400),
             )
+            conn.execute("DELETE FROM watch WHERE server=?", (server,))
+            conn.executemany(
+                """INSERT OR REPLACE INTO watch(
+                       server,rating_key,parent_key,season,episode,last,
+                       view_count,view_offset,duration,last_viewed
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                [(server, *row) for row in watch],
+            )
+            if machine:
+                _meta_set(conn, "machine:" + server, machine)
+        _watch_changed(root, server)
         with _works_cache_lock:
             for k in [k for k in _works_cache if k[0] == str(root) and k[1] == server]:
                 _works_cache.pop(k, None)
@@ -1265,8 +1328,123 @@ def _sync(root, config, server, cfg_hash, activity):
     finally:
         with _lock:
             _running.discard((str(root), server))
+            again = (str(root), server) in _again
+            _again.discard((str(root), server))
     if activity:
         activity("plex_error" if failure else "plex_sync", note)
+    if again and not failure:
+        # Something reached Plex while this pass was already reading it.
+        snapshot(root, config, force=True, activity=activity)
+
+
+def _server_id(config) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            [config["plex_url"].rstrip("/"), config.get("plex_token", "")]
+        ).encode()
+    ).hexdigest()
+
+
+def _watch_fields(row) -> tuple[int, int, int, int]:
+    return (
+        _safe_int(row.get("viewCount")),
+        _safe_int(row.get("viewOffset")),
+        _safe_int(row.get("duration")),
+        _safe_int(row.get("lastViewedAt")),
+    )
+
+
+def _machine(config) -> str:
+    """The server's own identifier, which a link into the Plex app needs."""
+    try:
+        with _session(config) as session:
+            found = _read(session, config["plex_url"].rstrip("/"), "/identity")
+    except PlexError:
+        return ""
+    value = str(found.get("machineIdentifier") or "")
+    return value if re.fullmatch(r"[0-9A-Za-z-]{8,64}", value) else ""
+
+
+def _meta_get(conn, key: str) -> str:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def _meta_set(conn, key: str, value: str):
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def _watch_changed(root, server):
+    with _watch_lock:
+        _watch_generation[(str(root), server)] += 1
+
+
+def _watch_entry(row) -> dict:
+    duration = int(row["duration"])
+    offset = int(row["view_offset"])
+    return {
+        "key": str(row["rating_key"]),
+        "watched": int(row["view_count"]) > 0,
+        # Plex keeps an offset only while an item is part-way through.
+        "progress": round(min(offset / duration, 1), 3) if duration > 0 and offset > 0 else 0,
+        "viewed": int(row["last_viewed"]),
+    }
+
+
+def watch_index(root, config) -> dict[str, dict]:
+    """Watch state by Plex show or movie key: `{show: {(season, episode): entry}}`, and
+    `{movie: {"movie": entry}}`. It belongs to the account whose token is configured."""
+    if not config.get("plex_url"):
+        return {}
+    key = (str(root), _server_id(config))
+    with _watch_lock:
+        generation = _watch_generation[key]
+        cached = _watch_cache.get(key)
+    if cached and cached[0] == generation:
+        return cached[1]
+    index: dict[str, dict] = defaultdict(dict)
+    try:
+        with closing(_db(root)) as conn:
+            for row in conn.execute("SELECT * FROM watch WHERE server=?", (key[1],)):
+                entry = _watch_entry(row)
+                if not row["parent_key"]:
+                    index[str(row["rating_key"])]["movie"] = entry
+                    continue
+                first, last = int(row["episode"]), max(int(row["last"]), int(row["episode"]))
+                for number in range(first, min(last, first + 50) + 1):
+                    index[str(row["parent_key"])][(int(row["season"]), number)] = entry
+    except sqlite3.Error:
+        return {}
+    index = dict(index)
+    with _watch_lock:
+        if _watch_generation[key] == generation:
+            _watch_cache[key] = (generation, index)
+            while len(_watch_cache) > 4:
+                _watch_cache.pop(next(iter(_watch_cache)))
+    return index
+
+
+def machine(root, config) -> str:
+    if not config.get("plex_url"):
+        return ""
+    try:
+        with closing(_db(root)) as conn:
+            return _meta_get(conn, "machine:" + _server_id(config))
+    except sqlite3.Error:
+        return ""
+
+
+def open_url(machine_id: str, rating_key: str) -> str:
+    """A link that opens one item in the Plex app; playback happens there, not here."""
+    if not machine_id or not str(rating_key).isdecimal():
+        return ""
+    return (
+        f"https://app.plex.tv/desktop/#!/server/{machine_id}"
+        f"/details?key=%2Flibrary%2Fmetadata%2F{rating_key}"
+    )
 
 
 def _safe_json_list(raw) -> list:
@@ -1285,11 +1463,7 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
             "state": "unconfigured",
             "message": "请先在设置中连接 Plex 媒体服务器",
         }, []
-    server = hashlib.sha256(
-        json.dumps(
-            [config["plex_url"].rstrip("/"), config.get("plex_token", "")]
-        ).encode()
-    ).hexdigest()
+    server = _server_id(config)
     cfg_hash = _config_hash(config)
     key = (str(root), server)
     now = time.time()
@@ -1373,3 +1547,159 @@ def resync(request: Request):
     return snapshot(lib.folder, lib.config(), force=True, activity=lib.record_activity)[
         0
     ]
+
+
+# ---- Webhooks -------------------------------------------------------------------
+# Plex (with Plex Pass) can POST to a URL whenever something is played, finished or
+# added. It cannot send a login, so the address itself carries a long random secret.
+# A webhook is treated as a hint and nothing more: what it claims is never stored.
+# The item it names is read again from Plex with the configured token, so the state
+# shown here is always that account's, whoever pressed play.
+
+
+def webhook_secret(root, *, rotate=False) -> str:
+    with closing(_db(root)) as conn, conn:
+        secret = "" if rotate else _meta_get(conn, "webhook_secret")
+        if not secret:
+            secret = secrets.token_urlsafe(24)
+            _meta_set(conn, "webhook_secret", secret)
+    return secret
+
+
+def webhook_allowed(root, candidate: str) -> bool:
+    if not 16 <= len(candidate) <= 128:
+        return False
+    try:
+        with closing(_db(root)) as conn:
+            secret = _meta_get(conn, "webhook_secret")
+    except sqlite3.Error:
+        return False
+    return bool(secret) and hmac.compare_digest(secret.encode(), candidate.encode())
+
+
+def _spawn(target, *args):
+    threading.Thread(target=target, args=args, daemon=True, name="plex-webhook").start()
+
+
+def request_sync(root, config, activity=None):
+    """Read the library again now, or once more right after the pass already running."""
+    if not config.get("plex_url"):
+        return
+    key = (str(root), _server_id(config))
+    with _lock:
+        if key in _running:
+            _again.add(key)
+            return
+    snapshot(root, config, force=True, activity=activity)
+
+
+def refresh_item(root, config, rating_key: str) -> str:
+    """Re-read one item's watch state. Returns "updated", "unknown" or "unavailable"."""
+    if not config.get("plex_url") or not str(rating_key).isdecimal():
+        return "unavailable"
+    server = _server_id(config)
+    try:
+        with closing(_db(root)) as conn:
+            known = conn.execute(
+                "SELECT 1 FROM watch WHERE server=? AND rating_key=?", (server, rating_key)
+            ).fetchone()
+        if not known:
+            return "unknown"
+        with _session(config) as session:
+            found = _read(
+                session, config["plex_url"].rstrip("/"), f"/library/metadata/{rating_key}"
+            )
+        rows = found.get("Metadata")
+        row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+        if not row or str(row.get("ratingKey") or "") != rating_key:
+            return "unavailable"
+        with closing(_db(root)) as conn, conn:
+            conn.execute(
+                """UPDATE watch SET view_count=?, view_offset=?, duration=?, last_viewed=?
+                   WHERE server=? AND rating_key=?""",
+                (*_watch_fields(row), server, rating_key),
+            )
+    except (PlexError, sqlite3.Error):
+        return "unavailable"
+    _watch_changed(root, server)
+    return "updated"
+
+
+def handle_event(root, config, event: str, rating_key: str, activity=None):
+    try:
+        with closing(_db(root)) as conn, conn:
+            _meta_set(
+                conn, "webhook_last", json.dumps({"event": event, "at": time.time()})
+            )
+    except sqlite3.Error:
+        pass
+    if not config.get("plex_url"):
+        return
+    if event == "library.new":
+        request_sync(root, config, activity)
+    elif event.startswith("media.") and rating_key:
+        if _webhook_settle:
+            # Plex announces a stop slightly before the position is readable.
+            time.sleep(_webhook_settle)
+        if refresh_item(root, config, rating_key) == "unknown":
+            request_sync(root, config, activity)
+
+
+@router.get("/plex/webhook")
+def webhook_info(request: Request):
+    lib = request.app.state.library
+    last = None
+    with closing(_db(lib.folder)) as conn:
+        try:
+            last = json.loads(_meta_get(conn, "webhook_last") or "null")
+        except ValueError:
+            last = None
+    return {
+        "path": "/api/plex/webhook/" + webhook_secret(lib.folder),
+        "connected": bool(lib.config().get("plex_url")),
+        "last": last if isinstance(last, dict) else None,
+    }
+
+
+@router.post("/plex/webhook/rotate")
+def webhook_rotate(request: Request):
+    lib = request.app.state.library
+    return {"path": "/api/plex/webhook/" + webhook_secret(lib.folder, rotate=True)}
+
+
+@router.post("/plex/webhook/{secret}")
+async def webhook(secret: str, request: Request):
+    lib = request.app.state.library
+    if not webhook_allowed(lib.folder, secret):
+        raise HTTPException(404, "没有这个地址")
+    try:
+        size = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        size = 0
+    if size > _webhook_limit:
+        raise HTTPException(413, "通知内容过大")
+    try:
+        kind = request.headers.get("content-type", "")
+        if "multipart/form-data" in kind or "x-www-form-urlencoded" in kind:
+            form = await request.form(max_files=2, max_fields=8)
+            payload = json.loads(str(form.get("payload") or ""))
+        else:
+            body = await request.body()
+            if len(body) > _webhook_limit:
+                raise HTTPException(413, "通知内容过大")
+            payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "无法识别的 Plex 通知") from None
+    event = str(payload.get("event") or "")
+    if not re.fullmatch(r"[a-z]+(\.[a-z]+){1,3}", event):
+        raise HTTPException(400, "无法识别的 Plex 通知")
+    meta = payload.get("Metadata")
+    rating_key = str(meta.get("ratingKey") or "") if isinstance(meta, dict) else ""
+    if not rating_key.isdecimal():
+        rating_key = ""
+    _spawn(handle_event, lib.folder, lib.config(), event, rating_key, lib.record_activity)
+    return {"ok": True}

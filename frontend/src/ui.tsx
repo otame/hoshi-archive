@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
+import { TrailMark } from "./StarTrails";
 
 export { Icon } from "./icons";
 
@@ -68,6 +69,8 @@ export interface WallCard {
   poster?: string;
   plex_downloaded?: boolean;
   plex_count?: number;
+  plex_watched?: number;
+  plex_open?: string;
   plex_source_tier?: SourceTier | null;
   plex_source_reason?: string | null;
   in_library?: boolean;
@@ -331,7 +334,12 @@ export function Notice({
   ) : null;
 }
 export function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="empty">{children}</div>;
+  return (
+    <div className="empty">
+      <TrailMark />
+      {children}
+    </div>
+  );
 }
 export function Pill({
   tone = "muted",

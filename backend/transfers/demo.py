@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+from ..catalog import fixtures
 from .sources import make_item
 from .torrents import TransferError
 
@@ -22,6 +23,25 @@ Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
 Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{first}
 Dialogue: 0,0:00:02.00,0:00:03.90,Default,,0,0,0,,{last}
 """
+
+
+def _numbers(collection, season):
+    """Episodes a demo pack carries: the chosen season's own for the scraped showcase,
+    the fixed dozen the fictional test records are built around otherwise."""
+    if fixtures.pack() != "showcase":
+        return list(range(1, 13)), [12, 13]
+    chosen = sorted(
+        {
+            int(t["episode"])
+            for t in collection.get("targets") or []
+            if t.get("season") == season and t.get("episode")
+        }
+    ) or list(range(1, 13))
+    return chosen, chosen[-2:]
+
+
+def _span(numbers):
+    return f"{numbers[0]:02d}-{numbers[-1]:02d}"
 
 
 def search(collection, source, query, page):
@@ -42,15 +62,16 @@ def search(collection, source, query, page):
         1,
     )
     part = "MOVIE" if work["kind"] == "movie" else f"S{season:02d}"
+    whole, tail = (_span(numbers) for numbers in _numbers(collection, season))
     packs = [
-        ("full", "01-12", "BDRip"),
-        ("web", "01-12", "WEB-DL"),
-        ("raw", "01-12", "RAW"),
+        ("full", whole, "BDRip"),
+        ("web", whole, "WEB-DL"),
+        ("raw", whole, "RAW"),
     ]
     if page == 1:
-        packs = [("archive", "12-13", "BD Remux")]
+        packs = [("archive", tail, "BD Remux")]
         if (collection.get("policy") or {}).get("season_pack"):
-            packs.append(("complete", "01-12", "BD Remux"))
+            packs.append(("complete", whole, "BD Remux"))
     elif page > 1:
         return [], False
     rows = []
@@ -161,7 +182,8 @@ def materialize(data_dir, row, collection):
             )
         ]
     else:
-        numbers = [12, 13] if kind == "archive" else list(range(1, 13))
+        whole, tail = _numbers(collection, season)
+        numbers = tail if kind == "archive" else whole
         release_name = (
             collection["work"].get("original_title") or collection["work"]["title"]
         )

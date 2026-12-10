@@ -236,7 +236,7 @@ function Pagination({
   );
   return (
     <nav className="wall-pagination" aria-label="海报墙分页">
-      {count > 1 && (
+      {count > 0 && (
         <>
           <button
             aria-label="第一页"
@@ -455,18 +455,13 @@ export function Wall() {
       : "";
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
-  const filterKey =
-    JSON.stringify(filters) + "|" + pageSize + "|" + view + "|" + weekday;
-  const [settled, setSettled] = useState<{ key: string; data: Data } | null>(
-    null,
-  );
+  const [settled, setSettled] = useState<Data | null>(null);
   useEffect(() => {
-    if (data && (data.items?.length || data.status === "ready")) {
-      setSettled({ key: filterKey, data });
-    }
-  }, [data, filterKey]);
-  const activeData =
-    data ?? (!error && settled?.key === filterKey ? settled.data : undefined);
+    if (data && (data.items?.length || data.status === "ready")) setSettled(data);
+  }, [data]);
+  // 翻页、切星期、改筛选时，新的一页回来之前先留着上一屏（稍后变暗），不闪成骨架屏；
+  // 骨架屏只在还没有任何内容可显示时出现。
+  const activeData = data ?? (!error && query ? settled ?? undefined : undefined);
   const paging = !data && !error && Boolean(activeData);
   const totalPages = activeData?.complete ? activeData.total_pages : 0;
   useEffect(() => {
@@ -682,10 +677,11 @@ export function Wall() {
                     (todayWeekday === i + 1 ? " is-today" : "")
                   }
                   aria-pressed={weekday === i + 1}
+                  // 今天只靠字色标出来，按钮宽度和其他几天一样；读屏会读出「当前日期」。
+                  aria-current={todayWeekday === i + 1 ? "date" : undefined}
                   onClick={() => pickWeekday(i + 1)}
                 >
                   {label}
-                  {todayWeekday === i + 1 && <small>今天</small>}
                 </button>
               ))}
             </div>
@@ -780,7 +776,12 @@ export function Wall() {
             className="wall-filter-toggle"
             aria-expanded={showFilters}
             aria-controls="wall-filters"
-            onClick={() => setShowFilters((open) => !open)}
+            onClick={() => {
+              // 筛选浮层贴在视口顶部：先把海报墙滚到位，免得它盖在主视觉上。
+              if (!showFilters)
+                document.querySelector(".spotlight ~ .wall-view")?.scrollIntoView();
+              setShowFilters((open) => !open);
+            }}
           >
             <Icon name="filter" size={16} />
             筛选条件
@@ -898,6 +899,13 @@ export function Wall() {
                           <span id={descId} className="sr-only">
                             片源：{ribbon.detail}
                           </span>
+                          {subject.plex_watched ? (
+                            <span className="watch-chip">
+                              {subject.plex_watched >= (subject.plex_count || 0)
+                                ? "已看完"
+                                : `已看 ${subject.plex_watched} 集`}
+                            </span>
+                          ) : null}
                         </>
                       );
                     })() : subject.in_library ? (() => {
@@ -956,6 +964,12 @@ export function Wall() {
                 </button>
               );
             })}
+            {/* 不满一页（比如某天只有几部在播）时用隐形格子补齐，下方空间和页码位置与满页一致。 */}
+            {cards.length > 0 &&
+              cards.length < pageSize &&
+              Array.from({ length: pageSize - cards.length }, (_, i) => (
+                <div key={"filler-" + i} className="poster-filler" aria-hidden="true" />
+              ))}
             {waiting &&
               Array.from({ length: pageSize || 12 }, (_, i) => (
                 <div key={i} className="poster-skeleton" aria-hidden="true">
@@ -974,14 +988,12 @@ export function Wall() {
               <button onClick={resetFilters}>重置筛选</button>
             </Empty>
           )}
-          {totalPages > 1 && (
+          {/* 只有一页时也留着页码；翻页不动滚动位置，看到哪就停在哪。 */}
+          {totalPages > 0 && cards.length > 0 && (
             <Pagination
               count={totalPages}
               current={data?.complete ? data.page : page}
-              select={(n) => {
-                setPage(n);
-                if (window.scrollY > 0) window.scrollTo(0, 0);
-              }}
+              select={setPage}
             />
           )}
         </div>

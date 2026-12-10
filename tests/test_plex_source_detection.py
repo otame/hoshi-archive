@@ -587,7 +587,8 @@ def test_catalog_v2_to_v3_migration_and_unowned_override_does_not_fabricate_libr
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         assert "source_overrides" in tables
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert "artwork_overrides" in tables
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
 
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         # Setting an override on an item NOT in Plex/library must NOT fabricate in_library=True
@@ -1248,7 +1249,7 @@ def test_p1_8_remote_plex_tracking_root_and_p2_media_codecs_v1_migration_and_ide
         cols = {r[1] for r in conn.execute("PRAGMA table_info(library)").fetchall()}
         assert {"sections", "schema_version", "config_hash"} <= cols
         assert conn.execute("SELECT server FROM library").fetchone()[0] == "srv1"
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
 
     # 2. P2-2 (stacked CD1+CD2 in 1 Media) & P2-4 (codec/subtitle accuracy) & P2-8 (infinite bitrate)
     stacked = {

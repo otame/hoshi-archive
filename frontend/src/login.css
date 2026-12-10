@@ -1,16 +1,16 @@
 /* 登录页：居中的窄列表单，背后是一面调暗、缓慢漂移的海报墙。跟随系统深浅色。 */
 .hoshi-login {
-  --wall-veil: #0b0b0c;
+  --wall-veil: #0b0c11;
   --wall-opacity: 0.42;
-  --login-ink: #f5f5f7;
-  --login-muted: rgba(235, 235, 245, 0.6);
+  --login-ink: #f3f1ea;
+  --login-muted: rgba(228, 226, 218, 0.6);
   --login-field: rgba(255, 255, 255, 0.08);
   --login-field-focus: rgba(255, 255, 255, 0.12);
   --login-ring: rgba(255, 255, 255, 0.35);
-  --login-btn: #f5f5f7;
-  --login-btn-ink: #0b0b0c;
-  --login-error: #ff453a;
-  --login-warn: #ff9f0a;
+  --login-btn: #f3f1ea;
+  --login-btn-ink: #0b0c11;
+  --login-error: #ff7166;
+  --login-warn: #f2a64e;
   position: relative;
   isolation: isolate;
   min-height: 100dvh;
@@ -25,32 +25,32 @@
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .hoshi-login {
-    --wall-veil: #f5f5f7;
+    --wall-veil: #f4f2ec;
     --wall-opacity: 0.5;
-    --login-ink: #1d1d1f;
-    --login-muted: rgba(60, 60, 67, 0.6);
+    --login-ink: #1b1a1e;
+    --login-muted: rgba(64, 58, 46, 0.66);
     --login-field: rgba(0, 0, 0, 0.05);
     --login-field-focus: rgba(0, 0, 0, 0.07);
     --login-ring: rgba(0, 0, 0, 0.25);
-    --login-btn: #1d1d1f;
-    --login-btn-ink: #fff;
-    --login-error: #d70015;
-    --login-warn: #c93400;
+    --login-btn: #1b1a1e;
+    --login-btn-ink: #fffefb;
+    --login-error: #c62f27;
+    --login-warn: #b55a00;
     color-scheme: light;
   }
 }
 :root[data-theme="light"] .hoshi-login {
-  --wall-veil: #f5f5f7;
+  --wall-veil: #f4f2ec;
   --wall-opacity: 0.5;
-  --login-ink: #1d1d1f;
-  --login-muted: rgba(60, 60, 67, 0.6);
+  --login-ink: #1b1a1e;
+  --login-muted: rgba(64, 58, 46, 0.66);
   --login-field: rgba(0, 0, 0, 0.05);
   --login-field-focus: rgba(0, 0, 0, 0.07);
   --login-ring: rgba(0, 0, 0, 0.25);
-  --login-btn: #1d1d1f;
-  --login-btn-ink: #fff;
-  --login-error: #d70015;
-  --login-warn: #c93400;
+  --login-btn: #1b1a1e;
+  --login-btn-ink: #fffefb;
+  --login-error: #c62f27;
+  --login-warn: #b55a00;
   color-scheme: light;
 }
 

@@ -261,6 +261,8 @@ def defaults(folder: Path, mode: str):
     values = dict(
         mode=mode,
         default_provider="tmdb",
+        # Which language of title logo to prefer; "off" keeps plain text titles.
+        title_logo="zh",
         release_type="bdrip",
         release_resolution="",
         release_group="",
@@ -372,6 +374,8 @@ def validated(config, patch):
     value = {**config, **patch}
     if value["default_provider"] not in ("tmdb", "tvdb"):
         raise HTTPException(422, "元数据源无效")
+    if value["title_logo"] not in ("zh", "ja", "en", "off"):
+        raise HTTPException(422, "标题 Logo 语言无效")
     for key, item in value.items():
         if key not in NON_STRING_FIELDS and not isinstance(item, str):
             raise HTTPException(422, f"{key} 需要文本")

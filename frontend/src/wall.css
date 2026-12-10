@@ -630,6 +630,18 @@
   display: none;
 }
 
+/* 不满一页时补的隐形格子：每行等高，空行和有海报的行一样高，页码停在满页时的位置。 */
+@media (min-width: 761px) {
+  .wall-view .wall-posters {
+    grid-auto-rows: 1fr;
+  }
+}
+@media (max-width: 760px) {
+  .poster-filler {
+    display: none;
+  }
+}
+
 /* ---- 分页 ---- */
 .wall-pagination {
   display: flex;
@@ -791,13 +803,10 @@
   padding: 0 12px;
   white-space: nowrap;
 }
-.wall-weekdays button small {
-  margin-left: 4px;
-  font-size: 11px;
-  opacity: 0.7;
-}
-.wall-weekdays .is-today:not(.chosen) {
+/* 今天不加「今天」二字，只换字色，按钮和其他几天一样宽。 */
+.segments.wall-weekdays .is-today:not(.chosen) {
   color: var(--accent);
+  font-weight: 600;
 }
 @media (max-width: 760px) {
   .wall-mode {
@@ -805,7 +814,7 @@
   }
 }
 @media (max-width: 500px) {
-  /* 八个星期按钮平分整行，不再横向滚动；“今天”只保留颜色提示和读屏文字。 */
+  /* 八个星期按钮平分整行，不再横向滚动。 */
   .segments.wall-weekdays {
     width: 100%;
   }
@@ -814,12 +823,21 @@
     min-width: 0;
     padding: 0;
   }
-  .segments.wall-weekdays button small {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+}
+
+/* 来自 Plex 的观看进度 */
+.wall-posters .watch-chip {
+  position: absolute;
+  z-index: 3;
+  right: 8px;
+  bottom: 8px;
+  height: 24px;
+  padding: 0 8px;
+  font: 600 11px/24px var(--font-num);
+  color: #f4f9ff;
+  background: rgba(18, 28, 48, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 7px;
+  backdrop-filter: blur(10px) saturate(1.6);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
 }

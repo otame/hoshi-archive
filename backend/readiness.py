@@ -1,0 +1,196 @@
+"""One answer to "can I watch this in Plex yet?" for every collection.
+
+This app acquires and organises; Plex plays. An episode is *settled* once its file sits
+in the media library with its subtitle, and *ready* once a connected Plex server has
+picked it up as well. Where an episode is not there yet, its stage names the one thing
+it is waiting for. Watch state comes from Plex and is only ever shown, never written.
+"""
+
+import re
+from collections import Counter
+
+from . import plex
+from .catalog.common import namespace
+from .catalog.plex_matches import _build_or_get_index
+
+# In the order an episode moves through them.
+STAGES = ("waiting", "downloading", "organizing", "subtitle", "plex", "ready")
+_SLOT = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
+
+
+def _slot(target, row):
+    """Where Plex files this episode: the numbers in the name it was organised under."""
+    for text in (str(row.get("destination") or "").rsplit("/", 1)[-1], str(target.get("key") or "")):
+        found = _SLOT.search(text)
+        if found:
+            return int(found[1]), int(found[2])
+    season, episode = target.get("season"), target.get("episode")
+    if isinstance(season, int) and isinstance(episode, int):
+        return season, episode
+    return None
+
+
+def _identities(work):
+    ids = set()
+    if work.get("provider") in ("tmdb", "tvdb") and work.get("source_id"):
+        ids.add(f"{work['provider']}:{work['source_id']}")
+    external = work.get("external_ids")
+    for provider in ("tmdb", "tvdb"):
+        if isinstance(external, dict) and external.get(provider):
+            ids.add(f"{provider}:{external[provider]}")
+    return ids
+
+
+def _tracking(collection):
+    return (
+        collection.get("lifecycle") == "tracking"
+        and collection.get("state") == "active"
+        and not collection.get("cancelled")
+    )
+
+
+def describe(collection, *, by_id=None, watch=None, machine=""):
+    """`by_id` is the Plex index, or None while no Plex library has been read."""
+    work = collection.get("work") or {}
+    movie = work.get("kind") == "movie"
+    connected = by_id is not None
+    found = {}
+    if connected:
+        for identity in _identities(work):
+            # .get: never add empty keys to an index shared between requests.
+            for item in by_id.get(("movie" if movie else "tv", identity), ()):
+                found[id(item)] = item
+    found = list(found.values())
+    rows = {
+        row["key"]: row
+        for row in (collection.get("report") or {}).get("rows") or []
+        if isinstance(row, dict) and row.get("key")
+    }
+    transfers = collection.get("download_progress") or {}
+    busy = int(transfers.get("count") or 0) > int(transfers.get("finished") or 0)
+
+    episodes = []
+    for target in collection.get("targets") or []:
+        row = rows.get(target.get("key")) or {}
+        slot = "movie" if movie else _slot(target, row)
+        holder = next(
+            (
+                item
+                for item in found
+                if movie
+                or (
+                    slot
+                    and slot[1] in (item.get("seasons") or {}).get(str(slot[0]), ())
+                )
+            ),
+            None,
+        )
+        if row.get("published") and (row.get("subtitle_satisfied") or row.get("waived")):
+            stage = "ready" if holder is not None or not connected else "plex"
+        elif row.get("published"):
+            stage = "subtitle"
+        elif row.get("downloaded"):
+            stage = "organizing"
+        else:
+            stage = "downloading" if busy else "waiting"
+        seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
+        episodes.append(
+            {
+                "key": target.get("key"),
+                "stage": stage,
+                "in_plex": holder is not None,
+                "watched": bool(seen and seen["watched"]),
+                "progress": seen["progress"] if seen else 0,
+                "viewed": seen["viewed"] if seen else 0,
+                "open_url": plex.open_url(machine, seen["key"]) if seen else "",
+            }
+        )
+
+    stages = Counter(episode["stage"] for episode in episodes)
+    settled = stages["ready"] + stages["plex"]
+    # Once tracking is stopped, episodes that never arrived are no longer expected.
+    expected = len(episodes) - (stages["waiting"] if collection.get("cancelled") else 0)
+    done = bool(settled) and settled >= expected and not _tracking(collection)
+
+    viewing = None
+    playable = [episode for episode in episodes if episode["in_plex"]]
+    if playable:
+        watched = sum(episode["watched"] for episode in playable)
+        started = watched or any(episode["progress"] for episode in playable)
+        last = max(
+            (index for index, episode in enumerate(episodes) if episode["watched"]),
+            default=-1,
+        )
+        upcoming = next(
+            (episode for episode in episodes[last + 1 :] if not episode["watched"]), None
+        )
+        viewing = {
+            "state": "watched"
+            if watched == len(playable) and len(playable) >= expected
+            else "watching"
+            if started
+            else "unwatched",
+            "watched": watched,
+            "available": len(playable),
+            "next": {key: upcoming[key] for key in ("key", "stage", "progress", "open_url")}
+            if upcoming and started
+            else None,
+            "last_viewed": max(episode["viewed"] for episode in playable),
+        }
+    return {
+        "total": len(episodes),
+        "ready": stages["ready"],
+        "settled": settled,
+        "stages": {stage: stages[stage] for stage in STAGES if stages[stage]},
+        "done": done,
+        # off: no Plex library to compare with; unseen: Plex does not list this work yet.
+        "plex": "off" if not connected else "listed" if found else "unseen",
+        "watch": viewing,
+        "open_url": next(
+            (
+                link
+                for link in (plex.open_url(machine, item.get("rating_key") or "") for item in found)
+                if link
+            ),
+            "",
+        ),
+        "episodes": [
+            {key: episode[key] for key in ("key", "stage", "watched", "progress")}
+            for episode in episodes
+        ],
+    }
+
+
+def annotate(root, config, collections, *, activity=None):
+    """Add `readiness` to each collection. Their `download_progress` should already be set."""
+    status, works = plex.snapshot(root, config, with_works=True, activity=activity)
+    by_id = watch = None
+    machine = ""
+    if status.get("state") == "ready":
+        by_id = _build_or_get_index(status, works)[0]
+        watch = plex.watch_index(root, config)
+        machine = plex.machine(root, config)
+    for collection in collections:
+        collection["readiness"] = describe(collection, by_id=by_id, watch=watch, machine=machine)
+    return collections
+
+
+def collections(library, *, limit=200, activity=None):
+    """The library's collections, newest first, each with its readiness."""
+    from .transfers import controls
+
+    rows = library.store.all(
+        "SELECT * FROM collections WHERE state<>'deleted' ORDER BY updated DESC LIMIT ?",
+        (limit,),
+    )
+    sizes = controls.summaries(library.folder, namespace(library.config()))
+    empty = controls.summary([])
+    found = [library.from_row(row) for row in rows]
+    for collection in found:
+        collection["download_progress"] = sizes.get(collection["id"], empty)
+    return annotate(library.folder, library.config(), found, activity=activity)
+
+
+def brief(state):
+    """What a card needs: where a collection stands, without the per-episode list."""
+    return {key: value for key, value in state.items() if key != "episodes"}

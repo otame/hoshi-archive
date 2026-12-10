@@ -39,7 +39,7 @@ async function statuses(request: APIRequestContext, id: string) {
 const movie = { provider: "tmdb", kind: "movie", source_id: "900002" };
 const series = { provider: "tmdb", kind: "tv", source_id: "900001" };
 
-test("片单可以预览并清理一张片单的下载源文件", async ({ page, request }) => {
+test("进行中的片单可以预览并清理下载源文件", async ({ page, request }) => {
   const id = await orderWithDownload(
     request,
     movie,
@@ -48,7 +48,8 @@ test("片单可以预览并清理一张片单的下载源文件", async ({ page,
     "bdrip",
   );
   try {
-    await page.goto("/#/collections");
+    // 入库前预览把文件留在了下载目录里，这张片单还在「订阅」。
+    await page.goto("/#/tracking");
     const row = card(page, id);
     await expect(row.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute(
       "value",
@@ -65,7 +66,10 @@ test("片单可以预览并清理一张片单的下载源文件", async ({ page,
 
     await row.getByRole("button", { name: "清理源文件", exact: true }).click();
     await confirm.getByRole("button", { name: "确认清理", exact: true }).click();
-    await expect(row.getByText(/已清理 \d+ 个下载源文件/)).toBeVisible();
+    // 清理后这张片单不再等着核对入库，会换到另一组；结果由页面顶上的提示说明。
+    await expect(
+      page.getByRole("status").filter({ hasText: /已清理 \d+ 个下载源文件/ }),
+    ).toBeVisible();
     await expect(row.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
     expect(await statuses(request, id)).toEqual(["retired"]);
   } finally {
@@ -73,28 +77,28 @@ test("片单可以预览并清理一张片单的下载源文件", async ({ page,
   }
 });
 
-test("多选几张片单后一起清理源文件", async ({ page, request }) => {
-  const first = await orderWithDownload(
-    request,
-    movie,
-    ["movie"],
-    { preview: true, strict_simplified: true },
-    "web",
-  );
+async function ready(request: APIRequestContext, id: string) {
+  const order = await (await request.get("/api/collections/" + id)).json();
+  return Boolean(order.readiness?.done);
+}
+
+test("片库里多选几张片单后一起清理源文件", async ({ page, request }) => {
+  // 两部电影都直接入库（不开入库前预览），整理好后进入片库。
+  const first = await orderWithDownload(request, movie, ["movie"], { strict_simplified: true }, "web");
   const second = await orderWithDownload(
     request,
-    series,
-    Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")),
-    { preview: true, text_only: true, strict_simplified: true },
-    // Other specs leave orders on this season's BDRip; sharing it would (rightly) block cleanup.
-    "web",
+    { provider: "tvdb", kind: "movie", source_id: "810002" },
+    ["movie"],
+    {},
+    "bdrip",
   );
   try {
+    for (const id of [first, second]) {
+      await expect.poll(() => ready(request, id), { timeout: 30000 }).toBe(true);
+    }
     await page.goto("/#/collections");
     for (const id of [first, second]) {
-      await expect(
-        card(page, id).getByRole("progressbar", { name: "下载进度" }),
-      ).toHaveAttribute("value", "100");
+      await expect(card(page, id).getByRole("group", { name: "已就绪 1/1" })).toBeVisible();
     }
     await page.getByRole("button", { name: "多选清理", exact: true }).click();
     const bar = page.getByRole("region", { name: "多选清理" });
@@ -113,6 +117,8 @@ test("多选几张片单后一起清理源文件", async ({ page, request }) => 
     await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
     expect(await statuses(request, first)).toEqual(["retired"]);
     expect(await statuses(request, second)).toEqual(["retired"]);
+    // 源文件清掉了，入库的文件还在：片单仍然是就绪的。
+    expect(await ready(request, first)).toBe(true);
   } finally {
     for (const id of [first, second]) {
       await request.delete("/api/collections/" + id).catch(() => {});
@@ -121,7 +127,12 @@ test("多选几张片单后一起清理源文件", async ({ page, request }) => 
 });
 
 test("还在下载的片单不提供清理源文件", async ({ page }) => {
-  const order = (id: string, title: string, progress: Record<string, unknown>) => ({
+  const order = (
+    id: string,
+    title: string,
+    done: boolean,
+    progress: Record<string, unknown>,
+  ) => ({
     id,
     created: "2026-10-01T00:00:00Z",
     updated: "2026-10-01T00:00:00Z",
@@ -142,36 +153,72 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
     download_progress: { count: 1, known: 1, completed_bytes: 40, total_bytes: 100, ...progress },
     subscription: null,
     source_tier: null,
+    readiness: {
+      done,
+      total: 1,
+      ready: done ? 1 : 0,
+      settled: done ? 1 : 0,
+      stages: done ? { ready: 1 } : { downloading: 1 },
+      plex: "off",
+      watch: null,
+      open_url: "",
+      episodes: [{ key: "S01E01", stage: done ? "ready" : "downloading", watched: false, progress: 0 }],
+    },
   });
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({
       json: {
         items: [
-          order("busy", "正在下载的整季", {
+          order("busy", "正在下载的整季", false, {
             fraction: 0.4,
             finished: 0,
             statuses: ["downloading"],
           }),
-          order("done", "已经下完的整季", {
+          order("done", "已经下完的整季", true, {
             completed_bytes: 100,
             fraction: 1,
             finished: 1,
             statuses: ["ready"],
           }),
+          order("clean", "源文件清理过的整季", true, {
+            completed_bytes: 100,
+            fraction: 1,
+            finished: 0,
+            statuses: ["retired"],
+          }),
         ],
       },
     });
   });
-  await page.goto("/#/collections");
+  // 还在下载的在「订阅」，能暂停，但没有可清理的源文件。
+  await page.goto("/#/tracking");
   const busy = card(page, "busy");
-  const done = card(page, "done");
-  await expect(done.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
   await expect(busy.getByRole("button", { name: "暂停", exact: true })).toBeVisible();
   await expect(busy.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
+  await expect(busy.getByRole("group", { name: "已就绪 0/1" })).toContainText("下载中");
+  await expect(card(page, "done")).toHaveCount(0);
+
+  await page.goto("/#/collections");
+  const done = card(page, "done");
+  const clean = card(page, "clean");
+  await expect(card(page, "busy")).toHaveCount(0);
+  // 「多选清理」和筛选条在同一行，靠右，上下对齐，不再一高一低。
+  // 两者在同一帧里量：页面入场时整页还在上滑，分两次量会差几个像素。
+  await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
+  const [sources, pick] = await page.evaluate(() =>
+    ['[aria-label="按片源筛选"]', ".collections-tools > button"].map((selector) => {
+      const box = document.querySelector(selector)!.getBoundingClientRect();
+      return { left: box.left, middle: Math.round(box.top + box.height / 2) };
+    }),
+  );
+  expect(pick.middle).toBe(sources.middle);
+  expect(pick.left).toBeGreaterThan(sources.left);
+  await expect(done.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
+  await expect(clean.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "多选清理", exact: true }).click();
-  await expect(busy.getByRole("checkbox")).toBeDisabled();
+  await expect(clean.getByRole("checkbox")).toBeDisabled();
   const bar = page.getByRole("region", { name: "多选清理" });
   await bar.getByRole("button", { name: "全选" }).click();
   await expect(bar).toContainText("已选 1 个片单");

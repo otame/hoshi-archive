@@ -107,6 +107,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                     "sec_tier": sec_tier,
                     "sec_spec": _section_specificity(work, cfile),
                     "sec_key": sec_key,
+                    "rating_key": str(work.get("rating_key") or ""),
                 }
             )
     if not obs:
@@ -120,6 +121,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                 "sec_tier": sec_tier,
                 "sec_spec": 0,
                 "sec_key": sec_key,
+                "rating_key": str(work.get("rating_key") or ""),
             }
         )
     return obs
@@ -519,6 +521,8 @@ def annotate(root, config, cards, activity=None):
         config.get("plex_section_tiers") if isinstance(config, dict) else None
     ) or {}
     by_id, by_name, season_sets = _build_or_get_index(status, works)
+    watch = plex.watch_index(root, config)
+    machine = plex.machine(root, config)
 
     ns = namespace(config)
     cred_hash = _credential_hash(config) if ns == "live" else ""
@@ -665,11 +669,22 @@ def annotate(root, config, cards, activity=None):
                     slot_reasons.append((stier, sreason))
 
             summary_tier = summarize_tier(slot_tiers.values()) if slot_tiers else None
+            # What the Plex account has already seen of this card's episodes.
+            watched, plex_key = 0, ""
+            for slot, obs_list in slot_obs.items():
+                for seen_in in obs_list:
+                    plex_key = plex_key or seen_in.get("rating_key") or ""
+                    state = (watch.get(seen_in.get("rating_key") or "") or {}).get(slot)
+                    if state and state["watched"]:
+                        watched += 1
+                        break
             marked.append(
                 {
                     **card,
                     "plex_downloaded": bool(slot_tiers),
                     "plex_count": len(slot_tiers),
+                    "plex_watched": watched,
+                    "plex_open": plex.open_url(machine, plex_key) if slot_tiers else "",
                     "plex_source_tier": summary_tier,
                     "plex_source_reason": _summarize_plex_reason(
                         slot_reasons, summary_tier

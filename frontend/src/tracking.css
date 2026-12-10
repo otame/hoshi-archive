@@ -1,4 +1,4 @@
-/* 追番仪表盘：左主周表 + 右侧最近到货与追番统计，全部卡片直达唯一季档案。 */
+/* 追番仪表盘：左主周表 + 右侧最近订阅与追番统计，全部卡片直达唯一季档案。 */
 
 .tracking-page {
   min-width: 0;
@@ -296,4 +296,26 @@
   .tracking-decision-cta {
     grid-column: 1 / -1;
   }
+}
+
+/* ---- 订阅：等你处理 / 下载与整理中 ---- */
+.progress-section {
+  margin-bottom: 26px;
+}
+.progress-section > .sectionline {
+  margin-bottom: 12px;
+}
+.progress-section .tracking-decision-list {
+  margin-bottom: 12px;
+}
+.tracking-stages {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.tracking-watch {
+  font-size: 12.5px;
+  color: var(--body);
+}
+.tracking-arrivals > button.quiet {
+  margin-top: 12px;
 }

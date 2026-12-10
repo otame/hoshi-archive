@@ -998,3 +998,33 @@
 .naming-preview .probe-failed {
   color: var(--danger);
 }
+.settings-default .settings-choice + .settings-choice {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--line);
+}
+
+/* ---- Plex 实时通知 ---- */
+.plex-webhook {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 0.5px solid var(--group-line);
+}
+.plex-webhook-url {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plex-webhook-url input {
+  flex: 1 1 280px;
+  min-width: 0;
+  font: 400 12.5px/1.4 var(--font-mono, ui-monospace, monospace);
+}
+.plex-webhook small {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}

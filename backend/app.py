@@ -27,7 +27,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     mode = mode or os.environ.get("ANIMEBD_MODE", "demo")
     if mode not in ("demo", "live"):
         raise ValueError("ANIMEBD_MODE must be demo or live")
-    state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / mode
+    # The showcase and the fictional test records are different libraries: keep their state apart.
+    showcase = mode == "demo" and catalog.fixtures.pack() == "showcase"
+    state = Path(data_dir or os.environ.get("ANIMEBD_STATE", ".state")) / (
+        "showcase" if showcase else mode
+    )
     effective_clock = clock if clock is not None else (AdjustableClock() if mode == "demo" else None)
     library = Library(state, mode, clock=effective_clock)
     schedule = scheduler.RefreshSchedule(library, mode)
@@ -70,7 +74,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .media.pack_routes import router as subtitle_pack_router
 
     app.include_router(subtitle_pack_router, prefix="/api")
-    from . import plex
+    from . import plex, readiness
 
     app.include_router(plex.router, prefix="/api")
 
@@ -321,17 +325,17 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         known_roots = known_media_roots(cfg)
         cols = [library.from_row(row) for row in rows]
         tiers = collection_source_tiers(library.folder, cols, roots=known_roots)
-        return {
-            "items": [
-                {
-                    **col,
-                    "source_tier": tiers.get(col["id"]),
-                    "download_progress": sizes.get(col["id"], empty),
-                    "subscription": subs.get(col["id"]),
-                }
-                for col in cols
-            ]
-        }
+        items = [
+            {
+                **col,
+                "source_tier": tiers.get(col["id"]),
+                "download_progress": sizes.get(col["id"], empty),
+                "subscription": subs.get(col["id"]),
+            }
+            for col in cols
+        ]
+        readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
+        return {"items": items}
 
     @app.post("/api/collections/{cid}/pause")
     def pause_download(cid: str):
@@ -403,6 +407,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             cid, controls.summary([])
         )
         c["subscription"] = get_subscription(library, cid, include_items=False)
+        readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
         c["history"] = [
             {**r, **description(r)}
             for r in library.store.all(
