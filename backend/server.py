@@ -11,6 +11,8 @@ import sys
 
 import uvicorn
 
+from backend.logging_setup import configure_logging, set_secret_source
+
 
 class SharedPortServer(uvicorn.Server):
     """Hand each socket to Uvicorn without consuming any of its HTTP or TLS bytes."""
@@ -136,11 +138,27 @@ def _create_listener(host, port, backlog):
     return socket.create_server((clean, port), backlog=backlog)
 
 
+def build_app():
+    """Create the application, then let the log filter mask the secrets it has saved."""
+    from backend.app import create_app
+
+    app = create_app()
+    set_secret_source(app.state.library.config)
+    return app
+
+
 def main():
+    # Before anything logs: Uvicorn gets log_config=None and writes through this handler.
+    configure_logging()
     port = int(os.environ.get("ANIMEBD_LISTEN_PORT", "8787"))
     host = os.environ.get("ANIMEBD_LISTEN_HOST", "0.0.0.0")
     config = uvicorn.Config(
-        "backend.app:create_app", factory=True, host=host, port=port, access_log=False
+        build_app,
+        factory=True,
+        host=host,
+        port=port,
+        access_log=False,
+        log_config=None,
     )
     cert = os.environ.get("ANIMEBD_TLS_CERTFILE")
     key = os.environ.get("ANIMEBD_TLS_KEYFILE")
