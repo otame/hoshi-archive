@@ -567,6 +567,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                 {field({name: "plex_url", label: "Plex 服务器地址", hint: "http://你的服务器:32400"})}
                 {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
                 {field({name: "plex_tracking_root", label: "Plex 侧追番目录（可选）", hint: "远端 Plex 看到的追番路径（如 /media/tracking），同机部署可留空"})}
+                {field({name: "plex_web_url", label: "Plex 网页地址（可选）", hint: "留空走 app.plex.tv；或填浏览器能打开的服务器地址"})}
               </div>
               {test("plex", "Plex 连接")}
               <PlexStatus

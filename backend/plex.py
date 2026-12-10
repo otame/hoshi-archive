@@ -1437,12 +1437,20 @@ def machine(root, config) -> str:
         return ""
 
 
-def open_url(machine_id: str, rating_key: str) -> str:
+def web_base(config) -> str:
+    """Where "open in Plex" links go. plex.tv's hosted app reaches a server through the
+    account it is claimed by; a server kept off plex.tv is only reachable at its own address,
+    as the browser sees it, which is not always the address this app talks to it on."""
+    own = str((config or {}).get("plex_web_url") or "").strip().rstrip("/")
+    return own + "/web/index.html" if own else "https://app.plex.tv/desktop/"
+
+
+def open_url(machine_id: str, rating_key: str, base: str = "") -> str:
     """A link that opens one item in the Plex app; playback happens there, not here."""
     if not machine_id or not str(rating_key).isdecimal():
         return ""
     return (
-        f"https://app.plex.tv/desktop/#!/server/{machine_id}"
+        f"{base or web_base(None)}#!/server/{machine_id}"
         f"/details?key=%2Flibrary%2Fmetadata%2F{rating_key}"
     )
 

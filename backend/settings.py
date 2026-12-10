@@ -277,6 +277,7 @@ def defaults(folder: Path, mode: str):
         plex_token="",
         plex_section_tiers={},
         plex_tracking_root="",
+        plex_web_url="",
         proxy_mode="inherit",
         proxy_url="",
         proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
@@ -430,7 +431,8 @@ def validated(config, patch):
     value["movie_file_template"] = value["movie_file_template"].strip()
     if "movie_folder_format" in patch or "movie_file_template" in patch:
         movie_naming_examples(value)
-    for name in ("qb_url", "prowlarr_url", "plex_url"):
+    value["plex_web_url"] = str(value["plex_web_url"]).strip()
+    for name in ("qb_url", "prowlarr_url", "plex_url", "plex_web_url"):
         if value[name]:
             if not display_address(value[name]) or any(
                 c.isspace() for c in value[name]

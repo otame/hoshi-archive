@@ -523,6 +523,7 @@ def annotate(root, config, cards, activity=None):
     by_id, by_name, season_sets = _build_or_get_index(status, works)
     watch = plex.watch_index(root, config)
     machine = plex.machine(root, config)
+    web = plex.web_base(config)
 
     ns = namespace(config)
     cred_hash = _credential_hash(config) if ns == "live" else ""
@@ -684,7 +685,7 @@ def annotate(root, config, cards, activity=None):
                     "plex_downloaded": bool(slot_tiers),
                     "plex_count": len(slot_tiers),
                     "plex_watched": watched,
-                    "plex_open": plex.open_url(machine, plex_key) if slot_tiers else "",
+                    "plex_open": plex.open_url(machine, plex_key, web) if slot_tiers else "",
                     "plex_source_tier": summary_tier,
                     "plex_source_reason": _summarize_plex_reason(
                         slot_reasons, summary_tier

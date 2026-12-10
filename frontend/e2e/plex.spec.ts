@@ -123,11 +123,11 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     await expect(summary).toContainText("已看 1 集 · S01E08 看到 25%");
     // 观看进度只写字，不带眼睛图标。
     await expect(summary.locator(".icon-eye")).toHaveCount(0);
-    // 链接直接落在接下来要看的那一集。
+    // 链接打开的是这部作品在 Plex 里的页面，从哪一集接着看由 Plex 自己决定。
     const open = (ratingKey: string) =>
       `https://app.plex.tv/desktop/#!/server/${machine}/details?key=%2Flibrary%2Fmetadata%2F${ratingKey}`;
     const toPlex = summary.getByRole("link", { name: "在 Plex 中打开" });
-    await expect(toPlex).toHaveAttribute("href", open("108"));
+    await expect(toPlex).toHaveAttribute("href", open("1"));
     // 逐集标出：已看、看到一半、还在等 Plex。
     await expect(page.getByRole("button", { name: /S01E07/ })).toContainText("已看");
     await expect(page.getByRole("button", { name: /S01E08/ })).toContainText("看到 25%");
@@ -159,7 +159,7 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     await expect(hook).toContainText("最近一次通知");
     await page.goto("/#/collections/" + cid);
     await expect(summary).toContainText("已看 2 集 · 下一集 S01E09 已就绪");
-    await expect(toPlex).toHaveAttribute("href", open("109"));
+    await expect(toPlex).toHaveAttribute("href", open("1"));
     // 列表里的卡片也写着同样的进度。文件都入库的片单在片库（等 Plex 扫描只是标注），
     // 还缺字幕的留在订阅页——演示片源是否缺一集字幕取决于媒体库里已有的文件。
     const filed = (await (await request.get(path)).json()).readiness.done;
