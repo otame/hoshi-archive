@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 from uuid import uuid4
 
 from . import archive as bundled
@@ -1019,91 +1020,471 @@ def set_source_override(
     return state
 
 
-def _attach_library_state(root, cards, config=None, library=None):
-    """Attach archive_badge, in_library, library_source, override, reason, and proven count."""
-    if not cards:
-        return []
-    from .. import plex as plex_mod
-    from ..media.ledger import collection_library_summaries, summarize_tier
+class _CollectionIndex(NamedTuple):
+    """Non-deleted collections indexed for matching against wall cards."""
 
-    overrides = get_source_overrides(
-        root,
-        namespace(config or {"mode": "demo"}),
-        [c.get("subject_id") for c in cards if c.get("subject_id") is not None],
+    by_subject: dict  # Bangumi subject id -> metas explicitly bound via link_source
+    unbound_by_key: dict  # (work_kind, folded title, year) -> unbound metas
+    meta_by_cid: dict
+
+
+class _ScopedCollection(NamedTuple):
+    """One matched collection's ledger summary, trimmed to the card's episode scope if needed."""
+
+    trimmed: bool
+    episode_tiers: dict
+    episode_dests: dict
+    published: int
+    source_tier: str | None
+    has_scoped_targets: bool
+
+
+class _LocalInventory(NamedTuple):
+    """App-ledger evidence a card gathers from all of its matched collections."""
+
+    slot_entries: dict  # slot -> [(tier, dest, library_root)]
+    fallback_published_count: int
+    fallback_tiers: list
+    best_badge: dict | None
+
+    @property
+    def published_count(self) -> int:
+        return max(len(self.slot_entries), self.fallback_published_count)
+
+
+class _PlexEvidence(NamedTuple):
+    """Plex inventory annotated on a card; tier/count only count when Plex has the show."""
+
+    downloaded: bool
+    count: int
+    tier: str | None
+    reason: str | None
+    slot_tiers: dict
+    slot_files: dict
+
+
+class _LibraryEvidence(NamedTuple):
+    """Batch-loaded inputs shared by every card of one wall slice."""
+
+    overrides: dict
+    summaries: dict
+    reports_by_cid: dict
+    existing_roots: list
+
+
+def _collection_meta(row, work: dict) -> dict:
+    """Decode one collection header into the identity and target facts used for matching."""
+    targets = [t for t in _safe_json_list(row["targets"]) if isinstance(t, dict)]
+    work_kind = "movie" if work.get("kind") == "movie" else "tv"
+    target_slots = set()
+    target_seasons = set()
+    for t in targets:
+        if t.get("key"):
+            target_slots.add(_key_to_slot(t["key"]))
+        if t.get("season") not in (None, 0):
+            try:
+                target_seasons.add(int(t["season"]))
+            except (ValueError, TypeError):
+                pass
+    if work_kind == "movie":
+        target_slots.add("movie")
+    col_ordering = (
+        str(row["ordering"] or "aired") if "ordering" in row.keys() else "aired"
     )
-    headers = _load_collection_headers(root, library)
+    work_provider = str(work.get("provider") or "")
+    work_sid = str(work.get("source_id") or "")
+    return {
+        "id": str(row["id"]),
+        "kind": row["kind"] or "archive",
+        "lifecycle": row["lifecycle"] or "collecting",
+        "state": row["state"] or "active",
+        "cancelled": bool(row["cancelled"]),
+        "work_kind": work_kind,
+        "ordering": col_ordering,
+        "work_identity": (
+            work_provider,
+            work_kind,
+            work_sid or fold(work.get("title") or ""),
+        ),
+        "work_order_identity": (
+            work_provider,
+            work_kind,
+            work_sid,
+            col_ordering,
+        ),
+        "target_count": len(targets),
+        "target_slots": target_slots,
+        "target_seasons": target_seasons,
+        "library_root": row["library_root"] or "",
+    }
+
+
+def _unbound_fallback_keys(work: dict, meta: dict) -> list:
+    """Title/year keys an unbound collection may match by; only movies and pure Season 1 qualify."""
+    work_kind = meta["work_kind"]
+    allow_fallback = work_kind == "movie" or meta["target_seasons"] == {1}
+    year_str = str(work.get("year") or "")[:4]
+    if not (allow_fallback and year_str):
+        return []
+    keys = []
+    for name in (
+        work.get("title"),
+        work.get("original_title"),
+        *(work.get("aliases") or []),
+    ):
+        folded = fold(name or "")
+        if folded:
+            keys.append((work_kind, folded, year_str))
+    return keys
+
+
+def _index_collection_headers(headers) -> _CollectionIndex:
+    """Split collections into explicitly bound ones and title/year-indexed unbound ones."""
     by_subject = {}
     unbound_by_key = {}
     meta_by_cid = {}
-
     for row in headers:
         work = _safe_json_dict(row["work"])
-        targets = [t for t in _safe_json_list(row["targets"]) if isinstance(t, dict)]
-        work_kind = "movie" if work.get("kind") == "movie" else "tv"
-        target_slots = set()
-        target_seasons = set()
-        for t in targets:
-            if t.get("key"):
-                target_slots.add(_key_to_slot(t["key"]))
-            if t.get("season") not in (None, 0):
-                try:
-                    target_seasons.add(int(t["season"]))
-                except (ValueError, TypeError):
-                    pass
-        if work_kind == "movie":
-            target_slots.add("movie")
-        col_ordering = (
-            str(row["ordering"] or "aired") if "ordering" in row.keys() else "aired"
-        )
-        work_provider = str(work.get("provider") or "")
-        work_sid = str(work.get("source_id") or "")
-        meta = {
-            "id": str(row["id"]),
-            "kind": row["kind"] or "archive",
-            "lifecycle": row["lifecycle"] or "collecting",
-            "state": row["state"] or "active",
-            "cancelled": bool(row["cancelled"]),
-            "work_kind": work_kind,
-            "ordering": col_ordering,
-            "work_identity": (
-                work_provider,
-                work_kind,
-                work_sid or fold(work.get("title") or ""),
-            ),
-            "work_order_identity": (
-                work_provider,
-                work_kind,
-                work_sid,
-                col_ordering,
-            ),
-            "target_count": len(targets),
-            "target_slots": target_slots,
-            "target_seasons": target_seasons,
-            "library_root": row["library_root"] or "",
-        }
+        meta = _collection_meta(row, work)
         meta_by_cid[meta["id"]] = meta
         bound_sid = _parse_subject_link(row["link_source"])
         if bound_sid is not None:
             # Explicitly bound collections NEVER leak via title/year fallback to other subjects.
             by_subject.setdefault(bound_sid, []).append(meta)
             continue
-        allow_fallback = work_kind == "movie" or target_seasons == {1}
-        year_str = str(work.get("year") or "")[:4]
-        if allow_fallback and year_str:
-            for name in (
-                work.get("title"),
-                work.get("original_title"),
-                *(work.get("aliases") or []),
-            ):
-                folded = fold(name or "")
-                if folded:
-                    unbound_by_key.setdefault((work_kind, folded, year_str), []).append(
-                        meta
-                    )
+        for key in _unbound_fallback_keys(work, meta):
+            unbound_by_key.setdefault(key, []).append(meta)
+    return _CollectionIndex(by_subject, unbound_by_key, meta_by_cid)
 
+
+def _fallback_candidates(card: dict, year_str: str, unbound_by_key: dict) -> dict:
+    """Unbound collections sharing the card's kind, release year and any folded title/alias."""
+    card_kind = "movie" if card.get("type") == "Movie" else "tv"
+    fallback_pool = {}
+    for name in (
+        card.get("title"),
+        card.get("original_title"),
+        *(card.get("aliases") or []),
+    ):
+        folded = fold(name or "")
+        if not folded:
+            continue
+        for meta in unbound_by_key.get((card_kind, folded, year_str), ()):
+            fallback_pool[meta["id"]] = meta
+    return fallback_pool
+
+
+def _match_card_collections(card: dict, scope, index: _CollectionIndex) -> list:
+    """Bound collections first, then unambiguous title/year matches that touch the card's scope."""
+    sid = card.get("subject_id")
+    matches = []
+    seen_cids = set()
+    if sid is not None and sid in index.by_subject:
+        for meta in index.by_subject[sid]:
+            if meta["id"] not in seen_cids:
+                seen_cids.add(meta["id"])
+                matches.append((meta, True))
+    year_str = str(card.get("date") or "")[:4]
+    if not (year_str and index.unbound_by_key):
+        return matches
+    fallback_pool = _fallback_candidates(card, year_str, index.unbound_by_key)
+    # Different works sharing a title and year are ambiguous: none of them match.
+    if len({m["work_identity"] for m in fallback_pool.values()}) != 1:
+        return matches
+    for meta in fallback_pool.values():
+        if meta["id"] in seen_cids:
+            continue
+        if scope and scope.get("restricted"):
+            if not any(_slot_in_scope(slot, scope) for slot in meta["target_slots"]):
+                continue
+        seen_cids.add(meta["id"])
+        matches.append((meta, False))
+    return matches
+
+
+def _existing_root_prefixes(known_roots: list) -> list:
+    """Canonical prefixes of configured media roots that currently exist on disk."""
+    from .. import plex as plex_mod
+
+    return [
+        plex_mod.canonical_path(r)
+        for r in known_roots
+        if r and Path(r).is_dir() and plex_mod.canonical_path(r)
+    ]
+
+
+def _load_matched_reports_and_summaries(root, library, matched_cids, meta_by_cid, known_roots):
+    """Batch-fetch reports & ledger ONLY for matched collections: (reports_by_cid, summaries)."""
+    if not matched_cids:
+        return {}, {}
+    from ..media.ledger import collection_library_summaries
+
+    data_dir = library.folder if library is not None else Path(root)
+    reports_by_cid = _load_collection_reports(root, matched_cids, library)
+    summaries = collection_library_summaries(
+        data_dir,
+        [
+            {
+                "id": cid,
+                "kind": meta_by_cid[cid]["kind"],
+                "library_root": meta_by_cid[cid]["library_root"],
+                "report": reports_by_cid.get(cid, {}),
+            }
+            for cid in matched_cids
+        ],
+        roots=known_roots,
+    )
+    return reports_by_cid, summaries
+
+
+def _scoped_collection_view(meta: dict, is_direct: bool, scope, summary: dict) -> _ScopedCollection:
+    """Trim a collection's ledger summary to the card's verified episode scope when it applies."""
+    from ..media.ledger import summarize_tier
+
+    ep_tiers = summary.get("episode_tiers") or {}
+    ep_dests = summary.get("episode_dests") or {}
+    # Apply verified episode-scope trimming to both unbound collections AND direct-bound
+    # collections on the same work+ordering (prevents whole-S01 / S02 bleed into Cour 1).
+    trim_to_scope = bool(
+        scope
+        and scope.get("restricted")
+        and (
+            not is_direct
+            or meta["work_order_identity"] in scope.get("works", ())
+        )
+    )
+    if not trim_to_scope:
+        return _ScopedCollection(
+            False,
+            ep_tiers,
+            ep_dests,
+            int(summary.get("published_count") or 0),
+            summary.get("source_tier"),
+            True,
+        )
+    scoped_ep_tiers = {
+        k: t
+        for k, t in ep_tiers.items()
+        if _slot_in_scope(_key_to_slot(k), scope)
+    }
+    col_published = len(scoped_ep_tiers)
+    col_source_tier = (
+        summarize_tier(scoped_ep_tiers.values()) if scoped_ep_tiers else None
+    )
+    has_scoped_targets = any(
+        _slot_in_scope(slot, scope) for slot in meta["target_slots"]
+    )
+    return _ScopedCollection(
+        True, scoped_ep_tiers, ep_dests, col_published, col_source_tier, has_scoped_targets
+    )
+
+
+def _collection_badge(meta: dict, view: _ScopedCollection, scope, reports_by_cid: dict):
+    """Active archive_badge for one matched collection, or None when it cannot claim one."""
+    # Cancelled ("停止跟踪") revokes active archive_badge while preserving library inventory.
+    if meta["cancelled"] or not view.has_scoped_targets:
+        return None
+    report = reports_by_cid.get(meta["id"]) or {}
+    raw_prog = report.get("progress")
+    if view.trimmed and scope and scope.get("slots"):
+        total_targets = sum(
+            1 for slot in meta["target_slots"] if _slot_in_scope(slot, scope)
+        )
+    else:
+        total_targets = (
+            int(raw_prog.get("total", meta["target_count"]))
+            if isinstance(raw_prog, dict)
+            else meta["target_count"]
+        )
+    return {
+        "collection_id": meta["id"],
+        "kind": meta["kind"],
+        "lifecycle": meta["lifecycle"],
+        "published": view.published,
+        "total": total_targets,
+        "source_tier": view.source_tier,
+    }
+
+
+def _card_local_inventory(matches, scope, summaries: dict, reports_by_cid: dict) -> _LocalInventory:
+    """Fold a card's matched collections into per-slot ledger entries, fallbacks and best badge."""
+    local_slot_entries: dict[object, list[tuple[str, str, str]]] = {}
+    fallback_published_count = 0
+    fallback_tiers = []
+    best_badge = None
+    best_rank = None
+    for meta, is_direct in matches:
+        summary = summaries.get(meta["id"]) or {
+            "installed_keys": [],
+            "published_count": 0,
+            "source_tier": None,
+            "episode_tiers": {},
+            "episode_dests": {},
+        }
+        view = _scoped_collection_view(meta, is_direct, scope, summary)
+        if view.episode_tiers:
+            for key, tier in view.episode_tiers.items():
+                local_slot_entries.setdefault(_key_to_slot(key), []).append(
+                    (tier, str(view.episode_dests.get(key) or ""), meta["library_root"])
+                )
+        elif view.published > 0 and view.has_scoped_targets:
+            fallback_published_count = max(fallback_published_count, view.published)
+            if view.source_tier:
+                fallback_tiers.append(view.source_tier)
+
+        badge = _collection_badge(meta, view, scope, reports_by_cid)
+        if badge is not None:
+            rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_badge = badge
+    return _LocalInventory(
+        local_slot_entries, fallback_published_count, fallback_tiers, best_badge
+    )
+
+
+def _plex_evidence(card: dict) -> _PlexEvidence:
+    plex_dl = bool(card.get("plex_downloaded"))
+    return _PlexEvidence(
+        downloaded=plex_dl,
+        count=int(card.get("plex_count") or 0) if plex_dl else 0,
+        tier=card.get("plex_source_tier") if plex_dl else None,
+        reason=card.get("plex_source_reason") if plex_dl else None,
+        slot_tiers=card.get("_plex_slot_tiers") or {},
+        slot_files=card.get("_plex_slot_files") or {},
+    )
+
+
+def _plex_slot_candidates(slot, plex: _PlexEvidence) -> list:
+    """Plex (file, tier, reason) rows for one slot; tier-only slots get a synthetic reason."""
+    if slot in plex.slot_files:
+        return plex.slot_files[slot]
+    if slot in plex.slot_tiers:
+        p_t = plex.slot_tiers[slot]
+        p_r = plex.reason if p_t in {"bd", "web"} and plex.reason else (
+            f"filename_{p_t}" if p_t in {"bd", "web"} else "unknown"
+        )
+        return [("", p_t, p_r)]
+    return []
+
+
+def _merge_slot_sources(local_slot_entries: dict, plex: _PlexEvidence, existing_roots: list):
+    """Reconcile local ledger vs Plex per slot: (slot -> tier, [(tier, reason)] for known tiers)."""
+    merged_slots: dict[object, str] = {}
+    merged_reasons: list[tuple[str, str]] = []
+    all_slots = set(plex.slot_tiers.keys()) | set(local_slot_entries.keys())
+    for slot in all_slots:
+        l_entries = local_slot_entries.get(slot, [])
+        p_files = _plex_slot_candidates(slot, plex)
+        stier, sreason = _reconcile_slot_sources(l_entries, p_files, existing_roots)
+        merged_slots[slot] = stier
+        if stier in {"bd", "web", "mixed"} and sreason:
+            merged_reasons.append((stier, sreason))
+    return merged_slots, merged_reasons
+
+
+def _auto_library_source(merged_slots, merged_reasons, fallback_tiers, plex, in_library):
+    """Automatic (tier, reason) from reconciled slots, slot-less ledger fallbacks and Plex totals."""
+    from ..media.ledger import summarize_tier
+
+    reasons = list(merged_reasons)
+    known_tiers = [t for t in merged_slots.values() if t in {"bd", "web", "mixed"}]
+    for ft in fallback_tiers:
+        if ft in {"bd", "web", "mixed"}:
+            known_tiers.append(ft)
+            reasons.append((ft, "app_ledger"))
+    if not merged_slots and plex.tier in {"bd", "web", "mixed"}:
+        known_tiers.append(plex.tier)
+        reasons.append((plex.tier, plex.reason or f"filename_{plex.tier}"))
+
+    if known_tiers:
+        auto_source = summarize_tier(known_tiers)
+    elif in_library:
+        auto_source = "unknown"
+    else:
+        auto_source = None
+
+    if auto_source is None:
+        auto_reason = None
+    elif auto_source == "mixed":
+        auto_reason = "mixed"
+    elif auto_source == "unknown":
+        auto_reason = "unknown"
+    else:
+        matching_r = [
+            r for t, r in reasons if t == auto_source and r and r != "unknown"
+        ]
+        auto_reason = (
+            min(matching_r, key=lambda r: _MERGED_REASON_PRIORITY.get(r, 90))
+            if matching_r
+            else f"filename_{auto_source}"
+        )
+    return auto_source, auto_reason
+
+
+def _proven_source_count(library_source, library_source_reason, merged_slots, local, plex):
+    """Per-source episode count, exposed only when every in-library episode is proven to match."""
+    # Never pair the Plex total count with a local tier.
+    total_in_library = max(len(merged_slots), plex.count, local.published_count)
+    if library_source not in {"bd", "web"} or library_source_reason == "manual":
+        return None
+    if merged_slots:
+        proven = sum(1 for t in merged_slots.values() if t == library_source)
+        return proven if proven > 0 and proven == total_in_library else None
+    if local.fallback_published_count > 0 and plex.count == 0:
+        return local.fallback_published_count
+    return None
+
+
+def _card_library_entry(card: dict, scope, matches, evidence: _LibraryEvidence) -> dict:
+    """Aggregate active badge + file-reconciled local/Plex inventory for one card."""
+    local = _card_local_inventory(matches, scope, evidence.summaries, evidence.reports_by_cid)
+    plex = _plex_evidence(card)
+    in_library = local.published_count > 0 or plex.downloaded
+    merged_slots, merged_reasons = _merge_slot_sources(
+        local.slot_entries, plex, evidence.existing_roots
+    )
+    auto_source, auto_reason = _auto_library_source(
+        merged_slots, merged_reasons, local.fallback_tiers, plex, in_library
+    )
+
+    manual_override = evidence.overrides.get(card.get("subject_id"))
+    if in_library and manual_override in {"bd", "web"}:
+        library_source = manual_override
+        library_source_reason = "manual"
+    else:
+        library_source = auto_source
+        library_source_reason = auto_reason
+
+    entry = {
+        **card,
+        "in_library": in_library,
+        "library_source": library_source,
+        "library_source_auto": auto_source,
+        "library_source_override": manual_override,
+        "library_source_reason": library_source_reason,
+        "library_source_count": _proven_source_count(
+            library_source, library_source_reason, merged_slots, local, plex
+        ),
+    }
+    if local.best_badge is not None:
+        entry["archive_badge"] = local.best_badge
+    return entry
+
+
+def _attach_library_state(root, cards, config=None, library=None):
+    """Attach archive_badge, in_library, library_source, override, reason, and proven count."""
+    if not cards:
+        return []
+    overrides = get_source_overrides(
+        root,
+        namespace(config or {"mode": "demo"}),
+        [c.get("subject_id") for c in cards if c.get("subject_id") is not None],
+    )
+    index = _index_collection_headers(_load_collection_headers(root, library))
     scopes = (
         _card_episode_scopes(root, config, cards)
-        if (by_subject or unbound_by_key)
+        if (index.by_subject or index.unbound_by_key)
         else {}
     )
 
@@ -1111,257 +1492,24 @@ def _attach_library_state(root, cards, config=None, library=None):
     card_matches = []
     matched_cids = set()
     for card in cards:
-        sid = card.get("subject_id")
-        card_kind = "movie" if card.get("type") == "Movie" else "tv"
-        scope = scopes.get(sid)
-        matches = []
-        seen_cids = set()
-        if sid is not None and sid in by_subject:
-            for meta in by_subject[sid]:
-                if meta["id"] not in seen_cids:
-                    seen_cids.add(meta["id"])
-                    matches.append((meta, True))
-                    matched_cids.add(meta["id"])
-        year_str = str(card.get("date") or "")[:4]
-        if year_str and unbound_by_key:
-            fallback_pool = {}
-            for name in (
-                card.get("title"),
-                card.get("original_title"),
-                *(card.get("aliases") or []),
-            ):
-                folded = fold(name or "")
-                if not folded:
-                    continue
-                for meta in unbound_by_key.get((card_kind, folded, year_str), ()):
-                    fallback_pool[meta["id"]] = meta
-            if fallback_pool:
-                work_identities = {m["work_identity"] for m in fallback_pool.values()}
-                if len(work_identities) == 1:
-                    for meta in fallback_pool.values():
-                        if meta["id"] in seen_cids:
-                            continue
-                        if scope and scope.get("restricted"):
-                            if not any(
-                                _slot_in_scope(slot, scope)
-                                for slot in meta["target_slots"]
-                            ):
-                                continue
-                        seen_cids.add(meta["id"])
-                        matches.append((meta, False))
-                        matched_cids.add(meta["id"])
+        scope = scopes.get(card.get("subject_id"))
+        matches = _match_card_collections(card, scope, index)
+        matched_cids.update(meta["id"] for meta, _ in matches)
         card_matches.append((card, scope, matches))
 
     # Phase 2: Batch-fetch reports & ledger ONLY for matched collections.
-    summaries = {}
-    reports_by_cid = {}
     known_roots = known_media_roots(config)
-    existing_roots = [
-        plex_mod.canonical_path(r)
-        for r in known_roots
-        if r and Path(r).is_dir() and plex_mod.canonical_path(r)
-    ]
-    if matched_cids:
-        data_dir = library.folder if library is not None else Path(root)
-        reports_by_cid = _load_collection_reports(root, matched_cids, library)
-        summaries = collection_library_summaries(
-            data_dir,
-            [
-                {
-                    "id": cid,
-                    "kind": meta_by_cid[cid]["kind"],
-                    "library_root": meta_by_cid[cid]["library_root"],
-                    "report": reports_by_cid.get(cid, {}),
-                }
-                for cid in matched_cids
-            ],
-            roots=known_roots,
-        )
+    existing_roots = _existing_root_prefixes(known_roots)
+    reports_by_cid, summaries = _load_matched_reports_and_summaries(
+        root, library, matched_cids, index.meta_by_cid, known_roots
+    )
+    evidence = _LibraryEvidence(overrides, summaries, reports_by_cid, existing_roots)
 
     # Phase 3: Aggregate active badge + file-reconciled local/Plex inventory per card.
-    enriched = []
-    for card, scope, matches in card_matches:
-        best_badge = None
-        best_rank = None
-        local_slot_entries: dict[object, list[tuple[str, str, str]]] = {}
-        fallback_published_count = 0
-        fallback_tiers = []
-
-        for meta, is_direct in matches:
-            cid = meta["id"]
-            summary = summaries.get(cid) or {
-                "installed_keys": [],
-                "published_count": 0,
-                "source_tier": None,
-                "episode_tiers": {},
-                "episode_dests": {},
-            }
-            ep_tiers = summary.get("episode_tiers") or {}
-            ep_dests = summary.get("episode_dests") or {}
-            # Apply verified episode-scope trimming to both unbound collections AND direct-bound
-            # collections on the same work+ordering (prevents whole-S01 / S02 bleed into Cour 1).
-            trim_to_scope = bool(
-                scope
-                and scope.get("restricted")
-                and (
-                    not is_direct
-                    or meta["work_order_identity"] in scope.get("works", ())
-                )
-            )
-            if trim_to_scope:
-                scoped_ep_tiers = {
-                    k: t
-                    for k, t in ep_tiers.items()
-                    if _slot_in_scope(_key_to_slot(k), scope)
-                }
-                col_published = len(scoped_ep_tiers)
-                col_source_tier = (
-                    summarize_tier(scoped_ep_tiers.values()) if scoped_ep_tiers else None
-                )
-                has_scoped_targets = any(
-                    _slot_in_scope(slot, scope) for slot in meta["target_slots"]
-                )
-            else:
-                scoped_ep_tiers = ep_tiers
-                col_published = int(summary.get("published_count") or 0)
-                col_source_tier = summary.get("source_tier")
-                has_scoped_targets = True
-
-            if scoped_ep_tiers:
-                for key, tier in scoped_ep_tiers.items():
-                    slot = _key_to_slot(key)
-                    local_slot_entries.setdefault(slot, []).append(
-                        (tier, str(ep_dests.get(key) or ""), meta["library_root"])
-                    )
-            elif col_published > 0 and has_scoped_targets:
-                fallback_published_count = max(fallback_published_count, col_published)
-                if col_source_tier:
-                    fallback_tiers.append(col_source_tier)
-
-            # Cancelled ("停止跟踪") revokes active archive_badge while preserving library inventory.
-            if not meta["cancelled"] and has_scoped_targets:
-                report = reports_by_cid.get(cid) or {}
-                raw_prog = report.get("progress")
-                if trim_to_scope and scope and scope.get("slots"):
-                    total_targets = sum(
-                        1 for slot in meta["target_slots"] if _slot_in_scope(slot, scope)
-                    )
-                else:
-                    total_targets = (
-                        int(raw_prog.get("total", meta["target_count"]))
-                        if isinstance(raw_prog, dict)
-                        else meta["target_count"]
-                    )
-                badge = {
-                    "collection_id": cid,
-                    "kind": meta["kind"],
-                    "lifecycle": meta["lifecycle"],
-                    "published": col_published,
-                    "total": total_targets,
-                    "source_tier": col_source_tier,
-                }
-                rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
-                if best_rank is None or rank < best_rank:
-                    best_rank = rank
-                    best_badge = badge
-
-        app_published_count = max(len(local_slot_entries), fallback_published_count)
-        app_published = app_published_count > 0
-
-        plex_dl = bool(card.get("plex_downloaded"))
-        plex_count = int(card.get("plex_count") or 0) if plex_dl else 0
-        plex_tier = card.get("plex_source_tier") if plex_dl else None
-        plex_reason = card.get("plex_source_reason") if plex_dl else None
-        plex_slot_tiers = card.get("_plex_slot_tiers") or {}
-        plex_slot_files = card.get("_plex_slot_files") or {}
-        in_library = app_published or plex_dl
-
-        # Reconcile local ledger vs Plex per slot using physical file identity & evidence strength.
-        merged_slots: dict[object, str] = {}
-        merged_reasons: list[tuple[str, str]] = []
-        all_slots = set(plex_slot_tiers.keys()) | set(local_slot_entries.keys())
-        for slot in all_slots:
-            l_entries = local_slot_entries.get(slot, [])
-            if slot in plex_slot_files:
-                p_files = plex_slot_files[slot]
-            elif slot in plex_slot_tiers:
-                p_t = plex_slot_tiers[slot]
-                p_r = plex_reason if p_t in {"bd", "web"} and plex_reason else (
-                    f"filename_{p_t}" if p_t in {"bd", "web"} else "unknown"
-                )
-                p_files = [("", p_t, p_r)]
-            else:
-                p_files = []
-            stier, sreason = _reconcile_slot_sources(l_entries, p_files, existing_roots)
-            merged_slots[slot] = stier
-            if stier in {"bd", "web", "mixed"} and sreason:
-                merged_reasons.append((stier, sreason))
-
-        known_tiers = [t for t in merged_slots.values() if t in {"bd", "web", "mixed"}]
-        for ft in fallback_tiers:
-            if ft in {"bd", "web", "mixed"}:
-                known_tiers.append(ft)
-                merged_reasons.append((ft, "app_ledger"))
-        if not all_slots and plex_tier in {"bd", "web", "mixed"}:
-            known_tiers.append(plex_tier)
-            merged_reasons.append((plex_tier, plex_reason or f"filename_{plex_tier}"))
-
-        if known_tiers:
-            auto_source = summarize_tier(known_tiers)
-        elif in_library:
-            auto_source = "unknown"
-        else:
-            auto_source = None
-
-        if auto_source is None:
-            auto_reason = None
-        elif auto_source == "mixed":
-            auto_reason = "mixed"
-        elif auto_source == "unknown":
-            auto_reason = "unknown"
-        else:
-            matching_r = [
-                r for t, r in merged_reasons if t == auto_source and r and r != "unknown"
-            ]
-            auto_reason = (
-                min(matching_r, key=lambda r: _MERGED_REASON_PRIORITY.get(r, 90))
-                if matching_r
-                else f"filename_{auto_source}"
-            )
-
-        manual_override = overrides.get(card.get("subject_id"))
-        if in_library and manual_override in {"bd", "web"}:
-            library_source = manual_override
-            library_source_reason = "manual"
-        else:
-            library_source = auto_source
-            library_source_reason = auto_reason
-
-        # Only expose a per-source episode count when every in-library episode is proven
-        # to match the single library_source (never pair Plex total count with local tier).
-        total_in_library = max(len(merged_slots), plex_count, app_published_count)
-        library_source_count = None
-        if library_source in {"bd", "web"} and library_source_reason != "manual":
-            if merged_slots:
-                proven = sum(1 for t in merged_slots.values() if t == library_source)
-                if proven > 0 and proven == total_in_library:
-                    library_source_count = proven
-            elif fallback_published_count > 0 and plex_count == 0:
-                library_source_count = fallback_published_count
-
-        entry = {
-            **card,
-            "in_library": in_library,
-            "library_source": library_source,
-            "library_source_auto": auto_source,
-            "library_source_override": manual_override,
-            "library_source_reason": library_source_reason,
-            "library_source_count": library_source_count,
-        }
-        if best_badge is not None:
-            entry["archive_badge"] = best_badge
-        enriched.append(entry)
-    return enriched
+    return [
+        _card_library_entry(card, scope, matches, evidence)
+        for card, scope, matches in card_matches
+    ]
 
 
 def _matches_source_tier(card, source_tier):
@@ -1432,9 +1580,35 @@ def _visible(ns, page_cards):
     ]
 
 
-def listed(
-    root,
-    config,
+class _WallQuery(NamedTuple):
+    """Validated, normalised poster-wall filters."""
+
+    year: int
+    picked: set  # months 1-12; empty means all
+    categories: set  # lower-case tv/web/movie/ova; empty means all
+    region: str
+    score_min: float | None
+    score_max: float | None
+    votes_min: int
+    sort: str
+    downloaded: str
+    source_tier: str
+
+
+class _WallSnapshot(NamedTuple):
+    """The archive a wall request reads from, and how complete and fresh it is."""
+
+    archive: object  # bundled seed dict, local `years` row, or None
+    version: str | None
+    status: str
+    error: str
+    region_refresh: bool
+    complete: bool
+    preview: bool
+    rows: list
+
+
+def _parse_wall_query(
     *,
     year,
     months,
@@ -1443,16 +1617,13 @@ def listed(
     score_max,
     votes_min,
     sort,
-    limit,
     cursor,
-    force,
-    region="JP",
-    page=1,
-    downloaded="all",
-    source_tier="all",
-    activity=None,
-    library=None,
-):
+    region,
+    page,
+    downloaded,
+    source_tier,
+) -> _WallQuery:
+    """Validate and normalise wall filters, reporting the first invalid one in a fixed order."""
     if downloaded not in ("all", "yes", "no"):
         raise CatalogError("Plex 下载状态筛选无效")
     if source_tier not in _SOURCE_TIER_FILTERS:
@@ -1475,10 +1646,22 @@ def listed(
         raise CatalogError("排序方式无效")
     if page < 1 or (cursor and page != 1):
         raise CatalogError("页码必须为正数，且不能与游标同时指定")
-    ns = namespace(config)
-    today = _today(library)
-    seed = bundled.year(year) if ns == "live" else None
-    refresh(root, config, year, force, seed["updated"] if seed else 0)
+    return _WallQuery(
+        year,
+        picked,
+        categories,
+        region,
+        score_min,
+        score_max,
+        votes_min,
+        sort,
+        downloaded,
+        source_tier,
+    )
+
+
+def _read_year_state(root, ns, year, today):
+    """Mark recent years as watched, then read the year's local archive row and import job."""
     with db_at(root) as con:
         if year >= today.year - 1 and not con.execute(
             "SELECT 1 FROM catalog_watched WHERE namespace=? AND year=?", (ns, year)
@@ -1490,8 +1673,11 @@ def listed(
         job = con.execute(
             "SELECT * FROM imports WHERE namespace=? AND year=?", (ns, year)
         ).fetchone()
-    with _state_lock:
-        active = (str(root), ns, year) in _active
+    return archive, job
+
+
+def _resolve_wall_snapshot(seed, archive, job, active, region) -> _WallSnapshot:
+    """Prefer a newer bundled seed, then derive status, completeness and preview rows."""
     error = (job["error"] if job else "") or ""
     if seed and (
         not archive
@@ -1523,118 +1709,195 @@ def listed(
     )
     if preview:
         rows = [card for card in json.loads(job["draft"]).values() if "regions" in card]
-    filtered = []
-    for card in rows:
-        when, score = card["date"], card["score"]
-        if picked and (
-            not re.match(r"^\d{4}-\d{2}", when) or int(when[5:7]) not in picked
-        ):
-            continue
-        if categories and card["type"].lower() not in categories:
-            continue
-        areas = card.get("regions", [])
-        if region != "ALL" and not (
-            region in areas or region == "UNKNOWN" and not areas
-        ):
-            continue
-        if (score_min is not None and (score is None or score < score_min)) or (
-            score_max is not None and (score is None or score > score_max)
-        ):
-            continue
-        if card["votes"] < votes_min:
-            continue
-        filtered.append(card)
+    return _WallSnapshot(
+        archive, version, status, error, region_refresh, complete, preview, rows
+    )
 
+
+def _wall_row_matches(card, query: _WallQuery) -> bool:
+    """Month, type, region, score and vote filters for one snapshot row."""
+    when, score = card["date"], card["score"]
+    if query.picked and (
+        not re.match(r"^\d{4}-\d{2}", when) or int(when[5:7]) not in query.picked
+    ):
+        return False
+    if query.categories and card["type"].lower() not in query.categories:
+        return False
+    areas = card.get("regions", [])
+    if query.region != "ALL" and not (
+        query.region in areas or query.region == "UNKNOWN" and not areas
+    ):
+        return False
+    if (query.score_min is not None and (score is None or score < query.score_min)) or (
+        query.score_max is not None and (score is None or score > query.score_max)
+    ):
+        return False
+    if card["votes"] < query.votes_min:
+        return False
+    return True
+
+
+def _annotate_wall_cards(root, config, cards, query: _WallQuery, activity, library):
+    """Mark Plex and library state, applying the downloaded and source-tier filters after each."""
     from .plex_matches import annotate
 
-    plex_status, filtered = annotate(root, config, filtered, activity)
-    if downloaded != "all":
-        filtered = [
-            card for card in filtered if card.get("plex_downloaded") is (downloaded == "yes")
+    plex_status, cards = annotate(root, config, cards, activity)
+    if query.downloaded != "all":
+        cards = [
+            card for card in cards if card.get("plex_downloaded") is (query.downloaded == "yes")
         ]
-    filtered = _attach_library_state(root, filtered, config, library)
-    if source_tier != "all":
-        filtered = [
-            card for card in filtered if _matches_source_tier(card, source_tier)
+    cards = _attach_library_state(root, cards, config, library)
+    if query.source_tier != "all":
+        cards = [
+            card for card in cards if _matches_source_tier(card, query.source_tier)
         ]
+    return plex_status, cards
 
-    key = _sort_key(sort)
-    filtered.sort(key=key)
+
+def _wall_signature(query: _WallQuery, version, plex_status, config, cards) -> str:
+    """Fingerprint of everything that shapes the sorted result; cursors expire when it changes."""
     local_tier_digest = (
         hashlib.sha256(
-            compact([c["subject_id"] for c in filtered]).encode()
+            compact([c["subject_id"] for c in cards]).encode()
         ).hexdigest()[:16]
-        if source_tier != "all"
+        if query.source_tier != "all"
         else None
     )
-    signature = hashlib.sha256(
+    return hashlib.sha256(
         compact(
             [
-                year,
-                sorted(picked),
-                sorted(categories),
-                region,
-                score_min,
-                score_max,
-                votes_min,
-                sort,
+                query.year,
+                sorted(query.picked),
+                sorted(query.categories),
+                query.region,
+                query.score_min,
+                query.score_max,
+                query.votes_min,
+                query.sort,
                 version,
-                downloaded,
-                source_tier,
+                query.downloaded,
+                query.source_tier,
                 plex_status.get("updated")
-                if (downloaded != "all" or source_tier != "all")
+                if (query.downloaded != "all" or query.source_tier != "all")
                 else None,
                 sorted((config.get("plex_section_tiers") or {}).items())
-                if (source_tier != "all" and isinstance(config, dict))
+                if (query.source_tier != "all" and isinstance(config, dict))
                 else None,
                 local_tier_digest,
             ]
         ).encode()
     ).hexdigest()
-    total_pages = (len(filtered) + limit - 1) // limit if complete else None
+
+
+def _cursor_position(cursor, signature, cards, key, limit):
+    """(index, page) just after the cursor's card; any mismatch means the result changed."""
+    try:
+        token = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        if token["signature"] != signature:
+            raise ValueError
+        index = next(
+            i + 1 for i, c in enumerate(cards) if list(key(c)) == token["key"]
+        )
+        return index, index // limit + 1
+    except (ValueError, KeyError, TypeError, StopIteration, UnicodeError):
+        raise CatalogError("快照或筛选条件已改变，请从第一页继续", 409) from None
+
+
+def _encode_cursor(signature, last_key) -> str:
+    return base64.urlsafe_b64encode(
+        compact(dict(signature=signature, key=last_key)).encode()
+    ).decode()
+
+
+def _wall_message(error, region_refresh, active) -> str:
+    return error or (
+        "正在补全年度地区资料"
+        if region_refresh and active
+        else "正在同步年度目录"
+        if active
+        else ""
+    )
+
+
+def listed(
+    root,
+    config,
+    *,
+    year,
+    months,
+    types,
+    score_min,
+    score_max,
+    votes_min,
+    sort,
+    limit,
+    cursor,
+    force,
+    region="JP",
+    page=1,
+    downloaded="all",
+    source_tier="all",
+    activity=None,
+    library=None,
+):
+    """One page of a year's poster wall, filtered, library-annotated and cursor-paginated."""
+    query = _parse_wall_query(
+        year=year,
+        months=months,
+        types=types,
+        score_min=score_min,
+        score_max=score_max,
+        votes_min=votes_min,
+        sort=sort,
+        cursor=cursor,
+        region=region,
+        page=page,
+        downloaded=downloaded,
+        source_tier=source_tier,
+    )
+    ns = namespace(config)
+    today = _today(library)
+    seed = bundled.year(year) if ns == "live" else None
+    refresh(root, config, year, force, seed["updated"] if seed else 0)
+    archive, job = _read_year_state(root, ns, year, today)
+    with _state_lock:
+        active = (str(root), ns, year) in _active
+    snap = _resolve_wall_snapshot(seed, archive, job, active, query.region)
+
+    filtered = [card for card in snap.rows if _wall_row_matches(card, query)]
+    plex_status, filtered = _annotate_wall_cards(
+        root, config, filtered, query, activity, library
+    )
+    key = _sort_key(sort)
+    filtered.sort(key=key)
+    signature = _wall_signature(query, snap.version, plex_status, config, filtered)
+
+    total_pages = (len(filtered) + limit - 1) // limit if snap.complete else None
     page_number = min(page, max(1, total_pages or 1))
     index = (page_number - 1) * limit
     if cursor:
-        try:
-            token = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-            if token["signature"] != signature:
-                raise ValueError
-            index = next(
-                i + 1 for i, c in enumerate(filtered) if list(key(c)) == token["key"]
-            )
-            page_number = index // limit + 1
-        except (ValueError, KeyError, TypeError, StopIteration, UnicodeError):
-            raise CatalogError("快照或筛选条件已改变，请从第一页继续", 409) from None
+        index, page_number = _cursor_position(cursor, signature, filtered, key, limit)
     page_cards = filtered[index : index + limit]
     next_cursor = None
-    if not preview and page_cards and index + len(page_cards) < len(filtered):
-        next_cursor = base64.urlsafe_b64encode(
-            compact(dict(signature=signature, key=key(page_cards[-1]))).encode()
-        ).decode()
+    if not snap.preview and page_cards and index + len(page_cards) < len(filtered):
+        next_cursor = _encode_cursor(signature, key(page_cards[-1]))
     visible = _visible(ns, page_cards)
     return dict(
-        items=[] if preview else visible,
-        preview_items=visible if preview else [],
-        complete=complete,
+        items=[] if snap.preview else visible,
+        preview_items=visible if snap.preview else [],
+        complete=snap.complete,
         page=page_number,
         total_pages=total_pages,
-        total=0 if preview else len(filtered),
+        total=0 if snap.preview else len(filtered),
         next_cursor=next_cursor,
-        snapshot=version,
-        status=status,
+        snapshot=snap.version,
+        status=snap.status,
         plex=plex_status,
-        updated_at=datetime.fromtimestamp(archive["updated"], timezone.utc).isoformat()
-        if archive
+        updated_at=datetime.fromtimestamp(snap.archive["updated"], timezone.utc).isoformat()
+        if snap.archive
         else None,
         syncing=active,
-        message=error
-        or (
-            "正在补全年度地区资料"
-            if region_refresh and active
-            else "正在同步年度目录"
-            if active
-            else ""
-        ),
+        message=_wall_message(snap.error, snap.region_refresh, active),
         progress={"read": job["offset"], "total": job["total"]} if job else None,
     )
 
