@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, file64, Icon, Notice } from "./ui";
+import { api, apiForm, fileForm, Icon, Notice } from "./ui";
+import type { ArtworkChoice, StoredArtwork } from "./api/types";
 import { useLogoTone } from "./logoTone";
 import "./spotlight.css";
 
@@ -202,13 +203,11 @@ function TitleStyleDialog({
       setBusy(false);
     }
   };
-  const save = (payload: Data) => run(() => api<Data>(address(work), "PUT", payload));
-  const upload = (file: File, field: (url: string) => Data) =>
+  const save = (payload: ArtworkChoice) => run(() => api<Data>(address(work), "PUT", payload));
+  const upload = (file: File, field: (url: string) => ArtworkChoice) =>
     run(async () => {
       if (file.size > 4 * 1024 * 1024) throw new Error("图片不能超过 4 MiB");
-      const stored = await api<{ url: string }>("/artwork/custom", "POST", {
-        content_base64: await file64(file),
-      });
+      const stored = await apiForm<StoredArtwork>("/artwork/custom", fileForm(file));
       return api<Data>(address(work), "PUT", field(stored.url));
     });
   const logos = detail?.logos || [];

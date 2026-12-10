@@ -1,0 +1,730 @@
+"""主要 GET 接口的响应形状（前端读取的那些）。
+
+只通过路由的 ``responses={200: ...}`` 写进文档，不过滤也不改写返回值。模型都允许额外
+字段；可能为 null 或可能缺省的字段写成 Optional。tests/test_api_contract.py 用演示数据
+的真实响应逐个核对，形状一变测试就会失败。
+"""
+
+from typing import Any, Literal
+
+from pydantic import Field
+
+from .base import Shape
+from .requests import FeedType, PathMapping, TrackingRules
+
+SourceTier = Literal["bd", "web", "mixed", "unknown"]
+
+# ---- 设置 ----
+
+
+class SettingsView(Shape):
+    """当前设置。密钥类字段不返回，只在 configured 里说明是否已填写。"""
+
+    mode: Literal["demo", "live"]
+    default_provider: Literal["tmdb", "tvdb"]
+    title_logo: Literal["zh", "ja", "en", "off"]
+    release_type: str
+    release_resolution: str
+    release_group: str
+    qb_url: str
+    plex_url: str
+    plex_section_tiers: dict[str, str] = Field(description="Plex 媒体库 ID → bd / web")
+    plex_tracking_root: str
+    plex_web_url: str
+    proxy_mode: Literal["inherit", "custom", "off"]
+    proxy_services: list[str]
+    prowlarr_url: str
+    u2_indexer: str
+    opensubtitles_username: str
+    download_root: str
+    tv_root: str
+    movie_root: str
+    tracking_root: str
+    font_root: str
+    tv_folder_format: str
+    tv_episode_template: str
+    movie_folder_format: str
+    movie_file_template: str
+    path_mappings: list[PathMapping]
+    mikan_base_url: str
+    rss_global_exclude: str
+    rss_default_category: str
+    rss_v2_enabled: bool
+    upgrade_web: Literal["off", "any", "groups"]
+    upgrade_bd: bool
+    upgrade_groups: str
+    ffprobe: str
+    configured: dict[str, bool] = Field(description="各密钥字段是否已填写")
+    supported_release_groups: list[str]
+    default_episode_template: str
+    default_movie_template: str
+    proxy_inherited_address: str = Field(description="部署环境给的代理地址（隐去凭据）")
+    proxy_custom_address: str = Field(description="自定义代理地址（隐去凭据）")
+
+
+# ---- 片单 ----
+
+
+class Work(Shape):
+    provider: Literal["tmdb", "tvdb"]
+    kind: Literal["tv", "movie"]
+    source_id: str | int
+    title: str
+    original_title: str | None = None
+    year: int | None = None
+    date: str | None = None
+    english_title: str | None = None
+    romanized_titles: list[str] | None = None
+    poster: str | None = None
+    poster_fallback: str | None = Field(None, description="海报读不出来时用的备用图")
+    overview: str | None = None
+    aliases: list[str] | None = None
+    orders: list[str] | None = None
+    external_ids: dict[str, str] | None = Field(
+        None, description="其他元数据库里的 ID，例如 tvdb、imdb、tmdb"
+    )
+
+
+class Target(Shape):
+    key: str = Field(description="S01E01 这样的集号，电影为 movie")
+    season: int | None = None
+    episode: int | None = None
+    title: str | None = None
+    date: str | None = None
+    provider_episode_id: str | int | None = None
+    fixture_content: str | None = Field(None, description="仅演示数据：用来比对集序的内容标记")
+
+
+class Progress(Shape):
+    total: int
+    downloaded: int
+    subtitled: int
+    published: int
+    waived: int | None = None
+
+
+class IssueAsset(Shape):
+    relative: str = Field(description="下载目录里的相对路径")
+    asset_id: str | None = None
+
+
+class Issue(Shape):
+    """一条待处理的问题：code 和 message 总有，其余字段视问题而定。"""
+
+    code: str
+    message: str
+    key: str | None = Field(None, description="涉及的集号")
+    relative: str | None = Field(None, description="涉及的下载文件相对路径")
+    assets: list[IssueAsset] | None = Field(None, description="对应到同一集的多个文件")
+
+
+class ReportIssue(Issue):
+    id: str = Field(description="问题 ID")
+
+
+class SubtitleCandidate(Shape):
+    """一份可选的字幕（内封轨、同目录字幕、上传或在线获取的字幕）。"""
+
+    id: str
+    label: str
+    name: str | None = Field(None, description="上传或下载得到的字幕文件名")
+    source: str | None = Field(None, description="embedded、sidecar、upload、opensubtitles 等")
+    key: str | None = None
+    language: str | list[str] | None = None
+    purpose: str | None = Field(None, description="dialogue、partial、unknown 等")
+    trusted: bool | None = None
+    format: str | None = None
+    bitmap: bool | None = None
+    preview: list[str] | None = Field(None, description="开头几句对白")
+    end: float | None = Field(None, description="最后一条字幕的时间（秒）")
+    dialogue_timeline: bool | None = None
+    edition: str | None = Field(None, description="在线字幕对应的版本，BD 或 TV")
+    attribution: str | None = Field(None, description="字幕的来源或作者")
+    sha256: str | None = None
+
+
+class AudioMux(Shape):
+    """外挂音轨合入视频后的结果。"""
+
+    added: int = Field(description="合入的音轨数")
+    track: int = Field(description="默认播放第几条音轨")
+    channels: int
+
+
+class ReplacedVersion(Shape):
+    """入库时会被这一集替换掉的旧版本。"""
+
+    collection: str
+    target: str
+    tier: str | None = None
+
+
+class ReportRow(Shape):
+    """一集的处理情况。"""
+
+    key: str
+    status: str | None = None
+    title: str | None = None
+    downloaded: bool | None = None
+    published: bool | None = None
+    subtitle_satisfied: bool | None = None
+    subtitle_published: bool | None = None
+    waived: bool | None = None
+    destination: str | None = None
+    tier: str | None = None
+    revision: int | None = None
+    release_group: str | None = None
+    version_id: str | None = None
+    candidates: list[SubtitleCandidate] | None = None
+    issues: list[Issue] | None = None
+    source: str | None = Field(None, description="选中的视频文件")
+    relative: str | None = Field(None, description="视频在下载目录里的相对路径")
+    source_identity: str | None = Field(None, description="视频版本的标识，确认硬字幕时用")
+    transfer_id: str | None = None
+    covering_transfers: list[str] | None = Field(None, description="含有这一集的下载任务")
+    mapping: str | None = Field(None, description="文件对应到这一集的依据")
+    subtitle: SubtitleCandidate | None = Field(None, description="选中的字幕")
+    external_audio: list[str] | None = Field(None, description="外挂音轨的相对路径")
+    audio_mux: AudioMux | None = Field(None, description="已合入外挂音轨时的结果")
+    replaces: list[ReplacedVersion] | None = Field(None, description="入库时替换的旧版本")
+    duration_seconds: float | str | None = Field(None, description="ffprobe 读出的时长")
+    local_simplified: bool | None = Field(None, description="视频自带可信的简体中文字幕")
+    subtitle_assumed: str | None = Field(None, description="追番按订阅设定视为已有字幕")
+    subtitle_assumption: str | None = None
+    replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
+    replaced_by: str | None = None
+
+
+class ReportTransfer(Shape):
+    """片单里的一个下载任务（检查时的快照）。"""
+
+    id: str
+    status: str
+    message: str | None = None
+    title: str | None = None
+    source: str | None = None
+    tier: str | None = None
+    progress: float | None = None
+    verified_keys: list[str] | None = Field(None, description="核实过包含的集")
+
+
+class ReportExtra(Shape):
+    """正片以外的文件：附加视频、字幕、字体、原盘等。"""
+
+    relative: str = Field(description="下载目录里的相对路径")
+    type: str | None = Field(None, description="extra、auxiliary、subtitle、fonts、disc 等")
+    transfer_id: str | None = None
+    destination: str | None = Field(None, description="整理到媒体库的位置")
+    published: bool | None = None
+    replaced: bool | None = Field(None, description="已被 BD 版本替换")
+    source: str | None = None
+    extra_season: int | str | None = None
+    external_audio: list[str] | None = Field(None, description="外挂音轨的相对路径")
+    audio_mux: AudioMux | None = None
+
+
+class SourceCleanup(Shape):
+    """入库后清理下载源文件的结果（仅实际运行模式）。"""
+
+    status: str = Field(description="completed、pending、seeding、legacy 等")
+    message: str
+    files: int
+    bytes: int
+
+
+class FontsSummary(Shape):
+    """收集到字体目录的字体（仅实际运行模式）。"""
+
+    files: int
+    problems: list[str]
+
+
+class CollectionReport(Shape):
+    """后台最近一次检查的结果；新建的片单在第一次检查前是空对象。"""
+
+    complete: bool | None = None
+    plan_version: str | None = None
+    progress: Progress | None = None
+    rows: list[ReportRow] | None = None
+    issues: list[ReportIssue] | None = None
+    transfers: list[ReportTransfer] | None = None
+    extras: list[ReportExtra] | None = None
+    subtitles_pending: list[str] | None = None
+    source_tier: SourceTier | None = None
+    source_cleanup: SourceCleanup | None = None
+    fonts: FontsSummary | None = None
+
+
+class DownloadProgress(Shape):
+    count: int
+    known: int
+    finished: int
+    completed_bytes: int
+    total_bytes: int
+    fraction: float | None = Field(description="全部任务大小已知时的完成比例")
+    statuses: list[str]
+
+
+class WatchState(Shape):
+    state: Literal["unwatched", "watching", "watched"]
+    watched: int
+    available: int
+    next: dict[str, Any] | None = None
+    last_viewed: float | None = None
+
+
+class EpisodeReadiness(Shape):
+    key: str
+    stage: Literal["waiting", "downloading", "organizing", "subtitle", "plex", "ready"]
+    watched: bool
+    progress: float
+
+
+class Readiness(Shape):
+    """片单离「能在 Plex 里看」还有多远。"""
+
+    total: int
+    ready: int
+    settled: int
+    stages: dict[str, int]
+    done: bool
+    plex: Literal["off", "listed", "unseen"]
+    watch: WatchState | None = None
+    open_url: str
+    episodes: list[EpisodeReadiness] | None = None
+
+
+class _CollectionBase(Shape):
+    id: str
+    created: str
+    updated: str
+    library_root: str
+    failure: str | None = None
+    state: str = Field(description="active、paused、deleting")
+    control_note: str
+    work: Work
+    targets: list[Target]
+    policy: dict[str, bool]
+    decisions: dict[str, Any]
+    order: Literal["aired", "dvd"]
+    link_source: int | str | None = None
+    cancelled: bool
+    kind: str = Field(description="archive 收藏，tracking 追番")
+    lifecycle: str = Field(description="tracking、aired、collecting、archived")
+    target_mode: str
+    owner_key: str | None = None
+    report: CollectionReport
+    source_tier: SourceTier | None = None
+    progress: Progress
+    download_progress: DownloadProgress
+    readiness: Readiness
+
+
+class SubscriptionBrief(Shape):
+    enabled: bool
+    status: str
+    subgroup: str
+    air_weekday: int | None = None
+    last_polled_at: float
+    last_error: str
+
+
+class CollectionSummary(_CollectionBase):
+    subscription: SubscriptionBrief | None = None
+
+
+class CollectionList(Shape):
+    items: list[CollectionSummary]
+
+
+class FeedEntry(Shape):
+    type: FeedType
+    url: str | None = None
+    keyword: str | None = None
+    bangumi_id: str | None = None
+    subgroup_id: str | None = None
+    subgroup_name: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    has_secret: bool = Field(description="地址里带密钥；url 里的密钥已隐去")
+
+
+class ParsedFeedTitle(Shape):
+    """从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。"""
+
+    season: int | None = None
+    raw_episode: int | None = Field(None, description="标题里的集号")
+    mapped_episode: int | None = Field(None, description="加上集号偏移后的集号")
+    target_key: str | None = Field(None, description="对应的目标集，例如 S01E03")
+    revision: int | None = Field(None, description="v2 等修订版本号")
+    group: str | None = Field(None, description="字幕组")
+    is_fin: bool | None = Field(None, description="标题标着完结")
+    source_kind: str | None = Field(None, description="按标题判断的片源类型")
+
+
+class FeedItem(Shape):
+    subscription_id: str
+    guid: str
+    infohash: str
+    title: str
+    download_url: str
+    detail_url: str
+    size_bytes: int | None = None
+    published_at: str | None = None
+    parsed: ParsedFeedTitle
+    verdict: str
+    reason: str
+    transfer_id: str | None = None
+    seen_at: float
+
+
+class Subscription(Shape):
+    id: str
+    collection_id: str
+    enabled: bool
+    status: str
+    feeds: list[FeedEntry]
+    feeds_masked: list[FeedEntry]
+    has_secret: bool
+    rules: TrackingRules = Field(description="过滤规则；很早以前建的订阅可能是空对象")
+    episode_offset: int
+    start_episode: int
+    expected_total: int | None = None
+    air_weekday: int | None = None
+    subtitle_assumption: str
+    allow_v2_replace: bool
+    skip_specials: bool
+    auto_complete_days: int
+    last_polled_at: float
+    next_poll_at: float
+    last_item_at: float
+    last_error: str
+    created: str
+    updated: str
+    items: list[FeedItem] | None = Field(None, description="最近拉到的条目，仅订阅详情接口返回")
+
+
+class UpgradeWatch(Shape):
+    """一张片单的自动洗版状态。"""
+
+    text: str = Field(description="页面上显示的一句话")
+    enabled: bool = Field(description="设置里是否开启了自动洗版")
+    disabled: bool = Field(description="这张片单是否单独关掉了")
+    rule: Literal["web", "group"] | None = None
+    rule_label: str | None = None
+    accept: list[str] | None = Field(None, description="只接受的压制组；null 表示任意")
+    busy: bool
+    attention: bool
+    reason: str
+    state: str
+    message: str
+    release_title: str
+    target_collection: str | None = None
+    last_checked_at: float
+    next_check_at: float
+
+
+class HistoryEntry(Shape):
+    time: str
+    action: str
+    detail: str
+    label: str
+    message: str
+
+
+class CollectionDetail(_CollectionBase):
+    subscription: Subscription | None = None
+    upgrade_watch: UpgradeWatch
+    history: list[HistoryEntry] = Field(description="最近 50 条片单记录，新的在前")
+
+
+# ---- 追番 ----
+
+
+class NavBadges(Shape):
+    tracking_decisions: int
+    collections_issues: int
+
+
+class TrackingCard(Shape):
+    collection_id: str
+    title: str
+    original_title: str
+    poster: str | None = None
+    lifecycle: str
+    status: str
+    enabled: bool
+    subgroup: str
+    published: int
+    total: int
+    latest_key: str
+    last_polled_at: float
+    last_item_at: float
+    last_error: str
+
+
+class ScheduleDay(Shape):
+    weekday: int = Field(description="0（周一）至 6")
+    label: str
+    is_today: bool
+    items: list[TrackingCard]
+
+
+class TrackingArrival(Shape):
+    collection_id: str
+    title: str
+    poster: str | None = None
+    target_key: str
+    revision: int
+    group: str
+    item_title: str
+    verdict: str
+    seen_at: float
+
+
+class TrackingDecision(Shape):
+    id: str
+    kind: str
+    collection_id: str
+    title: str
+    poster: str | None = None
+    summary: str
+    action_label: str
+
+
+class AiredItem(Shape):
+    collection_id: str
+    title: str
+    poster: str | None = None
+    lifecycle: str
+    published: int
+    total: int
+
+
+class TrackingSummary(Shape):
+    tracking_count: int
+    aired_count: int
+    archived_count: int
+    aired_items: list[AiredItem]
+
+
+class TrackingDashboard(Shape):
+    mode: Literal["demo", "live"]
+    today_weekday: int = Field(description="0（周一）至 6")
+    schedule: list[ScheduleDay]
+    unscheduled: list[TrackingCard]
+    recent_arrivals: list[TrackingArrival]
+    decisions_needed: list[TrackingDecision]
+    tracking_summary: TrackingSummary
+    nav_badges: NavBadges
+
+
+class CollectionSubscription(Shape):
+    collection_id: str
+    subscription: Subscription | None = None
+    suggested_offset: int
+
+
+# ---- 动态 ----
+
+
+class ActivityEvent(Shape):
+    id: int
+    time: str
+    label: str
+    category: Literal["tracking", "download", "subtitle", "library", "system"]
+    detail: str
+    title: str | None = None
+    collection_id: str | None = Field(None, description="片单已删除时为 null")
+    attention: bool
+
+
+class ActivityPage(Shape):
+    items: list[ActivityEvent]
+    next_before: int | None = Field(None, description="下一页的 before；没有更多时为 null")
+
+
+# ---- 海报墙 ----
+
+
+class PlexCounts(Shape):
+    """上次同步读到的数量；还没同步成功过时是空对象。"""
+
+    sections: int | None = None
+    works: int | None = None
+    episodes: int | None = None
+
+
+class PlexSection(Shape):
+    """Plex 里的一个媒体库。"""
+
+    key: str
+    title: str
+    type: str = Field(description="movie 或 show")
+    locations: list[str] | None = Field(None, description="媒体库的文件夹")
+
+
+class PlexStatus(Shape):
+    """Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。
+
+    未连接 Plex（unconfigured）时只有 state 和 message。"""
+
+    state: Literal["unconfigured", "syncing", "ready", "error"]
+    message: str
+    syncing: bool | None = None
+    updated: float | None = Field(None, description="上次同步完成的时间戳，0 表示还没有")
+    counts: PlexCounts | None = None
+    sections: list[PlexSection] | None = None
+
+
+class ArchiveBadge(Shape):
+    """海报上的片单角标：这部作品在片库里最靠前的那张片单。"""
+
+    collection_id: str
+    kind: str = Field(description="archive 收藏，tracking 追番")
+    lifecycle: str = Field(description="tracking、aired、collecting、archived")
+    published: int
+    total: int
+    source_tier: SourceTier | None = None
+
+
+class WallCard(Shape):
+    subject_id: int
+    title: str
+    original_title: str | None = None
+    date: str | None = None
+    type: str | None = None
+    score: float | None = None
+    votes: int | None = None
+    regions: list[str] | None = None
+    poster: str | None = None
+    weekday: int | None = Field(None, description="当季在播：放送星期 1（周一）至 7")
+    in_library: bool | None = None
+    plex_downloaded: bool | None = None
+    plex_count: int | None = None
+    plex_watched: int | None = None
+    plex_open: str | None = None
+    plex_source_tier: SourceTier | None = None
+    plex_source_reason: str | None = None
+    library_source: SourceTier | None = None
+    library_source_auto: SourceTier | None = None
+    library_source_override: Literal["bd", "web"] | None = None
+    library_source_reason: str | None = None
+    library_source_count: int | None = None
+    archive_badge: ArchiveBadge | None = None
+
+
+class WallPage(Shape):
+    items: list[WallCard]
+    preview_items: list[WallCard] = Field(description="目录还在同步时先给出的部分结果")
+    complete: bool
+    page: int
+    total_pages: int | None = Field(description="年度目录还没同步完整时为 null")
+    total: int
+    next_cursor: str | None = None
+    snapshot: str | None = None
+    status: str
+    plex: PlexStatus
+    updated_at: str | None = None
+    syncing: bool
+    message: str
+    progress: dict[str, int] | None = None
+
+
+class AiringPage(WallPage):
+    total_pages: int
+    today_weekday: int = Field(description="1（周一）至 7")
+
+
+# ---- 首页 ----
+
+
+class SpotWork(Shape):
+    provider: str | None = None
+    kind: str | None = None
+    source_id: str
+
+
+class SpotStatus(Shape):
+    state: Literal["new", "progress", "ready"]
+    collection_id: str | None = None
+    airing: bool | None = None
+    total: int | None = None
+    ready: int | None = None
+    settled: int | None = None
+    stages: dict[str, int] | None = None
+    done: bool | None = None
+    plex: Literal["off", "listed", "unseen"] | None = None
+    watch: WatchState | None = None
+    open_url: str | None = None
+
+
+class SpotItem(Shape):
+    key: str
+    href: str
+    subject_id: int | None = None
+    work: SpotWork | None = None
+    title: str
+    original_title: str | None = None
+    date: str | None = None
+    type: str | None = None
+    score: float | None = None
+    votes: int | None = None
+    weekday: int | None = None
+    in_library: bool | None = None
+    poster: str | None = None
+    poster_fallback: str | None = None
+    logo: str | None = None
+    backdrop: str | None = None
+    backdrop_full: str | None = None
+    overview: str | None = None
+    label: str | None = None
+    status: SpotStatus | None = None
+
+
+class Shelf(Shape):
+    key: str
+    title: str
+    href: str
+    style: Literal["poster", "lockup", "ranked"]
+    items: list[SpotItem]
+
+
+class Spotlight(Shape):
+    hero: list[SpotItem]
+    shelves: list[Shelf]
+    today_weekday: int | None = None
+
+
+# ---- 海报墙目录刷新 ----
+
+
+class CatalogRefreshStatus(Shape):
+    interval_days: int
+    next_run: float
+    last_success: float | None = None
+    started: float | None = None
+    status: str = Field(description="idle、running、error")
+    total: int
+    completed: int
+    year: int | None = Field(None, description="正在读取的年份")
+    page_read: int
+    page_total: int
+    error: str | None = None
+
+
+# ---- 自动洗版 ----
+
+
+class UpgradeItem(UpgradeWatch):
+    collection_id: str
+    title: str
+
+
+class UpgradeOverview(Shape):
+    enabled: bool
+    groups: list[str]
+    waiting: int
+    downloading: int
+    attention: int
+    items: list[UpgradeItem]

@@ -284,10 +284,10 @@ def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(
     ).json()
     upload = f"/api/collections/{c['id']}/subtitle-inputs"
     decide = f"/api/issues/{c['id']}.manual/resolve"
-    payload = {"content_base64": base64.b64encode(episode(12)).decode()}
-    item = client.post(
-        upload, json={**payload, "filename": "S01E12.BD.chs.srt"}
-    ).json()["items"][0]
+    def send(name):
+        return client.post(upload, files={"file": (name, episode(12), "text/plain")})
+
+    item = send("S01E12.BD.chs.srt").json()["items"][0]
     assert item["key"] == "S01E12"
     selection = {"action": "subtitle", "candidate_id": item["id"]}
     assert client.post(decide, json={**selection, "key": "S01E11"}).status_code == 422
@@ -302,9 +302,7 @@ def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(
         )
     assert client.post(decide, json={**selection, "key": "S01E11"}).status_code == 422
 
-    unnamed = client.post(
-        upload, json={**payload, "filename": "manual.chs.srt"}
-    ).json()["items"][0]
+    unnamed = send("manual.chs.srt").json()["items"][0]
     assert not unnamed.get("key")
     chosen = client.post(
         decide,
@@ -314,3 +312,49 @@ def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(
         "S01E11": unnamed["id"],
         "S01E12": item["id"],
     }
+
+
+def manual_order(tmp_path):
+    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
+    c = client.post(
+        "/api/collections",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "keys": [t["key"] for t in series()["targets"]],
+        },
+    ).json()
+    return client, c, f"/api/collections/{c['id']}/subtitle-inputs"
+
+
+def test_single_subtitle_upload_checks_name_size_and_state(tmp_path):
+    client, c, upload = manual_order(tmp_path)
+    limit = 36 * 1024 * 1024
+    over = client.post(upload, files={"file": ("S01E01.srt", b"\0" * (limit + 1))})
+    assert over.status_code == 413 and over.json() == {"detail": "单次上传上限为 36 MiB"}
+    missing = client.post(upload, files={"other": ("S01E01.srt", episode(1))})
+    assert missing.status_code == 422 and missing.json()["detail"] == "字幕文件名无效"
+    for archive_name in ["S01.zip", "S01.7Z", "S01.rar"]:
+        refused = client.post(upload, files={"file": (archive_name, b"PK")})
+        assert refused.status_code == 409
+        assert refused.json()["detail"].startswith("字幕包已改为整季预览")
+    assert not pool(client.app.state.library.folder, c)
+    client.post(f"/api/collections/{c['id']}/pause")
+    paused = client.post(upload, files={"file": ("S01E01.srt", episode(1))})
+    assert paused.status_code == 409 and paused.json()["detail"] == "请先恢复片单"
+
+
+def test_legacy_json_subtitle_upload_still_works(tmp_path):
+    """已弃用：打开得早的页面还会把字幕 base64 编码后放进 JSON。"""
+    client, c, upload = manual_order(tmp_path)
+    encoded = base64.b64encode(episode(3)).decode()
+    item = client.post(
+        upload, json={"filename": "S01E03.chs.srt", "content_base64": encoded}
+    ).json()["items"][0]
+    assert item["key"] == "S01E03"
+    assert client.post(upload, json={"content_base64": encoded}).json() == {
+        "detail": "字幕文件名无效"
+    }
+    broken = client.post(upload, json={"filename": "a.srt", "content_base64": "not base64!"})
+    assert broken.status_code == 422 and broken.json()["detail"] == "字幕内容编码无效"
+    too_big = {"filename": "a.srt", "content_base64": "A" * (48 * 1024 * 1024 + 1)}
+    assert client.post(upload, json=too_big).status_code == 413

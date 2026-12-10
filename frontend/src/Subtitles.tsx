@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { api, Data, file64, Icon, Notice, Pill, useAction } from "./ui";
+import { api, apiForm, Data, fileForm, Icon, Notice, Pill, useAction } from "./ui";
+import type {
+  IssueDecision,
+  PackConfirm,
+  PackPreviewJson,
+  SubtitleInputJson,
+} from "./api/types";
 import "./subtitles.css";
 
 type Props = { collection: Data; onChange: () => void };
@@ -370,7 +376,7 @@ function RemoteEpisodes({
                           action: "subtitle",
                           key: row.key,
                           candidate_id: i.id,
-                        },
+                        } satisfies IssueDecision,
                       );
                       changed();
                     })
@@ -393,7 +399,7 @@ function RemoteEpisodes({
                         await api(
                           base.replace(/subtitle-packs$/, "subtitle-inputs"),
                           "POST",
-                          { renew_candidate_id: i.id },
+                          { renew_candidate_id: i.id } satisfies SubtitleInputJson,
                         );
                         changed();
                       })
@@ -448,11 +454,12 @@ function SeasonPacks({ collection, onChange }: Props) {
     loading ||
     collection.cancelled ||
     collection.state !== "active";
-  const read = (getInput: () => Promise<Data>) =>
+  // 在线字幕包发 JSON，上传的字幕包用 multipart 发原始文件。
+  const read = (send: () => Promise<Data>) =>
     action.run(async () => {
       setNotice("正在解包并匹配集数…");
       try {
-        const d = await api(base + "/preview", "POST", await getInput());
+        const d = await send();
         setDraft(d);
         setGeneration((g) => g + 1);
       } finally {
@@ -503,11 +510,13 @@ function SeasonPacks({ collection, onChange }: Props) {
             title={collection.work.title}
             disabled={disabled}
             select={(pack) =>
-              read(async () => ({
-                source: pack.source,
-                post: pack.post,
-                url: pack.url,
-              }))
+              read(() =>
+                api(base + "/preview", "POST", {
+                  source: pack.source,
+                  post: pack.post,
+                  url: pack.url,
+                } satisfies PackPreviewJson),
+              )
             }
           />
           <RemoteEpisodes
@@ -528,11 +537,10 @@ function SeasonPacks({ collection, onChange }: Props) {
               const f = e.currentTarget.files?.[0];
               e.currentTarget.value = "";
               if (f)
-                void read(async () => ({
-                  source: "upload",
-                  filename: f.name,
-                  content_base64: await file64(f),
-                }));
+                void read(async () => {
+                  if (f.size > 36 * 1024 * 1024) throw new Error("请选择小于 36 MiB 的文件");
+                  return apiForm(base + "/preview", fileForm(f));
+                });
             }}
           />
         </label>
@@ -551,7 +559,7 @@ function SeasonPacks({ collection, onChange }: Props) {
                 id: draft.id,
                 choices,
                 overrides,
-              });
+              } satisfies PackConfirm);
               setDraft({
                 ...draft,
                 confirmed: true,

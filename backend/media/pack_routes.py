@@ -3,14 +3,19 @@ import binascii
 import hashlib
 import io
 import zipfile
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from ..schemas import requests as rq, uploads
 from . import network, pack_review, pack_sources
 from .core import MediaError
 from .subtitles import import_subtitles
 
 router = APIRouter(prefix="/collections/{cid}/subtitle-packs")
+
+# 字幕包上传的上限：原先按 base64 文本计 48 MiB，折合原始字节 36 MiB。
+UPLOAD_LIMIT = 36 * 1024 * 1024
 
 
 def _demo_pack(c):
@@ -74,39 +79,77 @@ def current_preview(request: Request, cid: str):
     return {"draft": pack_review.public(pack_review.latest(lib.folder, cid))}
 
 
-@router.post("/preview")
-def preview(request: Request, cid: str, body: dict):
+@router.post(
+    "/preview",
+    openapi_extra=uploads.request_body(
+        rq.PackPreviewJson, "ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB"
+    ),
+)
+def preview(
+    request: Request,
+    cid: str,
+    payload: Annotated[
+        uploads.Upload | rq.PackPreviewJson,
+        Depends(uploads.file_or_json(rq.PackPreviewJson, UPLOAD_LIMIT)),
+    ],
+):
+    """整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。"""
     lib = request.app.state.library
     c = lib.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
         raise HTTPException(409, "请先恢复片单")
+    if isinstance(payload, uploads.Upload):
+        if payload.too_large:
+            raise HTTPException(413, "单次上传上限为 36 MiB")
+        name, result = _unpack(lib, c, _upload_name(payload.filename), payload.data)
+    else:
+        name, result = _from_json(lib, c, payload.raw())
+    with lib.guard:
+        c = lib.collection(cid)
+        if c["cancelled"] or c.get("state") != "active":
+            raise HTTPException(409, "片单状态已变化，请重新打开")
+        draft = pack_review.make_draft(lib, c, name, result)
+    lib.record_activity(
+        "subtitle_preview", f"已生成整季字幕预览，共 {len(draft['rows'])} 集", cid
+    )
+    return draft
+
+
+def _upload_name(name):
+    if (
+        not isinstance(name, str)
+        or not name
+        or len(name) > 300
+        or "/" in name
+        or "\\" in name
+    ):
+        raise HTTPException(422, "上传文件名无效")
+    return name
+
+
+def _unpack(lib, c, name, raw):
+    staged = pack_review.staged_collection(c, [name, hashlib.sha256(raw).hexdigest()])
+    return name, import_subtitles(lib.folder, staged, name, raw)
+
+
+def _from_json(lib, c, body):
     source = body.get("source")
-    if source in ("upload", "demo"):
-        if source == "demo":
-            if lib.config()["mode"] != "demo":
-                raise HTTPException(422, "演示字幕包仅供本地演示")
-            name, raw = _demo_pack(c)
-        else:
-            encoded, name = body.get("content_base64"), body.get("filename")
-            if not isinstance(encoded, str) or len(encoded) > 48 * 1024 * 1024:
-                raise HTTPException(413, "单次上传上限为 36 MiB")
-            if (
-                not isinstance(name, str)
-                or not name
-                or len(name) > 300
-                or "/" in name
-                or "\\" in name
-            ):
-                raise HTTPException(422, "上传文件名无效")
-            try:
-                raw = base64.b64decode(encoded, validate=True)
-            except (ValueError, binascii.Error):
-                raise HTTPException(422, "字幕包编码无效") from None
-        staged = pack_review.staged_collection(
-            c, [name, hashlib.sha256(raw).hexdigest()]
-        )
-        result = import_subtitles(lib.folder, staged, name, raw)
-    elif source in ("vcb", "nekomoe"):
+    if source == "demo":
+        if lib.config()["mode"] != "demo":
+            raise HTTPException(422, "演示字幕包仅供本地演示")
+        return _unpack(lib, c, *_demo_pack(c))
+    if source == "upload":
+        # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
+        encoded, name = body.get("content_base64"), body.get("filename")
+        if not isinstance(encoded, str) or len(encoded) > 48 * 1024 * 1024:
+            raise HTTPException(413, "单次上传上限为 36 MiB")
+        name = _upload_name(name)
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(422, "字幕包编码无效") from None
+        return _unpack(lib, c, name, raw)
+    if source in ("vcb", "nekomoe"):
         post = body.get("post", "")
         address = body.get("url")
         if (
@@ -119,24 +162,13 @@ def preview(request: Request, cid: str, body: dict):
         identity = network._attachment_identity(address) if source == "vcb" else address
         staged = pack_review.staged_collection(c, [source, post, identity])
         with network.online_routes(lib.config()):
-            name, result = pack_sources.get_package(
-                lib.folder, staged, source, post, address
-            )
-    else:
-        raise HTTPException(422, "请选择在线字幕包或上传文件")
-    with lib.guard:
-        c = lib.collection(cid)
-        if c["cancelled"] or c.get("state") != "active":
-            raise HTTPException(409, "片单状态已变化，请重新打开")
-        draft = pack_review.make_draft(lib, c, name, result)
-    lib.record_activity(
-        "subtitle_preview", f"已生成整季字幕预览，共 {len(draft['rows'])} 集", cid
-    )
-    return draft
+            return pack_sources.get_package(lib.folder, staged, source, post, address)
+    raise HTTPException(422, "请选择在线字幕包或上传文件")
 
 
 @router.post("/confirm")
-def confirm(request: Request, cid: str, body: dict):
+def confirm(request: Request, cid: str, payload: rq.PackConfirm):
+    body = payload.raw()
     return pack_review.confirm(
         request.app.state.library,
         cid,

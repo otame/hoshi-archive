@@ -5,17 +5,24 @@ import base64
 import binascii
 import json
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import catalog, media, readiness
 from ..activity import description
+from ..schemas import requests as rq, responses as rs, uploads
+from ..schemas.base import returns
 from ..settings import known_media_roots
 
 router = APIRouter()
 
+# 单份字幕上传的上限：原先按 base64 文本计 48 MiB，折合原始字节 36 MiB。
+SUBTITLE_UPLOAD_LIMIT = 36 * 1024 * 1024
+_ARCHIVES = {".zip", ".7z", ".rar"}
 
-@router.get("/collections")
+
+@router.get("/collections", responses=returns(rs.CollectionList))
 def collections(request: Request):
     from ..media.ledger import collection_source_tiers
     from ..transfers import controls
@@ -85,17 +92,19 @@ def delete_download(request: Request, cid: str):
 
 
 @router.post("/source-cleanup/preview")
-def source_cleanup_preview(request: Request, body: dict = Body(...)):
+def source_cleanup_preview(request: Request, payload: rq.SourceCleanupPreview):
     from ..media import manual_cleanup
 
+    body = payload.raw()
     library = request.app.state.library
     return manual_cleanup.preview(library, body.get("ids"))
 
 
 @router.post("/source-cleanup")
-def source_cleanup(request: Request, body: dict = Body(...)):
+def source_cleanup(request: Request, payload: rq.SourceCleanupRun):
     from ..media import manual_cleanup
 
+    body = payload.raw()
     library = request.app.state.library
     return manual_cleanup.run(library, body.get("ids"), body.get("token"))
 
@@ -129,14 +138,14 @@ def collection_scopes(
 
 
 @router.post("/collections")
-def create_collection(request: Request, body: dict = Body(...)):
+def create_collection(request: Request, payload: rq.CollectionCreate):
     from ..selection import resolve
 
     library = request.app.state.library
-    return library.create(**resolve(library, body))
+    return library.create(**resolve(library, payload.raw()))
 
 
-@router.get("/collections/{cid}")
+@router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
 def detail(request: Request, cid: str):
     from ..media.ledger import collection_source_tiers
     from ..tracking.service import get_subscription
@@ -174,8 +183,9 @@ def issues(request: Request, cid: str):
 
 
 @router.post("/collections/{cid}/compare-order")
-def compare_order(request: Request, cid: str, body: dict = Body(...)):
+def compare_order(request: Request, cid: str, payload: rq.CompareOrderRequest):
     """Dry run against a new provider/order; prior collection snapshots stay addressable."""
+    body = payload.raw()
     library = request.app.state.library
     c = library.collection(cid)
     old = c["work"]
@@ -246,7 +256,8 @@ def compare_order(request: Request, cid: str, body: dict = Body(...)):
 
 
 @router.post("/issues/{issue_id}/resolve")
-def resolve(request: Request, issue_id: str, body: dict = Body(...)):
+def resolve(request: Request, issue_id: str, payload: rq.IssueDecision):
+    body = payload.raw()
     library = request.app.state.library
     cid = issue_id.split(".", 1)[0]
     return library.decide(cid, body.get("action"), body)
@@ -277,24 +288,59 @@ def preview(request: Request, cid: str):
 
 
 @router.post("/plans/{pid}/apply")
-def apply(request: Request, pid: str, body: dict = Body(...)):
+def apply(request: Request, pid: str, payload: rq.PlanApply):
     library = request.app.state.library
-    return library.apply(pid, body.get("plan_version"))
+    return library.apply(pid, payload.raw().get("plan_version"))
 
 
-@router.post("/collections/{cid}/subtitle-inputs")
-def subtitles(request: Request, cid: str, body: dict = Body(...)):
+@router.post(
+    "/collections/{cid}/subtitle-inputs",
+    openapi_extra=uploads.request_body(
+        rq.SubtitleInputJson, "单份 ASS、SSA 或 SRT 字幕文件，不超过 36 MiB"
+    ),
+)
+def subtitles(
+    request: Request,
+    cid: str,
+    payload: Annotated[
+        uploads.Upload | rq.SubtitleInputJson,
+        Depends(uploads.file_or_json(rq.SubtitleInputJson, SUBTITLE_UPLOAD_LIMIT)),
+    ],
+):
+    """上传单份字幕（multipart 的 file 字段），或 JSON 形式的重新授权、论坛搜索。"""
     library = request.app.state.library
     c = library.collection(cid)
     if c["cancelled"] or c["state"] != "active":
         raise HTTPException(409, "请先恢复片单")
-    if body.get("forum_season") or body.get("url") or body.get("attachment_url") or (
-        isinstance(body.get("filename"), str) and Path(body["filename"]).suffix.lower() in {".zip", ".7z", ".rar"}
-    ):
+    if isinstance(payload, uploads.Upload):
+        result = _import_uploaded_subtitle(library, c, payload)
+    else:
+        result = _subtitle_json(library, c, payload.raw())
+    library.wake(cid)
+    return result
+
+
+def _reject_packs(filename):
+    if isinstance(filename, str) and Path(filename).suffix.lower() in _ARCHIVES:
         raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
+
+
+def _import_uploaded_subtitle(library, c, upload):
+    _reject_packs(upload.filename)
+    if not upload.filename:
+        raise HTTPException(422, "字幕文件名无效")
+    if upload.too_large:
+        raise HTTPException(413, "单次上传上限为 36 MiB")
+    return media.import_subtitles(library.folder, c, upload.filename, upload.data)
+
+
+def _subtitle_json(library, c, body):
+    if body.get("forum_season") or body.get("url") or body.get("attachment_url"):
+        raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
+    _reject_packs(body.get("filename"))
     if body.get("renew_candidate_id"):
-        result = media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
-    elif body.get("search_forum"):
+        return media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
+    if body.get("search_forum"):
         raw_page = body.get("page", 1)
         if isinstance(raw_page, bool):
             raise HTTPException(422, "页码格式无效")
@@ -303,18 +349,16 @@ def subtitles(request: Request, cid: str, body: dict = Body(...)):
         except (TypeError, ValueError):
             raise HTTPException(422, "页码格式无效") from None
         with media.network.online_routes(library.config()):
-            result = media.search_forum(library.folder, c, page)
-    else:
-        content = body.get("content_base64", "")
-        filename = body.get("filename", "")
-        if not isinstance(filename, str) or not filename:
-            raise HTTPException(422, "字幕文件名无效")
-        if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
-            raise HTTPException(413, "单次上传上限为 36 MiB")
-        try:
-            raw = base64.b64decode(content, validate=True)
-        except (ValueError, binascii.Error):
-            raise HTTPException(422, "字幕内容编码无效")
-        result = media.import_subtitles(library.folder, c, filename, raw)
-    library.wake(cid)
-    return result
+            return media.search_forum(library.folder, c, page)
+    # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
+    content = body.get("content_base64", "")
+    filename = body.get("filename", "")
+    if not isinstance(filename, str) or not filename:
+        raise HTTPException(422, "字幕文件名无效")
+    if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
+        raise HTTPException(413, "单次上传上限为 36 MiB")
+    try:
+        raw = base64.b64decode(content, validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(422, "字幕内容编码无效")
+    return media.import_subtitles(library.folder, c, filename, raw)

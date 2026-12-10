@@ -161,7 +161,7 @@ def test_manual_choice_custom_upload_and_reset(client, trigger):
     assert picked.status_code == 200 and picked.json()["logo"] == japanese["url"]
     # Changing only the backdrop keeps the chosen logo.
     stored = client.post(
-        "/api/artwork/custom", json={"content_base64": base64.b64encode(PNG).decode()}
+        "/api/artwork/custom", files={"file": ("backdrop.png", PNG, "image/png")}
     ).json()["url"]
     both = client.put(base, json={"backdrop_url": stored}).json()
     assert both["logo"] == japanese["url"] and both["backdrop"] == stored
@@ -202,18 +202,41 @@ def test_unsafe_choices_are_refused(client, payload):
     assert client.get("/api/works/tmdb/tv/900022/artwork").json()["logo_mode"] == "auto"
 
 
+def upload(client, raw, name="image.bin"):
+    return client.post(
+        "/api/artwork/custom", files={"file": (name, raw, "application/octet-stream")}
+    )
+
+
 def test_uploads_must_be_real_images(client):
+    assert upload(client, b"<svg onload=alert(1)>").status_code == 422
+    assert upload(client, b"GIF89a" + b"\0" * 20).status_code == 422
+    assert upload(client, b"").status_code == 422
+    assert client.post("/api/artwork/custom", files={"other": ("a.png", PNG)}).status_code == 422
+    assert upload(client, b"RIFF\x10\0\0\0WEBPVP8 ").json()["url"].endswith(".webp")
+    assert client.get("/api/artwork/custom/..%2F..%2Fcatalog.sqlite3").status_code == 404
+    assert client.get("/api/artwork/custom/" + "0" * 32 + ".png").status_code == 404
+
+
+def test_upload_limit_counts_raw_bytes(client):
+    exact = PNG + b"\0" * (artwork.UPLOAD_LIMIT - len(PNG))
+    assert upload(client, exact, "exact.png").json()["url"].endswith(".png")
+    over = upload(client, exact + b"\0", "over.png")
+    assert over.status_code == 413 and over.json() == {"detail": "图片不能超过 4 MiB"}
+
+
+def test_legacy_base64_upload_is_still_accepted(client):
+    """已弃用：打开得早的页面还会把图片 base64 编码后放进 JSON。"""
+
     def send(raw):
         return client.post(
             "/api/artwork/custom", json={"content_base64": base64.b64encode(raw).decode()}
         )
 
-    assert send(b"<svg onload=alert(1)>").status_code == 422
+    stored = send(PNG).json()["url"]
+    assert client.get(stored).content == PNG
     assert send(b"GIF89a" + b"\0" * 20).status_code == 422
     assert client.post("/api/artwork/custom", json={"content_base64": "not base64!"}).status_code == 422
-    assert send(b"RIFF\x10\0\0\0WEBPVP8 ").json()["url"].endswith(".webp")
-    assert client.get("/api/artwork/custom/..%2F..%2Fcatalog.sqlite3").status_code == 404
-    assert client.get("/api/artwork/custom/" + "0" * 32 + ".png").status_code == 404
 
 
 def test_spotlight_leads_with_key_art_and_builds_shelves(client, trigger):

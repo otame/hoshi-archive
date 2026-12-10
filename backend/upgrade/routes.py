@@ -1,7 +1,9 @@
 """自动洗版的接口：总览、立即扫描、单张片单的开关与复查。"""
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
+from ..schemas import requests as rq, responses as rs
+from ..schemas.base import returns
 from . import rules
 
 router = APIRouter()
@@ -11,7 +13,7 @@ def _scanner(request):
     return request.app.state.upgrade_scanner
 
 
-@router.get("/upgrade")
+@router.get("/upgrade", responses=returns(rs.UpgradeOverview))
 def overview(request: Request):
     """设置页用：洗版开没开，有多少张片单在等、在下。"""
     library = request.app.state.library
@@ -56,9 +58,9 @@ def scan_all(request: Request):
     return {"queued": True}
 
 
-@router.put("/collections/{cid}/upgrade")
-def configure(cid: str, request: Request, body: dict = Body(...)):
-    disabled = body.get("disabled")
+@router.put("/collections/{cid}/upgrade", responses=returns(rs.UpgradeWatch))
+def configure(cid: str, request: Request, payload: rq.UpgradeToggle):
+    disabled = payload.raw().get("disabled")
     if not isinstance(disabled, bool):
         raise HTTPException(422, "disabled 需要布尔值")
     scanner = _scanner(request)
@@ -66,7 +68,11 @@ def configure(cid: str, request: Request, body: dict = Body(...)):
     return scanner.describe(request.app.state.library.collection(cid))
 
 
-@router.post("/collections/{cid}/upgrade/check", status_code=202)
+@router.post(
+    "/collections/{cid}/upgrade/check",
+    status_code=202,
+    responses={202: {"model": rs.UpgradeWatch, "description": "已安排复查"}},
+)
 def check_now(cid: str, request: Request):
     scanner = _scanner(request)
     if not rules.enabled(scanner.config()):

@@ -89,6 +89,11 @@ jobs:
         working-directory: .
         run: python -m pip install -r requirements-dev.txt -c constraints.txt
       - run: npm ci --no-audit --no-fund
+      # 前端的接口类型由后端接口文档生成；后端模型改了而没有重新 npm run gen:api 时在这里失败。
+      - name: 接口类型与后端一致
+        env:
+          PYTHON: python
+        run: npm run check:api
       - name: 构建前端
         run: npm run build
       # 浏览器缓存按锁文件里实际解析出的 @playwright/test 版本区分，升级后自动重新下载。

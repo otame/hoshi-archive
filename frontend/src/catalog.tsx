@@ -15,6 +15,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
+import type { SourceTierOverride } from "./api/types";
 
 import Releases from "./Releases";
 import SubscribePanel from "./SubscribePanel";
@@ -127,7 +128,7 @@ function SourceTierControl({
       const updated = await api<SubjectLibraryState>(
         `/discovery/${targetSubject}/source-tier`,
         "PUT",
-        { tier },
+        { tier } satisfies SourceTierOverride,
       );
       if (aliveRef.current && reqSeq.current === seq) {
         setState(updated);

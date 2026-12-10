@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -11,6 +12,8 @@ from .auth import install_auth
 from .activity import router as activity_router
 from .clock import AdjustableClock
 from .library import Library
+from .schemas.base import ERRORS
+from .schemas.errors import validation_error
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
@@ -51,7 +54,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             library.close()
 
     app = FastAPI(
-        title="星轨片库", version=__version__, lifespan=lifespan, docs_url="/api/docs"
+        title="星轨片库",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        # 文档里的 422 照下面注册的 validation_error 写成一句中文，不是默认的错误列表。
+        responses=ERRORS,
     )
     app.state.mode = mode
     app.state.data_dir = library.folder
@@ -66,6 +74,9 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
     )
+
+    # 请求校验失败（422）：detail 是一句指明字段的中文，不是 FastAPI 默认的英文错误列表。
+    app.add_exception_handler(RequestValidationError, validation_error)
 
     @app.exception_handler(catalog.CatalogError)
     async def catalog_error(_, exc):

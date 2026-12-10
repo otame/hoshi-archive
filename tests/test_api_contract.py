@@ -1,0 +1,431 @@
+"""接口契约：文档里的响应形状与真实响应一致；请求体模型不改变原有行为；422 是中文。"""
+
+import json
+import subprocess
+import sys
+import types
+import typing
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Annotated
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+from backend.app import create_app
+from backend.schemas import requests as rq, responses as rs, uploads
+from backend.schemas.base import JsonBody
+from backend.schemas.errors import describe, summary
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
+KEYS = [f"S01E{i:02d}" for i in range(1, 13)]
+TRACKED = {
+    "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
+    "order": "aired",
+    "keys": ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"],
+    "feeds": [
+        {
+            "type": "mikan",
+            "bangumi_id": "9004",
+            "subgroup_id": "382",
+            "subgroup_name": "喵萌奶茶屋",
+            "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
+        }
+    ],
+    "rules": {"skip_batches": True},
+}
+
+
+def drain(library):
+    for _ in range(60):
+        if not library._work_once():
+            return
+    raise AssertionError("后台任务没有处理完")
+
+
+@pytest.fixture(scope="module")
+def seeded(tmp_path_factory):
+    """演示数据：一张下载并整理完的收藏片单，一张拉过订阅源的追番片单。"""
+    app = create_app(tmp_path_factory.mktemp("contract"), "demo", start_worker=False)
+    client = TestClient(app)
+    library = app.state.library
+    archive = client.post("/api/collections", json={"work_ref": WORK, "keys": KEYS}).json()
+    search = client.post(
+        f"/api/collections/{archive['id']}/searches", json={"sources": ["nyaa"]}
+    ).json()
+    release = next(item for item in search["items"] if item["type"] == "bdrip")
+    submitted = client.post(
+        f"/api/collections/{archive['id']}/transfers", json={"release_id": release["id"]}
+    )
+    assert submitted.status_code == 202, submitted.text
+    drain(library)
+    tracking = client.post("/api/subscriptions", json=TRACKED)
+    assert tracking.status_code == 200, tracking.text
+    tid = tracking.json()["collection"]["id"]
+    assert client.post(f"/api/collections/{tid}/subscription/poll").json()["submitted"]
+    drain(library)
+    # 收藏片单是别的组的 BD：开启「BD 换成指定压制组」后出现在洗版总览里。
+    upgrades = {"upgrade_web": "any", "upgrade_bd": True, "upgrade_groups": "Moozzi2"}
+    assert client.put("/api/settings", json=upgrades).status_code == 200
+    return SimpleNamespace(client=client, app=app, archive=archive["id"], tracking=tid)
+
+
+# ---- 响应形状 ----
+
+
+def _options(annotation):
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        return [a for a in typing.get_args(annotation) if a is not type(None)]
+    return [annotation]
+
+
+def _undocumented(annotation, value, path, found):
+    """响应里有、模型里没写的字段（模型允许额外字段，校验本身发现不了）。"""
+    for option in _options(annotation):
+        origin = typing.get_origin(option)
+        if isinstance(option, type) and issubclass(option, BaseModel) and isinstance(value, dict):
+            for key, item in value.items():
+                if key in option.model_fields:
+                    _undocumented(option.model_fields[key].annotation, item, f"{path}.{key}", found)
+                else:
+                    found.add(f"{path}.{key}")
+        elif origin is list and isinstance(value, list):
+            (inner,) = typing.get_args(option) or (typing.Any,)
+            for item in value:
+                _undocumented(inner, item, path + "[]", found)
+        elif origin is dict and isinstance(value, dict) and typing.get_args(option):
+            for item in value.values():
+                _undocumented(typing.get_args(option)[1], item, path + "{}", found)
+
+
+def check_shape(model, data):
+    model.model_validate(data)
+    found = set()
+    _undocumented(model, data, model.__name__, found)
+    assert not found, f"响应里有文档没写的字段，请补进 backend/schemas/responses.py：{sorted(found)}"
+
+
+# (方法, 路由, 文档模型, 实际请求的地址, 必须非空的列表)
+DOCUMENTED = [
+    ("get", "/api/settings", rs.SettingsView, "/api/settings", []),
+    ("get", "/api/collections", rs.CollectionList, "/api/collections", ["items"]),
+    ("get", "/api/collections/{cid}", rs.CollectionDetail, "/api/collections/{archive}", ["history"]),
+    ("get", "/api/collections/{cid}", rs.CollectionDetail, "/api/collections/{tracking}", ["history"]),
+    (
+        "get",
+        "/api/tracking/dashboard",
+        rs.TrackingDashboard,
+        "/api/tracking/dashboard",
+        ["schedule", "recent_arrivals"],
+    ),
+    ("get", "/api/tracking/badges", rs.NavBadges, "/api/tracking/badges", []),
+    (
+        "get",
+        "/api/collections/{cid}/subscription",
+        rs.CollectionSubscription,
+        "/api/collections/{archive}/subscription",
+        [],
+    ),
+    (
+        "get",
+        "/api/collections/{cid}/subscription",
+        rs.CollectionSubscription,
+        "/api/collections/{tracking}/subscription",
+        [],
+    ),
+    ("get", "/api/activity", rs.ActivityPage, "/api/activity", ["items"]),
+    ("get", "/api/discovery", rs.WallPage, "/api/discovery", ["items"]),
+    ("get", "/api/discovery/airing", rs.AiringPage, "/api/discovery/airing", []),
+    ("get", "/api/spotlight", rs.Spotlight, "/api/spotlight", ["shelves"]),
+    ("get", "/api/upgrade", rs.UpgradeOverview, "/api/upgrade", ["items", "groups"]),
+    # 下面两个接口的路由在 backend/plex.py、backend/catalog/scheduler.py，还没挂上
+    # responses=；模型先在这里对照真实响应。
+    ("get", "/api/plex/status", rs.PlexStatus, "/api/plex/status", []),
+    ("get", "/api/catalog-refresh", rs.CatalogRefreshStatus, "/api/catalog-refresh", []),
+]
+NOT_YET_IN_DOCS = {"/api/plex/status", "/api/catalog-refresh"}
+
+
+@pytest.mark.parametrize(
+    "method,route,model,address,filled",
+    DOCUMENTED,
+    ids=[f"{entry[3]}" for entry in DOCUMENTED],
+)
+def test_documented_responses_match_real_ones(seeded, method, route, model, address, filled):
+    address = address.format(archive=seeded.archive, tracking=seeded.tracking)
+    response = seeded.client.request(method.upper(), address)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    for key in filled:
+        assert data[key], f"演示数据里 {key} 是空的，校验不到形状"
+    check_shape(model, data)
+    if route not in NOT_YET_IN_DOCS:
+        documented = seeded.app.openapi()["paths"][route][method]["responses"]["200"]
+        schema = documented["content"]["application/json"]["schema"]
+        assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
+
+
+def test_documented_write_responses_match_real_ones(seeded):
+    client = seeded.client
+    check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
+    upgrade = f"/api/collections/{seeded.archive}/upgrade"
+    check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": True}).json())
+    check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": False}).json())
+    queued = client.post(upgrade + "/check")
+    assert queued.status_code == 202, queued.text
+    check_shape(rs.UpgradeWatch, queued.json())
+
+
+def test_responses_are_documented_but_not_filtered(seeded):
+    # responses= 只写文档：返回值不按模型过滤或转换。
+    settings = seeded.client.get("/api/settings").json()
+    assert set(settings) == set(rs.SettingsView.model_fields)
+    detail = seeded.client.get(f"/api/collections/{seeded.archive}").json()
+    assert detail["report"]["rows"][0]["candidates"]
+    assert "covering_transfers" in detail["report"]["rows"][0]
+
+
+def test_wall_page_while_the_year_is_still_syncing(seeded, monkeypatch):
+    # 演示目录总是完整的；不让它同步，取一个还没有目录的年份，就是 live 首次打开时的样子。
+    from backend.catalog import discovery
+
+    monkeypatch.setattr(discovery, "refresh", lambda *args, **kwargs: None)
+    response = seeded.client.get("/api/discovery", params={"year": 1999})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["complete"] is False and data["total_pages"] is None
+    assert data["status"] == "syncing"
+    check_shape(rs.WallPage, data)
+    schemas = seeded.app.openapi()["components"]["schemas"]
+    assert {"type": "null"} in schemas["WallPage"]["properties"]["total_pages"]["anyOf"]
+    # 当季在播总是完整的，文档里照旧是整数。
+    assert schemas["AiringPage"]["properties"]["total_pages"]["type"] == "integer"
+    with pytest.raises(ValueError):
+        rs.AiringPage.model_validate({**data, "today_weekday": 1})
+
+
+# ---- 请求体 ----
+
+# (方法, 路由, 模型)：原来收 dict 的 23 处，加上整季字幕包的两处。
+MODELLED = [
+    ("post", "/api/source-cleanup/preview", rq.SourceCleanupPreview),
+    ("post", "/api/source-cleanup", rq.SourceCleanupRun),
+    ("post", "/api/collections", rq.CollectionCreate),
+    ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
+    ("post", "/api/issues/{issue_id}/resolve", rq.IssueDecision),
+    ("post", "/api/plans/{pid}/apply", rq.PlanApply),
+    ("post", "/api/collections/{cid}/subtitle-inputs", rq.SubtitleInputJson),
+    ("put", "/api/settings", rq.SettingsPatch),
+    ("post", "/api/settings/naming-preview", rq.NamingPreviewRequest),
+    ("post", "/api/settings/test-sites", rq.SiteTest),
+    ("post", "/api/settings/test", rq.ConnectionTest),
+    ("post", "/api/subscriptions/preview", rq.SubscriptionPreviewRequest),
+    ("post", "/api/subscriptions", rq.SubscriptionUpsert),
+    ("put", "/api/collections/{cid}/subscription", rq.SubscriptionUpsert),
+    ("post", "/api/demo/tracking/advance", rq.DemoTrackingAdvance),
+    ("post", "/api/collections/{cid}/searches", rq.SearchStart),
+    ("post", "/api/searches/{sid}/more", rq.SearchMore),
+    ("post", "/api/work-searches", rq.WorkSearchStart),
+    ("post", "/api/work-searches/{sid}/download", rq.WorkSearchDownload),
+    ("post", "/api/collections/{cid}/transfers", rq.TransferSubmit),
+    ("post", "/api/collections/{cid}/transfers/{tid}/reconcile", rq.TransferReconcile),
+    ("post", "/api/collections/{cid}/transfers/{tid}/confirm-season", rq.SeasonManifestConfirm),
+    ("put", "/api/collections/{cid}/upgrade", rq.UpgradeToggle),
+    ("post", "/api/collections/{cid}/subtitle-packs/preview", rq.PackPreviewJson),
+    ("post", "/api/collections/{cid}/subtitle-packs/confirm", rq.PackConfirm),
+]
+UPLOADS = {
+    "/api/collections/{cid}/subtitle-inputs",
+    "/api/collections/{cid}/subtitle-packs/preview",
+}
+
+
+def test_request_bodies_are_documented(seeded):
+    paths = seeded.app.openapi()["paths"]
+    for method, route, model in MODELLED:
+        content = paths[route][method]["requestBody"]["content"]
+        schema = content["application/json"]["schema"]
+        if route in UPLOADS:
+            assert schema["title"] == model.__name__
+            assert content["multipart/form-data"]["schema"]["required"] == ["file"]
+        else:
+            assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
+    artwork = paths["/api/artwork/custom"]["post"]["requestBody"]["content"]
+    assert set(artwork) == {"multipart/form-data", "application/json"}
+    feeds = seeded.app.openapi()["components"]["schemas"]["SubscriptionUpsert"]["properties"]
+    assert feeds["feeds"]["anyOf"][0]["items"] == {"$ref": "#/components/schemas/FeedSpec"}
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "/api/collections",
+        "/api/settings/naming-preview",
+        "/api/collections/{archive}/subtitle-inputs",
+        "/api/collections/{archive}/subtitle-packs/preview",
+        "/api/artwork/custom",
+    ],
+)
+def test_non_object_bodies_are_still_rejected(seeded, address):
+    address = address.format(archive=seeded.archive)
+
+    def post(**kwargs):
+        response = seeded.client.post(address, **kwargs)
+        assert response.status_code == 422, response.text
+        return response.json()["detail"]
+
+    for body in ([], "text", None, 5, True):
+        sent = json.dumps(body).encode()
+        assert post(content=sent, headers={"content-type": "application/json"}) == (
+            "请求体需要是 JSON 对象"
+        )
+    assert post() == "缺少请求体"
+    assert post(content=b"{bad", headers={"content-type": "application/json"}) == (
+        "请求内容不是有效的 JSON"
+    )
+    assert post(content=b"{}", headers={"content-type": "text/plain"}) == "请求体需要是 JSON 对象"
+    broken = seeded.client.post(
+        address, content=b'{"a": "\xff"}', headers={"content-type": "application/json"}
+    )
+    assert broken.status_code == 400
+
+
+def test_settings_patch_documents_every_writable_key(seeded):
+    writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
+    assert set(rq.SettingsPatch.model_fields) == writable
+
+
+def test_json_bodies_reach_handlers_unchanged():
+    raw = {"order": 5, "source_id": "12", "provider": None, "extra": {"kept": [1]}}
+    model = rq.CompareOrderRequest.model_validate(raw)
+    # 声明的类型只写文档：不转换、不拒绝，缺省和显式 null 照旧分得开。
+    assert model.raw() is raw
+    assert list(model.raw()) == ["order", "source_id", "provider", "extra"]
+    assert rq.PlanApply.model_validate({}).raw() == {}
+    submit = {"seed_ratio": "x", "target_keys": "S01E01", "role": 7}
+    assert rq.TransferSubmit.model_validate(submit).raw() == submit
+    feeds = {"feeds": [{"type": "nope"}], "rules": "x", "work_ref": 3}
+    assert rq.SubscriptionUpsert.model_validate(feeds).raw() == feeds
+    for cls in (rq.SettingsPatch, rq.SearchStart, rq.PackConfirm):
+        assert issubclass(cls, JsonBody)
+
+
+def test_handlers_keep_their_own_messages(seeded):
+    client, cid = seeded.client, seeded.archive
+    upgrade = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": "yes"})
+    assert upgrade.status_code == 422 and upgrade.json() == {"detail": "disabled 需要布尔值"}
+    season = client.post(
+        f"/api/collections/{cid}/transfers/nope/confirm-season",
+        json={"confirm_season_pack": "true"},
+    )
+    assert season.status_code == 422 and season.json() == {"detail": "请核对文件后确认整季覆盖"}
+    page = client.post(
+        f"/api/collections/{cid}/subtitle-inputs", json={"search_forum": True, "page": True}
+    )
+    assert page.status_code == 422 and page.json() == {"detail": "页码格式无效"}
+    # 没有请求体时照旧按空对象处理。
+    assert client.post(f"/api/collections/{cid}/searches").status_code == 200
+
+
+# ---- 422 的中文说明 ----
+
+
+def test_validation_errors_name_the_field_in_chinese(seeded):
+    response = seeded.client.get("/api/activity", params={"before": 0})
+    assert response.status_code == 422
+    assert response.json() == {"detail": "查询参数 before 不能小于 1"}
+    wall = seeded.client.get("/api/discovery", params={"year": "abc"})
+    assert wall.json() == {"detail": "查询参数 year 需要是整数"}
+
+
+def test_describe_covers_common_pydantic_errors():
+    assert describe({"type": "missing", "loc": ("body", "feeds", 0, "type")}) == (
+        "缺少字段 feeds[0].type"
+    )
+    assert describe(
+        {"type": "literal_error", "loc": ("query", "kind"), "ctx": {"expected": "'tv' or 'movie'"}}
+    ) == "查询参数 kind 只能是 'tv'、'movie'"
+    assert describe({"type": "string_type", "loc": ("body", "content_base64")}) == (
+        "字段 content_base64 需要是文本"
+    )
+    assert describe({"type": "something_new", "loc": ("path", "cid")}) == "路径参数 cid 格式无效"
+    many = [{"type": "missing", "loc": ("body", f"f{i}")} for i in range(8)]
+    assert summary(many).count("；") == 4
+    assert summary([]) == "请求参数有误"
+
+
+# ---- 上传 ----
+
+
+def test_upload_reads_at_most_one_byte_past_the_limit():
+    class Body(JsonBody):
+        pass
+
+    app = FastAPI()
+
+    @app.post("/up")
+    def up(payload: Annotated[object, Depends(uploads.file_or_json(Body, 10))]):
+        if isinstance(payload, uploads.Upload):
+            return {"name": payload.filename, "size": len(payload.data), "over": payload.too_large}
+        return {"json": payload.raw()}
+
+    client = TestClient(app)
+    assert client.post("/up", files={"file": ("a.srt", b"x" * 10)}).json() == {
+        "name": "a.srt",
+        "size": 10,
+        "over": False,
+    }
+    assert client.post("/up", files={"file": ("a.srt", b"x" * 500)}).json() == {
+        "name": "a.srt",
+        "size": 11,
+        "over": True,
+    }
+    assert client.post("/up", files={"other": ("a.srt", b"x")}).json() == {
+        "name": "",
+        "size": 0,
+        "over": False,
+    }
+    assert client.post("/up", json={"k": None}).json() == {"json": {"k": None}}
+    two = client.post("/up", files=[("file", ("a", b"1")), ("file", ("b", b"2"))])
+    assert two.status_code == 400
+
+
+def test_multipart_uploads_still_need_a_same_origin_page(seeded):
+    response = seeded.client.post(
+        "/api/artwork/custom",
+        files={"file": ("a.png", b"\x89PNG\r\n\x1a\n")},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+    assert response.json() == {"detail": "请从本应用页面提交操作"}
+    cross = seeded.client.post(
+        f"/api/collections/{seeded.archive}/subtitle-packs/preview",
+        files={"file": ("a.srt", b"1")},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert cross.status_code == 403
+
+
+# ---- 导出 OpenAPI ----
+
+
+def test_export_openapi_is_deterministic(tmp_path):
+    script = ROOT / "scripts" / "export_openapi.py"
+    target = tmp_path / "nested" / "openapi.json"
+    env = {"PATH": "/usr/bin:/bin", "ANIMEBD_BIND": "0.0.0.0", "ANIMEBD_MODE": "live"}
+    subprocess.run([sys.executable, str(script), str(target)], check=True, cwd=tmp_path, env=env)
+    printed = subprocess.run(
+        [sys.executable, str(script)], check=True, cwd=tmp_path, capture_output=True, env=env
+    ).stdout
+    text = target.read_text(encoding="utf-8")
+    assert printed.decode("utf-8") == text and text.endswith("}\n")
+    schema = json.loads(text)
+    assert text == json.dumps(schema, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    assert all(path.startswith("/api/") for path in schema["paths"])
+    assert {"SettingsView", "CollectionDetail", "TransferSubmit"} <= set(
+        schema["components"]["schemas"]
+    )
+    assert not list(tmp_path.glob(".state*"))

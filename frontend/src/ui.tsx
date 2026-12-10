@@ -4,42 +4,9 @@ import { TrailMark } from "./StarTrails";
 
 export { Icon } from "./icons";
 
+/** 宽松的接口数据类型，只留给还没在 api/types.ts 里写明响应形状的接口。 */
 export type Data = Record<string, any>;
 export type SourceTier = "bd" | "web" | "mixed" | "unknown";
-export type LifecycleState = "tracking" | "aired" | "collecting" | "archived";
-
-export interface ArchiveBadge {
-  collection_id: string;
-  kind: "archive" | "tracking" | string;
-  lifecycle: LifecycleState | string;
-  published: number;
-  total: number;
-  source_tier: SourceTier | null;
-}
-
-export interface TrackingSummaryItem {
-  collection_id: string;
-  title: string;
-  poster?: string | null;
-  lifecycle: LifecycleState | string;
-  published: number;
-  total: number;
-}
-
-export interface TrackingSummary {
-  tracking_count: number;
-  aired_count: number;
-  archived_count: number;
-  aired_items: TrackingSummaryItem[];
-}
-
-export interface PlexSection {
-  key: string;
-  title: string;
-  type: "movie" | "show" | string;
-  locations?: string[];
-}
-
 export interface SubjectLibraryState {
   subject_id: number;
   subject_title?: string;
@@ -55,32 +22,6 @@ export interface SubjectLibraryState {
   library_source_override?: "bd" | "web" | null;
   library_source_reason?: string | null;
   library_source_count?: number | null;
-}
-
-export interface WallCard {
-  subject_id: number;
-  title: string;
-  original_title?: string;
-  date?: string;
-  type: string;
-  score?: number | null;
-  votes: number;
-  regions?: string[];
-  poster?: string;
-  plex_downloaded?: boolean;
-  plex_count?: number;
-  plex_watched?: number;
-  plex_open?: string;
-  plex_source_tier?: SourceTier | null;
-  plex_source_reason?: string | null;
-  in_library?: boolean;
-  library_source?: SourceTier | null;
-  library_source_auto?: SourceTier | null;
-  library_source_override?: "bd" | "web" | null;
-  library_source_reason?: string | null;
-  library_source_count?: number | null;
-  archive_badge?: ArchiveBadge;
-  weekday?: number | null;
 }
 
 const SOURCE_REASON_LABELS: Record<string, string> = {
@@ -183,7 +124,7 @@ export async function api<T = Data>(
   payload?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch("/api" + path, {
+  return send<T>(path, {
     method,
     signal,
     headers: {
@@ -192,6 +133,30 @@ export async function api<T = Data>(
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
+}
+/** 上传文件：请求头和出错处理同 api()，请求体是 multipart/form-data。
+ *  不写 Content-Type，由浏览器带上分隔符。 */
+export async function apiForm<T = Data>(
+  path: string,
+  form: FormData,
+  method = "POST",
+  signal?: AbortSignal,
+): Promise<T> {
+  return send<T>(path, {
+    method,
+    signal,
+    headers: { "X-Hoshi-Client": "browser" },
+    body: form,
+  });
+}
+/** 只放一个文件的表单，文件在 file 字段，文件名随文件带上。 */
+export function fileForm(file: File): FormData {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return form;
+}
+async function send<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetch("/api" + path, init);
   if (
     response.status === 401 &&
     response.headers.get("X-Hoshi-Auth") === "required"
@@ -210,9 +175,11 @@ export async function api<T = Data>(
   }
   return data;
 }
-export function useLoad(path: string, tick = 0) {
+/** 读取并在 tick 变化时刷新一个 GET 接口。T 是响应类型（见 api/types.ts），
+ *  没给时退回宽松的 Data。 */
+export function useLoad<T = Data>(path: string, tick = 0) {
   const [result, setResult] = useState<{
-    data: Data | null;
+    data: T | null;
     error: string;
     loading: boolean;
   }>({ data: null, error: "", loading: true });
@@ -273,7 +240,7 @@ export function useLoad(path: string, tick = 0) {
       current.busy = true;
       current.again = false;
       const mine = () => current.mounted && current.seq === id;
-      api(path, "GET", undefined, controller.signal)
+      api<T>(path, "GET", undefined, controller.signal)
         .then((data) => {
           if (mine()) setResult({ data, error: "", loading: false });
         })
@@ -434,7 +401,7 @@ export function Back({ href, children }: { href: string; children: React.ReactNo
   );
 }
 /* The cover, blurred behind a header, so each work brings its own colour to the page. */
-export function Backdrop({ src, fallback }: { src?: string; fallback?: string }) {
+export function Backdrop({ src, fallback }: { src?: string | null; fallback?: string | null }) {
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => setFailed((urls) => (urls.length ? [] : urls)), [src, fallback]);
   const image = [src, fallback].find((url) => url && !failed.includes(url));
@@ -448,7 +415,15 @@ export function Backdrop({ src, fallback }: { src?: string; fallback?: string })
     </div>
   ) : null;
 }
-export function Cover({ src, fallback, alt }: { src?: string; fallback?: string; alt: string }) {
+export function Cover({
+  src,
+  fallback,
+  alt,
+}: {
+  src?: string | null;
+  fallback?: string | null;
+  alt: string;
+}) {
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => setFailed((urls) => urls.length ? [] : urls), [src, fallback]);
   const image = [src, fallback].find((url) => url && !failed.includes(url));

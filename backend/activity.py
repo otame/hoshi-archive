@@ -5,6 +5,9 @@ import re
 
 from fastapi import APIRouter, Query, Request
 
+from .schemas.base import returns
+from .schemas.responses import ActivityPage
+
 router = APIRouter()
 
 LABELS = {
@@ -145,7 +148,7 @@ def event(row):
     }
 
 
-@router.get("/activity")
+@router.get("/activity", responses=returns(ActivityPage))
 def activity(
     request: Request,
     before: int | None = Query(None, ge=1),

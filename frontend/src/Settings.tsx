@@ -7,6 +7,13 @@ import PlexStatus from "./PlexStatus";
 import AccountSettings from "./AccountSettings";
 import NamingSettings from "./NamingSettings";
 import { usePollTick } from "./polling";
+import type {
+  ConnectionTest,
+  Settings as SettingsView,
+  SettingsPatch,
+  SiteTest,
+  UpgradeOverview as UpgradeSummary,
+} from "./api/types";
 
 type Mapping = { remote: string; local: string };
 type FieldSpec = {
@@ -156,12 +163,8 @@ function SiteCheck({ draft, disabled }: { draft: Data; disabled: boolean }) {
           .filter(([k]) => siteCheckFields.includes(k))
           .map(([k, v]) => [k, v ?? ""]),
       );
-      const r = await api(
-        "/settings/test-sites",
-        "POST",
-        { draft: changes },
-        controller.signal,
-      );
+      const body: SiteTest = { draft: changes };
+      const r = await api("/settings/test-sites", "POST", body, controller.signal);
       if (pending.current === controller) setItems(r.items || []);
     } catch (e) {
       if (pending.current === controller)
@@ -228,7 +231,7 @@ function SiteCheck({ draft, disabled }: { draft: Data; disabled: boolean }) {
 function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
   const [tick, setTick] = useState(0);
   const poll = usePollTick(5000, { enabled });
-  const { data } = useLoad("/upgrade", tick + poll);
+  const { data } = useLoad<UpgradeSummary>("/upgrade", tick + poll);
   const action = useAction();
   const [queued, setQueued] = useState(false);
   useEffect(() => {
@@ -237,7 +240,7 @@ function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean 
     return () => clearTimeout(timer);
   }, [queued]);
   if (!enabled) return null;
-  const items: Data[] = data?.items ?? [];
+  const items = data?.items ?? [];
   return (
     <div className="upgrade-overview">
       <div className="settings-test">
@@ -279,8 +282,16 @@ function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean 
   );
 }
 
-function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabled: boolean }) {
+function SettingsForm({
+  initial,
+  accountEnabled,
+}: {
+  initial: SettingsView;
+  accountEnabled: boolean;
+}) {
   const [saved, setSaved] = useState(initial);
+  // 表单按字段名读写：draft 是还没保存的改动，已保存的值也按字段名取。
+  const savedFields: Readonly<Record<string, unknown>> = saved;
   const [draft, setDraft] = useState<Data>({});
   const [tab, setTab] = useState(() =>
     location.hash.endsWith("?section=plex")
@@ -293,8 +304,8 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
   const [result, setResult] = useState("");
   const action = useAction();
   const dirty = Object.keys(draft).length > 0;
-  const value = (key: string) => draft[key] ?? saved[key] ?? "";
-  const boolValue = (key: string) => Boolean(draft[key] ?? saved[key]);
+  const value = (key: string) => draft[key] ?? savedFields[key] ?? "";
+  const boolValue = (key: string) => Boolean(draft[key] ?? savedFields[key]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [testing, setTesting] = useState("");
   const [feedback, setFeedback] = useState<{
@@ -454,12 +465,8 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
     );
     const timer = window.setTimeout(() => controller.abort(), 24000);
     try {
-      const r = await api(
-        "/settings/test",
-        "POST",
-        { service, draft: changes, ...(confirm ? { confirm } : {}) },
-        controller.signal,
-      );
+      const body: ConnectionTest = { service, draft: changes, ...(confirm ? { confirm } : {}) };
+      const r = await api("/settings/test", "POST", body, controller.signal);
       if (pending.current === controller)
         setFeedback({
           service,
@@ -521,10 +528,10 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
   }
   async function save() {
     const submitted = { ...draft };
-    const patch = Object.fromEntries(
+    const patch: SettingsPatch = Object.fromEntries(
       Object.entries(submitted).map(([k, v]) => [k, v === null ? "" : v]),
     );
-    const newValues = await api("/settings", "PUT", patch);
+    const newValues = await api<SettingsView>("/settings", "PUT", patch);
     window.dispatchEvent(new Event("hoshi:settings-changed"));
     const plexResyncKeys = [
       "plex_url",
@@ -820,7 +827,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
               <div className="settings-grid">
                 {connections.map((c) => {
                   const ready = c.needs.every(
-                    (name) => saved.configured?.[name] || saved[name],
+                    (name) => saved.configured?.[name] || savedFields[name],
                   );
                   return (
                     <section className="panel settings-panel" key={c.title}>
@@ -1032,7 +1039,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
                 movieTemplate={value("movie_file_template")}
                 defaultMovieTemplate={saved.default_movie_template ?? ""}
                 onChange={(key, v) =>
-                  v === saved[key] ? discardField(key) : edit(key, v)
+                  v === savedFields[key] ? discardField(key) : edit(key, v)
                 }
               />
               <section className="panel settings-panel">
@@ -1164,7 +1171,7 @@ function SettingsForm({ initial, accountEnabled }: { initial: Data; accountEnabl
 }
 
 export default function Settings({ accountEnabled }: { accountEnabled: boolean }) {
-  const { data, error } = useLoad("/settings");
+  const { data, error } = useLoad<SettingsView>("/settings");
   return data ? (
     <SettingsForm initial={data} accountEnabled={accountEnabled} />
   ) : (

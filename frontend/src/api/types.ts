@@ -1,0 +1,124 @@
+// 前端使用的接口类型：由 schema.ts（npm run gen:api 从后端接口文档生成）取出并起好名字。
+// 后端模型都允许额外字段，生成的类型因此带有 [key: string]: unknown。这里去掉这种
+// 签名，只留文档里写明的字段：读一个文档里没有的字段会直接报类型错误，而不是悄悄得到
+// unknown。确实需要的字段应先写进 backend/schemas 的模型，再重新生成。
+import type { components, paths } from "./schema";
+
+type Schemas = components["schemas"];
+
+/** 去掉模型对象上 extra="allow" 带来的 [key: string]: unknown，逐层处理。
+ *  只有索引签名、没有具名字段的对象（dict[str, ...]）保持原样。 */
+type DeclaredKeys<T> = keyof {
+  [K in keyof T as string extends K ? never : number extends K ? never : K]: 0;
+};
+export type Known<T> = T extends readonly (infer U)[]
+  ? Known<U>[]
+  : T extends object
+    ? [DeclaredKeys<T>] extends [never]
+      ? T
+      : { [K in keyof T as K extends DeclaredKeys<T> ? K : never]: Known<T[K]> }
+    : T;
+
+type Model<Name extends keyof Schemas> = Known<Schemas[Name]>;
+/** 写在接口上、没有单独起名的 JSON 请求体（同一接口还收 multipart 上传的那几个）。 */
+type JsonBodyOf<Operation> = Operation extends {
+  requestBody?: { content: { "application/json": infer Body } };
+}
+  ? Known<Body>
+  : never;
+
+// ---- 设置 ----
+export type Settings = Model<"SettingsView">;
+export type PathMapping = Model<"PathMapping">;
+
+// ---- 片单 ----
+export type CollectionList = Model<"CollectionList">;
+export type CollectionSummary = Model<"CollectionSummary">;
+export type CollectionDetail = Model<"CollectionDetail">;
+/** 列表和详情共有的字段；两处都能用的组件收这个。 */
+export type CollectionBase = CollectionSummary | CollectionDetail;
+export type CollectionReport = Model<"CollectionReport">;
+export type ReportRow = Model<"ReportRow">;
+export type Progress = Model<"Progress">;
+export type DownloadProgress = Model<"DownloadProgress">;
+export type Readiness = Model<"Readiness">;
+export type EpisodeReadiness = Model<"EpisodeReadiness">;
+export type WatchState = Model<"WatchState">;
+export type Target = Model<"Target">;
+export type Work = Model<"Work">;
+export type HistoryEntry = Model<"HistoryEntry">;
+export type UpgradeWatch = Model<"UpgradeWatch">;
+
+// ---- 追番 ----
+export type Subscription = Model<"Subscription">;
+export type SubscriptionBrief = Model<"SubscriptionBrief">;
+export type FeedEntry = Model<"FeedEntry">;
+export type FeedItem = Model<"FeedItem">;
+export type CollectionSubscription = Model<"CollectionSubscription">;
+export type TrackingDashboard = Model<"TrackingDashboard">;
+export type TrackingCard = Model<"TrackingCard">;
+export type ScheduleDay = Model<"ScheduleDay">;
+export type TrackingArrival = Model<"TrackingArrival">;
+export type TrackingDecision = Model<"TrackingDecision">;
+export type TrackingSummary = Model<"TrackingSummary">;
+export type NavBadges = Model<"NavBadges">;
+
+// ---- 动态 ----
+export type ActivityPage = Model<"ActivityPage">;
+export type ActivityEvent = Model<"ActivityEvent">;
+
+// ---- 海报墙与首页 ----
+export type WallPage = Model<"WallPage">;
+export type AiringPage = Model<"AiringPage">;
+export type WallCard = Model<"WallCard">;
+/** GET /api/plex/status；同样的对象也嵌在海报墙响应的 plex 里。 */
+export type PlexStatus = Model<"PlexStatus">;
+export type PlexSection = Model<"PlexSection">;
+export type Spotlight = Model<"Spotlight">;
+export type SpotItem = Model<"SpotItem">;
+export type SpotStatus = Model<"SpotStatus">;
+export type Shelf = Model<"Shelf">;
+
+// ---- 自动洗版 ----
+export type UpgradeOverview = Model<"UpgradeOverview">;
+export type UpgradeItem = Model<"UpgradeItem">;
+
+// ---- 请求体 ----
+// 同样只留文档里写明的字段：对象字面量多写或拼错键名时 tsc 会报错。
+export type WorkRef = Model<"WorkRef">;
+export type DownloadPolicy = Model<"DownloadPolicy">;
+export type FeedSpec = Model<"FeedSpec">;
+export type TrackingRules = Model<"TrackingRules">;
+export type CollectionCreate = Model<"CollectionCreate">;
+export type SourceCleanupPreview = Model<"SourceCleanupPreview">;
+export type SourceCleanupRun = Model<"SourceCleanupRun">;
+export type CompareOrderRequest = Model<"CompareOrderRequest">;
+export type IssueDecision = Model<"IssueDecision">;
+export type PlanApply = Model<"PlanApply">;
+export type SubtitleInputJson = JsonBodyOf<
+  paths["/api/collections/{cid}/subtitle-inputs"]["post"]
+>;
+export type SettingsPatch = Model<"SettingsPatch">;
+export type NamingPreviewRequest = Model<"NamingPreviewRequest">;
+export type SiteTest = Model<"SiteTest">;
+export type ConnectionTest = Model<"ConnectionTest">;
+export type SubscriptionUpsert = Model<"SubscriptionUpsert">;
+export type SubscriptionPreviewRequest = Model<"SubscriptionPreviewRequest">;
+export type DemoTrackingAdvance = Model<"DemoTrackingAdvance">;
+export type SearchStart = Model<"SearchStart">;
+export type SearchMore = Model<"SearchMore">;
+export type WorkSearchStart = Model<"WorkSearchStart">;
+export type WorkSearchDownload = Model<"WorkSearchDownload">;
+export type TransferSubmit = Model<"TransferSubmit">;
+export type TransferReconcile = Model<"TransferReconcile">;
+export type SeasonManifestConfirm = Model<"SeasonManifestConfirm">;
+export type UpgradeToggle = Model<"UpgradeToggle">;
+export type PackPreviewJson = JsonBodyOf<
+  paths["/api/collections/{cid}/subtitle-packs/preview"]["post"]
+>;
+export type PackConfirm = Model<"PackConfirm">;
+export type ArtworkChoice = Model<"ArtworkChoice">;
+export type StoredArtwork = Model<"StoredArtwork">;
+export type MatchDecision = Model<"MatchDecision">;
+export type SourceTierOverride = Model<"SourceTierOverride">;
+export type CatalogRefreshInterval = Model<"Interval">;

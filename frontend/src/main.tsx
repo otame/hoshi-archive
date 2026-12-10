@@ -14,6 +14,7 @@ import { StarTrails } from "./StarTrails";
 import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
 import { Back, Notice, useLoad } from "./ui";
+import type { NavBadges, Settings as SettingsView } from "./api/types";
 import { usePollTick } from "./polling";
 import "./quiet.css";
 // Last, so the palette and finishing touches apply on top of every page stylesheet.
@@ -185,8 +186,8 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     data: settings,
     error: settingsError,
     loading: settingsLoading,
-  } = useLoad("/settings", settingsTick);
-  const { data: navBadges } = useLoad("/tracking/badges", badgeTick + badgePoll);
+  } = useLoad<SettingsView>("/settings", settingsTick);
+  const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll);
   // 作品详情页自己知道它属于「订阅」还是「片库」。
   const [shelf, setShelf] = useState("");
   useEffect(() => {

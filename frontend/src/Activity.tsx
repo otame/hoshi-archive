@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Data, Empty, Frame, Icon, Notice, useLoad } from "./ui";
+import { Empty, Frame, Icon, Notice, useLoad } from "./ui";
+import type { ActivityEvent, ActivityPage } from "./api/types";
 import { IconName } from "./icons";
 import { usePollTick } from "./polling";
 import "./activity.css";
@@ -37,8 +38,9 @@ const ICONS: Record<string, IconName> = Object.fromEntries(
   KINDS.map((kind) => [kind.key, kind.icon]),
 );
 
-function kindOf(entry: Data): string {
-  return ICONS[entry.category] && entry.category !== "all" ? entry.category : "system";
+function kindOf(entry: ActivityEvent): string {
+  const category: string = entry.category;
+  return ICONS[category] && category !== "all" ? category : "system";
 }
 
 function dayName(time: Date): [string, string] {
@@ -52,7 +54,7 @@ function dayName(time: Date): [string, string] {
   return diffDays === 0 ? ["今天", label] : diffDays === 1 ? ["昨天", label] : [label, ""];
 }
 
-function matches(entry: Data, filter: Filter) {
+function matches(entry: ActivityEvent, filter: Filter) {
   if (filter === "all") return true;
   if (filter === "attention") return Boolean(entry.attention);
   return kindOf(entry) === filter;
@@ -64,11 +66,12 @@ export default function Activity() {
   const [filter, setFilter] = useState<Filter>("all");
   const before = cursors[cursors.length - 1];
   const poll = usePollTick(5000, { enabled: !before });
-  const { data, error, loading } = useLoad(
+  const { data, error, loading } = useLoad<ActivityPage>(
     "/activity" + (before ? "?before=" + before : ""),
     tick + poll,
   );
-  const all: Data[] = data?.items || [];
+  const all = data?.items || [];
+  const nextBefore = data?.next_before;
   const items = all.filter((entry) => matches(entry, filter));
   const chosen = [...KINDS, ATTENTION].find((kind) => kind.key === filter)!;
   let day = "";
@@ -184,10 +187,10 @@ export default function Activity() {
               较新记录
             </button>
           )}
-          {data?.next_before && (
+          {nextBefore && (
             <button
               disabled={loading}
-              onClick={() => setCursors((v) => [...v, data.next_before])}
+              onClick={() => setCursors((v) => [...v, nextBefore])}
             >
               更早记录
             </button>

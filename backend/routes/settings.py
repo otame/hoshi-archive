@@ -2,24 +2,27 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from .. import plex, transfers
 from ..directory_probe import probe_directory
 from ..media import library_roots
+from ..schemas import requests as rq, responses as rs
+from ..schemas.base import returns
 from ..settings import public_settings
 
 router = APIRouter()
 
 
-@router.get("/settings")
+@router.get("/settings", responses=returns(rs.SettingsView))
 def settings(request: Request):
     library = request.app.state.library
     return public_settings(library.config())
 
 
-@router.put("/settings")
-def configure(request: Request, body: dict = Body(...)):
+@router.put("/settings", responses=returns(rs.SettingsView, "保存后的设置"))
+def configure(request: Request, payload: rq.SettingsPatch):
+    body = payload.raw()
     library = request.app.state.library
     upgrade_scanner = request.app.state.upgrade_scanner
     config = library.configure(body)
@@ -46,9 +49,10 @@ def configure(request: Request, body: dict = Body(...)):
 
 
 @router.post("/settings/naming-preview")
-def naming_preview(body: dict = Body(...)):
+def naming_preview(payload: rq.NamingPreviewRequest):
     from ..settings import library_naming_examples, movie_naming_examples
 
+    body = payload.raw()
     is_movie = body.get("kind") == "movie" or (
         ("movie_folder_format" in body or "movie_file_template" in body)
         and "tv_folder_format" not in body
@@ -87,10 +91,11 @@ def naming_preview(body: dict = Body(...)):
 
 
 @router.post("/settings/test-sites")
-def test_sites(request: Request, body: dict = Body(...)):
+def test_sites(request: Request, payload: rq.SiteTest):
     from ..settings import validated
     from ..site_checks import check_sites
 
+    body = payload.raw()
     library = request.app.state.library
     mode = request.app.state.mode
     patch = body.get("draft", {})
@@ -100,10 +105,11 @@ def test_sites(request: Request, body: dict = Body(...)):
 
 
 @router.post("/settings/test")
-def test_config(request: Request, body: dict = Body(...)):
+def test_config(request: Request, payload: rq.ConnectionTest):
     from ..settings import validated
     from ..catalog import common, metadata
 
+    body = payload.raw()
     library = request.app.state.library
     mode = request.app.state.mode
     service = body.get("service")
