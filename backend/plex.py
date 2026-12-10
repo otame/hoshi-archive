@@ -10,8 +10,11 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
@@ -873,6 +876,326 @@ def _record_episode_result(show: dict, season: str, start_num: int, last: int, e
     _record_season_reason(show["season_reasons"], season, ep_tier, ep_reason)
 
 
+class _ListedEpisode(NamedTuple):
+    """An available episode from the first pass, classified only in the second."""
+
+    show: dict
+    season: str
+    start: int
+    last: int
+    item: dict
+
+
+class _TvSection(NamedTuple):
+    roots: list[str]
+    shows: dict[str, dict]
+    episodes: list[_ListedEpisode]
+
+
+class _EpisodeDirIndex(NamedTuple):
+    """How one TV section's episode folders are shared, keyed by canonical folder path."""
+
+    roots: set[str]
+    seasons: dict[str, set[tuple[int, str]]]
+    containers: dict[str, set[str]]
+    has_season_subfolder: set[str]
+
+
+@dataclass(frozen=True)
+class _ItemClassifier:
+    """Source-tier classification options shared by every item of one library read."""
+
+    tracking_prefixes: list[str]
+    stream_cache: dict[str, tuple[str, str]] | None
+    fallback_cache: dict[str, tuple[str, str]] | None
+    cache_writes: dict[str, tuple[str, str]]
+
+    def from_listing(self, row, roots, part_dir_flags=None):
+        """Classify a row as the section listing returned it."""
+        return _classify_item_versions(
+            row,
+            roots=roots,
+            tracking_prefixes=self.tracking_prefixes,
+            part_dir_flags=part_dir_flags,
+            stream_cache=self.stream_cache,
+            cache_writes=self.cache_writes,
+        )
+
+    def from_metadata(self, row, fetched_row, roots, part_dir_flags=None):
+        """Classify again with the fetched streams; without them, fall back to caches and media hints."""
+        merged = _merge_metadata_streams(row, fetched_row) if fetched_row else row
+        return _classify_item_versions(
+            merged,
+            roots=roots,
+            tracking_prefixes=self.tracking_prefixes,
+            allow_media_fallback=(fetched_row is None),
+            part_dir_flags=part_dir_flags,
+            stream_cache=self.stream_cache,
+            fallback_cache=self.fallback_cache,
+            cache_writes=self.cache_writes,
+            use_fallback_cache=(fetched_row is None),
+        )
+
+
+@dataclass
+class _PendingMovie:
+    """A movie whose listing lacked stream details, waiting for its full metadata."""
+
+    work: dict
+    row: dict
+    roots: list[str]
+
+    def apply(self, classifier: _ItemClassifier, fetched_row):
+        tier, reason, _, parts_obs = classifier.from_metadata(self.row, fetched_row, self.roots)
+        _set_movie_source(self.work, tier, reason, parts_obs)
+
+
+@dataclass
+class _PendingEpisode:
+    """An episode whose listing lacked stream details, waiting for its full metadata."""
+
+    episode: _ListedEpisode
+    roots: list[str]
+    dir_flags: Callable[[str], tuple[bool, bool]]
+
+    def apply(self, classifier: _ItemClassifier, fetched_row):
+        ep = self.episode
+        ep_tier, ep_reason, _, parts_obs = classifier.from_metadata(
+            ep.item, fetched_row, self.roots, self.dir_flags
+        )
+        if ep_tier != "unknown" or parts_obs:
+            _record_episode_result(
+                ep.show, ep.season, ep.start, ep.last, ep_tier, ep_reason, parts_obs
+            )
+
+
+class _MetadataBatch:
+    """Bounded buffer of items needing full metadata, fetched every _meta_batch keys across all sections."""
+
+    def __init__(self, session, base, classifier: _ItemClassifier):
+        self._session = session
+        self._base = base
+        self._classifier = classifier
+        self._pending: list[tuple[str, _PendingMovie | _PendingEpisode]] = []
+
+    def add(self, rating_key: str, entry: _PendingMovie | _PendingEpisode):
+        self._pending.append((rating_key, entry))
+        self.flush(force=False)
+
+    def flush(self, force=False):
+        if not self._pending or (not force and len(self._pending) < _meta_batch):
+            return
+        keys = [rating_key for rating_key, _ in self._pending]
+        fetched = _fetch_metadata_chunk(self._session, self._base, keys)
+        for rating_key, entry in self._pending:
+            entry.apply(self._classifier, fetched.get(rating_key))
+        self._pending.clear()
+
+
+def _new_work(meta: dict, sec_info: dict, kind: str) -> dict:
+    return {
+        "kind": kind,
+        "section_key": sec_info["key"],
+        "section_title": sec_info["title"],
+        "section_locations": sec_info["locations"],
+        "ids": _ids(meta),
+        "titles": [t for t in [meta.get("title"), meta.get("originalTitle")] if t],
+        "year": str(meta.get("year") or "")[:4],
+        "seasons": {},
+        "episode_ids": {},
+        "rating_key": str(meta.get("ratingKey") or ""),
+    }
+
+
+def _set_movie_source(work: dict, tier: str, reason: str, parts_obs: list[list[str]]):
+    work["source_tier"] = tier
+    work["source_reason"] = reason
+    work["movie_parts"] = parts_obs
+
+
+def _read_movies(session, base, section_key, sec_info, roots, *, classifier, batch, watch) -> list[dict]:
+    """List one movie section: classify each available movie and queue those that need metadata."""
+    movies = []
+    for meta in _items(session, base, section_key, 1):
+        if not _available(meta):
+            continue
+        work = _new_work(meta, sec_info, "movie")
+        if watch is not None and work["rating_key"]:
+            watch.append((work["rating_key"], "", 0, 0, 0, *_watch_fields(meta)))
+        tier, reason, needs_enrich, parts_obs = classifier.from_listing(meta, roots)
+        _set_movie_source(work, tier, reason, parts_obs)
+        movies.append(work)
+        rk = str(meta.get("ratingKey") or "")
+        if needs_enrich and rk.isdecimal():
+            batch.add(rk, _PendingMovie(work, meta, roots))
+    return movies
+
+
+def _read_show_headers(session, base, section_key, sec_info) -> dict[str, dict]:
+    """List one TV section's shows as empty TV works keyed by rating key."""
+    shows = {}
+    for meta in _items(session, base, section_key, 2):
+        work = _new_work(meta, sec_info, "tv")
+        ordering = str(meta.get("showOrdering") or "").strip()
+        if ordering:
+            work["show_ordering"] = ordering
+        work["season_tiers"] = {}
+        work["season_reasons"] = {}
+        work["season_ep_parts"] = {}
+        shows[str(meta["ratingKey"])] = work
+    return shows
+
+
+def _read_show_episodes(
+    session, base, section_key, shows, global_show_seasons, watch
+) -> list[_ListedEpisode]:
+    """List one TV section's available episodes and place each in its show, without classifying yet."""
+    listed = []
+    for item in _items(session, base, section_key, 4):
+        show = shows.get(str(item.get("grandparentRatingKey")))
+        if not show or not _available(item):
+            continue
+        season = str(item.get("parentIndex", ""))
+        number = str(item.get("index", ""))
+        if not season.isdecimal() or not number.isdecimal():
+            continue
+        start_num = int(number)
+        last = _parse_end_episode(start_num, item.get("index2"))
+        parts = show["seasons"].setdefault(season, set())
+        parts.update(range(start_num, last + 1))
+        for gid in show["ids"]:
+            global_show_seasons[gid].add(season)
+        listed.append(_ListedEpisode(show, season, start_num, last, item))
+        if watch is not None and item.get("ratingKey"):
+            watch.append(
+                (
+                    str(item["ratingKey"]),
+                    show["rating_key"],
+                    int(season),
+                    start_num,
+                    last,
+                    *_watch_fields(item),
+                )
+            )
+        _record_episode_position(show, item, int(season), start_num, last)
+    return listed
+
+
+def _record_episode_position(show: dict, item: dict, season_num: int, start_num: int, last: int):
+    """Map the episode's own external IDs to its span and note files that hold several episodes."""
+    pos = [season_num, start_num, last] if last > start_num else [season_num, start_num]
+    for guid in _ids(item):
+        show["episode_ids"][guid] = pos
+    if last > start_num:
+        show.setdefault("multi_episodes", []).append([season_num, start_num, last])
+
+
+def _index_episode_dirs(roots, episodes: list[_ListedEpisode]) -> _EpisodeDirIndex:
+    """Record which seasons and containers share each episode folder, and which folders hold season subfolders."""
+    root_canon_set = {canonical_path(r) for r in roots if canonical_path(r)}
+    dir_seasons: dict[str, set[tuple[int, str]]] = defaultdict(set)
+    dir_containers: dict[str, set[str]] = defaultdict(set)
+    grand_has_season_sub: set[str] = set()
+    for ep in episodes:
+        for media, part in _accessible_media_parts(ep.item):
+            raw_f = part.get("file") if isinstance(part.get("file"), str) else ""
+            if not raw_f.strip():
+                continue
+            cf = canonical_path(raw_f)
+            pdir = _path_parent(cf)
+            if not pdir:
+                continue
+            dir_seasons[pdir].add((id(ep.show), ep.season))
+            cont = _part_container(media, part)
+            if cont:
+                dir_containers[pdir].add(cont)
+            pname = _path_name(pdir)
+            if _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip()):
+                gdir = _path_parent(pdir)
+                if gdir:
+                    grand_has_season_sub.add(gdir)
+    return _EpisodeDirIndex(root_canon_set, dir_seasons, dir_containers, grand_has_season_sub)
+
+
+def _episode_dir_flags(
+    index: _EpisodeDirIndex, season: str, multi_season: bool
+) -> Callable[[str], tuple[bool, bool]]:
+    """Build the part_dir_flags callback: may a file's parent / grandparent folder name vote on its source?"""
+
+    def dir_flags(canon_file: str) -> tuple[bool, bool]:
+        if not canon_file:
+            return False, False
+        pdir = _path_parent(canon_file)
+        if not pdir or pdir in index.roots:
+            return False, False
+        pname = _path_name(pdir)
+        gdir = _path_parent(pdir)
+        gname = _path_name(gdir) if gdir else ""
+        parent_shared = (
+            len(index.seasons.get(pdir, ())) > 1
+            or len(index.containers.get(pdir, ())) > 1
+            or pdir in index.has_season_subfolder
+        )
+        # Flat show directory for Season 2+/Specials directly under a library root
+        # is a show-level folder unless it explicitly names that season.
+        if (
+            not parent_shared
+            and season != "1"
+            and not _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip())
+            and not _season_folder_mentions_season(pname, season)
+            and (gdir in index.roots or not gdir)
+        ):
+            parent_shared = True
+        allow_parent = not parent_shared
+        grand_shared = (
+            multi_season
+            or not gdir
+            or gdir in index.roots
+            or len(index.containers.get(pdir, ())) > 1
+            or (season != "1" and not _season_folder_mentions_season(gname, season))
+        )
+        allow_grand = allow_parent and not grand_shared
+        return allow_parent, allow_grand
+
+    return dir_flags
+
+
+def _classify_tv_section(
+    tv: _TvSection,
+    global_show_seasons: dict[str, set[str]],
+    classifier: _ItemClassifier,
+    batch: _MetadataBatch,
+):
+    """Classify one TV section's listed episodes with folder-role and cross-library season awareness."""
+    index = _index_episode_dirs(tv.roots, tv.episodes)
+    for ep in tv.episodes:
+        multi_season = len(ep.show["seasons"]) > 1 or any(
+            len(global_show_seasons.get(gid, ())) > 1 for gid in ep.show["ids"]
+        )
+        dir_flags = _episode_dir_flags(index, ep.season, multi_season)
+        ep_tier, ep_reason, needs_enrich, parts_obs = classifier.from_listing(
+            ep.item, tv.roots, dir_flags
+        )
+        _record_episode_result(
+            ep.show, ep.season, ep.start, ep.last, ep_tier, ep_reason, parts_obs
+        )
+        rk = str(ep.item.get("ratingKey") or "")
+        if needs_enrich and rk.isdecimal():
+            batch.add(rk, _PendingEpisode(ep, tv.roots, dir_flags))
+
+
+def _finish_shows(shows: dict[str, dict]) -> tuple[list[dict], int]:
+    """Sort each show's season episodes; return the shows that have any, and their episode count."""
+    kept = []
+    episodes = 0
+    for show in shows.values():
+        show["seasons"] = {s: sorted(eps) for s, eps in show["seasons"].items()}
+        if show["seasons"]:
+            episodes += sum(map(len, show["seasons"].values()))
+            kept.append(show)
+    return kept, episodes
+
+
 def _read_library_full(
     config,
     *,
@@ -885,267 +1208,48 @@ def _read_library_full(
     tracking_prefixes = _tracking_prefixes(config)
     works = []
     episodes = 0
-    section_summaries = []
     cache_writes: dict[str, tuple[str, str]] = {}
+    classifier = _ItemClassifier(tracking_prefixes, stream_cache, fallback_cache, cache_writes)
 
     with _session(config) as session:
         sections = _sections(session, base)
         section_summaries = [_section_summary(sec) for sec in sections]
+        # One batch spans every section and both passes, so leftover movies ride with TV episodes.
+        batch = _MetadataBatch(session, base, classifier)
 
-        # Bounded in-place metadata batch buffer (released every _meta_batch keys).
-        pending_batch: list[tuple[str, object]] = []
-
-        def _flush_pending(force=False):
-            if not pending_batch or (not force and len(pending_batch) < _meta_batch):
-                return
-            keys = [entry[0] for entry in pending_batch]
-            fetched = _fetch_metadata_chunk(session, base, keys)
-            for rk, payload in pending_batch:
-                fetched_row = fetched.get(rk)
-                if payload["kind"] == "movie":
-                    work = payload["work"]
-                    orig_row = payload["row"]
-                    merged = _merge_metadata_streams(orig_row, fetched_row) if fetched_row else orig_row
-                    tier, reason, _, parts_obs = _classify_item_versions(
-                        merged,
-                        roots=payload["roots"],
-                        tracking_prefixes=tracking_prefixes,
-                        allow_media_fallback=(fetched_row is None),
-                        stream_cache=stream_cache,
-                        fallback_cache=fallback_cache,
-                        cache_writes=cache_writes,
-                        use_fallback_cache=(fetched_row is None),
-                    )
-                    work["source_tier"] = tier
-                    work["source_reason"] = reason
-                    work["movie_parts"] = parts_obs
-                else:
-                    show = payload["show"]
-                    orig_row = payload["row"]
-                    merged = _merge_metadata_streams(orig_row, fetched_row) if fetched_row else orig_row
-                    ep_tier, ep_reason, _, parts_obs = _classify_item_versions(
-                        merged,
-                        roots=payload["roots"],
-                        tracking_prefixes=tracking_prefixes,
-                        allow_media_fallback=(fetched_row is None),
-                        part_dir_flags=payload["dir_flags"],
-                        stream_cache=stream_cache,
-                        fallback_cache=fallback_cache,
-                        cache_writes=cache_writes,
-                        use_fallback_cache=(fetched_row is None),
-                    )
-                    if ep_tier != "unknown" or parts_obs:
-                        _record_episode_result(
-                            show,
-                            payload["season"],
-                            payload["start"],
-                            payload["last"],
-                            ep_tier,
-                            ep_reason,
-                            parts_obs,
-                        )
-            pending_batch.clear()
-
-        # First pass over TV show headers to know cross-library season counts for the same external ID.
-        tv_section_data: list[tuple[dict, dict, dict, list]] = []
+        # First pass: list every section. TV episodes are only buffered, so the second pass
+        # knows cross-library season counts for the same external ID.
+        tv_sections: list[_TvSection] = []
         global_show_seasons: dict[str, set[str]] = defaultdict(set)
-
         for section, sec_info in zip(sections, section_summaries):
             sec_roots = [*base_roots, *sec_info["locations"]]
-            movie = section["type"] == "movie"
-            shows = {}
-            for meta in _items(session, base, section["key"], 1 if movie else 2):
-                if movie and not _available(meta):
-                    continue
-                work = {
-                    "kind": "movie" if movie else "tv",
-                    "section_key": sec_info["key"],
-                    "section_title": sec_info["title"],
-                    "section_locations": sec_info["locations"],
-                    "ids": _ids(meta),
-                    "titles": [
-                        t for t in [meta.get("title"), meta.get("originalTitle")] if t
-                    ],
-                    "year": str(meta.get("year") or "")[:4],
-                    "seasons": {},
-                    "episode_ids": {},
-                    "rating_key": str(meta.get("ratingKey") or ""),
-                }
-                if movie:
-                    if watch is not None and work["rating_key"]:
-                        watch.append((work["rating_key"], "", 0, 0, 0, *_watch_fields(meta)))
-                    tier, reason, needs_enrich, parts_obs = _classify_item_versions(
-                        meta,
-                        roots=sec_roots,
-                        tracking_prefixes=tracking_prefixes,
-                        stream_cache=stream_cache,
-                        cache_writes=cache_writes,
-                    )
-                    work["source_tier"] = tier
-                    work["source_reason"] = reason
-                    work["movie_parts"] = parts_obs
-                    works.append(work)
-                    rk = str(meta.get("ratingKey") or "")
-                    if needs_enrich and rk.isdecimal():
-                        pending_batch.append(
-                            (rk, {"kind": "movie", "work": work, "row": meta, "roots": sec_roots})
-                        )
-                        _flush_pending(force=False)
-                else:
-                    ordering = str(meta.get("showOrdering") or "").strip()
-                    if ordering:
-                        work["show_ordering"] = ordering
-                    work["season_tiers"] = {}
-                    work["season_reasons"] = {}
-                    work["season_ep_parts"] = {}
-                    shows[str(meta["ratingKey"])] = work
-            if not movie:
-                buffered_episodes: list[tuple[dict, str, int, int, dict]] = []
-                for item in _items(session, base, section["key"], 4):
-                    show = shows.get(str(item.get("grandparentRatingKey")))
-                    if not show or not _available(item):
-                        continue
-                    season = str(item.get("parentIndex", ""))
-                    number = str(item.get("index", ""))
-                    if not season.isdecimal() or not number.isdecimal():
-                        continue
-                    start_num = int(number)
-                    last = _parse_end_episode(start_num, item.get("index2"))
-                    parts = show["seasons"].setdefault(season, set())
-                    parts.update(range(start_num, last + 1))
-                    for gid in show["ids"]:
-                        global_show_seasons[gid].add(season)
-                    buffered_episodes.append((show, season, start_num, last, item))
-                    if watch is not None and item.get("ratingKey"):
-                        watch.append(
-                            (
-                                str(item["ratingKey"]),
-                                show["rating_key"],
-                                int(season),
-                                start_num,
-                                last,
-                                *_watch_fields(item),
-                            )
-                        )
-                    pos = (
-                        [int(season), start_num, last]
-                        if last > start_num
-                        else [int(season), start_num]
-                    )
-                    for guid in _ids(item):
-                        show["episode_ids"][guid] = pos
-                    if last > start_num:
-                        show.setdefault("multi_episodes", []).append(
-                            [int(season), start_num, last]
-                        )
-                tv_section_data.append((sec_info, sec_roots, shows, buffered_episodes))
-
-        # Classify buffered TV episodes with full directory-role & cross-library season awareness.
-        for sec_info, sec_roots, shows, buffered_episodes in tv_section_data:
-            root_canon_set = {canonical_path(r) for r in sec_roots if canonical_path(r)}
-            dir_seasons: dict[str, set[tuple[int, str]]] = defaultdict(set)
-            dir_containers: dict[str, set[str]] = defaultdict(set)
-            grand_has_season_sub: set[str] = set()
-            for show, season, _, _, item in buffered_episodes:
-                for media, part in _accessible_media_parts(item):
-                    raw_f = part.get("file") if isinstance(part.get("file"), str) else ""
-                    if not raw_f.strip():
-                        continue
-                    cf = canonical_path(raw_f)
-                    pdir = _path_parent(cf)
-                    if not pdir:
-                        continue
-                    dir_seasons[pdir].add((id(show), season))
-                    cont = _part_container(media, part)
-                    if cont:
-                        dir_containers[pdir].add(cont)
-                    pname = _path_name(pdir)
-                    if _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip()):
-                        gdir = _path_parent(pdir)
-                        if gdir:
-                            grand_has_season_sub.add(gdir)
-
-            for show, season, start_num, last, item in buffered_episodes:
-                multi_season = len(show["seasons"]) > 1 or any(
-                    len(global_show_seasons.get(gid, ())) > 1 for gid in show["ids"]
+            if section["type"] == "movie":
+                works += _read_movies(
+                    session,
+                    base,
+                    section["key"],
+                    sec_info,
+                    sec_roots,
+                    classifier=classifier,
+                    batch=batch,
+                    watch=watch,
                 )
-
-                def _dir_flags(canon_file: str, _season=season, _multi=multi_season) -> tuple[bool, bool]:
-                    if not canon_file:
-                        return False, False
-                    pdir = _path_parent(canon_file)
-                    if not pdir or pdir in root_canon_set:
-                        return False, False
-                    pname = _path_name(pdir)
-                    gdir = _path_parent(pdir)
-                    gname = _path_name(gdir) if gdir else ""
-                    parent_shared = (
-                        len(dir_seasons.get(pdir, ())) > 1
-                        or len(dir_containers.get(pdir, ())) > 1
-                        or pdir in grand_has_season_sub
-                    )
-                    # Flat show directory for Season 2+/Specials directly under a library root
-                    # is a show-level folder unless it explicitly names that season.
-                    if (
-                        not parent_shared
-                        and _season != "1"
-                        and not _CONTAINER_SUBFOLDER_RE.fullmatch(pname.strip())
-                        and not _season_folder_mentions_season(pname, _season)
-                        and (gdir in root_canon_set or not gdir)
-                    ):
-                        parent_shared = True
-                    allow_parent = not parent_shared
-                    grand_shared = (
-                        _multi
-                        or not gdir
-                        or gdir in root_canon_set
-                        or len(dir_containers.get(pdir, ())) > 1
-                        or (
-                            _season != "1"
-                            and not _season_folder_mentions_season(gname, _season)
-                        )
-                    )
-                    allow_grand = allow_parent and not grand_shared
-                    return allow_parent, allow_grand
-
-                ep_tier, ep_reason, needs_enrich, parts_obs = _classify_item_versions(
-                    item,
-                    roots=sec_roots,
-                    tracking_prefixes=tracking_prefixes,
-                    part_dir_flags=_dir_flags,
-                    stream_cache=stream_cache,
-                    cache_writes=cache_writes,
+            else:
+                shows = _read_show_headers(session, base, section["key"], sec_info)
+                listed = _read_show_episodes(
+                    session, base, section["key"], shows, global_show_seasons, watch
                 )
-                _record_episode_result(
-                    show, season, start_num, last, ep_tier, ep_reason, parts_obs
-                )
-                rk = str(item.get("ratingKey") or "")
-                if needs_enrich and rk.isdecimal():
-                    pending_batch.append(
-                        (
-                            rk,
-                            {
-                                "kind": "tv",
-                                "show": show,
-                                "season": season,
-                                "start": start_num,
-                                "last": last,
-                                "row": item,
-                                "roots": sec_roots,
-                                "dir_flags": _dir_flags,
-                            },
-                        )
-                    )
-                    _flush_pending(force=False)
+                tv_sections.append(_TvSection(sec_roots, shows, listed))
 
-            _flush_pending(force=True)
-            for show in shows.values():
-                show["seasons"] = {s: sorted(eps) for s, eps in show["seasons"].items()}
-                if show["seasons"]:
-                    episodes += sum(map(len, show["seasons"].values()))
-                    works.append(show)
+        # Second pass: classify buffered TV episodes; a section's shows are final once its batch is flushed.
+        for tv in tv_sections:
+            _classify_tv_section(tv, global_show_seasons, classifier, batch)
+            batch.flush(force=True)
+            shows, count = _finish_shows(tv.shows)
+            works += shows
+            episodes += count
 
-        _flush_pending(force=True)
+        batch.flush(force=True)
 
     return (
         works,
