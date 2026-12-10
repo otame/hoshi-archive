@@ -48,7 +48,7 @@ test("进行中的片单可以预览并清理下载源文件", async ({ page, re
     "bdrip",
   );
   try {
-    // 入库前预览把文件留在了下载目录里，这张片单还在「进行中」。
+    // 入库前预览把文件留在了下载目录里，这张片单还在「订阅」。
     await page.goto("/#/tracking");
     const row = card(page, id);
     await expect(row.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute(
@@ -191,7 +191,7 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
       },
     });
   });
-  // 还在下载的在「进行中」，能暂停，但没有可清理的源文件。
+  // 还在下载的在「订阅」，能暂停，但没有可清理的源文件。
   await page.goto("/#/tracking");
   const busy = card(page, "busy");
   await expect(busy.getByRole("button", { name: "暂停", exact: true })).toBeVisible();

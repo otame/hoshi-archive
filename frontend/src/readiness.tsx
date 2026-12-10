@@ -148,12 +148,7 @@ export function WatchLine({
   if (!text && !(link && url)) return null;
   return (
     <p className={"watch-line" + (r?.watch ? " is-" + r.watch.state : "")}>
-      {text && (
-        <span>
-          <Icon name="eye" size={14} />
-          {text}
-        </span>
-      )}
+      {text && <span>{text}</span>}
       {link && url && <PlexLink href={url} />}
     </p>
   );

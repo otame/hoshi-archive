@@ -18,7 +18,7 @@ import { isDone, readyCount, stageSummary, watchText } from "./readiness";
 import "./collections.css";
 import "./tracking.css";
 
-// 进行中：所有还没整理好的作品都在这里，不管是每周追更还是整季下载。
+// 订阅：所有还没整理好的作品都在这里，不管是每周追更还是整季下载。
 // 从上到下是「等你处理 → 下载与整理中 → 本周追更」，整理好的会去片库。
 
 function formatShortTime(epoch: number) {
@@ -62,12 +62,7 @@ function ScheduleCard({
           {detail && item.latest_key && <code>{item.latest_key}</code>}
         </div>
         {stages && <small className="tracking-stages">{stages}</small>}
-        {watch && (
-          <small className="tracking-watch">
-            <Icon name="eye" size={13} />
-            {watch}
-          </small>
-        )}
+        {watch && <small className="tracking-watch">{watch}</small>}
         {item.last_error ? (
           <small className="tracking-err">{item.last_error}</small>
         ) : (
@@ -148,7 +143,7 @@ export default function Tracking() {
   return (
     <div className="tracking-page">
       <Frame
-        title="进行中"
+        title="订阅"
         tag={ready && !idle ? `${open.length} 部还没就绪` : undefined}
       >
         <div className="inline">

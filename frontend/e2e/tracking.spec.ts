@@ -61,13 +61,13 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
       )
       .toBeGreaterThanOrEqual(2);
 
-    // 打开「进行中」确认本周追更的卡片指向同一季档案，并说明已有几集就绪
+    // 打开「订阅」确认本周追更的卡片指向同一季档案，并说明已有几集就绪
     await page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("link", { name: "进行中" })
+      .getByRole("link", { name: "订阅" })
       .click();
     await expect(
-      page.getByRole("heading", { name: "进行中", exact: true, level: 1 }),
+      page.getByRole("heading", { name: "订阅", exact: true, level: 1 }),
     ).toBeVisible();
     const week = page.getByRole("region", { name: "本周追更" });
     const following = week.locator('a[href="#/collections/' + cid + '"]');
@@ -102,7 +102,7 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     ).json();
     expect(clockRes.completion?.completed).toBe(true);
 
-    // 完结并全部入库后，它离开「进行中」，出现在片库里
+    // 完结并全部入库后，它离开「订阅」，出现在片库里
     await expect
       .poll(
         async () => {
@@ -122,7 +122,7 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     await expect(shelved).toBeVisible();
     await expect(shelved).toContainText("已完结");
     await page.goto("/#/tracking");
-    await expect(page.getByRole("heading", { name: "进行中", level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "订阅", level: 1 })).toBeVisible();
     await expect(page.locator('a[href="#/collections/' + cid + '"]')).toHaveCount(0);
   } finally {
     await request.post("/api/demo/tracking/advance", {

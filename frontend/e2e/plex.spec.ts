@@ -121,6 +121,8 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
       /等 Plex 扫描 [89] 集/,
     );
     await expect(summary).toContainText("已看 1 集 · S01E08 看到 25%");
+    // 观看进度只写字，不带眼睛图标。
+    await expect(summary.locator(".icon-eye")).toHaveCount(0);
     // 链接直接落在接下来要看的那一集。
     const open = (ratingKey: string) =>
       `https://app.plex.tv/desktop/#!/server/${machine}/details?key=%2Flibrary%2Fmetadata%2F${ratingKey}`;
@@ -159,7 +161,7 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     await expect(summary).toContainText("已看 2 集 · 下一集 S01E09 已就绪");
     await expect(toPlex).toHaveAttribute("href", open("109"));
     // 列表里的卡片也写着同样的进度。文件都入库的片单在片库（等 Plex 扫描只是标注），
-    // 还缺字幕的留在进行中——演示片源是否缺一集字幕取决于媒体库里已有的文件。
+    // 还缺字幕的留在订阅页——演示片源是否缺一集字幕取决于媒体库里已有的文件。
     const filed = (await (await request.get(path)).json()).readiness.done;
     await page.goto(filed ? "/#/collections" : "/#/tracking");
     const card = page
@@ -167,6 +169,9 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
       .filter({ has: page.locator('a[href="#/collections/' + cid + '"]') });
     await expect(card.getByRole("group", { name: "Plex 就绪 3/12" })).toBeVisible();
     await expect(card).toContainText("已看 2 集 · 下一集 S01E09 已就绪");
+    // 列表卡片只说看到哪了：没有眼睛图标，去 Plex 的入口只在详情页。
+    await expect(card.locator(".icon-eye")).toHaveCount(0);
+    await expect(card.getByRole("link", { name: "在 Plex 中打开" })).toHaveCount(0);
     if (filed) await expect(card.locator(".pill")).toHaveText("已入库 · 等 Plex 扫描");
 
     // 海报墙上也看得到。

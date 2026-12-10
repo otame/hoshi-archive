@@ -525,7 +525,7 @@ function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
   return tier === "unknown" || tier === null;
 }
 
-/** 一部作品的卡片；「进行中」和「片库」两页共用。 */
+/** 一部作品的卡片；「订阅」和「片库」两页共用。 */
 export function CollectionCard({
   collection: c,
   changed,
@@ -579,7 +579,8 @@ export function CollectionCard({
       </div>
       <div className="download-card-state">
         <ReadyMeter collection={c} />
-        <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} />
+        {/* 列表里只说看到哪了；去 Plex 的入口留在作品详情页。 */}
+        <WatchLine readiness={c.readiness} movie={c.work.kind === "movie"} link={false} />
         <DownloadProgress collection={c} />
       </div>
       {!select && (
@@ -594,7 +595,7 @@ export function CollectionCard({
   );
 }
 
-// 片库：已经整理好、可以在 Plex 里看的作品。还在路上的都在「进行中」。
+// 片库：已经整理好、可以在 Plex 里看的作品。还在路上的都在「订阅」。
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
@@ -732,7 +733,7 @@ export function Collections() {
             className="primary"
             onClick={() => go(pending > 0 ? "/tracking" : "/wall")}
           >
-            {pending > 0 ? "查看进行中" : "去首页挑片"}
+            {pending > 0 ? "查看订阅" : "去首页挑片"}
           </button>
         </Empty>
       )}
@@ -1254,7 +1255,7 @@ export function Collection({ id }: { id: string }) {
     c?.work?.title || "",
     c?.work?.poster,
   );
-  // 导航跟着这部作品所在的那一页亮：整理好的在片库，其余在进行中。
+  // 导航跟着这部作品所在的那一页亮：整理好的在片库，其余在订阅。
   const shelf = c ? (isDone(c) ? "collections" : "tracking") : "";
   useEffect(() => {
     if (shelf) window.dispatchEvent(new CustomEvent("hoshi:shelf", { detail: shelf }));
@@ -1287,7 +1288,7 @@ export function Collection({ id }: { id: string }) {
       {isDone(c) ? (
         <Back href="/collections">片库</Back>
       ) : (
-        <Back href="/tracking">进行中</Back>
+        <Back href="/tracking">订阅</Back>
       )}
       {titleArt.banner}
       <section className="hero collection-hero">

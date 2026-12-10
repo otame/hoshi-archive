@@ -61,7 +61,7 @@ class ErrorBoundary extends React.Component<
 
 const navItems: { route: string; label: string; icon: IconName }[] = [
   { route: "wall", label: "首页", icon: "home" },
-  { route: "tracking", label: "进行中", icon: "download" },
+  { route: "tracking", label: "订阅", icon: "download" },
   { route: "collections", label: "片库", icon: "box" },
   { route: "activity", label: "日志", icon: "log" },
   { route: "settings", label: "设置", icon: "settings" },
@@ -187,7 +187,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     loading: settingsLoading,
   } = useLoad("/settings", settingsTick);
   const { data: navBadges } = useLoad("/tracking/badges", badgeTick);
-  // 作品详情页自己知道它属于「进行中」还是「片库」。
+  // 作品详情页自己知道它属于「订阅」还是「片库」。
   const [shelf, setShelf] = useState("");
   useEffect(() => {
     const heard = (event: Event) => setShelf((event as CustomEvent).detail || "");
@@ -196,7 +196,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   }, []);
   useEffect(() => setShelf(""), [path]);
   const badgeCount = (k: string): number =>
-    // 要人处理的事都在「进行中」；片库里只有已经整理好的。
+    // 要人处理的事都在「订阅」；片库里只有已经整理好的。
     k === "tracking"
       ? Number(navBadges?.tracking_decisions || 0) +
         Number(navBadges?.collections_issues || 0)

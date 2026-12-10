@@ -41,6 +41,8 @@ html:root:root:root {
   --accent-soft: light-dark(rgba(70, 58, 34, 0.07), rgba(222, 226, 255, 0.1));
   --accent-soft-solid: light-dark(rgba(42, 92, 196, 0.2), rgba(143, 184, 255, 0.28));
   --star: light-dark(#b57710, #ecc16e);
+  /* 落在反色底（--sel-bg）上的金色：浅色主题底是黑的，用亮金；深色主题底是白的，用深金。 */
+  --star-on-sel: light-dark(#ecc16e, #8f5b00);
 
   /* 状态色只表达状态 */
   --ok: light-dark(#22804a, #58cf8c);
@@ -440,8 +442,13 @@ html:root:root:root .wall-pagination {
   font-size: 12.5px;
   letter-spacing: 0.02em;
 }
-.wall-weekdays .is-today:not(.chosen) {
+/* 今天：没选中时字是金色；选中后底色反过来，字换成在这层底上也醒目的金色，而不是和其他天一样。 */
+.segments.wall-weekdays .is-today:not(.chosen) {
   color: var(--star);
+}
+.segments.wall-weekdays .chosen.is-today,
+.segments.wall-weekdays .chosen.is-today:hover:not(:disabled) {
+  color: var(--star-on-sel) !important;
 }
 .tracking-days .today-dot {
   background: var(--star);

@@ -273,6 +273,102 @@ test("当季在播在手机宽度下星期按钮一行排开且不横向滚动",
   expect(layout.page).toBe(0);
 });
 
+test("当季在播：某天只有几部也留着满页高度和页码，翻页不滚动，今天只换字色", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const all = Array.from({ length: 60 }, (_, i) => ({
+    subject_id: 3000 + i,
+    title: `在播一致性 ${i + 1}`,
+    type: "TV",
+    date: "2026-10-01",
+    weekday: (i % 7) + 1,
+    score: 7.1,
+    votes: 100,
+  }));
+  await page.route("**/api/discovery/airing?**", async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const size = Number(q.get("limit")) || 24;
+    const current = Number(q.get("page")) || 1;
+    const weekday = Number(q.get("weekday") || 0);
+    // 单看某一天时只有三部，一行都排不满；接口慢一点，好看清第一次切过去时的加载过程。
+    const pool = weekday ? all.filter((c) => c.weekday === weekday).slice(0, 3) : all;
+    if (weekday) await new Promise((r) => setTimeout(r, 500));
+    await route.fulfill({
+      json: {
+        items: pool.slice((current - 1) * size, current * size),
+        total: pool.length,
+        page: current,
+        total_pages: Math.max(1, Math.ceil(pool.length / size)),
+        complete: true,
+        status: "ready",
+      },
+    });
+  });
+  await page.goto("/#/wall?view=airing");
+  const nav = page.getByRole("navigation", { name: "海报墙分页" });
+  const posters = page.locator(".wall-posters .poster");
+  const grid = page.locator(".wall-posters");
+  await expect(nav).toContainText(/第 1 \/ \d+ 页/);
+  const full = await posters.count();
+  // 像截图里那样：海报墙标题停在视口中部，页码胶囊贴在视口底部。
+  await page
+    .locator(".wall-view")
+    .evaluate((wall) => scrollTo(0, wall.getBoundingClientRect().top + scrollY - 420));
+  await page.waitForTimeout(650);
+  const scrolled = await page.evaluate(() => scrollY);
+  const fullHeight = (await grid.boundingBox())!.height;
+  const navBox = (await nav.boundingBox())!;
+
+  // 点页码只换内容，不把页面拽到海报墙顶上或底下。
+  await nav.getByRole("button", { name: "第 2 页", exact: true }).click();
+  await expect(nav).toContainText(/第 2 \/ \d+ 页/);
+  await expect(posters.first()).toHaveAttribute("title", `在播一致性 ${full + 1}`);
+  expect(Math.abs((await page.evaluate(() => scrollY)) - scrolled)).toBeLessThanOrEqual(1);
+
+  // 选一个不是今天的日子：只有三部，也保留和满页一样的高度与页码位置。
+  const days = page.getByRole("group", { name: "放送星期" });
+  const dayButtons = days.getByRole("button");
+  const today = days.locator('[aria-current="date"]');
+  await expect(today).toHaveCount(1);
+  const todayLabel = (await today.innerText()).trim();
+  const other = ["周一", "周二"].find((label) => label !== todayLabel)!;
+  await days.getByRole("button", { name: other, exact: true }).click();
+  // 第一次点这一天、数据还没回来：留着上一屏，不闪成一整页骨架屏，页码也不消失。
+  await page.waitForTimeout(150);
+  expect(await page.locator(".poster-skeleton").count()).toBe(0);
+  expect(await posters.count()).toBe(full);
+  await expect(nav).toBeVisible();
+  await expect(posters).toHaveCount(3);
+  await expect(nav).toContainText("第 1 / 1 页");
+  await expect(nav.getByRole("button", { name: "第 1 页", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(Math.abs((await grid.boundingBox())!.height - fullHeight)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await nav.boundingBox())!.y - navBox.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await page.evaluate(() => scrollY)) - scrolled)).toBeLessThanOrEqual(1);
+
+  // 「今天」不再写出来：八个按钮一样宽，今天只靠字色区分，选中后换一种字色仍然醒目。
+  await expect(days).not.toContainText("今天");
+  const widths = await dayButtons.evaluateAll((list) =>
+    list.map((b) => Math.round(b.getBoundingClientRect().width)),
+  );
+  expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+  const color = (label: string) =>
+    days
+      .getByRole("button", { name: label, exact: true })
+      .evaluate((b) => getComputedStyle(b).color);
+  const plain = ["周三", "周四", "周五"].find((label) => label !== todayLabel)!;
+  expect(await color(todayLabel)).not.toBe(await color(plain));
+  const chosenOther = await color(other);
+  await today.click();
+  await expect(today).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => color(todayLabel)).not.toBe(chosenOther);
+  expect(Math.abs((await page.evaluate(() => scrollY)) - scrolled)).toBeLessThanOrEqual(1);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合筛选与在播重置清零星期", async ({
   page,
 }) => {
@@ -517,7 +613,7 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("片库只列已就绪的片单：按观看进度和片源交叉筛选，其余留在进行中", async ({
+test("片库只列已就绪的片单：按观看进度和片源交叉筛选，其余留在订阅页", async ({
   page,
 }) => {
   const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
@@ -605,7 +701,7 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
   const watchGroup = page.getByRole("group", { name: "按观看进度筛选" });
   const sourceGroup = page.getByRole("group", { name: "按片源筛选" });
 
-  // 六张片单里三张整理好了；另外三张只留一个去「进行中」的入口
+  // 六张片单里三张整理好了；另外三张只留一个去「订阅」的入口
   await expect(page.locator(".download-card")).toHaveCount(3);
   await expect(page.getByRole("link", { name: "另有 3 部还在进行中" })).toHaveAttribute(
     "href",
@@ -642,7 +738,7 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
   await page.getByRole("button", { name: "重置筛选" }).click();
   await expect(page.locator(".download-card")).toHaveCount(3);
 
-  // 没整理好的在「进行中」：显式 source_tier: null 不会被旧 report.source_tier 污染
+  // 没整理好的在「订阅」：显式 source_tier: null 不会被旧 report.source_tier 污染
   await page.goto("/#/tracking");
   const working = page.getByRole("region", { name: "下载与整理中" });
   await expect(working.locator(".download-card")).toHaveCount(2);

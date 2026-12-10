@@ -723,14 +723,6 @@ html[data-theme="dark"] .selection-bar {
   line-height: 1.5;
   color: var(--body);
 }
-.watch-line > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.watch-line .icon {
-  color: var(--muted);
-}
 .watch-line.is-watched > span,
 .watch-line.is-unwatched > span {
   color: var(--muted);
