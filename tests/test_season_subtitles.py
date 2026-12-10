@@ -16,6 +16,7 @@ from backend.app import create_app
 from backend.media import network
 from backend.media.subtitles import database, import_subtitles, pool
 from backend.media.workflow import _collect_candidates, _select
+from rar_builder import rar5
 
 
 def series(season=1):
@@ -254,20 +255,22 @@ def test_multiple_matching_posts_are_offered_once_per_season(tmp_path, monkeypat
     assert len(result["posts"]) == 2 and not result["items"]
 
 
-def test_rar_only_thread_explains_manual_extraction_without_downloading(
-    tmp_path, monkeypatch
-):
+def test_rar_only_thread_is_downloaded_and_matches_the_season(tmp_path, monkeypatch):
     post = "https://bbs.acgrip.com/thread-15-1-1.html"
+    attachment = "https://bbs.acgrip.com/attachment.php?id=10"
+    files = [(f"Maou 2099 - {i:02d} [BD].srt", episode(i)) for i in range(1, 13)]
 
     def read(url, *_):
-        assert url == post
-        return b"<a href='attachment.php?id=10'>Maou 2099 SC.rar</a>"
+        if url == post:
+            return "<title>魔王 2099 / Maou 2099</title><a href='attachment.php?id=10'>Maou 2099 SC.rar</a>".encode()
+        assert url == attachment
+        return rar5(*files)
 
     monkeypatch.setattr(network, "_read", read)
     result = network.import_forum(tmp_path, series(), post)
-    assert result["issues"][0]["code"] == "SUBTITLE_ARCHIVE_UNSUPPORTED"
-    assert not result["attachments"][0]["supported"]
-    assert not result["season"]["matched"]
+    assert not result["issues"]
+    assert result["season"]["matched"] == [t["key"] for t in series()["targets"]]
+    assert result["attachments"] == [{"label": "Maou 2099 SC.rar", "url": attachment}]
 
 
 def test_manual_upload_resolves_its_episode_and_supports_unlabelled_assignment(

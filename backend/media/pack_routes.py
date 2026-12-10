@@ -45,7 +45,6 @@ def packages(
                     "title": "本地演示字幕",
                     "url": "demo-season",
                     "post": "",
-                    "supported": True,
                     "script": "zh-Hans",
                 }
             ]
@@ -74,6 +73,18 @@ def current_preview(request: Request, cid: str):
     return {"draft": pack_review.public(pack_review.latest(lib.folder, cid))}
 
 
+def _password(body):
+    """The optional archive password. It is used for this request only, never stored."""
+    value = body.get("password") or ""
+    try:
+        if isinstance(value, str) and len(value) <= 127 and "\x00" not in value:
+            value.encode("utf-8")  # Rejects lone surrogates, which no unpacker takes.
+            return value
+    except UnicodeEncodeError:
+        pass
+    raise HTTPException(422, "解压密码无效")
+
+
 @router.post("/preview")
 def preview(request: Request, cid: str, body: dict):
     lib = request.app.state.library
@@ -81,6 +92,7 @@ def preview(request: Request, cid: str, body: dict):
     if c["cancelled"] or c.get("state") != "active":
         raise HTTPException(409, "请先恢复片单")
     source = body.get("source")
+    password = _password(body)
     if source in ("upload", "demo"):
         if source == "demo":
             if lib.config()["mode"] != "demo":
@@ -105,7 +117,7 @@ def preview(request: Request, cid: str, body: dict):
         staged = pack_review.staged_collection(
             c, [name, hashlib.sha256(raw).hexdigest()]
         )
-        result = import_subtitles(lib.folder, staged, name, raw)
+        result = import_subtitles(lib.folder, staged, name, raw, password=password)
     elif source in ("vcb", "nekomoe"):
         post = body.get("post", "")
         address = body.get("url")
@@ -120,7 +132,7 @@ def preview(request: Request, cid: str, body: dict):
         staged = pack_review.staged_collection(c, [source, post, identity])
         with network.online_routes(lib.config()):
             name, result = pack_sources.get_package(
-                lib.folder, staged, source, post, address
+                lib.folder, staged, source, post, address, password
             )
     else:
         raise HTTPException(422, "请选择在线字幕包或上传文件")

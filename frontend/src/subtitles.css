@@ -112,6 +112,18 @@
   background: var(--hover);
   border-color: var(--accent);
 }
+.pack-password {
+  margin-top: 16px;
+}
+.pack-password p {
+  font-size: 14px;
+}
+.pack-password .pack-search {
+  margin-top: 8px;
+}
+.pack-password button {
+  flex: none;
+}
 .pack-review {
   padding-top: 20px;
   border-top: 1px solid var(--line);

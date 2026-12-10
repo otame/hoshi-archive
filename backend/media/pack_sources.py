@@ -58,7 +58,7 @@ def forum_packages(folder, collection, post=None):
             choices, errors = call.result()
             packs.extend(choices)
             issues.extend(errors)
-    packs.sort(key=lambda item: (not item["supported"], item["priority"]))
+    packs.sort(key=lambda item: item["priority"])
     return {"items": packs, "issues": issues}
 
 
@@ -95,23 +95,16 @@ def group_packages(folder, collection):
             "post": GROUP_PAGE,
             "title": "喵萌奶茶屋 · 官方字幕包",
             "label": name,
-            "supported": not name.lower().endswith(".rar"),
             "script": pack_script(name),
         }
         for address, name in group_index(folder).items()
         if title_matches(terms, name)
     ]
-    items.sort(
-        key=lambda item: (
-            not item["supported"],
-            "bd" not in item["label"].lower(),
-            item["label"],
-        )
-    )
+    items.sort(key=lambda item: ("bd" not in item["label"].lower(), item["label"]))
     return {"items": items, "issues": []}
 
 
-def get_package(folder, staged, source, post, address):
+def get_package(folder, staged, source, post, address, password=""):
     if source == "vcb":
         # Read the post again to refresh the signed Discuz attachment URL.
         detail = network._forum_post(network._public(post, {"bbs.acgrip.com"}))
@@ -127,16 +120,12 @@ def get_package(folder, staged, source, post, address):
         if not item:
             raise MediaError("FORUM_ATTACHMENT", "原帖的附件已变更，请刷新搜索结果")
         return item["label"], network._fetch_listed(
-            folder, staged, post, detail["title"], item
+            folder, staged, post, detail["title"], item, password
         )
     packages = group_index(folder) if source == "nekomoe" else {}
     if address not in packages:
         raise MediaError("SUBTITLE_SOURCE", "请从公开字幕包列表选择有效来源")
     name = packages[address]
-    if name.lower().endswith(".rar"):
-        raise MediaError(
-            "SUBTITLE_ARCHIVE_UNSUPPORTED", "此 RAR 请手动解压后上传为 ZIP"
-        )
 
     def fetch():
         raw = network._read(address, GROUP_HOSTS, 96 * 1024**2, "attachment")
@@ -151,8 +140,11 @@ def get_package(folder, staged, source, post, address):
                 "attribution": "喵萌奶茶屋",
                 "package_script": pack_script(name),
             },
+            password,
         )
 
+    if password:
+        return name, fetch()  # Never store a password, not even inside a cache key.
     result = network._once(
         folder, staged, "group-package:" + network.token(address), fetch
     )
