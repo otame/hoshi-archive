@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 
 from ..bd_structure import seasons_in
-from ..db import readonly_library
+from ..db import operations_path, readonly_library
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -618,7 +618,7 @@ def _run(data_dir, config, collection, apply, reverse):
     if (
         collection["work"]["kind"] != "tv"
         or not collection["targets"]
-        or not (Path(data_dir) / "media/operations.sqlite3").is_file()
+        or not operations_path(data_dir).is_file()
     ):
         return result
     root = library_root(config, collection)

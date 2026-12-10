@@ -56,10 +56,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import db
+from . import __version__, db
 
 # 与 backend/app.py 中 FastAPI(version=...) 一致（测试会核对）。
-APP_VERSION = "0.1.0"
+APP_VERSION = __version__
 MANIFEST = "manifest.json"
 MODES = ("showcase", "demo", "live")
 # 除数据库外恢复所需的文件和文件夹（相对模式文件夹）。文件夹对应文件池的命名规则，只复制

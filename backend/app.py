@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .auth import install_auth
 from .activity import router as activity_router
 from .clock import AdjustableClock
@@ -50,7 +51,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             library.close()
 
     app = FastAPI(
-        title="星轨片库", version="0.1.0", lifespan=lifespan, docs_url="/api/docs"
+        title="星轨片库", version=__version__, lifespan=lifespan, docs_url="/api/docs"
     )
     app.state.mode = mode
     app.state.data_dir = library.folder
