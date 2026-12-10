@@ -1,0 +1,70 @@
+# 推送 v* 标签时构建 amd64 + arm64 镜像并发布到 GHCR（很多 NAS 是 arm64）。
+name: Release image
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# 同一标签重复触发时排队，不中途取消已经在推送的镜像。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+      # 镜像名必须小写，而仓库所有者可能带大写字母。
+      - name: 计算镜像名
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # v1.2.3 → 1.2.3、1.2、1、latest；预发布版（v1.2.3-rc.1）只打完整版本号，不动 latest。
+      # 手动运行时打分支名与 sha-xxxxxxx，不会覆盖 latest。
+      - name: 生成标签
+        id: meta
+        uses: docker/metadata-action@v6
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=ref,event=branch
+            type=sha
+      # 用本地目录做构建上下文，镜像里拿到的是 LFS 拉下来的真实文件而不是指针。
+      - name: 构建并推送多架构镜像
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          # 标签触发的运行只能读到默认分支上的缓存：amd64 层来自日常检查的 docker 作业，
+          # 在默认分支上手动运行一次本工作流可以预热 arm64 层。
+          cache-from: |
+            type=gha,scope=release
+            type=gha,scope=image-amd64
+          cache-to: type=gha,mode=max,scope=release
