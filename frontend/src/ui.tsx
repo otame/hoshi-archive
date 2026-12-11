@@ -81,7 +81,17 @@ export interface WallCard {
   library_source_count?: number | null;
   archive_badge?: ArchiveBadge;
   weekday?: number | null;
+  bangumi?: BangumiMark;
 }
+
+export type BangumiMark = "watching" | "wish" | "done" | "on_hold" | "dropped";
+export const BANGUMI_LABELS: Record<BangumiMark, string> = {
+  watching: "在看",
+  wish: "想看",
+  done: "看过",
+  on_hold: "搁置",
+  dropped: "抛弃",
+};
 
 const SOURCE_REASON_LABELS: Record<string, string> = {
   manual: "手动指定",

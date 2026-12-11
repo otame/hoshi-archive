@@ -1,0 +1,656 @@
+"""A linked Bangumi account: its anime collection on the wall, and Plex progress sent back.
+
+The account is reached with a personal access token. Its anime collection (在看、想看 and
+so on) is mirrored here so the wall can mark and filter by it and the home page can show
+what is being watched. When the user opts in, episodes the Plex account has finished are
+marked 看过 on Bangumi.
+
+Marking only ever adds 看过: nothing is unmarked, and only entries the user already keeps
+as 在看、想看 or 搁置 are touched. An entry is matched to Plex the same way the wall
+matches it, and its episode 1 is found where the entry begins in Plex (a second cour that
+Plex files as S01E13–E24 starts at S01E13). An entry spread over several Plex seasons is
+left alone rather than guessed.
+"""
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Request
+
+from .catalog.common import CatalogError, read_url
+from .sqlite_schema import migrate_schema
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+API = "https://api.bgm.tv"
+TOKEN_PAGE = "https://next.bgm.tv/demo/access-token"
+# Bangumi asks API clients to name the developer, the app and its homepage.
+USER_AGENT = "otame/hoshi-archive (https://github.com/otame/hoshi-archive)"
+
+TYPES = {1: "wish", 2: "done", 3: "watching", 4: "on_hold", 5: "dropped"}
+CODES = {name: code for code, name in TYPES.items()}
+LABELS = {
+    "wish": "想看",
+    "done": "看过",
+    "watching": "在看",
+    "on_hold": "搁置",
+    "dropped": "抛弃",
+}
+# Entries whose progress follows Plex: the ones being (or about to be) watched.
+FOLLOWED = (CODES["watching"], CODES["wish"], CODES["on_hold"])
+
+SYNC_INTERVAL = 6 * 3600
+TICK = 30
+# After a failed write, wait this long before asking Bangumi again.
+PUSH_RETRY = 600
+_PAGE = 50
+_MAX_PAGES = 200
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collection(
+    account TEXT NOT NULL, subject INTEGER NOT NULL, type INTEGER NOT NULL,
+    updated TEXT NOT NULL DEFAULT '', subject_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY(account, subject));
+CREATE TABLE IF NOT EXISTS pushed(
+    account TEXT NOT NULL, subject INTEGER NOT NULL, slot TEXT NOT NULL,
+    episode INTEGER NOT NULL, at REAL NOT NULL,
+    PRIMARY KEY(account, subject, slot));
+"""
+
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[str, dict[int, str]]] = {}
+
+
+class BangumiError(ValueError):
+    def __init__(self, message, status=502):
+        super().__init__(message)
+        self.status = status
+
+
+def _db(root):
+    conn = sqlite3.connect(Path(root) / "bangumi.sqlite3", timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=15000")
+    migrate_schema(conn, _SCHEMA)
+    return conn
+
+
+def _meta(conn, key, default=""):
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def _set_meta(conn, **values):
+    conn.executemany(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
+        [(k, str(v)) for k, v in values.items()],
+    )
+
+
+def _call(config, method, path, *, params=None, data=None):
+    token = str(config.get("bangumi_token") or "").strip()
+    if not token:
+        raise BangumiError("请先在设置中填写 Bangumi 个人令牌", 409)
+    url = API + path
+    if params:
+        url += "?" + urlencode(params)
+    try:
+        raw = read_url(
+            url,
+            headers={"Authorization": "Bearer " + token, "User-Agent": USER_AGENT},
+            data=data,
+            method=method,
+            config=config,
+            timeout=int(config.get("probe_timeout") or 15),
+        )
+    except CatalogError as exc:
+        if exc.status == 401:
+            raise BangumiError(
+                "Bangumi 令牌无效或已过期，请重新生成后填写", 401
+            ) from None
+        if exc.status == 403:
+            raise BangumiError("Bangumi 令牌没有修改收藏的权限", 403) from None
+        raise BangumiError(str(exc), exc.status) from None
+    if not raw.strip():
+        return {}
+    try:
+        return json.loads(raw)
+    except (UnicodeError, ValueError):
+        raise BangumiError("Bangumi 返回的数据格式不正确") from None
+
+
+def me(config):
+    row = _call(config, "GET", "/v0/me")
+    if not isinstance(row, dict) or not row.get("id") or not row.get("username"):
+        raise BangumiError("Bangumi 没有返回账号信息")
+    return row
+
+
+def test_connection(config):
+    try:
+        user = me(config)
+    except BangumiError as exc:
+        return {"ok": False, "message": str(exc)}
+    name = user.get("nickname") or user["username"]
+    return {"ok": True, "message": f"已连接 Bangumi 账号 {name}（@{user['username']}）"}
+
+
+def _slim(subject):
+    """Keep only what a card needs from Bangumi's SlimSubject."""
+    if not isinstance(subject, dict):
+        return {}
+    images = subject.get("images") or {}
+    poster = images.get("common") or images.get("medium") or images.get("large")
+    return {
+        "name": subject.get("name") or "",
+        "name_cn": subject.get("name_cn") or "",
+        "date": subject.get("date") or "",
+        "eps": subject.get("eps") or subject.get("total_episodes") or None,
+        "poster": poster if isinstance(poster, str) and poster.startswith("https://") else None,
+        "score": subject.get("score"),
+        "votes": subject.get("collection_total") or 0,
+    }
+
+
+def sync(root, config, activity=None):
+    """Mirror the account's anime collection. Returns the counts by type."""
+    user = me(config)
+    account = str(user["id"])
+    rows, offset = [], 0
+    for _ in range(_MAX_PAGES):
+        page = _call(
+            config,
+            "GET",
+            f"/v0/users/{user['username']}/collections",
+            params={"subject_type": 2, "limit": _PAGE, "offset": offset},
+        )
+        items = page.get("data") if isinstance(page, dict) else None
+        if not isinstance(items, list):
+            raise BangumiError("Bangumi 收藏列表格式不正确")
+        for item in items:
+            try:
+                subject, kind = int(item["subject_id"]), int(item["type"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if kind in TYPES:
+                rows.append(
+                    (
+                        account,
+                        subject,
+                        kind,
+                        str(item.get("updated_at") or ""),
+                        json.dumps(_slim(item.get("subject")), ensure_ascii=False),
+                    )
+                )
+        offset += len(items)
+        if not items or offset >= int(page.get("total") or 0):
+            break
+    counts = {name: 0 for name in TYPES.values()}
+    for row in rows:
+        counts[TYPES[row[2]]] += 1
+    with closing(_db(root)) as conn, conn:
+        # Another account's collection never mixes in, and an entry removed there goes.
+        conn.execute("DELETE FROM collection")
+        conn.executemany("INSERT OR REPLACE INTO collection VALUES(?,?,?,?,?)", rows)
+        conn.execute("DELETE FROM pushed WHERE account<>?", (account,))
+        _set_meta(
+            conn,
+            account=account,
+            username=user["username"],
+            nickname=user.get("nickname") or user["username"],
+            synced=time.time(),
+            error="",
+        )
+    with _cache_lock:
+        _cache.pop(str(root), None)
+    if activity:
+        activity(
+            "bangumi_sync",
+            "已同步 Bangumi 收藏："
+            + "、".join(f"{LABELS[k]} {v} 部" for k, v in counts.items() if v)
+            if rows
+            else "已同步 Bangumi 收藏：还没有收藏动画",
+        )
+    return counts
+
+
+def _record_error(root, message):
+    with closing(_db(root)) as conn, conn:
+        _set_meta(conn, error=message, attempted=time.time())
+
+
+def collection_map(root, config) -> dict[int, str]:
+    """Bangumi subject → its collection type name, for the linked account only."""
+    if not str(config.get("bangumi_token") or "").strip():
+        return {}
+    try:
+        with closing(_db(root)) as conn:
+            account = _meta(conn, "account")
+            stamp = account + ":" + _meta(conn, "synced")
+            with _cache_lock:
+                cached = _cache.get(str(root))
+            if cached and cached[0] == stamp:
+                return cached[1]
+            found = {
+                int(row["subject"]): TYPES[int(row["type"])]
+                for row in conn.execute(
+                    "SELECT subject, type FROM collection WHERE account=?", (account,)
+                )
+            }
+    except sqlite3.Error:
+        return {}
+    with _cache_lock:
+        _cache[str(root)] = (stamp, found)
+    return found
+
+
+BANGUMI_FILTERS = ("all", "any", "watching", "wish", "done", "on_hold", "dropped", "none")
+
+
+def mark_cards(root, config, cards, wanted="all"):
+    """Add `bangumi` (the collection type) to each card and keep those `wanted` asks for."""
+    if wanted not in BANGUMI_FILTERS:
+        raise CatalogError("Bangumi 收藏筛选无效")
+    found = collection_map(root, config)
+    out = []
+    for card in cards:
+        kind = found.get(int(card["subject_id"]))
+        if (
+            wanted == "all"
+            or (wanted == "any" and kind)
+            or (wanted == "none" and not kind)
+            or kind == wanted
+        ):
+            out.append({**card, "bangumi": kind} if kind else card)
+    return out
+
+
+def _card(root, config, subject, slim):
+    """A wall card for a collected entry, from the local catalog where it is known."""
+    from .catalog import discovery
+
+    try:
+        return discovery.subject(root, config, subject, offline=True)
+    except CatalogError:
+        pass
+    return {
+        "subject_id": subject,
+        "title": slim.get("name_cn") or slim.get("name") or str(subject),
+        "original_title": slim.get("name") or "",
+        "date": slim.get("date") or "",
+        "type": "TV",
+        "regions": [],
+        "poster": slim.get("poster"),
+        "score": slim.get("score") if isinstance(slim.get("score"), (int, float)) and slim.get("score") else None,
+        "votes": int(slim.get("votes") or 0),
+        "url": f"https://bgm.tv/subject/{subject}",
+        "aliases": [],
+        "summary": "",
+        "episode_count": slim.get("eps"),
+    }
+
+
+def collected_cards(root, config, kinds=(CODES["watching"],), limit=None):
+    """Cards for the account's entries of the given types, most recently changed first."""
+    if not str(config.get("bangumi_token") or "").strip():
+        return []
+    try:
+        with closing(_db(root)) as conn:
+            account = _meta(conn, "account")
+            marks = ",".join("?" * len(kinds))
+            rows = conn.execute(
+                f"""SELECT subject, type, subject_json FROM collection
+                    WHERE account=? AND type IN ({marks}) ORDER BY updated DESC, subject DESC"""
+                + (" LIMIT ?" if limit else ""),
+                (account, *kinds, *((limit,) if limit else ())),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    cards = []
+    for row in rows:
+        try:
+            slim = json.loads(row["subject_json"])
+        except ValueError:
+            slim = {}
+        card = _card(root, config, int(row["subject"]), slim if isinstance(slim, dict) else {})
+        cards.append({**card, "bangumi": TYPES[int(row["type"])]})
+    return cards
+
+
+def _slot_key(slot):
+    return "movie" if slot == "movie" else f"S{int(slot[0])}E{int(slot[1])}"
+
+
+def _episodes(config, subject):
+    rows, offset = [], 0
+    while True:
+        page = _call(
+            config,
+            "GET",
+            f"/v0/users/-/collections/{subject}/episodes",
+            params={"episode_type": 0, "limit": 1000, "offset": offset},
+        )
+        items = page.get("data") if isinstance(page, dict) else None
+        if not isinstance(items, list):
+            raise BangumiError("Bangumi 章节收藏格式不正确")
+        rows.extend(
+            item
+            for item in items
+            if isinstance(item, dict)
+            and isinstance(item.get("episode"), dict)
+            and item["episode"].get("type", 0) == 0
+            and item["episode"].get("id")
+        )
+        offset += len(items)
+        if not items or offset >= int(page.get("total") or 0):
+            return rows
+
+
+def _numbered(episodes):
+    """Main episodes by their number within the entry (Bangumi `ep`, else position)."""
+    ordered = sorted(episodes, key=lambda e: (float(e["episode"].get("sort") or 0), e["episode"]["id"]))
+    out = {}
+    for position, entry in enumerate(ordered, 1):
+        number = entry["episode"].get("ep")
+        try:
+            number = int(number) if number and float(number) == int(number) else position
+        except (TypeError, ValueError):
+            number = position
+        out.setdefault(number, entry)
+    return out
+
+
+def plan_marks(card, episodes, done_slots):
+    """Which Bangumi episodes the Plex progress on `card` marks 看过.
+
+    Returns (episode ids to mark, slots settled with the episode each one matched,
+    or 0 when it has no Bangumi counterpart). Empty when the entry is ambiguous."""
+    slots = [s for s in card.get("_plex_watched_slots") or () if _slot_key(s) not in done_slots]
+    if not slots:
+        return [], []
+    starts = card.get("_plex_starts") or {}
+    if any(s != "movie" for s in slots) and len(starts) != 1:
+        return [], []
+    by_number = _numbered(episodes)
+    mark, settled = [], []
+    for slot in slots:
+        if slot == "movie":
+            number = 1
+        else:
+            season, episode = slot
+            if season not in starts or episode < starts[season]:
+                settled.append((slot, 0))
+                continue
+            number = episode - starts[season] + 1
+        entry = by_number.get(number)
+        if entry is None:
+            settled.append((slot, 0))
+            continue
+        if int(entry.get("type") or 0) != 2:
+            mark.append(int(entry["episode"]["id"]))
+        settled.append((slot, int(entry["episode"]["id"])))
+    return sorted(set(mark)), settled
+
+
+def push(root, config, activity=None):
+    """Mark the episodes the Plex account has finished as 看过 on Bangumi."""
+    if not config.get("bangumi_sync_watched") or not config.get("plex_url"):
+        return {"marked": 0}
+    with closing(_db(root)) as conn:
+        account = _meta(conn, "account")
+        rows = conn.execute(
+            f"SELECT subject, type, subject_json FROM collection WHERE account=? AND type IN ({','.join('?' * len(FOLLOWED))})",
+            (account, *FOLLOWED),
+        ).fetchall()
+        done = {}
+        for row in conn.execute("SELECT subject, slot FROM pushed WHERE account=?", (account,)):
+            done.setdefault(int(row["subject"]), set()).add(row["slot"])
+    if not account or not rows:
+        return {"marked": 0}
+    kinds = {int(r["subject"]): int(r["type"]) for r in rows}
+    cards = []
+    for row in rows:
+        try:
+            slim = json.loads(row["subject_json"])
+        except ValueError:
+            slim = {}
+        cards.append(_card(root, config, int(row["subject"]), slim if isinstance(slim, dict) else {}))
+    from .catalog.plex_matches import annotate
+
+    status, cards = annotate(root, config, cards)
+    if status.get("state") != "ready":
+        return {"marked": 0}
+    marked_total = 0
+    for card in cards:
+        subject = int(card["subject_id"])
+        pending = [
+            s for s in card.get("_plex_watched_slots") or ()
+            if _slot_key(s) not in done.get(subject, set())
+        ]
+        if not pending:
+            continue
+        episodes = _episodes(config, subject)
+        mark, settled = plan_marks(card, episodes, done.get(subject, set()))
+        if not settled:
+            continue
+        finished = False
+        if mark:
+            if kinds[subject] != CODES["watching"]:
+                # Bangumi only keeps episode progress on an entry being watched.
+                _call(config, "POST", f"/v0/users/-/collections/{subject}", data={"type": CODES["watching"]})
+                kinds[subject] = CODES["watching"]
+            _call(
+                config,
+                "PATCH",
+                f"/v0/users/-/collections/{subject}/episodes",
+                data={"episode_id": mark, "type": 2},
+            )
+            marked_total += len(mark)
+            finished = bool(episodes) and all(
+                int(e.get("type") or 0) == 2 or int(e["episode"]["id"]) in mark for e in episodes
+            )
+            if finished:
+                _call(config, "POST", f"/v0/users/-/collections/{subject}", data={"type": CODES["done"]})
+                kinds[subject] = CODES["done"]
+            if activity:
+                numbers = sorted(
+                    int(n) for n, e in _numbered(episodes).items() if int(e["episode"]["id"]) in mark
+                )
+                shown = "、".join(str(n) for n in numbers[:6]) + ("…" if len(numbers) > 6 else "")
+                activity(
+                    "bangumi_watch",
+                    f"《{card.get('title') or subject}》第 {shown} 集已在 Bangumi 标为看过"
+                    + ("，整部标为看过" if finished else ""),
+                )
+        now = time.time()
+        with closing(_db(root)) as conn, conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO pushed VALUES(?,?,?,?,?)",
+                [(account, subject, _slot_key(slot), episode, now) for slot, episode in settled],
+            )
+            conn.execute(
+                "UPDATE collection SET type=? WHERE account=? AND subject=?",
+                (kinds[subject], account, subject),
+            )
+            _set_meta(conn, pushed=now, error="")
+        with _cache_lock:
+            _cache.pop(str(root), None)
+    return {"marked": marked_total}
+
+
+def status(root, config, worker=None):
+    configured = bool(str(config.get("bangumi_token") or "").strip())
+    out = {
+        "configured": configured,
+        "token_page": TOKEN_PAGE,
+        "sync_watched": bool(config.get("bangumi_sync_watched")),
+        "plex": bool(config.get("plex_url")),
+        "syncing": bool(worker and worker.busy),
+    }
+    if not configured:
+        return {**out, "account": None, "counts": {}, "synced": 0, "error": ""}
+    with closing(_db(root)) as conn:
+        account = _meta(conn, "account")
+        counts = {name: 0 for name in TYPES.values()}
+        for row in conn.execute(
+            "SELECT type, COUNT(*) AS n FROM collection WHERE account=? GROUP BY type", (account,)
+        ):
+            counts[TYPES[int(row["type"])]] = int(row["n"])
+        marked = conn.execute(
+            "SELECT COUNT(*) FROM pushed WHERE account=? AND episode>0", (account,)
+        ).fetchone()[0]
+        return {
+            **out,
+            "account": {
+                "username": _meta(conn, "username"),
+                "nickname": _meta(conn, "nickname"),
+            }
+            if account
+            else None,
+            "counts": counts,
+            "synced": float(_meta(conn, "synced", "0") or 0),
+            "pushed": float(_meta(conn, "pushed", "0") or 0),
+            "matched": int(marked),
+            "error": _meta(conn, "error"),
+        }
+
+
+class BangumiWorker:
+    """Re-reads the collection every few hours and follows Plex progress as it changes."""
+
+    def __init__(self, library):
+        self.library = library
+        self.wake = threading.Event()
+        self.stopped = threading.Event()
+        self.guard = threading.Lock()
+        self.thread = None
+        self.busy = False
+        self.failures = 0
+        self._sync_now = False
+        self._plex_seen = None
+        self._token_seen = None
+        self._push_retry_at = 0.0
+        self._push_error = ""
+
+    def health(self):
+        if self.thread is None:
+            return "disabled"
+        return "running" if self.thread.is_alive() else "stopped"
+
+    def start(self):
+        with self.guard:
+            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
+                return
+            self.thread = threading.Thread(target=self._loop, daemon=True, name="bangumi")
+            self.thread.start()
+
+    def close(self):
+        self.stopped.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=5)
+
+    def request(self):
+        """Read the collection again now (after the token changed, or on request)."""
+        self._sync_now = True
+        # Shown as "syncing" only when a thread will actually pick the request up.
+        self.busy = bool(self.thread and self.thread.is_alive())
+        self.wake.set()
+
+    def _loop(self):
+        while not self.stopped.is_set():
+            self.wake.clear()
+            try:
+                self.run_once()
+                self.failures = 0
+            except Exception:  # A background thread must outlive one bad response.
+                self.failures += 1
+                log.exception("Bangumi 同步失败")
+            self.wake.wait(TICK * min(1 + self.failures, 20))
+
+    def run_once(self):
+        from . import plex
+
+        config = self.library.config()
+        root = self.library.folder
+        token = str(config.get("bangumi_token") or "").strip()
+        if not token:
+            self._token_seen = None
+            self._sync_now = self.busy = False
+            return
+        with closing(_db(root)) as conn:
+            synced = float(_meta(conn, "synced", "0") or 0)
+            attempted = float(_meta(conn, "attempted", "0") or 0)
+            failed = bool(_meta(conn, "error"))
+        changed_token = token != self._token_seen
+        now = time.time()
+        # A failed read is tried again after ten minutes, a good one every few hours.
+        due = now - attempted >= 600 if failed else now - synced >= SYNC_INTERVAL
+        if self._sync_now or changed_token or due:
+            self._sync_now = False
+            self._token_seen = token
+            self.busy = True
+            try:
+                sync(root, config, self.library.record_activity)
+            except (BangumiError, CatalogError, sqlite3.Error) as exc:
+                _record_error(root, str(exc))
+                self.library.record_activity("bangumi_error", str(exc))
+                return
+            finally:
+                self.busy = False
+            self._plex_seen = None
+            self._push_retry_at = 0.0
+        if not config.get("bangumi_sync_watched") or not config.get("plex_url"):
+            return
+        seen = plex.watch_generation(root, config)
+        if seen == self._plex_seen or time.time() < self._push_retry_at:
+            return
+        try:
+            push(root, config, self.library.record_activity)
+            self._plex_seen = seen
+            self._push_error = ""
+        except (BangumiError, CatalogError) as exc:
+            message = f"未能在 Bangumi 标记看过：{exc}"
+            _record_error(root, message)
+            if message != self._push_error:
+                # One entry per problem, not one every half minute while it lasts.
+                self.library.record_activity("bangumi_error", message)
+                self._push_error = message
+            if getattr(exc, "status", 0) in (401, 403):
+                # A token that cannot write is not retried until it changes.
+                self._plex_seen = seen
+            else:
+                self._push_retry_at = time.time() + PUSH_RETRY
+
+
+@router.get("/bangumi/status")
+def current(request: Request):
+    lib = request.app.state.library
+    return status(lib.folder, lib.config(), getattr(request.app.state, "bangumi", None))
+
+
+@router.post("/bangumi/sync")
+def sync_now(request: Request):
+    lib = request.app.state.library
+    worker = getattr(request.app.state, "bangumi", None)
+    config = lib.config()
+    if not str(config.get("bangumi_token") or "").strip():
+        from fastapi import HTTPException
+
+        raise HTTPException(409, "请先填写 Bangumi 个人令牌")
+    if worker is not None and worker.thread is not None:
+        worker.request()
+        return {**status(lib.folder, config, worker), "syncing": True}
+    try:
+        sync(lib.folder, config, lib.record_activity)
+    except BangumiError as exc:
+        _record_error(lib.folder, str(exc))
+    return status(lib.folder, config, worker)
