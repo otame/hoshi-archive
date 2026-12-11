@@ -33,6 +33,12 @@ const keywordSources: Partial<Record<FeedType, { label: string; hint: string }>>
   nyaa: { label: "Nyaa 检索关键词", hint: "" },
 };
 
+const subtitleLabels: Record<SubtitleAssumption, string> = {
+  hardsub_zh_hans: "内嵌简中",
+  hardsub_zh_hant: "内嵌繁中",
+  detect: "自动检测字幕轨",
+};
+
 type SubscribePanelProps = {
   mode: "create" | "edit";
   work: Data;
@@ -343,17 +349,47 @@ export default function SubscribePanel({
   const busy = searchAction.busy || previewAction.busy || saveAction.busy;
   const errorText =
     searchAction.message || previewAction.message || saveAction.message;
+  const canSubmit =
+    !busy && feedReady && Boolean(collectionId || selection?.keys?.length);
+
+  // 折叠起来的「过滤与集号规则」在标题旁用一行字说明当前生效的规则，不用展开也知道。
+  const rulesSummary = [
+    resolution || "不限分辨率",
+    releaseGroup.trim() && "限定 " + releaseGroup.trim(),
+    includeRegex.trim() && "包含规则",
+    excludeRegex.trim() && "排除规则",
+    episodeOffset !== 0 && "集号偏移 " + (episodeOffset > 0 ? "+" : "") + episodeOffset,
+    startEpisode > 1 && "从第 " + startEpisode + " 集起",
+    skipBatches && "跳过合集",
+    skipSpecials && "跳过总集篇",
+    allowV2Replace && "v2 洗集",
+    subtitleLabels[subtitleAssumption],
+  ].filter(Boolean) as string[];
+
+  const chosenFeed =
+    feedType === "mikan"
+      ? subgroupName || (feedUrl || keepingStoredSecret ? "蜜柑订阅" : "")
+      : keywordSources[feedType]
+        ? keyword.trim() && "关键词「" + keyword.trim() + "」"
+        : feedUrl.trim() || (keepingStoredSecret ? "已保存的订阅地址" : "");
+  const chosenHint =
+    feedType === "mikan"
+      ? feedUrl || (keepingStoredSecret ? "已保存含密钥的订阅地址，保持不变会继续沿用" : "")
+      : "";
+  const sourceLabel =
+    sourceTabs.find(([k]) => k === feedType)?.[1] || legacyTabs[feedType] || "";
 
   return (
-    <section className="panel subscribe-panel" aria-label="新番 RSS 追更规则">
-      <div className="sectionline">
-        <div>
-          <h2>{mode === "create" ? "订阅新番追更（RSS）" : "追更规则配置"}</h2>
-          <p className="muted">
-            单集自动拉取并按偏移映射入库；保存前可先试匹配预览，零副作用验证过滤规则。
-          </p>
-        </div>
-        {mode === "edit" && (
+    <section
+      className={"panel subscribe-panel is-" + mode}
+      aria-label="新番 RSS 追更规则"
+    >
+      {mode === "edit" && (
+        <div className="sectionline">
+          <div>
+            <h2>追更规则配置</h2>
+            <p className="muted">保存前可先试匹配预览，不会真的下载。</p>
+          </div>
           <label className="subscribe-enable-toggle">
             <input
               type="checkbox"
@@ -362,117 +398,115 @@ export default function SubscribePanel({
             />
             <span>{enabled ? "自动轮询已开启" : "订阅已暂停"}</span>
           </label>
-        )}
-      </div>
-
-      <div className="segments subscribe-source-tabs" role="group" aria-label="订阅片源模式">
-        {[
-          ...sourceTabs,
-          ...(legacyTabs[firstFeed.type as FeedType]
-            ? [[firstFeed.type, legacyTabs[firstFeed.type as FeedType]] as [FeedType, string]]
-            : []),
-        ].map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            className={feedType === k ? "chosen" : ""}
-            aria-pressed={feedType === k}
-            onClick={() => {
-              setFeedType(k);
-              setPreview(null);
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {feedType === "mikan" && (
-        <div className="subscribe-source-box">
-          <div className="inline">
-            <label className="grow">
-              搜索蜜柑计划番剧
-              <input
-                value={mikanQuery}
-                onChange={(e) => setMikanQuery(e.target.value)}
-                placeholder="输入番剧名称"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={busy || !mikanQuery.trim()}
-              onClick={() => searchAction.run(doMikanSearch)}
-            >
-              <Icon name="search" size={15} />
-              {searchAction.busy ? "搜索中…" : "搜索蜜柑"}
-            </button>
-          </div>
-          {mikanResults.length > 0 && (
-            <div className="mikan-results" role="group" aria-label="蜜柑搜索结果">
-              {mikanResults.map((item) => (
-                <button
-                  key={item.mikan_bangumi_id}
-                  type="button"
-                  className={
-                    "mikan-chip" +
-                    (selectedBangumi === item.mikan_bangumi_id ? " chosen" : "")
-                  }
-                  onClick={() =>
-                    searchAction.run(() => loadSubgroups(item.mikan_bangumi_id))
-                  }
-                >
-                  {item.title}
-                </button>
-              ))}
-            </div>
-          )}
-          {subgroups.length > 0 && (
-            <div className="mikan-subgroups" role="group" aria-label="选择字幕组">
-              <span className="muted">选择字幕组：</span>
-              <div className="mikan-subgroup-list">
-                {subgroups.map((sg) => (
-                  <button
-                    key={sg.subgroup_id}
-                    type="button"
-                    className={
-                      "mikan-subgroup" +
-                      (selectedSubgroup === sg.subgroup_id ? " chosen" : "")
-                    }
-                    aria-pressed={selectedSubgroup === sg.subgroup_id}
-                    onClick={() => {
-                      setSelectedSubgroup(sg.subgroup_id);
-                      setSubgroupName(sg.name);
-                      setFeedUrl(sg.rss_url);
-                      setPreview(null);
-                    }}
-                  >
-                    <strong>{sg.name}</strong>
-                    {subgroupProgress(sg) && <small>{subgroupProgress(sg)}</small>}
-                  </button>
-                ))}
-              </div>
-              {subgroups
-                .filter((sg) => sg.subgroup_id === selectedSubgroup)
-                .map((sg) => (
-                  <MikanReleases key={sg.subgroup_id} group={sg} />
-                ))}
-            </div>
-          )}
-          {feedUrl && (
-            <p className="muted subscribe-feed-url">
-              已选订阅：<code>{subgroupName ? `${subgroupName} · ` : ""}{feedUrl}</code>
-            </p>
-          )}
-          {keepingStoredSecret && (
-            <small className="muted">
-              已保存含密钥的订阅地址（留空或保持不变将继续沿用）
-            </small>
-          )}
         </div>
       )}
 
-      {keywordSources[feedType] && (
-        <div className="subscribe-source-box">
+      <div className="subscribe-section">
+        <div className="subscribe-section-head">
+          <h3>订阅源</h3>
+          <div className="segments subscribe-source-tabs" role="group" aria-label="订阅片源模式">
+            {[
+              ...sourceTabs,
+              ...(legacyTabs[firstFeed.type as FeedType]
+                ? [[firstFeed.type, legacyTabs[firstFeed.type as FeedType]] as [FeedType, string]]
+                : []),
+            ].map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                className={feedType === k ? "chosen" : ""}
+                aria-pressed={feedType === k}
+                onClick={() => {
+                  setFeedType(k);
+                  setPreview(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {feedType === "mikan" && (
+          <>
+            <form
+              className="subscribe-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!busy && mikanQuery.trim()) searchAction.run(doMikanSearch);
+              }}
+            >
+              <label className="subscribe-search-field">
+                <Icon name="search" size={16} />
+                <input
+                  aria-label="搜索蜜柑计划番剧"
+                  value={mikanQuery}
+                  onChange={(e) => setMikanQuery(e.target.value)}
+                  placeholder="输入番剧名称"
+                />
+              </label>
+              <button type="submit" disabled={busy || !mikanQuery.trim()}>
+                {searchAction.busy ? "搜索中…" : "搜索蜜柑"}
+              </button>
+            </form>
+            {mikanResults.length > 0 && (
+              <div className="subscribe-pick">
+                <span className="subscribe-pick-label">番剧</span>
+                <div className="mikan-results" role="group" aria-label="蜜柑搜索结果">
+                  {mikanResults.map((item) => (
+                    <button
+                      key={item.mikan_bangumi_id}
+                      type="button"
+                      className={
+                        "mikan-chip" +
+                        (selectedBangumi === item.mikan_bangumi_id ? " chosen" : "")
+                      }
+                      onClick={() =>
+                        searchAction.run(() => loadSubgroups(item.mikan_bangumi_id))
+                      }
+                    >
+                      {item.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {subgroups.length > 0 && (
+              <div className="subscribe-pick mikan-subgroups" role="group" aria-label="选择字幕组">
+                <span className="subscribe-pick-label">字幕组</span>
+                <div className="mikan-subgroup-list">
+                  {subgroups.map((sg) => (
+                    <button
+                      key={sg.subgroup_id}
+                      type="button"
+                      className={
+                        "mikan-subgroup" +
+                        (selectedSubgroup === sg.subgroup_id ? " chosen" : "")
+                      }
+                      aria-pressed={selectedSubgroup === sg.subgroup_id}
+                      onClick={() => {
+                        setSelectedSubgroup(sg.subgroup_id);
+                        setSubgroupName(sg.name);
+                        setFeedUrl(sg.rss_url);
+                        setPreview(null);
+                      }}
+                    >
+                      <strong>{sg.name}</strong>
+                      {subgroupProgress(sg) && <small>{subgroupProgress(sg)}</small>}
+                    </button>
+                  ))}
+                </div>
+                {subgroups
+                  .filter((sg) => sg.subgroup_id === selectedSubgroup)
+                  .map((sg) => (
+                    <MikanReleases key={sg.subgroup_id} group={sg} />
+                  ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {keywordSources[feedType] && (
           <label className="subscribe-field-full">
             {keywordSources[feedType]!.label}
             <input
@@ -483,17 +517,15 @@ export default function SubscribePanel({
               }}
               placeholder="例如：番名，或 字幕组 + 番名"
             />
+            {keywordSources[feedType]!.hint && (
+              <small className="muted">
+                {keywordSources[feedType]!.hint}。可先「试匹配预览」确认命中的字幕组与集号。
+              </small>
+            )}
           </label>
-          {keywordSources[feedType]!.hint && (
-            <small className="muted">
-              {keywordSources[feedType]!.hint}。可先「试匹配预览」确认命中的字幕组与集号。
-            </small>
-          )}
-        </div>
-      )}
+        )}
 
-      {feedType === "custom_rss" && (
-        <div className="subscribe-source-box">
+        {feedType === "custom_rss" && (
           <label className="subscribe-field-full">
             自定义 HTTPS RSS 地址
             <input
@@ -506,163 +538,196 @@ export default function SubscribePanel({
                   : "https://example.com/rss.xml"
               }
             />
+            <small className="muted">
+              {keepingStoredSecret && "已保存含密钥的订阅地址，留空或保持不变将继续沿用。"}
+              仅允许公网 HTTPS（443 端口）地址，不能是内网、回环地址或带账号密码的地址。
+            </small>
           </label>
-          {keepingStoredSecret && (
-            <small className="muted">
-              已保存含密钥的订阅地址（留空或保持不变将继续沿用）
-            </small>
-          )}
-          <small className="muted">
-            出于安全防护，仅允许公网 HTTPS（443 端口）地址，禁止内网、回环地址或内嵌凭据。
-          </small>
+        )}
+
+        {extraFeeds.length > 0 && (
+          <p className="muted subscribe-extra-feeds">
+            当前订阅另含 {extraFeeds.length} 个附加订阅源，保存此处规则时将自动保留。
+          </p>
+        )}
+      </div>
+
+      <details className="subscribe-advanced">
+        <summary>
+          <span className="subscribe-advanced-title">过滤与集号规则</span>
+          <span className="subscribe-advanced-summary">{rulesSummary.join(" · ")}</span>
+        </summary>
+        <div className="subscribe-rule-groups">
+          <fieldset>
+            <legend>筛选</legend>
+            <div className="subscribe-rules-grid">
+              <label>
+                包含正则
+                <input
+                  value={includeRegex}
+                  onChange={(e) => setIncludeRegex(e.target.value)}
+                  placeholder="例如：简日|CHS"
+                />
+              </label>
+              <label>
+                排除正则
+                <input
+                  value={excludeRegex}
+                  onChange={(e) => setExcludeRegex(e.target.value)}
+                  placeholder="例如：繁体|CHT"
+                />
+              </label>
+              <label>
+                分辨率
+                <select
+                  aria-label="分辨率偏好"
+                  value={resolution}
+                  onChange={(e) => setResolution(e.target.value as Resolution)}
+                >
+                  <option value="">不限</option>
+                  <option value="2160p">2160p</option>
+                  <option value="1080p">1080p</option>
+                  <option value="720p">720p</option>
+                </select>
+              </label>
+              <label>
+                限定字幕组
+                <input
+                  value={releaseGroup}
+                  onChange={(e) => setReleaseGroup(e.target.value)}
+                  placeholder="留空接受源内所有字幕组"
+                />
+              </label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>集号</legend>
+            <div className="subscribe-rules-grid">
+              <label>
+                集号偏移
+                <input
+                  type="number"
+                  aria-label="集号偏移"
+                  value={episodeOffset}
+                  onChange={(e) => setEpisodeOffset(Number(e.target.value) || 0)}
+                />
+                {suggestedOffset > 0 && (
+                  <small className="muted">
+                    检测到分割放送，已建议预填 +{suggestedOffset}
+                  </small>
+                )}
+              </label>
+              <label>
+                起始集数
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="起始集数"
+                  value={startEpisode}
+                  onChange={(e) => setStartEpisode(Math.max(1, Number(e.target.value) || 1))}
+                />
+              </label>
+              <label className="subscribe-span-2">
+                字幕形态
+                <select
+                  aria-label="字幕形态声明"
+                  value={subtitleAssumption}
+                  onChange={(e) => setSubtitleAssumption(e.target.value as SubtitleAssumption)}
+                >
+                  <option value="hardsub_zh_hans">
+                    内嵌 / 硬字幕简中（默认，不再另找外挂字幕）
+                  </option>
+                  <option value="hardsub_zh_hant">内嵌 / 硬字幕繁中</option>
+                  <option value="detect">仅自动检测内封 / 外挂字幕轨</option>
+                </select>
+              </label>
+            </div>
+          </fieldset>
+          <fieldset className="subscribe-checks">
+            <legend>跳过与替换</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={skipBatches}
+                onChange={(e) => setSkipBatches(e.target.checked)}
+              />
+              跳过合集与多集范围包
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={skipSpecials}
+                onChange={(e) => setSkipSpecials(e.target.checked)}
+              />
+              跳过小数集与总集篇（如 07.5）
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={allowV2Replace}
+                onChange={(e) => setAllowV2Replace(e.target.checked)}
+              />
+              允许同组同后缀 v2 洗集（需全局开启）
+            </label>
+          </fieldset>
         </div>
-      )}
-
-      {extraFeeds.length > 0 && (
-        <p className="muted">
-          当前订阅另含 {extraFeeds.length} 个附加订阅源，保存此处规则时将自动保留。
-        </p>
-      )}
-
-      <div className="subscribe-rules-grid">
-        <label>
-          包含正则（可选）
-          <input
-            value={includeRegex}
-            onChange={(e) => setIncludeRegex(e.target.value)}
-            placeholder="例如：简日|CHS"
-          />
-        </label>
-        <label>
-          排除正则（可选）
-          <input
-            value={excludeRegex}
-            onChange={(e) => setExcludeRegex(e.target.value)}
-            placeholder="例如：繁体|CHT"
-          />
-        </label>
-        <label>
-          分辨率偏好
-          <select
-            aria-label="分辨率偏好"
-            value={resolution}
-            onChange={(e) => setResolution(e.target.value as Resolution)}
-          >
-            <option value="">不限</option>
-            <option value="2160p">2160p</option>
-            <option value="1080p">1080p</option>
-            <option value="720p">720p</option>
-          </select>
-        </label>
-        <label>
-          限定字幕组（可选）
-          <input
-            value={releaseGroup}
-            onChange={(e) => setReleaseGroup(e.target.value)}
-            placeholder="留空接受源内所有字幕组"
-          />
-        </label>
-        <label>
-          集号偏移
-          <input
-            type="number"
-            aria-label="集号偏移"
-            value={episodeOffset}
-            onChange={(e) => setEpisodeOffset(Number(e.target.value) || 0)}
-          />
-          {suggestedOffset > 0 && (
-            <small className="muted">
-              检测到分割放送，已建议预填 +{suggestedOffset}
-            </small>
-          )}
-        </label>
-        <label>
-          起始集数
-          <input
-            type="number"
-            min={1}
-            aria-label="起始集数"
-            value={startEpisode}
-            onChange={(e) => setStartEpisode(Math.max(1, Number(e.target.value) || 1))}
-          />
-        </label>
-        <label className="subscribe-span-2">
-          字幕形态声明
-          <select
-            aria-label="字幕形态声明"
-            value={subtitleAssumption}
-            onChange={(e) => setSubtitleAssumption(e.target.value as SubtitleAssumption)}
-          >
-            <option value="hardsub_zh_hans">
-              内嵌 / 硬字幕简中（默认，自动满足字幕门控、不额外搜外挂字幕）
-            </option>
-            <option value="hardsub_zh_hant">内嵌 / 硬字幕繁中</option>
-            <option value="detect">仅自动检测内封 / 外挂字幕轨</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="checkrow subscribe-checks">
-        <label>
-          <input
-            type="checkbox"
-            checked={skipBatches}
-            onChange={(e) => setSkipBatches(e.target.checked)}
-          />
-          跳过合集与多集范围包
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={skipSpecials}
-            onChange={(e) => setSkipSpecials(e.target.checked)}
-          />
-          跳过小数集与总集篇（如 07.5）
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={allowV2Replace}
-            onChange={(e) => setAllowV2Replace(e.target.checked)}
-          />
-          允许同组同后缀 v2 洗集（需全局开启）
-        </label>
-      </div>
+      </details>
 
       <Notice tone={errorText ? "error" : "ok"}>{errorText || statusMsg}</Notice>
 
-      <div className="actions subscribe-actions">
-        <button
-          type="button"
-          disabled={busy || !feedReady || (!collectionId && !(selection?.keys?.length))}
-          onClick={() => previewAction.run(doPreview)}
-        >
-          <Icon name="eye" size={15} />
-          {previewAction.busy ? "预览中…" : "试匹配预览"}
-        </button>
-        <button
-          type="button"
-          className="primary"
-          disabled={busy || !feedReady || (!collectionId && !(selection?.keys?.length))}
-          onClick={() => saveAction.run(doSave)}
-        >
-          <Icon name="rss" size={15} />
-          {saveAction.busy
-            ? "保存中…"
-            : mode === "create"
-              ? "开启追番订阅"
-              : "保存追更规则"}
-        </button>
-        {mode === "edit" && collectionId && onDeleted && !confirmDelete && (
+      <div className="subscribe-footer">
+        <div className="subscribe-chosen">
+          {chosenFeed ? (
+            <>
+              <span>
+                <small>{sourceLabel}</small>
+                <b>{chosenFeed}</b>
+              </span>
+              {chosenHint && <code title={chosenHint}>{chosenHint}</code>}
+            </>
+          ) : (
+            <span className="muted">
+              {feedType === "mikan"
+                ? "搜索番剧并选一个字幕组"
+                : feedType === "custom_rss"
+                  ? "填写 RSS 地址"
+                  : "填写检索关键词"}
+            </span>
+          )}
+        </div>
+        <div className="subscribe-actions">
+          {mode === "edit" && collectionId && onDeleted && !confirmDelete && (
+            <button
+              type="button"
+              className="quiet subscribe-remove"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+            >
+              取消订阅
+            </button>
+          )}
           <button
             type="button"
-            className="quiet"
-            disabled={busy}
-            onClick={() => setConfirmDelete(true)}
+            disabled={!canSubmit}
+            onClick={() => previewAction.run(doPreview)}
           >
-            取消订阅
+            <Icon name="eye" size={15} />
+            {previewAction.busy ? "预览中…" : "试匹配预览"}
           </button>
-        )}
+          <button
+            type="button"
+            className="primary"
+            disabled={!canSubmit}
+            onClick={() => saveAction.run(doSave)}
+          >
+            <Icon name="rss" size={15} />
+            {saveAction.busy
+              ? "保存中…"
+              : mode === "create"
+                ? "开启追番订阅"
+                : "保存追更规则"}
+          </button>
+        </div>
       </div>
 
       {confirmDelete && collectionId && onDeleted && (
@@ -693,7 +758,7 @@ export default function SubscribePanel({
       {preview && (
         <div className="subscribe-preview" role="region" aria-label="试匹配预览结果">
           <div className="subscribe-preview-head">
-            <h3>实时回放预览</h3>
+            <h3>试匹配预览</h3>
             <div className="subscribe-preview-stats">
               <Pill tone="ok">命中 {preview.summary?.would_submit || 0}</Pill>
               {(preview.summary?.would_submit_v2 || 0) > 0 && (

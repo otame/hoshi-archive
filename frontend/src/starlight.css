@@ -584,6 +584,14 @@ progress::-webkit-progress-value {
   backdrop-filter: blur(30px) saturate(1.7);
   -webkit-backdrop-filter: blur(30px) saturate(1.7);
 }
+/* 作品页的已入库片源收在季卡片里，是卡片里的一行，不再自成一块 */
+.work-season .work-source-bar {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .collection-progress {
   box-shadow: 0 0 0 0.5px var(--material-line);
   border: 0;
@@ -671,18 +679,6 @@ button.work-result-card:active:not(:disabled) {
     width: 0;
     margin: 0;
     padding: 0;
-  }
-  /* 作品页的「订阅新番追更 / 搜索 BD 发行包」：占满一行，两项按字数分宽，
-     最窄的屏幕上字折行而不是被裁掉。 */
-  .segments.work-source-mode {
-    width: 100%;
-  }
-  .segments.work-source-mode button {
-    flex: 1 1 auto;
-    justify-content: center;
-    padding: 4px 10px;
-    line-height: 1.25;
-    text-align: center;
   }
 }
 /* 触屏上输入框、下拉框的字不小于 16px：iOS Safari 聚焦字号小于 16px 的输入框时会把整页放大，

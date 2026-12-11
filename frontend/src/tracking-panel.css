@@ -3,9 +3,13 @@
 @layer pages {
 
 .subscribe-panel {
-  padding: 20px;
   display: grid;
-  gap: 16px;
+  gap: 18px;
+  padding: 20px 22px;
+}
+.subscribe-panel > .notice,
+.subscribe-panel > .sectionline {
+  margin: 0;
 }
 
 .subscribe-enable-toggle {
@@ -16,25 +20,73 @@
   font-weight: 500;
 }
 
+/* 订阅源：标题和片源切换同一行，下面是搜索、番剧、字幕组 */
+.subscribe-section {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.subscribe-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.subscribe-section-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
 .subscribe-source-tabs {
   flex-wrap: wrap;
 }
-
-.subscribe-source-box {
+.subscribe-search {
+  display: flex;
+  gap: 10px;
+}
+.subscribe-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.subscribe-search-field .icon {
+  position: absolute;
+  left: 14px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.subscribe-search-field input:not([type="checkbox"]):not([type="file"]) {
+  width: 100%;
+  min-height: 42px;
+  padding-left: 40px;
+  font-size: 15px;
+}
+.subscribe-search button {
+  flex: none;
+  min-height: 42px;
+  padding: 0 20px;
+}
+.subscribe-pick {
   display: grid;
-  gap: 12px;
-  padding: 14px 16px;
-  background: var(--raised);
-  border-radius: 12px;
+  gap: 8px;
+  min-width: 0;
 }
-
-.subscribe-source-box .grow {
-  flex: 1 1 240px;
+.subscribe-pick-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
 }
-
 .subscribe-field-full {
   display: grid;
   gap: 6px;
+}
+.subscribe-extra-feeds {
+  margin: 0;
+  font-size: 13px;
 }
 
 .mikan-results {
@@ -45,21 +97,16 @@
 
 .mikan-chip {
   min-height: 32px;
-  padding: 0 12px;
-  font-size: 13px;
+  padding: 0 14px;
+  font-size: 13.5px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--raised);
 }
 
 .mikan-chip.chosen {
   background: var(--sel-bg);
   color: var(--sel-ink);
   font-weight: 600;
-}
-
-.mikan-subgroups {
-  display: grid;
-  gap: 8px;
 }
 
 .mikan-subgroup-list {
@@ -74,9 +121,9 @@
   gap: 3px;
   justify-items: start;
   text-align: left;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--surface);
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--raised);
   min-height: 0;
 }
 
@@ -109,37 +156,142 @@
   background: var(--press);
 }
 
-.subscribe-feed-url {
-  font-size: 12.5px;
-  overflow-wrap: anywhere;
+/* 过滤与集号规则：默认收起，标题旁一行字写着当前生效的规则 */
+.subscribe-advanced {
+  padding-top: 16px;
+  border-top: 0.5px solid var(--group-line);
 }
-
+.subscribe-advanced > summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  cursor: pointer;
+}
+.subscribe-advanced > summary::before {
+  align-self: center;
+}
+.subscribe-advanced-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.subscribe-advanced-summary {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.subscribe-advanced[open] > summary {
+  margin-bottom: 18px;
+}
+.subscribe-rule-groups {
+  display: grid;
+  gap: 20px;
+}
+.subscribe-rule-groups fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.subscribe-rule-groups legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
 .subscribe-rules-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
   gap: 12px 16px;
 }
-
 .subscribe-rules-grid label {
   display: grid;
-  /* 单列限宽：下拉框按最长的选项定宽，不限的话「字幕形态声明」在手机上会撑出面板 */
+  /* 单列限宽：下拉框按最长的选项定宽，不限的话「字幕形态」在手机上会撑出面板 */
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   align-content: start;
+  font-size: 13.5px;
+  color: var(--body);
 }
-
 .subscribe-span-2 {
   grid-column: 1 / -1;
+  max-width: 520px;
+}
+fieldset.subscribe-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+fieldset.subscribe-checks legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 0;
+}
+.subscribe-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.subscribe-checks {
-  gap: 10px 18px;
+/* 底部：左边是选好的订阅源，右边是试匹配和开启订阅 */
+.subscribe-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding-top: 16px;
+  border-top: 0.5px solid var(--group-line);
 }
-
+.subscribe-chosen {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.subscribe-chosen > span {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.subscribe-chosen small {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.subscribe-chosen b {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.subscribe-chosen code {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  background: none;
+}
 .subscribe-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+}
+.subscribe-actions button {
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 18px;
+}
+button.subscribe-remove {
+  color: var(--danger);
 }
 
 .subscribe-delete-confirm {
@@ -153,8 +305,13 @@
 .subscribe-preview {
   display: grid;
   gap: 12px;
-  padding-top: 14px;
+  padding-top: 16px;
   border-top: 0.5px solid var(--group-line);
+}
+.subscribe-preview-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .subscribe-preview-head {
@@ -214,21 +371,29 @@
 
 @media (max-width: 640px) {
   .subscribe-panel {
-    padding: 14px;
+    gap: 16px;
+    padding: 16px 14px;
   }
-  .subscribe-rules-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .subscribe-search button {
+    padding: 0 14px;
+  }
+  .subscribe-actions {
+    flex: 1 1 100%;
+  }
+  .subscribe-actions button {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }
 
 /* ---- 字幕组最近发布 ---- */
 .mikan-releases {
   display: grid;
-  gap: 10px;
+  gap: 8px;
   margin-top: 4px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--surface);
+  padding: 14px 16px 10px;
+  border-radius: 14px;
+  background: var(--raised);
 }
 .mikan-releases header {
   display: flex;
@@ -268,17 +433,15 @@
 }
 .mikan-release-list {
   display: grid;
-  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .mikan-release-list li {
   display: grid;
-  gap: 3px;
-  padding: 9px 12px;
-  border-radius: 9px;
-  background: var(--raised);
+  gap: 2px;
+  padding: 9px 0;
+  border-top: 0.5px solid var(--group-line);
 }
 .mikan-release-title {
   font-size: 13px;

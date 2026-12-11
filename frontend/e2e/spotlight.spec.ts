@@ -145,7 +145,8 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     expect((await banner.boundingBox())!.y).toBeLessThanOrEqual(1);
     await expect(banner.locator(".spot-facts")).toContainText("TMDB " + KLK);
 
-    await banner.hover();
+    // 「标题样式」和核对匹配等次要操作一起收在主视觉角落的「更多」菜单里。
+    await banner.getByLabel("更多操作").click();
     await banner.getByRole("button", { name: "标题样式" }).click();
     const dialog = page.getByRole("dialog", { name: "标题样式" });
     await expect(dialog.getByRole("button", { name: "自动选择", exact: true })).toHaveAttribute(
@@ -208,7 +209,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(banner.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
     await expect(banner.locator("h1 img")).toHaveCount(0);
     await expect(banner.locator(".spot-poster")).toBeVisible();
-    await banner.hover();
+    await banner.getByLabel("更多操作").click();
     await expect(banner.getByRole("button", { name: "标题样式" })).toBeVisible();
   });
 

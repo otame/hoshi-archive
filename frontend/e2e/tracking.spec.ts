@@ -7,11 +7,11 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
   await page.goto("/#/work/tmdb/tv/900022");
   await expect(page.getByRole("heading", { name: "潮汐电台" })).toBeVisible();
 
-  // 当季在播作品默认处于「订阅新番追更（RSS）」模式
+  // 当季在播作品默认选中「订阅追更」，并标着推荐
   const modeGroup = page.getByRole("group", { name: "获取方式" });
-  await expect(
-    modeGroup.getByRole("button", { name: "订阅新番追更（RSS）" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  const follow = modeGroup.getByRole("button", { name: /^订阅追更/ });
+  await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await expect(follow).toContainText("推荐");
 
   // 搜索离线 Mikan 字幕组并点击实时回放预览
   await page.getByRole("button", { name: "搜索蜜柑" }).click();
