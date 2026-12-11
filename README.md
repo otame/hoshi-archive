@@ -49,7 +49,7 @@
 
 ## 快速开始
 
-需要 Docker、Docker Compose 和 [Git LFS](https://git-lfs.com)（内置的 Bangumi 索引和海报缩略图用 Git LFS 存储）。
+需要 Docker、Docker Compose 和 [Git LFS](https://git-lfs.com)（内置的 Bangumi 索引用 Git LFS 存储）。
 
 ```sh
 git lfs install
@@ -356,11 +356,10 @@ python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second
 <details>
 <summary><b>更新内置的 Bangumi 数据</b></summary>
 
-从 Bangumi 官方公开归档下载全量 ZIP，核对 SHA-256 后执行下面两条命令，其中 `--updated` 填该归档的 `created_at`：
+从 Bangumi 官方公开归档下载全量 ZIP，核对 SHA-256 后执行下面的命令，其中 `--updated` 填该归档的 `created_at`：
 
 ```sh
 python -m scripts.build_bangumi_index archive.zip --updated 2026-11-17T21:04:20Z
-python -m scripts.prepare_wall_thumbnails
 ```
 </details>
 
@@ -374,6 +373,6 @@ python -m scripts.prepare_wall_thumbnails
 - [TMDB](https://www.themoviedb.org) 与 [TheTVDB](https://thetvdb.com)：提供作品元数据
 - [qBittorrent](https://www.qbittorrent.org)、[Plex](https://www.plex.tv)、[Prowlarr](https://prowlarr.com)、[FFmpeg](https://ffmpeg.org)
 
-登录页背景是一面由随应用打包的老动画缩略图组成的海报墙（首播在 2012 年及以前的 Bangumi 公开条目）。在线封面和第三方元数据的署名见应用内的「数据来源」页面。
+登录页背景是一面由当季新番封面组成的海报墙，封面在浏览时从 Bangumi 加载。在线封面和第三方元数据的署名见应用内的「数据来源」页面。
 
 <div align="center"><sub>如果它帮你省下了整理片库的时间，欢迎点一个 ⭐</sub></div>

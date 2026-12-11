@@ -19,7 +19,6 @@ function useWallpaper() {
   const [options, setOptions] = useState<Wallpaper[]>([]);
   const [index, setIndex] = useState(0);
   const [failed, setFailed] = useState<number[]>([]);
-  const [wall, setWall] = useState<Wallpaper[]>([]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/auth/wallpapers", {
@@ -27,8 +26,7 @@ function useWallpaper() {
       signal: controller.signal,
     })
       .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then(({ items, wall }: { items: Wallpaper[]; wall?: Wallpaper[] }) => {
-        if (!controller.signal.aborted && Array.isArray(wall)) setWall(wall);
+      .then(({ items }: { items: Wallpaper[] }) => {
         if (controller.signal.aborted || !Array.isArray(items)) return;
         let last = "";
         try {
@@ -50,8 +48,7 @@ function useWallpaper() {
     : undefined;
   return {
     current,
-    // 海报墙优先用老动画封面，取不到时退回当季封面。
-    posters: wall.length ? wall : available,
+    posters: available,
     canSwitch: available.length > 1,
     next: () => setIndex((n) => n + 1),
     skip: () => {

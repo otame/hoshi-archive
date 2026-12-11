@@ -18,7 +18,6 @@ from ..settings import known_media_roots
 from . import archive as bundled
 from . import fixtures, metadata
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
-from .cover_cache import wall_poster
 
 _active = {}
 _state_lock = threading.Lock()
@@ -1587,10 +1586,10 @@ def _sort_key(sort):
     return key
 
 
-def _visible(ns, page_cards):
+def _visible(page_cards):
     return [
         {k: v for k, v in card.items() if k in _CARD_FIELDS}
-        | {"poster": wall_poster(card) if ns == "live" else card.get("poster")}
+        | {"poster": card.get("poster")}
         for card in page_cards
     ]
 
@@ -1910,7 +1909,7 @@ def listed(
     next_cursor = None
     if not snap.preview and page_cards and index + len(page_cards) < len(filtered):
         next_cursor = _encode_cursor(signature, key(page_cards[-1]))
-    visible = _visible(ns, page_cards)
+    visible = _visible(page_cards)
     return dict(
         items=[] if snap.preview else visible,
         preview_items=visible if snap.preview else [],
@@ -2151,7 +2150,7 @@ def airing(
     page_number = min(page, max(1, total_pages))
     index = (page_number - 1) * limit
     return dict(
-        items=_visible(ns, filtered[index : index + limit]),
+        items=_visible(filtered[index : index + limit]),
         preview_items=[],
         complete=True,
         page=page_number,

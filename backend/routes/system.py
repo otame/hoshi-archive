@@ -28,13 +28,12 @@ def healthy(components):
 
 @router.get("/api/auth/wallpapers")
 def login_wallpapers(request: Request):
-    from ..catalog.wallpaper import classic_wall, wallpaper_choices
+    from ..catalog.wallpaper import wallpaper_choices
 
     return {
         "items": wallpaper_choices(
             request.app.state.library.folder, request.app.state.mode
         ),
-        "wall": classic_wall(),
     }
 
 
