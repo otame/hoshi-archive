@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("日志与片单的任务记录显示同一条中文重新检查动作", async ({
   page,

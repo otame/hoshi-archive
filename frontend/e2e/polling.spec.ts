@@ -1,4 +1,4 @@
-import { expect, Page, test } from "@playwright/test";
+import { expect, Page, test } from "./fixtures";
 
 // 模拟标签页切到后台 / 切回前台：改写 document.hidden 与 visibilityState，再发 visibilitychange。
 async function setHidden(page: Page, hidden: boolean) {

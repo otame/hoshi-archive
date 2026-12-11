@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("自动更新计划可保存，点击立即更新会发布并保留结果", async ({ page }) => {
   await page.goto("/#/settings");

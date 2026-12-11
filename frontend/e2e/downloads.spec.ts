@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures";
 
 test("进行中的片单显示字节进度且支持暂停、继续和确认删除", async ({
   page,

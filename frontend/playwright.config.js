@@ -1,24 +1,15 @@
 import { defineConfig } from "@playwright/test";
 import { existsSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-const root = fileURLToPath(new URL("../", import.meta.url));
-const python = path.join(
-  root,
-  ".venv",
-  process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
-);
-const port = process.env.ANIMEBD_E2E_PORT || "18879";
-const showcasePort = String(Number(port) + 1);
-process.env.ANIMEBD_E2E_SHOWCASE = "http://127.0.0.1:" + showcasePort;
 const chrome = "C:/Program Files/Google/Chrome/Application/chrome.exe";
 export default defineConfig({
   testDir: "./e2e",
-  workers: 1,
+  // 每个用例文件有自己的演示后端（见 e2e/fixtures.ts），文件之间可以并行；文件内仍按顺序跑。
+  // CI 运行器是 4 核，本地默认取一半核数；--workers 可覆盖。
+  workers: process.env.CI ? 4 : undefined,
   timeout: 90000,
   expect: { timeout: 20000 },
   use: {
-    baseURL: "http://127.0.0.1:" + port,
+    // baseURL 由 e2e/fixtures.ts 按 worker 和用例文件给出，这里不要再设。
     viewport: { width: 1440, height: 960 },
     launchOptions: {
       executablePath:
@@ -26,19 +17,4 @@ export default defineConfig({
     },
     trace: "retain-on-failure",
   },
-  // 主服务跑虚构的测试条目；另起一个服务跑人们在演示模式里看到的 TRIGGER 作品。
-  webServer: [
-    { pack: "fixtures", at: port },
-    { pack: "showcase", at: showcasePort },
-  ].map(({ pack, at }) => ({
-    cwd: root,
-    command:
-      '"' +
-      (existsSync(python) ? python : "python") +
-      '" -m scripts.e2e_server',
-    env: { ...process.env, ANIMEBD_E2E_PORT: at, ANIMEBD_E2E_PACK: pack },
-    url: "http://127.0.0.1:" + at + "/api/health",
-    reuseExistingServer: false,
-    timeout: 45000,
-  })),
 });

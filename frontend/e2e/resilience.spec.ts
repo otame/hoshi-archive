@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "./fixtures";
 
 const work = { provider: "tmdb", kind: "tv", source_id: "900001" };
 const keys = Array.from(

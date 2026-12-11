@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures";
 
 test("同一行海报、标题区和评分对齐，切回年份复用已读页面", async ({ page }) => {
   const requests: string[] = [];

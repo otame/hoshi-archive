@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("目录设置说明入库后的清理方式，移除保种写入选项", async ({ page }) => {
   await page.goto("/#/settings");

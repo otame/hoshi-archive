@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./fixtures";
 
 test("论坛冷却时可用片名站外检索并读取公开原帖", async ({ page, request }) => {
   const collection = await (await request.post("/api/collections", {
