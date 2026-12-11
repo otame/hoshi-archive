@@ -230,8 +230,12 @@ test("当季在播：海报墙一键切换、按放送星期筛选，直达链�
   const index = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"].indexOf(label) + 1;
   await days.getByRole("button", { name: new RegExp("^" + label) }).click();
   await expect.poll(() => airing.at(-1)).toContain("weekday=" + index);
-  await expect(meta.first()).toHaveText(new RegExp("^" + label));
-  for (const text of await meta.allInnerTexts()) expect(text.startsWith(label)).toBe(true);
+  // 新的一页回来之前上一屏还留着（变暗）。标签取自第一张卡，旧列表的第一张本来就是这一天，
+  // 所以要等整屏都换成筛选后的结果再逐张核对，不然会读到还没换下的旧列表。
+  await expect(page.locator(".wall-posters")).not.toHaveClass(/is-paging/);
+  await expect
+    .poll(async () => (await meta.allInnerTexts()).every((text) => text.startsWith(label)))
+    .toBe(true);
 
   // 在播视图没有年份 / 季度；重新加载后仍停在当季在播。
   await page.getByRole("button", { name: /^筛选条件/ }).click();
