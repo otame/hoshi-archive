@@ -69,7 +69,7 @@ jobs:
             echo "::error file=backend/__init__.py::标签 ${GITHUB_REF_NAME} 与应用版本 ${app:-（读不到）} 不一致：先改 backend/__init__.py 和 frontend/package.json 的版本号再打标签"
             exit 1
           fi
-      # 套件里带着 Bangumi 索引和海报，必须是 LFS 拉下来的真实文件。
+      # 套件里带着 Bangumi 索引，必须是 LFS 拉下来的真实文件。
       - uses: ./.github/actions/lfs-pull
       - uses: actions/setup-node@v7
         with:

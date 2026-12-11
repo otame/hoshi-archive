@@ -5,9 +5,8 @@ from pathlib import PurePosixPath
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.catalog import archive
+from backend.catalog import fixtures
 from backend.catalog.common import db_at
-from backend.catalog.wallpaper import CLASSIC_UNTIL
 from backend.directory_probe import ephemeral_mount, probe_directory
 
 
@@ -20,16 +19,13 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
         assert all(option["image"].startswith("/art/cover-") for option in choices)
         assert client.get("/api/settings").status_code == 401
 
-        # 登录页海报墙：只用随应用打包的老动画缩略图，每次随机、互不重复。
-        wall = client.get("/api/auth/wallpapers").json()["wall"]
-        assert 12 <= len(wall) <= 28
-        assert len({w["id"] for w in wall}) == len(wall)
-        assert all(set(w) == {"id", "title", "image"} for w in wall)
-        assert all(w["image"] == f"/art/bangumi/{w['id']}.jpg" for w in wall)
-        assert all(
-            int(archive.subject(w["id"])["date"][:4]) <= CLASSIC_UNTIL
-            for w in wall
-        )
+    # 默认的 TRIGGER 演示片库没有本地封面，登录页用它在 TMDB 图片 CDN 上的海报。
+    monkeypatch.setattr(fixtures, "PACK", "showcase")
+    with TestClient(create_app(tmp_path / "showcase", "demo", start_worker=False)) as client:
+        choices = client.get("/api/auth/wallpapers").json()["items"]
+        assert len(choices) >= 2
+        assert all(option["image"].startswith("https://image.tmdb.org/") for option in choices)
+    monkeypatch.setattr(fixtures, "PACK", "fixtures")
 
     year = date.today().year
     cards = [
@@ -55,9 +51,17 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
                 "INSERT INTO years VALUES(?,?,?,?,?)",
                 ("live", year, "regions1-example", 0, json.dumps(cards)),
             )
-        assert [
-            w["id"] for w in client.get("/api/auth/wallpapers").json()["items"]
-        ] == [802001]
+        # 登录页只用 Bangumi 公开图床上的当季封面，原样给出地址，不换成本地图片。
+        reply = client.get("/api/auth/wallpapers").json()
+        assert reply == {
+            "items": [
+                {
+                    "id": 802001,
+                    "title": "Sample",
+                    "image": "https://lain.bgm.tv/pic/cover/test.jpg",
+                }
+            ]
+        }
 
 
 def test_directory_probe_distinguishes_missing_path_from_file(tmp_path):
