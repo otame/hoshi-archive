@@ -79,6 +79,37 @@ CATEGORIES = {
 }
 
 
+# 出错类动作：日志页标成「待处理」，问题恢复后不再标（记录本身照样保留）
+ERRORS = {
+    "issue",
+    "worker_error",
+    "plex_error",
+    "plex_scan_error",
+    "catalog_error",
+    "subtitle_error",
+    "tracking_error",
+    "bangumi_error",
+}
+
+# 不属于某张片单的出错：之后出现对应的成功记录就算恢复了
+RECOVERED_BY = {
+    "plex_error": ("plex_sync",),
+    "plex_scan_error": ("plex_scan",),
+    "catalog_error": ("catalog_sync",),
+    "bangumi_error": ("bangumi_sync",),
+}
+
+# 找字幕包出错：同一张片单之后生成了预览、确认或选定了字幕，就算恢复了
+SUBTITLE_RECOVERY = (
+    "subtitle_preview",
+    "subtitle_confirm",
+    "subtitle",
+    "hard_sub",
+    "waive",
+    "local_subtitles",
+)
+
+
 def category(action):
     return next((name for name, actions in CATEGORIES.items() if action in actions), "system")
 
@@ -133,7 +164,87 @@ def description(row):
     return {"label": LABELS.get(action, "片库活动"), "message": detail}
 
 
-def event(row):
+def _marks(values):
+    return ",".join("?" * len(values))
+
+
+def _has_issues(report):
+    try:
+        return bool((json.loads(report or "{}") or {}).get("issues"))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _still_open(row, latest, collections, subscriptions, subtitled):
+    action, seq = row["action"], row["seq"]
+    if action in RECOVERED_BY:
+        return all(latest.get(done, 0) < seq for done in RECOVERED_BY[action])
+    if not row["collection_id"]:
+        return True
+    c = collections.get(row["collection_id"])
+    # 片单删了或停止跟踪了，它的问题也就不用再处理
+    if not c or c["state"] == "deleted" or c["cancelled"]:
+        return False
+    if action == "subtitle_error":
+        return subtitled.get(c["id"], 0) < seq
+    if action == "tracking_error":
+        sub = subscriptions.get(c["id"])
+        return bool(sub and sub["enabled"] and (sub["status"] == "error" or sub["last_error"]))
+    if action == "worker_error":
+        return bool(c["failure"])
+    return _has_issues(c["report"])
+
+
+def unresolved(store, rows):
+    """这一页里仍待处理的出错记录（seq）：看之后有没有成功记录，以及片单和订阅现在的状态。"""
+    errors = [r for r in rows if r["action"] in ERRORS]
+    if not errors:
+        return set()
+    # 只需看比本页最早一条出错更晚的记录，按主键范围读，不扫整张表
+    since = min(r["seq"] for r in errors)
+    done = tuple(sorted({a for actions in RECOVERED_BY.values() for a in actions}))
+    latest = {
+        r["action"]: r["seq"]
+        for r in store.all(
+            "SELECT action, MAX(seq) AS seq FROM audit "
+            f"WHERE seq > ? AND action IN ({_marks(done)}) GROUP BY action",
+            (since, *done),
+        )
+    }
+    cids = tuple(sorted({r["collection_id"] for r in errors if r["collection_id"]}))
+    collections, subscriptions, subtitled = {}, {}, {}
+    if cids:
+        marks = _marks(cids)
+        collections = {
+            r["id"]: r
+            for r in store.all(
+                f"SELECT id,state,cancelled,failure,report FROM collections WHERE id IN ({marks})",
+                cids,
+            )
+        }
+        subscriptions = {
+            r["collection_id"]: r
+            for r in store.all(
+                "SELECT collection_id,enabled,status,last_error FROM subscriptions "
+                f"WHERE collection_id IN ({marks})",
+                cids,
+            )
+        }
+        subtitled = {
+            r["collection_id"]: r["seq"]
+            for r in store.all(
+                "SELECT collection_id, MAX(seq) AS seq FROM audit WHERE seq > ? "
+                f"AND collection_id IN ({marks}) AND action IN ({_marks(SUBTITLE_RECOVERY)}) "
+                "GROUP BY collection_id",
+                (since, *cids, *SUBTITLE_RECOVERY),
+            )
+        }
+    return {
+        r["seq"] for r in errors if _still_open(r, latest, collections, subscriptions, subtitled)
+    }
+
+
+def event(row, open_errors=frozenset()):
     text = description(row)
     return {
         "id": row["seq"],
@@ -143,17 +254,7 @@ def event(row):
         "detail": text["message"],
         "title": row["title"],
         "collection_id": row["collection_id"] if row["state"] != "deleted" else None,
-        "attention": row["action"]
-        in {
-            "issue",
-            "worker_error",
-            "plex_error",
-            "plex_scan_error",
-            "catalog_error",
-            "subtitle_error",
-            "tracking_error",
-            "bangumi_error",
-        },
+        "attention": row["seq"] in open_errors,
     }
 
 
@@ -172,8 +273,10 @@ def activity(
         + "ORDER BY a.seq DESC LIMIT ?",
         ((before,) if before is not None else ()) + (limit + 1,),
     )
+    page = rows[:limit]
+    open_errors = unresolved(store, page)
     return {
-        "items": [event(r) for r in rows[:limit]],
+        "items": [event(r, open_errors) for r in page],
         "next_before": rows[limit - 1]["seq"] if len(rows) > limit else None,
     }
 
