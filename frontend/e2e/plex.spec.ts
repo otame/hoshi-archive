@@ -149,7 +149,9 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
         payload: JSON.stringify({ event: "media.scrobble", Metadata: { ratingKey, ...extra } }),
       },
     });
-    expect((await request.post(first.replace(/.$/, "_"), event("108"))).status()).toBe(404);
+    // 把密钥末位换成另一个字符；密钥是随机的，末位本来就可能是 "_"。
+    const wrong = first.replace(/.$/, (last) => (last === "_" ? "-" : "_"));
+    expect((await request.post(wrong, event("108"))).status()).toBe(404);
     // 通知里谎称第 9 集也看完了，不会被采信。
     expect((await request.post(first, event("108", { viewCount: 5 }))).ok()).toBeTruthy();
     expect((await request.post(first, event("109", { viewCount: 5 }))).ok()).toBeTruthy();

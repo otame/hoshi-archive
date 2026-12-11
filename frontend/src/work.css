@@ -322,30 +322,273 @@ button.work-result-card:hover .result-cover img {
 .work-choice > .notice:first-child {
   margin-top: 0;
 }
+/* ---- 作品页：季（含入库选项）→ 获取方式 → 设置面板 ---- */
+.work-plan {
+  gap: 14px;
+}
+.work-season {
+  display: grid;
+  padding: 8px 10px 8px 18px;
+}
+.work-season > .notice {
+  margin: 6px 0;
+}
 .season-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px 16px;
+  gap: 8px 18px;
+  min-height: 52px;
 }
-.season-line label {
+.season-pick {
   display: flex;
   align-items: center;
   gap: 10px;
+  font-size: 13.5px;
+  color: var(--muted);
 }
-.season-line select {
-  min-width: 180px;
+.season-pick select {
+  min-width: 190px;
   max-width: 100%;
-  min-height: 42px;
+  min-height: 40px;
   font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
 }
-.season-line > span {
+.season-movie {
+  font-size: 15px;
+  font-weight: 600;
+}
+.season-facts {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.season-facts > span + span::before {
+  content: "·";
+  margin: 0 8px;
+}
+.season-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+button.season-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 10px 0 13px;
+  font-size: 13.5px;
+  color: var(--body);
+  background: transparent;
+}
+button.season-toggle:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--hover);
+}
+button.season-toggle[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--raised);
+}
+button.season-toggle .icon {
+  opacity: 0.6;
+  transition: transform 0.2s;
+}
+button.season-toggle[aria-expanded="true"] .icon {
+  transform: rotate(180deg);
+}
+.season-toggle-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font: 600 11px/1 var(--font-num);
+  font-style: normal;
+  color: var(--sel-ink);
+  background: var(--sel-bg);
+  border-radius: 999px;
+}
+/* 季卡片里展开的各块：分集、入库选项、重叠提示、已入库片源，彼此之间一道发丝线 */
+.work-season > .season-episodes,
+.work-season > .season-policy,
+.work-season > .season-overlap,
+.work-season > .work-source-bar {
+  margin: 0 0 8px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--group-line);
+}
+.season-policy {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.season-policy label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+.season-policy label:hover {
+  background: var(--press);
+}
+.season-policy input {
+  flex: none;
+  margin-top: 3px;
+}
+.season-policy span {
+  display: grid;
+  gap: 1px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.season-policy small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.season-overlap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-bottom: 4px;
+  font-size: 13.5px;
+  color: var(--warn);
+}
+.season-overlap > span {
   color: var(--body);
 }
-.work-details {
+.season-overlap a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+}
+.season-overlap a:hover {
+  text-decoration: underline;
+}
+.work-season > .work-source-bar {
+  padding-right: 0;
+  padding-bottom: 0;
+  padding-left: 0;
+}
+
+/* 获取方式：两张可选的卡片，选中的一张描黑边、图标反白 */
+.work-method {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+button.work-method-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  min-height: 78px;
+  padding: 14px 44px 14px 16px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--material);
+  border-radius: 16px;
+  box-shadow: 0 0 0 0.5px var(--material-line);
+  backdrop-filter: blur(30px) saturate(1.7);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+  transition:
+    background-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.25s var(--spring);
+}
+button.work-method-card:hover:not(:disabled) {
+  background: var(--surface-strong);
+}
+button.work-method-card.chosen,
+button.work-method-card.chosen:hover:not(:disabled) {
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1.5px var(--sel-bg),
+    var(--card-shadow);
+}
+.work-method-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  color: var(--body);
+  background: var(--raised);
+  border-radius: 12px;
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+.work-method-card.chosen .work-method-icon {
+  color: var(--sel-ink);
+  background: var(--sel-bg);
+}
+.work-method-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.work-method-copy b {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  margin-top: 14px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.work-method-copy em {
+  padding: 1px 7px;
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raised);
+  border-radius: 999px;
+}
+.work-method-copy small {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.work-method-check {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: -10px;
+  color: var(--sel-ink);
+  background: var(--sel-bg);
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 0.2s,
+    transform 0.3s var(--spring);
+}
+.work-method-check .icon {
+  stroke-width: 2.6;
+}
+.work-method-card.chosen .work-method-check {
+  opacity: 1;
+  transform: none;
 }
 .season-episodes {
   display: grid;
@@ -421,6 +664,45 @@ button.work-result-card:hover .result-cover img {
   }
   .work-choice {
     padding: 12px;
+  }
+  .work-season {
+    padding: 6px 12px;
+  }
+  .season-pick {
+    flex: 1 1 100%;
+  }
+  .season-pick select {
+    flex: 1;
+    min-width: 0;
+  }
+  .season-toggles {
+    margin-left: -10px;
+  }
+  .work-method {
+    gap: 8px;
+  }
+  button.work-method-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    min-height: 0;
+    padding: 12px 14px;
+  }
+  .work-method-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+  .work-method-copy b {
+    font-size: 15px;
+  }
+  .work-method-copy small {
+    font-size: 12.5px;
+  }
+  .work-method-check {
+    top: 14px;
+    right: 12px;
+    margin-top: 0;
   }
   .match {
     flex-direction: column;

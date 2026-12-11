@@ -24,6 +24,8 @@ import SubscribePanel from "./SubscribePanel";
 import { invalidateWallPages } from "./Wall";
 import {
   DetailPlaceholder,
+  MenuItem,
+  MenuLabel,
   prefetchArtwork,
   useReveal,
   useWorkArt,
@@ -508,6 +510,8 @@ function SeasonSourcePage({
     [text, setText] = useState(false);
   const action = useAction();
   const [remembered, setRemembered] = useState("");
+  const [showEpisodes, setShowEpisodes] = useState(false);
+  const [showPolicy, setShowPolicy] = useState(false);
   const [loadTick, setLoadTick] = useState(0);
   const paths = workPaths(provider, kind, id, order, subject);
   const { data, error } = useLoad(paths.episodes, loadTick, true);
@@ -639,6 +643,62 @@ function SeasonSourcePage({
     kind === "movie" ? "电影" : "剧集",
     provider.toUpperCase() + " " + id,
   ].filter(Boolean) as string[];
+  const orders: string[] = data?.orders || ["aired"];
+  const rememberScope = () =>
+    action.run(async () => {
+      await api("/discovery/" + subject + "/matches", "PUT", {
+        provider,
+        kind,
+        source_id: id,
+        order,
+        keys,
+        action: "confirm",
+      });
+      setRemembered("已把所选整季记为这部动画的本番对应范围");
+      invalidateWallPages();
+      window.dispatchEvent(new Event("hoshi:tracking-changed"));
+      setLoadTick((n) => n + 1);
+    });
+  // 次要操作（核对匹配、记录对应范围、集序）都收进主视觉角落的「更多」菜单。
+  const menu = (
+    <>
+      {activeSubjectId && (
+        <MenuItem
+          icon="link"
+          href={"#/subjects/" + activeSubjectId + "?review=1"}
+          hint={subject ? "换一个对应作品，或排除错误候选" : "查看这部作品对应的 Bangumi 条目"}
+        >
+          {subject ? "核对作品匹配" : "对应海报条目"}
+        </MenuItem>
+      )}
+      {subject && kind === "tv" && (
+        <MenuItem
+          icon="calendar"
+          disabled={action.busy || !keys.length}
+          hint="以后从海报墙进来时默认选中这一季"
+          onClick={rememberScope}
+        >
+          将所选整季记为本番对应范围
+        </MenuItem>
+      )}
+      {kind === "tv" && work && (
+        <>
+          <MenuLabel>
+            集序
+            <small>
+              Plex 里请选 {provider === "tmdb" ? "The Movie Database" : "TheTVDB"}（
+              {order.toUpperCase()}）
+            </small>
+          </MenuLabel>
+          {orders.map((o) => (
+            <MenuItem key={o} pressed={o === order} onClick={() => setOrder(o)}>
+              {o === "dvd" ? "DVD 集序" : "播出集序（Aired）"}
+            </MenuItem>
+          ))}
+        </>
+      )}
+    </>
+  );
   const banner = (
     <WorkBanner
       back={
@@ -655,208 +715,217 @@ function SeasonSourcePage({
       posterFallback={work?.poster_fallback}
       facts={work ? facts : []}
       overview={work?.overview}
-      actions={
-        activeSubjectId ? (
-          <a className="spot-quiet" href={"#/subjects/" + activeSubjectId + "?review=1"}>
-            {subject ? "核对作品匹配" : "对应海报条目"}
-            <Icon name="right" />
-          </a>
-        ) : null
-      }
+      menu={menu}
     />
   );
   if (!shown) return <DetailPlaceholder banner={banner} />;
+  const dates = season
+    .map((t) => String(t.date || ""))
+    .filter(Boolean)
+    .sort();
+  const airRange =
+    dates.length === 0
+      ? ""
+      : dates[0] === dates[dates.length - 1]
+        ? dates[0]
+        : dates[0] + " – " + dates[dates.length - 1];
+  const policyCount = [preview, strict, text].filter(Boolean).length;
+  const recommended: "rss" | "bd" = isRecentOrAiring ? "rss" : "bd";
+  const methods = [
+    {
+      key: "rss" as const,
+      icon: "rss" as const,
+      title: "订阅追更",
+      note: "跟随播出，新一集发布后自动下载入库",
+    },
+    {
+      key: "bd" as const,
+      icon: "box" as const,
+      title: "BD 整季",
+      note: "搜索 BD 发行包，整季一次下载",
+    },
+  ];
   return (
     <>
       {banner}
-      <section className="work-setup" aria-label="选季与片源">
-        {activeSubjectId && (
-          <SourceTierControl
-            subjectId={activeSubjectId}
-            initial={activeLibraryState}
-            isMovie={kind === "movie"}
-            scopeLabel={activeScopeLabel}
-            scopeMismatch={subject ? scopeMismatch : false}
-          />
-        )}
-        <div className="work-choice">
+      <section className="work-setup work-plan" aria-label="选季与片源">
+        <div className="work-choice work-season">
           <Notice tone={error || action.message ? "error" : "info"}>
             {error || action.message || data?.mapping_notice}
           </Notice>
+          <Notice tone="ok">{remembered}</Notice>
           {work && (
             <>
-              {kind === "movie" ? (
-                <p>电影正片</p>
-              ) : (
-                <div className="season-line">
-                  <label>
-                    下载季
-                    <select
-                      aria-label="下载季"
-                      value={picked}
-                      onChange={(e) => setChosen(e.target.value)}
-                    >
-                      <option value="" disabled>
-                        请选择一季
-                      </option>
-                      {partial && (
-                        <option value="mapped">
-                          本番完整播出季 · {verified[0]}–
-                          {verified[verified.length - 1]}
-                        </option>
-                      )}
-                      {seasons.map((s) => (
-                        <option value={s} key={s}>
-                          {s ? "第 " + s + " 季" : "特别篇"} ·{" "}
-                          {forSeason(s).length} 集
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <span>
-                    {keys.length
-                      ? "整季 " + keys.length + " 集"
-                      : "请选择要搜索的整季"}
-                  </span>
-                </div>
-              )}
-              <Notice tone="error">{scopes.error}</Notice>
-              {overlaps.length > 0 && (
-                <div className="notice notice-warn">
-                  <b>与已有片单重叠</b>
-                  {overlaps.map((s) => (
-                    <p key={s.id}>
-                      {span(keys.filter((k) => s.keys.includes(k)))}{" "}
-                      <a href={"#/collections/" + s.id}>查看已有片单</a>
-                    </p>
-                  ))}
-                </div>
-              )}
-              <div className="work-details">
-                {season.length > 1 && (
-                  <details>
-                    <summary>查看各集标题与首播日期</summary>
-                    <ol className="season-episodes">
-                      {season.map((t) => (
-                        <li key={t.key}>
-                          <b>{t.key}</b>
-                          <span>{t.title}</span>
-                          <small>{t.date}</small>
-                        </li>
-                      ))}
-                    </ol>
-                  </details>
-                )}
-                <details>
-                  <summary>集序与入库设置</summary>
-                  <div className="inline">
-                    <label>
-                      集序
+              <div className="season-line">
+                {kind === "movie" ? (
+                  <b className="season-movie">电影正片</b>
+                ) : (
+                  <>
+                    <label className="season-pick">
+                      <span>下载季</span>
                       <select
-                        aria-label="集序"
-                        value={order}
-                        onChange={(e) => setOrder(e.target.value)}
+                        aria-label="下载季"
+                        value={picked}
+                        onChange={(e) => {
+                          setChosen(e.target.value);
+                          setRemembered("");
+                        }}
                       >
-                        {(data?.orders || ["aired"]).map((o: string) => (
-                          <option value={o} key={o}>
-                            {o.toUpperCase()}
+                        <option value="" disabled>
+                          请选择一季
+                        </option>
+                        {partial && (
+                          <option value="mapped">
+                            本番完整播出季 · {verified[0]}–
+                            {verified[verified.length - 1]}
+                          </option>
+                        )}
+                        {seasons.map((s) => (
+                          <option value={s} key={s}>
+                            {s ? "第 " + s + " 季" : "特别篇"} ·{" "}
+                            {forSeason(s).length} 集
                           </option>
                         ))}
                       </select>
                     </label>
-                    <small>
-                      Plex 集序请使用{" "}
-                      {provider === "tmdb" ? "The Movie Database" : "TheTVDB"} (
-                      {order.toUpperCase()})。
-                    </small>
-                  </div>
-                  <div className="checkrow">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={preview}
-                        onChange={(e) => setPreview(e.target.checked)}
-                      />
-                      入库前预览
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={strict}
-                        onChange={(e) => setStrict(e.target.checked)}
-                      />
-                      仅简体中文
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={text}
-                        onChange={(e) => setText(e.target.checked)}
-                      />
-                      仅文本字幕
-                    </label>
-                  </div>
-                  {subject && (
-                    <div className="actions">
-                      <button
-                        disabled={action.busy || !keys.length}
-                        onClick={() =>
-                          action.run(async () => {
-                            await api(
-                              "/discovery/" + subject + "/matches",
-                              "PUT",
-                              {
-                                provider,
-                                kind,
-                                source_id: id,
-                                order,
-                                keys,
-                                action: "confirm",
-                              },
-                            );
-                            setRemembered("已保存 Bangumi 作品与集段对照");
-                            invalidateWallPages();
-                            window.dispatchEvent(new Event("hoshi:tracking-changed"));
-                            setLoadTick((n) => n + 1);
-                          })
-                        }
-                      >
-                        将所选整季记为本番对应范围
-                      </button>
-                      <span role="status">{remembered}</span>
-                    </div>
+                    <span className="season-facts">
+                      <span>
+                        {keys.length ? "整季 " + keys.length + " 集" : "请选择要搜索的整季"}
+                      </span>
+                      {airRange && <span>{airRange}</span>}
+                    </span>
+                  </>
+                )}
+                <span className="season-toggles">
+                  {season.length > 1 && (
+                    <button
+                      type="button"
+                      className="season-toggle"
+                      aria-expanded={showEpisodes}
+                      onClick={() => setShowEpisodes((v) => !v)}
+                    >
+                      分集列表
+                      <Icon name="down" size={14} />
+                    </button>
                   )}
-                </details>
+                  <button
+                    type="button"
+                    className="season-toggle"
+                    aria-expanded={showPolicy}
+                    onClick={() => setShowPolicy((v) => !v)}
+                  >
+                    入库选项
+                    {policyCount > 0 && <i className="season-toggle-count">{policyCount}</i>}
+                    <Icon name="down" size={14} />
+                  </button>
+                </span>
               </div>
+              {showEpisodes && season.length > 1 && (
+                <ol className="season-episodes" aria-label="各集标题与首播日期">
+                  {season.map((t) => (
+                    <li key={t.key}>
+                      <b>{t.key}</b>
+                      <span>{t.title}</span>
+                      <small>{t.date}</small>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {showPolicy && (
+                <div className="season-policy" role="group" aria-label="入库选项">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={preview}
+                      onChange={(e) => setPreview(e.target.checked)}
+                    />
+                    <span>
+                      入库前预览
+                      <small>整理好的文件先等你确认，再放进媒体库</small>
+                    </span>
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={strict}
+                      onChange={(e) => setStrict(e.target.checked)}
+                    />
+                    <span>
+                      仅简体中文
+                      <small>不接受繁体字幕</small>
+                    </span>
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={text}
+                      onChange={(e) => setText(e.target.checked)}
+                    />
+                    <span>
+                      仅文本字幕
+                      <small>不接受图形字幕（SUP / PGS）</small>
+                    </span>
+                  </label>
+                </div>
+              )}
+              <Notice tone="error">{scopes.error}</Notice>
+              {overlaps.length > 0 && (
+                <div className="season-overlap" role="note">
+                  <Icon name="alert" size={16} />
+                  <span>
+                    已有片单包含{" "}
+                    {overlaps
+                      .map((s) => span(keys.filter((k) => s.keys.includes(k))))
+                      .join("、")}
+                  </span>
+                  {overlaps.map((s, n) => (
+                    <a key={s.id} href={"#/collections/" + s.id}>
+                      查看已有片单{overlaps.length > 1 ? " " + (n + 1) : ""}
+                      <Icon name="right" size={14} />
+                    </a>
+                  ))}
+                </div>
+              )}
             </>
           )}
+          {activeSubjectId && (
+            <SourceTierControl
+              subjectId={activeSubjectId}
+              initial={activeLibraryState}
+              isMovie={kind === "movie"}
+              scopeLabel={activeScopeLabel}
+              scopeMismatch={subject ? scopeMismatch : false}
+            />
+          )}
         </div>
+        {work && kind === "tv" && (
+          <div className="work-method" role="group" aria-label="获取方式">
+            {methods.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                className={"work-method-card" + (effectiveSourceMode === m.key ? " chosen" : "")}
+                aria-pressed={effectiveSourceMode === m.key}
+                onClick={() => setSourceMode(m.key)}
+              >
+                <span className="work-method-icon" aria-hidden="true">
+                  <Icon name={m.icon} size={20} />
+                </span>
+                <span className="work-method-copy">
+                  <b>
+                    {m.title}
+                    {recommended === m.key && <em>推荐</em>}
+                  </b>
+                  <small>{m.note}</small>
+                </span>
+                <span className="work-method-check" aria-hidden="true">
+                  <Icon name="check" size={14} />
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
-      {work && kind === "tv" && (
-        <div
-          className="segments work-source-mode"
-          role="group"
-          aria-label="获取方式"
-          style={{ margin: "18px 0 14px" }}
-        >
-          <button
-            type="button"
-            className={effectiveSourceMode === "rss" ? "chosen" : ""}
-            aria-pressed={effectiveSourceMode === "rss"}
-            onClick={() => setSourceMode("rss")}
-          >
-            订阅新番追更（RSS）
-          </button>
-          <button
-            type="button"
-            className={effectiveSourceMode === "bd" ? "chosen" : ""}
-            aria-pressed={effectiveSourceMode === "bd"}
-            onClick={() => setSourceMode("bd")}
-          >
-            搜索 BD 发行包
-          </button>
-        </div>
-      )}
       {work && effectiveSourceMode === "rss" && kind === "tv" && (
         <SubscribePanel
           key={JSON.stringify({

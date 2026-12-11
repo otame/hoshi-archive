@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, apiForm, Back, fileForm, Icon, Notice } from "./ui";
+import type { IconName } from "./icons";
 import type { ArtworkChoice, StoredArtwork } from "./api/types";
 import { logoTone, useLogoTone } from "./logoTone";
 import "./spotlight.css";
@@ -489,6 +490,98 @@ export function DetailPlaceholder({
 const painted = new Set<string>();
 
 /**
+ * 「更多」菜单里的一项：给了 href 是链接，否则是按钮。
+ * pressed 用于几选一的项（例如集序），选中的项前面打勾。
+ */
+export function MenuItem({
+  icon,
+  href,
+  onClick,
+  pressed,
+  disabled,
+  hint,
+  children,
+}: {
+  icon?: IconName;
+  href?: string;
+  onClick?: () => void;
+  pressed?: boolean;
+  disabled?: boolean;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  const body = (
+    <>
+      <span className="banner-menu-icon" aria-hidden="true">
+        {pressed !== undefined ? pressed && <Icon name="check" size={16} /> : icon && <Icon name={icon} size={16} />}
+      </span>
+      <span className="banner-menu-text">
+        {children}
+        {hint && <small>{hint}</small>}
+      </span>
+    </>
+  );
+  return href ? (
+    <a className="banner-menu-item" href={href}>
+      {body}
+    </a>
+  ) : (
+    <button
+      type="button"
+      className="banner-menu-item"
+      disabled={disabled}
+      aria-pressed={pressed}
+      onClick={onClick}
+    >
+      {body}
+    </button>
+  );
+}
+
+/** 菜单里的一组的小标题。 */
+export function MenuLabel({ children }: { children: React.ReactNode }) {
+  return <p className="banner-menu-label">{children}</p>;
+}
+
+/** 主视觉角落的「更多」菜单：页面的次要操作都收在这里，点外面或按 Esc 收起，选了一项也收起。 */
+function BannerMenu({ children }: { children: React.ReactNode }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (event: Event) => {
+      const element = menu.current;
+      if (!element?.open) return;
+      if (event.type === "pointerdown") {
+        if (!element.contains(event.target as Node)) element.open = false;
+      } else if ((event as KeyboardEvent).key === "Escape") {
+        element.open = false;
+        element.querySelector("summary")?.focus();
+      }
+    };
+    addEventListener("pointerdown", close);
+    addEventListener("keydown", close);
+    return () => {
+      removeEventListener("pointerdown", close);
+      removeEventListener("keydown", close);
+    };
+  }, []);
+  return (
+    <details
+      className="banner-menu"
+      ref={menu}
+      onClick={(event) => {
+        const item = (event.target as HTMLElement).closest(".banner-menu-item");
+        if (item && !(item as HTMLButtonElement).disabled && menu.current) menu.current.open = false;
+      }}
+    >
+      <summary aria-label="更多操作" title="更多操作">
+        <Icon name="more" size={18} />
+      </summary>
+      <div className="banner-menu-list">{children}</div>
+    </details>
+  );
+}
+
+/**
  * 作品页的主视觉：和首页精选同一种通栏画法，标题（h1）、简介和操作都在画面左下。
  * `shown` 之前只占住位置、不画文字，资料和图到齐后一次亮出来；
  * 条目页还在匹配作品时也画同一个空壳，跳到作品页时画面不会变。
@@ -505,6 +598,7 @@ export function WorkBanner({
   facts = [],
   overview,
   actions,
+  menu,
 }: {
   back: React.ReactNode;
   work?: WorkRef | null;
@@ -517,6 +611,8 @@ export function WorkBanner({
   facts?: string[];
   overview?: string | null;
   actions?: React.ReactNode;
+  /** 页面自己的次要操作；给了就在角落放「更多」菜单，「标题样式」也收进去。 */
+  menu?: React.ReactNode;
 }) {
   const images = useBroken();
   const [open, setOpen] = useState(false);
@@ -596,11 +692,26 @@ export function WorkBanner({
       ) : (
         <WaitNote>正在载入作品…</WaitNote>
       )}
-      {shown && work && (
-        <button type="button" className="title-style-btn" onClick={() => setOpen(true)}>
-          <Icon name="settings" size={15} />
-          标题样式
-        </button>
+      {shown && menu ? (
+        <BannerMenu>
+          {menu}
+          {work && (
+            <>
+              <hr className="banner-menu-sep" />
+              <MenuItem icon="settings" onClick={() => setOpen(true)}>
+                标题样式
+              </MenuItem>
+            </>
+          )}
+        </BannerMenu>
+      ) : (
+        shown &&
+        work && (
+          <button type="button" className="title-style-btn" onClick={() => setOpen(true)}>
+            <Icon name="settings" size={15} />
+            标题样式
+          </button>
+        )
       )}
       {open && work && (
         <TitleStyleDialog
