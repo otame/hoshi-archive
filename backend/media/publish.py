@@ -586,9 +586,13 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
         source = Path(source).resolve()
         if root.is_relative_to(source) or source.is_relative_to(root):
             raise MediaError("ROOT_OVERLAP", "媒体库与下载目录不得互相包含")
+    # Every pass applies the whole plan again, so `published` and `ancillary` also list
+    # items whose files were already in place. `written` lists only the keys that put a
+    # new file into the library this time.
     result = {
         "published": [],
         "ancillary": [],
+        "written": [],
         "swapped": [],
         "replaced": [],
         "issues": [],
@@ -709,6 +713,11 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                         raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
             if extra := next((f for f in ops if f["kind"] == "extra"), None):
                 _claim_extra(data_dir, extra)
+            # A file already at its destination is left as it is; only a missing one or
+            # an owned subtitle with other content is written below.
+            writes = any(
+                f.get("replace_owned") or not Path(f["destination"]).exists() for f in ops
+            )
             for f in sorted(ops, key=lambda f: f["kind"] in {"video", "extra"}):
                 src = Path(f["source"])
                 dst = Path(f["destination"])
@@ -729,6 +738,8 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                             "UPDATE writes SET identity=? WHERE dest=? AND identity=?",
                             (current, _path_key(dst), legacy),
                         )
+            if writes:
+                result["written"].append(key)
             video = next((f for f in ops if f["kind"] == "video"), None)
             if video is None:
                 result["ancillary"].append(key)

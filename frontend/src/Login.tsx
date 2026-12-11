@@ -270,7 +270,10 @@ export function SessionGate({
 
   async function logout() {
     try {
-      accept(await sessionRequest("logout"));
+      const result = await sessionRequest("logout");
+      // 本机为加快首屏存下的内容（如首页精选）随登录一起清掉。
+      dispatchEvent(new Event("hoshi:signed-out"));
+      accept(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : "退出失败，请重试");
     }

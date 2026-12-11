@@ -811,3 +811,33 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
   await expect(switcher.getByRole("button", { name: "BD" })).toBeEnabled();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("读完这一季，同一年的邻季已经备好，点箭头切过去不用再等服务器", async ({ page }) => {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/discovery?"))
+      asked.push(new URL(request.url()).searchParams.get("months") || "");
+  });
+  // 留在同一年里：冬季往后翻，其余往前翻。
+  const quarter = Math.floor(new Date().getMonth() / 3);
+  const target = quarter > 0 ? quarter - 1 : quarter + 1;
+  const months = [1, 2, 3].map((m) => target * 3 + m).join(",");
+  const ready = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/discovery?") &&
+      new URL(response.url()).searchParams.get("months") === months,
+  );
+  await page.goto("/#/wall");
+  await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
+  await ready;
+  await page
+    .getByRole("button", { name: quarter > 0 ? "上一季" : "下一季", exact: true })
+    .click();
+  await expect(page.locator(".wall-stepper p")).toContainText(
+    ["冬季", "春季", "夏季", "秋季"][target],
+  );
+  await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
+  await expect(page.locator(".wall-posters")).not.toHaveClass(/is-paging/);
+  // 预读的那一次之后，切过去时没有再问服务器。
+  expect(asked.filter((m) => m === months)).toHaveLength(1);
+});

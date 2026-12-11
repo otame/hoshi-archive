@@ -95,10 +95,52 @@ function initialView(): View {
 type Load = { path: string; data?: Data; error?: string };
 
 // Reopening a recently viewed, complete result should not need a network round trip.
-const pages = new Map<string, { data: Data; until: number }>();
+// A page younger than FRESH_MS is shown as it is; an older one (up to KEEP_MS) is shown
+// at once and quietly replaced when the server answers.
+const FRESH_MS = 60_000;
+const KEEP_MS = 10 * 60_000;
+const pages = new Map<string, { data: Data; at: number }>();
 const requests = new Map<string, { gen: number; promise: Promise<Data> }>();
 const wallListeners = new Set<() => void>();
 let cacheGen = 0;
+// The Plex snapshot the cached pages were drawn from. A newer one changes their badges.
+let plexSeen = 0;
+
+function cachedPage(path: string) {
+  const saved = pages.get(path);
+  if (saved && saved.at + KEEP_MS < Date.now()) {
+    pages.delete(path);
+    return undefined;
+  }
+  return saved;
+}
+
+function keepPage(path: string, data: Data) {
+  const stamp = Number(data.plex?.updated || 0);
+  if (stamp && stamp !== plexSeen) {
+    if (plexSeen) pages.clear();
+    plexSeen = stamp;
+  }
+  // A Plex read in progress does not make the page wrong: it shows the last complete
+  // snapshot, and the page is replaced once a newer one arrives (see above).
+  if (data.status !== "ready" || data.syncing || data.plex?.state === "error") return;
+  pages.delete(path);
+  pages.set(path, { data, at: Date.now() });
+  if (pages.size > 48) pages.delete(pages.keys().next().value!);
+}
+
+// Read a page the user is likely to open next (the neighbouring season) ahead of time.
+function prefetchPage(path: string) {
+  const saved = cachedPage(path);
+  if ((saved && saved.at + FRESH_MS > Date.now()) || requests.has(path)) return;
+  const gen = cacheGen;
+  fetchPage(path, gen).then(
+    (data) => {
+      if (gen === cacheGen) keepPage(path, data);
+    },
+    () => {},
+  );
+}
 
 function clearWallCache(broadcast = false) {
   cacheGen += 1;
@@ -154,10 +196,10 @@ function useWallPage(path: string) {
     let timer: ReturnType<typeof setTimeout>;
     const forced = forceNext.current;
     forceNext.current = false;
-    const saved = forced ? undefined : pages.get(path);
-    if (saved && saved.until > Date.now()) {
+    const saved = forced ? undefined : cachedPage(path);
+    if (saved) {
       choose({ path, data: saved.data });
-      return;
+      if (saved.at + FRESH_MS > Date.now() && !saved.data.plex?.syncing) return;
     }
     async function read(force = false) {
       const gen = cacheGen;
@@ -167,22 +209,14 @@ function useWallPage(path: string) {
           if (alive) read(false);
           return;
         }
-        if (
-          data.status === "ready" &&
-          !data.syncing &&
-          !data.plex?.syncing &&
-          data.plex?.state !== "error"
-        ) {
-          pages.delete(path);
-          pages.set(path, { data, until: Date.now() + 60_000 });
-          if (pages.size > 48) pages.delete(pages.keys().next().value!);
-        }
+        keepPage(path, data);
         if (!alive) return;
         choose({ path, data });
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
           timer = setTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
       } catch (error) {
-        if (alive && gen === cacheGen)
+        // Already showing a cached page: keep it rather than replacing it with an error.
+        if (alive && gen === cacheGen && !saved)
           choose({ path, error: (error as Error).message });
       }
     }
@@ -202,7 +236,7 @@ function useWallPage(path: string) {
     };
   }, [path, attempt, cacheEpoch]);
   return {
-    result: view.path === path ? view : { path, data: pages.get(path)?.data },
+    result: view.path === path ? view : { path, data: cachedPage(path)?.data },
     retry: () => {
       cacheGen += 1;
       pages.clear();
@@ -462,16 +496,21 @@ export function Wall() {
             limit: pageSize,
             page,
           })
-        : "/discovery?" +
-          params({
-            ...filters,
-            score_min: scoreMin,
-            score_max: scoreMax,
-            votes_min: votesMin,
-            limit: pageSize,
-            page,
-          })
+        : seasonPath(filters, page)
       : "";
+  function seasonPath(f: Filters, n: number) {
+    return (
+      "/discovery?" +
+      params({
+        ...f,
+        score_min: scoreMin,
+        score_max: scoreMax,
+        votes_min: votesMin,
+        limit: pageSize,
+        page: n,
+      })
+    );
+  }
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
   const [settled, setSettled] = useState<Data | null>(null);
@@ -622,6 +661,19 @@ export function Wall() {
   }
   const unit = quarter >= 0 ? "季" : "年";
   const isNow = year === yearNow && quarter === quarterNow;
+  // 这一季读完后趁空把同一年的上一季、下一季也读好，点箭头切季时直接换上。
+  // 跨年的不预读：没打开过的年份，服务器可能会因此开始同步一整年的目录。
+  const pageReady = data?.status === "ready" && !data.syncing;
+  useEffect(() => {
+    if (airing || quarter < 0 || !query || !pageReady) return;
+    const timer = setTimeout(() => {
+      for (const next of [quarter + 1, quarter - 1]) {
+        if (next >= 0 && next < 4)
+          prefetchPage(seasonPath({ ...filters, months: quarterMonths(next) }, 1));
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [query, pageReady]);
   const narrowed: [string, Partial<Filters>][] = [];
   const restore = (...keys: (keyof Filters)[]) =>
     Object.fromEntries(keys.map((k) => [k, defaults[k]])) as Partial<Filters>;

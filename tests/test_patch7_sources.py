@@ -1,6 +1,8 @@
 """修改点 7: RSS sources for new-anime tracking, the airing wall and the one-click site check."""
 
 import base64
+import threading
+import time
 from datetime import date
 from pathlib import Path
 from urllib.request import Request
@@ -252,6 +254,50 @@ def test_airing_drops_long_running_shows_and_enriches_from_snapshot(monkeypatch,
             tmp_path, config, types="TV", region="JP", score_min=None, score_max=None,
             votes_min=0, sort="date_desc", limit=24, weekday=9,
         )
+    discovery._airing_cache.clear()
+
+
+def test_an_outdated_calendar_is_served_while_a_fresh_one_is_fetched(monkeypatch, tmp_path):
+    # The home page and 当季在播 read the calendar; neither should wait on Bangumi
+    # each time the half-hour cache runs out.
+    discovery._airing_cache.clear()
+    today = date.today()
+    fetches = []
+    release = threading.Event()
+
+    def calendar(config):
+        fetches.append(1)
+        if len(fetches) > 1:
+            release.wait(10)
+        return [{"subject_id": 1, "title": f"第 {len(fetches)} 版", "original_title": "",
+                 "date": today.isoformat(), "weekday": today.isoweekday(), "type": "TV",
+                 "regions": [], "poster": None, "score": None, "votes": 0, "aliases": [],
+                 "enriched": False}]
+
+    monkeypatch.setattr(discovery, "_calendar_cards", calendar)
+    monkeypatch.setattr(discovery, "_snapshot_cards", lambda root, ns, year: [])
+    config = {**_demo_config(tmp_path), "mode": "live"}
+    cards, _ = discovery._airing_source(tmp_path, config, "live", False, today=today)
+    assert cards[0]["title"] == "第 1 版"
+    key = (str(tmp_path), "live")
+    fetched, merged, day = discovery._airing_cache[key]
+    discovery._airing_cache[key] = (fetched - discovery._AIRING_TTL - 1, merged, day)
+
+    started = time.monotonic()
+    cards, _ = discovery._airing_source(tmp_path, config, "live", False, today=today)
+    assert cards[0]["title"] == "第 1 版"
+    assert time.monotonic() - started < 2
+    # Asking again while the fetch runs does not start another one.
+    discovery._airing_source(tmp_path, config, "live", False, today=today)
+    release.set()
+    deadline = time.monotonic() + 10
+    while discovery._airing_cache[key][1][0]["title"] != "第 2 版":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert len(fetches) == 2
+    # 刷新 still waits for Bangumi.
+    cards, _ = discovery._airing_source(tmp_path, config, "live", True, today=today)
+    assert cards[0]["title"] == "第 3 版"
     discovery._airing_cache.clear()
 
 
