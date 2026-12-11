@@ -62,6 +62,8 @@ docker compose up --build -d
 > 克隆前没装 git-lfs 的话，仓库里只有指针文件，镜像构建会直接报错。装好后在仓库目录运行 `git lfs pull` 再构建即可。
 >
 > 仓库每推送一个 `v*` 标签，都会自动往 GHCR 发布 amd64 和 arm64 双架构镜像。想跳过本地构建，可以把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（或固定版本，如 `:0.2.0`），然后 `docker compose pull && docker compose up -d`。
+>
+> 不想用 Docker 的话，同一个标签的 GitHub Release 里还附带群晖原生套件（`.spk`，DSM 7.2 及以上、x86_64），说明见 [`packaging/synology`](packaging/synology/README.md)。
 
 打开 <http://127.0.0.1:8787>。首次启动是**演示模式**，不需要任何账号：片库是从 TMDB 刮削的 TRIGGER 全部作品（《斩服少女》《小魔女学园》《普罗米亚》《赛博朋克：边缘行者》《迷宫饭》等），标题、简介、分集、海报、标题 Logo 和横幅都是真实刮削结果；下载、字幕和入库仍是模拟的，自带可播放的小 MKV 和字幕样本。
 

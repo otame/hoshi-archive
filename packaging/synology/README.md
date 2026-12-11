@@ -29,6 +29,21 @@ packaging/synology/build.sh
 
 例如：`PORT=8790 TV_SHARE=video TRACKING_SHARE= packaging/synology/build.sh`
 
+版本号是 `frontend/package.json` 的版本加上提交数（如 `0.1.0-115`），DSM 靠后面的构建号判断新旧，
+所以要在完整克隆里打包；浅克隆会直接报错。预发布版的后缀（`-rc.1`）会去掉，DSM 不认。
+
+### 用 GitHub Actions 打包
+
+[`.github/workflows/synology.yml`](../../.github/workflows/synology.yml) 做三件事：
+
+- **推送 `v*` 标签**：用上表的默认值打包，冒烟测试通过后把 `.spk` 挂到同名的 GitHub Release（没有就新建，带 `-` 的标签建成预发布版）。
+- **手动运行**：Actions → Synology package → Run workflow，可以填端口和各个共享文件夹（追番目录清空表示和剧集库放一起）。`.spk` 在这次运行的 Artifacts 里，保留 30 天。
+- **PR 改了套件、`requirements.txt`、`constraints.txt` 或版本号**：只打包和冒烟测试。依赖升级后没有 Python 3.14 的 Linux 轮子之类的问题在这里就会失败。
+
+冒烟测试是 [`smoke-test.sh`](smoke-test.sh)：在 Linux 上把套件解到 `/var/packages`，用套件自己的
+`postinst` 和 `start-stop-status` 启动到健康检查通过，再停掉。它查得出随包依赖导入失败、启动脚本出错、
+前端没打进去；查不出 DSM 自己那部分（套件账号、共享文件夹授权、安装向导），这些仍要在 NAS 上装一次确认。
+
 ## 安装
 
 1. DSM → 套件中心 → 手动安装，选择 `.spk`。第三方套件会有一次确认提示。

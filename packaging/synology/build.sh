@@ -23,7 +23,16 @@ TV_SHARE="${TV_SHARE:-Animes}"
 MOVIE_SHARE="${MOVIE_SHARE:-Movies}"
 TRACKING_SHARE="${TRACKING_SHARE-bangumi}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.14}"
-VERSION="${VERSION:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "${repo}/frontend/package.json" | head -1)-$(git -C "${repo}" rev-list --count HEAD)}"
+# DSM 按「数字.数字-构建号」判断新旧，构建号取提交数，保证后打的包比先打的新。
+# 预发布版（1.2.0-rc.1）去掉后缀：DSM 不认多出来的连字符，有构建号已经能区分。
+if [ -z "${VERSION:-}" ]; then
+    if [ "$(git -C "${repo}" rev-parse --is-shallow-repository)" = true ]; then
+        echo "浅克隆数不出提交数，构建号会变小、DSM 当成降级：请完整克隆（CI 里 fetch-depth: 0），或用 VERSION 指定" >&2
+        exit 1
+    fi
+    app_version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "${repo}/frontend/package.json" | head -1)"
+    VERSION="${app_version%%-*}-$(git -C "${repo}" rev-list --count HEAD)"
+fi
 
 case "${PORT}" in '' | *[!0-9]*) echo "PORT 需要是数字" >&2; exit 1 ;; esac
 for name in "${DOWNLOAD_SHARE}" "${TV_SHARE}" "${MOVIE_SHARE}" "${TRACKING_SHARE}"; do
