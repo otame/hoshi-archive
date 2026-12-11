@@ -267,6 +267,51 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     }
   });
 
+  test("再打开首页先画出上次的精选和片架，新结果到了原地换上，海报墙不挪位置", async ({ page }) => {
+    let hold = 0;
+    await page.route("**/api/spotlight", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, hold));
+      await route.continue();
+    });
+    await page.goto("/#/wall");
+    const hero = page.getByRole("region", { name: "精选" });
+    await expect(page.getByRole("region", { name: "本季口碑榜" })).toBeVisible();
+    await page.addInitScript(() => {
+      const tops: number[] = [];
+      (window as unknown as { __wallTops: number[] }).__wallTops = tops;
+      const tick = () => {
+        const wall = document.querySelector(".wall-view");
+        if (wall) tops.push(Math.round(wall.getBoundingClientRect().top + scrollY));
+        if (tops.length < 4000) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    // 精选故意晚回来：等它的这段时间里，画面要已经是上次的样子。
+    hold = 2500;
+    let answered = page.waitForResponse("**/api/spotlight");
+    await page.reload();
+    await expect(hero).toBeVisible({ timeout: 1500 });
+    await expect(page.locator(".spotlight.is-waiting")).toHaveCount(0);
+    await answered;
+    await page.waitForTimeout(300);
+    const tops: number[] = await page.evaluate(
+      () => (window as unknown as { __wallTops: number[] }).__wallTops,
+    );
+    expect(tops.length).toBeGreaterThan(10);
+    // 只有入场动画那几像素的位移，没有被主视觉和片架一下推到下面去。
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(24);
+
+    // 本机还没存过（第一次打开）：主视觉和片架先按卡片的尺寸占位。
+    await page.evaluate(() => localStorage.removeItem("hoshi:spotlight"));
+    answered = page.waitForResponse("**/api/spotlight");
+    await page.reload();
+    await expect(page.locator(".spotlight.is-waiting")).toBeVisible();
+    expect(await page.locator(".shelves.is-waiting .shelf").count()).toBeGreaterThan(0);
+    await answered;
+    await expect(hero).toBeVisible();
+    await expect(page.locator(".shelves.is-waiting")).toHaveCount(0);
+  });
+
   test("手机宽度下主视觉与片架不撑出横向滚动", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/wall");

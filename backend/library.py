@@ -16,6 +16,20 @@ from .storage import Storage, compute_owner_key
 
 log = logging.getLogger(__name__)
 BUSY_TIMEOUT = 20
+# The next run of an order that has nothing to do until it is woken (see `wake`).
+UNTIL_WOKEN = 1e15
+
+
+def waits_for_rss(report, needs_search=False):
+    """A subscription with nothing in motion: every episode that has a file is in the
+    library and every download is finished and cleaned up. Only the RSS poller (which
+    wakes the order when it submits the next episode), the user or a restart brings
+    anything new, so it is not checked on a timer."""
+    return (
+        not needs_search
+        and all(row.get("published") for row in report["rows"] if row.get("source"))
+        and all(t.get("status") == "retired" for t in report.get("transfers") or ())
+    )
 
 
 class Interrupted(Exception):
@@ -801,7 +815,10 @@ class Library(BackgroundService):
         from . import plex
         from .media.publish import library_root
 
-        written = set(result.get("published") or ()) | set(result.get("ancillary") or ())
+        # Each pass applies the plan again; files that were already in place are no news
+        # to Plex. Asking anyway would scan the library every few seconds while a season
+        # downloads, and every scan is followed by a full read of the library.
+        written = set(result.get("written") or ())
         swapped = set(result.get("swapped") or ())
         paths = [f["destination"] for f in plan.get("files") or () if f["key"] in written]
         paths += [
@@ -960,17 +977,24 @@ class Library(BackgroundService):
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
                 report, done = self._publish_ready(c, config, batch, plan, issues)
-            if done and (report.get("source_cleanup") or {}).get("status") in {
-                "completed",
-                "legacy",
-            }:
-                delay = 1800  # Only watches for library files that disappear later.
-            elif done or not batch.get("transfers"):
-                delay = 300
-            elif report["progress"]["downloaded"] == report["progress"]["total"]:
-                delay = 60
+            if c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
+                # Counting finished downloads and unaired episodes, the rules below
+                # took a mid-season subscription for a running download and checked
+                # it every 5 seconds until the season ended.
+                next_run = UNTIL_WOKEN
             else:
-                delay = 5 if config["mode"] == "live" else 2
+                if done and (report.get("source_cleanup") or {}).get("status") in {
+                    "completed",
+                    "legacy",
+                }:
+                    delay = 1800  # Only watches for library files that disappear later.
+                elif done or not batch.get("transfers"):
+                    delay = 300
+                elif report["progress"]["downloaded"] == report["progress"]["total"]:
+                    delay = 60
+                else:
+                    delay = 5 if config["mode"] == "live" else 2
+                next_run = self.now() + delay
             next_lifecycle = c.get("lifecycle", "collecting")
             if c.get("kind", "archive") == "archive" and next_lifecycle in {
                 "collecting",
@@ -986,7 +1010,7 @@ class Library(BackgroundService):
                         dump(report),
                         next_lifecycle,
                         self.utcnow(),
-                        self.now() + delay,
+                        next_run,
                         cid,
                         token,
                     ),

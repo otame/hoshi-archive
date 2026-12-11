@@ -137,11 +137,12 @@ def test_empty_plan_returns_empty_result_without_registering_the_library(env):
     assert result == {
         "published": [],
         "ancillary": [],
+        "written": [],
         "swapped": [],
         "replaced": [],
         "issues": [],
     }
-    assert list(result) == ["published", "ancillary", "swapped", "replaced", "issues"]
+    assert list(result) == ["published", "ancillary", "written", "swapped", "replaced", "issues"]
     assert not Path(config["tv_root"]).exists()
 
 
@@ -168,6 +169,7 @@ def test_publish_records_video_version_and_clears_replaced_row(env):
     assert result == {
         "published": [KEY],
         "ancillary": [],
+        "written": [KEY],
         "swapped": [],
         "replaced": [],
         "issues": [],

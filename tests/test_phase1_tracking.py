@@ -1997,3 +1997,73 @@ def test_transfer_episode_role_validation_and_v5_to_v6_migration(tmp_path):
         assert trow["release_group"] == ""
         lrow = conn.execute("SELECT episode_offset FROM links WHERE transfer_id='t_old'").fetchone()
         assert lrow["episode_offset"] == 0
+
+
+def test_a_subscription_with_nothing_in_motion_waits_for_rss_instead_of_a_timer(tmp_path):
+    # Mid-season, the aired episodes are in the library and their downloads cleaned up;
+    # the rest have not aired. Nothing changes until RSS finds the next one, so the order
+    # is not checked on a timer (it used to be every 5 seconds until the season ended).
+    from backend.library import UNTIL_WOKEN
+    from backend.transfers.store import db as transfer_db
+
+    clock = ManualClock(1_791_000_000.0)
+    app, data_dir = _make_demo_app(tmp_path, clock=clock)
+    client = TestClient(app)
+    library: Library = app.state.library
+    created = client.post(
+        "/api/subscriptions",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
+            "order": "aired",
+            "keys": [f"S01E0{n}" for n in range(1, 7)],
+            "feeds": [
+                {
+                    "type": "mikan",
+                    "bangumi_id": "9004",
+                    "subgroup_id": "382",
+                    "subgroup_name": "喵萌奶茶屋",
+                    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
+                }
+            ],
+            "rules": {"skip_batches": True},
+            "episode_offset": 0,
+            "start_episode": 1,
+            "skip_specials": True,
+        },
+    ).json()
+    cid = created["collection"]["id"]
+
+    def next_run():
+        return library.store.one("SELECT next_run FROM collections WHERE id=?", (cid,))[
+            "next_run"
+        ]
+
+    assert client.post(f"/api/collections/{cid}/subscription/poll").json()["submitted"] == 2
+    assert library._work_once()
+    assert client.get(f"/api/collections/{cid}").json()["progress"]["published"] == 2
+    # Still downloading or cleaning up: checked again soon, as before.
+    assert next_run() < UNTIL_WOKEN
+
+    # The source cleanup retires both downloads (in live mode it does so right after
+    # publishing; the demo downloader keeps them).
+    with transfer_db(data_dir, "demo") as conn:
+        conn.execute("UPDATE transfers SET status='retired'")
+    library.wake(cid)
+    assert library._work_once()
+    report = client.get(f"/api/collections/{cid}").json()["report"]
+    assert report["progress"]["published"] == 2
+    assert next_run() == UNTIL_WOKEN
+    clock.advance(7 * 86400)
+    assert not library._work_once()
+
+    # RSS finds the next episode and wakes the order; it runs at once.
+    advanced = client.post(
+        "/api/demo/tracking/advance",
+        json={"collection_id": cid, "action": "fin", "episode": 3, "poll": True},
+    )
+    assert advanced.status_code == 200, advanced.text
+    assert advanced.json()["poll"]["submitted"] >= 1
+    assert next_run() == 0
+    assert library._work_once()
+    assert client.get(f"/api/collections/{cid}").json()["progress"]["published"] >= 3
+    assert next_run() < UNTIL_WOKEN

@@ -839,7 +839,14 @@ def _apply_group(run, key, ops, extras, result):
         _check_group(run, key, ops, mux_owner)
         if extra := next((f for f in ops if f["kind"] == "extra"), None):
             _claim_extra(run.data_dir, extra)
+        # A file already at its destination is left as it is; only a missing one or
+        # an owned subtitle with other content is written below.
+        writes = any(
+            f.get("replace_owned") or not Path(f["destination"]).exists() for f in ops
+        )
         _publish_files(run, ops, mux_owner)
+        if writes:
+            result["written"].append(key)
         if video is None:
             result["ancillary"].append(key)
             return
@@ -882,9 +889,13 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
     _ensure_plan_current(config, collection, plan)
     roots = source_roots(data_dir, config)
     _ensure_roots_apart(root, roots)
+    # Every pass applies the whole plan again, so `published` and `ancillary` also list
+    # items whose files were already in place. `written` lists only the keys that put a
+    # new file into the library this time.
     result = {
         "published": [],
         "ancillary": [],
+        "written": [],
         "swapped": [],
         "replaced": [],
         "issues": [],
