@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
 
+from ..clock import local_today
 from ..db import readonly_library
 from ..settings import known_media_roots
 from . import archive as bundled
@@ -417,9 +418,9 @@ _SOURCE_TIER_FILTERS = ("all", "bd", "web", "unknown", "none")
 
 
 def _today(library=None) -> date:
-    if library is not None and getattr(library, "clock", None) is not None:
-        return datetime.fromtimestamp(library.clock.now(), UTC).date()
-    return date.today()
+    # Local date, like the tracking schedule: right after midnight UTC+8 the UTC date
+    # is still yesterday, and the airing wall would filter and highlight the wrong day.
+    return local_today(getattr(library, "clock", None))
 
 
 def _safe_json_dict(raw) -> dict:
@@ -2006,7 +2007,7 @@ def _demo_calendar_cards(today):
 def _airing_source(root, config, ns, force, *, today=None):
     """The calendar, enriched. An outdated one is served while a fresh one is fetched:
     the home page and 当季在播 should not wait on Bangumi every half hour."""
-    today = today or date.today()
+    today = today or local_today()
     cache_key = (str(root), ns)
     with _airing_lock:
         cached = _airing_cache.get(cache_key)

@@ -4,12 +4,12 @@ import json
 import logging
 import threading
 import time
-from datetime import date
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from ..background import BackgroundService
+from ..clock import local_today
 from ..schemas import responses as rs
 from ..schemas.base import returns
 from . import discovery
@@ -97,7 +97,7 @@ class RefreshSchedule(BackgroundService):
             # Resume the failed year, including any saved page checkpoint.
             years = json.loads(row["pending"])
             if not years:
-                current = date.today().year
+                current = local_today().year
                 history = db.execute(
                     """SELECT year FROM catalog_watched WHERE namespace=?
                        UNION SELECT year FROM years WHERE namespace=? ORDER BY year DESC""",

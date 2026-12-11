@@ -2,10 +2,10 @@
 
 import json
 import random
-from datetime import date
 from functools import lru_cache
 from urllib.parse import urlsplit
 
+from ..clock import local_today
 from . import archive, fixtures
 from .common import db_at
 from .cover_cache import _bundled_ids, wall_poster
@@ -59,7 +59,7 @@ def _eligible(cards, mode, today):
 
 
 def wallpaper_choices(folder, mode):
-    today = date.today()
+    today = local_today()
     for cards in _annual_cards(folder, mode, today):
         choices = _eligible(cards, mode, today)
         if choices:

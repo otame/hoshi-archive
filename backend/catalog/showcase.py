@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
+from ..clock import local_today
 from .common import fold
 
 _FILE = Path(__file__).with_name("showcase.json")
@@ -161,7 +162,7 @@ def _season_start(today):
 
 def lineup(today=None):
     """This season's calendar: recent premieres as they are, the classics as reruns."""
-    today = today or date.today()
+    today = today or local_today()
     start = _season_start(today)
     series = sorted(
         (
@@ -195,7 +196,7 @@ def lineup(today=None):
 
 
 def cards(year, today=None):
-    today = today or date.today()
+    today = today or local_today()
     out = [card for card in _catalogue() if card["date"][:4] == str(year)]
     if year == today.year:
         out.extend(card for card in lineup(today) if card["subject_id"] >= _RERUN)
@@ -203,7 +204,7 @@ def cards(year, today=None):
 
 
 def years(today=None):
-    today = today or date.today()
+    today = today or local_today()
     return sorted({int(card["date"][:4]) for card in _catalogue()} | {today.year})
 
 
