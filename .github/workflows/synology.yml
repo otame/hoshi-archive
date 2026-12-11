@@ -1,0 +1,154 @@
+# 打包群晖套件（.spk，x86_64），打包和安装说明见 packaging/synology/README.md。
+# - 推送 v* 标签：打包、冒烟测试，把 .spk 挂到同名的 GitHub Release（没有就新建）。
+# - 手动运行：可以改端口和共享文件夹，.spk 在这次运行的 Artifacts 里。
+# - 改了套件、Python 依赖或版本号的 PR：只打包和冒烟测试，比如依赖升级后没有 Python 3.14 的轮子，
+#   在合并前就会失败，而不是等到发版。
+name: Synology package
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - packaging/synology/**
+      - requirements.txt
+      - constraints.txt
+      - frontend/package.json
+      - .github/workflows/synology.yml
+  workflow_dispatch:
+    inputs:
+      port:
+        description: 网页端口
+        default: '8787'
+      volume:
+        description: 共享文件夹所在的存储空间
+        default: /volume1
+      download_share:
+        description: 下载器保存文件的共享文件夹
+        default: Download
+      tv_share:
+        description: 剧集库
+        default: Animes
+      movie_share:
+        description: 电影库
+        default: Movies
+      tracking_share:
+        description: 追番目录（清空表示和剧集库放一起）
+        default: bangumi
+
+permissions:
+  contents: read
+
+# 同一标签重复触发时排队，不中途取消已经在上传的 Release；同一个 PR 的新提交取消旧的。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # 与 INFO.in 依赖的 python314 套件一致：build.sh 按它下载依赖，冒烟测试用它启动。
+  PYTHON_VERSION: '3.14'
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      file: ${{ steps.build.outputs.file }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # 套件的构建号是提交数，浅克隆只数得出 1，DSM 会当成降级。
+          fetch-depth: 0
+      # 与 release.yml 同一条规则：标签去掉开头的 v 必须等于应用版本。
+      - name: 检查标签与应用版本一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          app=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' backend/__init__.py)
+          if [ "${GITHUB_REF_NAME#v}" != "$app" ]; then
+            echo "::error file=backend/__init__.py::标签 ${GITHUB_REF_NAME} 与应用版本 ${app:-（读不到）} 不一致：先改 backend/__init__.py 和 frontend/package.json 的版本号再打标签"
+            exit 1
+          fi
+      # 套件里带着 Bangumi 索引和海报，必须是 LFS 拉下来的真实文件。
+      - uses: ./.github/actions/lfs-pull
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          cache-dependency-glob: |
+            requirements.txt
+            constraints.txt
+      - name: 打包
+        id: build
+        env:
+          IN_PORT: ${{ inputs.port }}
+          IN_VOLUME: ${{ inputs.volume }}
+          IN_DOWNLOAD_SHARE: ${{ inputs.download_share }}
+          IN_TV_SHARE: ${{ inputs.tv_share }}
+          IN_MOVIE_SHARE: ${{ inputs.movie_share }}
+          IN_TRACKING_SHARE: ${{ inputs.tracking_share }}
+        run: |
+          # 只有手动运行时才覆盖 build.sh 的默认值。TRACKING_SHARE 为空有含义（和剧集库放一起），
+          # 所以不能在其他事件里把空输入照样传进去。
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            export PORT="$IN_PORT" VOLUME="$IN_VOLUME" DOWNLOAD_SHARE="$IN_DOWNLOAD_SHARE" \
+              TV_SHARE="$IN_TV_SHARE" MOVIE_SHARE="$IN_MOVIE_SHARE" TRACKING_SHARE="$IN_TRACKING_SHARE"
+          fi
+          packaging/synology/build.sh
+          spk=$(ls dist/*.spk)
+          echo "file=${spk#dist/}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${spk#dist/}"
+            echo
+            echo '```'
+            tar -xOf "$spk" INFO | grep -E '^(version|arch|os_min_ver|install_dep_packages|adminport)='
+            tar -xOf "$spk" package.tgz | tar -xzO package.env | grep -v '^#'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: 安装 Python ${{ env.PYTHON_VERSION }}
+        run: uv python install "$PYTHON_VERSION"
+      # 启动脚本写死了 /var/packages，先建好交给运行器账号，服务就不是以 root 跑的。
+      - name: 冒烟测试：装进模拟的 DSM 目录、启动并通过健康检查
+        env:
+          SPK: dist/${{ steps.build.outputs.file }}
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /var/packages
+          packaging/synology/smoke-test.sh "$SPK" "$(uv python find --managed-python "$PYTHON_VERSION")"
+      # 不压缩：下载下来直接就是 .spk，Artifact 的名字就是文件名。
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.build.outputs.file }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.file }}
+          path: dist
+      - name: 挂到 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            # 预发布标签（v1.2.0-rc.1）建成预发布版，不顶替「最新版本」。
+            flags=()
+            [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
+          fi
+          # 同一标签重跑时覆盖上次的文件。
+          gh release upload "$TAG" dist/*.spk --clobber
