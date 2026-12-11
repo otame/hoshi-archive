@@ -25,6 +25,7 @@ from .core import (
     infer_keys,
     password_needed,
     password_wrong,
+    stamp,
     token,
 )
 from .release_assets import SIDECARS
@@ -210,7 +211,14 @@ def _match_language(text):
         ),
         (r"(?<![a-z])(?:zh|zho|chi|chinese)(?![a-z])|中文|汉语|漢語", "zh"),
         (r"(?<![a-z])(?:eng|en|english)(?![a-z])|英文|英语", "en"),
-        (r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])|日文|日语", "ja"),
+        # A bare "jp" counts only as a language suffix ("01.jp.ass") or a folder ("JP/").
+        (
+            (
+                r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])"
+                r"|(?<![a-z])jp(?=\.[a-z0-9]+$|/)|日文|日语|日本語|日語"
+            ),
+            "ja",
+        ),
         (r"(?<![a-z])ze(?![a-z])", "zh"),
     ]:
         if re.search(pattern, text):
@@ -612,11 +620,13 @@ def unpack(name, content, extensions=TEXT, password=None):
 
     `password` is what the user typed, or "" before they were asked. None means nobody
     can be asked, as for packs bundled in a release, so encrypted archives are refused.
+    `content` is the file's bytes. A RAR that came with a download may instead be the
+    Path of its first volume, so that its later volumes are read from beside it.
     """
     ext = Path(name).suffix.lower()
     if ext in extensions:
         return [(Path(name).name, content)]
-    if len(content) > LIMIT_ARCHIVE:
+    if not isinstance(content, Path) and len(content) > LIMIT_ARCHIVE:
         raise MediaError("ARCHIVE_LIMIT", "压缩包超过大小限制")
     try:
         if ext == ".zip":
@@ -730,14 +740,21 @@ def unpack(name, content, extensions=TEXT, password=None):
         if ext == ".rar":
             from . import rar
 
+            def read(path, volumes):
+                chosen = _safe_members(rar.entries(path, password, volumes), extensions)
+                if not chosen:
+                    return []
+                return rar.read(
+                    path, chosen, LIMIT_FILE, LIMIT_ARCHIVE, password, volumes
+                )
+
+            if isinstance(content, Path):
+                return read(content, True)
             # unrar only opens archives by path.
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "pack.rar"
                 path.write_bytes(content)
-                chosen = _safe_members(rar.entries(path, password), extensions)
-                if not chosen:
-                    return []
-                return rar.read(path, chosen, LIMIT_FILE, LIMIT_ARCHIVE, password)
+                return read(path, False)
     except MediaError as exc:
         if password is None and exc.code in PASSWORD_CODES:
             raise MediaError("ARCHIVE_UNSAFE", "不支持加密压缩包") from exc
@@ -747,6 +764,18 @@ def unpack(name, content, extensions=TEXT, password=None):
             "SUBTITLE_INVALID", "字幕压缩包无效或所需的解包组件不可用"
         ) from exc
     raise MediaError("SUBTITLE_FORMAT", "字幕支持 ASS、SSA、SRT、ZIP、7z 和 RAR")
+
+
+def bundle_key(path, signature, transfer, later_volumes=()):
+    """Receipt of one subtitle archive imported from a download.
+
+    A RAR set also binds the identity of its later volumes, so that a changed volume
+    is read again; a single archive keeps the key it always had.
+    """
+    parts = [str(path), signature, transfer]
+    if later_volumes:
+        parts.append([[str(v), stamp(v)] for v in later_volumes])
+    return "bundle-v2:" + token(parts)
 
 
 def import_subtitles(
