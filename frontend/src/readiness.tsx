@@ -27,7 +27,10 @@ function stageName(stage: Stage, c: Data): string {
     case "downloading":
       return "下载中";
     default:
-      if (c.lifecycle === "tracking" && !c.cancelled) return "等更新";
+      if (c.lifecycle === "tracking" && !c.cancelled) {
+        const sub = c.subscription;
+        return sub && (!sub.enabled || sub.status === "paused") ? "已暂停" : "追更中";
+      }
       return c.download_progress?.count ? "未下载" : "待选片源";
   }
 }

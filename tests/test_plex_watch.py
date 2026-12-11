@@ -267,6 +267,11 @@ def test_each_episode_names_the_one_thing_it_waits_for():
     # A transfer still running turns "nothing yet" into "on its way".
     busy = readiness.describe(collection(rows, download_progress={"count": 2, "finished": 1}))
     assert busy["episodes"][4]["stage"] == "downloading"
+    # A followed show's missing episodes mostly have not aired; its transfers are not theirs.
+    following = readiness.describe(
+        collection(rows, lifecycle="tracking", download_progress={"count": 2, "finished": 1})
+    )
+    assert following["episodes"][4]["stage"] == "waiting"
 
 
 def test_done_means_everything_expected_is_in_the_library():
