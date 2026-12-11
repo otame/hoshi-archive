@@ -88,10 +88,15 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+  # 端到端测试按用例文件分成 3 份，各在一台运行器上跑；任何一份失败都不取消其余几份，一次看全结果。
   e2e:
-    name: e2e
+    name: e2e ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: frontend
@@ -116,6 +121,7 @@ jobs:
               npx playwright install-deps chromium
             echo $? > "$RUNNER_TEMP/apt.status.part" && mv "$RUNNER_TEMP/apt.status.part" "$RUNNER_TEMP/apt.status"
           ' > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/apt.pid"
       # 索引走 Git LFS，按对象清单缓存，避免每次运行都消耗 LFS 流量。
       - uses: ./.github/actions/lfs-pull
       - uses: actions/setup-python@v7
@@ -130,7 +136,9 @@ jobs:
         working-directory: .
         run: python -m pip install -r requirements-dev.txt -c constraints.txt
       # 前端的接口类型由后端接口文档生成；后端模型改了而没有重新 npm run gen:api 时在这里失败。
+      # 与分到哪份用例无关，只在第一份里查一次。
       - name: 接口类型与后端一致
+        if: matrix.shard == 1
         env:
           PYTHON: python
         run: npm run check:api
@@ -150,27 +158,28 @@ jobs:
       - name: 下载 Chromium（未命中缓存）
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
+      # 边装边把输出打出来，后台进程结束 tail 就退出。
       - name: 等待后台 apt 安装完成
         run: |
-          if ! timeout 600 bash -c 'until [ -f "$RUNNER_TEMP/apt.status" ]; do sleep 1; done'; then
-            cat "$RUNNER_TEMP/apt.log"
-            echo "::error::后台安装 FFmpeg 与 Chromium 系统依赖 10 分钟没有结束"
+          echo "::group::apt 输出"
+          timeout 600 tail --pid="$(cat "$RUNNER_TEMP/apt.pid")" -n +1 -f "$RUNNER_TEMP/apt.log" || true
+          echo "::endgroup::"
+          if [ ! -f "$RUNNER_TEMP/apt.status" ]; then
+            echo "::error::后台安装 FFmpeg 与 Chromium 系统依赖 10 分钟内没有结束，或者中途被结束了"
             exit 1
           fi
-          echo "::group::apt 输出"
-          cat "$RUNNER_TEMP/apt.log"
-          echo "::endgroup::"
           exit "$(cat "$RUNNER_TEMP/apt.status")"
-      # 每个用例文件各起一台演示后端，4 个 worker 并行（见 frontend/e2e/fixtures.ts）。
+      # 每个用例文件各起一台演示后端（见 frontend/e2e/fixtures.ts），文件之间可以并行。
+      # 4 核运行器上 4 个 worker 会把 CPU 占满、单条用例慢两三倍，所以每份只开 2 个，靠分份提速。
       - name: Playwright 端到端测试
         id: e2e
         env:
           PLAYWRIGHT_HTML_OPEN: never
-        run: npm run test:e2e -- --reporter=list,github,html
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2 --reporter=list,github,html
       # 设置 ANIMEBD_ACCEPTANCE_CHROME 的 pytest 用例要真实 Chromium 加已构建的 frontend/dist，
-      # 只有这个作业同时具备。端到端测试失败时照样跑，一次看全两边的结果。
+      # 只有这个作业同时具备，放在第一份里跑。端到端测试失败时照样跑，一次看全两边的结果。
       - name: Python 真实浏览器验收
-        if: ${{ !cancelled() && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
+        if: ${{ matrix.shard == 1 && !cancelled() && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
         run: |
           ANIMEBD_ACCEPTANCE_CHROME="$(node -p "require('playwright-core').chromium.executablePath()")"
           export ANIMEBD_ACCEPTANCE_CHROME
@@ -179,7 +188,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             frontend/playwright-report/
             frontend/test-results/

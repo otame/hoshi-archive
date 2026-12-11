@@ -344,7 +344,7 @@ npm --prefix frontend run test:e2e   # 没装 Playwright 自带的浏览器时�
 
 CI（`.github/workflows/checks.yml`）把 lint、后端、前端、端到端测试和镜像构建分成五个并行作业；镜像作业还会启动演示模式做一次健康检查。ruff 的版本钉在 `constraints.txt`，升级时同时改 `requirements-dev.txt` 里的范围。
 
-浏览器回归会在临时目录和独立端口上构造虚构条目库（另起一个端口跑 TRIGGER 演示片库，检查主视觉和标题 Logo），覆盖目标集缺失、强制字幕、同名电影、跨库拆季和不同集序等情况。在 Windows 上重现实机下载与清理：
+浏览器回归给每个用例文件在临时目录里新起一台演示后端，构造虚构条目库（主视觉和标题 Logo 的用例改用 TRIGGER 演示片库），文件之间互不影响，可以多个 worker 并行；每个 worker 从 `ANIMEBD_E2E_PORT`（默认 18879）起占两个端口，和别的测试撞端口时换一个起点。覆盖目标集缺失、强制字幕、同名电影、跨库拆季和不同集序等情况。在 Windows 上重现实机下载与清理：
 
 ```powershell
 python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second-volume "D:/"
