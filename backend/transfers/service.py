@@ -3,6 +3,7 @@ import binascii
 import hashlib
 import json
 import math
+import time
 import uuid
 from pathlib import Path
 from typing import NamedTuple
@@ -19,6 +20,9 @@ from .transport import base_url, origin
 _RETENTION_RANK = {"retire_on_publish": 0, "seed_until": 1, "keep_seeding": 2}
 _VALID_ROLES = {"pack", "episode"}
 _VALID_TIERS = {"tv", "web", "bdrip", "remux", "disc", "unknown"}
+# Seconds a just-submitted torrent may stay missing from qBittorrent's list before it
+# counts as lost: the add call returns before qBittorrent has finished taking it in.
+SUBMIT_GRACE = 60
 
 
 def _merge_retention(existing_row, mode, ratio, hours):
@@ -727,8 +731,8 @@ def _claim_queued(root, mode, row, pack, check_pack, is_episode):
     ident = row["id"]
     with db(root, mode) as conn:
         acquired = conn.execute(
-            "UPDATE transfers SET status='submitting',message='等待下载器确认' WHERE id=? AND status='queued'",
-            (ident,),
+            "UPDATE transfers SET status='submitting',message='等待下载器确认',submitted=? WHERE id=? AND status='queued'",
+            (time.time(), ident),
         ).rowcount
         verify_before_start = (
             acquired and (check_pack or is_episode) and _exclusive(conn, ident)
@@ -783,8 +787,16 @@ def _missing_remote_issue(root, mode, row):
     if row["status"] == "rejected":
         return _issue("CLIENT_REJECTED", row["message"], ident)
     msg = "尚未查到下载器记录；核对任务后可重新提交"
-    _state(root, mode, ident, "uncertain", msg)
-    return _issue("SUBMISSION_UNCERTAIN", msg, ident)
+    with db(root, mode) as conn:
+        # qBittorrent answers an add before it lists the torrent, so a task submitted a
+        # moment ago (here or by another poller) is given time to show up first.
+        changed = conn.execute(
+            """UPDATE transfers SET status='uncertain',message=? WHERE id=?
+               AND status NOT IN ('retired','retiring')
+               AND NOT (status IN ('queued','submitting') AND submitted>?)""",
+            (msg, ident, time.time() - SUBMIT_GRACE),
+        ).rowcount
+    return _issue("SUBMISSION_UNCERTAIN", msg, ident) if changed else None
 
 
 def _foreign_task(row, found, owned):

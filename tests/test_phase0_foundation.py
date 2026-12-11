@@ -172,9 +172,10 @@ def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
+        assert row["submitted"] == 0
         assert row["retention_mode"] == "retire_on_publish"
         assert row["seed_ratio"] == 0
         assert row["seed_hours"] == 0

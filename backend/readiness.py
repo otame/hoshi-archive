@@ -67,7 +67,11 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
         if isinstance(row, dict) and row.get("key")
     }
     transfers = collection.get("download_progress") or {}
-    busy = int(transfers.get("count") or 0) > int(transfers.get("finished") or 0)
+    # A running transfer is the collection's, not any one episode's. For a show still being
+    # followed, the episodes not here yet are mostly ones that have not aired.
+    busy = not _tracking(collection) and int(transfers.get("count") or 0) > int(
+        transfers.get("finished") or 0
+    )
 
     episodes = []
     holds = Counter()

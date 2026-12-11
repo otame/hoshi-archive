@@ -73,15 +73,14 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     const following = week.locator('a[href="#/collections/' + cid + '"]');
     await expect(following).toBeVisible();
     await expect(following).toContainText(/已就绪 [2-9] \/ \d+ 集/);
-    await expect(following).toContainText("等更新");
+    await expect(following).toContainText(/追更中 \d+ 集/);
     await expect(page.getByRole("region", { name: "最近订阅" })).toContainText("已就绪");
 
     await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
     const shelved = page.locator(".download-card").filter({
       has: page.locator('a[href="#/collections/' + cid + '"]'),
     });
-    await expect(shelved).toContainText("追更中");
-    await expect(shelved).toContainText("等更新");
+    await expect(shelved).toContainText(/追更中 \d+ 集/);
 
     // Demo 推送 FIN 末集并推进时钟 8 天触发自动完结停订
     expect(

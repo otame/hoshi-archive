@@ -725,12 +725,14 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   await expect(page.getByText("7 部作品", { exact: true })).toBeVisible();
   const tracking = list.locator(".download-card", { hasText: "潮汐 WEB 追更" });
   await expect(tracking).toContainText("追更中 0/12");
-  await expect(tracking).toContainText("等更新 12 集");
+  await expect(tracking).toContainText("追更中 12 集");
   const downloading = list.locator(".download-card", { hasText: "显式空片源未入库" });
   await expect(downloading.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute("value", "33");
   await expect(downloading.locator(".source-badge")).toHaveCount(0);
   await expect(list.locator(".download-card", { hasText: "等待整理的整季" })).toContainText("整理中 12 集");
-  await expect(list.locator(".download-card", { hasText: "已暂停追更片" })).toContainText("追更已暂停");
+  const paused = list.locator(".download-card", { hasText: "已暂停追更片" });
+  await expect(paused).toContainText("追更已暂停");
+  await expect(paused).toContainText("已暂停 12 集");
   await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("7");
   await expect(watchGroup.getByRole("button", { name: /^没看过/ })).toContainText("1");
   await expect(watchGroup.getByRole("button", { name: /^在看/ })).toContainText("1");
