@@ -1991,7 +1991,7 @@ def test_transfer_episode_role_validation_and_v5_to_v6_migration(tmp_path):
             """
         )
     with transfer_db(mig_root, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         trow = conn.execute("SELECT revision, release_group FROM transfers WHERE id='t_old'").fetchone()
         assert trow["revision"] == 1
         assert trow["release_group"] == ""

@@ -532,9 +532,23 @@ def test_poll_survives_lost_add_response(tmp_path, trace, created):
             "a" * 40,
         )
     else:
+        # qBittorrent may still be taking it in: no warning while the submission is fresh.
+        assert issue is None
+        assert (saved["status"], saved["message"]) == ("submitting", "等待下载器确认")
+        assert saved["submitted"] > 0
+        assert poll(tmp_path, config, transfer_row(tmp_path, config, "c1", t["id"]), qb, c) == ([], None)
+        sql(
+            tmp_path,
+            "live",
+            "UPDATE transfers SET submitted=submitted-? WHERE id=?",
+            (service.SUBMIT_GRACE + 1, t["id"]),
+        )
+        assets, issue = poll(tmp_path, config, transfer_row(tmp_path, config, "c1", t["id"]), qb, c)
         message = "尚未查到下载器记录；核对任务后可重新提交"
         assert issue == {"code": "SUBMISSION_UNCERTAIN", "message": message, "transfer_id": t["id"]}
+        saved = stored(tmp_path, "live", t["id"])
         assert (saved["status"], saved["message"]) == ("uncertain", message)
+        assert len(qb.added) == 1
 
 
 def test_poll_does_not_resubmit_when_another_poller_owns_the_queue_slot(tmp_path, trace):

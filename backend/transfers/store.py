@@ -85,6 +85,11 @@ def _migrate_transfer_v7(conn):
                 conn.execute(f"DELETE FROM {table} WHERE transfer_id=?", (tid,))
 
 
+def _migrate_transfer_v8(conn):
+    """When a torrent was handed to the downloader, which lists it only a moment later."""
+    add_column_if_missing(conn, "transfers", "submitted", "REAL NOT NULL DEFAULT 0")
+
+
 @contextmanager
 def db(data_dir, mode="demo"):
     folder = Path(data_dir)
@@ -92,7 +97,12 @@ def db(data_dir, mode="demo"):
     conn = open_migrated(
         transfer_path(folder, mode),
         _TRANSFER_BASE_SCHEMA,
-        {5: _migrate_transfer_v5, 6: _migrate_transfer_v6, 7: _migrate_transfer_v7},
+        {
+            5: _migrate_transfer_v5,
+            6: _migrate_transfer_v6,
+            7: _migrate_transfer_v7,
+            8: _migrate_transfer_v8,
+        },
         base_version=4,
         timeout=20,
     )
