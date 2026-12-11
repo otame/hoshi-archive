@@ -32,7 +32,10 @@ from .subtitles import (
 
 FORUM = "https://bbs.acgrip.com/"
 _FORUM_CACHE = {"id": "__forum__"}
-_FORUM_SEARCH_INTERVAL = 15  # Local spacing between fresh keyword searches.
+# The forum lets a guest search once every 3 seconds; keep a little margin.
+_FORUM_SEARCH_INTERVAL = 4
+# Shorter waits happen inside the request instead of asking the user to retry.
+_FORUM_SEARCH_MAX_WAIT = 10
 _FORUM_TITLE_TTL = 24 * 3600
 OS_API = "https://api.opensubtitles.com/api/v1/"
 _OS_HOSTS = {"api.opensubtitles.com", "vip-api.opensubtitles.com"}
@@ -218,6 +221,10 @@ def _forum_queries(terms):
 
 
 def _forum_search_window(data_dir, backoff=None):
+    """Book the next free search slot and return the seconds to wait for it.
+
+    With ``backoff``, record the pause the forum asked for instead.
+    """
     # Reserve atomically across collections, including requests from other workers.
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -227,26 +234,28 @@ def _forum_search_window(data_dir, backoff=None):
             (_FORUM_CACHE["id"],),
         ).fetchone()
         until = row["updated"] if row else 0
-        if backoff is None and now < until:
-            reason = (
-                "论坛已要求暂停搜索"
-                if row["state"] == "backoff"
-                else "为避免连续向论坛提交搜索"
-            )
-            error = MediaError(
-                "FORUM_SEARCH_WAIT",
-                f"{reason}，{math.ceil(until - now)} 秒后可重试",
-            )
-            error.delay = 0  # Recheck the shared deadline on each user request.
-            raise error
+        if backoff is not None:
+            state, start, until = "backoff", now, max(until, now + backoff)
+        else:
+            start = max(now, until)
+            if start - now > _FORUM_SEARCH_MAX_WAIT:
+                reason = (
+                    "论坛已要求暂停搜索"
+                    if row["state"] == "backoff"
+                    else "为避免连续向论坛提交搜索"
+                )
+                error = MediaError(
+                    "FORUM_SEARCH_WAIT",
+                    f"{reason}，{math.ceil(start - now)} 秒后可重试",
+                )
+                error.delay = 0  # Recheck the shared deadline on each user request.
+                raise error
+            state, until = "interval", start + _FORUM_SEARCH_INTERVAL
         db.execute(
             "INSERT OR REPLACE INTO requests VALUES(?, 'search-window', ?, '{}', ?)",
-            (
-                _FORUM_CACHE["id"],
-                "backoff" if backoff is not None else "interval",
-                max(until, now + (backoff or _FORUM_SEARCH_INTERVAL)),
-            ),
+            (_FORUM_CACHE["id"], state, until),
         )
+    return start - now
 
 
 def _forum_notice(doc):
@@ -334,7 +343,6 @@ def _cached_forum_matches(data_dir, terms):
 
 
 def _forum_keyword(data_dir, query):
-    _forum_search_window(data_dir)
     params = {
         "mod": "forum",
         "searchsubmit": "yes",
@@ -342,12 +350,19 @@ def _forum_keyword(data_dir, query):
         "srchfid[]": "37",
     }
     address = urljoin(FORUM, "search.php") + "?" + urlencode(params)
-    try:
-        return _forum_links(_read(address, {"bbs.acgrip.com"}, 3 * 1024**2))
-    except MediaError as exc:
-        if exc.code in {"FORUM_SEARCH_LIMIT", "SUBTITLE_QUOTA"}:
-            _forum_search_window(data_dir, backoff=exc.delay)
-        raise
+    for attempt in range(2):
+        if (wait := _forum_search_window(data_dir)) > 0:
+            time.sleep(wait)
+        try:
+            return _forum_links(_read(address, {"bbs.acgrip.com"}, 3 * 1024**2))
+        except MediaError as exc:
+            if exc.code not in {"FORUM_SEARCH_LIMIT", "SUBTITLE_QUOTA"}:
+                raise
+            delay = getattr(exc, "delay", 60)
+            _forum_search_window(data_dir, backoff=delay)
+            # A short pause is waited out once; a long one goes back to the user.
+            if attempt or delay > _FORUM_SEARCH_MAX_WAIT:
+                raise
 
 
 def search_forum(data_dir, collection, page=1):

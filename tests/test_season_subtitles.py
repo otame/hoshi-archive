@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -136,7 +137,16 @@ def test_forum_cooldown_is_shared_but_cached_titles_still_work(
 ):
     now = 1000
     searches = []
-    monkeypatch.setattr(network, "time", SimpleNamespace(time=lambda: now))
+    slept = []
+
+    def sleep(seconds):
+        nonlocal now
+        slept.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(
+        network, "time", SimpleNamespace(time=lambda: now, sleep=sleep)
+    )
 
     def read(url, *_):
         if "forum-37-2" in url:
@@ -158,28 +168,72 @@ def test_forum_cooldown_is_shared_but_cached_titles_still_work(
     assert first["issues"][0]["code"] == (
         "SUBTITLE_QUOTA" if http_quota else "FORUM_SEARCH_LIMIT"
     )
-    now += 119
+    # A two-minute pause is too long to wait inside the request.
+    assert len(searches) == 1 and not slept
+    now += 100
     other = {"work": {"title": "Other show"}}
     waiting = network.search_forum(tmp_path, other)
     assert waiting["issues"] == [
-        {"code": "FORUM_SEARCH_WAIT", "message": "论坛已要求暂停搜索，1 秒后可重试"}
+        {"code": "FORUM_SEARCH_WAIT", "message": "论坛已要求暂停搜索，20 秒后可重试"}
     ]
     known = network.search_forum(tmp_path, {"work": {"title": "Another title"}})
     assert (
         known["items"][0]["url"].endswith("thread-88-1-1.html") and not known["issues"]
     )
     assert len(searches) == 1
-    now += 1
+    # Once the rest of the pause is short, the request waits for it.
+    now += 12
     assert network.search_forum(tmp_path, other)["items"][0]["label"] == "Other show"
-    assert len(searches) == 2
+    assert len(searches) == 2 and slept == [8]
 
 
-def test_long_aliases_continue_after_the_search_interval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("limited_twice", [False, True])
+def test_a_short_forum_pause_is_waited_out_once(tmp_path, monkeypatch, limited_twice):
+    now = 1000
+    searches = []
+    slept = []
+
+    def sleep(seconds):
+        nonlocal now
+        slept.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(
+        network, "time", SimpleNamespace(time=lambda: now, sleep=sleep)
+    )
+
+    def read(url, *_):
+        if "search.php" not in url:
+            return b"<html></html>"
+        searches.append(url)
+        if len(searches) == 1 or limited_twice:
+            return '<meta charset="utf-8"><div id="messagetext"><p>抱歉，您在 5 秒内只能进行一次搜索</p></div>'.encode()
+        return b"<h3 class='xs3'><a href='thread-42-1-1.html'>Short pause</a></h3>"
+
+    monkeypatch.setattr(network, "_read", read)
+    result = network.search_forum(tmp_path, {"work": {"title": "Short pause"}})
+    assert len(searches) == 2 and slept == [5]
+    if limited_twice:
+        assert result["issues"][0]["code"] == "FORUM_SEARCH_LIMIT"
+    else:
+        assert result["items"][0]["label"] == "Short pause" and not result["issues"]
+
+
+def test_long_aliases_wait_for_the_search_interval(tmp_path, monkeypatch):
     now = 1000
     calls = []
+    slept = []
     long_title = "An extremely long original title exceeding forty characters"
     work = {"work": {"title": long_title, "original_title": "短片名"}}
-    monkeypatch.setattr(network, "time", SimpleNamespace(time=lambda: now))
+
+    def sleep(seconds):
+        nonlocal now
+        slept.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(
+        network, "time", SimpleNamespace(time=lambda: now, sleep=sleep)
+    )
 
     def read(url, *_):
         if "search.php" not in url:
@@ -191,18 +245,18 @@ def test_long_aliases_continue_after_the_search_interval(tmp_path, monkeypatch):
         return b"<html></html>"
 
     monkeypatch.setattr(network, "_read", read)
-    assert (
-        network.search_forum(tmp_path, work)["issues"][0]["code"] == "FORUM_SEARCH_WAIT"
-    )
-    assert calls == [long_title[:40]]
-    now += network._FORUM_SEARCH_INTERVAL
     assert network.search_forum(tmp_path, work)["items"][0]["label"] == "短片名"
     assert calls == [long_title[:40], "短片名"]
+    assert slept == [network._FORUM_SEARCH_INTERVAL]
 
 
 def test_simultaneous_collections_share_one_forum_search_window(tmp_path, monkeypatch):
     calls = []
+    slept = []
     start = Barrier(2)
+    monkeypatch.setattr(
+        network, "time", SimpleNamespace(time=time.time, sleep=slept.append)
+    )
 
     def read(url, *_):
         if "search.php" in url:
@@ -219,10 +273,10 @@ def test_simultaneous_collections_share_one_forum_search_window(tmp_path, monkey
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         results = list(workers.map(search, ["First title", "Second title"]))
-    assert len(calls) == 1
-    assert [issue["code"] for result in results for issue in result["issues"]] == [
-        "FORUM_SEARCH_WAIT"
-    ]
+    # The second search queues behind the first instead of failing.
+    assert len(calls) == 2 and not any(result["issues"] for result in results)
+    assert len(slept) == 1
+    assert network._FORUM_SEARCH_INTERVAL - 1 < slept[0] <= network._FORUM_SEARCH_INTERVAL
 
 
 def test_unrelated_season_ambiguous_versions_and_incomplete_unseasoned_pack(tmp_path):
