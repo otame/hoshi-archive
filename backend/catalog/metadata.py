@@ -26,30 +26,60 @@ def validate(provider, kind=None, order=None):
         raise CatalogError("当前来源或类型不支持该集序")
 
 
-def memo(config, key, fetch, ttl=6 * 3600):
+def _cache_scope(config):
+    """The cache table and namespace for this profile, or None when nothing is cached."""
     path = config.get("data_dir")
     if not path or namespace(config) == "demo":
-        return fetch()
+        return None
     # Credentials scope cache entries so newly removed credentials cannot read a previous profile.
     credential_hash = hashlib.sha256(
         compact(
             [config.get(k) for k in ("tmdb_token", "tvdb_key", "tvdb_pin")]
         ).encode()
     ).hexdigest()[:24]
-    cache_key = compact(key)
+    return path, credential_hash
+
+
+def _peek(config, key, max_age):
+    scope = _cache_scope(config)
+    if scope is None:
+        return False, None
+    path, credential_hash = scope
     with db_at(path) as con:
         row = con.execute(
             "SELECT value,updated FROM metadata_cache WHERE namespace=? AND cache_key=?",
-            (credential_hash, cache_key),
+            (credential_hash, compact(key)),
         ).fetchone()
-    if row and row["updated"] + ttl > time.time():
-        return json.loads(row["value"])
-    result = fetch()
+    if row and row["updated"] + max_age > time.time():
+        return True, json.loads(row["value"])
+    return False, None
+
+
+def memo_peek(config, key, max_age):
+    """A cached value written less than ``max_age`` seconds ago, else None."""
+    return _peek(config, key, max_age)[1]
+
+
+def memo_put(config, key, value):
+    scope = _cache_scope(config)
+    if scope is None:
+        return
+    path, credential_hash = scope
     with db_at(path) as con:
         con.execute(
             "INSERT OR REPLACE INTO metadata_cache VALUES(?,?,?,?)",
-            (credential_hash, cache_key, compact(result), time.time()),
+            (credential_hash, compact(key), compact(value), time.time()),
         )
+
+
+def memo(config, key, fetch, ttl=6 * 3600):
+    if _cache_scope(config) is None:
+        return fetch()
+    found, cached = _peek(config, key, ttl)
+    if found:
+        return cached
+    result = fetch()
+    memo_put(config, key, result)
     return result
 
 
@@ -304,6 +334,9 @@ def get_work(config, provider, kind, source_id):
                 f"/{kind}/{source_id}",
                 append_to_response="external_ids,alternative_titles,translations",
             )
+            if kind == "tv":
+                # 这次的回复里已经有季的列表，读集表时直接用，不必再问一遍 TMDB。
+                memo_put(config, _season_list_key(source_id), _season_numbers(raw))
         else:
             part = "series" if kind == "tv" else "movies"
             raw = tvdb(config, f"/{part}/{source_id}/extended", meta="translations")[
@@ -387,6 +420,68 @@ def episode_row(season, number, epid, title, aired):
     )
 
 
+def _season_list_key(source_id):
+    return ["tv-seasons-v1", "tmdb", str(source_id)]
+
+
+def _season_numbers(raw):
+    return [int(season["season_number"]) for season in raw.get("seasons") or []]
+
+
+# 作品资料刚取回时顺带记下的季列表，这么久之内读集表都直接用它。
+_SEASON_LIST_FRESH = 600
+# TMDB 一次请求最多能附带 20 份附加内容。
+_APPEND_LIMIT = 20
+
+
+def _tmdb_season_rows(config, source_id, seasons):
+    """Every listed season's episodes, up to 20 seasons per TMDB request."""
+
+    def season_rows(number, season):
+        return [
+            episode_row(
+                number,
+                int(e["episode_number"]),
+                e["id"],
+                e.get("name"),
+                e.get("air_date"),
+            )
+            for e in season.get("episodes") or []
+        ]
+
+    def load(chunk):
+        try:
+            raw = tmdb(
+                config,
+                f"/tv/{source_id}",
+                append_to_response=",".join(f"season/{n}" for n in chunk),
+            )
+        except CatalogError as exc:
+            if exc.status != 404:
+                raise
+            raw = {}
+        rows = []
+        for number in chunk:
+            season = raw.get(f"season/{number}")
+            if not isinstance(season, dict):
+                # 附带的那一季没跟着回来，就单独再问这一季，不能少算集数。
+                season = tmdb(config, f"/tv/{source_id}/season/{number}")
+            rows.extend(season_rows(number, season))
+        return rows
+
+    chunks = [
+        seasons[start : start + _APPEND_LIMIT]
+        for start in range(0, len(seasons), _APPEND_LIMIT)
+    ]
+    result = []
+    if len(chunks) == 1:
+        return load(chunks[0])
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for rows in pool.map(load, chunks):
+            result.extend(rows)
+    return result
+
+
 def get_episodes(config, provider, kind, source_id, order="aired"):
     validate(provider, kind, order)
     work = get_work(config, provider, kind, source_id)
@@ -407,27 +502,11 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
     def fetch():
         result = []
         if provider == "tmdb":
-            seasons = tmdb(config, f"/tv/{source_id}").get("seasons") or []
-
-            def load(season):
-                num = int(season["season_number"])
-                rows = (
-                    tmdb(config, f"/tv/{source_id}/season/{num}").get("episodes") or []
-                )
-                return [
-                    episode_row(
-                        num,
-                        int(e["episode_number"]),
-                        e["id"],
-                        e.get("name"),
-                        e.get("air_date"),
-                    )
-                    for e in rows
-                ]
-
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                for rows in pool.map(load, seasons):
-                    result.extend(rows)
+            seasons = memo_peek(config, _season_list_key(source_id), _SEASON_LIST_FRESH)
+            if seasons is None:
+                seasons = _season_numbers(tmdb(config, f"/tv/{source_id}"))
+            if seasons:
+                result.extend(_tmdb_season_rows(config, source_id, seasons))
         else:
             season_type = {"aired": "official", "dvd": "dvd"}[order]
             if order not in work["orders"]:

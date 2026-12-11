@@ -220,12 +220,52 @@ export async function api<T = Data>(
   }
   return data;
 }
-export function useLoad(path: string, tick = 0) {
+// 详情页读到的数据留在内存里：再次打开同一部作品先画出上次的结果，同时在后台刷新；
+// 条目页认出作品时也借它预取作品页的数据，跳过去时请求已经在路上。
+const KEEP_MS = 10 * 60_000;
+const KEEP_MAX = 60;
+const kept = new Map<string, { data?: Data; at?: number; pending?: Promise<Data> }>();
+// 收藏、确认对照、改片源之后，留着的旧结果都不再可信。
+addEventListener("hoshi:tracking-changed", () => kept.clear());
+
+export function keptGet(path: string, fresh = false): Promise<Data> {
+  const entry = kept.get(path) || {};
+  if (entry.pending && !fresh) return entry.pending;
+  const pending: Promise<Data> = api(path).then(
+    (data) => {
+      if (kept.get(path)?.pending === pending) {
+        kept.delete(path);
+        kept.set(path, { data, at: Date.now() });
+        while (kept.size > KEEP_MAX) kept.delete(kept.keys().next().value!);
+      }
+      return data;
+    },
+    (error) => {
+      const now = kept.get(path);
+      if (now?.pending === pending) kept.set(path, { data: now.data, at: now.at });
+      throw error;
+    },
+  );
+  kept.set(path, { ...entry, pending });
+  return pending;
+}
+
+export function prefetch(path: string) {
+  keptGet(path).catch(() => {});
+}
+
+function peekKept(path: string): Data | null {
+  const entry = kept.get(path);
+  return entry?.data && Date.now() - (entry.at || 0) < KEEP_MS ? entry.data : null;
+}
+
+/** `keep`：先用内存里上次的结果画出来，再在后台刷新（见 keptGet）。 */
+export function useLoad(path: string, tick = 0, keep = false) {
   const [result, setResult] = useState<{
     data: Data | null;
     error: string;
     loading: boolean;
-  }>({ data: null, error: "", loading: true });
+  }>(() => ({ data: keep && path ? peekKept(path) : null, error: "", loading: true }));
   // A poll must never discard the answer it is still waiting for, or a server that is
   // slower than the polling interval would leave the page empty forever.
   const job = useRef<{
@@ -273,7 +313,7 @@ export function useLoad(path: string, tick = 0) {
     setResult((old) =>
       refreshing
         ? { ...old, loading: true, error: old.error }
-        : { data: null, error: "", loading: true },
+        : { data: keep ? peekKept(path) : null, error: "", loading: true },
     );
     let loaded = false;
     const read = () => {
@@ -283,7 +323,11 @@ export function useLoad(path: string, tick = 0) {
       current.busy = true;
       current.again = false;
       const mine = () => current.mounted && current.seq === id;
-      api(path, "GET", undefined, controller.signal)
+      // 第一次读可以接上已经在路上的预取；刷新必须重新问一遍。
+      (keep
+        ? keptGet(path, refreshing || loaded)
+        : api(path, "GET", undefined, controller.signal)
+      )
         .then((data) => {
           if (mine()) setResult({ data, error: "", loading: false });
         })
@@ -292,7 +336,7 @@ export function useLoad(path: string, tick = 0) {
           // Keep what is on screen when a refresh fails: forms and search results in
           // the page would otherwise be lost to a single dropped request.
           setResult((old) => ({
-            data: refreshing || loaded ? old.data : null,
+            data: refreshing || loaded || keep ? old.data : null,
             error: e.message,
             loading: false,
           }));

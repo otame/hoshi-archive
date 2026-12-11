@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, file64, Icon, Notice } from "./ui";
-import { useLogoTone } from "./logoTone";
+import { api, Back, file64, Icon, Notice } from "./ui";
+import { logoTone, useLogoTone } from "./logoTone";
 import "./spotlight.css";
 
-// 标题 Logo 与横幅：详情页顶部的主视觉，以及手动挑选 / 上传的「标题样式」面板。
+// 标题 Logo 与横幅：作品页顶部的主视觉，以及手动挑选 / 上传的「标题样式」面板。
 export interface WorkRef {
   provider: string;
   kind: string;
@@ -32,32 +32,103 @@ export interface Artwork {
 type Data = Record<string, unknown>;
 
 const seen = new Map<string, Artwork>();
+const asking = new Map<string, Promise<Artwork>>();
 const address = (work: WorkRef) => `/works/${work.provider}/${work.kind}/${work.source_id}/artwork`;
 const languages: Record<string, string> = { zh: "中文", ja: "日文", en: "英文" };
 
+// 同一部作品同时只问一次：条目页预取的请求，作品页直接接着用。
+function askArtwork(key: string): Promise<Artwork> {
+  let task = asking.get(key);
+  if (!task) {
+    task = api<Artwork>(key).then((fresh) => {
+      seen.set(key, fresh);
+      return fresh;
+    });
+    asking.set(key, task);
+    const done = () => asking.delete(key);
+    task.then(done, done);
+  }
+  return task;
+}
+
+export function prefetchArtwork(work: WorkRef) {
+  askArtwork(address(work)).catch(() => {});
+}
+
+/** `settled`：这一次的请求已经有了结果（取不到也算），主视觉不必再等它。 */
 function useArtwork(work?: WorkRef | null) {
   const key = work ? address(work) : "";
-  const [art, setArt] = useState<Artwork | null>(() => (key && seen.get(key)) || null);
+  const fromMemory = () => ({
+    key,
+    art: (key && seen.get(key)) || null,
+    settled: !key || seen.has(key),
+  });
+  const [state, setState] = useState(fromMemory);
+  // 换了作品的那一次渲染里，上一部作品的结果不能算数。
+  const current = state.key === key ? state : fromMemory();
   useEffect(() => {
-    setArt((key && seen.get(key)) || null);
+    setState(fromMemory());
     if (!key) return;
-    const controller = new AbortController();
-    api<Artwork>(key, "GET", undefined, controller.signal)
-      .then((fresh) => {
-        seen.set(key, fresh);
-        setArt(fresh);
-      })
+    let live = true;
+    askArtwork(key).then(
+      (art) => live && setState({ key, art, settled: true }),
       // 主视觉只是锦上添花：取不到就保持纯文字标题。
-      .catch(() => {});
-    return () => controller.abort();
+      () => live && setState((old) => ({ ...old, key, settled: true })),
+    );
+    return () => {
+      live = false;
+    };
   }, [key]);
-  return [
-    art,
-    (fresh: Artwork) => {
-      seen.set(key, fresh);
-      setArt(fresh);
-    },
-  ] as const;
+  const choose = (fresh: Artwork) => {
+    seen.set(key, fresh);
+    setState({ key, art: fresh, settled: true });
+  };
+  return [current.art, choose, current.settled] as const;
+}
+
+// Logo 解码完、明暗也量好了才算到齐，免得先露出空白或先黑后白地变一次。
+const readyLogos = new Set<string>();
+function useLogoReady(url: string | null) {
+  const known = () => !url || readyLogos.has(url);
+  const [state, setState] = useState(() => ({ url, ready: known() }));
+  useEffect(() => {
+    setState({ url, ready: known() });
+    if (known()) return;
+    let live = true;
+    const image = new Image();
+    image.src = url!;
+    Promise.allSettled([image.decode(), logoTone(url!)]).then(() => {
+      readyLogos.add(url!);
+      if (live) setState({ url, ready: true });
+    });
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  return state.url === url ? state.ready : known();
+}
+
+/** 作品页主视觉要用的图：横幅、Logo，以及它们是否已经可以一次画全。 */
+export function useWorkArt(work: WorkRef | null) {
+  const [art, setArt, settled] = useArtwork(work);
+  const logoReady = useLogoReady(settled ? art?.logo || null : null);
+  return { art, setArt, ready: settled && logoReady };
+}
+
+/**
+ * 什么时候把标题、简介和下面的选季一起亮出来：资料到了、主视觉的图也到齐了；
+ * 图迟迟不来就最多再等 1.2 秒，先用文字标题。亮出来之后不再收回。
+ */
+export function useReveal(infoReady: boolean, artReady: boolean) {
+  const ready = infoReady && artReady;
+  const [held, setHeld] = useState(ready);
+  useEffect(() => {
+    if (held || !infoReady) return;
+    if (ready) return setHeld(true);
+    const timer = window.setTimeout(() => setHeld(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [held, infoReady, ready]);
+  return held || ready;
 }
 
 function useBroken() {
@@ -373,64 +444,173 @@ function TitleStyleDialog({
   );
 }
 
-/** 详情页的主视觉。`banner` 存在时标题（h1）在横幅里，页面不必再写一遍。 */
-export function useTitleArt(work: WorkRef | null | undefined, title: string, poster?: string | null) {
-  const [art, setArt] = useArtwork(work);
-  const [open, setOpen] = useState(false);
-  const images = useBroken();
-  const logo = images.ok(art?.logo) ? art!.logo : null;
-  const tone = useLogoTone(logo);
-  if (!work || !title) return { banner: null, button: null };
-  const wide = images.ok(art?.backdrop) ? art!.backdrop : null;
-  const haze = images.ok(poster) ? poster : null;
-  const dialog = open ? (
-    <TitleStyleDialog work={work} title={title} onChange={setArt} onClose={() => setOpen(false)} />
-  ) : null;
-  const button = (
+// 「条目页 → 作品页」那次原地跳转前后仍算同一次等待：提示不会消失了再出现。
+let waitStart = 0;
+let waitEnd = -Infinity;
+function WaitNote({ children }: { children: React.ReactNode }) {
+  // 很快就能画好的页面不必闪一下提示，等过半秒才淡入。
+  const [delay] = useState(() => {
+    const now = performance.now();
+    if (now - waitEnd > 200) waitStart = now;
+    return Math.round(waitStart + 500 - now);
+  });
+  useEffect(
+    () => () => {
+      waitEnd = performance.now();
+    },
+    [],
+  );
+  return (
+    <p className="work-spot-wait" role="status" style={{ animationDelay: delay + "ms" }}>
+      {children}
+    </p>
+  );
+}
+
+/**
+ * 作品页、片单页还没读好时的样子：主视觉的空壳加下面一块留位。
+ * 读设置、条目页匹配作品、作品页读季集，几段等待画的都是它，前后衔接时画面不动。
+ */
+export function DetailPlaceholder({
+  banner,
+  back = <Back href="/wall">返回首页</Back>,
+}: {
+  banner?: React.ReactNode;
+  back?: React.ReactNode;
+}) {
+  return (
     <>
-      <button type="button" className="title-style-btn" onClick={() => setOpen(true)}>
-        <Icon name="settings" size={15} />
-        标题样式
-      </button>
-      {dialog}
+      {banner ?? <WorkBanner back={back} shown={false} />}
+      <div className="work-setup is-waiting" aria-hidden="true" />
     </>
   );
-  if (!wide && !logo) return { banner: null, button };
-  return {
-    banner: (
-      <section className={"title-banner" + (wide ? "" : " is-plain")} aria-label="主视觉">
-        <div className="title-banner-art" aria-hidden="true">
-          {wide ? (
-            <img
-              className="spot-wide"
-              src={wide}
-              srcSet={
-                art?.backdrop_full && art.backdrop_full !== wide
-                  ? `${wide} 1280w, ${art.backdrop_full} 2560w`
-                  : undefined
-              }
-              sizes="(min-width: 1760px) 1664px, 94vw"
-              alt=""
-              onError={() => images.fail(wide)}
-            />
-          ) : haze ? (
-            <img className="spot-haze" src={haze} alt="" onError={() => images.fail(haze)} />
-          ) : null}
-          <div className="title-banner-scrim" />
-        </div>
-        <h1 className={"title-banner-name" + (logo ? " has-logo" : "")}>
-          {logo ? (
-            <>
-              <img className={tone} src={logo} alt="" onError={() => images.fail(logo)} />
-              <span className="sr-only">{title}</span>
-            </>
-          ) : (
-            title
-          )}
-        </h1>
-        {button}
-      </section>
-    ),
-    button: null,
+}
+
+// 画过的图再次出现时不再从暗处淡入一遍。
+const painted = new Set<string>();
+
+/**
+ * 作品页的主视觉：和首页精选同一种通栏画法，标题（h1）、简介和操作都在画面左下。
+ * `shown` 之前只占住位置、不画文字，资料和图到齐后一次亮出来；
+ * 条目页还在匹配作品时也画同一个空壳，跳到作品页时画面不会变。
+ */
+export function WorkBanner({
+  back,
+  work,
+  art,
+  onArt,
+  shown,
+  title = "",
+  poster,
+  posterFallback,
+  facts = [],
+  overview,
+  actions,
+}: {
+  back: React.ReactNode;
+  work?: WorkRef | null;
+  art?: Artwork | null;
+  onArt?: (art: Artwork) => void;
+  shown: boolean;
+  title?: string;
+  poster?: string | null;
+  posterFallback?: string | null;
+  facts?: string[];
+  overview?: string | null;
+  actions?: React.ReactNode;
+}) {
+  const images = useBroken();
+  const [open, setOpen] = useState(false);
+  const [, repaint] = useState(0);
+  const logo = shown && images.ok(art?.logo) ? art!.logo : null;
+  const tone = useLogoTone(logo);
+  const wide = images.ok(art?.backdrop) ? art!.backdrop : null;
+  // 先用 1280 宽的横幅尽快铺满，大屏、高分屏再在它加载好后悄悄换上原图。
+  const sharp =
+    wide &&
+    painted.has(wide) &&
+    art?.backdrop_full !== wide &&
+    images.ok(art?.backdrop_full) &&
+    window.innerWidth * (window.devicePixelRatio || 1) > 1600
+      ? art!.backdrop_full
+      : null;
+  const still = [poster, posterFallback].find((url) => images.ok(url)) || null;
+  const mark = (url: string) => {
+    if (painted.has(url)) return;
+    painted.add(url);
+    repaint((n) => n + 1);
   };
+  const fade = (url: string, name: string) => ({
+    className: name + (painted.has(url) ? " is-loaded" : ""),
+    src: url,
+    alt: "",
+    decoding: "async" as const,
+    ref: (image: HTMLImageElement | null) => {
+      if (image?.complete && image.naturalWidth) mark(url);
+    },
+    onLoad: () => mark(url),
+    onError: () => images.fail(url),
+  });
+  return (
+    <section
+      className={"work-spotlight" + (shown ? " is-shown" : "")}
+      aria-label="主视觉"
+      aria-busy={!shown}
+    >
+      <div className="work-spot-stage" aria-hidden="true">
+        {wide ? (
+          <>
+            <img {...fade(wide, "spot-wide")} />
+            {sharp && <img {...fade(sharp, "spot-wide is-sharp")} />}
+          </>
+        ) : shown && still ? (
+          <>
+            <img {...fade(still, "spot-haze")} />
+            <img {...fade(still, "spot-poster")} />
+          </>
+        ) : null}
+        <div className="spot-scrim" />
+      </div>
+      {back}
+      {shown ? (
+        <div className="spot-body work-spot-body">
+          <h1 className={"spot-title" + (logo ? " has-logo" : "")}>
+            {logo ? (
+              <>
+                <img className={tone.trim() || undefined} src={logo} alt="" onError={() => images.fail(logo)} />
+                <span className="sr-only">{title}</span>
+              </>
+            ) : (
+              title
+            )}
+          </h1>
+          {facts.length > 0 && (
+            <p className="spot-facts">
+              {facts.map((fact, i) => (
+                <span key={i}>{fact}</span>
+              ))}
+            </p>
+          )}
+          {overview ? <p className="spot-overview">{overview}</p> : null}
+          {actions ? <div className="spot-actions">{actions}</div> : null}
+        </div>
+      ) : (
+        <WaitNote>正在载入作品…</WaitNote>
+      )}
+      {shown && work && (
+        <button type="button" className="title-style-btn" onClick={() => setOpen(true)}>
+          <Icon name="settings" size={15} />
+          标题样式
+        </button>
+      )}
+      {open && work && (
+        <TitleStyleDialog
+          work={work}
+          title={title}
+          onChange={(fresh) => onArt?.(fresh)}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </section>
+  );
 }
