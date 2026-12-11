@@ -122,6 +122,8 @@
 
 .subscribe-rules-grid label {
   display: grid;
+  /* 单列限宽：下拉框按最长的选项定宽，不限的话「字幕形态声明」在手机上会撑出面板 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   align-content: start;
 }

@@ -639,8 +639,11 @@ button.work-result-card:active:not(:disabled) {
   .pagehead h1 {
     font-size: 30px;
   }
-  /* 追番页的星期筛选：四列两行，不再挤成一团 */
-  .segments.tracking-days {
+  /* 追番页的星期筛选：四列两行，不再挤成一团。
+     订阅面板的片源（蜜柑、AniBT、AnimeGarden、自定义 RSS）一行放不下：两列两行，
+     不在胶囊里折成参差的两行。 */
+  .segments.tracking-days,
+  .segments.subscribe-source-tabs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     width: 100%;
@@ -648,10 +651,47 @@ button.work-result-card:active:not(:disabled) {
     padding: 3px;
     border-radius: 14px;
   }
-  .segments.tracking-days button {
+  .segments.subscribe-source-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .segments.tracking-days button,
+  .segments.subscribe-source-tabs button {
     justify-content: center;
+    gap: 0;
     padding: 0 4px;
+    white-space: nowrap;
     border-radius: 11px;
+  }
+  .segments.tracking-days .count {
+    padding-left: 4px;
+  }
+  /* 「今日」圆点被 quiet 层去掉了底色，看不见却仍占 16px，320px 宽时把「周五」挤成两行。
+     手机上不再占位，读屏照旧读到「今日」。 */
+  .segments.tracking-days .today-dot {
+    width: 0;
+    margin: 0;
+    padding: 0;
+  }
+  /* 作品页的「订阅新番追更 / 搜索 BD 发行包」：占满一行，两项按字数分宽，
+     最窄的屏幕上字折行而不是被裁掉。 */
+  .segments.work-source-mode {
+    width: 100%;
+  }
+  .segments.work-source-mode button {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 4px 10px;
+    line-height: 1.25;
+    text-align: center;
+  }
+}
+/* 触屏上输入框、下拉框的字不小于 16px：iOS Safari 聚焦字号小于 16px 的输入框时会把整页放大，
+   放大后不会自己缩回来。 */
+@media (pointer: coarse) {
+  :root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  :root select,
+  :root textarea {
+    font-size: 16px;
   }
 }
 @media (max-width: 500px) {

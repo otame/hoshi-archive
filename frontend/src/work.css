@@ -238,10 +238,14 @@ button.work-result-card:hover .result-cover img {
   font-family: var(--font-num);
   color: var(--star);
 }
-.hero-meta > span:not(.pill):not(:last-child)::after {
+/* 只在纯文字项后面加分隔点；状态胶囊、片源徽标（都带 class）自成一块，不跟点。 */
+.hero-meta > span:not([class]):not(:last-child)::after {
   content: "·";
   margin-left: 10px;
   color: var(--muted);
+}
+.hero-meta > .hero-facts {
+  white-space: nowrap;
 }
 .work-source-bar {
   display: flex;

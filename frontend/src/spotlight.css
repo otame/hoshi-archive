@@ -843,6 +843,22 @@ main.workspace-content:has(> .work-spotlight) {
   width: min(620px, 50vw);
   gap: 12px;
 }
+/* 作品页、片单页头图的资料行（原名 · 年份 · 类型 · 编号）在手机上常折成两行。分隔点放进
+   项与项之间的间距里，折到行首的那一项的点落在左边界外被裁掉，第二行不再以「·」开头。 */
+.work-spotlight .spot-facts {
+  column-gap: 24px;
+  overflow-x: clip;
+}
+.work-spotlight .spot-facts span {
+  position: relative;
+}
+.work-spotlight .spot-facts span + span::before {
+  position: absolute;
+  right: 100%;
+  width: 24px;
+  margin: 0;
+  text-align: center;
+}
 .work-spotlight h1.spot-title {
   max-width: 100%;
   font-size: clamp(32px, 4vw, 58px);
