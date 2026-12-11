@@ -28,8 +28,17 @@ main.workspace-content:has(> .spotlight) {
   background: rgb(var(--spot-night));
   outline: none;
 }
+/* 还在读：和主视觉同一块夜色，到了只是画面亮起来，浅色主题下也不会先白后黑闪一下。 */
 .spotlight.is-waiting {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 9%, transparent), transparent);
+  background: rgb(var(--spot-night));
+}
+/* 横幅、海报到了才从夜色里淡出来；画过的图一开始就带着 is-loaded。 */
+.spot-stage img {
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+.spot-stage img.is-loaded {
+  opacity: 1;
 }
 .spot-stage,
 .spot-slide,
@@ -348,10 +357,10 @@ main.workspace-content:has(> .spotlight) {
 
 /* 主视觉盖住顶栏的那一段：品牌标与搜索框换成浅色，离开主视觉后恢复原样 */
 @media (min-width: 761px) {
-  .workspace-shell:has(.spotlight:not(.is-waiting)):not(:has(.topbar.is-raised)) .brand-name b {
+  .workspace-shell:has(.spotlight):not(:has(.topbar.is-raised)) .brand-name b {
     color: #fff;
   }
-  .workspace-shell:has(.spotlight:not(.is-waiting)):not(:has(.topbar.is-raised)) .brand-name small {
+  .workspace-shell:has(.spotlight):not(:has(.topbar.is-raised)) .brand-name small {
     color: rgba(255, 255, 255, 0.6);
   }
 }
@@ -372,6 +381,34 @@ main.workspace-content:has(> .spotlight) {
 }
 .spotlight ~ .wall-view .wall-ambient {
   display: none;
+}
+/* 片架还在读：照着真卡片的尺寸画灰块，到了原地换上，下面的海报墙不用挪。 */
+.shelves.is-waiting .shelf-row {
+  overflow: hidden;
+}
+.shelves.is-waiting .shelf-art,
+.shelves.is-waiting .lockup-art {
+  background: linear-gradient(110deg, var(--raised) 25%, var(--hover) 45%, var(--raised) 65%);
+  background-size: 240% 100%;
+  box-shadow: none;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+.shelves.is-waiting .shelf-rank {
+  visibility: hidden;
+}
+.shelves.is-waiting i {
+  display: inline-block;
+  width: 6em;
+  height: 0.9em;
+  vertical-align: middle;
+  background: var(--raised);
+  border-radius: 5px;
+}
+.shelves.is-waiting .shelf-name i {
+  width: 74%;
+}
+.shelves.is-waiting .shelf-sub i {
+  width: 42%;
 }
 .shelf-head {
   margin: 0 0 8px;
@@ -747,7 +784,10 @@ main.workspace-content:has(> .spotlight) {
   .spot-slide,
   .spot-body,
   .spot-slide.is-active .spot-wide,
-  .spot-slide.is-active .spot-poster {
+  .spot-slide.is-active .spot-poster,
+  .spot-stage img,
+  .shelves.is-waiting .shelf-art,
+  .shelves.is-waiting .lockup-art {
     animation: none;
     transition: none;
   }

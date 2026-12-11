@@ -56,8 +56,41 @@ const INTERVAL = 9000;
 const weekdays = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const typeNames: Record<string, string> = { Movie: "剧场版" };
 
-// 从详情页返回时要原样恢复滚动位置，所以上一次的结果留在内存里先同步画出来。
-let remembered: SpotData | null = null;
+// 上一次的结果先同步画出来，再在后台换成新的：从详情页返回时滚动位置原样恢复，
+// 新开的页面也不用干等主视觉，海报墙更不会在它到达时被一下推到下面去。
+// 内存里一份；本机再存一份，只拿当天的来画，更早的只借它的片架排布占位。
+const STORE = "hoshi:spotlight";
+const stored = ((): { day: string; data: SpotData } | null => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) || "null");
+    return Array.isArray(saved?.data?.hero) && Array.isArray(saved.data.shelves) ? saved : null;
+  } catch {
+    return null;
+  }
+})();
+let remembered: SpotData | null =
+  stored?.day === new Date().toDateString() ? stored.data : null;
+let layout: Shelf["style"][] = stored
+  ? stored.data.shelves.map((shelf) => shelf.style)
+  : ["poster", "lockup", "ranked"];
+
+function remember(data: SpotData) {
+  remembered = data;
+  layout = data.shelves.map((shelf) => shelf.style);
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ day: new Date().toDateString(), data }));
+  } catch {}
+}
+
+addEventListener("hoshi:signed-out", () => {
+  remembered = null;
+  try {
+    localStorage.removeItem(STORE);
+  } catch {}
+});
+
+// 画过的横幅再出现时不再从夜色里淡入一遍。
+const painted = new Set<string>();
 
 function facts(item: SpotItem, today?: number | null) {
   const out: string[] = [];
@@ -125,23 +158,36 @@ function useBroken() {
 
 function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
   const count = items.length;
-  const [index, setIndex] = useState(0);
+  // 记住正在看的是哪一部而不是第几张：新结果到达、顺序变了，画面也不跳到别的作品。
+  const [picked, setPicked] = useState<string | null>(null);
   const [hold, setHold] = useState(false);
   const [onScreen, setOnScreen] = useState(true);
   const root = useRef<HTMLElement>(null);
   const swipe = useRef<number | null>(null);
   const still = useStillMotion();
   const images = useBroken();
-  const current = Math.min(index, count - 1);
+  const found = items.findIndex((slide) => slide.key === picked);
+  const current = found < 0 ? 0 : found;
   const item = items[current];
   const running = count > 1 && !hold && onScreen && !still;
-  const step = (delta: number) => setIndex((current + delta + count) % count);
+  const show = (position: number) => setPicked(items[(position + count) % count].key);
+  const step = (delta: number) => show(current + delta);
+  // 只请求眼前这张和下一张的横幅，第一张不用和其余五张抢带宽；看过的留着。
+  const near = useRef(new Set<string>());
+  near.current.add(item.key);
+  if (count > 1) near.current.add(items[(current + 1) % count].key);
+  const [, repaint] = useState(0);
+  const mark = (url: string) => {
+    if (painted.has(url)) return;
+    painted.add(url);
+    repaint((n) => n + 1);
+  };
 
   useEffect(() => {
     if (!running) return;
-    const timer = window.setTimeout(() => setIndex((current + 1) % count), INTERVAL);
+    const timer = window.setTimeout(() => show(current + 1), INTERVAL);
     return () => window.clearTimeout(timer);
-  }, [running, current, count]);
+  }, [running, current, count, items]);
   useEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -200,11 +246,21 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           const active = position === current;
           const wide = images.ok(slide.backdrop) ? slide.backdrop : null;
           const poster = [slide.poster, slide.poster_fallback].find((url) => images.ok(url));
+          // 图到了才从夜色里淡出来，不会先露一块空的再突然蹦出画面。
+          const fade = (url: string, name: string) => ({
+            className: name + (painted.has(url) ? " is-loaded" : ""),
+            alt: "",
+            decoding: "async" as const,
+            ref: (image: HTMLImageElement | null) => {
+              if (image?.complete && image.naturalWidth) mark(url);
+            },
+            onLoad: () => mark(url),
+          });
           return (
             <div key={slide.key} className={"spot-slide" + (active ? " is-active" : "")}>
-              {wide ? (
+              {!near.current.has(slide.key) ? null : wide ? (
                 <img
-                  className="spot-wide"
+                  {...fade(wide, "spot-wide")}
                   src={wide}
                   srcSet={
                     active && slide.backdrop_full && slide.backdrop_full !== wide
@@ -212,14 +268,12 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
                       : undefined
                   }
                   sizes="100vw"
-                  alt=""
-                  decoding="async"
                   onError={() => images.fail(wide)}
                 />
               ) : poster ? (
                 <>
-                  <img className="spot-haze" src={poster} alt="" onError={() => images.fail(poster)} />
-                  <img className="spot-poster" src={poster} alt="" />
+                  <img {...fade(poster, "spot-haze")} src={poster} onError={() => images.fail(poster)} />
+                  <img {...fade(poster, "spot-poster")} src={poster} />
                 </>
               ) : null}
             </div>
@@ -293,7 +347,7 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
                 className={position === current ? "is-active" : ""}
                 aria-label={`精选 ${position + 1}：${slide.title}`}
                 aria-current={position === current ? "true" : undefined}
-                onClick={() => setIndex(position)}
+                onClick={() => show(position)}
               >
                 {position === current && (
                   <i
@@ -554,6 +608,42 @@ function ShelfRow({ shelf, today }: { shelf: Shelf; today?: number | null }) {
   );
 }
 
+// 还没有可画的结果时：主视觉和片架按上次的排布先占住位置，海报墙从一开始就在它该在的地方。
+function Waiting() {
+  return (
+    <>
+      <div className="spotlight is-waiting" aria-hidden="true" />
+      <div className="shelves is-waiting" aria-hidden="true">
+        {layout.map((style, n) => (
+          <section key={n} className={"shelf shelf-" + style}>
+            <header className="shelf-head">
+              <h2>
+                <i />
+              </h2>
+            </header>
+            <div className="shelf-frame">
+              <div className="shelf-row">
+                {Array.from({ length: style === "lockup" ? 5 : 9 }, (_, i) => (
+                  <span key={i} className={"shelf-card is-" + style}>
+                    {style === "ranked" && <span className="shelf-rank">{i + 1}</span>}
+                    <span className={style === "lockup" ? "lockup-art" : "shelf-art"} />
+                    <span className="shelf-name">
+                      <i />
+                    </span>
+                    <span className="shelf-sub">
+                      <i />
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </section>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export function Spotlight() {
   const [data, setData] = useState<SpotData | null>(remembered);
   const [failed, setFailed] = useState(false);
@@ -561,7 +651,7 @@ export function Spotlight() {
     const controller = new AbortController();
     api<SpotData>("/spotlight", "GET", undefined, controller.signal)
       .then((fresh) => {
-        remembered = fresh;
+        remember(fresh);
         setData(fresh);
       })
       .catch(() => {
@@ -569,10 +659,7 @@ export function Spotlight() {
       });
     return () => controller.abort();
   }, []);
-  if (!data) {
-    // 先占住位置，海报墙就不会在主视觉到达时被推下去。
-    return failed ? null : <div className="spotlight is-waiting" aria-hidden="true" />;
-  }
+  if (!data) return failed ? null : <Waiting />;
   if (!data.hero.length) return null;
   return (
     <>

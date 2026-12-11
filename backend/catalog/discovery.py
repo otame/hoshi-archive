@@ -1681,6 +1681,7 @@ _AIRING_TTL = 1800
 _AIRING_WINDOW_DAYS = 365
 _airing_cache = {}
 _airing_lock = threading.Lock()
+_airing_refreshing = set()
 
 
 def _https_image(url):
@@ -1747,12 +1748,40 @@ def _demo_calendar_cards(today):
 
 
 def _airing_source(root, config, ns, force, *, today=None):
+    """The calendar, enriched. An outdated one is served while a fresh one is fetched:
+    the home page and 当季在播 should not wait on Bangumi every half hour."""
     today = today or date.today()
-    cache_key = (str(root), ns, today.isoformat())
+    cache_key = (str(root), ns)
     with _airing_lock:
         cached = _airing_cache.get(cache_key)
-        if cached and not force and cached[0] > time.time() - _AIRING_TTL:
+        fresh = bool(
+            cached and cached[2] == today and cached[0] > time.time() - _AIRING_TTL
+        )
+        # The demo calendar is built locally and follows the day, so it is never served old.
+        if cached and not force and (fresh or ns == "live"):
+            if not fresh and cache_key not in _airing_refreshing:
+                _airing_refreshing.add(cache_key)
+                threading.Thread(
+                    target=_refresh_airing,
+                    args=(root, dict(config), ns, today),
+                    daemon=True,
+                    name="airing-calendar",
+                ).start()
             return cached[1], cached[0]
+    return _read_airing(root, config, ns, today)
+
+
+def _refresh_airing(root, config, ns, today):
+    try:
+        _read_airing(root, config, ns, today)
+    except CatalogError:
+        pass  # The old calendar stays; the next request tries again.
+    finally:
+        with _airing_lock:
+            _airing_refreshing.discard((str(root), ns))
+
+
+def _read_airing(root, config, ns, today):
     cards = _demo_calendar_cards(today) if ns == "demo" else _calendar_cards(config)
     # Region, format and the regular poster come from the year snapshots, which the
     # calendar endpoint does not carry. Shows that began last year are still airing.
@@ -1776,7 +1805,7 @@ def _airing_source(root, config, ns, force, *, today=None):
         merged.append(card)
     fetched = time.time()
     with _airing_lock:
-        _airing_cache[cache_key] = (fetched, merged)
+        _airing_cache[(str(root), ns)] = (fetched, merged, today)
     return merged, fetched
 
 
