@@ -13,13 +13,12 @@ import py7zr
 import pytest
 
 from backend import activity, auth, bd_structure, directory_probe, healthcheck, server, settings
-from backend.catalog import common, discovery, matching, metadata, scheduler
+from backend.catalog import common, discovery, metadata, scheduler
 from backend.media import (
     core,
     episode_audio,
     fonts,
     library_roots,
-    matroska,
     network,
     pack_review,
     publish,

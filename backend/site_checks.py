@@ -1,7 +1,7 @@
 """One-click reachability check for every external site the archive talks to."""
 
-from concurrent.futures import ThreadPoolExecutor
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .catalog.common import CatalogError, http_json, read_url
 from .settings import proxy_address

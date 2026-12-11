@@ -5,6 +5,7 @@ import json
 import math
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
@@ -42,19 +43,12 @@ def client_key(config):
 
 
 def prepare(root, config, collection, body):
-    role = body.get("role") or "pack"
-    if not isinstance(role, str) or role not in _VALID_ROLES:
-        raise TransferError("INVALID_INPUT", "下载角色无效", 422)
+    role = _role(body)
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
     if len(forms) != 1:
         raise TransferError("INVALID_INPUT", "选择一个发行包、磁力或种子文件")
     is_episode = role == "episode"
-    raw_keys = body.get("target_keys")
-    target_keys = (
-        [str(k) for k in raw_keys if isinstance(k, str) and k.strip()]
-        if isinstance(raw_keys, list)
-        else []
-    )
+    target_keys = _target_keys(body)
     if is_episode and len(target_keys) != 1:
         raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
     raw_offset = body.get("episode_offset", 0)
@@ -129,17 +123,113 @@ def prepare(root, config, collection, body):
     return p, source, scope, title, recipe
 
 
+class _Request(NamedTuple):
+    """一次提交在幂等记录里的身份：哪张片单、什么角色、哪个请求标识与种子签名。"""
+
+    cid: str
+    role: str
+    key: str
+    signature: str
+    context: dict
+    confirmed: bool
+
+    def wants_pack_link(self):
+        return self.role != "episode" and self.context.get("policy", {}).get(
+            "season_pack"
+        )
+
+
+class _TransferOptions(NamedTuple):
+    """请求体中已校验的单个任务设置。"""
+
+    target_keys: list
+    episode_offset: int
+    revision: int
+    release_group: str
+    tier: str
+    retention_mode: str
+    seed_ratio: float
+    seed_hours: int
+    qb_category: str
+
+
 def submit(root, config, c, body, search_scope=None, prepared=None):
     if c.get("cancelled") or c.get("state", "active") != "active":
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
+    role = _role(body)
+    mode = config.get("mode", "demo")
+    request = _Request(
+        cid=c["id"],
+        role=role,
+        key=_idempotency_key(body),
+        signature=_request_signature(body),
+        context=search_scope or c,
+        confirmed=body.get("confirm_season_pack") is True,
+    )
+    with db(root, mode) as conn:
+        known = _find_intent(conn, request.cid, request.key)
+    replacing_retired = _replaces_retired(root, config, c, known, request.signature)
+    if replacing_retired:
+        # The earlier download was cleaned up and its library files are gone, so the same
+        # release is wanted again. Replace the old intent atomically once prepared.
+        known = None
+    if known:
+        return _replay(root, mode, request, known)
+    client = client_key(config)
+    p, source, scope, title, recipe = prepared or prepare(
+        root, config, request.context, body
+    )
+    options = _transfer_options(body, role, title)
+    with db(root, mode) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        matches = _identity_matches(conn, client, p.hashes)
+        _require_one_scope(matches, scope)
+        known = _find_intent(conn, request.cid, request.key)
+        if known:
+            _require_same_signature(known, request.signature)
+            if not (replacing_retired and known["status"] == "retired"):
+                return public_transfer(known)
+            conn.execute(
+                "DELETE FROM intents WHERE collection=? AND key=?",
+                (request.cid, request.key),
+            )
+        if matches:
+            ident = _reuse_transfer(conn, matches, options)
+        else:
+            ident = _create_transfer(
+                conn, client, p, source, scope, title, recipe, options
+            )
+        _link_transfer(conn, request, ident, client, p.hashes, options)
+        row = conn.execute("SELECT * FROM transfers WHERE id=?", (ident,)).fetchone()
+    return public_transfer(row)
+
+
+def _role(body):
     role = body.get("role") or "pack"
     if not isinstance(role, str) or role not in _VALID_ROLES:
         raise TransferError("INVALID_INPUT", "下载角色无效", 422)
-    mode, cid = config.get("mode", "demo"), c["id"]
+    return role
+
+
+def _target_keys(body):
+    raw_keys = body.get("target_keys")
+    return (
+        [str(k) for k in raw_keys if isinstance(k, str) and k.strip()]
+        if isinstance(raw_keys, list)
+        else []
+    )
+
+
+def _idempotency_key(body):
     key = body.get("idempotency_key") or ""
     if not isinstance(key, str) or len(key) > 200:
         raise TransferError("INVALID_KEY", "请求标识无效")
-    signature = digest(
+    return key
+
+
+def _request_signature(body):
+    """同一请求标识只能对应同一种子来源（发行包、磁力或种子文件）。"""
+    return digest(
         json.dumps(
             {
                 k: body[k]
@@ -149,83 +239,77 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             sort_keys=True,
         )
     )
-    context = search_scope or c
-    confirmed = body.get("confirm_season_pack") is True
-    with db(root, mode) as conn:
-        known = (
-            conn.execute(
-                "SELECT i.signature,t.* FROM intents i JOIN transfers t ON i.transfer_id=t.id WHERE collection=? AND key=?",
-                (cid, key),
-            ).fetchone()
-            if key
-            else None
-        )
-    replacing_retired = False
-    if (
+
+
+def _find_intent(conn, cid, key):
+    if not key:
+        return None
+    return conn.execute(
+        "SELECT i.signature, t.* FROM intents i JOIN transfers t ON i.transfer_id=t.id WHERE i.collection=? AND i.key=?",
+        (cid, key),
+    ).fetchone()
+
+
+def _replaces_retired(root, config, collection, known, signature):
+    """同一请求的旧任务已入库清理、片库文件又丢失时，允许重新下载。"""
+    return bool(
         known
         and known["signature"] == signature
         and known["status"] == "retired"
-        and _published_files_missing(root, config, c, known["id"])
-    ):
-        # The earlier download was cleaned up and its library files are gone, so the same
-        # release is wanted again. Replace the old intent atomically once prepared.
-        replacing_retired = True
-        known = None
-    if known:
-        if known["signature"] != signature:
-            raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
-        if (body.get("role") or "pack") != "episode" and context.get("policy", {}).get(
-            "season_pack"
-        ):
-            with db(root, mode) as conn:
-                saved = conn.execute(
-                    "SELECT 1 FROM season_pack_links WHERE collection=? AND transfer_id=?",
-                    (cid, known["id"]),
-                ).fetchone()
-                if not saved:
-                    p = (
-                        torrent_payload(bytes(known["raw"]))
-                        if known["raw"]
-                        else magnet_payload(known["magnet"])
-                    )
-                    season_pack.require(known["title"], context)
-                    if season_pack.status(p.name, context) == "incompatible":
-                        raise TransferError(
-                            "NOT_SEASON_PACK", "种子名称未覆盖所选整季", 422
-                        )
-                    if p.raw:
-                        season_pack.require_manifest(
-                            p.video_paths,
-                            context,
-                            submitting=True,
-                            release=known["title"],
-                        )
-                _save_pack_link(conn, cid, known["id"], context, confirmed)
-        return public_transfer(known)
-    client = client_key(config)
-    p, source, scope, title, recipe = prepared or prepare(root, config, context, body)
-    role = body.get("role") or "pack"
-    if role not in _VALID_ROLES:
-        raise TransferError("INVALID_INPUT", "下载角色无效", 422)
-    raw_keys = body.get("target_keys")
-    target_keys = (
-        [str(k) for k in raw_keys if isinstance(k, str) and k.strip()]
-        if isinstance(raw_keys, list)
-        else []
+        and _published_files_missing(root, config, collection, known["id"])
     )
+
+
+def _require_same_signature(known, signature):
+    if known["signature"] != signature:
+        raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
+
+
+def _replay(root, mode, request, known):
+    """重复请求返回原任务；整季片单若还没核对过这个种子，先补核对再记下。"""
+    _require_same_signature(known, request.signature)
+    if request.wants_pack_link():
+        with db(root, mode) as conn:
+            saved = conn.execute(
+                "SELECT 1 FROM season_pack_links WHERE collection=? AND transfer_id=?",
+                (request.cid, known["id"]),
+            ).fetchone()
+            if not saved:
+                _recheck_season_pack(known, request.context)
+            _save_pack_link(
+                conn, request.cid, known["id"], request.context, request.confirmed
+            )
+    return public_transfer(known)
+
+
+def _recheck_season_pack(known, context):
+    """按整季规则复核已保存的任务：发行标题、种子名称与文件清单。"""
+    p = (
+        torrent_payload(bytes(known["raw"]))
+        if known["raw"]
+        else magnet_payload(known["magnet"])
+    )
+    season_pack.require(known["title"], context)
+    if season_pack.status(p.name, context) == "incompatible":
+        raise TransferError("NOT_SEASON_PACK", "种子名称未覆盖所选整季", 422)
+    if p.raw:
+        season_pack.require_manifest(
+            p.video_paths,
+            context,
+            submitting=True,
+            release=known["title"],
+        )
+
+
+def _transfer_options(body, role, title):
+    """校验单个任务的设置；多处出错时按固定字段顺序报告第一处。"""
+    target_keys = _target_keys(body)
     if role == "episode" and len(target_keys) != 1:
         raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
     raw_offset = body.get("episode_offset", 0)
     if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
         raise TransferError("INVALID_INPUT", "集号偏移需要整数", 422)
-    episode_offset = int(raw_offset)
-    raw_rev = body.get("revision")
-    if raw_rev is None:
-        revision = max(1, int(episode_evidence(title).revision or 1))
-    elif isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 1:
-        raise TransferError("INVALID_INPUT", "修订版本号无效", 422)
-    else:
-        revision = int(raw_rev)
+    revision = _revision(body, title)
     release_group = str(body.get("release_group") or "").strip()[:128]
     if not release_group:
         groups = credited_groups(title)
@@ -233,13 +317,46 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
     tier = body.get("tier") or classify(title)
     if tier not in _VALID_TIERS:
         tier = "unknown"
+    retention_mode, seed_ratio, seed_hours = _retention(body)
+    return _TransferOptions(
+        target_keys=target_keys,
+        episode_offset=int(raw_offset),
+        revision=revision,
+        release_group=release_group,
+        tier=tier,
+        retention_mode=retention_mode,
+        seed_ratio=seed_ratio,
+        seed_hours=seed_hours,
+        qb_category=_qb_category(body),
+    )
+
+
+def _revision(body, title):
+    raw_rev = body.get("revision")
+    if raw_rev is None:
+        return max(1, int(episode_evidence(title).revision or 1))
+    if isinstance(raw_rev, bool) or not isinstance(raw_rev, int) or raw_rev < 1:
+        raise TransferError("INVALID_INPUT", "修订版本号无效", 422)
+    return int(raw_rev)
+
+
+def _retention(body):
+    """入库后的保种方式 (mode, ratio, hours)；没有任何上限的 seed_until 等同入库即停。"""
     retention_mode = body.get("retention_mode") or "retire_on_publish"
     if retention_mode not in _RETENTION_RANK:
         raise TransferError("INVALID_INPUT", "保种模式无效", 422)
+    seed_ratio = _seed_ratio(body)
+    seed_hours = _seed_hours(body)
+    if retention_mode == "seed_until" and seed_ratio <= 0 and seed_hours <= 0:
+        retention_mode = "retire_on_publish"
+    return retention_mode, seed_ratio, seed_hours
+
+
+def _seed_ratio(body):
     raw_ratio = body.get("seed_ratio", 0.0)
     if raw_ratio is None:
-        seed_ratio = 0.0
-    elif (
+        return 0.0
+    if (
         isinstance(raw_ratio, bool)
         or not isinstance(raw_ratio, (int, float))
         or not math.isfinite(raw_ratio)
@@ -247,150 +364,148 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
         or raw_ratio > 100
     ):
         raise TransferError("INVALID_INPUT", "私种分享率上限须在 0 至 100 之间", 422)
-    else:
-        seed_ratio = float(raw_ratio)
+    return float(raw_ratio)
+
+
+def _seed_hours(body):
     raw_hours = body.get("seed_hours", 0)
     if raw_hours is None:
-        seed_hours = 0
-    elif (
+        return 0
+    if (
         isinstance(raw_hours, bool)
         or not isinstance(raw_hours, int)
         or raw_hours < 0
         or raw_hours > 8760
     ):
         raise TransferError("INVALID_INPUT", "私种保种时长须在 0 至 8760 小时之间", 422)
-    else:
-        seed_hours = int(raw_hours)
-    if retention_mode == "seed_until" and seed_ratio <= 0 and seed_hours <= 0:
-        retention_mode = "retire_on_publish"
+    return int(raw_hours)
+
+
+def _qb_category(body):
     raw_category = body.get("qb_category", "")
     if raw_category is None:
-        qb_category = ""
-    elif not isinstance(raw_category, str) or len(raw_category.strip()) > 64:
+        return ""
+    if not isinstance(raw_category, str) or len(raw_category.strip()) > 64:
         raise TransferError("INVALID_INPUT", "下载器分类名称无效", 422)
-    else:
-        qb_category = raw_category.strip()
-    with db(root, mode) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        matches = {}
-        for h in p.hashes:
-            old = conn.execute(
-                "SELECT t.* FROM identities i JOIN transfers t ON i.transfer_id=t.id WHERE i.client=? AND i.hash=?",
-                (client, h),
-            ).fetchone()
-            if old:
-                matches[old["id"]] = old
-        if len(matches) > 1 or any(r["scope"] != scope for r in matches.values()):
-            raise TransferError(
-                "PRIVATE_SCOPE_CONFLICT",
-                "发现同标识的不同权限域种子，请核实原始来源",
-                409,
-            )
-        known = (
-            conn.execute(
-                "SELECT i.signature, t.* FROM intents i JOIN transfers t ON i.transfer_id=t.id WHERE i.collection=? AND i.key=?",
-                (cid, key),
-            ).fetchone()
-            if key
-            else None
+    return raw_category.strip()
+
+
+def _identity_matches(conn, client, hashes):
+    """同一下载器中已登记任一标识的任务，按任务 id 去重。"""
+    matches = {}
+    for h in hashes:
+        old = conn.execute(
+            "SELECT t.* FROM identities i JOIN transfers t ON i.transfer_id=t.id WHERE i.client=? AND i.hash=?",
+            (client, h),
+        ).fetchone()
+        if old:
+            matches[old["id"]] = old
+    return matches
+
+
+def _require_one_scope(matches, scope):
+    if len(matches) > 1 or any(r["scope"] != scope for r in matches.values()):
+        raise TransferError(
+            "PRIVATE_SCOPE_CONFLICT",
+            "发现同标识的不同权限域种子，请核实原始来源",
+            409,
         )
-        if known:
-            if known["signature"] != signature:
-                raise TransferError("IDEMPOTENCY_CONFLICT", "该请求标识已用于另一种子", 409)
-            if not (replacing_retired and known["status"] == "retired"):
-                return public_transfer(known)
-            conn.execute(
-                "DELETE FROM intents WHERE collection=? AND key=?", (cid, key)
-            )
-        if matches:
-            ident = next(iter(matches))
-            if matches[ident]["status"] == "retiring":
-                raise TransferError(
-                    "CLEANUP_PENDING", "上一片单正在清理此种子，请稍后重试", 409
-                )
-            merged_mode, merged_ratio, merged_hours = _merge_retention(
-                matches[ident], retention_mode, seed_ratio, seed_hours
-            )
-            effective_tier = (
-                tier
-                if tier != "unknown" and (matches[ident]["tier"] or "unknown") == "unknown"
-                else (matches[ident]["tier"] or tier)
-            )
-            effective_category = (
-                (matches[ident]["qb_category"] or "").strip() or qb_category
-            )
-            effective_revision = max(
-                int(matches[ident]["revision"] or 1), revision
-            )
-            effective_group = (
-                (matches[ident]["release_group"] or "").strip() or release_group
-            )
-            conn.execute(
-                """UPDATE transfers
-                   SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?,
-                       qb_category=?, revision=?, release_group=?
-                   WHERE id=?""",
-                (
-                    effective_tier,
-                    merged_mode,
-                    merged_ratio,
-                    merged_hours,
-                    effective_category,
-                    effective_revision,
-                    effective_group,
-                    ident,
-                ),
-            )
-        else:
-            ident = uuid.uuid4().hex
-            conn.execute(
-                """INSERT INTO transfers(
-                       id, title, source, scope, client, hashes, tag,
-                       status, message, progress, raw, magnet, recipe, remote_hash,
-                       tier, retention_mode, seed_ratio, seed_hours, qb_category,
-                       revision, release_group
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    ident,
-                    title,
-                    source,
-                    scope,
-                    client,
-                    dumps(p.hashes),
-                    "animebd-" + ident,
-                    "queued",
-                    "已记录提交意图",
-                    0,
-                    p.raw,
-                    p.magnet,
-                    recipe,
-                    "",
-                    tier,
-                    retention_mode,
-                    seed_ratio,
-                    seed_hours,
-                    qb_category,
-                    revision,
-                    release_group,
-                ),
-            )
-        for h in p.hashes:
-            conn.execute(
-                "INSERT OR IGNORE INTO identities VALUES(?,?,?)", (client, h, ident)
-            )
+
+
+def _reuse_transfer(conn, matches, options):
+    """复用其他片单已登记的同一种子，并合并本次请求的设置。"""
+    ident = next(iter(matches))
+    existing = matches[ident]
+    if existing["status"] == "retiring":
+        raise TransferError(
+            "CLEANUP_PENDING", "上一片单正在清理此种子，请稍后重试", 409
+        )
+    conn.execute(
+        """UPDATE transfers
+           SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?,
+               qb_category=?, revision=?, release_group=?
+           WHERE id=?""",
+        (*_merged_settings(existing, options), ident),
+    )
+    return ident
+
+
+def _merged_settings(existing, options):
+    """共享任务的设置：保种取更长者，修订号取更新者；片源、分类与发行组沿用已有值，
+    已有值缺失时才用本次请求的。"""
+    merged_mode, merged_ratio, merged_hours = _merge_retention(
+        existing, options.retention_mode, options.seed_ratio, options.seed_hours
+    )
+    tier = (
+        options.tier
+        if options.tier != "unknown" and (existing["tier"] or "unknown") == "unknown"
+        else (existing["tier"] or options.tier)
+    )
+    category = (existing["qb_category"] or "").strip() or options.qb_category
+    revision = max(int(existing["revision"] or 1), options.revision)
+    group = (existing["release_group"] or "").strip() or options.release_group
+    return tier, merged_mode, merged_ratio, merged_hours, category, revision, group
+
+
+def _create_transfer(conn, client, p, source, scope, title, recipe, options):
+    ident = uuid.uuid4().hex
+    conn.execute(
+        """INSERT INTO transfers(
+               id, title, source, scope, client, hashes, tag,
+               status, message, progress, raw, magnet, recipe, remote_hash,
+               tier, retention_mode, seed_ratio, seed_hours, qb_category,
+               revision, release_group
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            ident,
+            title,
+            source,
+            scope,
+            client,
+            dumps(p.hashes),
+            "animebd-" + ident,
+            "queued",
+            "已记录提交意图",
+            0,
+            p.raw,
+            p.magnet,
+            recipe,
+            "",
+            options.tier,
+            options.retention_mode,
+            options.seed_ratio,
+            options.seed_hours,
+            options.qb_category,
+            options.revision,
+            options.release_group,
+        ),
+    )
+    return ident
+
+
+def _link_transfer(conn, request, ident, client, hashes, options):
+    """登记任务标识，把任务挂到片单上，并记下整季核对与请求标识。"""
+    for h in hashes:
         conn.execute(
-            "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys, episode_offset) VALUES(?,?,?,?,?)",
-            (cid, ident, role, dumps(target_keys), episode_offset),
+            "INSERT OR IGNORE INTO identities VALUES(?,?,?)", (client, h, ident)
         )
-        if role != "episode" and context.get("policy", {}).get("season_pack"):
-            _save_pack_link(conn, cid, ident, context, confirmed)
-        if key:
-            conn.execute(
-                "INSERT OR IGNORE INTO intents VALUES(?,?,?,?)",
-                (cid, key, signature, ident),
-            )
-        row = conn.execute("SELECT * FROM transfers WHERE id=?", (ident,)).fetchone()
-    return public_transfer(row)
+    conn.execute(
+        "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys, episode_offset) VALUES(?,?,?,?,?)",
+        (
+            request.cid,
+            ident,
+            request.role,
+            dumps(options.target_keys),
+            options.episode_offset,
+        ),
+    )
+    if request.wants_pack_link():
+        _save_pack_link(conn, request.cid, ident, request.context, request.confirmed)
+    if request.key:
+        conn.execute(
+            "INSERT OR IGNORE INTO intents VALUES(?,?,?,?)",
+            (request.cid, request.key, request.signature, ident),
+        )
 
 
 def _save_pack_link(conn, cid, tid, collection, confirmed):
@@ -527,16 +642,23 @@ def _link_meta(row):
     }
 
 
+class _Remote(NamedTuple):
+    """本轮轮询中与任务对应的 qBittorrent 记录。"""
+
+    task: dict
+    hash: str
+    state: str
+    progress: float
+
+
 def _poll_one(root, config, row, qb, torrents, collection=None):
     mode, ident, tag = config["mode"], row["id"], row["tag"]
     meta = _link_meta(row)
     is_episode = meta["link_role"] == "episode"
-    # Old transfer rows store the target range only; use the collection's current
-    # aliases alongside that saved scope to interpret numbered sequel folders.
-    pack = dict(collection or {})
-    if row.get("pack_selection"):
-        pack.update(load(row["pack_selection"]))
-    check_pack = (not is_episode) and bool((pack.get("policy") or {}).get("season_pack"))
+    pack = _pack_scope(row, collection)
+    check_pack = (not is_episode) and bool(
+        (pack.get("policy") or {}).get("season_pack")
+    )
     if row["client"] != client_key(config):
         return [], _issue(
             "CLIENT_CHANGED", "此下载任务属于另一下载器，请恢复原连接", ident
@@ -544,69 +666,139 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     hashes = load(row["hashes"])
     found = lookup(torrents, hashes, tag)
     if found is None and row["status"] == "queued":
-        with db(root, mode) as conn:
-            acquired = conn.execute(
-                "UPDATE transfers SET status='submitting',message='等待下载器确认' WHERE id=? AND status='queued'",
-                (ident,),
-            ).rowcount
-            verify_before_start = (
-                acquired and (check_pack or is_episode) and _exclusive(conn, ident)
-            )
-            stop_at_metadata = verify_before_start and not row["raw"]
-            start_stopped = bool(
-                acquired
-                and check_pack
-                and _exclusive(conn, ident)
-                and row["raw"]
-                and not row.get("pack_confirmed")
-                and season_pack.manifest_status(
-                    torrent_payload(bytes(row["raw"])).video_paths,
-                    pack,
-                    release=row["title"],
-                    transfer_id=ident,
-                )
-                == "review"
-            )
-            if stop_at_metadata or start_stopped:
-                conn.execute(
-                    "INSERT OR IGNORE INTO season_metadata_holds VALUES(?)", (ident,)
-                )
+        acquired, stop_at_metadata, start_stopped = _claim_queued(
+            root, mode, row, pack, check_pack, is_episode
+        )
         if acquired:
-            p = Payload(
-                tuple(hashes),
-                row["scope"] != "public",
-                row["title"],
-                bytes(row["raw"]),
-                row["magnet"],
-                stop_at_metadata=bool(stop_at_metadata),
-                start_stopped=start_stopped,
-                category=row.get("qb_category") or "",
+            found, issue = _add_to_client(
+                root, mode, row, qb, hashes, stop_at_metadata, start_stopped
             )
-            try:
-                qb.add(p, tag)
-            except TransferError as exc:
-                if exc.code == "CLIENT_REJECTED":
-                    _state(root, mode, ident, "rejected", exc.message)
-                    return [], _issue(exc.code, exc.message, ident)
-                # A response can disappear after qB has already created the torrent.
-            found = lookup(qb.torrents(), hashes, tag)
+            if issue:
+                return [], issue
     if found is None:
-        if row["status"] == "rejected":
-            return [], _issue("CLIENT_REJECTED", row["message"], ident)
-        msg = "尚未查到下载器记录；核对任务后可重新提交"
-        _state(root, mode, ident, "uncertain", msg)
-        return [], _issue("SUBMISSION_UNCERTAIN", msg, ident)
+        return [], _missing_remote_issue(root, mode, row)
     owned = tag in [x.strip() for x in (found.get("tags") or "").split(",")]
-    same_remote = bool(row["remote_hash"]) and row["remote_hash"] == found.get("hash")
-    # Reuse public torrents if qB declares them public. Do not append trackers to existing private jobs.
-    if (
-        not owned
-        and not same_remote
-        and (row["scope"] != "public" or not _is_public(found))
-    ):
+    if _foreign_task(row, found, owned):
         msg = "下载器已有同标识任务，原始来源或私有性质需要核实"
         _state(root, mode, ident, "conflict", msg)
         return [], _issue("PRIVATE_SCOPE_CONFLICT", msg, ident)
+    remote = _read_remote(found)
+    controls.record_size(root, mode, ident, *_byte_counts(found))
+    status, msg = _classify_state(remote.state, remote.progress)
+    if _stops_when_complete(config, row, remote, owned, status):
+        qb.control("stop", remote.hash)
+    _state(root, mode, ident, status, msg, remote.progress, remote.hash)
+    files, specials = None, False
+    checkable = status not in ("blocked", "metadata")
+    if is_episode and checkable and len(meta["link_target_keys"]) == 1:
+        files = qb.files(remote.hash)
+        if files:
+            issue = _episode_issue(root, mode, row, qb, remote, files, collection, meta)
+            if issue:
+                return [], issue
+    if check_pack and checkable:
+        files = qb.files(remote.hash)
+        if files:
+            issue, specials = _pack_issue(root, mode, row, qb, remote, files, pack)
+            if issue:
+                return [], issue
+    if checkable and ((not check_pack and not is_episode) or files):
+        _release_after_checks(root, mode, row, qb, remote, status)
+    if status != "ready":
+        return [], _issue("CLIENT_STATE", msg, ident) if status == "blocked" else None
+    return _ready_assets(root, config, row, qb, remote, files, meta, specials)
+
+
+def _pack_scope(row, collection):
+    """整季核对范围。
+
+    Old transfer rows store the target range only; use the collection's current
+    aliases alongside that saved scope to interpret numbered sequel folders.
+    """
+    pack = dict(collection or {})
+    if row.get("pack_selection"):
+        pack.update(load(row["pack_selection"]))
+    return pack
+
+
+def _claim_queued(root, mode, row, pack, check_pack, is_episode):
+    """把排队任务原子地改为提交中，并决定下载器是否先暂扣它（停在元数据或以暂停状态添加），
+    等文件清单核对后再开始。返回 (是否抢到, stop_at_metadata, start_stopped)。"""
+    ident = row["id"]
+    with db(root, mode) as conn:
+        acquired = conn.execute(
+            "UPDATE transfers SET status='submitting',message='等待下载器确认' WHERE id=? AND status='queued'",
+            (ident,),
+        ).rowcount
+        verify_before_start = (
+            acquired and (check_pack or is_episode) and _exclusive(conn, ident)
+        )
+        stop_at_metadata = verify_before_start and not row["raw"]
+        start_stopped = bool(
+            acquired
+            and check_pack
+            and _exclusive(conn, ident)
+            and row["raw"]
+            and not row.get("pack_confirmed")
+            and season_pack.manifest_status(
+                torrent_payload(bytes(row["raw"])).video_paths,
+                pack,
+                release=row["title"],
+                transfer_id=ident,
+            )
+            == "review"
+        )
+        if stop_at_metadata or start_stopped:
+            conn.execute(
+                "INSERT OR IGNORE INTO season_metadata_holds VALUES(?)", (ident,)
+            )
+    return acquired, bool(stop_at_metadata), start_stopped
+
+
+def _add_to_client(root, mode, row, qb, hashes, stop_at_metadata, start_stopped):
+    """把保存的种子交给下载器，返回 (下载器中的任务或 None, 问题)。"""
+    ident, tag = row["id"], row["tag"]
+    p = Payload(
+        tuple(hashes),
+        row["scope"] != "public",
+        row["title"],
+        bytes(row["raw"]),
+        row["magnet"],
+        stop_at_metadata=stop_at_metadata,
+        start_stopped=start_stopped,
+        category=row.get("qb_category") or "",
+    )
+    try:
+        qb.add(p, tag)
+    except TransferError as exc:
+        if exc.code == "CLIENT_REJECTED":
+            _state(root, mode, ident, "rejected", exc.message)
+            return None, _issue(exc.code, exc.message, ident)
+        # A response can disappear after qB has already created the torrent.
+    return lookup(qb.torrents(), hashes, tag), None
+
+
+def _missing_remote_issue(root, mode, row):
+    ident = row["id"]
+    if row["status"] == "rejected":
+        return _issue("CLIENT_REJECTED", row["message"], ident)
+    msg = "尚未查到下载器记录；核对任务后可重新提交"
+    _state(root, mode, ident, "uncertain", msg)
+    return _issue("SUBMISSION_UNCERTAIN", msg, ident)
+
+
+def _foreign_task(row, found, owned):
+    """下载器中同标识的任务不归本库管理，且不能确认可以安全共用。"""
+    same_remote = bool(row["remote_hash"]) and row["remote_hash"] == found.get("hash")
+    # Reuse public torrents if qB declares them public. Do not append trackers to existing private jobs.
+    return (
+        not owned
+        and not same_remote
+        and (row["scope"] != "public" or not _is_public(found))
+    )
+
+
+def _read_remote(found):
     state, progress = (
         str(found.get("state", "unknown")),
         float(found.get("progress", 0)),
@@ -614,145 +806,166 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     h = found.get("hash")
     if not isinstance(h, str) or not h:
         raise TransferError("INVALID_RESPONSE", "下载器缺少任务标识", 502)
-    status, msg = "downloading", "正在下载"
+    return _Remote(found, h, state, progress)
+
+
+def _byte_counts(found):
+    """下载器报告的 (已完成, 总计) 字节数；有剩余量时以它为准。"""
     total = found.get("size")
     completed = found.get("completed")
     if isinstance(total, int) and isinstance(found.get("amount_left"), int):
         completed = total - found["amount_left"]
-    controls.record_size(root, mode, ident, completed, total)
+    return completed, total
+
+
+def _classify_state(state, progress):
+    """把下载器任务状态映射为任务状态与提示。"""
     if "meta" in state.lower():
-        status, msg = "metadata", "等待种子元数据"
-    elif state.startswith("checking") or state == "moving":
-        status, msg = "checking", "下载器正在校验或搬移文件"
-    elif state in ("error", "missingFiles", "unknown"):
-        status, msg = "blocked", "请检查下载器中的任务状态"
-    elif progress >= 1:
-        status, msg = "ready", "文件已可读取"
-    elif state.startswith(("stopped", "paused")):
-        status, msg = "paused_remote", "已在下载器暂停"
-    retention_mode = row.get("retention_mode") or "retire_on_publish"
-    if (
+        return "metadata", "等待种子元数据"
+    if state.startswith("checking") or state == "moving":
+        return "checking", "下载器正在校验或搬移文件"
+    if state in ("error", "missingFiles", "unknown"):
+        return "blocked", "请检查下载器中的任务状态"
+    if progress >= 1:
+        return "ready", "文件已可读取"
+    if state.startswith(("stopped", "paused")):
+        return "paused_remote", "已在下载器暂停"
+    return "downloading", "正在下载"
+
+
+def _stops_when_complete(config, row, remote, owned, status):
+    """入库即停的自有任务下载完成后，按设置在下载器中停止做种。"""
+    return (
         status == "ready"
         and config.get("stop_completed")
-        and retention_mode == "retire_on_publish"
+        and (row.get("retention_mode") or "retire_on_publish") == "retire_on_publish"
         and owned
-        and controls.owned_remote(row, [found])
-        and not state.startswith(("stopped", "paused"))
-    ):
-        qb.control("stop", h)
-    _state(root, mode, ident, status, msg, progress, h)
-    files, specials = None, False
-    if is_episode and status not in ("blocked", "metadata") and len(meta["link_target_keys"]) == 1:
-        files = qb.files(h)
-        if files:
-            selected = [
-                str(file.get("name", "")).replace("\\", "/")
-                for file in files
-                if file.get("priority", 1)
-            ]
-            try:
-                season_pack.require_single_episode(
-                    selected,
-                    collection or {},
-                    meta["link_target_keys"][0],
-                    episode_offset=meta["episode_offset"],
-                    release=row["title"],
-                )
-            except TransferError as exc:
-                if (
-                    progress < 1
-                    and not state.startswith(("stopped", "paused"))
-                    and controls.owned_remote(row, [found])
-                ):
-                    with db(root, mode) as conn:
-                        if _exclusive(conn, ident):
-                            qb.control("stop", h)
-                return [], {
-                    **_issue(exc.code, exc.message, ident),
-                    "assets": [
-                        {"relative": name}
-                        for name in selected
-                        if season_pack.is_video(name)
-                    ][:50],
-                }
-    if check_pack and status not in ("blocked", "metadata"):
-        files = qb.files(h)
-        if files:
-            selected = [
-                str(file.get("name", "")).replace("\\", "/")
-                for file in files
-                if file.get("priority", 1)
-            ]
-            try:
-                season_pack.require_manifest(
-                    selected,
-                    pack,
-                    bool(row.get("pack_confirmed")),
-                    release=row["title"],
-                    transfer_id=ident,
-                )
-            except TransferError as exc:
-                if (
-                    progress < 1
-                    and not state.startswith(("stopped", "paused"))
-                    and controls.owned_remote(row, [found])
-                ):
-                    should_stop = False
-                    with db(root, mode) as conn:
-                        if _exclusive(conn, ident):
-                            conn.execute(
-                                "INSERT OR IGNORE INTO season_metadata_holds VALUES(?)",
-                                (ident,),
-                            )
-                            should_stop = True
-                    if should_stop:
-                        qb.control("stop", h)
-                # Offer the file names, so they can be assigned to episodes by hand.
-                return [], {
-                    **_issue(exc.code, exc.message, ident),
-                    "assets": [
-                        {"relative": name}
-                        for name in selected
-                        if season_pack.is_video(name)
-                    ][:200],
-                }
-            specials = bool(
-                row.get("pack_confirmed")
-            ) and season_pack.needs_specials(
-                selected, pack, release=row["title"], transfer_id=ident
-            )
-    if status not in ("blocked", "metadata") and (
-        (not check_pack and not is_episode) or files
-    ):
-        if controls.owned_remote(row, [found]):
+        and controls.owned_remote(row, [remote.task])
+        and not remote.state.startswith(("stopped", "paused"))
+    )
+
+
+def _selected_names(files):
+    """下载器会下载的文件名（优先级 0 表示不下载）。"""
+    return [
+        str(file.get("name", "")).replace("\\", "/")
+        for file in files
+        if file.get("priority", 1)
+    ]
+
+
+def _running_and_owned(row, remote):
+    return (
+        remote.progress < 1
+        and not remote.state.startswith(("stopped", "paused"))
+        and controls.owned_remote(row, [remote.task])
+    )
+
+
+def _file_issue(exc, ident, names, limit):
+    """文件清单未通过核对时的问题，附上视频文件名供手动对应集号。"""
+    return {
+        **_issue(exc.code, exc.message, ident),
+        "assets": [{"relative": name} for name in names if season_pack.is_video(name)][
+            :limit
+        ],
+    }
+
+
+def _episode_issue(root, mode, row, qb, remote, files, collection, meta):
+    """单集任务的已选文件不是唯一的目标集时返回问题；无人共用的进行中下载先停下。"""
+    selected = _selected_names(files)
+    try:
+        season_pack.require_single_episode(
+            selected,
+            collection or {},
+            meta["link_target_keys"][0],
+            episode_offset=meta["episode_offset"],
+            release=row["title"],
+        )
+    except TransferError as exc:
+        if _running_and_owned(row, remote):
             with db(root, mode) as conn:
-                pending = conn.execute(
-                    "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (ident,)
-                ).fetchone()
-            if pending and status in ("paused_remote", "downloading", "ready"):
-                if status == "paused_remote":
-                    qb.control("start", h)
-                with db(root, mode) as conn:
+                if _exclusive(conn, row["id"]):
+                    qb.control("stop", remote.hash)
+        return _file_issue(exc, row["id"], selected, 50)
+    return None
+
+
+def _pack_issue(root, mode, row, qb, remote, files, pack):
+    """整季任务的已选文件核对，返回 (问题, 是否把特典计为正片)。
+
+    未覆盖整季时，无人共用的进行中下载先记入元数据暂扣再停下；已确认的整季只有把
+    OVA/SP 计为正片才完整时，入库时按正片处理。"""
+    ident = row["id"]
+    selected = _selected_names(files)
+    try:
+        season_pack.require_manifest(
+            selected,
+            pack,
+            bool(row.get("pack_confirmed")),
+            release=row["title"],
+            transfer_id=ident,
+        )
+    except TransferError as exc:
+        if _running_and_owned(row, remote):
+            should_stop = False
+            with db(root, mode) as conn:
+                if _exclusive(conn, ident):
                     conn.execute(
-                        "DELETE FROM season_metadata_holds WHERE transfer_id=?",
+                        "INSERT OR IGNORE INTO season_metadata_holds VALUES(?)",
                         (ident,),
                     )
-        if progress < 1:
-            controls.resume_managed(root, mode, row, qb, found)
-    if status != "ready":
-        return [], _issue("CLIENT_STATE", msg, ident) if status == "blocked" else None
+                    should_stop = True
+            if should_stop:
+                qb.control("stop", remote.hash)
+        # Offer the file names, so they can be assigned to episodes by hand.
+        return _file_issue(exc, ident, selected, 200), False
+    specials = bool(row.get("pack_confirmed")) and season_pack.needs_specials(
+        selected, pack, release=row["title"], transfer_id=ident
+    )
+    return None, specials
+
+
+def _release_after_checks(root, mode, row, qb, remote, status):
+    """文件清单核对通过后：解除元数据暂扣（为此停下的任务重新开始），
+    并重新开始片库自己停下、尚未恢复的下载。"""
+    ident = row["id"]
+    if controls.owned_remote(row, [remote.task]):
+        with db(root, mode) as conn:
+            pending = conn.execute(
+                "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (ident,)
+            ).fetchone()
+        if pending and status in ("paused_remote", "downloading", "ready"):
+            if status == "paused_remote":
+                qb.control("start", remote.hash)
+            with db(root, mode) as conn:
+                conn.execute(
+                    "DELETE FROM season_metadata_holds WHERE transfer_id=?",
+                    (ident,),
+                )
+    if remote.progress < 1:
+        controls.resume_managed(root, mode, row, qb, remote.task)
+
+
+def _ready_assets(root, config, row, qb, remote, files, meta, specials):
+    """下载完成的任务：返回可读取的文件并附上片单关联信息；文件清单或文件本身
+    还没就绪时记为等待文件。"""
+    ident = row["id"]
     try:
         if files is None:
-            files = qb.files(h)
+            files = qb.files(remote.hash)
         if not files:
             raise TransferError("WAIT_FILES", "等待下载器文件清单")
-        assets = actual_files(found, files, config, row)
+        assets = actual_files(remote.task, files, config, row)
         assets = [{**a, **meta, "tier": a.get("tier") or meta["tier"]} for a in assets]
         if specials:
             assets = [{**a, "specials_as_episodes": True} for a in assets]
         return assets, None
     except TransferError as exc:
-        _state(root, mode, ident, "waiting_files", exc.message, progress)
+        _state(
+            root, config["mode"], ident, "waiting_files", exc.message, remote.progress
+        )
         return [], _issue(exc.code, exc.message, ident)
 
 

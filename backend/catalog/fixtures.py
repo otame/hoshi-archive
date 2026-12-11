@@ -11,7 +11,6 @@ from datetime import date, timedelta
 from . import showcase
 from .common import fold
 
-
 # The test suite pins this; otherwise the environment chooses.
 PACK = None
 

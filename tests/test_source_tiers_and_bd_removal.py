@@ -928,6 +928,7 @@ def test_p1_2_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_rep
     tmp_path, monkeypatch
 ):
     import sqlite3
+
     from backend.transfers import store as transfer_store
 
     lib = Library(tmp_path, "live")

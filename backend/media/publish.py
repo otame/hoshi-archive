@@ -4,14 +4,15 @@ import errno
 import json
 import os
 import shutil
-import sqlite3
 import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
+from ..db import readonly_library
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -497,16 +498,13 @@ def _claim_extra(data_dir, operation):
 
 def _claim_is_stale(data_dir, db, root, identity, ordering):
     """Whether every order behind this claim was deleted and left no file in the library."""
-    path = Path(data_dir) / "library.sqlite3"
-    if not path.is_file():
-        return False
-    target_root = Path(root).resolve()
-    with closing(
-        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    ) as core_db:
+    with readonly_library(data_dir, timeout=30, row_factory=None) as core_db:
+        if core_db is None:
+            return False
         rows = core_db.execute(
             "SELECT id,work,ordering,state,library_root FROM collections"
         ).fetchall()
+    target_root = Path(root).resolve()
     owners = 0
     for cid, work, order, state, lib_root in rows:
         if Path(lib_root).resolve() != target_root:
@@ -569,23 +567,328 @@ def order_allowed(data_dir, root, collection, *, claim=False):
             )
 
 
-def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
-    """Publish each group of files. `proceed` is asked before every group, so that pausing
-    or deleting an order takes effect between files instead of after the whole season."""
-    from .mux_publish import mux_status, publish_mux
+@dataclass(frozen=True)
+class _PublishRun:
+    """What every step of one apply_plan call works with."""
 
-    root = library_root(config, collection)
+    data_dir: object
+    config: dict
+    collection: dict
+    root: Path
+    roots: list
+    mode: str
+    now: object  # The clock reading when publishing started, or None without a clock.
+    clock: object
+
+
+def _ensure_plan_current(config, collection, plan):
     if (
         str(collection["id"]) != plan["collection_id"]
         or settings_stamp(config, collection) != plan["settings_stamp"]
         or plan_version(plan) != plan.get("plan_version")
     ):
         raise MediaError("STALE_PLAN", "计划与当前收藏或设置不一致，请重新预览")
-    roots = source_roots(data_dir, config)
+
+
+def _ensure_roots_apart(root, roots):
     for source in filter(None, roots):
         source = Path(source).resolve()
         if root.is_relative_to(source) or source.is_relative_to(root):
             raise MediaError("ROOT_OVERLAP", "媒体库与下载目录不得互相包含")
+
+
+def _write_issue(key, exc, action):
+    """The issue for an OSError; `action` is the start of its message."""
+    code = "NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
+    return {"key": key, "code": code, "message": f"{action} ({exc.errno})"}
+
+
+class _ExtrasSweep:
+    """Old extras go after the episodes they belong to and before the new extras.
+
+    The sweep runs once. Replacements finished before it add their releases."""
+
+    def __init__(self, data_dir, collection, plan, now):
+        self.data_dir = data_dir
+        self.collection = collection
+        self.plan = plan
+        self.now = now
+        self.done = False
+        self.releases = {tuple(r) for r in plan.get("extra_cleanup") or ()}
+
+    def run(self):
+        """Delete the old extras unless done already. Returns the entry for
+        result["replaced"], or None when nothing was removed."""
+        if self.done:
+            return None
+        self.done = True
+        from .replace import cleanup_extras, cleanup_outside_extras
+
+        removed = []
+        if self.releases:
+            removed += cleanup_extras(
+                self.data_dir,
+                self.collection,
+                sorted(self.releases, key=str),
+                tier="bdrip",
+                now=self.now,
+            )
+        if self.plan.get("outside_extras"):
+            removed += cleanup_outside_extras(
+                self.data_dir, self.collection, self.plan["outside_extras"], now=self.now
+            )
+        if not removed:
+            return None
+        return {
+            "key": "extras",
+            "removed": removed,
+            "from": [],
+            "collections": sorted({r[0] for r in self.releases}),
+        }
+
+
+def _begin_replacement(run, key, ops, video):
+    """Move the old version's files off the new paths. Returns the replacement job, or None."""
+    from .replace import begin_episode
+
+    # Never touch the old version unless the new file is still what was planned.
+    # A BD already in place is its own library file.
+    new_src = (
+        Path(video["source"])
+        if video["source"] == video["destination"]
+        else confined(video["source"], run.roots)
+    )
+    if not new_src.is_file() or stamp(new_src) != video["stamp"]:
+        raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
+    # Old files on the new paths move aside now; the rest go after publishing.
+    return begin_episode(
+        run.data_dir,
+        run.config,
+        run.collection,
+        key,
+        video["replaces"],
+        ops=ops,
+        tier=video.get("tier"),
+        version_id=video.get("version_id"),
+        now=run.now,
+    )
+
+
+def _source_origins(run, key, f, dst):
+    """Folders the source of `f` may be in. The library itself counts only for the
+    episode file recorded as published, or for a subtitle beside it."""
+    origins = (
+        run.roots
+        if f["kind"] == "video"
+        else [*run.roots, Path(run.data_dir) / "media/subtitles"]
+    )
+    if Path(f["source"]).resolve() == dst.resolve():
+        with database(run.data_dir) as db:
+            record = db.execute(
+                "SELECT dest FROM published WHERE collection=? AND target=?",
+                (str(run.collection["id"]), key),
+            ).fetchone()
+        if record and (
+            Path(record["dest"]) == dst
+            or f["kind"] == "subtitle"
+            and dst.parent == Path(record["dest"]).parent
+        ):
+            origins = [*origins, run.root]
+    return origins
+
+
+def _check_audio(roots, audio):
+    for track in audio:
+        side = confined(track["path"], roots)
+        if not side.is_file() or stamp(side) != track["stamp"]:
+            raise MediaError("STALE_PLAN", "外挂音频已变化，请重新预览")
+
+
+def _check_group(run, key, ops, mux_owner):
+    """Refuse a changed source or a conflict in the video before publishing its subtitles."""
+    from .mux_publish import mux_status
+
+    for f in ops:
+        dst = Path(f["destination"])
+        _validate_destination(dst, run.root)
+        src = confined(f["source"], _source_origins(run, key, f, dst))
+        if not src.is_file() or stamp(src) != f["stamp"]:
+            raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
+        if "audio" in f:
+            _check_audio(run.roots, f["audio"])
+            with database(run.data_dir) as db:
+                mux_status(db, mux_owner, src, dst, f["audio"])
+        elif dst.exists() and not same_content(src, dst):
+            if not (
+                f["kind"] == "subtitle"
+                and f.get("replace_owned")
+                and subtitle_owned(run.data_dir, dst)
+            ):
+                raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+
+
+def _adopt_current_identity(data_dir, dst):
+    """Adopt legacy device-numbered write identities on retired files."""
+    current, legacy = stamp_tokens(dst)
+    with database(data_dir) as db:
+        db.execute(
+            "UPDATE writes SET identity=? WHERE dest=? AND identity=?",
+            (current, _path_key(dst), legacy),
+        )
+
+
+def _publish_files(run, ops, mux_owner):
+    """Write each file of the group, subtitles first and the video or extra last."""
+    from .mux_publish import publish_mux
+
+    for f in sorted(ops, key=lambda f: f["kind"] in {"video", "extra"}):
+        src = Path(f["source"])
+        dst = Path(f["destination"])
+        if "audio" in f:
+            publish_mux(run.data_dir, run.config, mux_owner, run.root, run.roots, f)
+        elif src != dst:
+            if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
+                _replace_owned_subtitle(
+                    run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode
+                )
+            else:
+                _write(run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode)
+        elif dst.is_file() and not dst.is_symlink():
+            _adopt_current_identity(run.data_dir, dst)
+
+
+def _record_installed_video(run, key, video, ops):
+    """Record the published episode file and its installed version in one transaction."""
+    from .ledger import record_installed_version
+
+    sidecars = [f["destination"] for f in ops if f["kind"] == "subtitle"]
+    cid = str(run.collection["id"])
+    with database(run.data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "INSERT OR REPLACE INTO published(collection,target,source,dest) VALUES(?,?,?,?)",
+            (cid, key, video["source"], video["destination"]),
+        )
+        record_installed_version(
+            db,
+            cid,
+            key,
+            source=video["source"],
+            dest=video["destination"],
+            tier=video.get("tier", "unknown"),
+            revision=video.get("revision", 1),
+            release_group=video.get("release_group", ""),
+            transfer_id=video.get("transfer_id", ""),
+            source_stamp=token(video["stamp"]),
+            sidecars=sidecars,
+            version_id=video.get("version_id"),
+            now=run.clock.now() if run.clock is not None else None,
+        )
+        # Installed again here, so no longer counted as replaced.
+        db.execute(
+            "DELETE FROM replaced WHERE collection=? AND item=?", (cid, key)
+        )
+
+
+def _finish_replacement(run, key, job, extras, result):
+    """New file in place: update the ledger and delete the old files.
+    Otherwise put the moved old files back."""
+    from .replace import finish_job, season_of
+
+    try:
+        outcome, removed = finish_job(run.data_dir, job["id"], run.now)
+    except OSError as exc:
+        outcome, removed = "failed", []
+        result["issues"].append(
+            {
+                "key": key,
+                "code": "WRITE_FAILED",
+                "message": f"替换旧版本时无法处理旧文件 ({exc.errno})",
+            }
+        )
+    if outcome in {"deleting", "done"}:
+        groups = job["plan"]["groups"]
+        extras.releases.update(
+            (g["collection"], g["transfer_id"], season_of(g["target"]))
+            for g in groups
+            if g.get("collection") and g.get("transfer_id")
+        )
+        result["replaced"].append(
+            {
+                "key": key,
+                "removed": removed,
+                "from": sorted({g["tier"] for g in groups}),
+                "collections": sorted(
+                    {g["collection"] for g in groups if g["collection"]}
+                ),
+            }
+        )
+
+
+def _apply_group(run, key, ops, extras, result):
+    """Publish the files of one episode or extra. Failures become issues for `key`."""
+    job = None
+    try:
+        if str(key).startswith("extra:"):
+            if entry := extras.run():
+                result["replaced"].append(entry)
+        video = next((f for f in ops if f["kind"] == "video"), None)
+        mux_owner = str(run.collection["id"]) if video else None
+        if video and video.get("replaces"):
+            job = _begin_replacement(run, key, ops, video)
+        _check_group(run, key, ops, mux_owner)
+        if extra := next((f for f in ops if f["kind"] == "extra"), None):
+            _claim_extra(run.data_dir, extra)
+        # A file already at its destination is left as it is; only a missing one or
+        # an owned subtitle with other content is written below.
+        writes = any(
+            f.get("replace_owned") or not Path(f["destination"]).exists() for f in ops
+        )
+        _publish_files(run, ops, mux_owner)
+        if writes:
+            result["written"].append(key)
+        if video is None:
+            result["ancillary"].append(key)
+            return
+        if video["source"] != video["destination"]:
+            _record_installed_video(run, key, video, ops)
+        result["published"].append(key)
+    except MediaError as exc:
+        result["issues"].append(exc.issue(key=key))
+    except OSError as exc:
+        result["issues"].append(_write_issue(key, exc, "无法写入媒体库"))
+    finally:
+        if job is not None:
+            _finish_replacement(run, key, job, extras, result)
+
+
+def _apply_swaps(run, swaps, proceed, result):
+    """Run the planned same-group v2 replacements. Failures become issues for their key."""
+    from .supersede import execute_v2_swap
+
+    for swap_op in swaps:
+        if proceed is not None and not proceed():
+            break
+        try:
+            execute_v2_swap(
+                run.data_dir, run.config, run.collection, swap_op, clock=run.clock
+            )
+            result["swapped"].append(swap_op["key"])
+        except MediaError as exc:
+            result["issues"].append(exc.issue(key=swap_op["key"]))
+        except OSError as exc:
+            result["issues"].append(
+                _write_issue(swap_op["key"], exc, "无法替换媒体库文件")
+            )
+
+
+def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
+    """Publish each group of files. `proceed` is asked before every group, so that pausing
+    or deleting an order takes effect between files instead of after the whole season."""
+    root = library_root(config, collection)
+    _ensure_plan_current(config, collection, plan)
+    roots = source_roots(data_dir, config)
+    _ensure_roots_apart(root, roots)
     # Every pass applies the whole plan again, so `published` and `ancillary` also list
     # items whose files were already in place. `written` lists only the keys that put a
     # new file into the library this time.
@@ -607,245 +910,35 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
         return result
     ensure_root(data_dir, root, demo=config.get("mode") == "demo")
     order_allowed(data_dir, root, collection, claim=True)
-    mode = config.get("publish_mode", "auto")
-    now = clock.now() if clock is not None else None
-    swept = {"done": False, "releases": {tuple(r) for r in plan.get("extra_cleanup") or ()}}
+    run = _PublishRun(
+        data_dir=data_dir,
+        config=config,
+        collection=collection,
+        root=root,
+        roots=roots,
+        mode=config.get("publish_mode", "auto"),
+        now=clock.now() if clock is not None else None,
+        clock=clock,
+    )
+    extras = _ExtrasSweep(data_dir, collection, plan, run.now)
 
-    def sweep_extras():
-        # Old extras go after the episodes they belong to and before the new extras.
-        if swept["done"]:
-            return
-        swept["done"] = True
-        from .replace import cleanup_extras, cleanup_outside_extras
-
-        removed = []
-        if swept["releases"]:
-            removed += cleanup_extras(
-                data_dir, collection, sorted(swept["releases"], key=str), tier="bdrip", now=now
-            )
-        if plan.get("outside_extras"):
-            removed += cleanup_outside_extras(
-                data_dir, collection, plan["outside_extras"], now=now
-            )
-        if removed:
-            result["replaced"].append(
-                {
-                    "key": "extras",
-                    "removed": removed,
-                    "from": [],
-                    "collections": sorted({r[0] for r in swept["releases"]}),
-                }
-            )
-
-    from .replace import begin_episode, finish_job, recover_jobs, season_of
+    from .replace import recover_jobs
 
     # A replacement this collection left half done is finished or undone first.
-    recover_jobs(data_dir, collection["id"], now)
+    recover_jobs(data_dir, collection["id"], run.now)
     for key in dict.fromkeys(f["key"] for f in plan["files"]):
         if proceed is not None and not proceed():
             break
         ops = [f for f in plan["files"] if f["key"] == key]
-        job = None
-        try:
-            if str(key).startswith("extra:"):
-                sweep_extras()
-            video = next((f for f in ops if f["kind"] == "video"), None)
-            mux_owner = str(collection["id"]) if video else None
-            if video and video.get("replaces"):
-                # Never touch the old version unless the new file is still what was planned.
-                # A BD already in place is its own library file.
-                new_src = (
-                    Path(video["source"])
-                    if video["source"] == video["destination"]
-                    else confined(video["source"], roots)
-                )
-                if not new_src.is_file() or stamp(new_src) != video["stamp"]:
-                    raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
-                # Old files on the new paths move aside now; the rest go after publishing.
-                job = begin_episode(
-                    data_dir,
-                    config,
-                    collection,
-                    key,
-                    video["replaces"],
-                    ops=ops,
-                    tier=video.get("tier"),
-                    version_id=video.get("version_id"),
-                    now=now,
-                )
-            # Refuse a conflict in the video before publishing its subtitles.
-            for f in ops:
-                dst = Path(f["destination"])
-                _validate_destination(dst, root)
-                origins = (
-                    roots
-                    if f["kind"] == "video"
-                    else [*roots, Path(data_dir) / "media/subtitles"]
-                )
-                if Path(f["source"]).resolve() == dst.resolve():
-                    with database(data_dir) as db:
-                        record = db.execute(
-                            "SELECT dest FROM published WHERE collection=? AND target=?",
-                            (str(collection["id"]), key),
-                        ).fetchone()
-                    if record and (
-                        Path(record["dest"]) == dst
-                        or f["kind"] == "subtitle"
-                        and dst.parent == Path(record["dest"]).parent
-                    ):
-                        origins = [*origins, root]
-                src = confined(f["source"], origins)
-                if not src.is_file() or stamp(src) != f["stamp"]:
-                    raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
-                if "audio" in f:
-                    for audio in f["audio"]:
-                        side = confined(audio["path"], roots)
-                        if not side.is_file() or stamp(side) != audio["stamp"]:
-                            raise MediaError("STALE_PLAN", "外挂音频已变化，请重新预览")
-                    with database(data_dir) as db:
-                        mux_status(db, mux_owner, src, dst, f["audio"])
-                elif dst.exists() and not same_content(src, dst):
-                    if not (
-                        f["kind"] == "subtitle"
-                        and f.get("replace_owned")
-                        and subtitle_owned(data_dir, dst)
-                    ):
-                        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
-            if extra := next((f for f in ops if f["kind"] == "extra"), None):
-                _claim_extra(data_dir, extra)
-            # A file already at its destination is left as it is; only a missing one or
-            # an owned subtitle with other content is written below.
-            writes = any(
-                f.get("replace_owned") or not Path(f["destination"]).exists() for f in ops
-            )
-            for f in sorted(ops, key=lambda f: f["kind"] in {"video", "extra"}):
-                src = Path(f["source"])
-                dst = Path(f["destination"])
-                if "audio" in f:
-                    publish_mux(data_dir, config, mux_owner, root, roots, f)
-                elif src != dst:
-                    if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
-                        _replace_owned_subtitle(
-                            data_dir, config, root, src, dst, f["stamp"], mode
-                        )
-                    else:
-                        _write(data_dir, config, root, src, dst, f["stamp"], mode)
-                elif dst.is_file() and not dst.is_symlink():
-                    # Adopt legacy device-numbered write identities on retired files.
-                    current, legacy = stamp_tokens(dst)
-                    with database(data_dir) as db:
-                        db.execute(
-                            "UPDATE writes SET identity=? WHERE dest=? AND identity=?",
-                            (current, _path_key(dst), legacy),
-                        )
-            if writes:
-                result["written"].append(key)
-            video = next((f for f in ops if f["kind"] == "video"), None)
-            if video is None:
-                result["ancillary"].append(key)
-                continue
-            if video["source"] != video["destination"]:
-                from .ledger import record_installed_version
-
-                sidecars = [
-                    f["destination"] for f in ops if f["kind"] == "subtitle"
-                ]
-                with database(data_dir) as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    db.execute(
-                        "INSERT OR REPLACE INTO published(collection,target,source,dest) VALUES(?,?,?,?)",
-                        (
-                            str(collection["id"]),
-                            key,
-                            video["source"],
-                            video["destination"],
-                        ),
-                    )
-                    record_installed_version(
-                        db,
-                        str(collection["id"]),
-                        key,
-                        source=video["source"],
-                        dest=video["destination"],
-                        tier=video.get("tier", "unknown"),
-                        revision=video.get("revision", 1),
-                        release_group=video.get("release_group", ""),
-                        transfer_id=video.get("transfer_id", ""),
-                        source_stamp=token(video["stamp"]),
-                        sidecars=sidecars,
-                        version_id=video.get("version_id"),
-                        now=clock.now() if clock is not None else None,
-                    )
-                    # Installed again here, so no longer counted as replaced.
-                    db.execute(
-                        "DELETE FROM replaced WHERE collection=? AND item=?",
-                        (str(collection["id"]), key),
-                    )
-            result["published"].append(key)
-        except MediaError as exc:
-            result["issues"].append(exc.issue(key=key))
-        except OSError as exc:
-            code = "NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
-            result["issues"].append(
-                {"key": key, "code": code, "message": f"无法写入媒体库 ({exc.errno})"}
-            )
-        finally:
-            if job is not None:
-                # New file in place: update the ledger and delete the old files.
-                # Otherwise put the moved old files back.
-                try:
-                    outcome, removed = finish_job(data_dir, job["id"], now)
-                except OSError as exc:
-                    outcome, removed = "failed", []
-                    result["issues"].append(
-                        {
-                            "key": key,
-                            "code": "WRITE_FAILED",
-                            "message": f"替换旧版本时无法处理旧文件 ({exc.errno})",
-                        }
-                    )
-                if outcome in {"deleting", "done"}:
-                    groups = job["plan"]["groups"]
-                    swept["releases"].update(
-                        (g["collection"], g["transfer_id"], season_of(g["target"]))
-                        for g in groups
-                        if g.get("collection") and g.get("transfer_id")
-                    )
-                    result["replaced"].append(
-                        {
-                            "key": key,
-                            "removed": removed,
-                            "from": sorted({g["tier"] for g in groups}),
-                            "collections": sorted(
-                                {g["collection"] for g in groups if g["collection"]}
-                            ),
-                        }
-                    )
+        _apply_group(run, key, ops, extras, result)
     if proceed is None or proceed():
         try:
-            sweep_extras()
+            if entry := extras.run():
+                result["replaced"].append(entry)
         except OSError as exc:
             result["issues"].append(
                 {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
             )
     if swaps:
-        from .supersede import execute_v2_swap
-
-        for swap_op in swaps:
-            if proceed is not None and not proceed():
-                break
-            try:
-                execute_v2_swap(data_dir, config, collection, swap_op, clock=clock)
-                result["swapped"].append(swap_op["key"])
-            except MediaError as exc:
-                result["issues"].append(exc.issue(key=swap_op["key"]))
-            except OSError as exc:
-                code = "NO_SPACE" if exc.errno == errno.ENOSPC else "WRITE_FAILED"
-                result["issues"].append(
-                    {
-                        "key": swap_op["key"],
-                        "code": code,
-                        "message": f"无法替换媒体库文件 ({exc.errno})",
-                    }
-                )
+        _apply_swaps(run, swaps, proceed, result)
     return result

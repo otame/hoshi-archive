@@ -48,10 +48,26 @@ test("加密 RAR 字幕包可输入密码解压，输错后可重输", async ({ 
   });
   expect(created.ok(), await created.text()).toBeTruthy();
   const collection = await created.json();
-  const sent: { content_base64: string; password?: string }[] = [];
-  page.on("request", (r) => {
-    if (r.method() === "POST" && r.url().endsWith("/subtitle-packs/preview"))
-      sent.push(r.postDataJSON());
+  // 上传走 multipart：密码是表单里 file 旁边的 password 字段。Playwright 读不到带文件的
+  // multipart 请求体，所以在页面里记下每次发出的表单。
+  const locked = Buffer.from(LOCKED_RAR, "base64");
+  type Sent = { password: string | null; size: number };
+  await page.addInitScript(() => {
+    const seen: Sent[] = [];
+    (window as unknown as { __packs: Sent[] }).__packs = seen;
+    const original = window.fetch;
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith("/subtitle-packs/preview") && init?.body instanceof FormData) {
+        const file = init.body.get("file");
+        const password = init.body.get("password");
+        seen.push({
+          password: typeof password === "string" ? password : null,
+          size: file instanceof File ? file.size : -1,
+        });
+      }
+      return original(input, init);
+    };
   });
   await page.goto("/#/collections/" + collection.id);
   await page.getByRole("button", { name: "字幕", exact: true }).click();
@@ -72,9 +88,10 @@ test("加密 RAR 字幕包可输入密码解压，输错后可重输", async ({ 
   const review = page.getByRole("region", { name: "整季匹配预览" });
   await expect(review.locator(".pack-row").filter({ hasText: "S01E01" })).toContainText("S01E01.chs.srt");
   await expect(password).toHaveCount(0);
-  // The file was read once and sent again with each password.
-  expect(sent.map((body) => body.password)).toEqual([undefined, "wrong", "字幕组"]);
-  expect(new Set(sent.map((body) => body.content_base64)).size).toBe(1);
+  // 文件只选一次，每次换密码都把同一个文件重新发上去。
+  const sent = await page.evaluate(() => (window as unknown as { __packs: Sent[] }).__packs);
+  expect(sent.map((body) => body.password)).toEqual([null, "wrong", "字幕组"]);
+  expect(sent.every((body) => body.size === locked.length)).toBe(true);
 });
 
 test("片源偏好对同覆盖范围的发行包生效", async ({ page, request }) => {

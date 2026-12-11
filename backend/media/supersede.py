@@ -3,10 +3,11 @@
 import errno
 import json
 import os
-from pathlib import Path
 import shutil
 import time
 import uuid
+from pathlib import Path
+from typing import NamedTuple
 
 from ..release_groups import preferred_name
 from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
@@ -160,18 +161,23 @@ def _commit_swap_tx(db, *, swap_id: str, cid: str, key: str, plan: dict, dst: Pa
     )
 
 
-def execute_v2_swap(
-    data_dir,
-    config: dict,
-    collection: dict,
-    swap_op: dict,
-    *,
-    clock=None,
-    on_phase=None,
-) -> dict:
-    """Execute a restricted same-group, same-WEB-tier, same-suffix v2 atomic replacement."""
-    cid = str(collection["id"])
-    key = str(swap_op["key"])
+class _SwapVersions(NamedTuple):
+    old_tier: str
+    new_tier: str
+    old_revision: int
+    new_revision: int
+    old_group: str
+    new_group: str
+
+
+class _StagedFile(NamedTuple):
+    stamp: list
+    identity: str
+    sha256: str
+
+
+def _supported_versions(swap_op: dict) -> _SwapVersions:
+    """Only a same-group, same-WEB-tier, higher-revision replacement is supported for now."""
     old_tier = str(swap_op.get("old_tier") or "").lower()
     new_tier = str(swap_op.get("new_tier") or "").lower()
     if old_tier != "web" or new_tier != "web":
@@ -186,7 +192,11 @@ def execute_v2_swap(
     new_group = str(swap_op.get("new_group") or "").strip()
     if not old_group or not new_group or preferred_name(old_group) != preferred_name(new_group):
         raise MediaError("SUPERSEDE_GROUP_MISMATCH", "同组 v2 洗集要求字幕组完全一致")
+    return _SwapVersions(old_tier, new_tier, old_rev, new_rev, old_group, new_group)
 
+
+def _swap_paths(data_dir, config: dict, collection: dict, swap_op: dict) -> tuple[Path, Path, Path]:
+    """The library root, the confined new source and the validated destination."""
     root = library_root(config, collection)
     roots = source_roots(data_dir, config)
     ensure_root(data_dir, root, demo=config.get("mode") == "demo")
@@ -196,24 +206,195 @@ def execute_v2_swap(
     _validate_destination(dst, root)
     if src.suffix.lower() != dst.suffix.lower():
         raise MediaError("SUPERSEDE_SUFFIX_MISMATCH", "受限版 v2 洗集仅支持同扩展名原地替换")
+    return root, src, dst
 
-    expected = swap_op.get("stamp")
+
+def _planned_source_stamp(src: Path, expected) -> list:
     if not src.is_file() or (expected and stamp(src) != expected):
         raise MediaError("STALE_PLAN", "新版本源文件已变化或不存在，请重新预览")
-    expected_stamp = stamp(src)
+    return stamp(src)
+
+
+def _ensure_replaceable(db, dst: Path, from_version) -> None:
+    """The installed video must be ours and unmodified, with no published sidecars."""
+    if not _video_owned_db(db, dst):
+        raise MediaError(
+            "SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"
+        )
+    if has_published_sidecars(db, dst, from_version):
+        raise MediaError(
+            "SUPERSEDE_SIDECAR_UNSUPPORTED",
+            "该集存在已入库外挂字幕，受限版 v2 洗集暂不支持替换以避免字幕错配",
+        )
+
+
+def _stage_new_file(
+    src: Path, staged_file: Path, dst: Path, root: Path, config: dict, mode, expected_stamp
+) -> _StagedFile:
+    """Step 1: Prepare verified v2 artifact inside same-volume staging directory."""
+    linked = mode != "copy" and _link(src, staged_file, mode)
+    if not linked:
+        staging_directory(dst, root, config, expected_stamp[2])
+        with staged_file.open("xb") as out, src.open("rb") as inp:
+            shutil.copyfileobj(inp, out, 1024 * 1024)
+            out.flush()
+            os.fsync(out.fileno())
+    if not same_content(src, staged_file):
+        raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
+    staged_stamp = stamp(staged_file)
+    return _StagedFile(staged_stamp, token(staged_stamp), _digest(staged_file))
+
+
+def _swap_plan(
+    swap_op: dict,
+    versions: _SwapVersions,
+    *,
+    key: str,
+    from_version,
+    to_version: str,
+    src: Path,
+    expected_stamp,
+    dst: Path,
+    staged_file: Path,
+    swap_dir: Path,
+    staged: _StagedFile,
+) -> dict:
+    """The WAL plan that recover_pending_swaps rolls forward or back from."""
+    return {
+        "key": key,
+        "from_version": from_version,
+        "to_version": to_version,
+        "old_tier": versions.old_tier,
+        "new_tier": versions.new_tier,
+        "old_revision": versions.old_revision,
+        "new_revision": versions.new_revision,
+        "old_group": versions.old_group,
+        "new_group": versions.new_group,
+        "source": str(src),
+        "source_stamp": token(expected_stamp),
+        "dest": str(dst),
+        "staged_path": str(staged_file),
+        "swap_dir": str(swap_dir),
+        "expected_new_stamp": staged.stamp,
+        "expected_new_identity": staged.identity,
+        "expected_new_sha256": staged.sha256,
+        "transfer_id": str(swap_op.get("transfer_id") or ""),
+        "sidecars": list(swap_op.get("sidecars") or ()),
+        "subtitle_snapshot": swap_op.get("subtitle_snapshot") or {},
+    }
+
+
+def _record_staged_swap(
+    data_dir,
+    *,
+    swap_id: str,
+    cid: str,
+    key: str,
+    from_version,
+    to_version: str,
+    plan: dict,
+    dst: Path,
+    now: float,
+) -> dict:
+    """Step 2: Persist WAL record (phase='staged') after re-verifying ownership.
+
+    Returns the plan as stored, which adds the identity of the old file."""
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        _ensure_replaceable(db, dst, from_version)
+        plan = {**plan, "old_identity": token(stamp(dst))}
+        db.execute(
+            """INSERT INTO swaps(
+                   id, collection, target, from_version, to_version, phase,
+                   plan, quarantine_dir, purge_after, created, updated
+               ) VALUES(?,?,?,?,?,'staged',?,'',0,?,?)""",
+            (
+                swap_id,
+                cid,
+                key,
+                from_version,
+                to_version,
+                json.dumps(plan, ensure_ascii=False, separators=(",", ":")),
+                now,
+                now,
+            ),
+        )
+    return plan
+
+
+def _replace_under_lock(
+    data_dir,
+    *,
+    staging_root: Path,
+    src: Path,
+    expected_stamp,
+    root: Path,
+    dst: Path,
+    staged_file: Path,
+    plan: dict,
+) -> None:
+    """Step 3: Atomic os.replace under library copy lock with second ownership check."""
+    with _copy_lock(staging_root):
+        if stamp(src) != expected_stamp:
+            raise MediaError("STALE_PLAN", "新版本源文件已变化，请重新预览")
+        _validate_destination(dst, root)
+        with database(data_dir) as db:
+            if not _video_owned_db(db, dst) or token(stamp(dst)) != plan["old_identity"]:
+                raise MediaError(
+                    "SUPERSEDE_UNOWNED",
+                    "目标视频在替换前已被外部修改，拒绝覆盖",
+                )
+        _atomic_replace_retry(staged_file, dst)
+
+
+def _abort_staged_swap(data_dir, swap_id: str, swap_dir: Path, clock) -> None:
+    """Mark the WAL row aborted and purge staging so no hardlink leaks."""
+    abort_now = _now(clock)
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "UPDATE swaps SET phase='aborted', updated=? WHERE id=? AND phase='staged'",
+            (abort_now, swap_id),
+        )
+    shutil.rmtree(swap_dir, ignore_errors=True)
+
+
+def _commit_swap(data_dir, *, swap_id: str, cid: str, key: str, plan: dict, dst: Path, clock) -> None:
+    """Step 4: Single BEGIN IMMEDIATE transaction committing all 4 ledger tables."""
+    commit_now = _now(clock)
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        _commit_swap_tx(
+            db,
+            swap_id=swap_id,
+            cid=cid,
+            key=key,
+            plan=plan,
+            dst=dst,
+            now=commit_now,
+        )
+
+
+def execute_v2_swap(
+    data_dir,
+    config: dict,
+    collection: dict,
+    swap_op: dict,
+    *,
+    clock=None,
+    on_phase=None,
+) -> dict:
+    """Execute a restricted same-group, same-WEB-tier, same-suffix v2 atomic replacement."""
+    cid = str(collection["id"])
+    key = str(swap_op["key"])
+    versions = _supported_versions(swap_op)
+    root, src, dst = _swap_paths(data_dir, config, collection, swap_op)
+    expected_stamp = _planned_source_stamp(src, swap_op.get("stamp"))
 
     # Pre-check ownership and absence of published sidecars before touching disk or staging.
     from_version = swap_op.get("from_version") or swap_op.get("old_version_id")
     with database(data_dir) as db:
-        if not _video_owned_db(db, dst):
-            raise MediaError(
-                "SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"
-            )
-        if has_published_sidecars(db, dst, from_version):
-            raise MediaError(
-                "SUPERSEDE_SIDECAR_UNSUPPORTED",
-                "该集存在已入库外挂字幕，受限版 v2 洗集暂不支持替换以避免字幕错配",
-            )
+        _ensure_replaceable(db, dst, from_version)
 
     swap_id = uuid.uuid4().hex
     staging_root = staging_directory(dst, root, config, 0)
@@ -229,118 +410,57 @@ def execute_v2_swap(
 
     staged_ready = False
     try:
-        # Step 1: Prepare verified v2 artifact inside same-volume staging directory.
-        linked = mode != "copy" and _link(src, staged_file, mode)
-        if not linked:
-            staging_directory(dst, root, config, expected_stamp[2])
-            with staged_file.open("xb") as out, src.open("rb") as inp:
-                shutil.copyfileobj(inp, out, 1024 * 1024)
-                out.flush()
-                os.fsync(out.fileno())
-        if not same_content(src, staged_file):
-            raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
-        staged_stamp = stamp(staged_file)
-        staged_identity = token(staged_stamp)
-        staged_sha256 = _digest(staged_file)
-
-        # Step 2: Persist WAL record (phase='staged') after re-verifying ownership.
+        staged = _stage_new_file(src, staged_file, dst, root, config, mode, expected_stamp)
         to_version = str(swap_op.get("to_version") or ("ver:" + uuid.uuid4().hex))
-        plan_payload = {
-            "key": key,
-            "from_version": from_version,
-            "to_version": to_version,
-            "old_tier": old_tier,
-            "new_tier": new_tier,
-            "old_revision": old_rev,
-            "new_revision": new_rev,
-            "old_group": old_group,
-            "new_group": new_group,
-            "source": str(src),
-            "source_stamp": token(expected_stamp),
-            "dest": str(dst),
-            "staged_path": str(staged_file),
-            "swap_dir": str(swap_dir),
-            "expected_new_stamp": staged_stamp,
-            "expected_new_identity": staged_identity,
-            "expected_new_sha256": staged_sha256,
-            "transfer_id": str(swap_op.get("transfer_id") or ""),
-            "sidecars": list(swap_op.get("sidecars") or ()),
-            "subtitle_snapshot": swap_op.get("subtitle_snapshot") or {},
-        }
-        with database(data_dir) as db:
-            db.execute("BEGIN IMMEDIATE")
-            if not _video_owned_db(db, dst):
-                raise MediaError(
-                    "SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"
-                )
-            if has_published_sidecars(db, dst, from_version):
-                raise MediaError(
-                    "SUPERSEDE_SIDECAR_UNSUPPORTED",
-                    "该集存在已入库外挂字幕，受限版 v2 洗集暂不支持替换以避免字幕错配",
-                )
-            plan_payload["old_identity"] = token(stamp(dst))
-            db.execute(
-                """INSERT INTO swaps(
-                       id, collection, target, from_version, to_version, phase,
-                       plan, quarantine_dir, purge_after, created, updated
-                   ) VALUES(?,?,?,?,?,'staged',?,'',0,?,?)""",
-                (
-                    swap_id,
-                    cid,
-                    key,
-                    from_version,
-                    to_version,
-                    json.dumps(plan_payload, ensure_ascii=False, separators=(",", ":")),
-                    now,
-                    now,
-                ),
-            )
+        plan_payload = _swap_plan(
+            swap_op,
+            versions,
+            key=key,
+            from_version=from_version,
+            to_version=to_version,
+            src=src,
+            expected_stamp=expected_stamp,
+            dst=dst,
+            staged_file=staged_file,
+            swap_dir=swap_dir,
+            staged=staged,
+        )
+        plan_payload = _record_staged_swap(
+            data_dir,
+            swap_id=swap_id,
+            cid=cid,
+            key=key,
+            from_version=from_version,
+            to_version=to_version,
+            plan=plan_payload,
+            dst=dst,
+            now=now,
+        )
         staged_ready = True
         if on_phase is not None:
             on_phase("staged", swap_id, plan_payload)
 
-        # Step 3: Atomic os.replace under library copy lock with second ownership check.
         # If replace fails cleanly (e.g. FILE_BUSY/STALE_PLAN/SUPERSEDE_UNOWNED) BEFORE moving
         # the file, immediately abort the WAL row and purge staging so no hardlink leaks.
         try:
-            with _copy_lock(staging_root):
-                if stamp(src) != expected_stamp:
-                    raise MediaError("STALE_PLAN", "新版本源文件已变化，请重新预览")
-                _validate_destination(dst, root)
-                with database(data_dir) as db:
-                    if not _video_owned_db(db, dst) or token(stamp(dst)) != plan_payload["old_identity"]:
-                        raise MediaError(
-                            "SUPERSEDE_UNOWNED",
-                            "目标视频在替换前已被外部修改，拒绝覆盖",
-                        )
-                _atomic_replace_retry(staged_file, dst)
+            _replace_under_lock(
+                data_dir,
+                staging_root=staging_root,
+                src=src,
+                expected_stamp=expected_stamp,
+                root=root,
+                dst=dst,
+                staged_file=staged_file,
+                plan=plan_payload,
+            )
         except (MediaError, OSError):
-            abort_now = _now(clock)
-            with database(data_dir) as db:
-                db.execute("BEGIN IMMEDIATE")
-                db.execute(
-                    "UPDATE swaps SET phase='aborted', updated=? WHERE id=? AND phase='staged'",
-                    (abort_now, swap_id),
-                )
-            shutil.rmtree(swap_dir, ignore_errors=True)
+            _abort_staged_swap(data_dir, swap_id, swap_dir, clock)
             raise
 
         if on_phase is not None:
             on_phase("replaced", swap_id, plan_payload)
 
-        # Step 4: Single BEGIN IMMEDIATE transaction committing all 4 ledger tables.
-        commit_now = _now(clock)
-        with database(data_dir) as db:
-            db.execute("BEGIN IMMEDIATE")
-            _commit_swap_tx(
-                db,
-                swap_id=swap_id,
-                cid=cid,
-                key=key,
-                plan=plan_payload,
-                dst=dst,
-                now=commit_now,
-            )
+        _commit_swap(data_dir, swap_id=swap_id, cid=cid, key=key, plan=plan_payload, dst=dst, clock=clock)
 
         # Step 5: Immediate 0h cleanup for same-group same-tier v2 swaps.
         shutil.rmtree(swap_dir, ignore_errors=True)
@@ -349,7 +469,7 @@ def execute_v2_swap(
             "key": key,
             "from_version": swap_op.get("from_version"),
             "to_version": to_version,
-            "revision": new_rev,
+            "revision": versions.new_revision,
             "destination": str(dst),
         }
     except Exception:

@@ -33,7 +33,9 @@ function useWallpaper() {
         let last = "";
         try {
           last = sessionStorage.getItem("login-art") || "";
-        } catch {}
+        } catch {
+          // 存储不可用（如隐私模式）时当作没有上一张。
+        }
         const fresh = items.filter((w) => w.image !== last);
         setOptions([...fresh, ...items.filter((w) => w.image === last)]);
         setIndex(0);

@@ -16,6 +16,18 @@ import {
   useAction,
 } from "./ui";
 import "./releases.css";
+import { pollTimeout } from "./polling";
+import type {
+  SearchMore,
+  SearchStart,
+  SeasonManifestConfirm,
+  TransferReconcile,
+  TransferSubmit,
+  WorkSearchDownload,
+} from "./api/types";
+
+type SearchSource = NonNullable<SearchStart["sources"]>[number];
+const searchSources: SearchSource[] = ["nyaa", "dmhy", "u2"];
 
 const sourceNames: Record<string, string> = {
   nyaa: "Nyaa",
@@ -83,7 +95,7 @@ export default function Releases({
 }) {
   const cid = collection.id,
     prefix = "/collections/" + cid;
-  const [sources, setSources] = useState(
+  const [sources, setSources] = useState<SearchSource[]>(
     selection ? ["nyaa", "dmhy"] : ["nyaa", "dmhy", "u2"],
   );
   const [query, setQuery] = useState("");
@@ -150,7 +162,7 @@ export default function Releases({
       pollFailures.current > 0
         ? Math.min(5000, 1200 * pollFailures.current)
         : 900;
-    const timer = setTimeout(
+    const stop = pollTimeout(
       () =>
         api("/searches/" + result.id)
           .then((r) => {
@@ -175,7 +187,7 @@ export default function Releases({
     );
     return () => {
       active = false;
-      clearTimeout(timer);
+      stop();
     };
   }, [result, pollAttempt]);
 
@@ -184,15 +196,18 @@ export default function Releases({
     setChosen(null);
     setRefreshError("");
     pollFailures.current = 0;
+    // 从作品页进来时 selection 是选好的作品和集（同新建片单），再加上搜索条件。
+    const search: SearchStart = { sources, query };
     const r = await api(
       selection ? "/work-searches" : prefix + "/searches",
       "POST",
-      { ...selection, sources, query },
+      { ...selection, ...search },
     );
     if (!selection) safeSessionSet("release-search:" + cid, r.id);
     setResult(r);
   }
-  async function submit(payload: Data) {
+  // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
+  async function submit(payload: TransferSubmit & WorkSearchDownload) {
     const draft = selection && result;
     const accepted = await api(draft ? "/work-searches/" + draft.id + "/download" : prefix + "/transfers", "POST", payload);
     if (draft) {
@@ -237,7 +252,7 @@ export default function Releases({
           }}
         >
           <div className="release-sources" role="group" aria-label="片源站点">
-            {["nyaa", "dmhy", "u2"].map((name) => (
+            {searchSources.map((name) => (
               <label key={name}>
                 <input
                   type="checkbox"
@@ -314,7 +329,7 @@ export default function Releases({
                             await api(
                               "/searches/" + result.id + "/more",
                               "POST",
-                              { source: s.source },
+                              { source: s.source } satisfies SearchMore,
                             ),
                           ),
                         )
@@ -544,7 +559,7 @@ export default function Releases({
               {t.status === "pack_review" && (
                 <div>
                   <button disabled={disabled} onClick={() => action.run(async () => {
-                    await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true});
+                    await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true} satisfies SeasonManifestConfirm);
                     setReceipt("已确认整季覆盖，正在复核文件");
                     onChange?.();
                   })}>我已核对下载器文件清单，确认覆盖整季</button>
@@ -582,7 +597,7 @@ export default function Releases({
                           await api(
                             prefix + "/transfers/" + t.id + "/reconcile",
                             "POST",
-                            { remote_hash: bind[t.id].trim().toLowerCase() },
+                            { remote_hash: bind[t.id].trim().toLowerCase() } satisfies TransferReconcile,
                           );
                           onChange?.();
                         })
@@ -598,7 +613,7 @@ export default function Releases({
                             await api(
                               prefix + "/transfers/" + t.id + "/reconcile",
                               "POST",
-                              { confirm_resubmit: true },
+                              { confirm_resubmit: true } satisfies TransferReconcile,
                             );
                             onChange?.();
                           })

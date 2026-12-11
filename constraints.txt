@@ -1,4 +1,6 @@
 # Exact versions used for the image and CI. Regenerate after changing requirements.txt.
+# 例外：ruff 不在 requirements.txt 里，是给 CI 的 lint 作业手工钉的。重新生成时保留这一行，
+# 升级时和 requirements-dev.txt 里的版本范围一起改；这一行丢了 lint 作业会直接失败。
 alembic==1.20.1
 annotated-doc==0.0.7
 annotated-types==0.8.0
@@ -32,6 +34,7 @@ pyppmd==1.3.1
 python-multipart==0.0.34
 pyzipper==0.4.0
 requests==2.34.2
+ruff==0.17.6
 soupsieve==2.10
 sqlalchemy==2.1.9
 starlette==1.10.0

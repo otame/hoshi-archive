@@ -2,56 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, Icon } from "./ui";
 import { useLogoTone } from "./logoTone";
 import { watchText } from "./readiness";
+import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
 
-// 首页开场：几部带主视觉的精选，接着是横向片架。数据来自 /api/spotlight。
-export interface SpotItem {
-  key: string;
-  href: string;
-  subject_id: number | null;
-  work: { provider: string; kind: string; source_id: string } | null;
-  title: string;
-  original_title?: string;
-  date?: string;
-  type?: string;
-  score?: number | null;
-  votes?: number;
-  weekday?: number | null;
-  in_library?: boolean;
-  poster?: string | null;
-  poster_fallback?: string | null;
-  logo?: string | null;
-  backdrop?: string | null;
-  backdrop_full?: string | null;
-  overview?: string;
-  label?: string;
-  status?: SpotStatus;
-}
-// 一部作品此刻的位置：还没收、在路上、还是已经可以去 Plex 看。
-interface SpotStatus {
-  state: "new" | "progress" | "ready";
-  collection_id: string | null;
-  airing?: boolean;
-  total?: number;
-  ready?: number;
-  settled?: number;
-  plex?: "off" | "listed" | "unseen";
-  watch?: { state: string; watched: number; available: number; next: unknown } | null;
-  open_url?: string;
-}
-interface Shelf {
-  key: string;
-  title: string;
-  href: string;
-  style: "poster" | "lockup" | "ranked";
-  items: SpotItem[];
-}
-interface SpotData {
-  hero: SpotItem[];
-  shelves: Shelf[];
-  today_weekday?: number | null;
-}
-
+// 首页开场：几部带主视觉的精选，接着是横向片架。数据来自 /api/spotlight，
+// 形状见 api/types.ts 的 Spotlight（每部作品是 SpotItem，status 说明它此刻到了哪一步）。
 const INTERVAL = 9000;
 const weekdays = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const typeNames: Record<string, string> = { Movie: "剧场版" };
@@ -60,7 +15,7 @@ const typeNames: Record<string, string> = { Movie: "剧场版" };
 // 新开的页面也不用干等主视觉，海报墙更不会在它到达时被一下推到下面去。
 // 内存里一份；本机再存一份，只拿当天的来画，更早的只借它的片架排布占位。
 const STORE = "hoshi:spotlight";
-const stored = ((): { day: string; data: SpotData } | null => {
+const stored = ((): { day: string; data: SpotlightFeed } | null => {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) || "null");
     return Array.isArray(saved?.data?.hero) && Array.isArray(saved.data.shelves) ? saved : null;
@@ -68,25 +23,29 @@ const stored = ((): { day: string; data: SpotData } | null => {
     return null;
   }
 })();
-let remembered: SpotData | null =
+let remembered: SpotlightFeed | null =
   stored?.day === new Date().toDateString() ? stored.data : null;
 let layout: Shelf["style"][] = stored
   ? stored.data.shelves.map((shelf) => shelf.style)
   : ["poster", "lockup", "ranked"];
 
-function remember(data: SpotData) {
+function remember(data: SpotlightFeed) {
   remembered = data;
   layout = data.shelves.map((shelf) => shelf.style);
   try {
     localStorage.setItem(STORE, JSON.stringify({ day: new Date().toDateString(), data }));
-  } catch {}
+  } catch {
+    // 本机存储不可用（隐私模式、配额满）时只留在内存里。
+  }
 }
 
 addEventListener("hoshi:signed-out", () => {
   remembered = null;
   try {
     localStorage.removeItem(STORE);
-  } catch {}
+  } catch {
+    // 本机存储不可用（隐私模式、配额满）时只留在内存里。
+  }
 });
 
 // 画过的横幅再出现时不再从夜色里淡入一遍。
@@ -368,7 +327,6 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
 function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf["style"]; rank: number; today?: number | null }) {
   const images = useBroken();
   const poster = [item.poster, item.poster_fallback].find((url) => images.ok(url));
-  const year = (item.date || "").slice(0, 4);
   const logo = images.ok(item.logo) ? item.logo : null;
   const tone = useLogoTone(style === "lockup" ? logo : null);
   const place = standing(item);
@@ -645,11 +603,11 @@ function Waiting() {
 }
 
 export function Spotlight() {
-  const [data, setData] = useState<SpotData | null>(remembered);
+  const [data, setData] = useState<SpotlightFeed | null>(remembered);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    api<SpotData>("/spotlight", "GET", undefined, controller.signal)
+    api<SpotlightFeed>("/spotlight", "GET", undefined, controller.signal)
       .then((fresh) => {
         remember(fresh);
         setData(fresh);

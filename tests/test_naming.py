@@ -28,8 +28,10 @@ from backend.media.subtitles import database
 from backend.settings import defaults
 from tests.test_layout_migration import saved  # noqa: F401  (fixture)
 from tests.test_media import MOVIE as SAMPLE_MKV
-from tests.test_media import SRT
-from tests.test_media import library  # noqa: F401  (fixture)
+from tests.test_media import (
+    SRT,
+    library,  # noqa: F401  (fixture)
+)
 
 WORK = {
     "kind": "tv",
@@ -212,7 +214,7 @@ def test_same_title_of_another_work_gets_the_year_then_the_id(tmp_path):
     assert naming.folder == "星轨档案 (2019) {tmdb-777}"
 
 
-def test_published_episodes_keep_their_names_when_settings_change(library):
+def test_published_episodes_keep_their_names_when_settings_change(library):  # noqa: F811 — library 是从 test_media 导入的夹具
     data, cfg, collection, video = library
     first = video(1, ".chs.srt")
     plan = build_plan(data, cfg, collection, [first])
@@ -239,7 +241,7 @@ def test_published_episodes_keep_their_names_when_settings_change(library):
     ]
 
 
-def test_new_show_uses_the_configured_names(library):
+def test_new_show_uses_the_configured_names(library):  # noqa: F811 — library 是从 test_media 导入的夹具
     data, cfg, collection, video = library
     cfg = {**cfg, "tv_folder_format": "title", "tv_episode_template": SCREENSHOT_STYLE}
     plan = build_plan(data, cfg, collection, [video(1, ".chs.srt")])

@@ -1,7 +1,7 @@
 """Injectable clock abstraction for scheduling, retention, and deterministic tests."""
 
-from datetime import datetime, timezone
 import time
+from datetime import UTC, datetime
 
 
 class SystemClock:
@@ -12,7 +12,7 @@ class SystemClock:
         return time.monotonic()
 
     def utcnow(self) -> str:
-        return datetime.fromtimestamp(self.now(), timezone.utc).isoformat(
+        return datetime.fromtimestamp(self.now(), UTC).isoformat(
             timespec="seconds"
         )
 
@@ -43,7 +43,7 @@ class ManualClock:
         return self._mono
 
     def utcnow(self) -> str:
-        return datetime.fromtimestamp(self._now, timezone.utc).isoformat(
+        return datetime.fromtimestamp(self._now, UTC).isoformat(
             timespec="seconds"
         )
 
@@ -69,7 +69,7 @@ class AdjustableClock:
         return time.monotonic() + self._offset
 
     def utcnow(self) -> str:
-        return datetime.fromtimestamp(self.now(), timezone.utc).isoformat(
+        return datetime.fromtimestamp(self.now(), UTC).isoformat(
             timespec="seconds"
         )
 

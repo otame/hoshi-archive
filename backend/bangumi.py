@@ -21,9 +21,11 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from .catalog.common import CatalogError, read_url
+from .schemas import responses as rs
+from .schemas.base import returns
 from .sqlite_schema import migrate_schema
 
 log = logging.getLogger(__name__)
@@ -631,20 +633,18 @@ class BangumiWorker:
                 self._push_retry_at = time.time() + PUSH_RETRY
 
 
-@router.get("/bangumi/status")
+@router.get("/bangumi/status", responses=returns(rs.BangumiStatus))
 def current(request: Request):
     lib = request.app.state.library
     return status(lib.folder, lib.config(), getattr(request.app.state, "bangumi", None))
 
 
-@router.post("/bangumi/sync")
+@router.post("/bangumi/sync", responses=returns(rs.BangumiStatus))
 def sync_now(request: Request):
     lib = request.app.state.library
     worker = getattr(request.app.state, "bangumi", None)
     config = lib.config()
     if not str(config.get("bangumi_token") or "").strip():
-        from fastapi import HTTPException
-
         raise HTTPException(409, "请先填写 Bangumi 个人令牌")
     if worker is not None and worker.thread is not None:
         worker.request()

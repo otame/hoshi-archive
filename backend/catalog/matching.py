@@ -243,7 +243,7 @@ def _verified_tvdb_scope(config, tmdb_id, declared, tvdb_episodes):
             f"/tv/{tmdb_id}/season/{e['season']}/episode/{e['episode']}/external_ids"
         )
         ids = metadata.memo(
-            config, ["cross-ids", api_path], lambda: metadata.tmdb(config, api_path)
+            config, ["cross-ids", api_path], lambda: metadata.tmdb(config, api_path)  # noqa: B023 — memo 在本轮迭代内同步调用 fetch
         )
         mapped = by_id.get(str(ids.get("tvdb_id")))
         if mapped is None:

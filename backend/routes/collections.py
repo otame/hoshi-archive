@@ -1,0 +1,366 @@
+"""片单：列表、详情、新建、暂停/恢复/删除、重新检查、停止、换集序对比、问题处理、
+整理计划和字幕导入，以及手动清理源文件。"""
+
+import base64
+import binascii
+import json
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from .. import catalog, media, readiness
+from ..activity import description
+from ..schemas import requests as rq
+from ..schemas import responses as rs
+from ..schemas import uploads
+from ..schemas.base import returns
+from ..settings import known_media_roots
+
+router = APIRouter()
+
+# 单份字幕上传的上限：原先按 base64 文本计 48 MiB，折合原始字节 36 MiB。
+SUBTITLE_UPLOAD_LIMIT = 36 * 1024 * 1024
+_ARCHIVES = {".zip", ".7z", ".rar"}
+
+
+@router.get("/collections", responses=returns(rs.CollectionList))
+def collections(request: Request):
+    from ..media.ledger import collection_source_tiers
+    from ..transfers import controls
+
+    library = request.app.state.library
+    mode = request.app.state.mode
+    rows = library.store.all(
+        "SELECT * FROM collections WHERE state<>'deleted' ORDER BY created DESC"
+    )
+    sub_rows = library.store.all(
+        "SELECT collection_id, enabled, status, feeds, air_weekday, last_polled_at, last_error FROM subscriptions"
+    )
+    subs = {}
+    for sr in sub_rows:
+        feeds_list = json.loads(sr["feeds"] or "[]")
+        subgroup = next(
+            (
+                f.get("subgroup_name") or f.get("keyword") or f.get("type")
+                for f in feeds_list
+                if isinstance(f, dict)
+            ),
+            "",
+        )
+        subs[sr["collection_id"]] = {
+            "enabled": bool(sr["enabled"]),
+            "status": sr["status"],
+            "subgroup": subgroup,
+            "air_weekday": sr["air_weekday"],
+            "last_polled_at": float(sr["last_polled_at"] or 0),
+            "last_error": sr["last_error"] or "",
+        }
+    sizes = controls.summaries(library.folder, mode)
+    empty = controls.summary([])
+    cfg = library.config()
+    known_roots = known_media_roots(cfg)
+    cols = [library.from_row(row) for row in rows]
+    tiers = collection_source_tiers(library.folder, cols, roots=known_roots)
+    items = [
+        {
+            **col,
+            "source_tier": tiers.get(col["id"]),
+            "download_progress": sizes.get(col["id"], empty),
+            "subscription": subs.get(col["id"]),
+        }
+        for col in cols
+    ]
+    readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
+    return {"items": items}
+
+
+@router.post("/collections/{cid}/pause")
+def pause_download(request: Request, cid: str):
+    library = request.app.state.library
+    return library.control_download(cid, "pause")
+
+
+@router.post("/collections/{cid}/resume")
+def resume_download(request: Request, cid: str):
+    library = request.app.state.library
+    return library.control_download(cid, "resume")
+
+
+@router.delete("/collections/{cid}")
+def delete_download(request: Request, cid: str):
+    library = request.app.state.library
+    return library.control_download(cid, "delete")
+
+
+@router.post("/source-cleanup/preview")
+def source_cleanup_preview(request: Request, payload: rq.SourceCleanupPreview):
+    from ..media import manual_cleanup
+
+    body = payload.raw()
+    library = request.app.state.library
+    return manual_cleanup.preview(library, body.get("ids"))
+
+
+@router.post("/source-cleanup")
+def source_cleanup(request: Request, payload: rq.SourceCleanupRun):
+    from ..media import manual_cleanup
+
+    body = payload.raw()
+    library = request.app.state.library
+    return manual_cleanup.run(library, body.get("ids"), body.get("token"))
+
+
+@router.get("/collections/scopes")
+def collection_scopes(
+    request: Request, provider: str, kind: str, source_id: str, order: str
+):
+    library = request.app.state.library
+    config = library.config()
+    root = config["movie_root" if kind == "movie" else "tv_root"]
+    rows = library.store.all(
+        "SELECT id, work, targets FROM collections WHERE library_root=? AND ordering=? AND cancelled=0 AND state NOT IN ('deleting','deleted')",
+        (root, order),
+    )
+    scopes = []
+    for row in rows:
+        work = json.loads(row["work"])
+        if (work["provider"], work["kind"], str(work["source_id"])) == (
+            provider,
+            kind,
+            source_id,
+        ):
+            scopes.append(
+                {
+                    "id": row["id"],
+                    "keys": [t["key"] for t in json.loads(row["targets"])],
+                }
+            )
+    return {"items": scopes}
+
+
+@router.post("/collections")
+def create_collection(request: Request, payload: rq.CollectionCreate):
+    from ..selection import resolve
+
+    library = request.app.state.library
+    return library.create(**resolve(library, payload.raw()))
+
+
+@router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
+def detail(request: Request, cid: str):
+    from ..media.ledger import collection_source_tiers
+    from ..tracking.service import get_subscription
+    from ..transfers import controls
+
+    library = request.app.state.library
+    mode = request.app.state.mode
+    upgrade_scanner = request.app.state.upgrade_scanner
+    c = library.collection(cid)
+    cfg = library.config()
+    known_roots = known_media_roots(cfg)
+    c["source_tier"] = collection_source_tiers(
+        library.folder, [c], roots=known_roots
+    ).get(cid)
+    c["download_progress"] = controls.summaries(library.folder, mode, cid).get(
+        cid, controls.summary([])
+    )
+    c["subscription"] = get_subscription(library, cid, include_items=False)
+    c["upgrade_watch"] = upgrade_scanner.describe(c)
+    readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
+    c["history"] = [
+        {**r, **description(r)}
+        for r in library.store.all(
+            "SELECT time,action,detail FROM audit WHERE collection_id=? ORDER BY seq DESC LIMIT 50",
+            (cid,),
+        )
+    ]
+    return c
+
+
+@router.get("/collections/{cid}/issues")
+def issues(request: Request, cid: str):
+    library = request.app.state.library
+    return {"items": library.collection(cid)["report"].get("issues", [])}
+
+
+@router.post("/collections/{cid}/compare-order")
+def compare_order(request: Request, cid: str, payload: rq.CompareOrderRequest):
+    """Dry run against a new provider/order; prior collection snapshots stay addressable."""
+    body = payload.raw()
+    library = request.app.state.library
+    c = library.collection(cid)
+    old = c["work"]
+    provider = body.get("provider", old["provider"])
+    sid = str(
+        body.get(
+            "source_id", old["source_id"] if provider == old["provider"] else ""
+        )
+    )
+    order = body.get("order", "aired")
+    if (
+        provider not in ("tmdb", "tvdb")
+        or not sid.isdecimal()
+        or order not in ("aired", "dvd")
+    ):
+        raise HTTPException(422, "请先指定正确的目标库作品 ID 与集序")
+    config = {**library.config(), "data_dir": library.folder}
+    new_work = catalog.get_work(config, provider, old["kind"], sid)
+    available = catalog.get_episodes(config, provider, old["kind"], sid, order)
+    old_files = {
+        r["key"]: r.get("destination")
+        for r in c["report"].get("rows", [])
+        if r.get("published")
+    }
+    same_work = (provider, sid) == (old["provider"], str(old["source_id"]))
+    changes = []
+    for t in c["targets"]:
+        real_id = (
+            t.get("provider_episode_id")
+            if same_work
+            else (t.get("external_ids") or {}).get(provider)
+        )
+        exact = [
+            e
+            for e in available
+            if real_id and str(e.get("provider_episode_id")) == str(real_id)
+        ]
+        guesses = [
+            e
+            for e in available
+            if t.get("date")
+            and e.get("date") == t["date"]
+            and e.get("title") == t["title"]
+        ]
+        confirmed = len(exact) == 1
+        matched = (
+            exact[0] if confirmed else guesses[0] if len(guesses) == 1 else None
+        )
+        changes.append(
+            {
+                "from": t["key"],
+                "to": matched["key"] if matched else None,
+                "evidence": "相同剧集条目标识"
+                if confirmed
+                else "标题与日期相符，需确认"
+                if matched
+                else "尚无可靠对应",
+                "confirmed": confirmed,
+                "existing_path": old_files.get(t["key"]),
+            }
+        )
+    return {
+        "work": new_work,
+        "order": order,
+        "changes": changes,
+        "verified_keys": [r["to"] for r in changes if r["confirmed"]],
+    }
+
+
+@router.post("/issues/{issue_id}/resolve")
+def resolve(request: Request, issue_id: str, payload: rq.IssueDecision):
+    body = payload.raw()
+    library = request.app.state.library
+    cid = issue_id.split(".", 1)[0]
+    return library.decide(cid, body.get("action"), body)
+
+
+@router.post("/collections/{cid}/retry")
+def retry(request: Request, cid: str):
+    library = request.app.state.library
+    with library.guard:
+        c = library.collection(cid)
+        if c["cancelled"] or c["state"] != "active":
+            raise HTTPException(409, "请先恢复片单，再重新检查")
+        library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
+    return {"accepted": True}
+
+
+@router.post("/collections/{cid}/cancel")
+def cancel(request: Request, cid: str):
+    library = request.app.state.library
+    library.stop_collection(cid)
+    return library.collection(cid)
+
+
+@router.post("/collections/{cid}/plans")
+def preview(request: Request, cid: str):
+    library = request.app.state.library
+    return library.preview(cid)
+
+
+@router.post("/plans/{pid}/apply")
+def apply(request: Request, pid: str, payload: rq.PlanApply):
+    library = request.app.state.library
+    return library.apply(pid, payload.raw().get("plan_version"))
+
+
+@router.post(
+    "/collections/{cid}/subtitle-inputs",
+    openapi_extra=uploads.request_body(
+        rq.SubtitleInputJson, "单份 ASS、SSA 或 SRT 字幕文件，不超过 36 MiB"
+    ),
+)
+def subtitles(
+    request: Request,
+    cid: str,
+    payload: Annotated[
+        uploads.Upload | rq.SubtitleInputJson,
+        Depends(uploads.file_or_json(rq.SubtitleInputJson, SUBTITLE_UPLOAD_LIMIT)),
+    ],
+):
+    """上传单份字幕（multipart 的 file 字段），或 JSON 形式的重新授权、论坛搜索。"""
+    library = request.app.state.library
+    c = library.collection(cid)
+    if c["cancelled"] or c["state"] != "active":
+        raise HTTPException(409, "请先恢复片单")
+    if isinstance(payload, uploads.Upload):
+        result = _import_uploaded_subtitle(library, c, payload)
+    else:
+        result = _subtitle_json(library, c, payload.raw())
+    library.wake(cid)
+    return result
+
+
+def _reject_packs(filename):
+    if isinstance(filename, str) and Path(filename).suffix.lower() in _ARCHIVES:
+        raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
+
+
+def _import_uploaded_subtitle(library, c, upload):
+    _reject_packs(upload.filename)
+    if not upload.filename:
+        raise HTTPException(422, "字幕文件名无效")
+    if upload.too_large:
+        raise HTTPException(413, "单次上传上限为 36 MiB")
+    return media.import_subtitles(library.folder, c, upload.filename, upload.data)
+
+
+def _subtitle_json(library, c, body):
+    if body.get("forum_season") or body.get("url") or body.get("attachment_url"):
+        raise HTTPException(409, "字幕包已改为整季预览，请刷新页面后选择字幕包并确认匹配")
+    _reject_packs(body.get("filename"))
+    if body.get("renew_candidate_id"):
+        return media.renew_subtitle(library.folder, c, body["renew_candidate_id"])
+    if body.get("search_forum"):
+        raw_page = body.get("page", 1)
+        if isinstance(raw_page, bool):
+            raise HTTPException(422, "页码格式无效")
+        try:
+            page = max(1, int(raw_page))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "页码格式无效") from None
+        with media.network.online_routes(library.config()):
+            return media.search_forum(library.folder, c, page)
+    # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
+    content = body.get("content_base64", "")
+    filename = body.get("filename", "")
+    if not isinstance(filename, str) or not filename:
+        raise HTTPException(422, "字幕文件名无效")
+    if not isinstance(content, str) or len(content) > 48 * 1024 * 1024:
+        raise HTTPException(413, "单次上传上限为 36 MiB")
+    try:
+        raw = base64.b64decode(content, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(422, "字幕内容编码无效") from exc
+    return media.import_subtitles(library.folder, c, filename, raw)

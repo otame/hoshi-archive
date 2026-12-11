@@ -4,12 +4,12 @@ import base64
 import json
 
 import pytest
+from rar_builder import VOLUME, member, rar5
+from subtitle_packs import order, srt
 
 from backend.media import network, pack_sources, rar, subtitles
 from backend.media.core import MediaError
 from backend.media.subtitles import TEXT, unpack
-from rar_builder import VOLUME, member, rar5
-from subtitle_packs import order, srt
 
 
 def season(folder="简体/", password=None):

@@ -12,10 +12,8 @@ works and files organized afterwards.
 import json
 import os
 import re
-import sqlite3
 import unicodedata
 from collections import Counter
-from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -25,6 +23,7 @@ from jinja2.exceptions import SecurityError, TemplateSyntaxError
 from jinja2.filters import FILTERS
 from jinja2.sandbox import SandboxedEnvironment
 
+from ..db import readonly_library
 from .core import MediaError, clean_segment, episode_key, provider_tag
 
 FOLDER_FORMATS = ("title", "title_year", "title_year_id")
@@ -424,12 +423,11 @@ def _fold(name):
 
 
 def _collection_works(data_dir, ids):
-    path = Path(data_dir) / "library.sqlite3"
-    if not ids or not path.is_file():
+    if not ids:
         return {}
-    with closing(
-        sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    ) as db:
+    with readonly_library(data_dir, timeout=30, row_factory=None) as db:
+        if db is None:
+            return {}
         rows = db.execute("SELECT id,work FROM collections").fetchall()
     works = {}
     for cid, raw in rows:

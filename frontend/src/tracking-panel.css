@@ -1,5 +1,7 @@
 /* 可复用订阅规则与实时预览面板（用于作品选季页与季档案详情页） */
 
+@layer pages {
+
 .subscribe-panel {
   padding: 20px;
   display: grid;
@@ -99,6 +101,12 @@
 .mikan-subgroup.chosen small {
   color: inherit;
   opacity: 0.78;
+}
+
+/* 悬停底色沿用全局按钮的 --press：分层前靠 starlight.css 里更具体的 button:hover 得到（连已选中的也一样），这里写明 */
+.mikan-chip:hover:not(:disabled),
+.mikan-subgroup:hover:not(:disabled) {
+  background: var(--press);
 }
 
 .subscribe-feed-url {
@@ -286,3 +294,5 @@
   align-items: center;
   gap: 6px 12px;
 }
+
+} /* @layer pages */

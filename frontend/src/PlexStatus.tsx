@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { api, Notice, PlexSection, useAction, useLoad } from "./ui";
+import { api, Notice, useAction, useLoad } from "./ui";
+import { pollTimeout, usePollTick } from "./polling";
+import type { PlexStatus as PlexState } from "./api/types";
 
 // 浏览器只在 HTTPS 或 localhost 下提供 navigator.clipboard；局域网里用 http://NAS地址 打开时
 // 它不存在，所以退回到选中输入框再执行复制。
@@ -38,25 +40,21 @@ export default function PlexStatus({
   onChangeSectionTiers?: (next: Record<string, string>) => void;
 }) {
   const [tick, refresh] = useState(0);
-  const { data, error } = useLoad("/plex/status", tick + revision);
+  const { data, error } = useLoad<PlexState>("/plex/status", tick + revision);
   const action = useAction();
   useEffect(() => {
     if (!data?.syncing) return;
-    const timer = setTimeout(() => refresh(n => n + 1), 1200);
-    return () => clearTimeout(timer);
+    return pollTimeout(() => refresh(n => n + 1), 1200);
   }, [data]);
   // 填好 Webhook 后回到这里，不用刷新就能看到「最近一次通知」，确认它确实接通了。
-  const [beat, setBeat] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setBeat(n => n + 1), 5000);
-    return () => clearInterval(timer);
-  }, []);
+  const beat = usePollTick(5000);
   const hook = useLoad("/plex/webhook", tick + revision + beat);
   const [copied, setCopied] = useState(false);
   if (!data || data.state === "unconfigured") return <Notice tone="error">{error}</Notice>;
   const hookUrl = hook.data?.path ? location.origin + hook.data.path : "";
   const lastEvent = hook.data?.last;
-  const sections: PlexSection[] = Array.isArray(data.sections) ? data.sections : [];
+  const sections = Array.isArray(data.sections) ? data.sections : [];
+  const updated = data.updated ?? 0;
   const sectionsLocked = disabled || urlChanged || action.busy || Boolean(data.syncing);
 
   function setSectionTier(key: string, tier: string) {
@@ -73,10 +71,10 @@ export default function PlexStatus({
   return (
     <div className="plex-index">
       <h3>媒体库索引</h3>
-      {data.updated > 0 && (
+      {updated > 0 && (
         <p>
-          上次同步 {new Date(data.updated * 1000).toLocaleString("zh-CN")} ·{" "}
-          {data.counts.works} 部作品 · {data.counts.episodes} 集剧集
+          上次同步 {new Date(updated * 1000).toLocaleString("zh-CN")} ·{" "}
+          {data.counts?.works} 部作品 · {data.counts?.episodes} 集剧集
         </p>
       )}
       <Notice tone={error || action.message || data.state === "error" ? "error" : "info"}>
@@ -84,7 +82,7 @@ export default function PlexStatus({
       </Notice>
       <button
         type="button"
-        disabled={dirty || disabled || action.busy || data.syncing}
+        disabled={dirty || disabled || action.busy || Boolean(data.syncing)}
         onClick={() =>
           action.run(async () => {
             await api("/plex/sync", "POST");

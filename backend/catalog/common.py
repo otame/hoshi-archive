@@ -4,7 +4,6 @@ import base64
 import http.client
 import json
 import re
-import sqlite3
 import ssl
 import threading
 import time
@@ -22,7 +21,7 @@ from urllib.request import (
     urlopen,
 )
 
-from ..sqlite_schema import migrate_schema
+from ..db import catalog_path, open_migrated
 from ..settings import PROXY_HOSTS, proxy_address
 
 _ORIG_BUILD_OPENER = build_opener
@@ -350,15 +349,14 @@ def _migrate_catalog_v4(conn):
 def db_at(root):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(root / "catalog.sqlite3", timeout=10)
-    conn.row_factory = sqlite3.Row
+    conn = open_migrated(
+        catalog_path(root),
+        _CATALOG_BASE_SCHEMA,
+        migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4},
+        base_version=2,
+        timeout=10,
+    )
     try:
-        migrate_schema(
-            conn,
-            _CATALOG_BASE_SCHEMA,
-            migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4},
-            base_version=2,
-        )
         yield conn
         conn.commit()
     finally:

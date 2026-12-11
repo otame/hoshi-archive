@@ -51,7 +51,7 @@ def source_terms(source, work, query="", season=None):
         if not titles:
             return []
         primary = titles[0]
-        short = re.split(r"[:：]", primary, 1)[0].strip()
+        short = re.split(r"[:：]", primary, maxsplit=1)[0].strip()
         base = short if len(short) >= 4 else primary
         focused = [f"{base} S{season:02d}"] if season is not None else []
         return unique_terms([*focused, base + " BDRip", base, *titles], 5)

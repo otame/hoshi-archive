@@ -571,7 +571,7 @@ def annotate(root, config, cards, activity=None):
             def begins(season, episode):
                 if season is not None:
                     season, episode = int(season), int(episode or 1)
-                    starts[season] = min(starts.get(season, episode), episode)
+                    starts[season] = min(starts.get(season, episode), episode)  # noqa: B023 — begins 只在本轮迭代内调用
             decisions = manual[sid]
             confirmed = [r for r in decisions if r["action"] == "confirm"]
             proposals = (

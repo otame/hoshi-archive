@@ -191,7 +191,7 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
                     "UPDATE requests SET state='failed',result=?,updated=? WHERE collection=? AND id=?",
                     (json.dumps(error.issue()), now + delay, ident, key),
                 )
-        raise error
+        raise error  # noqa: B904 — error 可能就是 exc 本身（原样重抛），不能 from exc
     with database(data_dir) as db:
         db.execute(
             "UPDATE requests SET state='done',result=?,updated=? WHERE collection=? AND id=?",
@@ -1083,7 +1083,7 @@ def search_online(data_dir, config, collection, assets, decisions=None):
                 data_dir,
                 collection,
                 search_id,
-                lambda: _os_candidates(config, collection, row, targets[key]),
+                lambda: _os_candidates(config, collection, row, targets[key]),  # noqa: B023 — _once 在本轮迭代内同步调用 run
                 ttl=21600,
             )
             result["items"].extend(options)
@@ -1109,9 +1109,10 @@ def search_online(data_dir, config, collection, assets, decisions=None):
             )
             matching = [opt for opt in options if opt["id"] == chosen]
             if not matching and eligible:
-                priority = lambda opt: {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(
-                    opt["language"], 3
-                )
+
+                def priority(opt):
+                    return {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(opt["language"], 3)
+
                 rank = min(map(priority, eligible))
                 matching = [opt for opt in eligible if priority(opt) == rank]
             if len(matching) == 1:
@@ -1120,7 +1121,7 @@ def search_online(data_dir, config, collection, assets, decisions=None):
                     data_dir,
                     collection,
                     "download:" + opt["id"],
-                    lambda: _os_download(config, data_dir, collection, opt),
+                    lambda: _os_download(config, data_dir, collection, opt),  # noqa: B023 — _once 在本轮迭代内同步调用 run
                 )
                 result["issues"].extend(part["issues"])
         except (MediaError, requests.RequestException, ValueError, OSError) as exc:

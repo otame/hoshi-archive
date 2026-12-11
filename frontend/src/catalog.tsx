@@ -17,6 +17,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
+import type { SourceTierOverride } from "./api/types";
 
 import Releases from "./Releases";
 import SubscribePanel from "./SubscribePanel";
@@ -98,7 +99,9 @@ function SourceTierControl({
           setState(libState);
           onUpdated?.(libState);
         }
-      } catch {}
+      } catch {
+        // 这次刷新失败就保持现有状态，不打扰用户。
+      }
     }, 1500);
     return () => {
       active = false;
@@ -153,7 +156,7 @@ function SourceTierControl({
       const updated = await api<SubjectLibraryState>(
         `/discovery/${targetSubject}/source-tier`,
         "PUT",
-        { tier },
+        { tier } satisfies SourceTierOverride,
       );
       if (aliveRef.current && reqSeq.current === seq) {
         setState(updated);

@@ -1,9 +1,8 @@
 import json
-import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..sqlite_schema import add_column_if_missing, migrate_schema
+from ..db import add_column_if_missing, open_migrated, transfer_path
 
 _TRANSFER_BASE_SCHEMA = """
     CREATE TABLE IF NOT EXISTS searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
@@ -90,17 +89,14 @@ def _migrate_transfer_v7(conn):
 def db(data_dir, mode="demo"):
     folder = Path(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / ("transfer-demo.sqlite3" if mode == "demo" else "transfer.sqlite3")
-    conn = sqlite3.connect(path, timeout=20)
+    conn = open_migrated(
+        transfer_path(folder, mode),
+        _TRANSFER_BASE_SCHEMA,
+        {5: _migrate_transfer_v5, 6: _migrate_transfer_v6, 7: _migrate_transfer_v7},
+        base_version=4,
+        timeout=20,
+    )
     try:
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=20000")
-        migrate_schema(
-            conn,
-            _TRANSFER_BASE_SCHEMA,
-            {5: _migrate_transfer_v5, 6: _migrate_transfer_v6, 7: _migrate_transfer_v7},
-            base_version=4,
-        )
         yield conn
         conn.commit()
     except Exception:

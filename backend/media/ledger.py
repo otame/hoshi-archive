@@ -6,8 +6,11 @@ import sqlite3
 import time
 import unicodedata
 import uuid
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
+from ..db import TRANSFER, TRANSFER_DEMO, connect, operations_path
 from .core import token
 from .subtitles import database
 
@@ -592,14 +595,13 @@ def _load_transfer_metadata(data_dir, transfer_ids: set[str]) -> dict[str, dict]
     folder = Path(data_dir)
     found: dict[str, dict] = {}
     tids = sorted(transfer_ids)
-    for name in ("transfer.sqlite3", "transfer-demo.sqlite3"):
+    for name in (TRANSFER, TRANSFER_DEMO):
         path = folder / name
         if not path.is_file():
             continue
         conn = None
         try:
-            conn = sqlite3.connect(path, timeout=5)
-            conn.row_factory = sqlite3.Row
+            conn = connect(path, timeout=5)
             cols = {
                 r[1] for r in conn.execute("PRAGMA table_info(transfers)").fetchall()
             }
@@ -630,6 +632,346 @@ def _load_transfer_metadata(data_dir, transfer_ids: set[str]) -> dict[str, dict]
     return found
 
 
+class _LedgerEvidence(NamedTuple):
+    """操作库里与片源判定有关的记录，都按片单 ID 分组。"""
+
+    installed: dict[str, dict[str, dict]]  # 片单 -> 集 -> 当前已入库版本
+    proofs: dict[str, list[tuple[str, dict]]]  # 片单 -> [(传输 ID, 入库回执)]
+    # Episodes a BD release replaced no longer count for the collection that lost them.
+    replaced: dict[str, set[str]]
+
+
+class _TierContext(NamedTuple):
+    """判定一个片单各集片源时共用的片单级信息。"""
+
+    kind: str
+    roots: list[str]
+    transfers_by_id: dict[str, dict]
+    proofs: Sequence[tuple[str, dict]]
+
+
+def _source_proof(row) -> tuple[str, dict] | None:
+    """把一条 source-proof 请求记录解析成 (传输 ID, 回执)；ID 为空或回执不是对象时不算。"""
+    tid = str(row["id"])[len("source-proof:") :]
+    if not tid:
+        return None
+    payload = _json_dict(row["result"])
+    return (tid, payload) if payload else None
+
+
+def _load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
+    """按 400 个一批读出这些片单的被替换集、已入库版本和入库回执；操作库不存在时全空。"""
+    evidence = _LedgerEvidence({}, {}, {})
+    ops_path = operations_path(data_dir)
+    if not cids or not ops_path.is_file():
+        return evidence
+    with database(data_dir) as db:
+        for offset in range(0, len(cids), 400):
+            chunk = cids[offset : offset + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            for r in db.execute(
+                f"""SELECT collection, item FROM replaced
+                    WHERE collection IN ({placeholders}) AND item NOT LIKE 'extra:%'""",
+                chunk,
+            ):
+                evidence.replaced.setdefault(str(r["collection"]), set()).add(
+                    str(r["item"])
+                )
+            rows = db.execute(
+                f"""SELECT collection, target, tier, source, dest, transfer_id
+                    FROM episode_versions
+                    WHERE state='installed' AND collection IN ({placeholders})""",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                evidence.installed.setdefault(str(r["collection"]), {})[
+                    str(r["target"])
+                ] = dict(r)
+            proof_rows = db.execute(
+                f"""SELECT collection, id, result
+                    FROM requests
+                    WHERE state='done' AND id LIKE 'source-proof:%'
+                      AND collection IN ({placeholders})""",
+                chunk,
+            ).fetchall()
+            for pr in proof_rows:
+                proof = _source_proof(pr)
+                if proof:
+                    evidence.proofs.setdefault(str(pr["collection"]), []).append(proof)
+    return evidence
+
+
+def _report_transfers(report) -> dict[str, dict]:
+    """报告里记录的传输，按传输 ID 索引。"""
+    return {
+        str(t["id"]): t
+        for t in (report.get("transfers") or [])
+        if isinstance(t, dict) and t.get("id")
+    }
+
+
+def _referenced_transfer_ids(report, installed_map, proofs):
+    """片单的已入库版本、入库回执和报告行引用的传输 ID，可能为空或重复。"""
+    for ev in installed_map.values():
+        yield str(ev.get("transfer_id") or "").strip()
+    for tid, _ in proofs:
+        yield tid
+    for r in report.get("rows") or []:
+        if isinstance(r, dict):
+            yield str(r.get("transfer_id") or "").strip()
+
+
+def _parse_reports(cols, evidence: _LedgerEvidence):
+    """解析各片单的报告，并找出报告里缺少片源信息、需要去传输库补查的传输 ID。"""
+    reports: dict[str, tuple[dict, dict[str, dict]]] = {}
+    missing_transfer_ids: set[str] = set()
+    for col in cols:
+        cid = str(col["id"])
+        report = _json_dict(col.get("report"))
+        tmap = _report_transfers(report)
+        reports[cid] = (report, tmap)
+        referenced = _referenced_transfer_ids(
+            report, evidence.installed.get(cid, {}), evidence.proofs.get(cid, ())
+        )
+        missing_transfer_ids.update(
+            tid
+            for tid in referenced
+            if tid and (tid not in tmap or not tmap[tid].get("tier"))
+        )
+    return reports, missing_transfer_ids
+
+
+def _report_rows_by_key(report) -> dict[str, dict]:
+    """报告里带集号的行，按集号索引。"""
+    report_rows = report.get("rows")
+    if not isinstance(report_rows, list):
+        report_rows = []
+    return {
+        str(r["key"]): r
+        for r in report_rows
+        if isinstance(r, dict) and r.get("key")
+    }
+
+
+def _merge_transfer_metadata(db_transfers, report_transfers) -> dict[str, dict]:
+    """传输库查到的信息打底，报告里的同名传输优先；报告里缺片源时用传输库的补上。"""
+    transfers_by_id = {**db_transfers, **report_transfers}
+    # Merge db tier into report transfer if report transfer came from older public_transfer without tier.
+    for tid, db_tr in db_transfers.items():
+        if tid in transfers_by_id and not transfers_by_id[tid].get("tier"):
+            transfers_by_id[tid] = {**db_tr, **transfers_by_id[tid], "tier": db_tr.get("tier")}
+    return transfers_by_id
+
+
+def _published_and_gone_keys(installed_map, replaced, rows_by_key):
+    """已入库的集（排序后）和已被替换掉、不再算入的集。"""
+    gone = {
+        k
+        for k in replaced
+        | {k for k, r in rows_by_key.items() if r.get("replaced")}
+        if k not in installed_map
+    }
+    published_keys = sorted(
+        set(installed_map.keys())
+        | {k for k, r in rows_by_key.items() if r.get("published")}
+        - gone
+    )
+    return published_keys, gone
+
+
+def _report_published_count(report, gone) -> int:
+    """报告里记下的入库数，扣掉已被替换掉的集。"""
+    progress_raw = report.get("progress")
+    report_pub = (
+        int(progress_raw.get("published") or 0)
+        if isinstance(progress_raw, dict)
+        else 0
+    )
+    if gone:
+        report_pub = max(0, report_pub - len(gone))
+    return report_pub
+
+
+def _unpublished_summary(report, kind, report_pub) -> dict:
+    """列不出任何集时，只凭报告里的入库数和保存的片源给出汇总。"""
+    if report_pub > 0:
+        saved_tier = report.get("source_tier")
+        if saved_tier in {"bd", "web", "mixed", "unknown"}:
+            fallback = saved_tier
+        elif kind == "tracking":
+            fallback = "web"
+        else:
+            fallback = "unknown"
+        return {
+            "installed_keys": [],
+            "published_count": report_pub,
+            "source_tier": fallback,
+            "episode_tiers": {},
+            "episode_dests": {},
+        }
+    return {
+        "installed_keys": [],
+        "published_count": 0,
+        "source_tier": None,
+        "episode_tiers": {},
+        "episode_dests": {},
+    }
+
+
+def _episode_dest(ev, row) -> str:
+    """一集的入库路径：优先已入库版本，其次报告行。"""
+    if ev and ev.get("dest"):
+        return str(ev["dest"]).strip()
+    if row and row.get("destination"):
+        return str(row["destination"]).strip()
+    return ""
+
+
+def _report_row_trusted(row, ev) -> bool:
+    """报告行是否可信：已入库、没有映射冲突，且来源与已入库版本一致（或沿用上次映射）。"""
+    return bool(
+        row
+        and row.get("published")
+        and row.get("status") != "mapping_conflict"
+        and (
+            not ev
+            or not ev.get("source")
+            or not row.get("source")
+            or str(row.get("source")) == str(ev.get("source"))
+            or row.get("mapping") == "previous"
+        )
+    )
+
+
+def _explicit_or_path_tier(explicit_tier, path, roots) -> str:
+    """先看明确记下的片源，判不出再从来源路径判断。"""
+    tier = normalize_source_tier(explicit_tier)
+    if tier == "unknown" and path:
+        tier = classify_source_text(path, roots=roots)
+    return tier
+
+
+def _transfer_tier(tid, transfers_by_id, roots) -> str:
+    """一个传输的片源：先看记下的片源，判不出再从传输标题判断。"""
+    tr = transfers_by_id.get(tid)
+    if not tr:
+        return "unknown"
+    t_val = normalize_source_tier(tr.get("tier"))
+    if t_val == "unknown":
+        t_val = classify_source_text(tr.get("title"), roots=roots)
+    return t_val
+
+
+def _proof_covers_version(payload, ev_source, ev_dest) -> bool:
+    """入库回执是否按来源或输出路径明确覆盖了这个已入库版本。"""
+    covered = payload.get("covered")
+    dests = payload.get("destinations")
+    outputs = payload.get("outputs")
+    if ev_source and (
+        (isinstance(covered, dict) and ev_source in covered)
+        or (isinstance(dests, dict) and ev_source in dests)
+    ):
+        return True
+    return bool(ev_dest and isinstance(outputs, dict) and ev_dest in outputs)
+
+
+def _proof_transfer_ids(key, ev, proofs) -> list[str]:
+    """入库回执里与这一集对得上的传输 ID：优先按路径精确匹配，其次按集号。"""
+    exact: list[str] = []
+    by_key: list[str] = []
+    ev_source = str((ev or {}).get("source") or "")
+    ev_dest = str((ev or {}).get("dest") or "")
+    for tid, payload in proofs:
+        if _proof_covers_version(payload, ev_source, ev_dest) and tid not in exact:
+            exact.append(tid)
+        pkeys = payload.get("keys")
+        if isinstance(pkeys, list) and key in pkeys and tid not in by_key:
+            by_key.append(tid)
+    if exact:
+        return exact
+    # Only use key-level historical receipt when a single transfer covered that key.
+    return by_key if len(by_key) == 1 else []
+
+
+def _linked_transfer_ids(key, ev, row, row_trusted, proofs) -> list[str]:
+    """明确关联到这一集的传输 ID，按优先顺序去重；都没有时才用唯一的覆盖传输。"""
+    candidates: list[str] = []
+    if ev and ev.get("transfer_id"):
+        candidates.append(str(ev["transfer_id"]))
+    if row_trusted and row.get("transfer_id"):
+        candidates.append(str(row["transfer_id"]))
+    candidates.extend(_proof_transfer_ids(key, ev, proofs))
+    linked = list(dict.fromkeys(candidates))
+    if not linked and row_trusted and row.get("mapping") != "previous":
+        cov = [str(t) for t in (row.get("covering_transfers") or []) if t]
+        if len(cov) == 1:
+            linked.append(cov[0])
+    return linked
+
+
+def _episode_tier(key, ev, row, ctx: _TierContext) -> str:
+    """按证据可信度依次判定一集的片源，前一步判不出才看下一步。"""
+    row_trusted = _report_row_trusted(row, ev)
+    # 1. Installed version ledger (explicit tier -> installed source path).
+    tier = (
+        _explicit_or_path_tier(ev.get("tier"), ev.get("source"), ctx.roots)
+        if ev
+        else "unknown"
+    )
+    # 2. Trusted published report row (explicit tier -> actual published source path).
+    if tier == "unknown" and row_trusted:
+        tier = _explicit_or_path_tier(
+            row.get("tier"), row.get("source") or row.get("relative"), ctx.roots
+        )
+    # 3. Explicitly linked transfer for THIS episode (never whole-collection or multi-candidate).
+    if tier == "unknown":
+        for tid in _linked_transfer_ids(key, ev, row, row_trusted, ctx.proofs):
+            tier = _transfer_tier(tid, ctx.transfers_by_id, ctx.roots)
+            if tier != "unknown":
+                break
+    # 4. Only after per-episode evidence is exhausted, tracking defaults to WEB.
+    if tier == "unknown" and ctx.kind == "tracking":
+        tier = "web"
+    return tier
+
+
+def _summarize_collection(
+    col, report, *, transfers_by_id, evidence: _LedgerEvidence, roots
+) -> dict:
+    """一个片单的已入库集、入库数、整体片源和各集片源与路径。"""
+    cid = str(col["id"])
+    kind = str(col.get("kind") or "archive")
+    col_roots = list(roots or ())
+    if col.get("library_root"):
+        col_roots.append(str(col["library_root"]))
+    rows_by_key = _report_rows_by_key(report)
+    ctx = _TierContext(kind, col_roots, transfers_by_id, evidence.proofs.get(cid, ()))
+    installed_map = evidence.installed.get(cid, {})
+    published_keys, gone = _published_and_gone_keys(
+        installed_map, evidence.replaced.get(cid, set()), rows_by_key
+    )
+    report_pub = _report_published_count(report, gone)
+    if not published_keys:
+        return _unpublished_summary(report, kind, report_pub)
+
+    episode_tiers: dict[str, str] = {}
+    episode_dests: dict[str, str] = {}
+    for key in published_keys:
+        ev = installed_map.get(key)
+        row = rows_by_key.get(key)
+        dest_path = _episode_dest(ev, row)
+        if dest_path:
+            episode_dests[key] = dest_path
+        episode_tiers[key] = _episode_tier(key, ev, row, ctx)
+    return {
+        "installed_keys": published_keys,
+        "published_count": max(len(published_keys), report_pub),
+        "source_tier": summarize_tier(episode_tiers.values()),
+        "episode_tiers": episode_tiers,
+        "episode_dests": episode_dests,
+    }
+
+
 def collection_library_summaries(
     data_dir, collections, *, roots=()
 ) -> dict[str, dict]:
@@ -638,266 +980,22 @@ def collection_library_summaries(
     if not cols:
         return {}
     cids = [str(c["id"]) for c in cols if c.get("id")]
-    installed_by_cid: dict[str, dict[str, dict]] = {}
-    proofs_by_cid: dict[str, list[tuple[str, dict]]] = {}
-    # Episodes a BD release replaced no longer count for the collection that lost them.
-    replaced_by_cid: dict[str, set[str]] = {}
-    ops_path = Path(data_dir) / "media" / "operations.sqlite3"
-    if cids and ops_path.is_file():
-        with database(data_dir) as db:
-            for offset in range(0, len(cids), 400):
-                chunk = cids[offset : offset + 400]
-                placeholders = ",".join("?" for _ in chunk)
-                for r in db.execute(
-                    f"""SELECT collection, item FROM replaced
-                        WHERE collection IN ({placeholders}) AND item NOT LIKE 'extra:%'""",
-                    chunk,
-                ):
-                    replaced_by_cid.setdefault(str(r["collection"]), set()).add(
-                        str(r["item"])
-                    )
-                rows = db.execute(
-                    f"""SELECT collection, target, tier, source, dest, transfer_id
-                        FROM episode_versions
-                        WHERE state='installed' AND collection IN ({placeholders})""",
-                    chunk,
-                ).fetchall()
-                for r in rows:
-                    installed_by_cid.setdefault(str(r["collection"]), {})[
-                        str(r["target"])
-                    ] = dict(r)
-                proof_rows = db.execute(
-                    f"""SELECT collection, id, result
-                        FROM requests
-                        WHERE state='done' AND id LIKE 'source-proof:%'
-                          AND collection IN ({placeholders})""",
-                    chunk,
-                ).fetchall()
-                for pr in proof_rows:
-                    tid = str(pr["id"])[len("source-proof:") :]
-                    if not tid:
-                        continue
-                    payload = _json_dict(pr["result"])
-                    if payload:
-                        proofs_by_cid.setdefault(str(pr["collection"]), []).append(
-                            (tid, payload)
-                        )
-
+    evidence = _load_ledger_evidence(data_dir, cids)
     # Collect referenced transfer IDs that might not exist in report["transfers"].
-    parsed_reports: dict[str, dict] = {}
-    report_transfers_by_cid: dict[str, dict[str, dict]] = {}
-    missing_transfer_ids: set[str] = set()
-    for col in cols:
-        cid = str(col["id"])
-        report = _json_dict(col.get("report"))
-        parsed_reports[cid] = report
-        tmap = {
-            str(t["id"]): t
-            for t in (report.get("transfers") or [])
-            if isinstance(t, dict) and t.get("id")
-        }
-        report_transfers_by_cid[cid] = tmap
-        for ev in installed_by_cid.get(cid, {}).values():
-            tid = str(ev.get("transfer_id") or "").strip()
-            if tid and (tid not in tmap or not tmap[tid].get("tier")):
-                missing_transfer_ids.add(tid)
-        for tid, _ in proofs_by_cid.get(cid, ()):
-            if tid and (tid not in tmap or not tmap[tid].get("tier")):
-                missing_transfer_ids.add(tid)
-        for r in report.get("rows") or []:
-            if isinstance(r, dict):
-                rtid = str(r.get("transfer_id") or "").strip()
-                if rtid and (rtid not in tmap or not tmap[rtid].get("tier")):
-                    missing_transfer_ids.add(rtid)
-
+    reports, missing_transfer_ids = _parse_reports(cols, evidence)
     db_transfers = _load_transfer_metadata(data_dir, missing_transfer_ids)
 
     result: dict[str, dict] = {}
     for col in cols:
         cid = str(col["id"])
-        kind = str(col.get("kind") or "archive")
-        col_roots = list(roots or ())
-        if col.get("library_root"):
-            col_roots.append(str(col["library_root"]))
-        report = parsed_reports[cid]
-        report_rows = report.get("rows")
-        if not isinstance(report_rows, list):
-            report_rows = []
-        rows_by_key = {
-            str(r["key"]): r
-            for r in report_rows
-            if isinstance(r, dict) and r.get("key")
-        }
-        transfers_by_id = {**db_transfers, **report_transfers_by_cid[cid]}
-        # Merge db tier into report transfer if report transfer came from older public_transfer without tier.
-        for tid, db_tr in db_transfers.items():
-            if tid in transfers_by_id and not transfers_by_id[tid].get("tier"):
-                transfers_by_id[tid] = {**db_tr, **transfers_by_id[tid], "tier": db_tr.get("tier")}
-
-        def _transfer_tier(tid: str) -> str:
-            tr = transfers_by_id.get(tid)
-            if not tr:
-                return "unknown"
-            t_val = normalize_source_tier(tr.get("tier"))
-            if t_val == "unknown":
-                t_val = classify_source_text(tr.get("title"), roots=col_roots)
-            return t_val
-
-        proofs = proofs_by_cid.get(cid, ())
-
-        def _proof_tids_for(key: str, ev: dict | None) -> list[str]:
-            exact: list[str] = []
-            by_key: list[str] = []
-            ev_source = str((ev or {}).get("source") or "")
-            ev_dest = str((ev or {}).get("dest") or "")
-            for tid, payload in proofs:
-                covered = payload.get("covered")
-                dests = payload.get("destinations")
-                outputs = payload.get("outputs")
-                matched_exact = False
-                if ev_source and (
-                    (isinstance(covered, dict) and ev_source in covered)
-                    or (isinstance(dests, dict) and ev_source in dests)
-                ):
-                    matched_exact = True
-                elif ev_dest and isinstance(outputs, dict) and ev_dest in outputs:
-                    matched_exact = True
-                if matched_exact and tid not in exact:
-                    exact.append(tid)
-                pkeys = payload.get("keys")
-                if isinstance(pkeys, list) and key in pkeys and tid not in by_key:
-                    by_key.append(tid)
-            if exact:
-                return exact
-            # Only use key-level historical receipt when a single transfer covered that key.
-            return by_key if len(by_key) == 1 else []
-
-        installed_map = installed_by_cid.get(cid, {})
-        gone = {
-            k
-            for k in replaced_by_cid.get(cid, set())
-            | {k for k, r in rows_by_key.items() if r.get("replaced")}
-            if k not in installed_map
-        }
-        published_keys = sorted(
-            set(installed_map.keys())
-            | {k for k, r in rows_by_key.items() if r.get("published")}
-            - gone
+        report, report_transfers = reports[cid]
+        result[cid] = _summarize_collection(
+            col,
+            report,
+            transfers_by_id=_merge_transfer_metadata(db_transfers, report_transfers),
+            evidence=evidence,
+            roots=roots,
         )
-
-        progress_raw = report.get("progress")
-        report_pub = (
-            int(progress_raw.get("published") or 0)
-            if isinstance(progress_raw, dict)
-            else 0
-        )
-        if gone:
-            report_pub = max(0, report_pub - len(gone))
-
-        if not published_keys:
-            if report_pub > 0:
-                saved_tier = report.get("source_tier")
-                if saved_tier in {"bd", "web", "mixed", "unknown"}:
-                    fallback = saved_tier
-                elif kind == "tracking":
-                    fallback = "web"
-                else:
-                    fallback = "unknown"
-                result[cid] = {
-                    "installed_keys": [],
-                    "published_count": report_pub,
-                    "source_tier": fallback,
-                    "episode_tiers": {},
-                    "episode_dests": {},
-                }
-            else:
-                result[cid] = {
-                    "installed_keys": [],
-                    "published_count": 0,
-                    "source_tier": None,
-                    "episode_tiers": {},
-                    "episode_dests": {},
-                }
-            continue
-
-        episode_tiers: dict[str, str] = {}
-        episode_dests: dict[str, str] = {}
-        for key in published_keys:
-            ev = installed_map.get(key)
-            row = rows_by_key.get(key)
-            dest_path = ""
-            if ev and ev.get("dest"):
-                dest_path = str(ev["dest"]).strip()
-            elif row and row.get("destination"):
-                dest_path = str(row["destination"]).strip()
-            if dest_path:
-                episode_dests[key] = dest_path
-            row_trusted = bool(
-                row
-                and row.get("published")
-                and row.get("status") != "mapping_conflict"
-                and (
-                    not ev
-                    or not ev.get("source")
-                    or not row.get("source")
-                    or str(row.get("source")) == str(ev.get("source"))
-                    or row.get("mapping") == "previous"
-                )
-            )
-            tier = "unknown"
-            # 1. Installed version ledger (explicit tier -> installed source path).
-            if ev:
-                tier = normalize_source_tier(ev.get("tier"))
-                if tier == "unknown" and ev.get("source"):
-                    tier = classify_source_text(ev.get("source"), roots=col_roots)
-            # 2. Trusted published report row (explicit tier -> actual published source path).
-            if tier == "unknown" and row_trusted:
-                tier = normalize_source_tier(row.get("tier"))
-                if tier == "unknown" and (row.get("source") or row.get("relative")):
-                    tier = classify_source_text(
-                        row.get("source") or row.get("relative"), roots=col_roots
-                    )
-            # 3. Explicitly linked transfer for THIS episode (never whole-collection or multi-candidate).
-            if tier == "unknown":
-                linked_tids: list[str] = []
-                if ev and ev.get("transfer_id"):
-                    linked_tids.append(str(ev["transfer_id"]))
-                if row_trusted and row.get("transfer_id"):
-                    rtid = str(row["transfer_id"])
-                    if rtid not in linked_tids:
-                        linked_tids.append(rtid)
-                for ptid in _proof_tids_for(key, ev):
-                    if ptid not in linked_tids:
-                        linked_tids.append(ptid)
-                if (
-                    not linked_tids
-                    and row_trusted
-                    and row.get("mapping") != "previous"
-                ):
-                    cov = [
-                        str(t)
-                        for t in (row.get("covering_transfers") or [])
-                        if t
-                    ]
-                    if len(cov) == 1:
-                        linked_tids.append(cov[0])
-                for tid in linked_tids:
-                    t_val = _transfer_tier(tid)
-                    if t_val != "unknown":
-                        tier = t_val
-                        break
-            # 4. Only after per-episode evidence is exhausted, tracking defaults to WEB.
-            if tier == "unknown" and kind == "tracking":
-                tier = "web"
-            episode_tiers[key] = tier
-
-        result[cid] = {
-            "installed_keys": published_keys,
-            "published_count": max(len(published_keys), report_pub),
-            "source_tier": summarize_tier(episode_tiers.values()),
-            "episode_tiers": episode_tiers,
-            "episode_dests": episode_dests,
-        }
     return result
 
 

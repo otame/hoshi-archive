@@ -1,7 +1,7 @@
-from contextlib import contextmanager
-from datetime import datetime, timezone
 import hashlib
 import json
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -10,9 +10,14 @@ from alembic.config import Config
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL
 
+from .db import configure, library_path
+
+# library.sqlite3 的连接超时（秒），busy_timeout 与之一致。
+TIMEOUT = 15
+
 
 def utcnow():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def owner_scope_label(work, targets):
@@ -63,14 +68,13 @@ class Storage:
     def __init__(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(
-            URL.create("sqlite", database=str(folder / "library.sqlite3")),
-            connect_args={"timeout": 15, "check_same_thread": False},
+            URL.create("sqlite", database=str(library_path(folder))),
+            connect_args={"timeout": TIMEOUT, "check_same_thread": False},
         )
 
         @event.listens_for(self.engine, "connect")
         def setup(db: Connection, _record):
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA busy_timeout=15000")
+            configure(db, TIMEOUT)
 
         config = Config()
         config.set_main_option(

@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   api,
   Cover,
-  Data,
   Empty,
   Frame,
   go,
@@ -15,6 +14,13 @@ import {
 } from "./ui";
 import { CollectionCard, groupOf, isActiveTracking } from "./collections";
 import { isDone, readyCount, stageSummary, watchText } from "./readiness";
+import { usePollTick } from "./polling";
+import type {
+  CollectionList,
+  CollectionSummary,
+  TrackingCard,
+  TrackingDashboard,
+} from "./api/types";
 import "./collections.css";
 import "./tracking.css";
 
@@ -38,8 +44,8 @@ function ScheduleCard({
   collection,
   detail,
 }: {
-  item: Data;
-  collection?: Data;
+  item: TrackingCard;
+  collection?: CollectionSummary;
   detail: boolean;
 }) {
   const ready = collection ? readyCount(collection) : null;
@@ -95,19 +101,16 @@ export default function Tracking() {
   const action = useAction();
   const refresh = () => setTick((n) => n + 1);
 
-  useEffect(() => {
-    const timer = window.setInterval(refresh, 4000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const poll = usePollTick(4000);
 
-  const { data, error, loading } = useLoad("/tracking/dashboard", tick);
-  const library = useLoad("/collections", tick);
-  const collections: Data[] = library.data?.items || [];
-  const byId = new Map<string, Data>(collections.map((c) => [c.id, c]));
-  const schedule: Data[] = data?.schedule || [];
-  const unscheduled: Data[] = data?.unscheduled || [];
-  const arrivals: Data[] = data?.recent_arrivals || [];
-  const decisions: Data[] = data?.decisions_needed || [];
+  const { data, error, loading } = useLoad<TrackingDashboard>("/tracking/dashboard", tick + poll);
+  const library = useLoad<CollectionList>("/collections", tick + poll);
+  const collections = library.data?.items || [];
+  const byId = new Map(collections.map((c) => [c.id, c]));
+  const schedule = data?.schedule || [];
+  const unscheduled = data?.unscheduled || [];
+  const arrivals = data?.recent_arrivals || [];
+  const decisions = data?.decisions_needed || [];
 
   const open = collections.filter((c) => !isDone(c));
   const attention = open.filter((c) => groupOf(c) === "attention");
@@ -311,7 +314,7 @@ export default function Tracking() {
                       </h3>
                       {day.items?.length ? (
                         <div className="tracking-cards">
-                          {day.items.map((item: Data) => (
+                          {day.items.map((item) => (
                             <ScheduleCard
                               key={item.collection_id}
                               item={item}
@@ -358,8 +361,8 @@ export default function Tracking() {
                   {arrivals.map((a, idx) => {
                     const stage = (
                       byId.get(a.collection_id)?.readiness?.episodes || []
-                    ).find((e: Data) => e.key === a.target_key)?.stage;
-                    const [tone, label] = arrivalStages[stage] || [];
+                    ).find((e) => e.key === a.target_key)?.stage;
+                    const [tone, label] = (stage && arrivalStages[stage]) || [];
                     return (
                       <li key={`${a.collection_id}-${a.target_key}-${idx}`}>
                         <a href={"#/collections/" + a.collection_id}>

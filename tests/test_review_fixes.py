@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
+from test_bd_cleanup import HASH, setup  # noqa: F401
 
 from backend import reset_password
 from backend.app import create_app
@@ -34,7 +35,6 @@ from backend.media.core import MediaError, classify, source_keys
 from backend.settings import validated
 from backend.transfers import season_pack, service, torrents
 from backend.transfers.store import db as transfer_db
-from test_bd_cleanup import HASH, setup  # noqa: F401
 
 WORK = {
     "title": "Show",

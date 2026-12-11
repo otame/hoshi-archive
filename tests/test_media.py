@@ -1,6 +1,5 @@
 import errno
 import io
-import json
 import multiprocessing
 import os
 import shutil
@@ -17,9 +16,9 @@ from backend.media import (
     apply_plan,
     build_plan,
     import_subtitles,
+    network,
     search_online,
 )
-from backend.media import network
 from backend.media.core import (
     classify,
     infer_keys,
@@ -29,8 +28,7 @@ from backend.media.core import (
     stamp,
 )
 from backend.media.release_assets import same_video_name
-from backend.media.subtitles import allowed, inspect_text, pool
-
+from backend.media.subtitles import allowed, inspect_text
 
 MOVIE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
 SRT = "1\n00:00:00,100 --> 00:00:01,600\n测试对白。\n".encode()
@@ -1076,6 +1074,7 @@ def test_a10_live_protocol_selects_hash_and_does_not_translate_dvd_numbers(
 
 def test_a13_space_and_concurrent_collision(library, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
+
     from backend.media import publish
 
     data, cfg, c, video = library

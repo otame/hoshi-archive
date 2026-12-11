@@ -1,4 +1,7 @@
 /* ---- 下载单列表 ---- */
+
+@layer pages {
+
 .collections-find:not([type="checkbox"]):not([type="file"]) {
   width: min(260px, 100%);
 }
@@ -103,9 +106,28 @@
 .download-card .download-actions .actions {
   justify-content: flex-end;
 }
-.download-card:has(.delete-confirm) {
-  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 340px);
+} /* @layer pages */
+/* 展开删除确认时的列宽与手机上的留白，要压过 quiet.css 里 .download-card 的写法（分层前靠选择器更具体胜出），
+   所以放进 quiet 层；手机上的列宽仍以 quiet.css 为准，桌面这两条因此只在 761px 以上生效。 */
+@layer quiet {
+@media (min-width: 761px) {
+  .download-card:has(.delete-confirm) {
+    grid-template-columns: 76px minmax(0, 1fr) minmax(0, 340px);
+  }
 }
+@media (min-width: 761px) and (max-width: 1080px) {
+  .download-card:has(.delete-confirm) {
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 760px) {
+  .download-card:has(.delete-confirm) {
+    gap: 12px 14px;
+    padding: 12px;
+  }
+}
+} /* @layer quiet */
+@layer pages {
 .download-card:has(.delete-confirm) .download-card-state {
   display: none;
 }
@@ -342,12 +364,18 @@ button.ep-row:focus-visible {
 }
 .history p {
   font-size: 14px;
-  color: var(--muted);
   overflow-wrap: anywhere;
 }
+} /* @layer pages */
+/* 颜色只是默认值：面板里 .panel p:not(.muted) 的正文色照旧优先，所以放 base 层 */
+@layer base {
+.history p {
+  color: var(--muted);
+}
+} /* @layer base */
+@layer pages {
 @media (max-width: 1080px) {
-  .download-card,
-  .download-card:has(.delete-confirm) {
+  .download-card {
     grid-template-columns: 76px minmax(0, 1fr) auto;
   }
   .download-card .cover {
@@ -364,8 +392,7 @@ button.ep-row:focus-visible {
   }
 }
 @media (max-width: 760px) {
-  .download-card,
-  .download-card:has(.delete-confirm) {
+  .download-card {
     grid-template-columns: 64px minmax(0, 1fr);
     gap: 12px 14px;
     padding: 12px;
@@ -513,10 +540,10 @@ button.ep-row:focus-visible {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink);
-  background: var(--raised) !important;
-  border: 0 !important;
+  background: var(--raised);
+  border: 0;
   border-radius: 999px;
-  box-shadow: none !important;
+  box-shadow: none;
 }
 .collections-tools > .collections-find:not([type="checkbox"]):not([type="file"]) {
   flex: none;
@@ -548,9 +575,14 @@ button.ep-row:focus-visible {
   margin-top: 6px;
 }
 
+} /* @layer pages */
+/* 要压过 quiet.css 的 .download-card-title .pill（选择器更具体），放进 quiet 层 */
+@layer quiet {
 .download-card-title .collection-badges .pill {
   margin-top: 0;
 }
+} /* @layer quiet */
+@layer pages {
 
 .source-badge {
   display: inline-flex;
@@ -655,9 +687,14 @@ html[data-theme="dark"] .source-badge-unknown {
   left: 10px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
+} /* @layer pages */
+/* 多选清理时已勾选卡片的底色，要压过 quiet.css 里 .download-card 及其悬停底色（分层前靠选择器更具体胜出），所以放进 quiet 层 */
+@layer quiet {
 .download-card.selecting:has(.card-select input:checked) {
   background: var(--accent-soft);
 }
+} /* @layer quiet */
+@layer pages {
 .download-card.unavailable {
   opacity: 0.5;
 }
@@ -920,3 +957,5 @@ html[data-theme="dark"] .selection-bar {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+} /* @layer pages */

@@ -1,8 +1,16 @@
 import React, { useEffect, useState } from "react";
 import { api, bytes, Data, Icon, Notice, Pill, Tone, useAction } from "./ui";
+import type {
+  FeedSpec,
+  SubscriptionPreviewRequest,
+  SubscriptionUpsert,
+  TrackingRules,
+} from "./api/types";
 import "./tracking-panel.css";
 
-type FeedType = "mikan" | "anibt" | "animegarden" | "dmhy" | "nyaa" | "custom_rss";
+type FeedType = FeedSpec["type"];
+type Resolution = NonNullable<TrackingRules["resolution"]>;
+type SubtitleAssumption = NonNullable<SubscriptionUpsert["subtitle_assumption"]>;
 
 // 新番追更只提供 WEB 更新快的 RSS 源；动漫花园 / Nyaa 偏 BD 检索，仅为旧订阅保留。
 const sourceTabs: [FeedType, string][] = [
@@ -167,7 +175,7 @@ export default function SubscribePanel({
   const [excludeRegex, setExcludeRegex] = useState<string>(
     initial?.rules?.exclude_regex || "",
   );
-  const [resolution, setResolution] = useState<string>(
+  const [resolution, setResolution] = useState<Resolution>(
     initial?.rules?.resolution || "",
   );
   const [releaseGroup, setReleaseGroup] = useState<string>(
@@ -182,7 +190,7 @@ export default function SubscribePanel({
   const [startEpisode, setStartEpisode] = useState<number>(
     initial ? Number(initial.start_episode || 1) : suggestedOffset + 1,
   );
-  const [subtitleAssumption, setSubtitleAssumption] = useState<string>(
+  const [subtitleAssumption, setSubtitleAssumption] = useState<SubtitleAssumption>(
     initial?.subtitle_assumption || "hardsub_zh_hans",
   );
   const [allowV2Replace, setAllowV2Replace] = useState<boolean>(
@@ -207,7 +215,7 @@ export default function SubscribePanel({
     }
   }, [suggestedOffset, mode, initial]);
 
-  function buildFeedSpec(): Data {
+  function buildFeedSpec(): FeedSpec {
     if (feedType === "mikan") {
       return {
         type: "mikan",
@@ -223,7 +231,7 @@ export default function SubscribePanel({
     return { type: "custom_rss", url: feedUrl.trim() };
   }
 
-  function buildRules() {
+  function buildRules(): TrackingRules {
     return {
       include_regex: includeRegex.trim(),
       exclude_regex: excludeRegex.trim(),
@@ -233,7 +241,7 @@ export default function SubscribePanel({
     };
   }
 
-  const extraFeeds: Data[] =
+  const extraFeeds: FeedSpec[] =
     mode === "edit" && Array.isArray(initial?.feeds) ? initial.feeds.slice(1) : [];
 
   const hasStoredSecret = Boolean(firstFeed.has_secret);
@@ -288,7 +296,7 @@ export default function SubscribePanel({
 
   async function doPreview() {
     setStatusMsg("");
-    const payload: Data = {
+    const payload: SubscriptionPreviewRequest = {
       feed: buildFeedSpec(),
       rules: buildRules(),
       episode_offset: episodeOffset,
@@ -307,7 +315,7 @@ export default function SubscribePanel({
 
   async function doSave() {
     setStatusMsg("");
-    const payload: Data = {
+    const payload: SubscriptionUpsert = {
       feeds: [buildFeedSpec(), ...extraFeeds],
       rules: buildRules(),
       episode_offset: episodeOffset,
@@ -538,7 +546,7 @@ export default function SubscribePanel({
           <select
             aria-label="分辨率偏好"
             value={resolution}
-            onChange={(e) => setResolution(e.target.value)}
+            onChange={(e) => setResolution(e.target.value as Resolution)}
           >
             <option value="">不限</option>
             <option value="2160p">2160p</option>
@@ -583,7 +591,7 @@ export default function SubscribePanel({
           <select
             aria-label="字幕形态声明"
             value={subtitleAssumption}
-            onChange={(e) => setSubtitleAssumption(e.target.value)}
+            onChange={(e) => setSubtitleAssumption(e.target.value as SubtitleAssumption)}
           >
             <option value="hardsub_zh_hans">
               内嵌 / 硬字幕简中（默认，自动满足字幕门控、不额外搜外挂字幕）

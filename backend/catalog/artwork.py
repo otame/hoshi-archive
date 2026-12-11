@@ -320,14 +320,24 @@ def _upload_dir(root):
     return Path(root) / "artwork"
 
 
-def save_upload(root, content_base64):
-    """Keep an uploaded logo or backdrop; returns the address it is served at."""
-    if not isinstance(content_base64, str) or len(content_base64) > UPLOAD_LIMIT * 4 // 3 + 8:
-        raise CatalogError("图片不能超过 4 MiB", 413)
-    try:
-        raw = base64.b64decode(content_base64, validate=True)
-    except (ValueError, binascii.Error):
-        raise CatalogError("图片内容编码无效", 422) from None
+def save_upload(root, content):
+    """Keep an uploaded logo or backdrop; returns the address it is served at.
+
+    ``content`` is the image as uploaded (multipart/form-data bytes). Pages opened before
+    uploads moved to multipart still send base64 text, which is accepted but deprecated.
+    """
+    if isinstance(content, bytes):
+        # 接口最多读上限多一个字节，超出即与旧的 base64 上传一样返回 413。
+        if len(content) > UPLOAD_LIMIT:
+            raise CatalogError("图片不能超过 4 MiB", 413)
+        raw = content
+    else:
+        if not isinstance(content, str) or len(content) > UPLOAD_LIMIT * 4 // 3 + 8:
+            raise CatalogError("图片不能超过 4 MiB", 413)
+        try:
+            raw = base64.b64decode(content, validate=True)
+        except (ValueError, binascii.Error):
+            raise CatalogError("图片内容编码无效", 422) from None
     kind = next(
         ((ext, mime) for magic, ext, mime in _UPLOAD_TYPES if raw.startswith(magic)),
         ("webp", "image/webp") if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" else None,

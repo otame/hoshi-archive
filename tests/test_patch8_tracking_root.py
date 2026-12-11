@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import selection
+from backend.clock import ManualClock
 from backend.library import Library
 from backend.media.publish import library_root
 from backend.settings import library_root_for, validated
@@ -17,7 +18,6 @@ from tests.test_phase1_tracking import (  # noqa: F401  (autouse fixture)
     _ensure_probe_when_ffprobe_missing,
     _make_demo_app,
 )
-from backend.clock import ManualClock
 
 SEASON = {
     "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},

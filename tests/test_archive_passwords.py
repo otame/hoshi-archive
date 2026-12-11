@@ -9,8 +9,11 @@ import struct
 import zipfile
 
 import py7zr
-import pyzipper
 import pytest
+import pyzipper
+from rar_builder import member, rar5
+from subtitle_packs import order, srt
+from zip_builder import BZIP2, zipcrypto
 
 from backend.media.core import WRONG_OR_DAMAGED, MediaError
 from backend.media.subtitles import (
@@ -20,9 +23,6 @@ from backend.media.subtitles import (
     stream_zip_bounded,
     unpack,
 )
-from rar_builder import member, rar5
-from subtitle_packs import order, srt
-from zip_builder import BZIP2, zipcrypto
 
 PASSWORD = "字幕组"
 UTF8, GBK = PASSWORD.encode("utf-8"), PASSWORD.encode("gb18030")

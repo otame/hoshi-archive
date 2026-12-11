@@ -6,8 +6,8 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.catalog import archive
-from backend.catalog.wallpaper import CLASSIC_UNTIL
 from backend.catalog.common import db_at
+from backend.catalog.wallpaper import CLASSIC_UNTIL
 from backend.directory_probe import ephemeral_mount, probe_directory
 
 

@@ -10,7 +10,6 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import secrets
 import shutil
 import socket
@@ -19,15 +18,17 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from backend.library import Library
-from backend.media import apply_plan, build_plan
-from backend.transfers import poll_assets, service
-from backend.transfers.client import QBittorrent
-from backend.transfers.torrents import TransferError, torrent_payload
+# 脚本直接以 python scripts/verify_l3.py 运行，要先把仓库根目录放进 sys.path 才能导入 backend。
+from backend.library import Library  # noqa: E402
+from backend.media import apply_plan, build_plan  # noqa: E402
+from backend.transfers import poll_assets, service  # noqa: E402
+from backend.transfers.client import QBittorrent  # noqa: E402
+from backend.transfers.torrents import TransferError, torrent_payload  # noqa: E402
 
 NAME = "Orbit - S01E01 [BD 1080p].mkv"
 COLLECTION = {

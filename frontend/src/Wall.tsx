@@ -3,7 +3,6 @@ import {
   api,
   BANGUMI_LABELS,
   Cover,
-  Data,
   Empty,
   go,
   Icon,
@@ -17,11 +16,12 @@ import {
   safeSessionSet,
   sourceRibbon,
   SourceTier,
-  WallCard,
   yearNow,
 } from "./ui";
+import type { WallCard, WallPage } from "./api/types";
 import "./wall.css";
 import { flushSync } from "react-dom";
+import { pollTimeout } from "./polling";
 
 const types: Record<string, string> = {
   TV: "TV",
@@ -92,15 +92,16 @@ function initialView(): View {
   if (asked === "airing" || asked === "season") return asked;
   return safeSessionGet("wall-view") === "airing" ? "airing" : "season";
 }
-type Load = { path: string; data?: Data; error?: string };
+// 当季在播（AiringPage）比年度海报墙多几个字段，这里只读两者共有的部分。
+type Load = { path: string; data?: WallPage; error?: string };
 
 // Reopening a recently viewed, complete result should not need a network round trip.
 // A page younger than FRESH_MS is shown as it is; an older one (up to KEEP_MS) is shown
 // at once and quietly replaced when the server answers.
 const FRESH_MS = 60_000;
 const KEEP_MS = 10 * 60_000;
-const pages = new Map<string, { data: Data; at: number }>();
-const requests = new Map<string, { gen: number; promise: Promise<Data> }>();
+const pages = new Map<string, { data: WallPage; at: number }>();
+const requests = new Map<string, { gen: number; promise: Promise<WallPage> }>();
 const wallListeners = new Set<() => void>();
 let cacheGen = 0;
 // The Plex snapshot the cached pages were drawn from. A newer one changes their badges.
@@ -115,7 +116,7 @@ function cachedPage(path: string) {
   return saved;
 }
 
-function keepPage(path: string, data: Data) {
+function keepPage(path: string, data: WallPage) {
   const stamp = Number(data.plex?.updated || 0);
   if (stamp && stamp !== plexSeen) {
     if (plexSeen) pages.clear();
@@ -149,7 +150,9 @@ function clearWallCache(broadcast = false) {
   if (broadcast) {
     try {
       localStorage.setItem("hoshi:wall-cache-gen", String(Date.now()));
-    } catch {}
+    } catch {
+      // 存储不可用时只是其他标签页收不到通知，本页缓存已经清空。
+    }
   }
   wallListeners.forEach((fn) => fn());
 }
@@ -170,7 +173,7 @@ function fetchPage(path: string, gen: number) {
   if (pending && pending.gen === gen) return pending.promise;
   const entry = {
     gen,
-    promise: api(path).finally(() => {
+    promise: api<WallPage>(path).finally(() => {
       if (requests.get(path)?.gen === gen) requests.delete(path);
     }),
   };
@@ -193,7 +196,7 @@ function useWallPage(path: string) {
   useEffect(() => {
     if (!path) return;
     let alive = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let stop = () => {};
     const forced = forceNext.current;
     forceNext.current = false;
     const saved = forced ? undefined : cachedPage(path);
@@ -213,7 +216,7 @@ function useWallPage(path: string) {
         if (!alive) return;
         choose({ path, data });
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
-          timer = setTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
+          stop = pollTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
       } catch (error) {
         // Already showing a cached page: keep it rather than replacing it with an error.
         if (alive && gen === cacheGen && !saved)
@@ -232,7 +235,7 @@ function useWallPage(path: string) {
     );
     return () => {
       alive = false;
-      clearTimeout(timer);
+      stop();
     };
   }, [path, attempt, cacheEpoch]);
   return {
@@ -435,7 +438,7 @@ export function Wall() {
   const [dragOffset, setDragOffset] = useState(0);
   // 氛围背景：取当前（或悬停中）海报的颜色铺在页面顶部，两层交叉淡入。
   const [ambient, setAmbient] = useState<{ src: string; id: number }[]>([]);
-  const showAmbient = (src?: string) =>
+  const showAmbient = (src?: string | null) =>
     src &&
     setAmbient((list) =>
       list[list.length - 1]?.src === src
@@ -513,7 +516,7 @@ export function Wall() {
   }
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
-  const [settled, setSettled] = useState<Data | null>(null);
+  const [settled, setSettled] = useState<WallPage | null>(null);
   useEffect(() => {
     if (data && (data.items?.length || data.status === "ready")) setSettled(data);
   }, [data]);
@@ -521,7 +524,7 @@ export function Wall() {
   // 骨架屏只在还没有任何内容可显示时出现。
   const activeData = data ?? (!error && query ? settled ?? undefined : undefined);
   const paging = !data && !error && Boolean(activeData);
-  const totalPages = activeData?.complete ? activeData.total_pages : 0;
+  const totalPages = (activeData?.complete ? activeData.total_pages : 0) ?? 0;
   useEffect(() => {
     safeSessionSet("wall-v3-filter", JSON.stringify(filters));
     safeSessionSet("wall-v3-page", String(page));
@@ -707,7 +710,7 @@ export function Wall() {
   if (filters.votes_min)
     narrowed.push([`评分人数 ≥ ${filters.votes_min}`, restore("votes_min")]);
   const preview = !activeData?.items?.length && !!activeData?.preview_items?.length;
-  const cards: WallCard[] = preview
+  const cards = preview
     ? activeData!.preview_items
     : activeData?.items || [];
   const firstPoster = cards[0]?.poster;
@@ -939,7 +942,7 @@ export function Wall() {
                   <div className="posterart">
                     <Cover src={subject.poster} alt={subject.title} />
                     <span className="format">
-                      {types[subject.type] || subject.type}
+                      {types[subject.type ?? ""] || subject.type}
                     </span>
                     {subject.bangumi && (
                       <span
@@ -1016,7 +1019,7 @@ export function Wall() {
                             ? "暂无评分"
                             : "★ " + Number(subject.score).toFixed(1)}
                         </strong>
-                        {subject.votes > 0 && (
+                        {(subject.votes ?? 0) > 0 && (
                           <span title="Bangumi 评分人数">
                             {Number(subject.votes).toLocaleString()} 人
                           </span>

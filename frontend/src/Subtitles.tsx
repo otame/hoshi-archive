@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from "react";
 import {
   api,
+  apiForm,
   ApiError,
   Data,
-  file64,
+  fileForm,
   Icon,
   Notice,
   Pill,
   useAction,
 } from "./ui";
+import type {
+  IssueDecision,
+  PackConfirm,
+  PackPreviewJson,
+  SubtitleInputJson,
+} from "./api/types";
 import "./subtitles.css";
 
 type Props = { collection: Data; onChange: () => void };
@@ -23,8 +30,11 @@ const scripts: Record<string, string> = {
   und: "未标注语言",
 };
 type Source = keyof typeof sources;
-/** A pack the server could not open without a password, kept so it can be sent again. */
-type Locked = { label: string; input: Data; wrong: boolean };
+/** 服务器要密码才能打开的字幕包：留着发送它的办法（上传的文件也在里面），
+ *  用户只需输入密码再发一次。 */
+type Locked = { label: string; send: Send; wrong: boolean };
+/** 发出一次预览请求；password 为空时不带密码。 */
+type Send = (password: string) => Promise<Data>;
 
 function Online({
   base,
@@ -378,7 +388,7 @@ function RemoteEpisodes({
                           action: "subtitle",
                           key: row.key,
                           candidate_id: i.id,
-                        },
+                        } satisfies IssueDecision,
                       );
                       changed();
                     })
@@ -401,7 +411,7 @@ function RemoteEpisodes({
                         await api(
                           base.replace(/subtitle-packs$/, "subtitle-inputs"),
                           "POST",
-                          { renew_candidate_id: i.id },
+                          { renew_candidate_id: i.id } satisfies SubtitleInputJson,
                         );
                         changed();
                       })
@@ -458,24 +468,22 @@ function SeasonPacks({ collection, onChange }: Props) {
     loading ||
     collection.cancelled ||
     collection.state !== "active";
-  const read = (label: string, getInput: () => Promise<Data>) =>
+  // 在线字幕包发 JSON，上传的字幕包用 multipart 发原始文件。
+  const read = (label: string, send: Send, typed = "") =>
     action.run(async () => {
       setNotice("正在解包并匹配集数…");
-      let input: Data | null = null;
       try {
-        input = await getInput();
-        const d = await api(base + "/preview", "POST", input);
+        const d = await send(typed);
         setDraft(d);
         setGeneration((g) => g + 1);
         setLocked(null);
       } catch (e) {
         if (
-          input &&
           e instanceof ApiError &&
           (e.code === "ARCHIVE_PASSWORD" || e.code === "ARCHIVE_PASSWORD_WRONG")
         ) {
-          // Keep the uploaded file so the user only has to type the password.
-          setLocked({ label, input, wrong: e.code === "ARCHIVE_PASSWORD_WRONG" });
+          // 留住这次的发送办法（上传的文件不用重选），用户只需输入密码。
+          setLocked({ label, send, wrong: e.code === "ARCHIVE_PASSWORD_WRONG" });
           return;
         }
         setLocked(null);
@@ -490,8 +498,7 @@ function SeasonPacks({ collection, onChange }: Props) {
       className="pack-password"
       onSubmit={(e) => {
         e.preventDefault();
-        if (password)
-          void read(locked.label, async () => ({ ...locked.input, password }));
+        if (password) void read(locked.label, locked.send, password);
       }}
     >
       <p role="alert">
@@ -574,11 +581,14 @@ function SeasonPacks({ collection, onChange }: Props) {
             title={collection.work.title}
             disabled={disabled}
             select={(pack) =>
-              read(pack.label, async () => ({
-                source: pack.source,
-                post: pack.post,
-                url: pack.url,
-              }))
+              read(pack.label, (password) =>
+                api(base + "/preview", "POST", {
+                  source: pack.source,
+                  post: pack.post,
+                  url: pack.url,
+                  ...(password ? { password } : {}),
+                } satisfies PackPreviewJson),
+              )
             }
           />
           {unlock}
@@ -601,11 +611,13 @@ function SeasonPacks({ collection, onChange }: Props) {
                 const f = e.currentTarget.files?.[0];
                 e.currentTarget.value = "";
                 if (f)
-                  void read(f.name, async () => ({
-                    source: "upload",
-                    filename: f.name,
-                    content_base64: await file64(f),
-                  }));
+                  void read(f.name, async (password) => {
+                    if (f.size > 36 * 1024 * 1024) throw new Error("请选择小于 36 MiB 的文件");
+                    const form = fileForm(f);
+                    // 解压密码只随这一次请求发出，服务器不保存。
+                    if (password) form.append("password", password);
+                    return apiForm(base + "/preview", form);
+                  });
               }}
             />
           </label>
@@ -626,7 +638,7 @@ function SeasonPacks({ collection, onChange }: Props) {
                 id: draft.id,
                 choices,
                 overrides,
-              });
+              } satisfies PackConfirm);
               setDraft({
                 ...draft,
                 confirmed: true,

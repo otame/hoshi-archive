@@ -1,6 +1,11 @@
 @charset "UTF-8";
 
+@layer base, pages, quiet, starlight, reduced-motion;
+
 /* 琉璃光盘 · Liquid Glass：浅色与深色皆以环境光折射与高光描边构筑通透毛玻璃层次，颜色交由封面与极光微晕承载。 */
+
+@layer base {
+
 :root {
   --font:
     "Segoe UI Variable Text", "Segoe UI", -apple-system, "PingFang SC",
@@ -233,6 +238,7 @@
 * {
   box-sizing: border-box;
 }
+/* !important：hidden 属性要压过任何一层里的 display 写法 */
 [hidden] {
   display: none !important;
 }
@@ -1474,6 +1480,13 @@ th {
     margin-bottom: 16px;
   }
 }
+
+} /* @layer base */
+
+/* 减少动态效果的全局重置，放在最后的 reduced-motion 层。!important 在层之间优先级相反：
+   这一层的 !important 最弱，仍压过所有普通声明与行内 style，但让各层里显式用 !important
+   保留的动画照旧生效（与分层前按特异性比较的结果一致）。 */
+@layer reduced-motion {
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1482,3 +1495,4 @@ th {
     transition-duration: 0.01ms !important;
   }
 }
+} /* @layer reduced-motion */

@@ -1,0 +1,16 @@
+# Ruff 只做 lint，不做格式化：全仓 ruff format 会改写大半文件、淹没 git blame，CI 也不检查格式。
+# 版本钉在 requirements-dev.txt / constraints.txt，本地与 CI 的结果一致。
+target-version = "py312"
+include = ["backend/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
+# 没开 E501，行宽只影响 isort 什么时候把一行 import 折成括号多行；100 与现有代码最接近。
+line-length = 100
+
+[lint]
+# E4/E7/E9：import 位置、语句写法与语法错误；F：pyflakes；I：import 排序；
+# B：bugbear 常见陷阱；UP：按 Python 3.12 改写过时写法。
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+ignore = [
+    # zip() 不加 strict= 时按最短序列截断，这是现有代码依赖的行为；
+    # 补 strict=True 会在长度不一致时抛错，逐处写 strict=False 又只是噪音。
+    "B905",
+]

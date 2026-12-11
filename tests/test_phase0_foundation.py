@@ -22,7 +22,8 @@ from backend.sqlite_schema import migrate_schema
 from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
 from backend.transfers.client import QBittorrent
-from backend.transfers.store import db as transfer_db, dumps
+from backend.transfers.store import db as transfer_db
+from backend.transfers.store import dumps
 from backend.transfers.torrents import Payload, TransferError
 
 

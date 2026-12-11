@@ -147,7 +147,7 @@ def test_home_page_says_where_each_show_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(fixtures, "PACK", "showcase")
     with TestClient(create_app(tmp_path, mode="demo", start_worker=True)) as client:
         klk = {"provider": "tmdb", "kind": "tv", "source_id": KLK}
-        keys = ["S01E%02d" % n for n in range(1, 25)]
+        keys = [f"S01E{n:02d}" for n in range(1, 25)]
         made = client.post("/api/collections", json={"work_ref": klk, "keys": keys})
         assert made.status_code < 300, made.text
         cid = made.json()["id"]

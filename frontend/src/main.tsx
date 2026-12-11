@@ -1,58 +1,106 @@
-// First, so the page stylesheets imported below can refine the shared rules.
+// 层叠顺序由 style.css 开头的 @layer 声明决定，不再取决于样式表的引入或加载先后
+// （分包页面的样式晚到也一样）。它仍放在最前：各层的先后按第一次出现算，这条声明要最先出现。
 import "./style.css";
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SearchBar, SearchResults, Subject, Wall, WorkPage } from "./catalog";
 import { DetailPlaceholder } from "./artwork";
-import { Collection, Collections } from "./collections";
-import Tracking from "./Tracking";
-import Settings from "./Settings";
-import Activity from "./Activity";
 import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
 import { LogoMark } from "./LogoMark";
 import { StarTrails } from "./StarTrails";
 import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
-import { Back, Notice, useLoad } from "./ui";
+import { Back, Frame, Notice, useLoad } from "./ui";
+import type { NavBadges, Settings as SettingsView } from "./api/types";
+import { usePollTick } from "./polling";
+import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lazy";
 import "./quiet.css";
-// Last, so the palette and finishing touches apply on top of every page stylesheet.
+// 调色与收尾效果在 starlight 层，按 @layer 声明压过各页样式，与引入先后无关。
 import "./starlight.css";
+
+// 首页首屏用不到的页面按页面分包：打开时才下载，首屏之后也会趁空闲提前下好。
+const trackingModule = lazyModule(() => import("./Tracking"));
+const collectionsModule = lazyModule(() => import("./collections"));
+const activityModule = lazyModule(() => import("./Activity"));
+const settingsModule = lazyModule(() => import("./Settings"));
+const Tracking = trackingModule.page((m) => m.default);
+const Collections = collectionsModule.page((m) => m.Collections);
+const Collection = collectionsModule.page((m) => m.Collection);
+const Activity = activityModule.page((m) => m.default);
+const Settings = settingsModule.page((m) => m.default);
+// 路由名 → 分包模块与它的页面标题（代码下载时占位用）。路由名来自地址栏，可以是任意文本，
+// 所以用 Map：普通对象会把 constructor、__proto__ 这类继承来的属性当成路由查出来。
+const lazyRoutes = new Map<string, { preload: () => Promise<void>; title: string }>([
+  ["tracking", { preload: trackingModule.preload, title: "订阅" }],
+  ["collections", { preload: collectionsModule.preload, title: "片库" }],
+  ["activity", { preload: activityModule.preload, title: "活动日志" }],
+  ["settings", { preload: settingsModule.preload, title: "设置" }],
+]);
+
+// 日志、设置两页在窄屏把标题的上边距收成 0（activity.css、settings.css 里 max-width: 899px 的规则），
+// 那两份样式随分包一起到。占位时先补上同一条规则，放在同一层，代码到了标题不跳。
+const placeholderCss =
+  "@layer pages { @media (max-width: 899px) {" +
+  " .view-activity > .pagehead, .view-settings > .pagehead { margin-top: 0; } } }";
+
+// 页面代码下载时的占位与页面自己读取数据时一样：标题加一条「正在读取…」，代码到了标题不动。
+function PageLoading({ title }: { title?: string }) {
+  return (
+    <>
+      {title && <Frame title={title} />}
+      <Notice>正在读取…</Notice>
+      {title && <style>{placeholderCss}</style>}
+    </>
+  );
+}
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { error: Error | null }
+  { error: Error | null; reloading: boolean }
 > {
-  state: { error: Error | null } = { error: null };
+  state: { error: Error | null; reloading: boolean } = { error: null, reloading: false };
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
+  componentDidCatch(error: Error) {
+    // 应用更新后旧页面要的分包已经不在了：自动刷新一次，换成新版本。
+    if (error instanceof ChunkLoadError && reloadOnce()) this.setState({ reloading: true });
+  }
   render() {
-    if (this.state.error) {
+    const { error, reloading } = this.state;
+    if (error) {
+      const stale = error instanceof ChunkLoadError;
       return (
         <main className="workspace-content" style={{ maxWidth: 640, margin: "48px auto", padding: 24 }}>
-          <Notice tone="error">
-            页面渲染出现意外错误：{this.state.error.message || "未知错误"}
-          </Notice>
-          <div className="actions" style={{ marginTop: 14 }}>
-            <button
-              className="primary"
-              onClick={() => {
-                this.setState({ error: null });
-                location.reload();
-              }}
-            >
-              重新加载页面
-            </button>
-            <button
-              onClick={() => {
-                this.setState({ error: null });
-                location.hash = "/wall";
-              }}
-            >
-              返回首页
-            </button>
-          </div>
+          {stale ? (
+            <Notice tone="warn">
+              {reloading ? "页面已更新，正在刷新…" : "页面已更新，请刷新后继续。"}
+            </Notice>
+          ) : (
+            <Notice tone="error">页面渲染出现意外错误：{error.message || "未知错误"}</Notice>
+          )}
+          {!reloading && (
+            <div className="actions" style={{ marginTop: 14 }}>
+              <button
+                className="primary"
+                onClick={() => {
+                  this.setState({ error: null });
+                  location.reload();
+                }}
+              >
+                {stale ? "刷新页面" : "重新加载页面"}
+              </button>
+              <button
+                onClick={() => {
+                  this.setState({ error: null });
+                  location.hash = "/wall";
+                }}
+              >
+                返回首页
+              </button>
+            </div>
+          )}
         </main>
       );
     }
@@ -172,13 +220,12 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     const refreshBadges = () => setBadgeTick((n) => n + 1);
     window.addEventListener("hoshi:settings-changed", refresh);
     window.addEventListener("hoshi:tracking-changed", refreshBadges);
-    const timer = window.setInterval(refreshBadges, 12000);
     return () => {
       window.removeEventListener("hoshi:settings-changed", refresh);
       window.removeEventListener("hoshi:tracking-changed", refreshBadges);
-      window.clearInterval(timer);
     };
   }, []);
+  const badgePoll = usePollTick(12000);
   useEffect(() => {
     setBadgeTick((n) => n + 1);
   }, [path]);
@@ -186,8 +233,8 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     data: settings,
     error: settingsError,
     loading: settingsLoading,
-  } = useLoad("/settings", settingsTick);
-  const { data: navBadges } = useLoad("/tracking/badges", badgeTick);
+  } = useLoad<SettingsView>("/settings", settingsTick);
+  const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll);
   // 作品详情页自己知道它属于「订阅」还是「片库」。
   const [shelf, setShelf] = useState("");
   useEffect(() => {
@@ -196,6 +243,8 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     return () => window.removeEventListener("hoshi:shelf", heard);
   }, []);
   useEffect(() => setShelf(""), [path]);
+  // 外壳画出来以后，趁空闲把分包页面先下好，在慢速 NAS 上切页面也不用等。
+  useEffect(() => preloadWhenIdle([...lazyRoutes.values()].map((r) => r.preload)), []);
   const badgeCount = (k: string): number =>
     // 要人处理的事都在「订阅」；片库里只有已经整理好的。
     k === "tracking"
@@ -282,73 +331,83 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           className={"workspace-content view-" + tab}
           id="main-content"
         >
-          {tab === "subjects" && (!settings || settingsLoading) ? (
-            settingsError ? (
-              <>
-                <Notice tone="error">{settingsError}</Notice>
-                <div className="actions">
-                  <button onClick={() => setSettingsTick((n) => n + 1)}>
-                    重试读取设置
-                  </button>
-                </div>
-              </>
-            ) : (
-              <DetailPlaceholder />
-            )
-          ) : query ? (
-            <SearchResults key={query} search={query} />
-          ) : tab === "subjects" ? (
-            id ? (
-              <Subject
-                key={path + search}
-                id={id}
-                provider={preferred}
-                review={new URLSearchParams(search).has("review")}
+          <Suspense
+            fallback={
+              <PageLoading
+                title={tab === "collections" && id ? undefined : lazyRoutes.get(tab)?.title}
               />
+            }
+          >
+            {tab === "subjects" && (!settings || settingsLoading) ? (
+              settingsError ? (
+                <>
+                  <Notice tone="error">{settingsError}</Notice>
+                  <div className="actions">
+                    <button onClick={() => setSettingsTick((n) => n + 1)}>
+                      重试读取设置
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <DetailPlaceholder />
+              )
+            ) : query ? (
+              <SearchResults key={query} search={query} />
+            ) : tab === "subjects" ? (
+              id ? (
+                <Subject
+                  key={path + search}
+                  id={id}
+                  provider={preferred}
+                  review={new URLSearchParams(search).has("review")}
+                />
+              ) : (
+                <>
+                  <Back href="/wall">返回首页</Back>
+                  <Notice tone="error">无效的条目链接</Notice>
+                </>
+              )
+            ) : tab === "work" ? (
+              validWork ? (
+                <WorkPage
+                  key={path + search}
+                  provider={parts[2]}
+                  kind={parts[3]}
+                  id={parts[4]}
+                  search={search}
+                />
+              ) : (
+                <>
+                  <Back href="/wall">返回首页</Back>
+                  <Notice tone="error">无效的作品链接，请重新从首页或搜索进入。</Notice>
+                </>
+              )
+            ) : tab === "tracking" ? (
+              <Tracking />
+            ) : tab === "collections" ? (
+              id ? (
+                <Collection id={id} />
+              ) : (
+                <Collections />
+              )
+            ) : tab === "activity" ? (
+              <Activity />
+            ) : tab === "settings" ? (
+              <Settings accountEnabled={Boolean(onLogout)} />
             ) : (
               <>
-                <Back href="/wall">返回首页</Back>
-                <Notice tone="error">无效的条目链接</Notice>
+                <Spotlight />
+                <Wall />
               </>
-            )
-          ) : tab === "work" ? (
-            validWork ? (
-              <WorkPage
-                key={path + search}
-                provider={parts[2]}
-                kind={parts[3]}
-                id={parts[4]}
-                search={search}
-              />
-            ) : (
-              <>
-                <Back href="/wall">返回首页</Back>
-                <Notice tone="error">无效的作品链接，请重新从首页或搜索进入。</Notice>
-              </>
-            )
-          ) : tab === "tracking" ? (
-            <Tracking />
-          ) : tab === "collections" ? (
-            id ? (
-              <Collection id={id} />
-            ) : (
-              <Collections />
-            )
-          ) : tab === "activity" ? (
-            <Activity />
-          ) : tab === "settings" ? (
-            <Settings accountEnabled={Boolean(onLogout)} />
-          ) : (
-            <>
-              <Spotlight />
-              <Wall />
-            </>
-          )}
+            )}
+          </Suspense>
         </main>
       </div>
     </div>
   );
 }
+// 直接打开（或刷新）分包页面时，页面代码和登录状态检查一起下载，不必等外壳渲染完才开始。
+lazyRoutes.get(location.hash.slice(1).split(/[/?]/)[1])?.preload();
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     <SessionGate>{(logout) => <App onLogout={logout} />}</SessionGate>

@@ -28,7 +28,8 @@ from backend.media.core import MediaError, stamp, token
 from backend.media.subtitles import database as operations_db
 from backend.rate_limit import DomainRateLimiter, is_local_host, parse_retry_after
 from backend.settings import defaults, mask_feed_url, validated
-from backend.tracking import feeds, poller, rules, service as tracking_service
+from backend.tracking import feeds, poller, rules
+from backend.tracking import service as tracking_service
 from backend.transfers.demo import _write_mkv_variant
 from backend.transfers.season_pack import require_single_episode
 from backend.transfers.torrents import TransferError
@@ -402,7 +403,9 @@ def test_skip_specials_toggle_controls_recap_while_blocking_decimals():
 
 
 def test_custom_rss_ssrf_blocks_and_allows(monkeypatch):
-    public_resolver = lambda host, port: [(2, 1, 6, "", ("93.184.216.34", port))]
+    def public_resolver(host, port):
+        return [(2, 1, 6, "", ("93.184.216.34", port))]
+
     assert (
         feeds.validate_custom_rss_url("https://feeds.example.org/anime.xml", resolver=public_resolver)
         == "https://feeds.example.org/anime.xml"
@@ -429,10 +432,12 @@ def test_custom_rss_ssrf_blocks_and_allows(monkeypatch):
         assert exc.value.code == "UNSAFE_FEED_URL", url
 
     # Dual-stack DNS returning one public and one private IP MUST be rejected.
-    mixed_resolver = lambda host, port: [
-        (2, 1, 6, "", ("93.184.216.34", port)),
-        (2, 1, 6, "", ("10.1.2.3", port)),
-    ]
+    def mixed_resolver(host, port):
+        return [
+            (2, 1, 6, "", ("93.184.216.34", port)),
+            (2, 1, 6, "", ("10.1.2.3", port)),
+        ]
+
     with pytest.raises(TransferError) as exc_mixed:
         feeds.validate_custom_rss_url("https://rebind.example.org/rss.xml", resolver=mixed_resolver)
     assert exc_mixed.value.code == "UNSAFE_FEED_URL"
@@ -1605,7 +1610,8 @@ def test_redos_regex_streaming_ssrf_enclosure_origin_and_clock_isolation(tmp_pat
     assert tracking_service._normalize_rules({"include_regex": "(CHS|简中).*1080p"})["include_regex"]
 
     # 2) Chunked streaming > 4 MiB rejected cleanly by safe_custom_rss_fetch.
-    public_resolver = lambda host, port: [(2, 1, 6, "", ("93.184.216.34", port))]
+    def public_resolver(host, port):
+        return [(2, 1, 6, "", ("93.184.216.34", port))]
 
     class _ChunkedOverLimitResp:
         status = 200

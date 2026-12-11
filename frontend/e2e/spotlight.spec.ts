@@ -223,7 +223,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await hero.getByRole("button", { name: /^精选 \d+：斩服少女$/ }).click();
     await page.evaluate(() => {
       const seen: { main: string; height: number; shown: boolean; title: string; text: string }[] = [];
-      (window as any).__frames = seen;
+      (window as unknown as { __frames: typeof seen }).__frames = seen;
       let mains = 0;
       const tick = () => {
         const main = document.querySelector("main") as HTMLElement | null;
@@ -248,7 +248,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.getByLabel("下载季")).toBeVisible();
     await page.waitForTimeout(300);
     const frames: { main: string; height: number; shown: boolean; title: string; text: string }[] =
-      await page.evaluate(() => (window as any).__frames);
+      await page.evaluate(() => (window as unknown as { __frames: never }).__frames);
     expect(frames.length).toBeGreaterThan(10);
     // 条目页认出作品后原地换成作品页：同一个页面容器，入场动画不重播。
     expect(new Set(frames.map((f) => f.main)).size).toBe(1);
@@ -278,7 +278,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.getByRole("region", { name: "本季口碑榜" })).toBeVisible();
     await page.addInitScript(() => {
       const tops: number[] = [];
-      (window as any).__wallTops = tops;
+      (window as unknown as { __wallTops: number[] }).__wallTops = tops;
       const tick = () => {
         const wall = document.querySelector(".wall-view");
         if (wall) tops.push(Math.round(wall.getBoundingClientRect().top + scrollY));
@@ -294,7 +294,9 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.locator(".spotlight.is-waiting")).toHaveCount(0);
     await answered;
     await page.waitForTimeout(300);
-    const tops: number[] = await page.evaluate(() => (window as any).__wallTops);
+    const tops: number[] = await page.evaluate(
+      () => (window as unknown as { __wallTops: number[] }).__wallTops,
+    );
     expect(tops.length).toBeGreaterThan(10);
     // 只有入场动画那几像素的位移，没有被主视觉和片架一下推到下面去。
     expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(24);

@@ -1,12 +1,15 @@
 """Independent background RSS polling thread (never acquires Library.work)."""
 
 import base64
-from datetime import datetime
 import logging
 import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import NamedTuple
 
 from fastapi import HTTPException
 
+from ..background import BackgroundService
 from ..library import dump
 from ..media.ledger import classify_release_source, library_versions
 from ..settings import mask_feed_url
@@ -49,18 +52,138 @@ def backoff_seconds(consecutive_errors: int) -> float:
     return float(min(3600, 120 * (2 ** min(n, 6))))
 
 
-class RssPoller:
+class _PollRound(NamedTuple):
+    """一轮轮询所针对的订阅、片单（已收编新集）、配置和时间戳。"""
+
+    collection_id: str
+    sub: dict
+    collection: dict
+    config: dict
+    now: float
+    stamp: str
+
+
+class _RuleInputs(NamedTuple):
+    """规则引擎比对条目时参照的片库现状。
+
+    ``in_flight`` 与 ``seen_hashes`` 在本轮提交成功后会被就地补记。
+    """
+
+    installed: dict
+    in_flight: dict
+    seen_hashes: set[str]
+    global_exclude: str
+    allow_global_v2: bool
+
+
+@dataclass
+class _FetchedFeeds:
+    """逐个拉取订阅源的结果。"""
+
+    collected: list[tuple[dict, dict]] = field(default_factory=list)  # (源副本, 条目)
+    errors: list[str] = field(default_factory=list)
+    succeeded: int = 0
+    not_modified: int = 0
+
+
+@dataclass
+class _SubmitTally:
+    """按规则判定提交条目时累计的计数和错误。"""
+
+    last_item_at: float
+    submitted: int = 0
+    submitted_v2: int = 0
+    skipped: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    def count_submit(self, verdict: str, now: float) -> None:
+        if verdict == "submit_v2":
+            self.submitted_v2 += 1
+        else:
+            self.submitted += 1
+        self.last_item_at = max(self.last_item_at, now)
+
+
+def _skips_unforced_poll(sub: dict, collection: dict) -> bool:
+    """非强制轮询只处理已启用、状态为 active/error、且片单仍在进行的订阅。"""
+    return bool(
+        not sub["enabled"]
+        or sub["status"] not in {"active", "error"}
+        or collection.get("cancelled")
+        or collection.get("state") != "active"
+    )
+
+
+def _not_polled_result(collection_id: str, status: str) -> dict:
+    return {
+        "collection_id": collection_id,
+        "polled": False,
+        "submitted": 0,
+        "submitted_v2": 0,
+        "skipped": 0,
+        "status": status,
+    }
+
+
+def _failed_poll_result(
+    collection_id: str, status: str, error: str, *, skipped: int = 0, not_modified: int = 0
+) -> dict:
+    return {
+        "collection_id": collection_id,
+        "polled": True,
+        "submitted": 0,
+        "submitted_v2": 0,
+        "skipped": skipped,
+        "not_modified": not_modified,
+        "status": status,
+        "error": error,
+    }
+
+
+def _partial_error_message(errors: list[str]) -> str:
+    """部分源或部分提交失败时写入 last_error 的摘要；没有错误时为空串。"""
+    if not errors:
+        return ""
+    return "部分源异常：" + "；".join(dict.fromkeys(errors))[:240]
+
+
+def _status_after_round(sub: dict) -> str:
+    # Never silently flip a disabled/paused/completed subscription back to 'active'.
+    if sub.get("enabled"):
+        return "active"
+    return sub["status"] if sub.get("status") in {"paused", "completed"} else "paused"
+
+
+def _note_submission(inputs: _RuleInputs, item: dict, decision: dict, transfer: dict) -> None:
+    """把刚提交的条目记入本轮的已见哈希和在途任务表。"""
+    if item.get("infohash"):
+        inputs.seen_hashes.add(item["infohash"].lower())
+    tkey = decision["parsed"].get("target_key") or ""
+    if tkey:
+        inputs.in_flight[tkey] = {
+            "transfer_id": transfer["id"],
+            "tier": "web",
+            "revision": int(decision["parsed"].get("revision") or 1),
+            "release_group": str(decision["parsed"].get("group") or ""),
+            "status": str(transfer.get("status") or "queued"),
+        }
+
+
+class RssPoller(BackgroundService):
     """Isolated RSS polling daemon thread that never competes for Library.work."""
+
+    thread_name = "rss-poller"
+    join_timeout = 5
+    failure_message = "RSS 追番轮询循环发生异常"
+    logger = log
 
     def __init__(self, library, mode: str):
         self.library = library
         self.mode = mode
         self.wake = threading.Event()
-        self.stopped = threading.Event()
+        BackgroundService.__init__(self, wake=self.wake)
         self.guard = threading.Lock()
         self._sub_locks: dict[str, threading.Lock] = {}
-        self.thread: threading.Thread | None = None
-        self.failures = 0
         self._error_counts: dict[str, int] = {}
 
     def _lock_for(self, collection_id: str) -> threading.Lock:
@@ -70,28 +193,6 @@ class RssPoller:
                 lock = threading.Lock()
                 self._sub_locks[collection_id] = lock
             return lock
-
-    def health(self) -> str:
-        if self.thread is None:
-            return "disabled"
-        if not self.thread.is_alive():
-            return "stopped"
-        return "failing" if self.failures >= 3 else "running"
-
-    def start(self) -> None:
-        with self.guard:
-            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
-                return
-            self.thread = threading.Thread(
-                target=self._loop, daemon=True, name="rss-poller"
-            )
-            self.thread.start()
-
-    def close(self) -> None:
-        self.stopped.set()
-        self.wake.set()
-        if self.thread:
-            self.thread.join(timeout=5)
 
     def _submit_episode(
         self,
@@ -197,280 +298,296 @@ class RssPoller:
         if not sub:
             raise HTTPException(404, "该片单未配置追番订阅")
         collection = self.library.collection(collection_id)
-        if not force and (
-            not sub["enabled"]
-            or sub["status"] not in {"active", "error"}
-            or collection.get("cancelled")
-            or collection.get("state") != "active"
-        ):
-            return {
-                "collection_id": collection_id,
-                "polled": False,
-                "submitted": 0,
-                "submitted_v2": 0,
-                "skipped": 0,
-                "status": sub["status"],
-            }
+        if not force and _skips_unforced_poll(sub, collection):
+            return _not_polled_result(collection_id, sub["status"])
 
         now = self.library.clock.now()
         stamp = self.library.utcnow()
+        # 意外异常时写回的就是此刻这个列表里的源；拉取开始后它只含已处理过的源。
         updated_feeds = [dict(f) for f in sub["feeds"]]
         try:
-            # Adopt newly aired same-season tail episodes before rule evaluation.
-            if collection.get("target_mode") == "dynamic":
-                if tracking_service.adopt_appended_targets(self.library, collection):
-                    collection = self.library.collection(collection_id)
-
+            collection = self._adopt_new_targets(collection_id, collection)
             config = self.library.config()
-            installed = library_versions(self.library.folder, collection_id)
-            in_flight = tracking_service.collect_in_flight(
-                self.library, sub["id"], collection_id
-            )
-            seen_rows = self.library.store.all(
-                """SELECT infohash FROM feed_items
-                   WHERE subscription_id=? AND verdict IN ('submit','submit_v2') AND infohash<>''""",
-                (sub["id"],),
-            )
-            seen_hashes = {str(r["infohash"]).lower() for r in seen_rows}
-            global_exclude = str(config.get("rss_global_exclude") or "")
-            allow_global_v2 = bool(config.get("rss_v2_enabled", False))
-
-            submitted = 0
-            submitted_v2 = 0
-            skipped = 0
-            not_modified = 0
-            succeeded_feeds = 0
-            last_item_at = float(sub.get("last_item_at") or 0.0)
+            poll = _PollRound(collection_id, sub, collection, config, now, stamp)
+            inputs = self._load_rule_inputs(poll)
             updated_feeds = []
-            errors: list[str] = []
-            collected: list[tuple[dict, dict]] = []
-
-            for feed_spec in sub["feeds"]:
-                feed_copy = dict(feed_spec)
-                try:
-                    fetched = feed_mod.fetch_feed(
-                        feed_copy,
-                        config,
-                        mode=self.mode,
-                        data_dir=self.library.folder,
-                        work=collection["work"],
-                        etag=str(feed_copy.get("etag") or ""),
-                        last_modified=str(feed_copy.get("last_modified") or ""),
-                        collection=collection,
-                    )
-                except (TransferError, ValueError, OSError) as exc:
-                    msg = mask_feed_url(getattr(exc, "message", str(exc)))
-                    errors.append(msg)
-                    updated_feeds.append(feed_copy)
-                    continue
-
-                succeeded_feeds += 1
-                if fetched.get("etag"):
-                    feed_copy["etag"] = fetched["etag"]
-                if fetched.get("last_modified"):
-                    feed_copy["last_modified"] = fetched["last_modified"]
-                updated_feeds.append(feed_copy)
-
-                if fetched["status"] == 304:
-                    not_modified += 1
-                    continue
-
-                for item in fetched["items"]:
-                    collected.append((feed_copy, item))
+            fetched = self._fetch_feeds(poll, updated_feeds)
 
             # Evaluate all fetched items together so each target_key picks at most ONE winner.
-            items_only = [item for _, item in collected]
             decisions = rule_mod.evaluate_batch(
-                items_only,
+                [item for _, item in fetched.collected],
                 sub,
                 collection,
-                installed_versions=installed,
-                in_flight=in_flight,
-                seen_hashes=seen_hashes,
-                global_exclude=global_exclude,
-                allow_global_v2=allow_global_v2,
+                installed_versions=inputs.installed,
+                in_flight=inputs.in_flight,
+                seen_hashes=inputs.seen_hashes,
+                global_exclude=inputs.global_exclude,
+                allow_global_v2=inputs.allow_global_v2,
             )
-
-            for (feed_copy, item), decision in zip(collected, decisions):
-                verdict = decision["verdict"]
-                reason = decision["reason"]
-                transfer_id = None
-                if verdict in ("submit", "submit_v2"):
-                    try:
-                        transfer = self._submit_episode(
-                            collection, sub, feed_copy, item, decision, config
-                        )
-                        transfer_id = transfer["id"]
-                        if verdict == "submit_v2":
-                            submitted_v2 += 1
-                        else:
-                            submitted += 1
-                        last_item_at = max(last_item_at, now)
-                        if item.get("infohash"):
-                            seen_hashes.add(item["infohash"].lower())
-                        tkey = decision["parsed"].get("target_key") or ""
-                        if tkey:
-                            in_flight[tkey] = {
-                                "transfer_id": transfer_id,
-                                "tier": "web",
-                                "revision": int(decision["parsed"].get("revision") or 1),
-                                "release_group": str(decision["parsed"].get("group") or ""),
-                                "status": str(transfer.get("status") or "queued"),
-                            }
-                        action_name = (
-                            "tracking_v2" if verdict == "submit_v2" else "tracking_hit"
-                        )
-                        self.library.record_activity(
-                            action_name,
-                            f"{tkey} · {item['title']}",
-                            collection_id,
-                        )
-                        self.library.wake(collection_id)
-                    except TransferError as exc:
-                        verdict = "submit_error"
-                        reason = mask_feed_url(exc.message)
-                        errors.append(reason)
-                else:
-                    skipped += 1
-
-                with self.library.store.tx() as run:
-                    run(
-                        """INSERT INTO feed_items(
-                               subscription_id, guid, infohash, title, download_url,
-                               detail_url, size_bytes, published_at, parsed, verdict,
-                               reason, transfer_id, seen_at
-                           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-                           ON CONFLICT(subscription_id, guid) DO UPDATE SET
-                               infohash=excluded.infohash,
-                               title=excluded.title,
-                               download_url=excluded.download_url,
-                               detail_url=excluded.detail_url,
-                               size_bytes=excluded.size_bytes,
-                               published_at=excluded.published_at,
-                               parsed=excluded.parsed,
-                               verdict=CASE
-                                   WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
-                                   THEN feed_items.verdict
-                                   ELSE excluded.verdict
-                               END,
-                               reason=CASE
-                                   WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
-                                   THEN feed_items.reason
-                                   ELSE excluded.reason
-                               END,
-                               transfer_id=COALESCE(feed_items.transfer_id, excluded.transfer_id),
-                               seen_at=CASE
-                                   WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
-                                   THEN feed_items.seen_at
-                                   ELSE excluded.seen_at
-                               END""",
-                        (
-                            sub["id"],
-                            item["guid"],
-                            item.get("infohash") or "",
-                            item["title"],
-                            mask_feed_url(item.get("download_url") or ""),
-                            mask_feed_url(item.get("detail_url") or ""),
-                            item.get("size_bytes"),
-                            item.get("published_at"),
-                            dump(decision["parsed"]),
-                            verdict,
-                            reason,
-                            transfer_id,
-                            now,
-                        ),
-                    )
+            tally = self._act_on_decisions(poll, fetched.collected, decisions, inputs)
+            errors = fetched.errors + tally.errors
 
             # All feeds failed (zero feeds succeeded and nothing submitted).
-            if errors and succeeded_feeds == 0 and submitted == 0 and submitted_v2 == 0:
+            if (
+                errors
+                and fetched.succeeded == 0
+                and tally.submitted == 0
+                and tally.submitted_v2 == 0
+            ):
                 err_msg = errors[0]
                 next_status, _ = self._record_sub_error(
                     collection_id, sub, updated_feeds, err_msg, now, stamp
                 )
-                return {
-                    "collection_id": collection_id,
-                    "polled": True,
-                    "submitted": 0,
-                    "submitted_v2": 0,
-                    "skipped": skipped,
-                    "not_modified": not_modified,
-                    "status": next_status,
-                    "error": err_msg,
-                }
-
-            # Partial error (some feeds succeeded or submitted, while at least one feed/submit failed).
-            partial_err = ""
-            if errors:
-                partial_err = "部分源异常：" + "；".join(dict.fromkeys(errors))[:240]
-                err_count = self._error_counts.get(sub["id"], 0) + 1
-                self._error_counts[sub["id"]] = err_count
-            else:
-                self._error_counts.pop(sub["id"], None)
-
-            interval = next_poll_interval(sub.get("air_weekday"), now)
-            # Never silently flip a disabled/paused/completed subscription back to 'active'.
-            if sub.get("enabled"):
-                next_status = "active"
-            else:
-                next_status = (
-                    sub["status"] if sub.get("status") in {"paused", "completed"} else "paused"
+                return _failed_poll_result(
+                    collection_id,
+                    next_status,
+                    err_msg,
+                    skipped=tally.skipped,
+                    not_modified=fetched.not_modified,
                 )
-            with self.library.store.tx() as run:
-                run(
-                    """UPDATE subscriptions
-                       SET feeds=?, status=?, last_polled_at=?, next_poll_at=?,
-                           last_item_at=?, last_error=?, updated=?
-                       WHERE id=?""",
-                    (
-                        dump(updated_feeds),
-                        next_status,
-                        now,
-                        now + interval,
-                        last_item_at,
-                        partial_err,
-                        stamp,
-                        sub["id"],
-                    ),
-                )
-                if partial_err and sub.get("last_error") != partial_err:
-                    self.library.log(
-                        run, collection_id, "tracking_error", partial_err, now=stamp
-                    )
-            refreshed_sub = tracking_service.get_subscription(
-                self.library, collection_id, include_items=False, include_secrets=False
-            )
-            completion = tracking_service.evaluate_completion(
-                self.library, refreshed_sub, self.library.collection(collection_id)
-            )
-            out = {
-                "collection_id": collection_id,
-                "polled": True,
-                "submitted": submitted,
-                "submitted_v2": submitted_v2,
-                "skipped": skipped,
-                "not_modified": not_modified,
-                "completed": completion["completed"],
-                "status": "completed" if completion["completed"] else next_status,
-            }
-            if partial_err:
-                out["error"] = partial_err
-            return out
+            return self._finish_round(poll, updated_feeds, fetched, tally, errors)
         except Exception as exc:
             log.exception("轮询订阅 %s 发生未预期异常", collection_id)
             err_msg = mask_feed_url(f"轮询异常：{exc}")[:300]
             next_status, _ = self._record_sub_error(
                 collection_id, sub, updated_feeds, err_msg, now, stamp
             )
-            return {
-                "collection_id": collection_id,
-                "polled": True,
-                "submitted": 0,
-                "submitted_v2": 0,
-                "skipped": 0,
-                "not_modified": 0,
-                "status": next_status,
-                "error": err_msg,
-            }
+            return _failed_poll_result(collection_id, next_status, err_msg)
+
+    def _adopt_new_targets(self, collection_id: str, collection: dict) -> dict:
+        """动态片单在评估规则前先收编同季新播出的尾集；返回本轮应使用的片单。"""
+        if collection.get("target_mode") == "dynamic":
+            if tracking_service.adopt_appended_targets(self.library, collection):
+                return self.library.collection(collection_id)
+        return collection
+
+    def _load_rule_inputs(self, poll: _PollRound) -> _RuleInputs:
+        """读取已入库版本、在途任务和本订阅已提交过的哈希。"""
+        sub_id = poll.sub["id"]
+        installed = library_versions(self.library.folder, poll.collection_id)
+        in_flight = tracking_service.collect_in_flight(self.library, sub_id, poll.collection_id)
+        seen_rows = self.library.store.all(
+            """SELECT infohash FROM feed_items
+               WHERE subscription_id=? AND verdict IN ('submit','submit_v2') AND infohash<>''""",
+            (sub_id,),
+        )
+        return _RuleInputs(
+            installed=installed,
+            in_flight=in_flight,
+            seen_hashes={str(r["infohash"]).lower() for r in seen_rows},
+            global_exclude=str(poll.config.get("rss_global_exclude") or ""),
+            allow_global_v2=bool(poll.config.get("rss_v2_enabled", False)),
+        )
+
+    def _fetch_feeds(self, poll: _PollRound, updated_feeds: list[dict]) -> _FetchedFeeds:
+        """逐个拉取订阅源并收集条目。
+
+        每处理完一个源（成功或可预期的失败），就把它的副本（带更新后的 ETag /
+        Last-Modified）追加进 ``updated_feeds``：调用方遇到意外异常时写回的正是这些源。
+        """
+        result = _FetchedFeeds()
+        for feed_spec in poll.sub["feeds"]:
+            feed_copy = dict(feed_spec)
+            try:
+                fetched = feed_mod.fetch_feed(
+                    feed_copy,
+                    poll.config,
+                    mode=self.mode,
+                    data_dir=self.library.folder,
+                    work=poll.collection["work"],
+                    etag=str(feed_copy.get("etag") or ""),
+                    last_modified=str(feed_copy.get("last_modified") or ""),
+                    collection=poll.collection,
+                )
+            except (TransferError, ValueError, OSError) as exc:
+                result.errors.append(mask_feed_url(getattr(exc, "message", str(exc))))
+                updated_feeds.append(feed_copy)
+                continue
+
+            result.succeeded += 1
+            if fetched.get("etag"):
+                feed_copy["etag"] = fetched["etag"]
+            if fetched.get("last_modified"):
+                feed_copy["last_modified"] = fetched["last_modified"]
+            updated_feeds.append(feed_copy)
+
+            if fetched["status"] == 304:
+                result.not_modified += 1
+                continue
+
+            for item in fetched["items"]:
+                result.collected.append((feed_copy, item))
+        return result
+
+    def _act_on_decisions(
+        self,
+        poll: _PollRound,
+        collected: list[tuple[dict, dict]],
+        decisions: list[dict],
+        inputs: _RuleInputs,
+    ) -> _SubmitTally:
+        """按判定逐条提交命中的条目，并把每个条目连同最终判定写入 feed_items。"""
+        tally = _SubmitTally(last_item_at=float(poll.sub.get("last_item_at") or 0.0))
+        for (feed_copy, item), decision in zip(collected, decisions, strict=False):
+            verdict = decision["verdict"]
+            reason = decision["reason"]
+            transfer_id = None
+            if verdict in ("submit", "submit_v2"):
+                try:
+                    transfer = self._submit_episode(
+                        poll.collection, poll.sub, feed_copy, item, decision, poll.config
+                    )
+                    transfer_id = transfer["id"]
+                    tally.count_submit(verdict, poll.now)
+                    _note_submission(inputs, item, decision, transfer)
+                    self._announce_hit(poll.collection_id, verdict, decision, item)
+                except TransferError as exc:
+                    verdict = "submit_error"
+                    reason = mask_feed_url(exc.message)
+                    tally.errors.append(reason)
+            else:
+                tally.skipped += 1
+            self._record_feed_item(poll, item, decision, verdict, reason, transfer_id)
+        return tally
+
+    def _announce_hit(self, collection_id: str, verdict: str, decision: dict, item: dict) -> None:
+        """记一条追番命中动态，并唤醒片库 worker 处理新任务。"""
+        tkey = decision["parsed"].get("target_key") or ""
+        action_name = "tracking_v2" if verdict == "submit_v2" else "tracking_hit"
+        self.library.record_activity(action_name, f"{tkey} · {item['title']}", collection_id)
+        self.library.wake(collection_id)
+
+    def _record_feed_item(
+        self,
+        poll: _PollRound,
+        item: dict,
+        decision: dict,
+        verdict: str,
+        reason: str,
+        transfer_id: str | None,
+    ) -> None:
+        """写入或更新一条 feed_items；已成功提交过的条目保留原判定、原因和时间。"""
+        with self.library.store.tx() as run:
+            run(
+                """INSERT INTO feed_items(
+                       subscription_id, guid, infohash, title, download_url,
+                       detail_url, size_bytes, published_at, parsed, verdict,
+                       reason, transfer_id, seen_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(subscription_id, guid) DO UPDATE SET
+                       infohash=excluded.infohash,
+                       title=excluded.title,
+                       download_url=excluded.download_url,
+                       detail_url=excluded.detail_url,
+                       size_bytes=excluded.size_bytes,
+                       published_at=excluded.published_at,
+                       parsed=excluded.parsed,
+                       verdict=CASE
+                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           THEN feed_items.verdict
+                           ELSE excluded.verdict
+                       END,
+                       reason=CASE
+                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           THEN feed_items.reason
+                           ELSE excluded.reason
+                       END,
+                       transfer_id=COALESCE(feed_items.transfer_id, excluded.transfer_id),
+                       seen_at=CASE
+                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           THEN feed_items.seen_at
+                           ELSE excluded.seen_at
+                       END""",
+                (
+                    poll.sub["id"],
+                    item["guid"],
+                    item.get("infohash") or "",
+                    item["title"],
+                    mask_feed_url(item.get("download_url") or ""),
+                    mask_feed_url(item.get("detail_url") or ""),
+                    item.get("size_bytes"),
+                    item.get("published_at"),
+                    dump(decision["parsed"]),
+                    verdict,
+                    reason,
+                    transfer_id,
+                    poll.now,
+                ),
+            )
+
+    def _finish_round(
+        self,
+        poll: _PollRound,
+        updated_feeds: list[dict],
+        fetched: _FetchedFeeds,
+        tally: _SubmitTally,
+        errors: list[str],
+    ) -> dict:
+        """至少一个源有响应（或有提交）时收尾：保存订阅状态、判断是否完结并汇总结果。"""
+        sub_id = poll.sub["id"]
+        # Partial error (some feeds succeeded or submitted, while at least one feed/submit failed).
+        partial_err = _partial_error_message(errors)
+        if errors:
+            self._error_counts[sub_id] = self._error_counts.get(sub_id, 0) + 1
+        else:
+            self._error_counts.pop(sub_id, None)
+
+        interval = next_poll_interval(poll.sub.get("air_weekday"), poll.now)
+        next_status = _status_after_round(poll.sub)
+        self._save_round(
+            poll, updated_feeds, next_status, interval, tally.last_item_at, partial_err
+        )
+        refreshed_sub = tracking_service.get_subscription(
+            self.library, poll.collection_id, include_items=False, include_secrets=False
+        )
+        completion = tracking_service.evaluate_completion(
+            self.library, refreshed_sub, self.library.collection(poll.collection_id)
+        )
+        out = {
+            "collection_id": poll.collection_id,
+            "polled": True,
+            "submitted": tally.submitted,
+            "submitted_v2": tally.submitted_v2,
+            "skipped": tally.skipped,
+            "not_modified": fetched.not_modified,
+            "completed": completion["completed"],
+            "status": "completed" if completion["completed"] else next_status,
+        }
+        if partial_err:
+            out["error"] = partial_err
+        return out
+
+    def _save_round(
+        self,
+        poll: _PollRound,
+        updated_feeds: list[dict],
+        next_status: str,
+        interval: float,
+        last_item_at: float,
+        partial_err: str,
+    ) -> None:
+        """在一个事务里写回订阅的轮询结果；部分源异常有变化时记一条审计。"""
+        with self.library.store.tx() as run:
+            run(
+                """UPDATE subscriptions
+                   SET feeds=?, status=?, last_polled_at=?, next_poll_at=?,
+                       last_item_at=?, last_error=?, updated=?
+                   WHERE id=?""",
+                (
+                    dump(updated_feeds),
+                    next_status,
+                    poll.now,
+                    poll.now + interval,
+                    last_item_at,
+                    partial_err,
+                    poll.stamp,
+                    poll.sub["id"],
+                ),
+            )
+            if partial_err and poll.sub.get("last_error") != partial_err:
+                self.library.log(
+                    run, poll.collection_id, "tracking_error", partial_err, now=poll.stamp
+                )
 
     def poll_now(self, collection_id: str | None = None) -> dict:
         if collection_id is not None:
@@ -515,15 +632,5 @@ class RssPoller:
             return max(0.5, min(30.0, float(upcoming["due_at"]) - now))
         return 30.0
 
-    def _loop(self) -> None:
-        while not self.stopped.is_set():
-            self.wake.clear()
-            try:
-                delay = self._step()
-                self.failures = 0
-            except Exception:
-                self.failures += 1
-                log.exception("RSS 追番轮询循环发生异常")
-                delay = min(300.0, 15.0 * self.failures)
-            if delay > 0:
-                self.wake.wait(delay)
+    def _failure_delay(self, failures: int) -> float:
+        return min(300.0, 15.0 * failures)

@@ -12,7 +12,6 @@ from ..catalog import fixtures
 from .sources import make_item
 from .torrents import TransferError
 
-
 ASS = """[Script Info]
 ScriptType: v4.00+
 [V4+ Styles]
@@ -212,7 +211,7 @@ def materialize(data_dir, row, collection):
         write_once(
             folder / (stem + ext),
             lambda p: p.write_text(
-                ASS.format(first=first, last=last), encoding="utf-8"
+                ASS.format(first=first, last=last), encoding="utf-8"  # noqa: B023 — write_once 当场调用 producer
             ),
         )
     if kind == "full":

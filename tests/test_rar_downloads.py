@@ -266,8 +266,8 @@ PACK = {
 
 @pytest.mark.parametrize("writer", [rar5_set, rar4_set])
 def test_retirement_removes_every_volume_after_the_subtitles_are_published(
-    setup,
-    writer,  # noqa: F811
+    setup,  # noqa: F811
+    writer,
 ):
     lib, root, qb, add, refresh = setup
     without_loose_subtitle(qb, root)

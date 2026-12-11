@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.media import network, pack_sources
+from backend.media import network, pack_review, pack_routes, pack_sources
 from backend.media.subtitles import pool
 from backend.media.workflow import _collect_candidates, _select
 
@@ -27,24 +27,34 @@ def client_and_order(folder):
     return client, lib, c, "/api/collections/" + c["id"] + "/subtitle-packs"
 
 
-def pack(files):
+def archive(files):
     result = io.BytesIO()
-    with zipfile.ZipFile(result, "w") as archive:
+    with zipfile.ZipFile(result, "w") as zipped:
         for i, name in enumerate(files):
-            archive.writestr(
+            zipped.writestr(
                 name, f"1\n00:00:00,100 --> 00:00:02,000\n这是第{i}份字幕。\n"
             )
+    return result.getvalue()
+
+
+def pack(files, filename="整季.chs.zip"):
+    """multipart/form-data 上传的字幕包（client.post 的 files=）。"""
+    return {"file": (filename, archive(files), "application/zip")}
+
+
+def legacy_pack(files, filename="整季.chs.zip"):
+    """已弃用的 JSON 上传：旧页面把字幕包 base64 编码后放进 JSON。"""
     return {
         "source": "upload",
-        "filename": "整季.chs.zip",
-        "content_base64": base64.b64encode(result.getvalue()).decode(),
+        "filename": filename,
+        "content_base64": base64.b64encode(archive(files)).decode(),
     }
 
 
 def test_draft_not_visible_to_worker_and_atomic_confirm(tmp_path):
     client, lib, c, base = client_and_order(tmp_path)
     upload = pack([f"{i:02d}.chs.srt" for i in range(1, 13)])
-    draft = client.post(base + "/preview", json=upload).json()
+    draft = client.post(base + "/preview", files=upload).json()
     choices = {r["key"]: r["selected"] for r in draft["rows"]}
     assert len(choices) == 12 and all(choices.values())
     assert not pool(lib.folder, c)
@@ -83,17 +93,17 @@ def test_draft_not_visible_to_worker_and_atomic_confirm(tmp_path):
         if key == "S01E01":
             assert chosen["label"] == "02.chs.srt"
     assert client.get(base + "/preview").json()["draft"]["confirmed"]
-    assert client.post(base + "/preview", json=upload).json()["rows"][0]["keep"]
+    assert client.post(base + "/preview", files=upload).json()["rows"][0]["keep"]
 
 
 def test_selections_scope_ambiguity_and_stale_drafts(tmp_path):
     client, lib, c, base = client_and_order(tmp_path)
     first = client.post(
         base + "/preview",
-        json=pack(["S01E01.chs.srt", "S01E01.v2.chs.srt", "S01E02.cht.srt"]),
+        files=pack(["S01E01.chs.srt", "S01E01.v2.chs.srt", "S01E02.cht.srt"]),
     ).json()
     assert not first["rows"][0]["selected"] and first["rows"][1]["selected"]
-    second = client.post(base + "/preview", json=pack(["S01E03.chs.srt"])).json()
+    second = client.post(base + "/preview", files=pack(["S01E03.chs.srt"])).json()
     assert (
         client.post(
             base + "/confirm",
@@ -112,10 +122,11 @@ def test_selections_scope_ambiguity_and_stale_drafts(tmp_path):
         == 422
     )
     assert not pool(lib.folder, c)
-    old = client.post(
-        base.replace("subtitle-packs", "subtitle-inputs"), json=pack(["S01E01.chs.srt"])
-    )
+    single = base.replace("subtitle-packs", "subtitle-inputs")
+    old = client.post(single, files=pack(["S01E01.chs.srt"]))
     assert old.status_code == 409 and not pool(lib.folder, c)
+    legacy = client.post(single, json=legacy_pack(["S01E01.chs.srt"]))
+    assert legacy.status_code == 409 and not pool(lib.folder, c)
 
 
 @pytest.mark.parametrize(
@@ -134,11 +145,8 @@ def test_selections_scope_ambiguity_and_stale_drafts(tmp_path):
 )
 def test_cross_season_and_bonus_subtitles_require_manual_review(tmp_path, name, prefix):
     client, _, _, base = client_and_order(tmp_path)
-    payload = {
-        **pack([f"{prefix}{i:02d}.chs.srt" for i in range(1, 13)]),
-        "filename": name,
-    }
-    draft = client.post(base + "/preview", json=payload).json()
+    payload = pack([f"{prefix}{i:02d}.chs.srt" for i in range(1, 13)], name)
+    draft = client.post(base + "/preview", files=payload).json()
     assert len(draft["rows"]) == 12 and not any(r["selected"] for r in draft["rows"])
     item = draft["items"][0]
     assert item["review_reason"] and not item["unavailable"]
@@ -160,7 +168,7 @@ def test_multi_season_archive_selects_only_labels_with_proven_membership(tmp_pat
         for i in range(1, 13)
     ]
     draft = client.post(
-        base + "/preview", json={**pack(names), "filename": "Show S01-S02 + Extras.zip"}
+        base + "/preview", files=pack(names, "Show S01-S02 + Extras.zip")
     ).json()
     assigned = {r["selected"] for r in draft["rows"]}
     assert len(assigned) == 12 and "" not in assigned
@@ -195,3 +203,33 @@ def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
     monkeypatch.setattr(network, "_read", lambda *_: b"<div>zero titles</div>")
     clean = pack_sources.forum_packages(tmp_path / "empty", work)
     assert clean == {"items": [], "issues": []}
+
+
+def test_upload_limit_and_file_name_are_checked_before_unpacking(tmp_path):
+    client, lib, c, base = client_and_order(tmp_path)
+    big = b"\0" * (pack_routes.UPLOAD_LIMIT + 1)
+    over = client.post(base + "/preview", files={"file": ("big.zip", big, "application/zip")})
+    assert over.status_code == 413
+    assert over.json() == {"detail": "单次上传上限为 36 MiB"}
+    for name in ["", "a/b.zip", "a\\b.zip", "x" * 301 + ".zip"]:
+        refused = client.post(base + "/preview", files=pack(["01.chs.srt"], name))
+        assert refused.status_code == 422 and refused.json()["detail"] == "上传文件名无效"
+    missing = client.post(base + "/preview", files={"other": ("a.zip", archive(["01.srt"]))})
+    assert missing.status_code == 422 and missing.json()["detail"] == "上传文件名无效"
+    assert not pack_review.latest(lib.folder, c["id"])
+    client.post(f"/api/collections/{c['id']}/pause")
+    paused = client.post(base + "/preview", files=pack(["01.chs.srt"]))
+    assert paused.status_code == 409 and paused.json()["detail"] == "请先恢复片单"
+
+
+def test_legacy_json_upload_still_previews(tmp_path):
+    """已弃用：打开得早的页面还会把字幕包 base64 编码后放进 JSON。"""
+    client, _, _, base = client_and_order(tmp_path)
+    draft = client.post(base + "/preview", json=legacy_pack(["01.chs.srt", "02.chs.srt"]))
+    assert draft.status_code == 200 and draft.json()["name"] == "整季.chs.zip"
+    assert [r["key"] for r in draft.json()["rows"] if r["selected"]] == ["S01E01", "S01E02"]
+    too_big = {**legacy_pack([]), "content_base64": "A" * (48 * 1024 * 1024 + 1)}
+    assert client.post(base + "/preview", json=too_big).status_code == 413
+    broken = {**legacy_pack([]), "content_base64": "not base64!"}
+    refused = client.post(base + "/preview", json=broken)
+    assert refused.status_code == 422 and refused.json()["detail"] == "字幕包编码无效"

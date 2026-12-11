@@ -267,6 +267,7 @@ def test_upgrade_from_existing_pre_login_database(tmp_path, monkeypatch):
     from alembic.config import Config
     from sqlalchemy import create_engine
     from sqlalchemy.engine import URL
+
     from backend import storage
 
     state = tmp_path / "live"

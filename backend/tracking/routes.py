@@ -1,21 +1,24 @@
 """REST endpoints for anime RSS tracking, Mikan search, live preview, and demo controls."""
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from .. import selection
 from ..media.ledger import library_versions
+from ..schemas import requests as rq
+from ..schemas import responses as rs
+from ..schemas.base import returns
 from ..transfers.torrents import TransferError
 from . import feeds, rules, service
 
 router = APIRouter()
 
 
-@router.get("/tracking/dashboard")
+@router.get("/tracking/dashboard", responses=returns(rs.TrackingDashboard))
 def tracking_dashboard(request: Request):
     return service.dashboard(request.app.state.library)
 
 
-@router.get("/tracking/badges")
+@router.get("/tracking/badges", responses=returns(rs.NavBadges))
 def tracking_badges(request: Request):
     return service.nav_badges(request.app.state.library)
 
@@ -39,7 +42,8 @@ def mikan_subgroups(request: Request, bangumi_id: str):
 
 
 @router.post("/subscriptions/preview")
-def subscription_preview(request: Request, body: dict = Body(...)):
+def subscription_preview(request: Request, payload: rq.SubscriptionPreviewRequest):
+    body = payload.raw()
     library = request.app.state.library
     config = library.config()
     mode = config.get("mode", "demo")
@@ -102,11 +106,13 @@ def subscription_preview(request: Request, body: dict = Body(...)):
 
 
 @router.post("/subscriptions")
-def create_subscription(request: Request, body: dict = Body(...)):
-    return service.upsert_subscription(request.app.state.library, body)
+def create_subscription(request: Request, payload: rq.SubscriptionUpsert):
+    return service.upsert_subscription(request.app.state.library, payload.raw())
 
 
-@router.get("/collections/{cid}/subscription")
+@router.get(
+    "/collections/{cid}/subscription", responses=returns(rs.CollectionSubscription)
+)
 def get_collection_subscription(request: Request, cid: str):
     library = request.app.state.library
     collection = library.collection(cid)
@@ -119,9 +125,11 @@ def get_collection_subscription(request: Request, cid: str):
 
 
 @router.put("/collections/{cid}/subscription")
-def update_collection_subscription(request: Request, cid: str, body: dict = Body(...)):
+def update_collection_subscription(
+    request: Request, cid: str, payload: rq.SubscriptionUpsert
+):
     return service.upsert_subscription(
-        request.app.state.library, body, collection_id=cid
+        request.app.state.library, payload.raw(), collection_id=cid
     )
 
 
@@ -143,7 +151,8 @@ def poll_all_subscriptions(request: Request):
 
 
 @router.post("/demo/tracking/advance")
-def demo_tracking_advance(request: Request, body: dict = Body(...)):
+def demo_tracking_advance(request: Request, payload: rq.DemoTrackingAdvance):
+    body = payload.raw()
     library = request.app.state.library
     if library.config().get("mode") != "demo":
         raise HTTPException(404, "仅演示模式可用")

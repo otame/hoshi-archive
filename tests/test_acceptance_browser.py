@@ -49,7 +49,7 @@ def test_archive_filters_failed_art_and_review_boundaries(tmp_path, monkeypatch)
                 expect = playwright.expect
                 expect(page.get_by_role("heading", name="新番海报墙")).to_be_visible()
                 expect(page.locator(".poster")).to_have_count(4)
-                expect(page.get_by_text("暂无封面", exact=True)).to_be_visible()
+                expect(page.locator(".poster").get_by_text("暂无封面", exact=True)).to_be_visible()
                 expect(page.get_by_label("年份", exact=True)).to_have_value("2026")
                 toggle = page.get_by_role("button", name="筛选条件")
                 if toggle.is_visible():

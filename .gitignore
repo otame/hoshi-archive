@@ -20,3 +20,4 @@ frontend/playwright-report/
 *.tsbuildinfo
 /dist/
 .DS_Store
+.lfs-assets-id

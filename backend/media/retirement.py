@@ -5,8 +5,6 @@ import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-log = logging.getLogger(__name__)
-
 from ..transfers import controls
 from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
@@ -30,6 +28,8 @@ from .library_roots import ensure_root
 from .publish import _path_key, same_content
 from .release_assets import SIDECARS
 from .subtitles import bundle_key, database
+
+log = logging.getLogger(__name__)
 
 ARCHIVES = {".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz"}
 # Only these may be deleted without a copy in the library: scans, booklets and the text

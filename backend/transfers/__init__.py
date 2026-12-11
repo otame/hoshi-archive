@@ -1,9 +1,11 @@
 """Release discovery, persistent submission intents and downloader reconciliation."""
 
 from contextlib import nullcontext
+from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from ..schemas import requests as rq
 from . import search, service, work_search
 from .service import poll_assets, test_connection
 from .store import public_transfer
@@ -39,9 +41,16 @@ def owner_context(request, config, owner):
 
 
 @router.post("/collections/{cid}/searches")
-def create_search(cid: str, request: Request, body: dict = Body(default={})):
+def create_search(
+    cid: str,
+    request: Request,
+    payload: Annotated[rq.SearchStart, Body(default_factory=rq.SearchStart)],
+):
     return call(
-        search.start, *context(request), request.app.state.collection(cid), body
+        search.start,
+        *context(request),
+        request.app.state.collection(cid),
+        payload.raw(),
     )
 
 
@@ -59,7 +68,12 @@ def show_search(sid: str, request: Request):
 
 
 @router.post("/searches/{sid}/more")
-def more_results(sid: str, request: Request, body: dict = Body(default={})):
+def more_results(
+    sid: str,
+    request: Request,
+    payload: Annotated[rq.SearchMore, Body(default_factory=rq.SearchMore)],
+):
+    body = payload.raw()
     root, config = context(request)
     cid = call(work_search.owner_id, root, config, sid)
     return call(
@@ -73,19 +87,23 @@ def more_results(sid: str, request: Request, body: dict = Body(default={})):
 
 
 @router.post("/work-searches")
-def search_before_download(request: Request, body: dict = Body(...)):
-    return call(work_search.start, request.app.state.library, body)
+def search_before_download(request: Request, payload: rq.WorkSearchStart):
+    return call(work_search.start, request.app.state.library, payload.raw())
 
 
 @router.post("/work-searches/{sid}/download", status_code=202)
-def download_from_work(sid: str, request: Request, body: dict = Body(...)):
+def download_from_work(sid: str, request: Request, payload: rq.WorkSearchDownload):
     with transfer_guard(request):
-        return call(work_search.download, request.app.state.library, sid, body)
+        return call(
+            work_search.download, request.app.state.library, sid, payload.raw()
+        )
 
 
+# 种子文件仍以 torrent_base64 放在这份 JSON 里：它和幂等键、发行包选择是同一次提交，
+# 种子本身又很小（上限 16 MiB），不值得为它拆成 multipart。
 @router.post("/collections/{cid}/transfers", status_code=202)
-def create_transfer(cid: str, request: Request, body: dict = Body(...)):
-    payload = {**body}
+def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
+    payload = {**body.raw()}
     if request.headers.get("idempotency-key"):
         payload["idempotency_key"] = request.headers["idempotency-key"]
     with transfer_guard(request):
@@ -111,7 +129,10 @@ def show_transfers(cid: str, request: Request):
 
 
 @router.post("/collections/{cid}/transfers/{tid}/reconcile")
-def manual_reconcile(cid: str, tid: str, request: Request, body: dict = Body(...)):
+def manual_reconcile(
+    cid: str, tid: str, request: Request, payload: rq.TransferReconcile
+):
+    body = payload.raw()
     with transfer_guard(request):
         c = request.app.state.collection(cid)
         if c.get("state", "active") != "active":
@@ -134,9 +155,9 @@ def manual_reconcile(cid: str, tid: str, request: Request, body: dict = Body(...
 
 @router.post("/collections/{cid}/transfers/{tid}/confirm-season")
 def confirm_season_manifest(
-    cid: str, tid: str, request: Request, body: dict = Body(...)
+    cid: str, tid: str, request: Request, payload: rq.SeasonManifestConfirm
 ):
-    if body.get("confirm_season_pack") is not True:
+    if payload.raw().get("confirm_season_pack") is not True:
         raise HTTPException(422, "请核对文件后确认整季覆盖")
     with transfer_guard(request):
         call(

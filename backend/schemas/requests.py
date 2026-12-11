@@ -1,0 +1,406 @@
+"""JSON 请求体模型。
+
+字段全部 ``SkipValidation``：类型和说明只写进文档，取值由处理函数和下游服务自己校验
+（见 ``base.JsonBody``）。字段默认值也只是文档，说明缺省时服务端按什么处理。
+"""
+
+from typing import Any, Literal
+
+from pydantic import ConfigDict, Field, SkipValidation
+
+from .base import JsonBody, Shape
+
+# ---- 共用的嵌套结构 ----
+
+
+class WorkRef(Shape):
+    """元数据库里的一部作品。"""
+
+    provider: Literal["tmdb", "tvdb"]
+    kind: Literal["tv", "movie"]
+    source_id: str | int = Field(description="元数据库里的作品 ID（纯数字）")
+
+
+class DownloadPolicy(Shape):
+    """下载偏好，值都是布尔开关；season_pack 由服务端按作品类型决定。"""
+
+    preview: bool = False
+    strict_simplified: bool = False
+    text_only: bool = False
+    allow_traditional: bool = True
+
+
+class PathMapping(Shape):
+    remote: str = Field(description="下载器或 Plex 看到的路径前缀")
+    local: str = Field(description="本应用看到的绝对路径")
+
+
+# dmhy、nyaa 已不在订阅面板里提供，只为旧订阅保留。
+FeedType = Literal["mikan", "anibt", "animegarden", "dmhy", "nyaa", "custom_rss"]
+
+
+class FeedSpec(Shape):
+    """一个订阅源。mikan 用 bangumi_id/subgroup_id 或 url；anibt、animegarden（以及旧订阅的
+    dmhy、nyaa）用 keyword；custom_rss 用 url。"""
+
+    type: FeedType
+    bangumi_id: str | None = None
+    subgroup_id: str | None = None
+    subgroup_name: str | None = None
+    url: str | None = Field(None, description="RSS 地址；已保存的密钥以 *** 显示，原样发回即保留")
+    keyword: str | None = Field(None, description="关键词订阅的搜索词，1–200 字符")
+    etag: str | None = Field(None, description="已保存订阅源的缓存标记，原样发回")
+    last_modified: str | None = Field(None, description="已保存订阅源的缓存标记，原样发回")
+
+
+class TrackingRules(Shape):
+    include_regex: str = ""
+    exclude_regex: str = ""
+    resolution: Literal["", "2160p", "1080p", "720p"] = ""
+    release_group: str = ""
+    skip_batches: bool = True
+
+
+class _Selection(JsonBody):
+    """作品选季：新建片单、追番订阅和下载前搜索共用（backend/selection.py）。"""
+
+    work_ref: SkipValidation[WorkRef | None] = Field(None, description="作品；旧客户端用 work")
+    work: SkipValidation[WorkRef | None] = Field(None, description="work_ref 的旧名")
+    order: SkipValidation[Literal["aired", "dvd"]] = Field(
+        "aired", description="集序；dvd 只用于 TheTVDB 剧集"
+    )
+    keys: SkipValidation[list[str] | None] = Field(
+        None,
+        description="要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+    )
+    targets: SkipValidation[list[str] | None] = Field(None, description="keys 的旧名")
+    subject_id: SkipValidation[int | str | None] = Field(
+        None, description="从海报墙进来时的 Bangumi 条目 ID"
+    )
+    policy: SkipValidation[DownloadPolicy | None] = Field(None, description="下载偏好")
+
+
+# ---- 片单 ----
+
+
+class CollectionCreate(_Selection):
+    """新建片单。"""
+
+
+class SourceCleanupPreview(JsonBody):
+    ids: SkipValidation[list[str] | None] = Field(None, description="要清理源文件的片单 ID")
+
+
+class SourceCleanupRun(JsonBody):
+    ids: SkipValidation[list[str] | None] = Field(None, description="要清理源文件的片单 ID")
+    token: SkipValidation[str | None] = Field(
+        None, description="预览返回的 token；文件有变化时返回 409"
+    )
+
+
+class CompareOrderRequest(JsonBody):
+    """换集序或换目标库前的对比（不改动片单）。"""
+
+    provider: SkipValidation[Literal["tmdb", "tvdb"] | None] = Field(
+        None, description="缺省为片单当前的元数据源"
+    )
+    source_id: SkipValidation[str | int | None] = Field(
+        None, description="目标库作品 ID；同一元数据源时缺省为当前作品"
+    )
+    order: SkipValidation[Literal["aired", "dvd"]] = "aired"
+
+
+class IssueDecision(JsonBody):
+    """处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
+    map 指定文件对应的集号。"""
+
+    action: SkipValidation[Literal["waive", "hard_sub", "subtitle", "map"] | None] = None
+    key: SkipValidation[str | None] = Field(None, description="目标集，例如 S01E03")
+    version_id: SkipValidation[str | None] = Field(
+        None, description="页面看到的版本；给了且与当前不符时返回 409"
+    )
+    source_identity: SkipValidation[str | None] = Field(None, description="hard_sub：确认的视频标识")
+    candidate_id: SkipValidation[str | None] = Field(None, description="subtitle：字幕候选 ID")
+    relative: SkipValidation[str | None] = Field(None, description="map：下载目录里的相对路径")
+    keys: SkipValidation[list[str] | None] = Field(None, description="map：这个文件对应的集")
+
+
+class PlanApply(JsonBody):
+    plan_version: SkipValidation[str | None] = Field(
+        None, description="预览整理计划时的版本；片单有变化时返回 409"
+    )
+
+
+class SubtitleInputJson(JsonBody):
+    """JSON 形式的字幕操作：renew_candidate_id 重新获取授权，search_forum 搜索字幕论坛。
+
+    单份字幕文件请用 multipart/form-data 上传（file 字段）；filename + content_base64
+    的 JSON 上传已弃用，只为兼容旧页面保留。字幕包请走整季预览接口。
+    """
+
+    renew_candidate_id: SkipValidation[str | None] = None
+    search_forum: SkipValidation[bool | None] = None
+    page: SkipValidation[int] = Field(1, description="search_forum 的页码")
+    filename: SkipValidation[str | None] = Field(None, description="已弃用：字幕文件名")
+    content_base64: SkipValidation[str | None] = Field(
+        None, description="已弃用：base64 编码的字幕内容，编码后不超过 48 MiB"
+    )
+
+
+# ---- 设置 ----
+
+
+class SettingsPatch(JsonBody):
+    """要修改的设置项，只发改动的键。密钥类字段读取时不返回，留空不发即保持原值。
+
+    未知或只读的键（mode、ffprobe）返回 422。
+    """
+
+    # 文档写成不接受额外字段：处理函数会以 422 拒绝它们。
+    model_config = ConfigDict(json_schema_extra={"additionalProperties": False})
+
+    default_provider: SkipValidation[Literal["tmdb", "tvdb"] | None] = None
+    title_logo: SkipValidation[Literal["zh", "ja", "en", "off"] | None] = None
+    release_type: SkipValidation[Literal["bdrip", "remux"] | None] = None
+    release_resolution: SkipValidation[
+        Literal["", "2160p", "1080p", "720p", "480p"] | None
+    ] = None
+    release_group: SkipValidation[str | None] = None
+    tmdb_token: SkipValidation[str | None] = None
+    tvdb_key: SkipValidation[str | None] = None
+    tvdb_pin: SkipValidation[str | None] = None
+    qb_url: SkipValidation[str | None] = None
+    qb_username: SkipValidation[str | None] = None
+    qb_password: SkipValidation[str | None] = None
+    qb_api_key: SkipValidation[str | None] = None
+    plex_url: SkipValidation[str | None] = None
+    plex_token: SkipValidation[str | None] = None
+    plex_section_tiers: SkipValidation[dict[str, Literal["auto", "bd", "web"]] | None] = Field(
+        None, description="Plex 媒体库 ID → 片源标注"
+    )
+    plex_tracking_root: SkipValidation[str | None] = None
+    plex_web_url: SkipValidation[str | None] = None
+    plex_scan: SkipValidation[bool | None] = Field(None, description="入库后通知 Plex 扫描对应文件夹")
+    proxy_mode: SkipValidation[Literal["inherit", "custom", "off"] | None] = None
+    proxy_url: SkipValidation[str | None] = None
+    proxy_services: SkipValidation[list[str] | None] = None
+    prowlarr_url: SkipValidation[str | None] = None
+    prowlarr_key: SkipValidation[str | None] = None
+    u2_indexer: SkipValidation[str | None] = None
+    opensubtitles_key: SkipValidation[str | None] = None
+    opensubtitles_username: SkipValidation[str | None] = None
+    opensubtitles_password: SkipValidation[str | None] = None
+    download_root: SkipValidation[str | None] = None
+    tv_root: SkipValidation[str | None] = None
+    movie_root: SkipValidation[str | None] = None
+    tracking_root: SkipValidation[str | None] = None
+    font_root: SkipValidation[str | None] = None
+    tv_folder_format: SkipValidation[str | None] = None
+    tv_episode_template: SkipValidation[str | None] = None
+    movie_folder_format: SkipValidation[str | None] = None
+    movie_file_template: SkipValidation[str | None] = None
+    path_mappings: SkipValidation[list[PathMapping] | None] = None
+    mikan_base_url: SkipValidation[str | None] = None
+    rss_global_exclude: SkipValidation[str | None] = None
+    rss_default_category: SkipValidation[str | None] = None
+    rss_v2_enabled: SkipValidation[bool | None] = None
+    upgrade_web: SkipValidation[Literal["off", "any", "groups"] | None] = None
+    upgrade_bd: SkipValidation[bool | None] = None
+    upgrade_groups: SkipValidation[str | None] = Field(
+        None, description="洗版要换成的压制组，逗号分隔，越靠前越优先"
+    )
+    bangumi_token: SkipValidation[str | None] = Field(None, description="Bangumi 个人令牌")
+    bangumi_sync_watched: SkipValidation[bool | None] = Field(
+        None, description="把 Plex 里看过的集同步到 Bangumi"
+    )
+
+
+class NamingPreviewRequest(JsonBody):
+    """命名预览：发剧集或电影的一对格式。"""
+
+    kind: SkipValidation[Literal["tv", "movie"] | None] = None
+    tv_folder_format: SkipValidation[str | None] = None
+    tv_episode_template: SkipValidation[str | None] = None
+    movie_folder_format: SkipValidation[str | None] = None
+    movie_file_template: SkipValidation[str | None] = None
+
+
+class SiteTest(JsonBody):
+    draft: SkipValidation[dict[str, Any]] = Field(
+        default_factory=dict, description="尚未保存的设置改动，按 PUT /api/settings 的字段"
+    )
+
+
+class ConnectionTest(JsonBody):
+    service: SkipValidation[str | None] = Field(
+        None,
+        description="plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，"
+        "或 download_root、tv_root、movie_root、tracking_root、font_root 目录",
+    )
+    draft: SkipValidation[dict[str, Any]] = Field(
+        default_factory=dict, description="尚未保存的设置改动，按 PUT /api/settings 的字段"
+    )
+    confirm: SkipValidation[bool | None] = Field(
+        None, description="目录标记丢失时，确认重新登记正在使用的目录"
+    )
+
+
+# ---- 追番 ----
+
+
+class _SubscriptionFields(JsonBody):
+    feeds: SkipValidation[list[FeedSpec] | None] = Field(None, description="订阅源，1–8 个")
+    rules: SkipValidation[TrackingRules | None] = None
+    episode_offset: SkipValidation[int | None] = Field(None, description="集号偏移，-200 至 2000")
+    start_episode: SkipValidation[int | None] = Field(None, description="从第几集开始，1 至 2000")
+    skip_specials: SkipValidation[bool | None] = None
+    allow_v2_replace: SkipValidation[bool | None] = None
+
+
+class SubscriptionUpsert(_SubscriptionFields, _Selection):
+    """新建或修改追番订阅。新建时按作品选季（同 POST /api/collections）；修改时只发
+    要改的字段，没发的保持原值。"""
+
+    expected_total: SkipValidation[int | None] = Field(None, description="预计总集数，1 至 2000")
+    air_weekday: SkipValidation[int | None] = Field(None, description="放送星期，0（周一）至 6")
+    auto_complete_days: SkipValidation[int | None] = Field(
+        None, description="多少天没有新集就停订，3 至 180"
+    )
+    subtitle_assumption: SkipValidation[
+        Literal["hardsub_zh_hans", "hardsub_zh_hant", "detect"] | None
+    ] = None
+    enabled: SkipValidation[bool | None] = None
+
+
+class SubscriptionPreviewRequest(_SubscriptionFields, _Selection):
+    """订阅预览：用 feed（或 feeds 的第一个）试拉一次，不保存。给 collection_id 时按已有
+    片单预览，否则按作品选季。"""
+
+    feed: SkipValidation[FeedSpec | None] = None
+    collection_id: SkipValidation[str | None] = None
+
+
+class DemoTrackingAdvance(JsonBody):
+    """演示模式：推进时钟或往演示订阅源里放新集。"""
+
+    action: SkipValidation[str] = Field(
+        "next_episode",
+        description="reset_clock、advance_clock，或演示订阅源的动作 next_episode、fin、v2、set（配合 entries）、reset",
+    )
+    collection_id: SkipValidation[str | None] = None
+    seconds: SkipValidation[float | None] = None
+    days: SkipValidation[float | None] = None
+    group: SkipValidation[str | None] = None
+    episode: SkipValidation[int | None] = None
+    fin: SkipValidation[bool] = False
+    entries: SkipValidation[list[dict[str, Any]] | None] = None
+    poll: SkipValidation[bool] = True
+    run_worker: SkipValidation[bool] = False
+
+
+# ---- 片源搜索与下载 ----
+
+
+class SearchStart(JsonBody):
+    sources: SkipValidation[list[Literal["nyaa", "dmhy", "u2"]] | None] = Field(
+        None, description="要搜的片源，1–3 个；缺省为全部"
+    )
+    query: SkipValidation[str | None] = Field(None, description="自定义搜索词，不超过 200 字")
+
+
+class SearchMore(JsonBody):
+    source: SkipValidation[Literal["nyaa", "dmhy", "u2"] | None] = None
+
+
+class WorkSearchStart(SearchStart, _Selection):
+    """下载前先搜片源：按作品选季（同 POST /api/collections），还没有片单。"""
+
+
+class WorkSearchDownload(JsonBody):
+    release_id: SkipValidation[str | None] = None
+    origin_id: SkipValidation[str | None] = None
+    policy: SkipValidation[DownloadPolicy | None] = None
+    confirm_season_pack: SkipValidation[bool | None] = Field(
+        None, description="核对过文件清单后确认整季覆盖"
+    )
+
+
+class TransferSubmit(JsonBody):
+    """给片单添加下载任务：release_id（搜索结果）、magnet、torrent_base64 三选一。
+
+    请求头 Idempotency-Key 会覆盖 idempotency_key。种子文件很小，又要和幂等键放在同一份
+    JSON 里提交，所以仍用 base64，没有改成 multipart。
+    """
+
+    role: SkipValidation[Literal["pack", "episode"]] = "pack"
+    release_id: SkipValidation[str | None] = None
+    origin_id: SkipValidation[str | None] = None
+    magnet: SkipValidation[str | None] = None
+    torrent_base64: SkipValidation[str | None] = Field(None, description="种子文件，最大 16 MiB")
+    filename: SkipValidation[str | None] = Field(
+        None, description="种子的文件名；页面随种子一起发送，服务端不使用"
+    )
+    title: SkipValidation[str | None] = None
+    target_keys: SkipValidation[list[str] | None] = Field(
+        None, description="role=episode 时必须恰好一集"
+    )
+    episode_offset: SkipValidation[int] = 0
+    revision: SkipValidation[int | None] = None
+    release_group: SkipValidation[str | None] = None
+    tier: SkipValidation[str | None] = Field(
+        None, description="tv、web、bdrip、remux、disc；缺省按标题判断"
+    )
+    retention_mode: SkipValidation[
+        Literal["retire_on_publish", "seed_until", "keep_seeding"]
+    ] = "retire_on_publish"
+    seed_ratio: SkipValidation[float] = Field(0.0, description="0 至 100")
+    seed_hours: SkipValidation[int] = Field(0, description="0 至 8760")
+    qb_category: SkipValidation[str] = ""
+    idempotency_key: SkipValidation[str | None] = None
+    confirm_season_pack: SkipValidation[bool | None] = None
+    demo_recipe: SkipValidation[str | None] = Field(None, description="仅演示模式")
+
+
+class TransferReconcile(JsonBody):
+    remote_hash: SkipValidation[str | None] = Field(None, description="下载器里对应任务的 hash")
+    confirm_resubmit: SkipValidation[bool | None] = Field(None, description="确认重新提交")
+
+
+class SeasonManifestConfirm(JsonBody):
+    confirm_season_pack: SkipValidation[bool | None] = Field(
+        None, description="必须为 true：核对文件后确认整季覆盖"
+    )
+
+
+class UpgradeToggle(JsonBody):
+    disabled: SkipValidation[bool | None] = Field(None, description="true 表示这张片单不参与自动洗版")
+
+
+# ---- 整季字幕包 ----
+
+
+class PackPreviewJson(JsonBody):
+    """整季字幕预览：source 为 vcb、nekomoe 时下载在线字幕包，demo 用演示字幕包。
+
+    上传 ZIP、7z、RAR 字幕包请用 multipart/form-data（file 字段，加密时另带 password
+    字段）；source=upload 加 filename、content_base64 的 JSON 上传已弃用，只为兼容旧页面保留。
+    """
+
+    source: SkipValidation[Literal["vcb", "nekomoe", "demo", "upload"] | None] = None
+    post: SkipValidation[str] = Field("", description="在线字幕包所在的帖子")
+    url: SkipValidation[str | None] = Field(None, description="在线字幕包地址")
+    filename: SkipValidation[str | None] = Field(None, description="已弃用：上传的文件名")
+    content_base64: SkipValidation[str | None] = Field(
+        None, description="已弃用：base64 编码的字幕包，编码后不超过 48 MiB"
+    )
+    password: SkipValidation[str | None] = Field(
+        None, description="解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存"
+    )
+
+
+class PackConfirm(JsonBody):
+    id: SkipValidation[str | None] = Field(None, description="预览 ID")
+    choices: SkipValidation[dict[str, str] | None] = Field(None, description="集 → 选中的字幕条目 ID")
+    overrides: SkipValidation[list[str]] = Field(
+        default_factory=list, description="明知与预览判断不同仍要采用的集"
+    )

@@ -22,6 +22,20 @@ import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
 import { isDone, ReadyMeter } from "./readiness";
+import { usePollTick } from "./polling";
+import type {
+  CollectionBase,
+  CollectionDetail,
+  CollectionList,
+  CollectionSubscription,
+  CompareOrderRequest,
+  IssueDecision,
+  PlanApply,
+  ReportRow,
+  SourceCleanupPreview,
+  SourceCleanupRun,
+  UpgradeToggle,
+} from "./api/types";
 import "./collections.css";
 
 const stages = [
@@ -30,14 +44,14 @@ const stages = [
   ["published", "入库"],
 ] as const;
 
-function reportRows(c: Data): Data[] {
+function reportRows(c: CollectionBase): ReportRow[] {
   return (
     c.report?.rows ||
-    c.targets.map((t: Data) => ({ ...t, status: "missing" }))
+    c.targets.map((t) => ({ ...t, status: "missing" }))
   );
 }
 
-function Counts({ collection: c }: { collection: Data }) {
+function Counts({ collection: c }: { collection: CollectionBase }) {
   const p = c.progress;
   const rows = reportRows(c);
   return (
@@ -66,7 +80,7 @@ const controlNames: Record<string, string> = {
 };
 
 // "入库前预览" holds finished files back until they are looked at.
-function awaitsPreview(c: Data) {
+function awaitsPreview(c: CollectionBase) {
   return (
     !!c.policy?.preview &&
     reportRows(c).some((r) => r.status === "ready" && !r.published)
@@ -74,14 +88,14 @@ function awaitsPreview(c: Data) {
 }
 
 // 文件都已入库，只差字幕：不会自己往下走了，得有人来补或者标记不需要。
-function lacksSubtitles(c: Data): number {
+function lacksSubtitles(c: CollectionBase): number {
   const r = c.readiness;
   const stages = r?.stages || {};
   if (!r || r.done || stages.downloading || stages.organizing || stages.waiting) return 0;
   return stages.subtitle || 0;
 }
 
-export function isActiveTracking(c: Data): boolean {
+export function isActiveTracking(c: CollectionBase): boolean {
   if (c.cancelled || c.state !== "active" || c.lifecycle !== "tracking") {
     return false;
   }
@@ -94,7 +108,7 @@ export function isActiveTracking(c: Data): boolean {
   return true;
 }
 
-function downloadStatus(c: Data) {
+function downloadStatus(c: CollectionBase) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
   // 连着 Plex 时，整理完的作品只需要回答一件事：Plex 里看得到了吗。
@@ -139,7 +153,7 @@ function downloadStatus(c: Data) {
 }
 
 type Group = "tracking" | "aired" | "attention" | "archived" | "active";
-export function groupOf(c: Data): Group {
+export function groupOf(c: CollectionBase): Group {
   if (lacksSubtitles(c)) return "attention";
   if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
     return "archived";
@@ -158,7 +172,7 @@ export function groupOf(c: Data): Group {
   return "active";
 }
 
-function StatusPill({ collection: c }: { collection: Data }) {
+function StatusPill({ collection: c }: { collection: CollectionBase }) {
   const controlFailed = Boolean(controlNames[c.state] && c.failure);
   const idle = !controlFailed && (c.cancelled || controlNames[c.state]);
   const group = groupOf(c);
@@ -172,7 +186,7 @@ function StatusPill({ collection: c }: { collection: Data }) {
   return <Pill tone={tone}>{downloadStatus(c)}</Pill>;
 }
 
-function sourceTierOf(c: Data): SourceTier | null {
+function sourceTierOf(c: CollectionBase): SourceTier | null {
   const raw = "source_tier" in c ? c.source_tier : c.report?.source_tier;
   if (raw === "bd" || raw === "web" || raw === "mixed" || raw === "unknown") {
     return raw;
@@ -180,7 +194,7 @@ function sourceTierOf(c: Data): SourceTier | null {
   return null;
 }
 
-function SourceTierBadge({ collection: c }: { collection: Data }) {
+function SourceTierBadge({ collection: c }: { collection: CollectionBase }) {
   const tier = sourceTierOf(c);
   if (tier === "bd") {
     return <span className="source-badge source-badge-bd">BD 压制</span>;
@@ -197,7 +211,7 @@ function SourceTierBadge({ collection: c }: { collection: Data }) {
   return null;
 }
 
-function DownloadProgress({ collection: c }: { collection: Data }) {
+function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
   const p = c.download_progress;
   if (!p?.count || c.report?.complete) return null;
   const percent =
@@ -221,7 +235,7 @@ function DownloadProgress({ collection: c }: { collection: Data }) {
 
 // At least one download has every byte and still holds its files. Downloads in
 // progress are left alone; the preview lists them as skipped.
-function hasSources(c: Data): boolean {
+function hasSources(c: CollectionBase): boolean {
   return (c.download_progress?.finished || 0) > 0 && c.state !== "deleting";
 }
 
@@ -262,7 +276,7 @@ function CleanupConfirm({
     const abort = new AbortController();
     setPreview(null);
     setError("");
-    api("/source-cleanup/preview", "POST", { ids }, abort.signal)
+    api("/source-cleanup/preview", "POST", { ids } satisfies SourceCleanupPreview, abort.signal)
       .then(setPreview)
       .catch((e) => {
         if (!abort.signal.aborted) setError((e as Error).message);
@@ -350,7 +364,7 @@ function CleanupConfirm({
                 const result = await api("/source-cleanup", "POST", {
                   ids,
                   token: preview.token,
-                });
+                } satisfies SourceCleanupRun);
                 const receipt = cleanupReceipt(result);
                 onDone(receipt.text, receipt.tone);
               })
@@ -370,7 +384,7 @@ function DownloadActions({
   removed,
   notify,
 }: {
-  collection: Data;
+  collection: CollectionBase;
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
@@ -512,11 +526,11 @@ const sourceFilters: [SourceFilter, string][] = [
   ["unknown", "片源未知"],
 ];
 
-function matchesWatchFilter(c: Data, key: WatchFilter): boolean {
+function matchesWatchFilter(c: CollectionBase, key: WatchFilter): boolean {
   return key === "all" || c.readiness?.watch?.state === key;
 }
 
-function matchesSourceFilter(c: Data, key: SourceFilter): boolean {
+function matchesSourceFilter(c: CollectionBase, key: SourceFilter): boolean {
   if (key === "all") return true;
   const tier = sourceTierOf(c);
   if (key === "bd") return tier === "bd" || tier === "mixed";
@@ -532,7 +546,7 @@ export function CollectionCard({
   notify,
   select,
 }: {
-  collection: Data;
+  collection: CollectionBase;
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
@@ -606,18 +620,15 @@ export function Collections() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
-  useEffect(() => {
-    const t = setInterval(() => T((v) => v + 1), 3500);
-    return () => clearInterval(t);
-  }, []);
-  const { data, error } = useLoad("/collections", tick);
-  const everything: Data[] = data?.items || [];
+  const poll = usePollTick(3500);
+  const { data, error } = useLoad<CollectionList>("/collections", tick + poll);
+  const everything = data?.items || [];
   const all = everything.filter(isDone);
   const pending = everything.length - all.length;
   // 观看状态只有连上 Plex 才有。
   const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
-  const matchesSearch = (c: Data) =>
+  const matchesSearch = (c: CollectionBase) =>
     !needle ||
     [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
       .join("\n")
@@ -844,17 +855,17 @@ const stateNames: Record<string, string> = {
   library_root: "媒体库目录有误",
 };
 
-function rowState(r: Data): { label: string; tone: Tone | "muted" } {
+function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } {
   if (r.replaced) return { label: "已换成 BD 版", tone: "muted" };
   if (r.status === "ready" && r.replaces?.length)
     return { label: "待替换旧版", tone: "info" };
   if (r.published) return { label: "已入库", tone: "ok" };
   if (r.status === "missing") return { label: "缺片", tone: "muted" };
   if (r.status === "ready") return { label: "待入库", tone: "info" };
-  return { label: stateNames[r.status] || "待处理", tone: "warn" };
+  return { label: stateNames[r.status ?? ""] || "待处理", tone: "warn" };
 }
 
-function subtitleState(r: Data): { label: string; tone: Tone | "muted" } {
+function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
   if (r.local_simplified && r.subtitle_satisfied)
     return { label: "自带简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
@@ -866,7 +877,7 @@ function subtitleState(r: Data): { label: string; tone: Tone | "muted" } {
   return { label: "字幕待补", tone: r.downloaded ? "warn" : "muted" };
 }
 
-function tierBadge(r: Data): string {
+function tierBadge(r: ReportRow): string {
   const tier = String(r.tier || "").toLowerCase();
   const rev = Number(r.revision || 1);
   if (tier === "web") return rev > 1 ? `WEB v${rev}` : "WEB";
@@ -914,18 +925,18 @@ function TrackingTab({
   collection,
   onChange,
 }: {
-  collection: Data;
+  collection: CollectionDetail;
   onChange: () => void;
 }) {
   const [subTick, setSubTick] = useState(0);
   const [pollMsg, setPollMsg] = useState("");
   const pollAction = useAction();
-  const { data, error } = useLoad(
+  const { data, error } = useLoad<CollectionSubscription>(
     "/collections/" + collection.id + "/subscription",
     subTick,
   );
   const sub = data?.subscription || null;
-  const items: Data[] = sub?.items || [];
+  const items = sub?.items || [];
 
   return (
     <div className="tracking-tab">
@@ -1027,7 +1038,7 @@ function TrackingTab({
                       <td>
                         <code>
                           {item.parsed?.target_key || "—"}
-                          {item.parsed?.revision > 1 ? ` v${item.parsed.revision}` : ""}
+                          {(item.parsed?.revision ?? 0) > 1 ? ` v${item.parsed.revision}` : ""}
                         </code>
                       </td>
                       <td className="audit-title-cell">{item.title}</td>
@@ -1044,10 +1055,10 @@ function TrackingTab({
   );
 }
 
-function OrderDiff({ collection: c }: { collection: Data }) {
-  const [provider, P] = useState(c.work.provider as string),
+function OrderDiff({ collection: c }: { collection: CollectionDetail }) {
+  const [provider, P] = useState(c.work.provider),
     [id, I] = useState(String(c.work.source_id)),
-    [order, O] = useState(String(c.order));
+    [order, O] = useState(c.order);
   const [difference, D] = useState<Data | null>(null),
     action = useAction();
   return (
@@ -1062,10 +1073,10 @@ function OrderDiff({ collection: c }: { collection: Data }) {
           <select
             value={provider}
             onChange={(e) => {
-              P(e.target.value);
+              P(e.target.value as typeof provider);
               I(
                 e.target.value === c.work.provider
-                  ? c.work.source_id
+                  ? String(c.work.source_id)
                   : c.work.external_ids?.[e.target.value] || "",
               );
               D(null);
@@ -1091,7 +1102,7 @@ function OrderDiff({ collection: c }: { collection: Data }) {
           <select
             value={order}
             onChange={(e) => {
-              O(e.target.value);
+              O(e.target.value as typeof order);
               D(null);
             }}
           >
@@ -1110,7 +1121,7 @@ function OrderDiff({ collection: c }: { collection: Data }) {
                   provider,
                   source_id: id,
                   order,
-                }),
+                } satisfies CompareOrderRequest),
               ),
             )
           }
@@ -1173,8 +1184,8 @@ function NextStep({
   rows,
   open,
 }: {
-  collection: Data;
-  rows: Data[];
+  collection: CollectionDetail;
+  rows: ReportRow[];
   open: (tab: string) => void;
 }) {
   if (c.cancelled || c.state !== "active") return null;
@@ -1184,13 +1195,13 @@ function NextStep({
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
   );
   const ready = rows.filter((r) => r.status === "ready" && !r.published);
-  const packIssues = (c.report?.transfers || []).filter((t: Data) =>
+  const packIssues = (c.report?.transfers || []).filter((t) =>
     ["pack_review", "pack_incomplete", "conflict", "uncertain", "rejected", "blocked"].includes(
       t.status,
     ),
   );
-  const collectionIssues = (c.report?.issues || []).filter((i: Data) => !i.key);
-  const name = (list: Data[]) =>
+  const collectionIssues = (c.report?.issues || []).filter((i) => !i.key);
+  const name = (list: ReportRow[]) =>
     list
       .slice(0, 3)
       .map((r) => (r.key === "movie" ? "正片" : r.key))
@@ -1230,13 +1241,13 @@ function UpgradeStrip({
   collection: c,
   changed,
 }: {
-  collection: Data;
+  collection: CollectionDetail;
   changed: () => void;
 }) {
   const info = c.upgrade_watch;
   const action = useAction();
   if (!info?.enabled) return null;
-  const call = (path: string, method: string, body?: Data) =>
+  const call = (path: string, method: string, body?: UpgradeToggle) =>
     action.run(async () => {
       await api("/collections/" + c.id + path, method, body);
       changed();
@@ -1275,14 +1286,11 @@ export function Collection({ id }: { id: string }) {
   const [rel, R] = useState(""),
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
-  useEffect(() => {
-    const t = setInterval(() => T((x) => x + 1), 2500);
-    return () => clearInterval(t);
-  }, [id]);
-  const { data: c, error } = useLoad("/collections/" + id, tick);
+  const poll = usePollTick(2500, { restartOn: id });
+  const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll);
   const action = useAction(),
     change = () => T((v) => v + 1);
-  const issueAction = async (payload: Data) => {
+  const issueAction = async (payload: IssueDecision) => {
     await api("/issues/" + id + ".manual/resolve", "POST", payload);
     change();
   };
@@ -1318,7 +1326,9 @@ export function Collection({ id }: { id: string }) {
       poster={c.work.poster}
       posterFallback={c.work.poster_fallback}
       facts={[
-        c.work.original_title !== c.work.title ? c.work.original_title : "",
+        c.work.original_title && c.work.original_title !== c.work.title
+          ? c.work.original_title
+          : "",
         c.work.year ? String(c.work.year) : "",
         c.work.kind === "movie" ? "电影" : "剧集",
         c.work.provider.toUpperCase() + " " + c.work.source_id,
@@ -1342,8 +1352,8 @@ export function Collection({ id }: { id: string }) {
           ? "，这些集无需另外下载字幕"
           : ""),
     report.source_cleanup?.message,
-    report.fonts?.files > 0 && `${report.fonts.files} 个字体已在字体目录中`,
-  ].filter(Boolean);
+    report.fonts && report.fonts.files > 0 && `${report.fonts.files} 个字体已在字体目录中`,
+  ].filter((note): note is string => Boolean(note));
   return (
     <>
       {banner}
@@ -1455,8 +1465,8 @@ export function Collection({ id }: { id: string }) {
             </button>
           </div>
           {report.issues
-            ?.filter((i: Data) => !i.key)
-            .map((i: Data) => (
+            ?.filter((i) => !i.key)
+            .map((i) => (
               <Notice key={i.id} tone="warn">
                 {i.message || i.code}
                 {i.relative && " · " + i.relative}
@@ -1468,7 +1478,7 @@ export function Collection({ id }: { id: string }) {
               const sub = subtitleState(r);
               const state = rowState(r);
               const seen = (c.readiness?.episodes || []).find(
-                (e: Data) => e.key === r.key,
+                (e) => e.key === r.key,
               );
               return (
                 <div className={"ep" + (open ? " is-open" : "")} key={r.key}>
@@ -1494,7 +1504,7 @@ export function Collection({ id }: { id: string }) {
                       {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}
                       {seen?.watched ? (
                         <Pill tone="muted">已看</Pill>
-                      ) : seen?.progress > 0 ? (
+                      ) : seen && seen.progress > 0 ? (
                         <Pill tone="muted">看到 {Math.round(seen.progress * 100)}%</Pill>
                       ) : null}
                     </span>
@@ -1502,7 +1512,7 @@ export function Collection({ id }: { id: string }) {
                   </button>
                   {open && (
                     <div className="ep-detail">
-                      {r.issues?.map((i: Data, n: number) => (
+                      {r.issues?.map((i, n) => (
                         <Notice key={n} tone="warn">
                           {i.message}
                         </Notice>
@@ -1556,10 +1566,10 @@ export function Collection({ id }: { id: string }) {
                         !r.issues?.length && (
                           <p className="muted">还没有对应这一集的文件。</p>
                         )}
-                      {(r.candidates?.length > 0 ||
+                      {((r.candidates?.length ?? 0) > 0 ||
                         (!r.subtitle_satisfied && r.downloaded)) && (
                         <div className="actions">
-                          {r.candidates?.map((s: Data) => (
+                          {r.candidates?.map((s) => (
                             <button
                               key={s.id}
                               disabled={disabled}
@@ -1631,14 +1641,14 @@ export function Collection({ id }: { id: string }) {
                   ...new Set(
                     [
                       ...rows.map((r) => r.relative),
-                      ...(report.issues || []).flatMap((i: Data) => [
+                      ...(report.issues || []).flatMap((i) => [
                         i.relative,
-                        ...(i.assets || []).map((a: Data) => a.relative),
+                        ...(i.assets || []).map((a) => a.relative),
                       ]),
-                      ...(report.extras || []).map((a: Data) => a.relative),
-                    ].filter(Boolean),
+                      ...(report.extras || []).map((a) => a.relative),
+                    ].filter((x): x is string => Boolean(x)),
                   ),
-                ].map((x: any) => (
+                ].map((x) => (
                   <option key={x} value={x} />
                 ))}
               </datalist>
@@ -1666,18 +1676,16 @@ export function Collection({ id }: { id: string }) {
               </button>
             </div>
           </details>
-          {report.extras?.length > 0 && (
+          {report.extras && report.extras.length > 0 && (
             <details>
               <summary>附属文件（{report.extras.length}）</summary>
-              {report.extras.map((x: Data, i: number) => (
+              {report.extras.map((x, i) => (
                 <div className="pathrow" key={i}>
                   <code>{x.relative}</code>
                   <small>
                     {{ extra: "附加视频", auxiliary: "附属文件" }[
                       String(x.type)
-                    ] ||
-                      x.type ||
-                      x.kind}
+                    ] || x.type}
                     {x.destination &&
                       " · " + (x.published ? "已整理" : "待整理") + "　" + x.destination}
                   </small>
@@ -1723,7 +1731,7 @@ export function Collection({ id }: { id: string }) {
                     action.run(async () => {
                       await api("/plans/" + plan.id + "/apply", "POST", {
                         plan_version: plan.plan_version,
-                      });
+                      } satisfies PlanApply);
                       V(null);
                       change();
                     })
@@ -1846,7 +1854,7 @@ export function Collection({ id }: { id: string }) {
             </div>
           )}
           <ol className="history">
-            {c.history?.map((v: Data, i: number) => (
+            {c.history?.map((v, i) => (
               <li key={i}>
                 <time dateTime={v.time}>
                   {new Date(v.time).toLocaleString("zh-CN", { hour12: false })}
@@ -1863,7 +1871,7 @@ export function Collection({ id }: { id: string }) {
       {c.progress.published > 0 && (
         <div className="footnote">
           文件已入库，待 Plex 扫描
-          {c.progress.waived > 0 && ` · ${c.progress.waived} 集不再补字幕`}
+          {(c.progress.waived ?? 0) > 0 && ` · ${c.progress.waived} 集不再补字幕`}
         </div>
       )}
     </>

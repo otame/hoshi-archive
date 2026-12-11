@@ -193,5 +193,5 @@ if __name__ == "__main__":
     try:
         fingerprint = provision(args.directory, args.ip, args.reader_uid)
     except subprocess.CalledProcessError as error:
-        raise SystemExit("OpenSSL: " + error.stderr.decode(errors="replace")[-500:])
+        raise SystemExit("OpenSSL: " + error.stderr.decode(errors="replace")[-500:]) from error
     print("Hoshi Archive LAN CA SHA-256:", fingerprint)

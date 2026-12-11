@@ -1,12 +1,15 @@
 import logging
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Path as FastAPIPath, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Path as FastAPIPath
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from fastapi.responses import FileResponse
-
+from ..schemas import responses as rs
+from ..schemas import uploads
+from ..schemas.base import returns
 from . import artwork, discovery, matching, spotlight, work_library
 from .common import CatalogError
 from .metadata import get_episodes, get_work, search_page
@@ -138,6 +141,8 @@ class ArtworkChoice(BaseModel):
 
 
 class ArtworkUpload(BaseModel):
+    """已弃用：旧页面把图片 base64 编码后放进 JSON。请用 multipart/form-data 上传。"""
+
     content_base64: str = Field(..., max_length=artwork.UPLOAD_LIMIT * 4 // 3 + 8)
 
 
@@ -163,10 +168,27 @@ def choose_artwork(request: Request, provider: str, kind: str, source_id: str, b
     )
 
 
-@router.post("/artwork/custom")
-def upload_artwork(request: Request, body: ArtworkUpload):
+class StoredArtwork(BaseModel):
+    url: str = Field(description="图片的地址，用作 logo_url 或 backdrop_url")
+
+
+@router.post(
+    "/artwork/custom",
+    responses=returns(StoredArtwork),
+    openapi_extra=uploads.request_body(ArtworkUpload, "PNG、WebP 或 JPEG 图片，不超过 4 MiB"),
+)
+def upload_artwork(
+    request: Request,
+    payload: Annotated[
+        uploads.Upload | ArtworkUpload,
+        Depends(uploads.file_or_json(ArtworkUpload, artwork.UPLOAD_LIMIT)),
+    ],
+):
+    """上传自定义标题 Logo 或横幅图（multipart 的 file 字段）。"""
     root, _ = _state(request)
-    return _call(artwork.save_upload, root, body.content_base64)
+    if isinstance(payload, uploads.Upload):
+        return _call(artwork.save_upload, root, payload.data)
+    return _call(artwork.save_upload, root, payload.content_base64)
 
 
 @router.get("/artwork/custom/{name}")
@@ -183,7 +205,7 @@ def custom_artwork(request: Request, name: str):
     )
 
 
-@router.get("/spotlight")
+@router.get("/spotlight", responses=returns(rs.Spotlight))
 def home_spotlight(request: Request):
     root, config = _state(request)
     library = getattr(request.app.state, "library", None)
@@ -196,7 +218,7 @@ def home_spotlight(request: Request):
     )
 
 
-@router.get("/discovery")
+@router.get("/discovery", responses=returns(rs.WallPage))
 def catalog(
     request: Request,
     year: int | None = Query(None, ge=1850, le=2200),
@@ -244,7 +266,7 @@ def catalog(
     )
 
 
-@router.get("/discovery/airing")
+@router.get("/discovery/airing", responses=returns(rs.AiringPage))
 def airing(
     request: Request,
     types: str = "TV",

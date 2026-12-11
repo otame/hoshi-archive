@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from .db import library_path
 from .storage import Storage
 
 
@@ -28,7 +29,7 @@ def main():
     ap.add_argument("--mode", default=os.environ.get("ANIMEBD_MODE", "demo"))
     args = ap.parse_args()
     folder = Path(os.environ.get("ANIMEBD_STATE") or ".state") / args.mode
-    if not (folder / "library.sqlite3").is_file():
+    if not library_path(folder).is_file():
         sys.exit(f"没有找到数据库：{folder}")
     changed = reset(folder)
     print(

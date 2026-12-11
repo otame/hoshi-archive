@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./ui";
+import type { NamingPreviewRequest } from "./api/types";
 
 const TV_FOLDER_FORMATS = [
   { value: "title", label: "只有名称", example: "星轨档案" },
@@ -47,7 +48,7 @@ type NamingKey =
   | "movie_folder_format"
   | "movie_file_template";
 
-function useNamingPreview(payload: Record<string, string>, deps: unknown[]) {
+function useNamingPreview(payload: NamingPreviewRequest, deps: unknown[]) {
   const [preview, setPreview] = useState<Preview | null>(null);
   useEffect(() => {
     const controller = new AbortController();

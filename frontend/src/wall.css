@@ -1,3 +1,5 @@
+@layer pages {
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -771,12 +773,22 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 20px 12px;
   }
-  .wall-pagination > button,
+  .wall-pagination > button {
+    min-width: 32px;
+    padding: 0 6px;
+  }
+}
+} /* @layer pages */
+/* 窄屏页码输入框要压过 quiet.css 的 .wall-pagination input（选择器更具体），放进 quiet 层 */
+@layer quiet {
+@media (max-width: 500px) {
   .wall-pagination form input:not([type="checkbox"]):not([type="file"]) {
     min-width: 32px;
     padding: 0 6px;
   }
 }
+} /* @layer quiet */
+@layer pages {
 
 /* ---- 当季在播 ---- */
 /* 放送星期占用季度标题的位置，视图切换贴在排序左侧，两种视图都只有一行标题栏。 */
@@ -866,3 +878,5 @@
   background: rgba(46, 112, 200, 0.86);
   border-color: rgba(150, 200, 255, 0.45);
 }
+
+} /* @layer pages */
