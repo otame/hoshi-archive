@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from ..bd_structure import titles_of
 from ..transfers.season_pack import bonus_material, seasons_in
-from .core import infer_keys, token
+from .core import PASSWORD_CODES, infer_keys, token
 from .season_subtitles import numbered_member, pack_script
 from .subtitles import database, purpose
 
@@ -111,10 +111,16 @@ def make_draft(library, collection, name, result):
         if item["hint"] and not item["unavailable"] and not item["review_reason"]:
             grouped[item["hint"]].append(item)
     if not items:
-        raise HTTPException(
-            422,
+        message = (
             "。".join(dict.fromkeys(i["message"] for i in result["issues"]))
-            or "压缩包中未找到可读取的字幕",
+            or "压缩包中未找到可读取的字幕"
+        )
+        code = next(
+            (i["code"] for i in result["issues"] if i.get("code") in PASSWORD_CODES),
+            None,
+        )
+        raise HTTPException(
+            422, {"code": code, "message": message} if code else message
         )
     from .decisions import chosen_subtitle_id
     from .ledger import legacy_version_id

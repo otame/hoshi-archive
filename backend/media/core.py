@@ -29,6 +29,22 @@ class MediaError(ValueError):
         return {"code": self.code, "message": self.message, **context}
 
 
+# The subtitle page asks for an archive password when it sees one of these codes.
+PASSWORD_CODES = {"ARCHIVE_PASSWORD", "ARCHIVE_PASSWORD_WRONG"}
+
+
+def password_needed():
+    return MediaError("ARCHIVE_PASSWORD", "压缩包已加密，请输入解压密码")
+
+
+def password_wrong(message="解压密码不正确"):
+    return MediaError("ARCHIVE_PASSWORD_WRONG", message)
+
+
+# Without a password check value, a wrong password only shows up as damaged data.
+WRONG_OR_DAMAGED = "解压密码不正确，或压缩包已损坏"
+
+
 def token(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

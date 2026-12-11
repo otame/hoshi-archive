@@ -14,7 +14,7 @@ test("论坛冷却时可用片名站外检索并读取公开原帖", async ({ pa
       return route.fulfill({ json: { items: [], issues: [] } });
     const manual = params.get("post") === thread;
     await route.fulfill({ json: {
-      items: manual ? [{ label: "字幕.zip", source: "vcb", url: thread, supported: true }] : [],
+      items: manual ? [{ label: "字幕.zip", source: "vcb", url: thread }] : [],
       issues: manual ? [] : [{ code: "FORUM_SEARCH_LIMIT", message: "论坛搜索暂时限流" }],
     } });
   });
@@ -32,6 +32,49 @@ test("论坛冷却时可用片名站外检索并读取公开原帖", async ({ pa
   await page.getByRole("button", { name: "读取附件", exact: true }).click();
   await expect(page.getByText("字幕.zip")).toBeVisible();
   await expect(fallback).toHaveCount(0);
+});
+
+// A RAR5 pack with encrypted names and contents, password "字幕组", holding one
+// S01E01.chs.srt. Built with tests/rar_builder.py: rar5(member(..., password=...), password=...).
+const LOCKED_RAR =
+  "UmFyIRoHAQBXgIskIQQAAAEEICEiIyQlJicoKSorLC0uL0C0D/omd4xfuwQ1rgEBAQEBAQEBAQEBAQEBAQEyTG7c3fomDl3ZPV36f5H8AgICAgICAgICAgICAgICAqTeYxvP2x9veJN3q0ueSwvrwA6zRn9G2DAP+KzrUz11dL06KSuV8SM82uOYBMb0IPfA2o932K2Mf0KSuSQMOmBa9OrAb4+uLNdmbzfH9spsXzDaQ4elaIcc10TWsy3lUIsopV8pZL34kB/O4CHk4OEYEdMEmLCQ1xlH3QK6wChP/EfAFmpEuNyoLSumvo0QO0rEwVO3imY67/dSDH+0f9UDAwMDAwMDAwMDAwMDAwMDohaWWj/pZ+grKSD2EBscQw==";
+
+test("加密 RAR 字幕包可输入密码解压，输错后可重输", async ({ page, request }) => {
+  const created = await request.post("/api/collections", {
+    data: {
+      work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys: Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")),
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const collection = await created.json();
+  const sent: { content_base64: string; password?: string }[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/subtitle-packs/preview"))
+      sent.push(r.postDataJSON());
+  });
+  await page.goto("/#/collections/" + collection.id);
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  await page.getByRole("button", { name: "上传字幕包" }).click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: "整季.chs.rar",
+    mimeType: "application/vnd.rar",
+    buffer: Buffer.from(LOCKED_RAR, "base64"),
+  });
+  await expect(page.getByText("「整季.chs.rar」已加密，请输入解压密码")).toBeVisible();
+  const password = page.getByLabel("解压密码");
+  await password.fill("wrong");
+  await page.getByRole("button", { name: "解压并预览" }).click();
+  await expect(page.getByText("解压密码不正确，请重新输入「整季.chs.rar」的密码")).toBeVisible();
+  await expect(password).toHaveValue("");
+  await password.fill("字幕组");
+  await page.getByRole("button", { name: "解压并预览" }).click();
+  const review = page.getByRole("region", { name: "整季匹配预览" });
+  await expect(review.locator(".pack-row").filter({ hasText: "S01E01" })).toContainText("S01E01.chs.srt");
+  await expect(password).toHaveCount(0);
+  // The file was read once and sent again with each password.
+  expect(sent.map((body) => body.password)).toEqual([undefined, "wrong", "字幕组"]);
+  expect(new Set(sent.map((body) => body.content_base64)).size).toBe(1);
 });
 
 test("片源偏好对同覆盖范围的发行包生效", async ({ page, request }) => {
