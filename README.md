@@ -307,7 +307,7 @@ BD 下载完成、入库时，会先删除媒体库里同一部作品同一集�
 
 ## 本地开发
 
-后端使用 Python 3.12（3.11 也能跑回归），前端使用 Node 22 或以上版本，克隆前先装好 [Git LFS](https://git-lfs.com)。检查真实媒体和合并音轨需要 `ffprobe` 和 `ffmpeg`，放在 PATH 中即可，也可以用 `FFPROBE_PATH`、`FFMPEG_PATH` 指定路径。
+后端使用 Python 3.12（3.11 也能跑回归），前端使用 Node 22.12 或以上版本（镜像和 CI 用 Node 26），克隆前先装好 [Git LFS](https://git-lfs.com)。检查真实媒体和合并音轨需要 `ffprobe` 和 `ffmpeg`，放在 PATH 中即可，也可以用 `FFPROBE_PATH`、`FFMPEG_PATH` 指定路径。
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
