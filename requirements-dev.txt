@@ -1,6 +1,6 @@
 -r requirements.txt
-pytest>=8,<10
-playwright>=1.55,<2
-Pillow>=10
+pytest>=9.2,<10
+playwright>=1.66,<2
+Pillow>=13
 # 与 constraints.txt 和 CI 的 lint 作业同一个次版本；0.x 的次版本之间规则会变。
 ruff>=0.17,<0.18
