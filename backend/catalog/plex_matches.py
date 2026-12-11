@@ -564,6 +564,14 @@ def annotate(root, config, cards, activity=None):
         for card in cards:
             sid = card["subject_id"]
             slot_obs: dict[object, list[dict]] = defaultdict(list)
+            # Where this Bangumi entry begins in each Plex season, so that its episode
+            # 1 can be found again (a second cour starts at S01E13, not S01E01).
+            starts: dict[int, int] = {}
+
+            def begins(season, episode):
+                if season is not None:
+                    season, episode = int(season), int(episode or 1)
+                    starts[season] = min(starts.get(season, episode), episode)  # noqa: B023 — begins 只在本轮迭代内调用
             decisions = manual[sid]
             confirmed = [r for r in decisions if r["action"] == "confirm"]
             proposals = (
@@ -574,6 +582,10 @@ def annotate(root, config, cards, activity=None):
                     _confirmed_matches(
                         row, by_id, season_sets, section_tiers, slot_obs=slot_obs
                     )
+                    if row["kind"] != "movie":
+                        for key, _, _ in json.loads(row["checked"]):
+                            if ep := re.fullmatch(r"S(\d+)E(\d+)", str(key)):
+                                begins(ep[1], ep[2])
             elif proposals:
                 rejected = {
                     (r["kind"], r["provider"] + ":" + r["work_id"]) for r in decisions
@@ -610,6 +622,8 @@ def annotate(root, config, cards, activity=None):
                             )
                             if not allowed:
                                 continue
+                        if work["kind"] != "movie":
+                            begins(season_val, eff_start)
                         for slot in _matches(
                             work, season_val, eff_start, eff_end, s_map
                         ):
@@ -653,6 +667,8 @@ def annotate(root, config, cards, activity=None):
                             )
                             if s1_eps and max(s1_eps) > ep_count:
                                 start_ep, end_ep = 1, ep_count
+                        if work["kind"] != "movie":
+                            begins(1, 1)
                         for slot in _matches(
                             work, 1, start_ep, end_ep, season_set_map=s_map
                         ):
@@ -672,13 +688,14 @@ def annotate(root, config, cards, activity=None):
 
             summary_tier = summarize_tier(slot_tiers.values()) if slot_tiers else None
             # What the Plex account has already seen of this card's episodes.
-            watched, plex_key = 0, ""
+            watched, plex_key, watched_slots = 0, "", []
             for slot, obs_list in slot_obs.items():
                 for seen_in in obs_list:
                     plex_key = plex_key or seen_in.get("rating_key") or ""
                     state = (watch.get(seen_in.get("rating_key") or "") or {}).get(slot)
                     if state and state["watched"]:
                         watched += 1
+                        watched_slots.append(slot)
                         break
             marked.append(
                 {
@@ -693,6 +710,8 @@ def annotate(root, config, cards, activity=None):
                     ),
                     "_plex_slot_tiers": slot_tiers,
                     "_plex_slot_files": slot_files,
+                    "_plex_watched_slots": watched_slots,
+                    "_plex_starts": starts,
                 }
             )
     return status, marked

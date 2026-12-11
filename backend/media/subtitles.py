@@ -18,7 +18,16 @@ from pathlib import Path, PurePosixPath
 
 from ..bd_structure import mask_titles, titles_of
 from ..db import open_migrated, operations_path
-from .core import MediaError, infer_keys, token
+from .core import (
+    PASSWORD_CODES,
+    WRONG_OR_DAMAGED,
+    MediaError,
+    infer_keys,
+    password_needed,
+    password_wrong,
+    stamp,
+    token,
+)
 from .release_assets import SIDECARS
 from .season_subtitles import match_season
 
@@ -200,7 +209,14 @@ def _match_language(text):
         ),
         (r"(?<![a-z])(?:zh|zho|chi|chinese)(?![a-z])|中文|汉语|漢語", "zh"),
         (r"(?<![a-z])(?:eng|en|english)(?![a-z])|英文|英语", "en"),
-        (r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])|日文|日语", "ja"),
+        # A bare "jp" counts only as a language suffix ("01.jp.ass") or a folder ("JP/").
+        (
+            (
+                r"(?<![a-z])(?:jpn|ja|japanese)(?![a-z])"
+                r"|(?<![a-z])jp(?=\.[a-z0-9]+$|/)|日文|日语|日本語|日語"
+            ),
+            "ja",
+        ),
         (r"(?<![a-z])ze(?![a-z])", "zh"),
     ]:
         if re.search(pattern, text):
@@ -463,10 +479,38 @@ def check_7z_bounds(archive, limit_total):
     return total
 
 
-def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
-    """Yield decompressed chunks of a ZIP member while strictly bounding memory and output size."""
-    if member.flag_bits & 0x1:
+def _zip_decrypter(member, pwd, fp):
+    """Read a member's encryption header from `fp`; return the decrypter and its overhead.
+
+    Needs a member read by pyzipper, which knows WinZip AES as well as legacy ZipCrypto.
+    """
+    from pyzipper.zipfile import CRCZipDecrypter
+    from pyzipper.zipfile_aes import AESZipDecrypter
+
+    if getattr(member, "wz_aes_version", None) is not None:
+        size = AESZipDecrypter.encryption_header_length(member)
+        decrypter = AESZipDecrypter(member, pwd, fp.read(size))
+        return decrypter, size, AESZipDecrypter.hmac_size
+    size = CRCZipDecrypter.encryption_header_length
+    return CRCZipDecrypter(member, pwd, fp.read(size)), size, 0
+
+
+def stream_zip_bounded(
+    archive, member, limit, budget=None, chunk_size=65536, password=None
+):
+    """Yield decompressed chunks of a ZIP member while strictly bounding memory and output size.
+
+    `password=None` means the caller cannot ask for one, so encrypted members are refused.
+    A str password is encoded as UTF-8; bytes are used as they are.
+    """
+    encrypted = bool(member.flag_bits & 0x1)
+    if encrypted and password is None:
         raise MediaError("ARCHIVE_UNSAFE", "不支持加密压缩包")
+    if encrypted and not password:
+        raise password_needed()
+    pwd = None
+    if encrypted:
+        pwd = password if isinstance(password, bytes) else password.encode("utf-8")
     method = member.compress_type
     size = 0
 
@@ -481,7 +525,7 @@ def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
                 raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
 
     if method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-        with archive.open(member) as stream:
+        with archive.open(member, pwd=pwd) as stream:
             while chunk := stream.read(chunk_size):
                 _account(chunk)
                 yield chunk
@@ -490,6 +534,7 @@ def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
     if method not in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
         raise MediaError("ARCHIVE_UNSAFE", "压缩包使用了不受支持的压缩算法")
 
+    # zipfile hands BZIP2 and LZMA output over without a size bound, so decompress here.
     fp = archive.fp
     fp.seek(member.header_offset)
     header = fp.read(30)
@@ -498,17 +543,28 @@ def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
     fname_len, extra_len = struct.unpack("<HH", header[26:30])
     fp.seek(member.header_offset + 30 + fname_len + extra_len)
     comp_remaining = member.compress_size
+    decrypter, trailer = None, 0
+    if encrypted:
+        decrypter, overhead, trailer = _zip_decrypter(member, pwd, fp)
+        comp_remaining -= overhead + trailer
+        if comp_remaining < 0:
+            raise zipfile.BadZipFile("Truncated encrypted member")
+
+    def read(n):
+        nonlocal comp_remaining
+        data = fp.read(min(n, comp_remaining))
+        comp_remaining -= len(data)
+        return decrypter.decrypt(data) if decrypter and data else data
+
     if method == zipfile.ZIP_BZIP2:
         decompressor = bz2.BZ2Decompressor()
     else:
         if comp_remaining < 4:
             raise zipfile.BadZipFile("Truncated LZMA header")
-        _, _, prop_size = struct.unpack("<BBH", fp.read(4))
-        comp_remaining -= 4
+        _, _, prop_size = struct.unpack("<BBH", read(4))
         if prop_size > comp_remaining or prop_size > 64:
             raise zipfile.BadZipFile("Invalid LZMA properties")
-        props = fp.read(prop_size)
-        comp_remaining -= prop_size
+        props = read(prop_size)
         decompressor = lzma.LZMADecompressor(
             lzma.FORMAT_RAW,
             filters=[lzma._decode_filter_properties(lzma.FILTER_LZMA1, props)],
@@ -518,10 +574,9 @@ def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
         if decompressor.needs_input:
             if comp_remaining <= 0:
                 break
-            raw = fp.read(min(chunk_size, comp_remaining))
+            raw = read(chunk_size)
             if not raw:
                 raise zipfile.BadZipFile("Truncated compressed stream")
-            comp_remaining -= len(raw)
             out = decompressor.decompress(raw, max_length=chunk_size)
         else:
             out = decompressor.decompress(b"", max_length=chunk_size)
@@ -529,23 +584,54 @@ def stream_zip_bounded(archive, member, limit, budget=None, chunk_size=65536):
             _account(out)
             crc = zlib.crc32(out, crc)
             yield out
-    if (crc & 0xFFFFFFFF) != member.CRC:
+    if trailer:
+        # The AES authentication code covers every encrypted byte, padding included.
+        while comp_remaining > 0:
+            if not read(chunk_size):
+                raise zipfile.BadZipFile("Truncated compressed stream")
+        decrypter.check_hmac(fp.read(trailer))
+    # WinZip AES-2 leaves the CRC at zero and relies on the authentication code.
+    unchecked = getattr(member, "wz_aes_version", None) == 2 and member.CRC == 0
+    if not unchecked and (crc & 0xFFFFFFFF) != member.CRC:
         raise zipfile.BadZipFile(f"Bad CRC-32 for file {member.filename!r}")
 
 
-def read_zip_bounded(archive, member, limit, budget=None):
-    return b"".join(stream_zip_bounded(archive, member, limit, budget=budget))
+def read_zip_bounded(archive, member, limit, budget=None, password=None):
+    return b"".join(
+        stream_zip_bounded(archive, member, limit, budget=budget, password=password)
+    )
 
 
-def unpack(name, content, extensions=TEXT):
+def _zip_passwords(password):
+    """ZIP does not say how a password is encoded: AES packs use UTF-8, while older
+    tools on Chinese Windows encode it in the system code page (GBK)."""
+    tried = [password.encode("utf-8")]
+    try:
+        legacy = password.encode("gb18030")
+    except UnicodeEncodeError:
+        return tried
+    return tried + [legacy] if legacy not in tried else tried
+
+
+def unpack(name, content, extensions=TEXT, password=None):
+    """Read the subtitle members of an archive.
+
+    `password` is what the user typed, or "" before they were asked. None means nobody
+    can be asked, as for packs bundled in a release, so encrypted archives are refused.
+    `content` is the file's bytes. A RAR that came with a download may instead be the
+    Path of its first volume, so that its later volumes are read from beside it.
+    """
     ext = Path(name).suffix.lower()
     if ext in extensions:
         return [(Path(name).name, content)]
-    if len(content) > LIMIT_ARCHIVE:
+    if not isinstance(content, Path) and len(content) > LIMIT_ARCHIVE:
         raise MediaError("ARCHIVE_LIMIT", "压缩包超过大小限制")
     try:
         if ext == ".zip":
-            with zipfile.ZipFile(io.BytesIO(content)) as z:
+            import pyzipper
+
+            # pyzipper reads WinZip AES members as well as everything zipfile reads.
+            with pyzipper.AESZipFile(io.BytesIO(content)) as z:
                 members = {}
                 raw_seen = set()
                 for member in z.infolist():
@@ -569,14 +655,47 @@ def unpack(name, content, extensions=TEXT):
                     extensions,
                 )
                 budget = [LIMIT_ARCHIVE]
-                return [
-                    (n, read_zip_bounded(z, members[n], LIMIT_FILE, budget=budget))
-                    for n in chosen
-                ]
+                result = []
+                for n in chosen:
+                    member = members[n]
+                    encrypted = member.flag_bits & 0x1 and password
+                    failure = None
+                    for pwd in _zip_passwords(password) if encrypted else [password]:
+                        try:
+                            blob = read_zip_bounded(
+                                z, member, LIMIT_FILE, budget=budget, password=pwd
+                            )
+                            break
+                        except MediaError:
+                            raise
+                        except Exception as exc:
+                            if not encrypted:
+                                raise
+                            failure = exc
+                    else:
+                        # pyzipper raises RuntimeError when the password check fails.
+                        if isinstance(failure, RuntimeError):
+                            raise password_wrong() from failure
+                        raise password_wrong(WRONG_OR_DAMAGED) from failure
+                    result.append((n, blob))
+                return result
         if ext == ".7z":
             import py7zr
+            from py7zr.exceptions import PasswordRequired
 
-            with py7zr.SevenZipFile(io.BytesIO(content), "r") as z:
+            try:
+                z = py7zr.SevenZipFile(
+                    io.BytesIO(content), "r", password=password or None
+                )
+            except PasswordRequired as exc:  # The file names are encrypted.
+                raise password_needed() from exc
+            except Exception as exc:
+                if password:
+                    raise password_wrong(WRONG_OR_DAMAGED) from exc
+                raise
+            with z:
+                if z.needs_password() and not password:
+                    raise password_needed()
                 check_7z_bounds(z, LIMIT_ARCHIVE)
                 chosen = _safe_members(
                     [
@@ -594,7 +713,13 @@ def unpack(name, content, extensions=TEXT):
                     return []
                 with tempfile.TemporaryDirectory() as tmp:
                     tmp_root = Path(tmp).resolve()
-                    z.extract(path=tmp, targets=chosen)
+                    try:
+                        z.extract(path=tmp, targets=chosen)
+                    except Exception as exc:
+                        # 7z stores no password check value: a wrong one breaks the data.
+                        if password and z.needs_password():
+                            raise password_wrong(WRONG_OR_DAMAGED) from exc
+                        raise
                     result, total = [], 0
                     for n in chosen:
                         path = tmp_root / PurePosixPath(n.replace("\\", "/"))
@@ -610,24 +735,64 @@ def unpack(name, content, extensions=TEXT):
                             raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
                         result.append((n, path.read_bytes()))
                     return result
-    except MediaError:
+        if ext == ".rar":
+            from . import rar
+
+            def read(path, volumes):
+                chosen = _safe_members(rar.entries(path, password, volumes), extensions)
+                if not chosen:
+                    return []
+                return rar.read(
+                    path, chosen, LIMIT_FILE, LIMIT_ARCHIVE, password, volumes
+                )
+
+            if isinstance(content, Path):
+                return read(content, True)
+            # unrar only opens archives by path.
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "pack.rar"
+                path.write_bytes(content)
+                return read(path, False)
+    except MediaError as exc:
+        if password is None and exc.code in PASSWORD_CODES:
+            raise MediaError("ARCHIVE_UNSAFE", "不支持加密压缩包") from exc
         raise
     except Exception as exc:
         raise MediaError(
             "SUBTITLE_INVALID", "字幕压缩包无效或所需的解包组件不可用"
         ) from exc
-    raise MediaError("SUBTITLE_FORMAT", "字幕支持 ASS、SSA、SRT、ZIP 和 7z")
+    raise MediaError("SUBTITLE_FORMAT", "字幕支持 ASS、SSA、SRT、ZIP、7z 和 RAR")
+
+
+def bundle_key(path, signature, transfer, later_volumes=()):
+    """Receipt of one subtitle archive imported from a download.
+
+    A RAR set also binds the identity of its later volumes, so that a changed volume
+    is read again; a single archive keeps the key it always had.
+    """
+    parts = [str(path), signature, transfer]
+    if later_volumes:
+        parts.append([[str(v), stamp(v)] for v in later_volumes])
+    return "bundle-v2:" + token(parts)
 
 
 def import_subtitles(
-    data_dir, collection, filename, content, source="upload", metadata=None
+    data_dir,
+    collection,
+    filename,
+    content,
+    source="upload",
+    metadata=None,
+    password=None,
 ):
     folder = Path(data_dir) / "media" / "subtitles"
     folder.mkdir(parents=True, exist_ok=True)
     items, issues = [], []
     names = titles_of(collection.get("work"))
     try:
-        members = unpack(filename, content, SIDECARS if source == "bundled" else TEXT)
+        members = unpack(
+            filename, content, SIDECARS if source == "bundled" else TEXT, password
+        )
         if not members:
             if source == "bundled":
                 return {"items": [], "issues": []}
@@ -698,7 +863,11 @@ def import_subtitles(
                 if number:
                     item["episode_hint"] = int(number[1])
                 items.append(item)
-            if source == "vcb" and Path(filename).suffix.lower() in {".zip", ".7z"}:
+            if source == "vcb" and Path(filename).suffix.lower() in {
+                ".zip",
+                ".7z",
+                ".rar",
+            }:
                 if purpose(filename, names) == "partial":
                     for item in items:
                         item["purpose"] = "partial"

@@ -139,7 +139,11 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     const logo = banner.locator("h1 img");
     await expect(logo).toHaveAttribute("src", TMDB_LOGO);
     const chinese = await logo.getAttribute("src");
-    await expect(banner.locator(".spot-wide")).toHaveAttribute("src", TMDB_WIDE);
+    // 和首页精选一样通栏、顶到页面最上方，简介和年份都在画面里。
+    await expect(banner.locator(".spot-wide").first()).toHaveAttribute("src", TMDB_WIDE);
+    expect((await banner.boundingBox())!.width).toBe(page.viewportSize()!.width);
+    expect((await banner.boundingBox())!.y).toBeLessThanOrEqual(1);
+    await expect(banner.locator(".spot-facts")).toContainText("TMDB " + KLK);
 
     await banner.hover();
     await banner.getByRole("button", { name: "标题样式" }).click();
@@ -182,7 +186,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(heading).toBeVisible();
   });
 
-  test("只有 Logo 没有横幅的作品用矮色带，没有图的作品保持文字标题", async ({ page }) => {
+  test("没有横幅的作品，主视觉退回海报；没有 Logo 的用文字标题", async ({ page }) => {
     const art = `**/api/works/tmdb/tv/${KLK}/artwork`;
     await page.route(art, async (route) => {
       const found = await (await route.fetch()).json();
@@ -190,7 +194,8 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     });
     await page.goto(`/#/work/tmdb/tv/${KLK}`);
     const banner = page.getByRole("region", { name: "主视觉" });
-    await expect(banner).toHaveClass(/is-plain/);
+    await expect(banner.locator(".spot-poster")).toBeVisible();
+    await expect(banner.locator(".spot-wide")).toHaveCount(0);
     await expect(banner.locator("h1 img")).toHaveAttribute("src", TMDB_LOGO);
 
     await page.unroute(art);
@@ -200,9 +205,66 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       }),
     );
     await page.reload();
+    await expect(banner.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
+    await expect(banner.locator("h1 img")).toHaveCount(0);
+    await expect(banner.locator(".spot-poster")).toBeVisible();
+    await banner.hover();
+    await expect(banner.getByRole("button", { name: "标题样式" })).toBeVisible();
+  });
+
+  test("从首页点进作品页，主视觉一次到位：不跳动、不闪烁", async ({ page }) => {
+    // 季集故意慢一点回来，好看清等待时画面是否稳住。
+    await page.route("**/api/works/tmdb/tv/*/episodes**", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.continue();
+    });
+    await page.goto("/#/wall");
+    const hero = page.getByRole("region", { name: "精选" });
+    await hero.getByRole("button", { name: /^精选 \d+：斩服少女$/ }).click();
+    await page.evaluate(() => {
+      const seen: { main: string; height: number; shown: boolean; title: string; text: string }[] = [];
+      (window as unknown as { __frames: typeof seen }).__frames = seen;
+      let mains = 0;
+      const tick = () => {
+        const main = document.querySelector("main") as HTMLElement | null;
+        const banner = document.querySelector(".work-spotlight");
+        if (main && banner) {
+          main.dataset.probe ||= String(++mains);
+          seen.push({
+            main: main.dataset.probe,
+            height: Math.round(banner.getBoundingClientRect().height),
+            shown: banner.classList.contains("is-shown"),
+            title: banner.querySelector("h1")?.textContent || "",
+            text: main.textContent || "",
+          });
+        }
+        if (seen.length < 4000) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await hero.getByRole("link", { name: "订阅追更" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/work/tmdb/tv/${KLK}\\?subject=\\d+`));
     await expect(page.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "主视觉" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "标题样式" })).toBeVisible();
+    await expect(page.getByLabel("下载季")).toBeVisible();
+    await page.waitForTimeout(300);
+    const frames: { main: string; height: number; shown: boolean; title: string; text: string }[] =
+      await page.evaluate(() => (window as unknown as { __frames: never }).__frames);
+    expect(frames.length).toBeGreaterThan(10);
+    // 条目页认出作品后原地换成作品页：同一个页面容器，入场动画不重播。
+    expect(new Set(frames.map((f) => f.main)).size).toBe(1);
+    // 主视觉从第一帧起就是最终的高度。
+    expect(new Set(frames.map((f) => f.height)).size).toBe(1);
+    // 只亮一次，亮了不收回；标题从头到尾只出现过这一个。
+    const firstShown = frames.findIndex((f) => f.shown);
+    expect(firstShown).toBeGreaterThan(0);
+    expect(frames.slice(firstShown).every((f) => f.shown)).toBe(true);
+    expect(new Set(frames.map((f) => f.title).filter(Boolean))).toEqual(new Set(["斩服少女"]));
+    // 中间不再闪过条目页、「作品详情」占位或「正在读取季集」之类的半成品。
+    for (const frame of frames) {
+      expect(frame.text).not.toContain("正在匹配作品");
+      expect(frame.text).not.toContain("正在读取季集");
+      expect(frame.text).not.toContain("作品详情");
+    }
   });
 
   test("手机宽度下主视觉与片架不撑出横向滚动", async ({ page }) => {

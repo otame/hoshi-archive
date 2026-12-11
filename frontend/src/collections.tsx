@@ -2,7 +2,6 @@ import React, { useState, useEffect } from "react";
 import {
   api,
   Back,
-  Backdrop,
   bytes,
   Cover,
   Data,
@@ -21,7 +20,7 @@ import {
 import Releases from "./Releases";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
-import { useTitleArt } from "./artwork";
+import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
 import { isDone, ReadyMeter } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
@@ -1295,24 +1294,49 @@ export function Collection({ id }: { id: string }) {
     await api("/issues/" + id + ".manual/resolve", "POST", payload);
     change();
   };
-  const titleArt = useTitleArt(
-    c?.work?.source_id
-      ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id }
-      : null,
-    c?.work?.title || "",
-    c?.work?.poster,
-  );
+  const artRef = c?.work?.source_id
+    ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id }
+    : null;
+  const art = useWorkArt(artRef);
+  const shown = useReveal(Boolean(c), art.ready);
   // 导航跟着这部作品所在的那一页亮：整理好的在片库，其余在订阅。
   const shelf = c ? (isDone(c) ? "collections" : "tracking") : "";
   useEffect(() => {
     if (shelf) window.dispatchEvent(new CustomEvent("hoshi:shelf", { detail: shelf }));
   }, [shelf]);
-  if (!c)
-    return (
-      <Notice tone={error ? "error" : "info"}>
-        {error || "正在读取…"}
-      </Notice>
-    );
+  if (!c && error) return <Notice tone="error">{error}</Notice>;
+  // 返回的去处要等片单读到才知道，空壳里先不放，和标题一起亮出来。
+  if (!c) return <DetailPlaceholder back={null} />;
+  const banner = (
+    <WorkBanner
+      back={
+        shown ? (
+          isDone(c) ? (
+            <Back href="/collections">片库</Back>
+          ) : (
+            <Back href="/tracking">订阅</Back>
+          )
+        ) : null
+      }
+      work={artRef}
+      art={art.art}
+      onArt={art.setArt}
+      shown={shown}
+      title={c.work.title}
+      poster={c.work.poster}
+      posterFallback={c.work.poster_fallback}
+      facts={[
+        c.work.original_title && c.work.original_title !== c.work.title
+          ? c.work.original_title
+          : "",
+        c.work.year ? String(c.work.year) : "",
+        c.work.kind === "movie" ? "电影" : "剧集",
+        c.work.provider.toUpperCase() + " " + c.work.source_id,
+      ].filter(Boolean)}
+      overview={c.work.overview}
+    />
+  );
+  if (!shown) return <DetailPlaceholder banner={banner} />;
   const report = c.report || {},
     rows = reportRows(c),
     disabled = c.cancelled || c.state !== "active" || action.busy;
@@ -1332,14 +1356,8 @@ export function Collection({ id }: { id: string }) {
   ].filter((note): note is string => Boolean(note));
   return (
     <>
-      {isDone(c) ? (
-        <Back href="/collections">片库</Back>
-      ) : (
-        <Back href="/tracking">订阅</Back>
-      )}
-      {titleArt.banner}
+      {banner}
       <section className="hero collection-hero">
-        <Backdrop src={c.work.poster} fallback={c.work.poster_fallback} />
         <div className="cover">
           <Cover
             src={c.work.poster}
@@ -1350,16 +1368,10 @@ export function Collection({ id }: { id: string }) {
         <div className="hero-body">
           <div className="hero-title">
             <div>
-              {titleArt.banner ? (
-                <p className="hero-name">{c.work.title}</p>
-              ) : (
-                <h1>{c.work.title}</h1>
-              )}
               <div className="hero-meta">
                 <StatusPill collection={c} />
                 <SourceTierBadge collection={c} />
                 {[
-                  c.work.year,
                   c.work.kind === "movie" ? "电影" : c.progress.total + " 集",
                   c.work.provider.toUpperCase() + " " + c.order.toUpperCase(),
                 ]

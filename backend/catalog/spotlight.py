@@ -209,6 +209,25 @@ def _collections(library):
     return out
 
 
+def _watching(root, config, collections, *, library=None, activity=None):
+    """What the linked Bangumi account is watching, with where each one stands here."""
+    from .. import bangumi
+    from .plex_matches import annotate
+
+    cards = bangumi.collected_cards(root, config, limit=40)
+    if not cards:
+        return []
+    _, cards = annotate(root, config, cards, activity)
+    cards = discovery._attach_library_state(root, cards, config, library)
+    works, seasons = _subject_works(root, config, cards)
+    items = []
+    for card in cards:
+        ref = works.get(card["subject_id"])
+        owner = _owner(card, ref, seasons.get(card["subject_id"]), collections)
+        items.append(_subject_item(card, ref, None, _card_status(card, owner)))
+    return items
+
+
 def build(root, config, *, library=None, activity=None):
     try:
         page = discovery.airing(
@@ -299,6 +318,17 @@ def build(root, config, *, library=None, activity=None):
     if todays:
         shelves.append(
             dict(key="today", title="今日更新", href="#/wall?view=airing", style="poster", items=todays[:_SHELF])
+        )
+    watching = _watching(root, config, collections, library=library, activity=activity)
+    if watching:
+        shelves.append(
+            dict(
+                key="bangumi",
+                title="Bangumi 在看",
+                href="#/wall?view=airing&bangumi=watching",
+                style="poster",
+                items=watching[:_SHELF],
+            )
         )
     if ready:
         shelves.append(

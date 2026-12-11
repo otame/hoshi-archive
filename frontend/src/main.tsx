@@ -4,6 +4,7 @@ import "./style.css";
 import React, { Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SearchBar, SearchResults, Subject, Wall, WorkPage } from "./catalog";
+import { DetailPlaceholder } from "./artwork";
 import { SessionGate } from "./Login";
 import { Icon, IconName } from "./icons";
 import { LogoMark } from "./LogoMark";
@@ -261,6 +262,14 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const home = !tab || tab === "wall" || tab === "search";
   const query = home && new URLSearchParams(search).has("q") ? search : "";
   const validWork = Boolean(parts[2] && parts[3] && parts[4]);
+  // 条目页认出作品后会原地换成作品页（?subject=）：仍算同一页，不重播入场动画。
+  const linkedSubject = tab === "work" ? new URLSearchParams(search).get("subject") : null;
+  const pageKey =
+    tab === "subjects" && id
+      ? "subject:" + id
+      : linkedSubject
+        ? "subject:" + linkedSubject
+        : path;
   return (
     <div className="workspace-shell">
       <StarTrails />
@@ -318,7 +327,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
           <TopMenu key={path} onLogout={onLogout} />
         </header>
         <main
-          key={path}
+          key={pageKey}
           className={"workspace-content view-" + tab}
           id="main-content"
         >
@@ -330,18 +339,18 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
             }
           >
             {tab === "subjects" && (!settings || settingsLoading) ? (
-              <>
-                <Notice tone={settingsError ? "error" : "info"}>
-                  {settingsError || "正在读取来源偏好…"}
-                </Notice>
-                {settingsError && (
+              settingsError ? (
+                <>
+                  <Notice tone="error">{settingsError}</Notice>
                   <div className="actions">
                     <button onClick={() => setSettingsTick((n) => n + 1)}>
                       重试读取设置
                     </button>
                   </div>
-                )}
-              </>
+                </>
+              ) : (
+                <DetailPlaceholder />
+              )
             ) : query ? (
               <SearchResults key={query} search={query} />
             ) : tab === "subjects" ? (

@@ -147,6 +147,7 @@ DOCUMENTED = [
     # responses=；模型先在这里对照真实响应。
     ("get", "/api/plex/status", rs.PlexStatus, "/api/plex/status", []),
     ("get", "/api/catalog-refresh", rs.CatalogRefreshStatus, "/api/catalog-refresh", []),
+    ("get", "/api/bangumi/status", rs.BangumiStatus, "/api/bangumi/status", []),
 ]
 NOT_YET_IN_DOCS: set[str] = set()
 

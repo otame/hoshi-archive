@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import plex, transfers
+from .. import bangumi, plex, transfers
 from ..directory_probe import probe_directory
 from ..media import library_roots
 from ..schemas import requests as rq
@@ -30,6 +30,9 @@ def configure(request: Request, payload: rq.SettingsPatch):
     if any(key.startswith("upgrade_") for key in body):
         # 洗版规则变了：所有片单尽快按新规则重新判断。
         upgrade_scanner.request()
+    if any(key.startswith("bangumi_") for key in body):
+        # 令牌或同步开关变了：尽快按新设置同步一次 Bangumi 收藏。
+        request.app.state.bangumi.request()
     plex_resync_keys = {
         "plex_url",
         "plex_token",
@@ -121,6 +124,8 @@ def test_config(request: Request, payload: rq.ConnectionTest):
     config["probe_timeout"] = 8
     if service == "plex":
         return plex.test_connection(config)
+    if service == "bangumi":
+        return bangumi.test_connection(config)
     if service == "proxy":
         try:
             # Exercise the chosen proxy even when the user selected TMDB alone.

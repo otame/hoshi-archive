@@ -143,6 +143,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/bangumi/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current */
+        get: operations["current_api_bangumi_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/bangumi/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Now */
+        post: operations["sync_now_api_bangumi_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/catalog-refresh": {
         parameters: {
             query?: never;
@@ -457,6 +491,8 @@ export interface paths {
         /**
          * Preview
          * @description 整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。
+         *
+         *     加密的字幕包另带 password：multipart 放在表单的 password 字段，JSON 放在请求体里。
          */
         post: operations["preview_api_collections__cid__subtitle_packs_preview_post"];
         delete?: never;
@@ -1248,6 +1284,11 @@ export interface components {
         };
         /** AiringPage */
         AiringPage: {
+            /**
+             * Bangumi Linked
+             * @description 是否已连接 Bangumi 账号
+             */
+            bangumi_linked: boolean;
             /** Complete */
             complete: boolean;
             /** Items */
@@ -1358,6 +1399,72 @@ export interface components {
              * @description 默认播放第几条音轨
              */
             track: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** BangumiAccount */
+        BangumiAccount: {
+            /** Nickname */
+            nickname?: string | null;
+            /** Username */
+            username?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * BangumiStatus
+         * @description Bangumi 账号的同步状态（GET /api/bangumi/status、POST /api/bangumi/sync）。
+         *
+         *     没填个人令牌时 account 为 null，counts 为空。
+         */
+        BangumiStatus: {
+            account: components["schemas"]["BangumiAccount"] | null;
+            /**
+             * Configured
+             * @description 是否已填写个人令牌
+             */
+            configured: boolean;
+            /**
+             * Counts
+             * @description 各收藏状态的作品数：wish、done、watching、on_hold、dropped
+             */
+            counts: {
+                [key: string]: number;
+            };
+            /** Error */
+            error: string;
+            /**
+             * Matched
+             * @description 已同步过进度的作品数
+             */
+            matched?: number | null;
+            /**
+             * Plex
+             * @description 是否已连接 Plex
+             */
+            plex: boolean;
+            /**
+             * Pushed
+             * @description 上次同步观看进度的时间戳
+             */
+            pushed?: number | null;
+            /**
+             * Sync Watched
+             * @description 是否把 Plex 看过的集同步到 Bangumi
+             */
+            sync_watched: boolean;
+            /**
+             * Synced
+             * @description 上次读取收藏的时间戳，0 表示还没有
+             */
+            synced: number;
+            /** Syncing */
+            syncing: boolean;
+            /**
+             * Token Page
+             * @description 申请个人令牌的页面
+             */
+            token_page: string;
         } & {
             [key: string]: unknown;
         };
@@ -1670,7 +1777,7 @@ export interface components {
             };
             /**
              * Service
-             * @description plex、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录
+             * @description plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录
              */
             service?: string | null;
         } & {
@@ -2521,6 +2628,16 @@ export interface components {
          *     未知或只读的键（mode、ffprobe）返回 422。
          */
         SettingsPatch: {
+            /**
+             * Bangumi Sync Watched
+             * @description 把 Plex 里看过的集同步到 Bangumi
+             */
+            bangumi_sync_watched?: boolean | null;
+            /**
+             * Bangumi Token
+             * @description Bangumi 个人令牌
+             */
+            bangumi_token?: string | null;
             /** Default Provider */
             default_provider?: ("tmdb" | "tvdb") | null;
             /** Download Root */
@@ -2543,6 +2660,11 @@ export interface components {
             opensubtitles_username?: string | null;
             /** Path Mappings */
             path_mappings?: components["schemas"]["PathMapping"][] | null;
+            /**
+             * Plex Scan
+             * @description 入库后通知 Plex 扫描对应文件夹
+             */
+            plex_scan?: boolean | null;
             /**
              * Plex Section Tiers
              * @description Plex 媒体库 ID → 片源标注
@@ -2621,6 +2743,8 @@ export interface components {
          * @description 当前设置。密钥类字段不返回，只在 configured 里说明是否已填写。
          */
         SettingsView: {
+            /** Bangumi Sync Watched */
+            bangumi_sync_watched: boolean;
             /**
              * Configured
              * @description 各密钥字段是否已填写
@@ -2660,6 +2784,8 @@ export interface components {
             opensubtitles_username: string;
             /** Path Mappings */
             path_mappings: components["schemas"]["PathMapping"][];
+            /** Plex Scan */
+            plex_scan: boolean;
             /**
              * Plex Section Tiers
              * @description Plex 媒体库 ID → bd / web
@@ -3611,6 +3737,11 @@ export interface components {
         /** WallCard */
         WallCard: {
             archive_badge?: components["schemas"]["ArchiveBadge"] | null;
+            /**
+             * Bangumi
+             * @description 已连接 Bangumi 账号时，这部作品的收藏状态
+             */
+            bangumi?: ("wish" | "done" | "watching" | "on_hold" | "dropped") | null;
             /** Date */
             date?: string | null;
             /** In Library */
@@ -3663,6 +3794,11 @@ export interface components {
         };
         /** WallPage */
         WallPage: {
+            /**
+             * Bangumi Linked
+             * @description 是否已连接 Bangumi 账号
+             */
+            bangumi_linked: boolean;
             /** Complete */
             complete: boolean;
             /** Items */
@@ -4108,6 +4244,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    current_api_bangumi_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BangumiStatus"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    sync_now_api_bangumi_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BangumiStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -4940,6 +5134,11 @@ export interface operations {
                      */
                     filename?: string | null;
                     /**
+                     * Password
+                     * @description 解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存
+                     */
+                    password?: string | null;
+                    /**
                      * Post
                      * @description 在线字幕包所在的帖子
                      * @default
@@ -4956,8 +5155,10 @@ export interface operations {
                     [key: string]: unknown;
                 };
                 "multipart/form-data": {
-                    /** @description ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB */
+                    /** @description ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB */
                     file: string;
+                    /** @description 解压密码：字幕包加密时填写，只用于这次请求，不保存 */
+                    password?: string;
                 };
             };
         };
@@ -5236,6 +5437,7 @@ export interface operations {
                 refresh?: boolean;
                 downloaded?: string;
                 source_tier?: string;
+                bangumi?: string;
             };
             header?: never;
             path?: never;
@@ -5278,6 +5480,7 @@ export interface operations {
                 refresh?: boolean;
                 downloaded?: string;
                 source_tier?: string;
+                bangumi?: string;
             };
             header?: never;
             path?: never;

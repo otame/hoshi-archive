@@ -456,7 +456,6 @@ def _forum_post(url):
                         "url": href,
                         "script": script,
                         "priority": priority,
-                        "supported": Path(name).suffix.lower() != ".rar",
                     }
                 )
     if not items:
@@ -464,7 +463,7 @@ def _forum_post(url):
             "FORUM_MANUAL", "未发现可直接读取的字幕附件，请打开原帖或上传字幕"
         )
     title = doc.select_one("#thread_subject") or doc.title
-    items.sort(key=lambda i: (not i["supported"], i["priority"]))
+    items.sort(key=lambda i: i["priority"])
     for index, item in enumerate(items):
         item["priority"] = 1000 * item["priority"] + index
     return {"title": title.get_text(" ", strip=True) if title else "", "items": items}
@@ -517,13 +516,7 @@ def _attachment_identity(address):
     return ("url", token(address))
 
 
-def _fetch_listed(data_dir, collection, post_url, post_title, item):
-    if not item.get("supported", True):
-        raise MediaError(
-            "SUBTITLE_ARCHIVE_UNSUPPORTED",
-            "RAR 附件需要手动解压，再上传字幕或重新打包为 ZIP",
-        )
-
+def _fetch_listed(data_dir, collection, post_url, post_title, item, password=None):
     def fetch():
         raw = _read(item["url"], {"bbs.acgrip.com"}, 96 * 1024**2, "attachment")
         return import_subtitles(
@@ -539,8 +532,11 @@ def _fetch_listed(data_dir, collection, post_url, post_title, item):
                 "package_script": item.get("script", ""),
                 "attachment_priority": item.get("priority", 3),
             },
+            password,
         )
 
+    if password:
+        return fetch()  # Never store a password, not even inside a cache key.
     key = token(
         [
             _safe_origin(post_url),
@@ -556,8 +552,7 @@ def _fetch_listed(data_dir, collection, post_url, post_title, item):
 
 def _attachment_choices(post):
     return [
-        {"label": i["label"], "url": i["url"], "supported": i.get("supported", True)}
-        for i in post["items"]
+        {"label": i["label"], "url": i["url"]} for i in post["items"]
     ]
 
 

@@ -243,15 +243,6 @@ button.work-result-card:hover .result-cover img {
   margin-left: 10px;
   color: var(--muted);
 }
-.work-hero {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  row-gap: 16px;
-}
-.work-hero .cover {
-  grid-row: 1 / span 2;
-}
 .work-source-bar {
   display: flex;
   align-items: center;
@@ -299,6 +290,10 @@ button.work-result-card:hover .result-cover img {
 .work-source-pill-unknown {
   color: var(--body);
   background: var(--surface);
+}
+/* 作品页里它和选季面板上下排在一起，间距由外面的 .work-setup 管 */
+.work-setup .work-source-bar {
+  margin-top: 0;
 }
 .work-source-hint {
   flex-basis: 100%;
@@ -420,11 +415,7 @@ button.work-result-card:hover .result-cover img {
   .search-bar .primary {
     padding: 0 13px;
   }
-  .work-hero .cover {
-    grid-row: 1;
-  }
   .work-choice {
-    grid-column: 1 / -1;
     padding: 12px;
   }
   .match {

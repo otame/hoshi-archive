@@ -18,6 +18,7 @@ SECRET_FIELDS = {
     "prowlarr_key",
     "opensubtitles_key",
     "opensubtitles_password",
+    "bangumi_token",
 }
 
 PROXY_HOSTS = {
@@ -42,7 +43,7 @@ _MASKED_QUERY_KEYS = frozenset(
     {"token", "apikey", "api_key", "key", "passkey", "auth", "secret"}
 )
 
-BOOL_FIELDS = {"rss_v2_enabled", "upgrade_bd"}
+BOOL_FIELDS = {"rss_v2_enabled", "upgrade_bd", "plex_scan", "bangumi_sync_watched"}
 UPGRADE_WEB_MODES = {"off", "any", "groups"}
 LIST_FIELDS = {"path_mappings", "proxy_services"}
 DICT_FIELDS = {"plex_section_tiers"}
@@ -282,6 +283,8 @@ def defaults(folder: Path, mode: str):
         plex_section_tiers={},
         plex_tracking_root="",
         plex_web_url="",
+        # 入库后请 Plex 扫描写入的作品目录，不必等它自己发现新文件。
+        plex_scan=True,
         proxy_mode="inherit",
         proxy_url="",
         proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
@@ -291,6 +294,9 @@ def defaults(folder: Path, mode: str):
         opensubtitles_key="",
         opensubtitles_username="",
         opensubtitles_password="",
+        # Bangumi 个人令牌：海报墙标出收藏，首页列出在看；勾选后把 Plex 看完的集标为看过。
+        bangumi_token="",
+        bangumi_sync_watched=False,
         download_root=str(data / "downloads"),
         tv_root=str(data / "TV Shows"),
         movie_root=str(data / "Movies"),
@@ -522,6 +528,14 @@ def _credentials_to_clear(config, patch, value):
     return cleared
 
 
+def _bangumi_token(raw):
+    """去掉首尾空白后的 Bangumi 个人令牌，限长 256 且只能含可见 ASCII 字符。"""
+    token = raw.strip()
+    if len(token) > 256 or any(not 33 <= ord(ch) <= 126 for ch in token):
+        raise HTTPException(422, "Bangumi 个人令牌格式无效")
+    return token
+
+
 def _plex_token(raw):
     """去掉首尾空白后的 Plex 访问令牌，只能含可见 ASCII 字符。"""
     token = raw.strip()
@@ -672,6 +686,8 @@ def validated(config, patch):
     for name in ("qb_url", "prowlarr_url", "plex_url", "plex_web_url"):
         _check_service_url(name, value[name])
     value.update(_credentials_to_clear(config, patch, value))
+    if "bangumi_token" in patch:
+        value["bangumi_token"] = _bangumi_token(value["bangumi_token"])
     if "plex_token" in patch:
         value["plex_token"] = _plex_token(value["plex_token"])
     value["plex_section_tiers"] = _plex_section_tiers(value["plex_section_tiers"])

@@ -51,7 +51,6 @@ def packages(
                     "title": "本地演示字幕",
                     "url": "demo-season",
                     "post": "",
-                    "supported": True,
                     "script": "zh-Hans",
                 }
             ]
@@ -80,31 +79,68 @@ def current_preview(request: Request, cid: str):
     return {"draft": pack_review.public(pack_review.latest(lib.folder, cid))}
 
 
-@router.post(
-    "/preview",
-    openapi_extra=uploads.request_body(
-        rq.PackPreviewJson, "ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB"
-    ),
-)
+def _password(value):
+    """The optional archive password. It is used for this request only, never stored."""
+    value = value or ""
+    try:
+        if isinstance(value, str) and len(value) <= 127 and "\x00" not in value:
+            value.encode("utf-8")  # Rejects lone surrogates, which no unpacker takes.
+            return value
+    except UnicodeEncodeError:
+        pass
+    raise HTTPException(422, "解压密码无效")
+
+
+def _preview_openapi():
+    extra = uploads.request_body(
+        rq.PackPreviewJson, "ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB"
+    )
+    form = extra["requestBody"]["content"]["multipart/form-data"]["schema"]
+    form["properties"]["password"] = {
+        "type": "string",
+        "maxLength": 127,
+        "description": "解压密码：字幕包加密时填写，只用于这次请求，不保存",
+    }
+    return extra
+
+
+_PreviewPayload = Annotated[
+    uploads.Upload | rq.PackPreviewJson,
+    Depends(uploads.file_or_json(rq.PackPreviewJson, UPLOAD_LIMIT)),
+]
+
+
+async def _password_field(request: Request, payload: _PreviewPayload):
+    """解压密码的原始取值：multipart 上传在表单的 password 字段，JSON 在请求体里。"""
+    if isinstance(payload, uploads.Upload):
+        # 表单已由上面的依赖项按上传限额解析过，Starlette 把它缓存在 request 上，
+        # 这里不会再读一遍请求体。
+        return (await request.form()).get("password")
+    return payload.raw().get("password")
+
+
+@router.post("/preview", openapi_extra=_preview_openapi())
 def preview(
     request: Request,
     cid: str,
-    payload: Annotated[
-        uploads.Upload | rq.PackPreviewJson,
-        Depends(uploads.file_or_json(rq.PackPreviewJson, UPLOAD_LIMIT)),
-    ],
+    payload: _PreviewPayload,
+    password_field: Annotated[object, Depends(_password_field)],
 ):
-    """整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。"""
+    """整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。
+
+    加密的字幕包另带 password：multipart 放在表单的 password 字段，JSON 放在请求体里。
+    """
     lib = request.app.state.library
     c = lib.collection(cid)
     if c["cancelled"] or c.get("state") != "active":
         raise HTTPException(409, "请先恢复片单")
+    password = _password(password_field)
     if isinstance(payload, uploads.Upload):
         if payload.too_large:
             raise HTTPException(413, "单次上传上限为 36 MiB")
-        name, result = _unpack(lib, c, _upload_name(payload.filename), payload.data)
+        name, result = _unpack(lib, c, _upload_name(payload.filename), payload.data, password)
     else:
-        name, result = _from_json(lib, c, payload.raw())
+        name, result = _from_json(lib, c, payload.raw(), password)
     with lib.guard:
         c = lib.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
@@ -128,17 +164,17 @@ def _upload_name(name):
     return name
 
 
-def _unpack(lib, c, name, raw):
+def _unpack(lib, c, name, raw, password):
     staged = pack_review.staged_collection(c, [name, hashlib.sha256(raw).hexdigest()])
-    return name, import_subtitles(lib.folder, staged, name, raw)
+    return name, import_subtitles(lib.folder, staged, name, raw, password=password)
 
 
-def _from_json(lib, c, body):
+def _from_json(lib, c, body, password):
     source = body.get("source")
     if source == "demo":
         if lib.config()["mode"] != "demo":
             raise HTTPException(422, "演示字幕包仅供本地演示")
-        return _unpack(lib, c, *_demo_pack(c))
+        return _unpack(lib, c, *_demo_pack(c), password)
     if source == "upload":
         # 已弃用：base64 放在 JSON 里的上传，只为已经打开的旧页面保留。
         encoded, name = body.get("content_base64"), body.get("filename")
@@ -149,7 +185,7 @@ def _from_json(lib, c, body):
             raw = base64.b64decode(encoded, validate=True)
         except (ValueError, binascii.Error):
             raise HTTPException(422, "字幕包编码无效") from None
-        return _unpack(lib, c, name, raw)
+        return _unpack(lib, c, name, raw, password)
     if source in ("vcb", "nekomoe"):
         post = body.get("post", "")
         address = body.get("url")
@@ -163,7 +199,9 @@ def _from_json(lib, c, body):
         identity = network._attachment_identity(address) if source == "vcb" else address
         staged = pack_review.staged_collection(c, [source, post, identity])
         with network.online_routes(lib.config()):
-            return pack_sources.get_package(lib.folder, staged, source, post, address)
+            return pack_sources.get_package(
+                lib.folder, staged, source, post, address, password
+            )
     raise HTTPException(422, "请选择在线字幕包或上传文件")
 
 

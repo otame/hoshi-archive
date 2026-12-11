@@ -180,6 +180,7 @@ class SettingsPatch(JsonBody):
     )
     plex_tracking_root: SkipValidation[str | None] = None
     plex_web_url: SkipValidation[str | None] = None
+    plex_scan: SkipValidation[bool | None] = Field(None, description="入库后通知 Plex 扫描对应文件夹")
     proxy_mode: SkipValidation[Literal["inherit", "custom", "off"] | None] = None
     proxy_url: SkipValidation[str | None] = None
     proxy_services: SkipValidation[list[str] | None] = None
@@ -208,6 +209,10 @@ class SettingsPatch(JsonBody):
     upgrade_groups: SkipValidation[str | None] = Field(
         None, description="洗版要换成的压制组，逗号分隔，越靠前越优先"
     )
+    bangumi_token: SkipValidation[str | None] = Field(None, description="Bangumi 个人令牌")
+    bangumi_sync_watched: SkipValidation[bool | None] = Field(
+        None, description="把 Plex 里看过的集同步到 Bangumi"
+    )
 
 
 class NamingPreviewRequest(JsonBody):
@@ -229,7 +234,7 @@ class SiteTest(JsonBody):
 class ConnectionTest(JsonBody):
     service: SkipValidation[str | None] = Field(
         None,
-        description="plex、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，"
+        description="plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，"
         "或 download_root、tv_root、movie_root、tracking_root、font_root 目录",
     )
     draft: SkipValidation[dict[str, Any]] = Field(
@@ -377,8 +382,8 @@ class UpgradeToggle(JsonBody):
 class PackPreviewJson(JsonBody):
     """整季字幕预览：source 为 vcb、nekomoe 时下载在线字幕包，demo 用演示字幕包。
 
-    上传字幕包请用 multipart/form-data（file 字段）；source=upload 加 filename、
-    content_base64 的 JSON 上传已弃用，只为兼容旧页面保留。
+    上传 ZIP、7z、RAR 字幕包请用 multipart/form-data（file 字段，加密时另带 password
+    字段）；source=upload 加 filename、content_base64 的 JSON 上传已弃用，只为兼容旧页面保留。
     """
 
     source: SkipValidation[Literal["vcb", "nekomoe", "demo", "upload"] | None] = None
@@ -387,6 +392,9 @@ class PackPreviewJson(JsonBody):
     filename: SkipValidation[str | None] = Field(None, description="已弃用：上传的文件名")
     content_base64: SkipValidation[str | None] = Field(
         None, description="已弃用：base64 编码的字幕包，编码后不超过 48 MiB"
+    )
+    password: SkipValidation[str | None] = Field(
+        None, description="解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存"
     )
 
 

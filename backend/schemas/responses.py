@@ -31,6 +31,7 @@ class SettingsView(Shape):
     plex_section_tiers: dict[str, str] = Field(description="Plex 媒体库 ID → bd / web")
     plex_tracking_root: str
     plex_web_url: str
+    plex_scan: bool
     proxy_mode: Literal["inherit", "custom", "off"]
     proxy_services: list[str]
     prowlarr_url: str
@@ -53,6 +54,7 @@ class SettingsView(Shape):
     upgrade_web: Literal["off", "any", "groups"]
     upgrade_bd: bool
     upgrade_groups: str
+    bangumi_sync_watched: bool
     ffprobe: str
     configured: dict[str, bool] = Field(description="各密钥字段是否已填写")
     supported_release_groups: list[str]
@@ -564,6 +566,32 @@ class PlexSection(Shape):
     locations: list[str] | None = Field(None, description="媒体库的文件夹")
 
 
+BangumiCollectionType = Literal["wish", "done", "watching", "on_hold", "dropped"]
+
+
+class BangumiAccount(Shape):
+    username: str | None = None
+    nickname: str | None = None
+
+
+class BangumiStatus(Shape):
+    """Bangumi 账号的同步状态（GET /api/bangumi/status、POST /api/bangumi/sync）。
+
+    没填个人令牌时 account 为 null，counts 为空。"""
+
+    configured: bool = Field(description="是否已填写个人令牌")
+    token_page: str = Field(description="申请个人令牌的页面")
+    sync_watched: bool = Field(description="是否把 Plex 看过的集同步到 Bangumi")
+    plex: bool = Field(description="是否已连接 Plex")
+    syncing: bool
+    account: BangumiAccount | None
+    counts: dict[str, int] = Field(description="各收藏状态的作品数：wish、done、watching、on_hold、dropped")
+    synced: float = Field(description="上次读取收藏的时间戳，0 表示还没有")
+    pushed: float | None = Field(None, description="上次同步观看进度的时间戳")
+    matched: int | None = Field(None, description="已同步过进度的作品数")
+    error: str
+
+
 class PlexStatus(Shape):
     """Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。
 
@@ -612,6 +640,7 @@ class WallCard(Shape):
     library_source_reason: str | None = None
     library_source_count: int | None = None
     archive_badge: ArchiveBadge | None = None
+    bangumi: BangumiCollectionType | None = Field(None, description="已连接 Bangumi 账号时，这部作品的收藏状态")
 
 
 class WallPage(Shape):
@@ -625,6 +654,7 @@ class WallPage(Shape):
     snapshot: str | None = None
     status: str
     plex: PlexStatus
+    bangumi_linked: bool = Field(description="是否已连接 Bangumi 账号")
     updated_at: str | None = None
     syncing: bool
     message: str

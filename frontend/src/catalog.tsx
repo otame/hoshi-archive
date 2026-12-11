@@ -7,9 +7,11 @@ import {
   Data,
   Empty,
   go,
+  Icon,
   Notice,
   params,
   Pill,
+  prefetch,
   sourceReasonLabel,
   SubjectLibraryState,
   useAction,
@@ -20,10 +22,34 @@ import type { SourceTierOverride } from "./api/types";
 import Releases from "./Releases";
 import SubscribePanel from "./SubscribePanel";
 import { invalidateWallPages } from "./Wall";
-import { useTitleArt } from "./artwork";
+import {
+  DetailPlaceholder,
+  prefetchArtwork,
+  useReveal,
+  useWorkArt,
+  WorkBanner,
+} from "./artwork";
 import "./work.css";
 export { Wall } from "./Wall";
 export { SearchBar, SearchResults } from "./Search";
+
+// 作品页要读的两份数据。条目页认出作品时按同样的地址预取，作品页接着用。
+function workPaths(
+  provider: string,
+  kind: string,
+  id: string,
+  order: string,
+  subject: string | null,
+) {
+  return {
+    episodes:
+      "/works/" +
+      [provider, kind, id].join("/") +
+      "/episodes?" +
+      params({ order, subject_id: subject }),
+    scopes: "/collections/scopes?" + params({ provider, kind, source_id: id, order }),
+  };
+}
 
 function tierTagText(tier?: string | null): string {
   if (tier === "bd") return "BD";
@@ -219,27 +245,47 @@ export function Subject({
       })
     );
   };
+  const items: Data[] = matches.data?.items || [];
+  const matched = items.filter(
+    (item: Data) =>
+      ["verified", "locked"].includes(item.status) ||
+      (item.status === "suggested" && item.identity_match),
+  );
+  // 只对上一部作品时直接去作品页，这一页本身不露面。
+  const target: Data | null =
+    !review &&
+    !matches.loading &&
+    !query &&
+    !items.some((item: Data) => item.status === "review") &&
+    matched.length === 1 &&
+    matched[0].work?.provider === p &&
+    (matched[0].order || "aired") === order
+      ? matched[0]
+      : null;
+  const [browsing, setBrowsing] = useState(review);
   useEffect(() => {
-    const items = matches.data?.items || [];
-    const matched = items.filter(
-      (item: Data) =>
-        ["verified", "locked"].includes(item.status) ||
-        (item.status === "suggested" && item.identity_match),
+    if (!matches.loading && !target) setBrowsing(true);
+  }, [matches.loading, target]);
+  useEffect(() => {
+    if (!target) return;
+    // 作品页要读的东西先要上，再原地换过去。
+    const work = { ...target.work, provider: target.work.provider || p };
+    const paths = workPaths(
+      work.provider,
+      work.kind,
+      String(work.source_id),
+      target.order || order,
+      id,
     );
-    if (
-      !review &&
-      !matches.loading &&
-      !query &&
-      !items.some((item: Data) => item.status === "review") &&
-      matched.length === 1 &&
-      matched[0].work?.provider === p &&
-      (matched[0].order || "aired") === order
-    )
-      location.replace("#" + workPath(matched[0]));
-  }, [matches.data, matches.loading, review, query, p, order]);
+    prefetch(paths.episodes);
+    prefetch(paths.scopes);
+    prefetchArtwork(work);
+    location.replace("#" + workPath(target));
+  }, [target]);
+  if (!browsing) return <DetailPlaceholder />;
   return (
     <>
-      <Back href="/wall">新番海报墙</Back>
+      <Back href="/wall">返回首页</Back>
       <Notice tone="error">{s.error}</Notice>
       {v && (
         <section className="hero">
@@ -463,16 +509,13 @@ function SeasonSourcePage({
   const action = useAction();
   const [remembered, setRemembered] = useState("");
   const [loadTick, setLoadTick] = useState(0);
-  const { data, error, loading } = useLoad(
-    "/works/" +
-      [provider, kind, id].join("/") +
-      "/episodes?" +
-      params({ order, subject_id: subject }),
-    loadTick,
-  );
-  const scopes = useLoad(
-    "/collections/scopes?" + params({ provider, kind, source_id: id, order }),
-  );
+  const paths = workPaths(provider, kind, id, order, subject);
+  const { data, error } = useLoad(paths.episodes, loadTick, true);
+  const scopes = useLoad(paths.scopes, 0, true);
+  // 横幅和 Logo 只看网址里的作品编号，和季集一起开始读，不用等季集回来。
+  const [ref] = useState(() => ({ provider, kind, source_id: id }));
+  const art = useWorkArt(ref);
+  const shown = useReveal(Boolean(data || error), art.ready);
   const work = data?.work;
   const items: Data[] = data?.items || [];
   const seasons = [...new Set<number>(items.map((t) => t.season ?? 0))].sort(
@@ -590,73 +633,55 @@ function SeasonSourcePage({
           .filter(Boolean)
           .join(" · ") || undefined
       : undefined;
-  const titleArt = useTitleArt(
-    work ? { provider, kind, source_id: id } : null,
-    work?.title || "",
-    work?.poster,
+  const facts = [
+    work?.original_title !== work?.title ? work?.original_title : "",
+    work?.year ? String(work.year) : "",
+    kind === "movie" ? "电影" : "剧集",
+    provider.toUpperCase() + " " + id,
+  ].filter(Boolean) as string[];
+  const banner = (
+    <WorkBanner
+      back={
+        <Back href={"/wall" + (back ? "?" + back : "")}>
+          {back ? "返回搜索结果" : "返回首页"}
+        </Back>
+      }
+      work={ref}
+      art={art.art}
+      onArt={art.setArt}
+      shown={shown}
+      title={work?.title || "作品详情"}
+      poster={work?.poster}
+      posterFallback={work?.poster_fallback}
+      facts={work ? facts : []}
+      overview={work?.overview}
+      actions={
+        activeSubjectId ? (
+          <a className="spot-quiet" href={"#/subjects/" + activeSubjectId + "?review=1"}>
+            {subject ? "核对作品匹配" : "对应海报条目"}
+            <Icon name="right" />
+          </a>
+        ) : null
+      }
+    />
   );
+  if (!shown) return <DetailPlaceholder banner={banner} />;
   return (
     <>
-      <Back href={"/wall" + (back ? "?" + back : "")}>
-        {back ? "返回搜索结果" : "返回首页"}
-      </Back>
-      {titleArt.banner}
-      <section className="hero work-hero">
-        <Backdrop src={work?.poster} fallback={work?.poster_fallback} />
-        <div className="cover">
-          {work ? (
-            <Cover
-              src={work.poster}
-              fallback={work.poster_fallback}
-              alt={work.title}
-            />
-          ) : (
-            <div className="nocover" />
-          )}
-        </div>
-        <div className="hero-body">
-          <div className="hero-title">
-            {titleArt.banner ? (
-              <p className="hero-name">{work?.title}</p>
-            ) : (
-              <h1>{work?.title || "作品详情"}</h1>
-            )}
-            {titleArt.button}
-            {activeSubjectId && (
-              <a className="link" href={"#/subjects/" + activeSubjectId + "?review=1"}>
-                {subject ? "核对作品匹配" : "对应海报条目"}
-              </a>
-            )}
-          </div>
-          <div className="hero-meta">
-            {[
-              work?.original_title !== work?.title && work?.original_title,
-              work?.year,
-              kind === "movie" ? "电影" : "剧集",
-              provider.toUpperCase() + " " + id,
-            ]
-              .filter(Boolean)
-              .map((part, i) => (
-                <span key={i}>{part}</span>
-              ))}
-          </div>
-          {work?.overview && <p className="hero-overview">{work.overview}</p>}
-          {activeSubjectId && (
-            <SourceTierControl
-              subjectId={activeSubjectId}
-              initial={activeLibraryState}
-              isMovie={kind === "movie"}
-              scopeLabel={activeScopeLabel}
-              scopeMismatch={subject ? scopeMismatch : false}
-            />
-          )}
-        </div>
+      {banner}
+      <section className="work-setup" aria-label="选季与片源">
+        {activeSubjectId && (
+          <SourceTierControl
+            subjectId={activeSubjectId}
+            initial={activeLibraryState}
+            isMovie={kind === "movie"}
+            scopeLabel={activeScopeLabel}
+            scopeMismatch={subject ? scopeMismatch : false}
+          />
+        )}
         <div className="work-choice">
           <Notice tone={error || action.message ? "error" : "info"}>
-            {error ||
-              action.message ||
-              data?.mapping_notice ||
-              (loading && !data && "正在读取季集…")}
+            {error || action.message || data?.mapping_notice}
           </Notice>
           {work && (
             <>

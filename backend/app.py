@@ -35,7 +35,7 @@ class FrontendFiles(StaticFiles):
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
-    from . import catalog, media, plex, tracking, transfers, upgrade
+    from . import bangumi, catalog, media, plex, tracking, transfers, upgrade
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
@@ -55,6 +55,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
     upgrade_scanner = upgrade.UpgradeScanner(library)
+    bangumi_worker = bangumi.BangumiWorker(library)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -63,9 +64,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             schedule.start()
             rss_poller.start()
             upgrade_scanner.start()
+            bangumi_worker.start()
         try:
             yield
         finally:
+            bangumi_worker.close()
             upgrade_scanner.close()
             rss_poller.close()
             schedule.close()
@@ -88,6 +91,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.catalog_schedule = schedule
     app.state.rss_poller = rss_poller
     app.state.upgrade_scanner = upgrade_scanner
+    app.state.bangumi = bangumi_worker
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -120,6 +124,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(upgrade.router, prefix="/api")
     app.include_router(subtitle_pack_router, prefix="/api")
     app.include_router(plex.router, prefix="/api")
+    app.include_router(bangumi.router, prefix="/api")
     app.include_router(system.router)
     app.include_router(settings.router, prefix="/api")
     app.include_router(collections.router, prefix="/api")

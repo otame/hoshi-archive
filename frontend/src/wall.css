@@ -854,4 +854,29 @@
   -webkit-backdrop-filter: blur(10px) saturate(1.6);
 }
 
+/* Bangumi 收藏：海报左上角，和右上角的片单状态同一套样式；在看用 Bangumi 的粉色。 */
+.wall-posters .bgm-mark {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  font: 600 11px/1.5 var(--font);
+  color: #f4f9ff;
+  background: rgba(18, 28, 48, 0.78);
+  backdrop-filter: blur(10px) saturate(1.6);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 7px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+.wall-posters .bgm-watching {
+  background: rgba(226, 104, 128, 0.9);
+  border-color: rgba(255, 196, 208, 0.5);
+}
+.wall-posters .bgm-wish {
+  background: rgba(46, 112, 200, 0.86);
+  border-color: rgba(150, 200, 255, 0.45);
+}
+
 } /* @layer pages */

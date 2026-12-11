@@ -9,6 +9,7 @@ backports.zstd==1.8.1
 beautifulsoup4==4.15.0
 brotli==1.2.1
 certifi==2026.11.20
+cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 fastapi==0.165.0
@@ -25,11 +26,13 @@ opentelemetry-api==1.45.2
 psutil==7.2.2
 py7zr==1.1.4
 pybcj==1.0.8
+pycparser==3.12
 pycryptodomex==3.24.2
 pydantic==2.14.4
 pydantic_core==2.50.5
 pyppmd==1.3.1
 python-multipart==0.0.34
+pyzipper==0.4.0
 requests==2.34.2
 ruff==0.17.6
 soupsieve==2.10
@@ -38,5 +41,6 @@ starlette==1.10.0
 texttable==1.7.4
 typing-inspection==0.4.5
 typing_extensions==4.16.0
+unrar2-cffi==0.5.0
 urllib3==2.8.0
 uvicorn==0.55.0

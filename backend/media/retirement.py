@@ -11,6 +11,7 @@ from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
 from ..transfers.torrents import TransferError
+from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
 from .core import (
     AUDIO_SUFFIXES,
@@ -26,7 +27,7 @@ from .episode_audio import collectible_audio
 from .library_roots import ensure_root
 from .publish import _path_key, same_content
 from .release_assets import SIDECARS
-from .subtitles import database
+from .subtitles import bundle_key, database
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,11 @@ DISPOSABLE = frozenset(
     ".log .cue .md5 .sfv .sha1 .sha256 .crc .ffp .accurip .m3u .m3u8 .torrent".split()
 )
 DISPOSABLE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+
+
+def archive_part(name):
+    """An archive, or a later volume of a RAR set ("Show.r00")."""
+    return Path(name).suffix.lower() in ARCHIVES or rar.is_volume(name)
 
 
 def disposable(relative):
@@ -89,6 +95,8 @@ def _archive_files(path, identity):
         if path.suffix.lower() == ".7z":
             with SevenZipFile(path) as archive:
                 return tuple(f.filename for f in archive.list() if not f.is_directory)
+        if path.suffix.lower() == ".rar":
+            return rar.files(path)
     except (ArchiveError, OSError, ValueError, zipfile.BadZipFile, EOFError):
         pass
     _flag("尚未读取压缩包清单，已保留下载源：" + path.name)
@@ -104,17 +112,35 @@ def _stored(folder, cid, receipt_id):
     return value
 
 
-def _archive_covered(folder, collection, tid, asset, plan, fonts):
+def _later_volumes(path, members):
+    """Identities of the volumes after a RAR's first one; all must be in this download."""
+    if path.suffix.lower() != ".rar":
+        return {}
+    try:
+        volumes = rar.volume_set(path)[1:]
+    except (MediaError, OSError, ValueError):
+        _flag("RAR 分卷不全或无法读取，已保留下载源：" + path.name)
+    later = {}
+    for volume in volumes:
+        if str(volume) not in members:
+            _flag("RAR 分卷不在同一个下载任务里，已保留下载源：" + path.name)
+        later[str(volume)] = _snapshot(volume)
+    return later
+
+
+def _archive_covered(folder, collection, tid, asset, plan, fonts, later=None):
+    """`later` holds the identities of a RAR's later volumes, read through this one."""
     path = Path(asset["path"])
     signature = _snapshot(path)
-    names = _archive_files(path, tuple(signature))
+    later = later or {}
+    names = _archive_files(path, tuple(map(tuple, [signature, *later.values()])))
     subtitles = []
     for name in names:
         suffix = PurePosixPath(name.replace("\\", "/")).suffix.lower()
         if suffix in SIDECARS:
             subtitles.append(name)
         if (
-            suffix in ARCHIVES
+            archive_part(name)
             or suffix in VIDEO_SUFFIXES
             or (
                 suffix in AUDIO_SUFFIXES
@@ -132,7 +158,7 @@ def _archive_covered(folder, collection, tid, asset, plan, fonts):
         ):
             _flag(f"压缩包 {path.name} 中有无法识别用途的文件：{name}")
     if subtitles:
-        key = "bundle-v2:" + token([str(path), signature, tid])
+        key = bundle_key(path, signature, tid, [Path(v) for v in later])
         status, result = _receipt(folder, collection["id"], key)
         operations = {f["source"] for f in plan["files"] if f["mode"] == "existing"}
         if (
@@ -197,10 +223,16 @@ def _proof(folder, collection, plan, assets, tid, fonts=None, config=None):
                     covered[sound["path"]] = sound["stamp"]
                     destinations.setdefault(sound["path"], []).append(str(dst))
     for asset in assets:
-        if asset["path"] in members and Path(asset["path"]).suffix.lower() in ARCHIVES:
+        if (
+            asset["path"] in members
+            and Path(asset["path"]).suffix.lower() in ARCHIVES
+            and not rar.continues(asset["path"])  # covered with its first volume
+        ):
+            later = _later_volumes(Path(asset["path"]), members)
             covered[asset["path"]] = _archive_covered(
-                folder, collection, tid, asset, plan, fonts
+                folder, collection, tid, asset, plan, fonts, later
             )
+            covered.update(later)
     return {
         "outputs": outputs,
         "covered": covered,
@@ -335,7 +367,9 @@ def _check_member_outputs(proofs, source):
             for name in targets:
                 if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
                     _flag("对应的入库成品已变化，已保留下载源文件")
-        elif Path(source).suffix.lower() in SIDECARS | ARCHIVES | FONT_SUFFIXES:
+        elif Path(source).suffix.lower() in SIDECARS | FONT_SUFFIXES or archive_part(
+            source
+        ):
             _check_outputs([proof])
 
 
@@ -428,7 +462,7 @@ def _manifest(config, row, remote, files, torrents, proofs):
             verified
             or suffix in VIDEO_SUFFIXES
             or suffix in SIDECARS
-            or suffix in ARCHIVES
+            or archive_part(name)
             or suffix in AUDIO_SUFFIXES
             or disposable(name)
         ):
@@ -436,7 +470,7 @@ def _manifest(config, row, remote, files, torrents, proofs):
         if (
             suffix in VIDEO_SUFFIXES
             or suffix in SIDECARS
-            or suffix in ARCHIVES
+            or archive_part(name)
             or (suffix in AUDIO_SUFFIXES and not collectible_audio(name))
         ) and not verified:
             # Identical subtitle editions can be deduplicated by the publisher.

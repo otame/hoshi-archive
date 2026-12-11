@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { api, apiForm, Data, fileForm, Icon, Notice, Pill, useAction } from "./ui";
+import {
+  api,
+  apiForm,
+  ApiError,
+  Data,
+  fileForm,
+  Icon,
+  Notice,
+  Pill,
+  useAction,
+} from "./ui";
 import type {
   IssueDecision,
   PackConfirm,
@@ -20,6 +30,11 @@ const scripts: Record<string, string> = {
   und: "未标注语言",
 };
 type Source = keyof typeof sources;
+/** 服务器要密码才能打开的字幕包：留着发送它的办法（上传的文件也在里面），
+ *  用户只需输入密码再发一次。 */
+type Locked = { label: string; send: Send; wrong: boolean };
+/** 发出一次预览请求；password 为空时不带密码。 */
+type Send = (password: string) => Promise<Data>;
 
 function Online({
   base,
@@ -172,11 +187,8 @@ function Online({
                         )}
                       </small>
                     </div>
-                    <button
-                      disabled={disabled || !pack.supported}
-                      onClick={() => select(pack)}
-                    >
-                      {pack.supported ? "预览匹配" : "RAR 需手动解压"}
+                    <button disabled={disabled} onClick={() => select(pack)}>
+                      预览匹配
                     </button>
                   </div>
                 ))}
@@ -429,6 +441,8 @@ function SeasonPacks({ collection, onChange }: Props) {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [showOnline, setShowOnline] = useState(false);
+  const [locked, setLocked] = useState<Locked | null>(null);
+  const [password, setPassword] = useState("");
   const rows: Data[] = collection.report?.rows || [];
   const wanting = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
@@ -455,17 +469,68 @@ function SeasonPacks({ collection, onChange }: Props) {
     collection.cancelled ||
     collection.state !== "active";
   // 在线字幕包发 JSON，上传的字幕包用 multipart 发原始文件。
-  const read = (send: () => Promise<Data>) =>
+  const read = (label: string, send: Send, typed = "") =>
     action.run(async () => {
       setNotice("正在解包并匹配集数…");
       try {
-        const d = await send();
+        const d = await send(typed);
         setDraft(d);
         setGeneration((g) => g + 1);
+        setLocked(null);
+      } catch (e) {
+        if (
+          e instanceof ApiError &&
+          (e.code === "ARCHIVE_PASSWORD" || e.code === "ARCHIVE_PASSWORD_WRONG")
+        ) {
+          // 留住这次的发送办法（上传的文件不用重选），用户只需输入密码。
+          setLocked({ label, send, wrong: e.code === "ARCHIVE_PASSWORD_WRONG" });
+          return;
+        }
+        setLocked(null);
+        throw e;
       } finally {
+        setPassword("");
         setNotice("");
       }
     });
+  const unlock = locked && (
+    <form
+      className="pack-password"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (password) void read(locked.label, locked.send, password);
+      }}
+    >
+      <p role="alert">
+        {locked.wrong
+          ? "解压密码不正确，请重新输入「" + locked.label + "」的密码"
+          : "「" + locked.label + "」已加密，请输入解压密码"}
+      </p>
+      <div className="pack-search">
+        <input
+          type="password"
+          aria-label="解压密码"
+          autoComplete="off"
+          autoFocus
+          maxLength={127}
+          value={password}
+          disabled={disabled}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <button disabled={disabled || !password}>解压并预览</button>
+        <button
+          type="button"
+          className="quiet"
+          onClick={() => {
+            setLocked(null);
+            setPassword("");
+          }}
+        >
+          取消
+        </button>
+      </div>
+    </form>
+  );
   return (
     <section className="panel season-packs" aria-label="字幕补全">
       <div className="sectionline">
@@ -487,13 +552,19 @@ function SeasonPacks({ collection, onChange }: Props) {
         <div className="switch" role="group" aria-label="字幕来源">
           <button
             aria-pressed={mode === "online"}
-            onClick={() => setMode("online")}
+            onClick={() => {
+              setMode("online");
+              setLocked(null);
+            }}
           >
             在线搜索
           </button>
           <button
             aria-pressed={mode === "upload"}
-            onClick={() => setMode("upload")}
+            onClick={() => {
+              setMode("upload");
+              setLocked(null);
+            }}
           >
             上传字幕包
           </button>
@@ -510,15 +581,17 @@ function SeasonPacks({ collection, onChange }: Props) {
             title={collection.work.title}
             disabled={disabled}
             select={(pack) =>
-              read(() =>
+              read(pack.label, (password) =>
                 api(base + "/preview", "POST", {
                   source: pack.source,
                   post: pack.post,
                   url: pack.url,
+                  ...(password ? { password } : {}),
                 } satisfies PackPreviewJson),
               )
             }
           />
+          {unlock}
           <RemoteEpisodes
             collection={collection}
             base={base}
@@ -527,23 +600,29 @@ function SeasonPacks({ collection, onChange }: Props) {
           />
         </>
       ) : (
-        <label className="pack-upload">
-          <span>选择 ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕</span>
-          <input
-            type="file"
-            accept=".zip,.7z,.srt,.ass,.ssa"
-            disabled={disabled}
-            onChange={(e) => {
-              const f = e.currentTarget.files?.[0];
-              e.currentTarget.value = "";
-              if (f)
-                void read(async () => {
-                  if (f.size > 36 * 1024 * 1024) throw new Error("请选择小于 36 MiB 的文件");
-                  return apiForm(base + "/preview", fileForm(f));
-                });
-            }}
-          />
-        </label>
+        <>
+          <label className="pack-upload">
+            <span>选择 ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕</span>
+            <input
+              type="file"
+              accept=".zip,.7z,.rar,.srt,.ass,.ssa"
+              disabled={disabled}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (f)
+                  void read(f.name, async (password) => {
+                    if (f.size > 36 * 1024 * 1024) throw new Error("请选择小于 36 MiB 的文件");
+                    const form = fileForm(f);
+                    // 解压密码只随这一次请求发出，服务器不保存。
+                    if (password) form.append("password", password);
+                    return apiForm(base + "/preview", form);
+                  });
+              }}
+            />
+          </label>
+          {unlock}
+        </>
       )}
       <Notice tone={action.message ? "error" : "info"}>
         {action.message || notice}

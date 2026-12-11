@@ -19,6 +19,7 @@ from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
 from ..transfers.torrents import TransferError
+from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
 from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
 from .retirement import _check_scope, retired_result, summarize
@@ -28,7 +29,7 @@ from .subtitles import database
 # before its files were gone. The next attempt finishes it from this list.
 JOURNAL = "manual-cleanup"
 CONTROLS = {"pausing", "resuming", "deleting"}
-FONT_ARCHIVES = {".zip", ".7z"}
+FONT_ARCHIVES = {".zip", ".7z", ".rar"}
 UNSETTLED = {"moving", "error", "missingFiles", "unknown"}
 LIMIT = 200
 DONE_MESSAGE = "已手动清理下载源文件"
@@ -284,7 +285,11 @@ def _inspect(library, ids):
             p
             for p in paths
             if Path(p).suffix.lower() in FONT_SUFFIXES
-            or (Path(p).suffix.lower() in FONT_ARCHIVES and _has_fonts(Path(p)))
+            or (
+                Path(p).suffix.lower() in FONT_ARCHIVES
+                and not rar.continues(p)  # read through the first volume
+                and _has_fonts(Path(p))
+            )
         ]
         job["shared"] = 0
         for name, sig in job["records"].items():

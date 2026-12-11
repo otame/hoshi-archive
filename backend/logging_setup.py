@@ -70,6 +70,7 @@ _FALLBACK_SECRET_FIELDS = frozenset(
         "prowlarr_key",
         "opensubtitles_key",
         "opensubtitles_password",
+        "bangumi_token",
     }
 )
 # 不进配置、只在环境变量里的密钥。

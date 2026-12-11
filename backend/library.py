@@ -750,6 +750,7 @@ class Library(BackgroundService):
                 raise Interrupted
             issues.extend(result.get("issues", []))
             self._note_replaced(c, result)
+            self._ask_plex_to_scan(c, config, plan, result)
             if (
                 result.get("published")
                 or result.get("ancillary")
@@ -788,6 +789,44 @@ class Library(BackgroundService):
                 report["source_cleanup"] = cleanup
             done = report["complete"]
         return report, done
+
+    def _ask_plex_to_scan(self, c, config, plan, result):
+        """Hand the work folders this publish wrote to or deleted from to Plex."""
+        try:
+            self._plex_scan_folders(c, config, plan, result)
+        except Exception:  # A hint to Plex must never undo a finished publish.
+            log.exception("未能安排 Plex 扫描")
+
+    def _plex_scan_folders(self, c, config, plan, result):
+        from . import plex
+        from .media.publish import library_root
+
+        written = set(result.get("published") or ()) | set(result.get("ancillary") or ())
+        swapped = set(result.get("swapped") or ())
+        paths = [f["destination"] for f in plan.get("files") or () if f["key"] in written]
+        paths += [
+            s["destination"] for s in plan.get("swaps") or () if s.get("key") in swapped
+        ]
+        for entry in result.get("replaced") or ():
+            paths.extend(entry.get("removed") or ())
+        if not paths:
+            return
+        settings = self.config()
+        roots = {library_root(config, c)}
+        for name in ("tv_root", "movie_root", "tracking_root"):
+            if settings.get(name):
+                roots.add(Path(settings[name]).resolve())
+        folders = set()
+        for raw in paths:
+            path = Path(raw)
+            for root in sorted(roots, key=lambda r: len(r.parts), reverse=True):
+                if path.is_relative_to(root):
+                    rel = path.relative_to(root)
+                    # The work's own folder: the season, its extras and any deleted
+                    # old versions all sit under it.
+                    folders.add(str(root / rel.parts[0]) if len(rel.parts) > 1 else str(root))
+                    break
+        plex.request_scan(self.folder, settings, sorted(folders), self.record_activity)
 
     def refresh(self, cid, token):
         try:

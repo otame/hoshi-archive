@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   api,
+  BANGUMI_LABELS,
   Cover,
   Empty,
   go,
@@ -56,6 +57,17 @@ const sourceTiers: Record<string, string> = {
   unknown: "已入库（未区分片源）",
   none: "未入库",
 };
+// Bangumi 收藏筛选：连了 Bangumi 账号才出现。
+const bangumiFilters: Record<string, string> = {
+  all: "全部",
+  any: "已收藏",
+  watching: "在看",
+  wish: "想看",
+  done: "看过",
+  on_hold: "搁置",
+  dropped: "抛弃",
+  none: "未收藏",
+};
 const defaults = {
   year: yearNow,
   months: quarterMonths(quarterNow),
@@ -67,6 +79,7 @@ const defaults = {
   sort: "date_desc",
   downloaded: "all",
   source_tier: "all",
+  bangumi: "all",
 };
 type Filters = typeof defaults;
 type View = "season" | "airing";
@@ -104,6 +117,7 @@ function clearWallCache(broadcast = false) {
 
 window.addEventListener("plex-library-changed", () => clearWallCache(true));
 window.addEventListener("hoshi:tracking-changed", () => clearWallCache(true));
+window.addEventListener("hoshi:bangumi-changed", () => clearWallCache(true));
 window.addEventListener("storage", (event) => {
   if (event.key === "hoshi:wall-cache-gen") clearWallCache(false);
 });
@@ -364,8 +378,12 @@ export function Wall() {
   // 直达链接从该视图第一页开始，随后把地址栏还原成 #/wall；海报墙已打开时也生效。
   useEffect(() => {
     const follow = () => {
-      const asked = new URLSearchParams(location.hash.split("?")[1] || "").get("view");
+      const search = new URLSearchParams(location.hash.split("?")[1] || "");
+      const asked = search.get("view");
       if (asked !== "airing" && asked !== "season") return;
+      // 首页「Bangumi 在看」片架直达：只看这一类收藏。
+      const mark = search.get("bangumi");
+      if (mark && mark in bangumiFilters) setFilters((f) => ({ ...f, bangumi: mark }));
       setView(asked);
       setPage(1);
       safeSessionRemove("wall-scroll");
@@ -442,6 +460,7 @@ export function Wall() {
             sort: filters.sort,
             downloaded: filters.downloaded,
             source_tier: filters.source_tier,
+            bangumi: filters.bangumi,
             weekday: weekday || "",
             limit: pageSize,
             page,
@@ -625,6 +644,11 @@ export function Wall() {
     narrowed.push([
       sourceTiers[filters.source_tier] || filters.source_tier,
       restore("source_tier"),
+    ]);
+  if (filters.bangumi !== "all")
+    narrowed.push([
+      "Bangumi " + (bangumiFilters[filters.bangumi] || filters.bangumi),
+      restore("bangumi"),
     ]);
   if (filters.score_min || filters.score_max)
     narrowed.push([
@@ -868,6 +892,14 @@ export function Wall() {
                     <span className="format">
                       {types[subject.type ?? ""] || subject.type}
                     </span>
+                    {subject.bangumi && (
+                      <span
+                        className={"bgm-mark bgm-" + subject.bangumi}
+                        title={"Bangumi 收藏：" + BANGUMI_LABELS[subject.bangumi]}
+                      >
+                        {BANGUMI_LABELS[subject.bangumi]}
+                      </span>
+                    )}
                     {(() => {
                       const corner = archiveCornerBadge(subject);
                       if (!corner) return null;
@@ -1172,6 +1204,22 @@ export function Wall() {
               <option value="no" disabled={activeData?.plex?.state !== "ready"}>未下载</option>
             </select>
           </label>
+          {(activeData?.bangumi_linked || filters.bangumi !== "all") && (
+            <label className="wall-field">
+              Bangumi 收藏
+              <select
+                aria-label="Bangumi 收藏"
+                value={filters.bangumi}
+                onChange={(e) => update({ bangumi: e.target.value })}
+              >
+                {Object.entries(bangumiFilters).map(([code, name]) => (
+                  <option key={code} value={code}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {activeData?.plex?.state === "unconfigured" && (
             <a className="plex-configure" href="#/settings?section=plex">连接 Plex 媒体服务器</a>
           )}

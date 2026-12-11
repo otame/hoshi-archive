@@ -15,7 +15,7 @@ from uuid import uuid4
 from ..db import readonly_library
 from ..settings import known_media_roots
 from . import archive as bundled
-from . import fixtures
+from . import fixtures, metadata
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .cover_cache import wall_poster
 
@@ -356,6 +356,9 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
     return done
 
 
+_SUBJECT_TTL = 24 * 3600
+
+
 def subject(root, config, subject_id, *, offline=False):
     """One Bangumi card. ``offline`` only reads local caches and never asks Bangumi."""
     if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
@@ -384,14 +387,24 @@ def subject(root, config, subject_id, *, offline=False):
     local = bundled.subject(subject_id)
     if local is not None:
         return local
+    # 往季番、续作这类不在本地海报墙里的条目：问过 Bangumi 一次就记一天，
+    # 点进一部作品要读好几次条目，不必每次都现场去问。
+    key = ["bangumi:subject-v1", subject_id]
     if offline:
-        raise CatalogError("本地没有该条目", 404)
-    card = to_card(
-        http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
-    )
-    if not card:
-        raise CatalogError("该条目不属于可浏览的动画类型", 404)
-    return card
+        cached = metadata.memo_peek(config, key, _SUBJECT_TTL)
+        if cached is None:
+            raise CatalogError("本地没有该条目", 404)
+        return cached
+
+    def fetch():
+        card = to_card(
+            http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
+        )
+        if not card:
+            raise CatalogError("该条目不属于可浏览的动画类型", 404)
+        return card
+
+    return metadata.memo(config, key, fetch, ttl=_SUBJECT_TTL)
 
 
 _LIFECYCLE_PRIORITY = {
@@ -1550,6 +1563,7 @@ _CARD_FIELDS = (
     "library_source_count",
     "archive_badge",
     "weekday",
+    "bangumi",
 )
 
 
@@ -1593,6 +1607,7 @@ class _WallQuery(NamedTuple):
     sort: str
     downloaded: str
     source_tier: str
+    bangumi: str  # Bangumi 收藏筛选，由 bangumi.mark_cards 校验
 
 
 class _WallSnapshot(NamedTuple):
@@ -1622,6 +1637,7 @@ def _parse_wall_query(
     page,
     downloaded,
     source_tier,
+    bangumi,
 ) -> _WallQuery:
     """Validate and normalise wall filters, reporting the first invalid one in a fixed order."""
     if downloaded not in ("all", "yes", "no"):
@@ -1657,6 +1673,7 @@ def _parse_wall_query(
         sort,
         downloaded,
         source_tier,
+        bangumi,
     )
 
 
@@ -1738,7 +1755,7 @@ def _wall_row_matches(card, query: _WallQuery) -> bool:
 
 
 def _annotate_wall_cards(root, config, cards, query: _WallQuery, activity, library):
-    """Mark Plex and library state, applying the downloaded and source-tier filters after each."""
+    """Mark Plex, library and Bangumi collection state, applying each one's filter after it."""
     from .plex_matches import annotate
 
     plex_status, cards = annotate(root, config, cards, activity)
@@ -1751,6 +1768,9 @@ def _annotate_wall_cards(root, config, cards, query: _WallQuery, activity, libra
         cards = [
             card for card in cards if _matches_source_tier(card, query.source_tier)
         ]
+    from ..bangumi import mark_cards
+
+    cards = mark_cards(root, config, cards, query.bangumi)
     return plex_status, cards
 
 
@@ -1777,6 +1797,7 @@ def _wall_signature(query: _WallQuery, version, plex_status, config, cards) -> s
                 version,
                 query.downloaded,
                 query.source_tier,
+                query.bangumi,
                 plex_status.get("updated")
                 if (query.downloaded != "all" or query.source_tier != "all")
                 else None,
@@ -1784,6 +1805,11 @@ def _wall_signature(query: _WallQuery, version, plex_status, config, cards) -> s
                 if (query.source_tier != "all" and isinstance(config, dict))
                 else None,
                 local_tier_digest,
+                hashlib.sha256(
+                    compact(sorted(c["subject_id"] for c in cards)).encode()
+                ).hexdigest()[:16]
+                if query.bangumi != "all"
+                else None,
             ]
         ).encode()
     ).hexdigest()
@@ -1837,6 +1863,7 @@ def listed(
     page=1,
     downloaded="all",
     source_tier="all",
+    bangumi="all",
     activity=None,
     library=None,
 ):
@@ -1854,6 +1881,7 @@ def listed(
         page=page,
         downloaded=downloaded,
         source_tier=source_tier,
+        bangumi=bangumi,
     )
     ns = namespace(config)
     today = _today(library)
@@ -1893,6 +1921,7 @@ def listed(
         snapshot=snap.version,
         status=snap.status,
         plex=plex_status,
+        bangumi_linked=bool(str(config.get("bangumi_token") or "").strip()),
         updated_at=datetime.fromtimestamp(snap.archive["updated"], UTC).isoformat()
         if snap.archive
         else None,
@@ -2022,6 +2051,7 @@ def airing(
     weekday=None,
     downloaded="all",
     source_tier="all",
+    bangumi="all",
     force=False,
     activity=None,
     library=None,
@@ -2083,6 +2113,9 @@ def airing(
         filtered = [
             card for card in filtered if _matches_source_tier(card, source_tier)
         ]
+    from ..bangumi import mark_cards
+
+    filtered = mark_cards(root, config, filtered, bangumi)
     filtered.sort(key=_sort_key(sort))
     total_pages = (len(filtered) + limit - 1) // limit
     page_number = min(page, max(1, total_pages))
@@ -2098,6 +2131,7 @@ def airing(
         snapshot=None,
         status="ready",
         plex=plex_status,
+        bangumi_linked=bool(str(config.get("bangumi_token") or "").strip()),
         updated_at=datetime.fromtimestamp(fetched, UTC).isoformat(),
         syncing=False,
         message="",

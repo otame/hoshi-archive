@@ -147,6 +147,11 @@
       "AiringPage": {
         "additionalProperties": true,
         "properties": {
+          "bangumi_linked": {
+            "description": "是否已连接 Bangumi 账号",
+            "title": "Bangumi Linked",
+            "type": "boolean"
+          },
           "complete": {
             "title": "Complete",
             "type": "boolean"
@@ -255,6 +260,7 @@
           "total",
           "status",
           "plex",
+          "bangumi_linked",
           "syncing",
           "message",
           "today_weekday"
@@ -422,6 +428,129 @@
           "channels"
         ],
         "title": "AudioMux",
+        "type": "object"
+      },
+      "BangumiAccount": {
+        "additionalProperties": true,
+        "properties": {
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "title": "BangumiAccount",
+        "type": "object"
+      },
+      "BangumiStatus": {
+        "additionalProperties": true,
+        "description": "Bangumi 账号的同步状态（GET /api/bangumi/status、POST /api/bangumi/sync）。\n\n没填个人令牌时 account 为 null，counts 为空。",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BangumiAccount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "configured": {
+            "description": "是否已填写个人令牌",
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "各收藏状态的作品数：wish、done、watching、on_hold、dropped",
+            "title": "Counts",
+            "type": "object"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "matched": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已同步过进度的作品数",
+            "title": "Matched"
+          },
+          "plex": {
+            "description": "是否已连接 Plex",
+            "title": "Plex",
+            "type": "boolean"
+          },
+          "pushed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "上次同步观看进度的时间戳",
+            "title": "Pushed"
+          },
+          "sync_watched": {
+            "description": "是否把 Plex 看过的集同步到 Bangumi",
+            "title": "Sync Watched",
+            "type": "boolean"
+          },
+          "synced": {
+            "description": "上次读取收藏的时间戳，0 表示还没有",
+            "title": "Synced",
+            "type": "number"
+          },
+          "syncing": {
+            "title": "Syncing",
+            "type": "boolean"
+          },
+          "token_page": {
+            "description": "申请个人令牌的页面",
+            "title": "Token Page",
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "token_page",
+          "sync_watched",
+          "plex",
+          "syncing",
+          "account",
+          "counts",
+          "synced",
+          "error"
+        ],
+        "title": "BangumiStatus",
         "type": "object"
       },
       "CatalogRefreshStatus": {
@@ -1270,7 +1399,7 @@
                 "type": "null"
               }
             ],
-            "description": "plex、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录",
+            "description": "plex、bangumi、proxy、qb、u2、prowlarr、nyaa、dmhy、mikan、tmdb、tvdb，或 download_root、tv_root、movie_root、tracking_root、font_root 目录",
             "title": "Service"
           }
         },
@@ -3453,6 +3582,30 @@
         "additionalProperties": false,
         "description": "要修改的设置项，只发改动的键。密钥类字段读取时不返回，留空不发即保持原值。\n\n未知或只读的键（mode、ffprobe）返回 422。",
         "properties": {
+          "bangumi_sync_watched": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "把 Plex 里看过的集同步到 Bangumi",
+            "title": "Bangumi Sync Watched"
+          },
+          "bangumi_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bangumi 个人令牌",
+            "title": "Bangumi Token"
+          },
           "default_provider": {
             "anyOf": [
               {
@@ -3580,6 +3733,18 @@
               }
             ],
             "title": "Path Mappings"
+          },
+          "plex_scan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "入库后通知 Plex 扫描对应文件夹",
+            "title": "Plex Scan"
           },
           "plex_section_tiers": {
             "anyOf": [
@@ -3981,6 +4146,10 @@
         "additionalProperties": true,
         "description": "当前设置。密钥类字段不返回，只在 configured 里说明是否已填写。",
         "properties": {
+          "bangumi_sync_watched": {
+            "title": "Bangumi Sync Watched",
+            "type": "boolean"
+          },
           "configured": {
             "additionalProperties": {
               "type": "boolean"
@@ -4051,6 +4220,10 @@
             },
             "title": "Path Mappings",
             "type": "array"
+          },
+          "plex_scan": {
+            "title": "Plex Scan",
+            "type": "boolean"
           },
           "plex_section_tiers": {
             "additionalProperties": {
@@ -4197,6 +4370,7 @@
           "plex_section_tiers",
           "plex_tracking_root",
           "plex_web_url",
+          "plex_scan",
           "proxy_mode",
           "proxy_services",
           "prowlarr_url",
@@ -4219,6 +4393,7 @@
           "upgrade_web",
           "upgrade_bd",
           "upgrade_groups",
+          "bangumi_sync_watched",
           "ffprobe",
           "configured",
           "supported_release_groups",
@@ -6606,6 +6781,25 @@
               }
             ]
           },
+          "bangumi": {
+            "anyOf": [
+              {
+                "enum": [
+                  "wish",
+                  "done",
+                  "watching",
+                  "on_hold",
+                  "dropped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已连接 Bangumi 账号时，这部作品的收藏状态",
+            "title": "Bangumi"
+          },
           "date": {
             "anyOf": [
               {
@@ -6871,6 +7065,11 @@
       "WallPage": {
         "additionalProperties": true,
         "properties": {
+          "bangumi_linked": {
+            "description": "是否已连接 Bangumi 账号",
+            "title": "Bangumi Linked",
+            "type": "boolean"
+          },
           "complete": {
             "title": "Complete",
             "type": "boolean"
@@ -6982,6 +7181,7 @@
           "total",
           "status",
           "plex",
+          "bangumi_linked",
           "syncing",
           "message"
         ],
@@ -7741,6 +7941,62 @@
           }
         },
         "summary": "Login Wallpapers"
+      }
+    },
+    "/api/bangumi/status": {
+      "get": {
+        "operationId": "current_api_bangumi_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BangumiStatus"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Current"
+      }
+    },
+    "/api/bangumi/sync": {
+      "post": {
+        "operationId": "sync_now_api_bangumi_sync_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BangumiStatus"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Sync Now"
       }
     },
     "/api/catalog-refresh": {
@@ -8776,7 +9032,7 @@
         "summary": "Current Preview"
       },
       "post": {
-        "description": "整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。",
+        "description": "整季字幕预览：上传字幕包（multipart 的 file 字段），或 JSON 指定在线字幕包。\n\n加密的字幕包另带 password：multipart 放在表单的 password 字段，JSON 放在请求体里。",
         "operationId": "preview_api_collections__cid__subtitle_packs_preview_post",
         "parameters": [
           {
@@ -8794,7 +9050,7 @@
             "application/json": {
               "schema": {
                 "additionalProperties": true,
-                "description": "整季字幕预览：source 为 vcb、nekomoe 时下载在线字幕包，demo 用演示字幕包。\n\n上传字幕包请用 multipart/form-data（file 字段）；source=upload 加 filename、\ncontent_base64 的 JSON 上传已弃用，只为兼容旧页面保留。",
+                "description": "整季字幕预览：source 为 vcb、nekomoe 时下载在线字幕包，demo 用演示字幕包。\n\n上传 ZIP、7z、RAR 字幕包请用 multipart/form-data（file 字段，加密时另带 password\n字段）；source=upload 加 filename、content_base64 的 JSON 上传已弃用，只为兼容旧页面保留。",
                 "properties": {
                   "content_base64": {
                     "anyOf": [
@@ -8819,6 +9075,18 @@
                     ],
                     "description": "已弃用：上传的文件名",
                     "title": "Filename"
+                  },
+                  "password": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "解压密码：字幕包加密时填写，最多 127 个字符，只用于这次请求，不保存",
+                    "title": "Password"
                   },
                   "post": {
                     "default": "",
@@ -8865,7 +9133,12 @@
                 "properties": {
                   "file": {
                     "contentMediaType": "application/octet-stream",
-                    "description": "ZIP、7z 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB",
+                    "description": "ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕，不超过 36 MiB",
+                    "type": "string"
+                  },
+                  "password": {
+                    "description": "解压密码：字幕包加密时填写，只用于这次请求，不保存",
+                    "maxLength": 127,
                     "type": "string"
                   }
                 },
@@ -9402,6 +9675,16 @@
               "title": "Source Tier",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "bangumi",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "title": "Bangumi",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -9578,6 +9861,16 @@
             "schema": {
               "default": "all",
               "title": "Source Tier",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bangumi",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "title": "Bangumi",
               "type": "string"
             }
           }

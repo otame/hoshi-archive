@@ -37,6 +37,8 @@ LABELS = {
     "subtitle_error": "字幕处理失败",
     "plex_sync": "Plex 媒体库同步",
     "plex_error": "Plex 同步失败",
+    "plex_scan": "通知 Plex 扫描",
+    "plex_scan_error": "Plex 扫描请求失败",
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
     "catalog_sync": "海报墙更新",
@@ -49,6 +51,9 @@ LABELS = {
     "tracking_completed": "追番完结停订",
     "tracking_error": "订阅拉取异常",
     "upgrade_hit": "洗版命中新版本",
+    "bangumi_sync": "Bangumi 收藏同步",
+    "bangumi_watch": "Bangumi 标记看过",
+    "bangumi_error": "Bangumi 同步失败",
 }
 
 # 日志页按类别配色和筛选；没列出的动作归入「系统」
@@ -56,6 +61,7 @@ CATEGORIES = {
     "tracking": {
         "tracking_created", "tracking_updated", "tracking_deleted", "tracking_hit",
         "tracking_v2", "tracking_completed", "tracking_error",
+        "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
         "created", "cancelled", "paused", "active", "deleted",
@@ -67,7 +73,8 @@ CATEGORIES = {
     },
     "library": {
         "progress", "cleanup", "source_cleanup", "map",
-        "plex_sync", "plex_error", "source_override", "replaced",
+        "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
+        "source_override", "replaced",
     },
 }
 
@@ -141,9 +148,11 @@ def event(row):
             "issue",
             "worker_error",
             "plex_error",
+            "plex_scan_error",
             "catalog_error",
             "subtitle_error",
             "tracking_error",
+            "bangumi_error",
         },
     }
 

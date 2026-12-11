@@ -4,6 +4,7 @@ import CatalogRefresh from "./CatalogRefresh";
 import { IconName } from "./icons";
 import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
 import PlexStatus from "./PlexStatus";
+import BangumiStatus from "./BangumiStatus";
 import AccountSettings from "./AccountSettings";
 import NamingSettings from "./NamingSettings";
 import { usePollTick } from "./polling";
@@ -32,6 +33,7 @@ const SECTIONS: {
 }[] = [
   { key: "connections", name: "连接", about: "元数据源、下载器、索引器与字幕服务", icon: "link" },
   { key: "media", name: "媒体服务器", about: "连接 Plex 以同步片库与已入库标记", icon: "play" },
+  { key: "bangumi", name: "Bangumi 账号", about: "海报墙标出收藏，Plex 看完的集回写为看过", icon: "eye" },
   { key: "proxy", name: "网络代理", about: "为外部元数据与站点请求配置代理", icon: "globe" },
   { key: "tracking", name: "新番追更", about: "Mikan 镜像、全局排除、追番分类与受限 v2 洗集开关", icon: "rss" },
   { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向，以及自动洗版", icon: "settings" },
@@ -296,11 +298,14 @@ function SettingsForm({
   const [tab, setTab] = useState(() =>
     location.hash.endsWith("?section=plex")
       ? "媒体服务器"
+      : location.hash.endsWith("?section=bangumi")
+        ? "Bangumi 账号"
       : location.hash.endsWith("?section=tracking")
         ? "新番追更"
         : "连接",
   );
   const [plexRevision, refreshPlex] = useState(0);
+  const [bangumiRevision, refreshBangumi] = useState(0);
   const [result, setResult] = useState("");
   const action = useAction();
   const dirty = Object.keys(draft).length > 0;
@@ -451,10 +456,12 @@ function SettingsForm({
     const relevant = new Set([
       ...(service === "plex"
         ? ["plex_url", "plex_token"]
+        : service === "bangumi"
+          ? ["bangumi_token"]
         : service === "mikan"
           ? ["mikan_base_url"]
           : targetFields),
-      ...(["tmdb", "tvdb", "nyaa", "dmhy", "mikan", "proxy"].includes(service)
+      ...(["tmdb", "tvdb", "nyaa", "dmhy", "mikan", "proxy", "bangumi"].includes(service)
         ? proxyKeys
         : []),
     ]);
@@ -550,6 +557,10 @@ function SettingsForm({
         refreshPlex((n) => n + 1);
       }
     }
+    if (Object.keys(patch).some((k) => k.startsWith("bangumi_"))) {
+      window.dispatchEvent(new Event("hoshi:bangumi-changed"));
+      refreshBangumi((n) => n + 1);
+    }
     stopTest();
     setSaved(newValues);
     setRevealed({});
@@ -631,6 +642,20 @@ function SettingsForm({
                 {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
                 {field({name: "plex_tracking_root", label: "Plex 侧追番目录（可选）", hint: "远端 Plex 看到的追番路径（如 /media/tracking），同机部署可留空"})}
                 {field({name: "plex_web_url", label: "Plex 网页地址（可选）", hint: "留空走 app.plex.tv；或填浏览器能打开的服务器地址"})}
+                <div className="settings-field settings-field-check">
+                  <label className="settings-check-row" htmlFor="setting-plex_scan">
+                    <input
+                      id="setting-plex_scan"
+                      type="checkbox"
+                      checked={boolValue("plex_scan")}
+                      onChange={(e) => edit("plex_scan", e.target.checked)}
+                    />
+                    <span>
+                      <strong>入库后通知 Plex 扫描</strong>
+                      <small>整理好一集后，请 Plex 只扫描这部作品的文件夹，几十秒内变成「Plex 就绪」。Plex 看到的路径对不上时改为扫描整个媒体库。需要服务器管理员的访问令牌。</small>
+                    </span>
+                  </label>
+                </div>
               </div>
               {test("plex", "Plex 连接")}
               <PlexStatus
@@ -641,6 +666,59 @@ function SettingsForm({
                 sectionTiers={(value("plex_section_tiers") as Record<string, string>) || {}}
                 onChangeSectionTiers={editSectionTiers}
               />
+            </section>
+          )}
+          {tab === "Bangumi 账号" && (
+            <section className="panel settings-panel">
+              <header className="settings-head">
+                <div>
+                  <h2>Bangumi 账号</h2>
+                  <small>
+                    海报墙和首页标出你在 Bangumi 上「在看」「想看」「看过」的动画；可选把 Plex 里看完的集标为看过。
+                  </small>
+                </div>
+                <Pill tone={saved.configured?.bangumi_token ? "ok" : "muted"}>
+                  {saved.configured?.bangumi_token ? "已连接" : "未配置"}
+                </Pill>
+              </header>
+              <div className="settings-fields">
+                {field({
+                  name: "bangumi_token",
+                  label: "Bangumi 个人令牌",
+                  secret: true,
+                  hint: "登录 Bangumi 后在个人令牌页面生成",
+                })}
+                <div className="settings-field">
+                  <span className="settings-field-label" aria-hidden="true" />
+                  <div className="settings-entry">
+                    <p className="muted settings-inline-hint">
+                      在{" "}
+                      <a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">
+                        Bangumi 个人令牌页面
+                      </a>{" "}
+                      创建令牌后粘贴到这里。令牌只保存在本机，设置页不会回显。
+                    </p>
+                  </div>
+                </div>
+                <div className="settings-field settings-field-check">
+                  <label className="settings-check-row" htmlFor="setting-bangumi_sync_watched">
+                    <input
+                      id="setting-bangumi_sync_watched"
+                      type="checkbox"
+                      checked={boolValue("bangumi_sync_watched")}
+                      onChange={(e) => edit("bangumi_sync_watched", e.target.checked)}
+                    />
+                    <span>
+                      <strong>Plex 看完一集，在 Bangumi 标为看过</strong>
+                      <small>
+                        只处理你在 Bangumi 上「在看」「想看」「搁置」的条目，只会标看过、不会取消；想看或搁置的条目会先改成在看，全部看完时整部标为看过。会出现在你的 Bangumi 时间线上。
+                      </small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+              {test("bangumi", "Bangumi 连接")}
+              <BangumiStatus revision={bangumiRevision} dirty={dirty} disabled={action.busy} />
             </section>
           )}
           {tab === "网络代理" && (

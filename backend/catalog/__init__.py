@@ -235,6 +235,7 @@ def catalog(
     refresh: bool = False,
     downloaded: str = "all",
     source_tier: str = "all",
+    bangumi: str = "all",
 ):
     root, config = _state(request)
     today = date.today()
@@ -259,6 +260,7 @@ def catalog(
         force=refresh,
         downloaded=downloaded,
         source_tier=source_tier,
+        bangumi=bangumi,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
@@ -279,6 +281,7 @@ def airing(
     refresh: bool = False,
     downloaded: str = "all",
     source_tier: str = "all",
+    bangumi: str = "all",
 ):
     root, config = _state(request)
     return _call(
@@ -296,6 +299,7 @@ def airing(
         weekday=weekday,
         downloaded=downloaded,
         source_tier=source_tier,
+        bangumi=bangumi,
         force=refresh,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
