@@ -4,12 +4,12 @@ import base64
 import logging
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import NamedTuple
 
 from fastapi import HTTPException
 
 from ..background import BackgroundService
+from ..clock import local_time
 from ..library import dump
 from ..media.ledger import classify_release_source, library_versions
 from ..settings import mask_feed_url
@@ -31,7 +31,7 @@ def next_poll_interval(air_weekday: int | None, now_epoch: float) -> float:
     """Return 15m within ±12h of the airing weekday (in local timezone), else 2h."""
     if air_weekday is None or not (0 <= int(air_weekday) <= 6):
         return float(AIR_DAY_INTERVAL)
-    dt = datetime.fromtimestamp(float(now_epoch)).astimezone()
+    dt = local_time(now_epoch)
     sec_in_week = (
         dt.weekday() * 86400 + dt.hour * 3600 + dt.minute * 60 + dt.second
     )

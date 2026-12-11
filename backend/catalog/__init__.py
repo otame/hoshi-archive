@@ -1,5 +1,4 @@
 import logging
-from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -7,6 +6,7 @@ from fastapi import Path as FastAPIPath
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from ..clock import local_today
 from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
@@ -238,7 +238,7 @@ def catalog(
     bangumi: str = "all",
 ):
     root, config = _state(request)
-    today = date.today()
+    today = local_today(getattr(getattr(request.app.state, "library", None), "clock", None))
     if months is None and year is None:
         start = ((today.month - 1) // 3) * 3 + 1
         months = ",".join(str(m) for m in range(start, start + 3))

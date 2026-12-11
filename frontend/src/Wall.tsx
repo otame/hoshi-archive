@@ -84,7 +84,9 @@ const defaults = {
 type Filters = typeof defaults;
 type View = "season" | "airing";
 const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-const todayWeekday = ((new Date().getDay() + 6) % 7) + 1;
+// 「今天」以服务器为准（它所在的时区，演示模式下还会随可调时钟走），和追番页一致；
+// 第一页回来之前先用浏览器的星期顶上。
+const browserWeekday = () => ((new Date().getDay() + 6) % 7) + 1;
 
 // #/wall?view=airing 是从追番页等入口直达“当季在播”的链接。
 function initialView(): View {
@@ -525,6 +527,10 @@ export function Wall() {
   const activeData = data ?? (!error && query ? settled ?? undefined : undefined);
   const paging = !data && !error && Boolean(activeData);
   const totalPages = (activeData?.complete ? activeData.total_pages : 0) ?? 0;
+  // 只有「当季在播」的 AiringPage 带这个字段，季度视图的 WallPage 没有。
+  const servedWeekday =
+    activeData && "today_weekday" in activeData ? activeData.today_weekday : undefined;
+  const todayWeekday = typeof servedWeekday === "number" ? servedWeekday : browserWeekday();
   useEffect(() => {
     safeSessionSet("wall-v3-filter", JSON.stringify(filters));
     safeSessionSet("wall-v3-page", String(page));

@@ -1,7 +1,15 @@
-"""Injectable clock abstraction for scheduling, retention, and deterministic tests."""
+"""Injectable clock abstraction for scheduling, retention, and deterministic tests.
+
+Timestamps are stored in UTC, but every calendar question the app answers for people
+("today", the broadcast weekday, this season) uses the host's local timezone: the
+machine's own setting, or the ``TZ`` environment variable inside Docker. Ask
+``local_time`` / ``local_today`` instead of calling ``date.today()`` or turning an
+epoch into a UTC date, so the wall, the tracking schedule and the RSS poller agree on
+what day it is.
+"""
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 
 class SystemClock:
@@ -75,3 +83,16 @@ class AdjustableClock:
 
 
 SYSTEM_CLOCK = SystemClock()
+
+
+def local_time(epoch: float) -> datetime:
+    """The moment ``epoch`` as an aware datetime in the host's local timezone."""
+    return datetime.fromtimestamp(float(epoch)).astimezone()
+
+
+def local_today(clock=None) -> date:
+    """Today's date in the host's local timezone, as seen by ``clock`` (default: system).
+
+    Pass the library's clock so demo mode's adjustable clock moves "today" too.
+    """
+    return local_time((clock or SYSTEM_CLOCK).now()).date()

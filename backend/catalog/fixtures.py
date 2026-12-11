@@ -8,6 +8,7 @@ are never issued to a live service, are what the tests run on: ``ANIMEBD_DEMO_PA
 import os
 from datetime import date, timedelta
 
+from ..clock import local_today
 from . import showcase
 from .common import fold
 
@@ -220,7 +221,7 @@ def cards(year):
             episode_count=6,
         )
 
-    current = date.today().year
+    current = local_today().year
     if year in (2026, current):
         start = 3101 if year == 2026 else year * 100
         out = [
@@ -346,7 +347,7 @@ def years():
     """Every year the demo wall has something in."""
     if _real():
         return showcase.years()
-    return sorted({2001, 2023, 2025, 2026, date.today().year})
+    return sorted({2001, 2023, 2025, 2026, local_today().year})
 
 
 def subject(subject_id):
@@ -368,8 +369,8 @@ def fixture_map(subject):
     if _real():
         return showcase.targets_of(subject["subject_id"])
     ident = subject["subject_id"]
-    first_parts = {3101, 3303, date.today().year * 100}
-    second_parts = {3102, 3304, date.today().year * 100 + 1}
+    first_parts = {3101, 3303, local_today().year * 100}
+    second_parts = {3102, 3304, local_today().year * 100 + 1}
     if ident in first_parts | second_parts:
         start = 1 if ident in first_parts else 7
         return [

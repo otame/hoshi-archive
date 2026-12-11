@@ -4,11 +4,12 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date
 
 from fastapi import HTTPException
 
 from .. import catalog, selection
+from ..clock import local_time
 from ..library import dump
 from ..media.ledger import active_versions, library_versions, tier_rank
 from ..settings import (
@@ -808,7 +809,7 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
 
 def _has_upcoming_air_date(targets: list[dict], published_keys: set[str], now_epoch: float) -> bool:
     """Return True if any unpublished target has a known air_date within/after now - 7d (hiatus guard)."""
-    cutoff = datetime.fromtimestamp(now_epoch - GRACE_PERIOD_SECONDS).astimezone().date()
+    cutoff = local_time(now_epoch - GRACE_PERIOD_SECONDS).date()
     for t in targets or []:
         if not isinstance(t, dict):
             continue
@@ -991,7 +992,7 @@ def _is_active_tracking(c: dict | None, sub: dict | None) -> bool:
 def dashboard(library) -> dict:
     """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary."""
     now = library.clock.now()
-    today_weekday = datetime.fromtimestamp(now).astimezone().weekday()
+    today_weekday = local_time(now).weekday()
     col_rows = library.store.all(
         "SELECT * FROM collections WHERE state<>'deleted' ORDER BY updated DESC"
     )

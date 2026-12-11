@@ -82,7 +82,7 @@ docker compose up --build -d
 
 ## 接入自己的媒体环境
 
-1. **切换到真实模式**：复制 [`.env.example`](.env.example) 为 `.env`，把 `ANIMEBD_MODE` 改为 `live`。`ANIMEBD_DATA_VOLUME` 指向同时包含下载目录和媒体库的数据目录，`ANIMEBD_STATE_VOLUME` 指向应用自己的持久目录，然后重新 `docker compose up -d`。演示模式和真实模式使用各自独立的数据库。
+1. **切换到真实模式**：复制 [`.env.example`](.env.example) 为 `.env`，把 `ANIMEBD_MODE` 改为 `live`。`ANIMEBD_DATA_VOLUME` 指向同时包含下载目录和媒体库的数据目录，`ANIMEBD_STATE_VOLUME` 指向应用自己的持久目录，然后重新 `docker compose up -d`。演示模式和真实模式使用各自独立的数据库。顺便把 `TZ` 设成你所在的时区，例如 `TZ=Asia/Shanghai`：海报墙和追番里的「今天」、放送星期和追更轮询都按这个时区算；不设时容器按 UTC 算，东八区凌晨 0 点到 8 点会当成前一天。
 2. **连接服务**：在「设置 → 连接」中填写：
    - TMDB v3 API Key 或 v4 Read Access Token，或者 TVDB v4 API Key（订阅型 key 另需 PIN）。
    - qBittorrent 的 WebUI 地址和 API Key。API Key 在 qBittorrent 5.2 及以上版本的「选项 → WebUI」中生成。
@@ -170,7 +170,7 @@ docker compose exec archive python -m backend.backup /state/backups/2026-12-10
 
 订阅规则可以设置包含和排除正则、分辨率、限定字幕组、起始集数和集号偏移。检测到分割放送时会建议偏移量。默认跳过合集、多集包、小数集和总集篇。保存前点「试匹配预览」，可以用订阅源里现有的条目回放一遍规则，看哪些集会下载、哪些被跳过以及原因，不会真的下载。
 
-- **轮询**：放送日前后 12 小时内每 15 分钟检查一次，其他时间每 2 小时一次。「订阅」页可以「立即拉取全部」。
+- **轮询**：放送日前后 12 小时内每 15 分钟检查一次，其他时间每 2 小时一次。放送日按 `TZ` 设定的时区计算。「订阅」页可以「立即拉取全部」。
 - **集号**：能识别 `[09(57)]`、`[10v2(22)]`、`【11（23）】` 这类括号里附带总集数的写法，按季内集号入库。顺序颠倒或混着范围的标题会标记为「未识别集号」，不会下载。
 - **只追 WEB**：标明是 BD 或原盘的发布不会进入追更，已经有 BD 的集也不会被 WEB 覆盖。
 - **v2 修订**：默认关闭。在「设置 → 新番追更」打开全局开关，并在订阅里勾选允许后，同字幕组、同为 WEB、扩展名也相同的 v2、v3 修订版会原子替换旧集。
