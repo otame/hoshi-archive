@@ -21,7 +21,7 @@ import Releases from "./Releases";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
-import { isDone, ReadyMeter } from "./readiness";
+import { ReadyMeter } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CollectionBase,
@@ -95,19 +95,6 @@ function lacksSubtitles(c: CollectionBase): number {
   return stages.subtitle || 0;
 }
 
-export function isActiveTracking(c: CollectionBase): boolean {
-  if (c.cancelled || c.state !== "active" || c.lifecycle !== "tracking") {
-    return false;
-  }
-  if (c.subscription) {
-    return (
-      Boolean(c.subscription.enabled) &&
-      (c.subscription.status === "active" || c.subscription.status === "error")
-    );
-  }
-  return true;
-}
-
 function downloadStatus(c: CollectionBase) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
@@ -122,12 +109,6 @@ function downloadStatus(c: CollectionBase) {
     const total = c.progress?.total || 0;
     return total > 0 && pub >= total ? "已完结 · 全集已入库" : "已完结";
   }
-  if (c.report?.complete) {
-    if (c.report.source_cleanup?.status === "completed") return "已归档，源文件已清理";
-    if (c.report.source_cleanup?.status === "pending") return "已归档，待清理源文件";
-    if (c.report.source_cleanup?.status === "protected") return "已归档（保留源文件）";
-    return "已归档";
-  }
   if (c.lifecycle === "tracking") {
     if (
       c.subscription &&
@@ -140,11 +121,17 @@ function downloadStatus(c: CollectionBase) {
     const total = c.progress?.total || 0;
     return `追更中 ${pub}/${total}`;
   }
+  if (c.report?.complete) {
+    if (c.report.source_cleanup?.status === "completed") return "已归档，源文件已清理";
+    if (c.report.source_cleanup?.status === "pending") return "已归档，待清理源文件";
+    if (c.report.source_cleanup?.status === "protected") return "已归档（保留源文件）";
+    return "已归档";
+  }
   const p = c.download_progress;
   if (!p?.count) return "等待选择片源";
   if (awaitsPreview(c)) return "待核对入库";
   if (c.failure || c.report?.issues?.length) return "待处理";
-  if (p.fraction === 1) return "下载完成";
+  if (p.fraction === 1) return r?.stages?.organizing ? "整理中" : "下载完成";
   if (p.statuses.includes("downloading")) return "下载中";
   if (p.statuses.includes("checking")) return "校验中";
   if (p.statuses.includes("paused_remote")) return "下载器已暂停";
@@ -152,38 +139,28 @@ function downloadStatus(c: CollectionBase) {
   return "等待下载";
 }
 
-type Group = "tracking" | "aired" | "attention" | "archived" | "active";
-export function groupOf(c: CollectionBase): Group {
-  if (lacksSubtitles(c)) return "attention";
-  if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
-    return "archived";
+function statusTone(c: CollectionBase): Tone | "muted" {
+  const controlFailed = controlNames[c.state] && c.failure;
+  if ((c.cancelled || controlNames[c.state]) && !controlFailed) {
+    return "muted";
   }
-  if (controlNames[c.state] && c.failure) return "attention";
-  if (controlNames[c.state] || c.cancelled) return "active";
+  if (lacksSubtitles(c)) return "warn";
+  if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
+    return "ok";
+  }
   if (
     c.failure ||
     c.report?.issues?.length ||
     awaitsPreview(c) ||
+    c.subscription?.last_error ||
     (c.kind !== "tracking" && !c.download_progress?.count)
   )
-    return "attention";
-  if (c.lifecycle === "aired") return "aired";
-  if (isActiveTracking(c)) return "tracking";
-  return "active";
+    return "warn";
+  return "info";
 }
 
 function StatusPill({ collection: c }: { collection: CollectionBase }) {
-  const controlFailed = Boolean(controlNames[c.state] && c.failure);
-  const idle = !controlFailed && (c.cancelled || controlNames[c.state]);
-  const group = groupOf(c);
-  const tone: Tone | "muted" = idle
-    ? "muted"
-    : group === "archived"
-      ? "ok"
-      : group === "attention" || Boolean(c.subscription?.last_error)
-        ? "warn"
-        : "info";
-  return <Pill tone={tone}>{downloadStatus(c)}</Pill>;
+  return <Pill tone={statusTone(c)}>{downloadStatus(c)}</Pill>;
 }
 
 function sourceTierOf(c: CollectionBase): SourceTier | null {
@@ -495,7 +472,6 @@ function DownloadActions({
           onClose={() => setConfirmCleanup(false)}
           onDone={(text, tone) => {
             setConfirmCleanup(false);
-            // 清理后卡片可能换到页面的另一组里重新渲染，结果交给页面来说。
             if (notify) notify(text, tone);
             else setCleaned({ text, tone });
             changed();
@@ -538,8 +514,7 @@ function matchesSourceFilter(c: CollectionBase, key: SourceFilter): boolean {
   return tier === "unknown" || tier === null;
 }
 
-/** 一部作品的卡片；「订阅」和「片库」两页共用。 */
-export function CollectionCard({
+function CollectionCard({
   collection: c,
   changed,
   removed,
@@ -607,7 +582,6 @@ export function CollectionCard({
   );
 }
 
-// 片库：已经整理好、可以在 Plex 里看的作品。还在路上的都在「订阅」。
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
@@ -622,9 +596,7 @@ export function Collections() {
   const [confirmBatch, setConfirmBatch] = useState(false);
   const poll = usePollTick(3500);
   const { data, error } = useLoad<CollectionList>("/collections", tick + poll);
-  const everything = data?.items || [];
-  const all = everything.filter(isDone);
-  const pending = everything.length - all.length;
+  const all = data?.items || [];
   // 观看状态只有连上 Plex 才有。
   const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
@@ -665,14 +637,7 @@ export function Collections() {
   }
   return (
     <>
-      <Frame title="片库" tag={all.length ? `${all.length} 部已就绪` : undefined} />
-      {pending > 0 && (
-        <a className="library-pending" href="#/tracking">
-          <Icon name="download" size={15} />
-          另有 {pending} 部还在进行中
-          <Icon name="right" size={14} />
-        </a>
-      )}
+      <Frame title="片库" tag={all.length ? `${all.length} 部作品` : undefined} />
       {all.length > 0 && (
         <div className="collections-filters">
           {watchKnown && (
@@ -733,14 +698,9 @@ export function Collections() {
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
       {data && !all.length && (
         <Empty>
-          {pending > 0
-            ? "还没有整理好的作品。下载、字幕和入库都完成后，它们会出现在这里。"
-            : "片库还是空的。在首页挑一部作品，订阅追更或下载 BD，整理好之后会出现在这里。"}
-          <button
-            className="primary"
-            onClick={() => go(pending > 0 ? "/tracking" : "/wall")}
-          >
-            {pending > 0 ? "查看订阅" : "去首页挑片"}
+          片库还是空的。在首页挑一部作品，订阅追更或下载 BD 后就能在这里查看进度。
+          <button className="primary" onClick={() => go("/wall")}>
+            去首页挑片
           </button>
         </Empty>
       )}
@@ -772,6 +732,10 @@ export function Collections() {
                 : undefined
             }
             changed={() => T((v) => v + 1)}
+            notify={(text, tone) => {
+              setReceipt(text);
+              setReceiptTone(tone);
+            }}
             removed={(message) => {
               setReceipt(message);
               setReceiptTone("ok");
@@ -1299,25 +1263,11 @@ export function Collection({ id }: { id: string }) {
     : null;
   const art = useWorkArt(artRef);
   const shown = useReveal(Boolean(c), art.ready);
-  // 导航跟着这部作品所在的那一页亮：整理好的在片库，其余在订阅。
-  const shelf = c ? (isDone(c) ? "collections" : "tracking") : "";
-  useEffect(() => {
-    if (shelf) window.dispatchEvent(new CustomEvent("hoshi:shelf", { detail: shelf }));
-  }, [shelf]);
   if (!c && error) return <Notice tone="error">{error}</Notice>;
-  // 返回的去处要等片单读到才知道，空壳里先不放，和标题一起亮出来。
   if (!c) return <DetailPlaceholder back={null} />;
   const banner = (
     <WorkBanner
-      back={
-        shown ? (
-          isDone(c) ? (
-            <Back href="/collections">片库</Back>
-          ) : (
-            <Back href="/tracking">订阅</Back>
-          )
-        ) : null
-      }
+      back={shown ? <Back href="/collections">片库</Back> : null}
       work={artRef}
       art={art.art}
       onArt={art.setArt}
@@ -1385,13 +1335,7 @@ export function Collection({ id }: { id: string }) {
             <DownloadActions
               collection={c}
               changed={change}
-              removed={(message) =>
-                go(
-                  (isDone(c) ? "/collections" : "/tracking") +
-                    "?notice=" +
-                    encodeURIComponent(message),
-                )
-              }
+              removed={(message) => go("/collections?notice=" + encodeURIComponent(message))}
             />
           </div>
         </div>

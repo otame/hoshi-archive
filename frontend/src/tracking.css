@@ -300,14 +300,11 @@
   }
 }
 
-/* ---- 订阅：等你处理 / 下载与整理中 ---- */
+/* ---- 待处理的订阅 ---- */
 .progress-section {
   margin-bottom: 26px;
 }
 .progress-section > .sectionline {
-  margin-bottom: 12px;
-}
-.progress-section .tracking-decision-list {
   margin-bottom: 12px;
 }
 .tracking-stages {

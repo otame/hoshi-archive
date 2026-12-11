@@ -920,28 +920,6 @@ html[data-theme="dark"] .selection-bar {
   background: color-mix(in srgb, var(--ink) 46%, transparent);
   box-shadow: none;
 }
-.library-pending {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0 0 14px;
-  padding: 7px 12px 7px 11px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--body);
-  text-decoration: none;
-  background: var(--raised);
-  border-radius: 999px;
-  transition: background 0.16s ease, color 0.16s ease;
-}
-.library-pending:hover {
-  color: var(--ink);
-  background: var(--press);
-}
-.library-pending .icon:last-child {
-  color: var(--muted);
-}
-
 /* ---- 自动洗版状态条 ---- */
 .upgrade-strip {
   display: flex;

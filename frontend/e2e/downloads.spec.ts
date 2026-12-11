@@ -27,12 +27,11 @@ test("进行中的片单显示字节进度且支持暂停、继续和确认删�
       })
     ).ok(),
   ).toBeTruthy();
-  // 还没整理好的片单在「订阅」，不在片库。
-  await page.goto("/#/tracking");
+  await page.goto("/#/collections");
   await expect(
     page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("link", { name: "订阅" }),
+      .getByRole("link", { name: "片库" }),
   ).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("button", { name: /新建收藏/ })).toHaveCount(0);
   const card = page

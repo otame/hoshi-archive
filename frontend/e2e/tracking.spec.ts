@@ -76,6 +76,13 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     await expect(following).toContainText("等更新");
     await expect(page.getByRole("region", { name: "最近订阅" })).toContainText("已就绪");
 
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
+    const shelved = page.locator(".download-card").filter({
+      has: page.locator('a[href="#/collections/' + cid + '"]'),
+    });
+    await expect(shelved).toContainText("追更中");
+    await expect(shelved).toContainText("等更新");
+
     // Demo 推送 FIN 末集并推进时钟 8 天触发自动完结停订
     expect(
       (
@@ -94,6 +101,7 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
         { timeout: 30000 },
       )
       .toBe(6);
+    await expect(shelved).toContainText("追更中 6/6");
 
     const clockRes = await (
       await request.post("/api/demo/tracking/advance", {
@@ -102,7 +110,7 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     ).json();
     expect(clockRes.completion?.completed).toBe(true);
 
-    // 完结并全部入库后，它离开「订阅」，出现在片库里
+    // 完结后，片库原卡片自动更新，追更周历移除这部作品。
     await expect
       .poll(
         async () => {
@@ -112,13 +120,6 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
         { timeout: 30000 },
       )
       .toBe(true);
-    await page
-      .getByRole("navigation", { name: "主导航" })
-      .getByRole("link", { name: "片库" })
-      .click();
-    const shelved = page
-      .locator(".download-card")
-      .filter({ has: page.locator('a[href="#/collections/' + cid + '"]') });
     await expect(shelved).toBeVisible();
     await expect(shelved).toContainText("已完结");
     await page.goto("/#/tracking");
