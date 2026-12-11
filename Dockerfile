@@ -13,7 +13,19 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ANIMEBD_STATE=/state ANIMEBD_ME
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt constraints.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
+# unrar2-cffi（解 RAR 字幕包）在 PyPI 上只有 x86_64 的 Linux 轮子，arm64 镜像要从源码编译它。
+# 编译器只在非 amd64 上、只在这一步装，装完依赖就删掉，最终镜像里不留。
+ARG TARGETARCH
+RUN set -eux; \
+    if [ "$TARGETARCH" != "amd64" ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends build-essential; \
+    fi; \
+    pip install --no-cache-dir -r requirements.txt -c constraints.txt; \
+    if [ "$TARGETARCH" != "amd64" ]; then \
+      apt-get purge -y --auto-remove build-essential; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY backend/ backend/
 RUN if [ "$(head -c 15 backend/catalog/data/bangumi.sqlite3)" != "SQLite format 3" ]; then \
       echo "backend/catalog/data/bangumi.sqlite3 不是 SQLite 文件（多半是 Git LFS 指针）：请安装 git-lfs 后运行 git lfs pull" >&2; exit 1; fi
