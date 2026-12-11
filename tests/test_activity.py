@@ -99,3 +99,84 @@ def test_identical_worker_reports_do_not_repeat_activity():
     assert [r[0] for r in recorded] == ["transfer", "issue", "progress"]
     log_changes(log, None, "test", report, report)
     assert len(recorded) == 3
+
+
+def _attention(client):
+    return [
+        (r["label"], r["attention"])
+        for r in client.get("/api/activity", params={"limit": 100}).json()["items"]
+    ]
+
+
+def test_global_errors_stop_needing_attention_after_a_later_success(tmp_path):
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    with TestClient(app) as client:
+        lib.record_activity("plex_error", "连不上 Plex")
+        lib.record_activity("plex_scan_error", "扫描请求失败")
+        lib.record_activity("catalog_error", "海报墙更新失败")
+        lib.record_activity("bangumi_error", "Bangumi 授权过期")
+        assert all(flag for _, flag in _attention(client)[:4])
+
+        lib.record_activity("plex_sync", "已从 Plex 同步")
+        lib.record_activity("bangumi_sync", "已同步 Bangumi 收藏")
+        flags = dict(_attention(client))
+        assert flags["Plex 同步失败"] is False
+        assert flags["Bangumi 同步失败"] is False
+        # 扫描和海报墙还没有成功过，仍待处理
+        assert flags["Plex 扫描请求失败"] is True
+        assert flags["海报墙更新失败"] is True
+
+        # 恢复之后又出错，新的这条仍待处理，旧的那条不算
+        lib.record_activity("plex_error", "又连不上了")
+        plex = [flag for label, flag in _attention(client) if label == "Plex 同步失败"]
+        assert plex == [True, False]
+
+
+def test_collection_errors_follow_the_collection_current_state(tmp_path):
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    with TestClient(app) as client:
+        cid = client.post(
+            "/api/collections",
+            json={
+                "work_ref": {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
+                "keys": ["movie"],
+            },
+        ).json()["id"]
+        with lib.store.tx() as run:
+            run(
+                "UPDATE collections SET failure=?, report=? WHERE id=?",
+                ("TransferError", '{"issues":[{"code":"NO_SPACE"}]}', cid),
+            )
+            run(
+                """INSERT INTO subscriptions(id,collection_id,status,last_error,created,updated)
+                   VALUES('sub',?,'error','RSS 超时','t','t')""",
+                (cid,),
+            )
+        for action in ("worker_error", "issue", "tracking_error", "subtitle_error"):
+            lib.record_activity(action, "出错了", cid)
+        assert dict(_attention(client)) == {
+            "处理失败": True,
+            "片单待处理": True,
+            "订阅拉取异常": True,
+            "字幕处理失败": True,
+            "创建片单": False,
+        }
+
+        with lib.store.tx() as run:
+            run("UPDATE collections SET failure=NULL, report='{}' WHERE id=?", (cid,))
+            run("UPDATE subscriptions SET status='active', last_error='' WHERE id='sub'")
+        lib.record_activity("subtitle_preview", "已生成整季字幕预览", cid)
+        flags = dict(_attention(client))
+        assert not any(
+            flags[label] for label in ("处理失败", "片单待处理", "订阅拉取异常", "字幕处理失败")
+        )
+
+        # 片单删掉以后，它以前的问题也不再待处理
+        with lib.store.tx() as run:
+            run("UPDATE collections SET failure='TransferError' WHERE id=?", (cid,))
+        lib.record_activity("worker_error", "又出错了", cid)
+        assert dict(_attention(client))["处理失败"] is True
+        client.delete("/api/collections/" + cid).raise_for_status()
+        assert not any(flag for _, flag in _attention(client))
