@@ -14,7 +14,7 @@ import sqlite3
 from uuid import uuid4
 
 from . import archive as bundled
-from . import fixtures
+from . import fixtures, metadata
 from ..settings import known_media_roots
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .cover_cache import wall_poster
@@ -356,6 +356,9 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
     return done
 
 
+_SUBJECT_TTL = 24 * 3600
+
+
 def subject(root, config, subject_id, *, offline=False):
     """One Bangumi card. ``offline`` only reads local caches and never asks Bangumi."""
     if not isinstance(subject_id, int) or not 1 <= subject_id <= 999_999_999_999:
@@ -384,14 +387,24 @@ def subject(root, config, subject_id, *, offline=False):
     local = bundled.subject(subject_id)
     if local is not None:
         return local
+    # 往季番、续作这类不在本地海报墙里的条目：问过 Bangumi 一次就记一天，
+    # 点进一部作品要读好几次条目，不必每次都现场去问。
+    key = ["bangumi:subject-v1", subject_id]
     if offline:
-        raise CatalogError("本地没有该条目", 404)
-    card = to_card(
-        http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
-    )
-    if not card:
-        raise CatalogError("该条目不属于可浏览的动画类型", 404)
-    return card
+        cached = metadata.memo_peek(config, key, _SUBJECT_TTL)
+        if cached is None:
+            raise CatalogError("本地没有该条目", 404)
+        return cached
+
+    def fetch():
+        card = to_card(
+            http_json(f"https://api.bgm.tv/v0/subjects/{subject_id}", config=config)
+        )
+        if not card:
+            raise CatalogError("该条目不属于可浏览的动画类型", 404)
+        return card
+
+    return metadata.memo(config, key, fetch, ttl=_SUBJECT_TTL)
 
 
 _LIFECYCLE_PRIORITY = {

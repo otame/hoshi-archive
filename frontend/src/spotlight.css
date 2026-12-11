@@ -753,84 +753,99 @@ main.workspace-content:has(> .spotlight) {
   }
 }
 
-/* ── 详情页：主视觉横幅 + 标题 Logo ── */
-.title-banner {
+/* ── 作品页主视觉：和首页精选同一种通栏画法，矮一些，下面紧接着选季与片源 ── */
+main.workspace-content:has(> .work-spotlight) {
+  padding-top: 0;
+}
+.work-spotlight {
+  --spot-h: clamp(420px, 60vh, 660px);
   position: relative;
-  /* 盖在详情页取色背景之上 */
+  /* 盖在下面片单头图的取色背景之上 */
   z-index: 1;
   isolation: isolate;
-  height: clamp(220px, 38vh, 440px);
-  margin: 8px 0 24px;
+  width: 100vw;
+  height: var(--spot-h);
+  margin-left: calc(50% - 50vw);
   overflow: hidden;
   color: #fff;
   background: rgb(var(--spot-night));
-  border-radius: 20px;
-  box-shadow: var(--card-shadow);
-  animation: title-banner-in 0.7s ease both;
 }
-/* 只有 Logo、没有横幅：收成一条矮一些的色带 */
-.title-banner.is-plain {
-  height: clamp(170px, 24vh, 250px);
+.work-spot-stage {
+  position: absolute;
+  inset: 0;
 }
-@keyframes title-banner-in {
+/* 图到了才从夜色里淡出来；画过的图一开始就带着 is-loaded，不再淡入一遍。 */
+.work-spot-stage img {
+  opacity: 0;
+  transition: opacity 0.7s ease;
+}
+.work-spot-stage img.is-loaded {
+  opacity: 1;
+}
+.work-spotlight .spot-wide {
+  object-position: 70% 30%;
+}
+.work-spotlight .spot-body {
+  bottom: clamp(36px, 7vh, 72px);
+  width: min(620px, 50vw);
+  gap: 12px;
+}
+.work-spotlight h1.spot-title {
+  max-width: 100%;
+  font-size: clamp(32px, 4vw, 58px);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.work-spotlight h1.spot-title.has-logo {
+  line-height: 0;
+}
+.work-spotlight .spot-title img {
+  max-height: clamp(84px, 17vh, 168px);
+}
+.work-spotlight .spot-overview {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.work-spotlight .spot-actions {
+  margin-top: 4px;
+}
+.work-spotlight .spot-quiet {
+  height: 38px;
+  padding: 0 10px 0 16px;
+  font-size: 14px;
+}
+/* 返回：压在画面左上，顶栏下面 */
+.work-spotlight button.back {
+  position: absolute;
+  z-index: 3;
+  top: 76px;
+  left: calc(var(--spot-edge) - 8px);
+  margin: 0;
+  color: rgba(255, 255, 255, 0.82);
+}
+.work-spotlight button.back:hover:not(:disabled) {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+}
+/* 还在读：只在左下角留一句淡淡的提示，过半秒才出现 */
+.work-spot-wait {
+  position: absolute;
+  z-index: 2;
+  left: var(--spot-edge);
+  bottom: clamp(36px, 7vh, 72px);
+  margin: 0;
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 14px;
+  animation: work-wait-in 0.4s ease both;
+}
+@keyframes work-wait-in {
   from {
     opacity: 0;
   }
 }
-.title-banner-art,
-.title-banner-scrim {
-  position: absolute;
-  inset: 0;
-}
-.title-banner .spot-wide {
-  object-position: 70% 30%;
-}
-.title-banner-scrim {
-  background:
-    linear-gradient(
-      90deg,
-      rgba(var(--spot-night), 0.8) 0,
-      rgba(var(--spot-night), 0.44) 30%,
-      rgba(var(--spot-night), 0) 62%
-    ),
-    linear-gradient(0deg, rgba(var(--spot-night), 0.6) 0, rgba(var(--spot-night), 0) 48%);
-}
-.title-banner h1.title-banner-name {
-  position: absolute;
-  bottom: clamp(20px, 3.2vw, 38px);
-  left: clamp(20px, 3vw, 40px);
-  max-width: min(540px, 64%);
-  margin: 0;
-  color: #fff;
-  background: none;
-  font-size: clamp(30px, 3.6vw, 52px);
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.015em;
-  text-shadow: 0 2px 26px rgba(0, 0, 0, 0.42);
-  text-wrap: balance;
-  -webkit-text-fill-color: currentColor;
-}
-.title-banner h1.title-banner-name.has-logo {
-  line-height: 0;
-}
-.title-banner-name img {
-  display: block;
-  width: auto;
-  height: auto;
-  max-width: min(400px, 100%);
-  max-height: clamp(84px, 17vh, 160px);
-  object-fit: contain;
-  object-position: left bottom;
-  filter: drop-shadow(0 5px 22px rgba(0, 0, 0, 0.5));
-}
-.hero .hero-name {
-  margin: 0;
-  color: var(--ink);
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+.work-spotlight :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
 }
 button.title-style-btn {
   display: inline-flex;
@@ -842,11 +857,11 @@ button.title-style-btn {
   color: var(--body);
   font-size: 13px;
 }
-.title-banner button.title-style-btn {
+.work-spotlight button.title-style-btn {
   position: absolute;
-  z-index: 2;
-  right: 14px;
-  bottom: 14px;
+  z-index: 3;
+  right: var(--spot-edge);
+  bottom: clamp(36px, 7vh, 72px);
   color: #fff;
   background: rgba(255, 255, 255, 0.17);
   backdrop-filter: blur(20px) saturate(1.5);
@@ -856,16 +871,83 @@ button.title-style-btn {
     opacity 0.2s,
     background-color 0.2s;
 }
-.title-banner:hover button.title-style-btn,
-.title-banner button.title-style-btn:focus-visible {
+.work-spotlight:hover button.title-style-btn,
+.work-spotlight button.title-style-btn:focus-visible {
   opacity: 1;
 }
-.title-banner button.title-style-btn:hover:not(:disabled) {
+.work-spotlight button.title-style-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.28);
 }
 @media (hover: none) {
-  .title-banner button.title-style-btn {
+  .work-spotlight button.title-style-btn {
     opacity: 1;
+  }
+}
+@media (min-width: 761px) {
+  .workspace-shell:has(.work-spotlight):not(:has(.topbar.is-raised)) .brand-name b {
+    color: #fff;
+  }
+  .workspace-shell:has(.work-spotlight):not(:has(.topbar.is-raised)) .brand-name small {
+    color: rgba(255, 255, 255, 0.6);
+  }
+}
+@media (max-width: 760px) {
+  .work-spotlight {
+    --spot-h: clamp(400px, 64svh, 560px);
+  }
+  .work-spotlight button.back {
+    top: 10px;
+  }
+  .work-spotlight .spot-body {
+    right: var(--spot-edge);
+    bottom: 28px;
+    width: auto;
+    gap: 9px;
+  }
+  .work-spotlight h1.spot-title {
+    font-size: 30px;
+  }
+  .work-spotlight .spot-title img {
+    max-width: 68vw;
+    max-height: 96px;
+  }
+  .work-spotlight .spot-overview {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  /* 首页在手机上收起次要按钮；作品页的「核对作品匹配」仍要留着 */
+  .work-spotlight .spot-quiet {
+    display: inline-flex;
+    height: 34px;
+  }
+  .work-spot-wait {
+    bottom: 28px;
+  }
+  /* 手机上主视觉在顶栏下面，「标题样式」挪到右上角，和返回同一行 */
+  .work-spotlight button.title-style-btn {
+    top: 10px;
+    right: var(--spot-edge);
+    bottom: auto;
+  }
+}
+
+/* 主视觉下面：片源标注和选季，读好之前先占住大致的高度 */
+.work-setup {
+  display: grid;
+  gap: 12px;
+  margin-top: 24px;
+  animation: work-setup-in 0.5s ease both;
+}
+.work-spotlight + .hero {
+  margin-top: 16px;
+}
+.work-setup.is-waiting {
+  min-height: 112px;
+  animation: none;
+}
+@keyframes work-setup-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -1043,14 +1125,6 @@ dialog.art-dialog::backdrop {
   color: var(--accent);
 }
 @media (max-width: 760px) {
-  .title-banner {
-    height: clamp(190px, 30svh, 280px);
-    margin: 4px 0 16px;
-    border-radius: 16px;
-  }
-  .title-banner h1.title-banner-name {
-    max-width: 78%;
-  }
   .art-custom {
     flex-wrap: wrap;
   }
