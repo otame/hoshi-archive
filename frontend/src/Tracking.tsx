@@ -12,8 +12,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
-import { CollectionCard, groupOf, isActiveTracking } from "./collections";
-import { isDone, readyCount, stageSummary, watchText } from "./readiness";
+import { readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CollectionList,
@@ -21,11 +20,7 @@ import type {
   TrackingCard,
   TrackingDashboard,
 } from "./api/types";
-import "./collections.css";
 import "./tracking.css";
-
-// 订阅：所有还没整理好的作品都在这里，不管是每周追更还是整季下载。
-// 从上到下是「等你处理 → 下载与整理中 → 本周追更」，整理好的会去片库。
 
 function formatShortTime(epoch: number) {
   if (!epoch) return "尚未拉取";
@@ -94,10 +89,7 @@ const arrivalStages: Record<string, [Tone | "muted", string]> = {
 export default function Tracking() {
   const [tick, setTick] = useState(0);
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
-  const [receipt, setReceipt] = useState(
-    () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
-  );
-  const [receiptTone, setReceiptTone] = useState<"ok" | "warn" | "error" | "info">("ok");
+  const [receipt, setReceipt] = useState("");
   const action = useAction();
   const refresh = () => setTick((n) => n + 1);
 
@@ -112,15 +104,6 @@ export default function Tracking() {
   const arrivals = data?.recent_arrivals || [];
   const decisions = data?.decisions_needed || [];
 
-  const open = collections.filter((c) => !isDone(c));
-  const attention = open.filter((c) => groupOf(c) === "attention");
-  // 正常追更的番排在下面的周历里；其余还没整理好的是下载与整理中。
-  const working = open.filter(
-    (c) => groupOf(c) !== "attention" && !isActiveTracking(c),
-  );
-  const done = collections.length - open.length;
-  const waiting = decisions.length + attention.length;
-
   const visibleDays =
     selectedDay === "all"
       ? schedule
@@ -128,26 +111,13 @@ export default function Tracking() {
   const totalActive =
     schedule.reduce((sum, d) => sum + (d.items?.length || 0), 0) +
     unscheduled.length;
-  const ready = Boolean(data && library.data);
-  const idle = ready && !open.length && !totalActive && !decisions.length;
-  const cardProps = {
-    changed: refresh,
-    removed: (message: string) => {
-      setReceiptTone("ok");
-      setReceipt(message);
-      refresh();
-    },
-    notify: (text: string, tone: "ok" | "warn" | "error" | "info") => {
-      setReceiptTone(tone);
-      setReceipt(text);
-    },
-  };
+  const idle = data && !totalActive && !arrivals.length && !decisions.length;
 
   return (
     <div className="tracking-page">
       <Frame
         title="订阅"
-        tag={ready && !idle ? `${open.length} 部还没就绪` : undefined}
+        tag={totalActive ? `${totalActive} 部追更中` : undefined}
       >
         {totalActive > 0 && (
           <div className="inline">
@@ -172,24 +142,22 @@ export default function Tracking() {
       </Frame>
 
       <Notice
-        tone={error || library.error || action.message ? "error" : receipt ? receiptTone : "info"}
+        tone={error || library.error || action.message ? "error" : receipt ? "ok" : "info"}
       >
         {error ||
           library.error ||
           action.message ||
           receipt ||
-          (loading && !data && "正在读取进行中的任务…")}
+          (loading && !data && "正在读取订阅…")}
       </Notice>
 
       {idle && (
         <Empty>
-          {done > 0
-            ? `没有进行中的任务，${done} 部作品已经在片库里。去首页再挑一部？`
-            : "还没有开始收任何作品。在首页挑一部，订阅追更或下载 BD，进度会显示在这里。"}
-          <button className="primary" onClick={() => go("/wall")}>
-            去首页挑片
+          还没有正在追更的新番。
+          <button className="primary" onClick={() => go("/wall?view=airing")}>
+            浏览当季在播新番
           </button>
-          {done > 0 && (
+          {collections.length > 0 && (
             <button type="button" onClick={() => go("/collections")}>
               打开片库
             </button>
@@ -197,58 +165,34 @@ export default function Tracking() {
         </Empty>
       )}
 
-      {waiting > 0 && (
+      {decisions.length > 0 && (
         <section className="progress-section" aria-label="等你处理">
           <div className="sectionline">
             <div>
               <h2>等你处理</h2>
-              <p className="muted">这些作品停在了需要你决定的地方，处理后会继续往下走。</p>
+              <p className="muted">这些订阅需要检查追更规则。</p>
             </div>
-            <Pill tone="warn">{waiting} 项</Pill>
+            <Pill tone="warn">{decisions.length} 项</Pill>
           </div>
-          {decisions.length > 0 && (
-            <div className="tracking-decision-list">
-              {decisions.map((item) => (
-                <a
-                  key={item.id}
-                  className="tracking-decision-row"
-                  href={"#/collections/" + item.collection_id}
-                >
-                  <div className="cover">
-                    <Cover src={item.poster} alt="" />
-                  </div>
-                  <div className="tracking-decision-copy">
-                    <strong>{item.title}</strong>
-                    <p>{item.summary}</p>
-                  </div>
-                  <span className="tracking-decision-cta">
-                    {item.action_label || "前往处理"}
-                    <Icon name="right" size={14} />
-                  </span>
-                </a>
-              ))}
-            </div>
-          )}
-          <div className="download-list">
-            {attention.map((c) => (
-              <CollectionCard key={c.id} collection={c} {...cardProps} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {working.length > 0 && (
-        <section className="progress-section" aria-label="下载与整理中">
-          <div className="sectionline">
-            <div>
-              <h2>下载与整理中</h2>
-              <p className="muted">下载、配字幕、放进媒体库，全部完成后进入片库。</p>
-            </div>
-            <Pill tone="info">{working.length} 部</Pill>
-          </div>
-          <div className="download-list">
-            {working.map((c) => (
-              <CollectionCard key={c.id} collection={c} {...cardProps} />
+          <div className="tracking-decision-list">
+            {decisions.map((item) => (
+              <a
+                key={item.id}
+                className="tracking-decision-row"
+                href={"#/collections/" + item.collection_id}
+              >
+                <div className="cover">
+                  <Cover src={item.poster} alt="" />
+                </div>
+                <div className="tracking-decision-copy">
+                  <strong>{item.title}</strong>
+                  <p>{item.summary}</p>
+                </div>
+                <span className="tracking-decision-cta">
+                  {item.action_label || "前往处理"}
+                  <Icon name="right" size={14} />
+                </span>
+              </a>
             ))}
           </div>
         </section>

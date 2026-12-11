@@ -32,10 +32,6 @@ function stageName(stage: Stage, c: Data): string {
   }
 }
 
-export function isDone(c: Data): boolean {
-  return Boolean(c.readiness?.done);
-}
-
 export function episodeLabel(key: string): string {
   return key === "movie" ? "电影" : key;
 }

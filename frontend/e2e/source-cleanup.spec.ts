@@ -47,8 +47,7 @@ test("进行中的片单可以预览并清理下载源文件", async ({ page, re
     "bdrip",
   );
   try {
-    // 入库前预览把文件留在了下载目录里，这张片单还在「订阅」。
-    await page.goto("/#/tracking");
+    await page.goto("/#/collections");
     const row = card(page, id);
     await expect(row.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute(
       "value",
@@ -65,7 +64,6 @@ test("进行中的片单可以预览并清理下载源文件", async ({ page, re
 
     await row.getByRole("button", { name: "清理源文件", exact: true }).click();
     await confirm.getByRole("button", { name: "确认清理", exact: true }).click();
-    // 清理后这张片单不再等着核对入库，会换到另一组；结果由页面顶上的提示说明。
     await expect(
       page.getByRole("status").filter({ hasText: /已清理 \d+ 个下载源文件/ }),
     ).toBeVisible();
@@ -82,7 +80,7 @@ async function ready(request: APIRequestContext, id: string) {
 }
 
 test("片库里多选几张片单后一起清理源文件", async ({ page, request }) => {
-  // 两部电影都直接入库（不开入库前预览），整理好后进入片库。
+  // 两部电影均自动入库，随后一起清理下载源。
   const first = await orderWithDownload(request, movie, ["movie"], { strict_simplified: true }, "web");
   const second = await orderWithDownload(
     request,
@@ -190,18 +188,13 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
       },
     });
   });
-  // 还在下载的在「订阅」，能暂停，但没有可清理的源文件。
-  await page.goto("/#/tracking");
+  await page.goto("/#/collections");
   const busy = card(page, "busy");
   await expect(busy.getByRole("button", { name: "暂停", exact: true })).toBeVisible();
   await expect(busy.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
   await expect(busy.getByRole("group", { name: "已就绪 0/1" })).toContainText("下载中");
-  await expect(card(page, "done")).toHaveCount(0);
-
-  await page.goto("/#/collections");
   const done = card(page, "done");
   const clean = card(page, "clean");
-  await expect(card(page, "busy")).toHaveCount(0);
   // 「多选清理」和筛选条在同一行，靠右，上下对齐，不再一高一低。
   // 两者在同一帧里量：页面入场时整页还在上滑，分两次量会差几个像素。
   await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
@@ -217,6 +210,7 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await expect(clean.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "多选清理", exact: true }).click();
+  await expect(busy.getByRole("checkbox")).toBeDisabled();
   await expect(clean.getByRole("checkbox")).toBeDisabled();
   const bar = page.getByRole("region", { name: "多选清理" });
   await bar.getByRole("button", { name: "全选" }).click();

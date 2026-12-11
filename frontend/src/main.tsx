@@ -235,30 +235,15 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     loading: settingsLoading,
   } = useLoad<SettingsView>("/settings", settingsTick);
   const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll);
-  // 作品详情页自己知道它属于「订阅」还是「片库」。
-  const [shelf, setShelf] = useState("");
-  useEffect(() => {
-    const heard = (event: Event) => setShelf((event as CustomEvent).detail || "");
-    window.addEventListener("hoshi:shelf", heard);
-    return () => window.removeEventListener("hoshi:shelf", heard);
-  }, []);
-  useEffect(() => setShelf(""), [path]);
   // 外壳画出来以后，趁空闲把分包页面先下好，在慢速 NAS 上切页面也不用等。
   useEffect(() => preloadWhenIdle([...lazyRoutes.values()].map((r) => r.preload)), []);
-  const badgeCount = (k: string): number =>
-    // 要人处理的事都在「订阅」；片库里只有已经整理好的。
-    k === "tracking"
-      ? Number(navBadges?.tracking_decisions || 0) +
-        Number(navBadges?.collections_issues || 0)
-      : 0;
+  const badgeCounts: Record<string, number> = {
+    tracking: navBadges?.tracking_decisions || 0,
+    collections: navBadges?.collections_issues || 0,
+  };
   const scrolled = useScrolled();
   const preferred = settings?.default_provider || "tmdb";
-  const active =
-    !tab || ["subjects", "work", "search"].includes(tab)
-      ? "wall"
-      : tab === "collections" && id && shelf
-        ? shelf
-        : tab;
+  const active = !tab || ["subjects", "work", "search"].includes(tab) ? "wall" : tab;
   const home = !tab || tab === "wall" || tab === "search";
   const query = home && new URLSearchParams(search).has("q") ? search : "";
   const validWork = Boolean(parts[2] && parts[3] && parts[4]);
@@ -283,7 +268,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
         </a>
         <nav aria-label="主导航">
           {navItems.map(({ route: k, label, icon }) => {
-            const count = badgeCount(k);
+            const count = badgeCounts[k] || 0;
             return (
               <a
                 key={k}

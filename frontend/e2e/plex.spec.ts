@@ -160,10 +160,9 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     await page.goto("/#/collections/" + cid);
     await expect(summary).toContainText("已看 2 集 · 下一集 S01E09 已就绪");
     await expect(toPlex).toHaveAttribute("href", open("1"));
-    // 列表里的卡片也写着同样的进度。文件都入库的片单在片库（等 Plex 扫描只是标注），
-    // 还缺字幕的留在订阅页——演示片源是否缺一集字幕取决于媒体库里已有的文件。
+    // 片库卡片显示与详情相同的就绪和观看进度。
     const filed = (await (await request.get(path)).json()).readiness.done;
-    await page.goto(filed ? "/#/collections" : "/#/tracking");
+    await page.goto("/#/collections");
     const card = page
       .locator(".download-card")
       .filter({ has: page.locator('a[href="#/collections/' + cid + '"]') });

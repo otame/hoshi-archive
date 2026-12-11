@@ -621,7 +621,7 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("片库只列已就绪的片单：按观看进度和片源交叉筛选，其余留在订阅页", async ({
+test("片库在同一列表展示追更、下载、整理和已就绪作品，支持查找和交叉筛选", async ({
   page,
 }) => {
   const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
@@ -677,8 +677,10 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
           mkCol("c2", "潮汐 WEB 追更", {
             kind: "tracking",
             lifecycle: "tracking",
-            source_tier: "web",
+            source_tier: null,
             report: { complete: false, rows: [], issues: [] },
+            progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+            download_progress: { count: 0, known: 0, fraction: null, statuses: [] },
             subscription: { enabled: true, status: "active", subgroup: "喵萌", last_error: "" },
             readiness: readiness(false, null, "waiting"),
           }),
@@ -688,6 +690,7 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
             lifecycle: "collecting",
             source_tier: null,
             report: { complete: false, source_tier: "bd", rows: [], issues: [] },
+            download_progress: { count: 1, known: 1, completed_bytes: 33, total_bytes: 100, fraction: 0.33, statuses: ["downloading"] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
             readiness: readiness(false, null, "downloading"),
           }),
@@ -700,6 +703,13 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
             subscription: { enabled: false, status: "paused", subgroup: "喵萌", last_error: "" },
             readiness: readiness(false, null, "waiting"),
           }),
+          mkCol("c7", "等待整理的整季", {
+            lifecycle: "collecting",
+            source_tier: null,
+            report: { complete: false, rows: [], issues: [] },
+            progress: { total: 12, downloaded: 12, subtitled: 0, published: 0, waived: 0 },
+            readiness: readiness(false, null, "organizing"),
+          }),
         ],
       },
     });
@@ -709,20 +719,26 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
   const watchGroup = page.getByRole("group", { name: "按观看进度筛选" });
   const sourceGroup = page.getByRole("group", { name: "按片源筛选" });
 
-  // 六张片单里三张整理好了；另外三张只留一个去「订阅」的入口
-  await expect(page.locator(".download-card")).toHaveCount(3);
-  await expect(page.getByRole("link", { name: "另有 3 部还在进行中" })).toHaveAttribute(
-    "href",
-    "#/tracking",
-  );
-  await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("3");
+  const list = page.locator(".download-list");
+  await expect(list).toHaveCount(1);
+  await expect(list.locator(":scope > .download-card")).toHaveCount(7);
+  await expect(page.getByText("7 部作品", { exact: true })).toBeVisible();
+  const tracking = list.locator(".download-card", { hasText: "潮汐 WEB 追更" });
+  await expect(tracking).toContainText("追更中 0/12");
+  await expect(tracking).toContainText("等更新 12 集");
+  const downloading = list.locator(".download-card", { hasText: "显式空片源未入库" });
+  await expect(downloading.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute("value", "33");
+  await expect(downloading.locator(".source-badge")).toHaveCount(0);
+  await expect(list.locator(".download-card", { hasText: "等待整理的整季" })).toContainText("整理中 12 集");
+  await expect(list.locator(".download-card", { hasText: "已暂停追更片" })).toContainText("追更已暂停");
+  await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("7");
   await expect(watchGroup.getByRole("button", { name: /^没看过/ })).toContainText("1");
   await expect(watchGroup.getByRole("button", { name: /^在看/ })).toContainText("1");
   await expect(watchGroup.getByRole("button", { name: /^已看完/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("3");
+  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("7");
   await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
   await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("5");
 
   // 连着 Plex 时，卡片直接说 Plex 里的状态和看到哪了
   const mixed = page.locator(".download-card", { hasText: "混合归档片" });
@@ -740,23 +756,22 @@ test("片库只列已就绪的片单：按观看进度和片源交叉筛选，�
   await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("0");
   await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("0");
 
-  // 交叉筛选为空时，「重置筛选」恢复全部三张
+  // 重置后，搜索也能找到尚未收到第一集的订阅。
   await sourceGroup.getByRole("button", { name: /^片源未知/ }).click();
   await expect(page.getByText("这里没有符合条件的片单。")).toBeVisible();
   await page.getByRole("button", { name: "重置筛选" }).click();
-  await expect(page.locator(".download-card")).toHaveCount(3);
+  await expect(list.locator(".download-card")).toHaveCount(7);
+  await page.getByRole("searchbox", { name: "按片名查找" }).fill("潮汐");
+  await expect(list.locator(".download-card")).toHaveCount(1);
+  await expect(tracking).toBeVisible();
 
-  // 没整理好的在「订阅」：显式 source_tier: null 不会被旧 report.source_tier 污染
+  await page.route("**/api/tracking/dashboard", (route) =>
+    route.fulfill({ json: { schedule: [], unscheduled: [], recent_arrivals: [], decisions_needed: [] } }),
+  );
   await page.goto("/#/tracking");
-  const working = page.getByRole("region", { name: "下载与整理中" });
-  await expect(working.locator(".download-card")).toHaveCount(2);
-  await expect(
-    working.locator(".download-card", { hasText: "显式空片源未入库" }).locator(".source-badge"),
-  ).toHaveCount(0);
-  await expect(
-    working.locator(".download-card", { hasText: "已暂停追更片" }),
-  ).toContainText("追更已暂停");
-  await expect(page.locator(".download-card", { hasText: "星轨 BD 归档" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "打开片库" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "下载与整理中" })).toHaveCount(0);
+  await expect(page.locator(".download-card")).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
