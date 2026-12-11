@@ -670,6 +670,11 @@ button.primary, .primary { font-weight: 600; }
 .download-actions .actions { justify-content: flex-end; }
 .download-actions button { white-space: nowrap; }
 .download-card .download-actions .actions { flex-wrap: wrap; row-gap: 2px; }
+/* 手机上片单头图里的按钮排在海报右边那一栏：靠右又不换行时，放不下就往左溢出、压在海报上。
+   改成靠左换行，第一个按钮的图标与上面的文字对齐（按钮左内边距 12px）。 */
+@media (max-width: 760px) {
+  .collection-hero .download-actions .actions { justify-content: flex-start; flex-wrap: wrap; row-gap: 2px; margin-left: -12px; }
+}
 .ep-states .pill { background: transparent; padding: 0; gap: 6px; color: var(--body); font-weight: 400; }
 .ep-states .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--track); flex: none; }
 .ep-states .pill-ok::before { background: var(--ok); }

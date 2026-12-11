@@ -1371,14 +1371,14 @@ export function Collection({ id }: { id: string }) {
               <div className="hero-meta">
                 <StatusPill collection={c} />
                 <SourceTierBadge collection={c} />
-                {[
-                  c.work.kind === "movie" ? "电影" : c.progress.total + " 集",
-                  c.work.provider.toUpperCase() + " " + c.order.toUpperCase(),
-                ]
-                  .filter(Boolean)
-                  .map((part) => (
-                    <span key={part}>{part}</span>
-                  ))}
+                {/* 集数和集序是一组：放不下时整组换行，不会在行尾或行首挂一个分隔点 */}
+                <span className="hero-facts">
+                  {(c.work.kind === "movie" ? "电影" : c.progress.total + " 集") +
+                    " · " +
+                    c.work.provider.toUpperCase() +
+                    " " +
+                    c.order.toUpperCase()}
+                </span>
               </div>
               {hasTrackingTab && <LifecycleBar lifecycle={c.lifecycle || "tracking"} />}
             </div>
