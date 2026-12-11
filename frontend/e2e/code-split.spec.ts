@@ -138,6 +138,24 @@ for (const [route, chunkName, title] of [
       await page.goto("/#/" + route);
       const heading = page.locator("#main-content").getByRole("heading", { name: title, level: 1 });
       await expect(heading).toBeVisible();
+      // 首次打开时外壳和页面有入场动画（.workspace-content 上滑），等它放完再量，
+      // 不然量到的是动画途中的位置（CI 上较慢，两次都会落在动画里）。
+      await heading.evaluate((h) =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => {
+              const target = (a.effect as KeyframeEffect | null)?.target;
+              return (
+                a.playState === "running" &&
+                a.effect?.getComputedTiming().endTime !== Infinity &&
+                target instanceof Element &&
+                target.contains(h)
+              );
+            })
+            .map((a) => a.finished.catch(() => undefined)),
+        ),
+      );
       const placeholder = await heading.elementHandle();
       const before = (await heading.boundingBox())!;
       release();
