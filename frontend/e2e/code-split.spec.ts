@@ -159,8 +159,9 @@ for (const [route, chunkName, title] of [
       const placeholder = await heading.elementHandle();
       const before = (await heading.boundingBox())!;
       release();
-      // 占位卸下、页面换上的那一刻再量。
+      // 占位卸下、页面自己的标题出现的那一刻再量（换上的那一帧标题可能还没排好版）。
       await page.waitForFunction((h) => !h!.isConnected, placeholder);
+      await expect(heading).toBeVisible();
       const after = (await heading.boundingBox())!;
       expect(Math.abs(after.y - before.y)).toBeLessThan(1);
       expect(Math.abs(after.x - before.x)).toBeLessThan(1);
