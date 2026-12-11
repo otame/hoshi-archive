@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Page, type Request } from "./fixtures";
 
 // 订阅、片库、日志、设置按页面分包。应用更新后，开着的旧页面再去要旧版本的分包会得到 404。
 const chunk = (name: string) => "**/assets/" + name + "-*.js";

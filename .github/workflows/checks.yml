@@ -88,15 +88,55 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+  # 端到端测试按用例文件分成 3 份，各在一台运行器上跑；任何一份失败都不取消其余几份，一次看全结果。
   e2e:
-    name: e2e
+    name: e2e ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      # 下面两样 apt 安装要下一百来 MB 的包。Azure 上的 Ubuntu 镜像有时只有一百多 KB/s，
+      # 光 FFmpeg 就能下八分钟，三份各下一次更容易碰上，所以把下载过的 .deb 按文件名缓存起来；
+      # apt 照样用签名过的索引校验这些包，只从镜像取索引和有更新的包。缓存由第一份在作业末尾保存。
+      - name: 恢复 apt 安装包缓存
+        id: apt-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/apt-archives
+          key: apt-archives-${{ runner.os }}-${{ runner.arch }}
+          restore-keys: apt-archives-${{ runner.os }}-${{ runner.arch }}-
+      # 两样 apt 安装合起来要二三十秒，下面装 Python 依赖、构建前端都用不到，
+      # 所以放到后台同时进行，跑测试前再等它装完。
+      # - FFmpeg：演示模式下载完成的是真实 mkv，入库前要用 ffprobe 探测；没有它条目永远停在“已下载”，
+      #   断言 published 的用例（library、plex、tracking）会超时。运行器镜像不自带 FFmpeg。
+      # - Chromium 的系统依赖（含中日文字体）不在下面的浏览器缓存里，每次都要装。
+      # 镜像偶尔在下载中途卡住不动；apt 默认要等两分钟才重试，这里 15 秒收不到数据就断开重试
+      # （可换到镜像列表里的下一个源）。这些设置写进 apt.conf.d，playwright install-deps 也用得上。
+      - name: 后台安装 FFmpeg 与 Chromium 系统依赖
+        run: |
+          mkdir -p ~/apt-archives/partial
+          printf '%s\n' 'Acquire::http::Timeout "15";' 'Acquire::https::Timeout "15";' 'Acquire::Retries "5";' \
+            "Dir::Cache::archives \"$HOME/apt-archives/\";" | sudo tee /etc/apt/apt.conf.d/99ci > /dev/null
+          nohup bash -c '
+            sudo apt-get update &&
+              sudo apt-get install -y --no-install-recommends ffmpeg &&
+              npx playwright install-deps chromium
+            echo $? > "$RUNNER_TEMP/apt.status.part" && mv "$RUNNER_TEMP/apt.status.part" "$RUNNER_TEMP/apt.status"
+          ' > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/apt.pid"
       # 索引走 Git LFS，按对象清单缓存，避免每次运行都消耗 LFS 流量。
       - uses: ./.github/actions/lfs-pull
       - uses: actions/setup-python@v7
@@ -106,23 +146,14 @@ jobs:
           cache-dependency-path: |
             requirements*.txt
             constraints.txt
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      # 演示模式下载完成的是真实 mkv，入库前要用 ffprobe 探测；没有它条目永远停在“已下载”，
-      # 断言 published 的用例（library、plex、tracking）会超时。运行器镜像不自带 FFmpeg。
-      - name: 安装 FFmpeg
-        working-directory: .
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       # 测试服务器只需运行时依赖；pytest 与 Python 版 Playwright 用于下面的真实浏览器用例。
       - name: 安装 Python 依赖
         working-directory: .
         run: python -m pip install -r requirements-dev.txt -c constraints.txt
-      - run: npm ci --no-audit --no-fund
       # 前端的接口类型由后端接口文档生成；后端模型改了而没有重新 npm run gen:api 时在这里失败。
+      # 与分到哪份用例无关，只在第一份里查一次。
       - name: 接口类型与后端一致
+        if: matrix.shard == 1
         env:
           PYTHON: python
         run: npm run check:api
@@ -138,30 +169,57 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
-      - name: 安装 Chromium 与系统依赖
+      # 系统依赖在后台装，这里只下载浏览器本身。
+      - name: 下载 Chromium（未命中缓存）
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-      - name: 仅安装 Chromium 系统依赖（命中缓存）
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
+        run: npx playwright install chromium
+      # 边装边把输出打出来，后台进程结束 tail 就退出。
+      - name: 等待后台 apt 安装完成
+        id: apt
+        run: |
+          echo "::group::apt 输出"
+          timeout 300 tail --pid="$(cat "$RUNNER_TEMP/apt.pid")" -n +1 -f "$RUNNER_TEMP/apt.log" || true
+          echo "::endgroup::"
+          if [ ! -f "$RUNNER_TEMP/apt.status" ]; then
+            echo "::error::后台安装 FFmpeg 与 Chromium 系统依赖 5 分钟内没有结束，或者中途被结束了"
+            exit 1
+          fi
+          exit "$(cat "$RUNNER_TEMP/apt.status")"
+      # 每个用例文件各起一台演示后端（见 frontend/e2e/fixtures.ts），文件之间可以并行。
+      # 4 核运行器上 4 个 worker 会把 CPU 占满、单条用例慢两三倍，所以每份只开 2 个，靠分份提速。
       - name: Playwright 端到端测试
         id: e2e
         env:
           PLAYWRIGHT_HTML_OPEN: never
-        run: npm run test:e2e -- --reporter=list,github,html
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2 --reporter=list,github,html
       # 设置 ANIMEBD_ACCEPTANCE_CHROME 的 pytest 用例要真实 Chromium 加已构建的 frontend/dist，
-      # 只有这个作业同时具备。端到端测试失败时照样跑，一次看全两边的结果。
+      # 只有这个作业同时具备，放在第一份里跑。端到端测试失败时照样跑，一次看全两边的结果。
       - name: Python 真实浏览器验收
-        if: ${{ !cancelled() && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
+        if: ${{ matrix.shard == 1 && !cancelled() && (steps.e2e.outcome == 'success' || steps.e2e.outcome == 'failure') }}
         run: |
           ANIMEBD_ACCEPTANCE_CHROME="$(node -p "require('playwright-core').chromium.executablePath()")"
           export ANIMEBD_ACCEPTANCE_CHROME
           cd .. && python -m pytest -q tests/test_acceptance_browser.py tests/test_browser_sessions.py
+      # 包有更新（文件名里的版本变了）才另存一份；apt-get autoclean 先清掉镜像上已经没有的旧版本。
+      - name: 整理 apt 安装包缓存
+        id: apt-archives
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.apt.outcome == 'success' }}
+        run: |
+          sudo apt-get autoclean -qq
+          sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+          echo "key=apt-archives-${{ runner.os }}-${{ runner.arch }}-$(ls ~/apt-archives | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: 保存 apt 安装包缓存
+        if: ${{ !cancelled() && steps.apt-archives.outputs.key && steps.apt-archives.outputs.key != steps.apt-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/apt-archives
+          key: ${{ steps.apt-archives.outputs.key }}
       - name: 上传 Playwright 报告与追踪
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             frontend/playwright-report/
             frontend/test-results/

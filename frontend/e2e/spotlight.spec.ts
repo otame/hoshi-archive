@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const PIXEL = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -10,7 +10,7 @@ const TMDB_LOGO = /^https:\/\/image\.tmdb\.org\/t\/p\/w500\/[\w-]+\.png$/;
 const TMDB_WIDE = /^https:\/\/image\.tmdb\.org\/t\/p\/w1280\/[\w-]+\.jpg$/;
 
 test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
-  test.use({ baseURL: process.env.ANIMEBD_E2E_SHOWCASE });
+  test.use({ pack: "showcase" });
 
   test("首页以通栏主视觉开场：标题 Logo、翻页、片架，海报墙仍在其下", async ({ page }) => {
     await page.goto("/#/wall");

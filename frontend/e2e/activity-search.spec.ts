@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("日志可从侧栏打开，近期操作显示为中文", async ({ page }) => {
   await page.goto("/#/wall");

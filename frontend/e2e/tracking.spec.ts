@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送入库与完结停订", async ({
   page,

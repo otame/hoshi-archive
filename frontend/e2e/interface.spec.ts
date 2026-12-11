@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const work = { provider: "tmdb", kind: "tv", source_id: "900001" };
 const keys = Array.from(

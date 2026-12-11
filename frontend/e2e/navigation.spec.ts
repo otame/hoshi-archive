@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("主导航在顶栏，设置分类竖排，窄屏保留可操作的导航", async ({ page }) => {
   await page.goto("/#/wall");
