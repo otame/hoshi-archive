@@ -319,8 +319,10 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
           // Keep what is on screen when a refresh fails: forms and search results in
           // the page would otherwise be lost to a single dropped request.
           // 先画出来的旧结果（keep）只在没连上时留着：服务端答了「没有」，就不该再摆着它。
+          // 留不留现在就定下：下面的更新函数可能等到下次渲染才执行，那时 finally 已经把 loaded 改成 true 了。
+          const stays = refreshing || loaded || (keep && !(e instanceof ApiError));
           setResult((old) => ({
-            data: refreshing || loaded || (keep && !(e instanceof ApiError)) ? old.data : null,
+            data: stays ? old.data : null,
             error: e.message,
             loading: false,
           }));
