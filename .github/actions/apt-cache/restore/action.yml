@@ -1,0 +1,32 @@
+name: 恢复 apt 安装包缓存
+description: >-
+  让 apt 把下载的 .deb 放进 ~/apt-archives，并从缓存恢复上次下载过的包，之后照常 apt-get update 和 install。
+  apt 仍用签名过的索引校验这些包，只从镜像取索引和有更新的包。装完用 ./.github/actions/apt-cache/save
+  保存，key-prefix 两边要一样。
+inputs:
+  key-prefix:
+    description: 缓存键前缀。各作业装的包不同，各用各的前缀，互不覆盖。
+    required: true
+outputs:
+  cache-matched-key:
+    description: 恢复到的缓存键，没有命中时为空。传给 save，包没变时就不再另存。
+    value: ${{ steps.restore.outputs.cache-matched-key }}
+runs:
+  using: composite
+  steps:
+    # 键带上包文件名的哈希（见 save），这里按前缀取最新的一份。
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/apt-archives
+        key: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}
+        restore-keys: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-
+    # Azure 上的 Ubuntu 镜像有时只有一百多 KB/s，偶尔还会在下载中途卡住不动。apt 默认要等两分钟才重试，
+    # 这里 15 秒收不到数据就断开重试（可换到镜像列表里的下一个源）。设置写进 apt.conf.d，
+    # 之后所有 apt-get 和 playwright install-deps 都用得上。
+    - name: 让 apt 用缓存目录，镜像卡住时尽快重试
+      shell: bash
+      run: |
+        mkdir -p ~/apt-archives/partial
+        printf '%s\n' 'Acquire::http::Timeout "15";' 'Acquire::https::Timeout "15";' 'Acquire::Retries "5";' \
+          "Dir::Cache::archives \"$HOME/apt-archives/\";" | sudo tee /etc/apt/apt.conf.d/99ci > /dev/null
