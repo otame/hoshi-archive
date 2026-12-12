@@ -88,7 +88,9 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     downloads = tmp_path / "downloads"
     config = {"mode": "demo", "download_root": str(downloads), "tv_root": str(tmp_path / "TV")}
     assets = []
-    for relative in yabai_pack():
+    # An unfamiliar name can appear before all the episodes in the manifest.
+    paths = ["SPs/A message from the cast.mkv", *yabai_pack()]
+    for relative in paths:
         path = downloads / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         for file, data in ((path, MOVIE.read_bytes()), (path.with_suffix(".chs.srt"), SRT)):
@@ -111,7 +113,11 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     videos = list((tmp_path / "TV").rglob("*.mkv"))
     assert len([v for v in videos if v.parent.name == "S01"]) == 25
     assert len([v for v in videos if v.parent.name == "S00"]) == 1
-    assert len([v for v in videos if v.parent.name == "Other"]) == 2
+    extras = [v for v in videos if v.parent.name == "Other"]
+    expected = [Path(p).name for p in paths if "SPs" in Path(p).parts]
+    assert sorted(v.name for v in extras) == sorted(expected)
+    assert all(video.with_suffix(".zh.srt").is_file() for video in extras)
+    assert not list((tmp_path / "TV").rglob("Subtitles/*.srt"))
 
 
 def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):

@@ -2,17 +2,31 @@
 
 import re
 from collections import defaultdict
+from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
 from . import catalog
-from .bd_structure import bonus_material, episode_evidence, episode_title_conflicts
+from .bd_structure import (
+    bonus_material,
+    episode_evidence,
+    episode_title_conflicts,
+    in_specials_directory,
+    mask_titles,
+    titles_of,
+)
 from .media.core import (
     classify,
     episode_key,
     season_continuations,
     special_by_title,
     token,
+)
+
+
+_sp_reel = re.compile(
+    r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
+    re.IGNORECASE,
 )
 
 
@@ -67,6 +81,12 @@ def discover(c, batch):
                 # An unnumbered title can be an OVA. Never suggest promotion for
                 # announcements and promo reels commonly placed in an SP folder.
                 if re.search(r"(?i)announcement|teaser|promo|予告|告知|宣传|宣傳", path):
+                    continue
+                # Only filter suggestions here. Once S00 is selected, give the
+                # catalog's actual episode titles priority over these words.
+                if in_specials_directory(path) and _sp_reel.search(
+                    mask_titles(PurePosixPath(path.replace("\\", "/")).stem, titles_of(work))
+                ):
                     continue
                 if season is None:
                     # Without any identified episode this could be one of the

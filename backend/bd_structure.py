@@ -132,6 +132,15 @@ def _episode_title(tail):
     return _title_word.sub("", body) + tail[len(body) :]
 
 
+def in_specials_directory(label):
+    """Only a dedicated directory counts, not a release title advertising 'TV + SP'."""
+    path = PurePosixPath(unicodedata.normalize("NFKC", str(label)).replace("\\", "/"))
+    return any(
+        part.strip("[]()【】 ").casefold() in {"sp", "sps", "special", "specials"}
+        for part in path.parts[:-1]
+    )
+
+
 def bonus_material(label, season, work=None):
     names = titles_of(work)
     primary = tuple(
