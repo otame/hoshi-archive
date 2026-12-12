@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, Icon } from "./ui";
 import { useLogoTone } from "./logoTone";
+import { warmCollection } from "./artwork";
 import { ReadyBadge, watchText } from "./readiness";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
@@ -90,6 +91,14 @@ function standing(item: SpotItem): {
     label,
     rest: [many ? status.total + " 集" : "", seen].filter(Boolean).join(" · "),
   };
+}
+
+// 片架卡片点进去去哪：这一季已经有片单的（就绪或进行中）直接去片单看进度、管文件。
+// 条目页是用来选季和片源的，对它们只会提示「已有片单」，白绕一步。
+// 停在卡片上就先去取片单，点下去不用再等。
+function cardLink(item: SpotItem) {
+  const id = item.status?.collection_id;
+  return id ? { href: "#/collections/" + id, ...warmCollection(id) } : { href: item.href };
 }
 
 // 这里不播放。按钮做的是下一步该做的事：去收、去看进度，或者去 Plex。
@@ -290,6 +299,9 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
             className="spot-primary"
             href={action.href}
             {...(action.external ? { target: "_blank", rel: "noreferrer" } : {})}
+            {...(item.status?.collection_id && !action.external
+              ? warmCollection(item.status.collection_id)
+              : {})}
           >
             <Icon
               name={action.external ? "external" : place.tone === "new" ? "download" : "right"}
@@ -353,6 +365,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
   const logo = images.ok(item.logo) ? item.logo : null;
   const tone = useLogoTone(style === "lockup" ? logo : null);
   const place = standing(item);
+  const link = cardLink(item);
   // 就绪的作品在片名后面跟一个就绪标记，鼠标停上去能看到集数和看到哪了。
   const name = (
     <span className="shelf-name">
@@ -363,7 +376,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
   if (style === "lockup") {
     const wide = images.ok(item.backdrop) ? item.backdrop : null;
     return (
-      <a className="shelf-card is-lockup" href={item.href} title={item.title}>
+      <a className="shelf-card is-lockup" {...link} title={item.title}>
         <span className="lockup-art">
           {wide ? (
             <img className="lockup-wide" src={wide} alt="" loading="lazy" onError={() => images.fail(wide)} />
@@ -387,7 +400,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
     );
   }
   return (
-    <a className={"shelf-card is-" + style} href={item.href} title={item.title}>
+    <a className={"shelf-card is-" + style} {...link} title={item.title}>
       {style === "ranked" && (
         <span className="shelf-rank" aria-hidden="true">
           {rank}
@@ -400,7 +413,9 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
           <span className="shelf-blank">暂无封面</span>
         )}
         {place.tone === "progress" && (
-          <span className="shelf-flag is-progress">{place.text}</span>
+          <span className="shelf-flag is-progress">
+            <span>{place.text}</span>
+          </span>
         )}
       </span>
       {name}
