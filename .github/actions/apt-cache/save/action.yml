@@ -1,0 +1,31 @@
+name: 保存 apt 安装包缓存
+description: >-
+  在 ./.github/actions/apt-cache/restore 和 apt-get install 之后使用。包有更新（文件名里的版本变了）
+  才另存一份，没变就什么都不传。
+inputs:
+  key-prefix:
+    description: 与 restore 用的前缀相同。
+    required: true
+  matched-key:
+    description: restore 的 cache-matched-key 输出。
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    # apt-get autoclean 先清掉镜像上已经没有的旧版本，再按剩下的文件名算键。
+    - name: 整理 apt 安装包缓存
+      id: key
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}
+      run: |
+        sudo apt-get autoclean -qq
+        sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+        sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
+        echo "key=$PREFIX-$(ls ~/apt-archives | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - if: steps.key.outputs.key != inputs.matched-key
+      uses: actions/cache/save@v6
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.key.outputs.key }}
