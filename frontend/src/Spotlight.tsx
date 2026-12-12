@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, Icon } from "./ui";
 import { useLogoTone } from "./logoTone";
-import { watchText } from "./readiness";
+import { ReadyBadge, watchText } from "./readiness";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
 
@@ -62,18 +62,34 @@ function facts(item: SpotItem, today?: number | null) {
 }
 
 // 这一句话回答「它现在到哪一步了」，主视觉和片架卡片共用。
-function standing(item: SpotItem): { text: string; tone: "new" | "progress" | "ready" } {
+// 就绪的作品不写这句话，片名后面跟一个就绪标记：label 是标记的意思，plex 决定它的样子，
+// rest 是除此之外还值得说的（一共几集、看到哪了）。
+function standing(item: SpotItem): {
+  text: string;
+  tone: "new" | "progress" | "ready";
+  plex?: boolean;
+  label?: string;
+  rest?: string;
+} {
   const status = item.status;
   if (!status || status.state === "new") return { text: "未收", tone: "new" };
   const plex = status.plex && status.plex !== "off";
   const done = (plex ? status.ready : status.settled) || 0;
-  const count = status.total && status.total > 1 ? ` ${done}/${status.total}` : "";
+  const many = !!status.total && status.total > 1;
+  const count = many ? ` ${done}/${status.total}` : "";
   if (status.state === "progress") {
     return { text: (status.airing ? "追更中" : "进行中") + count, tone: "progress" };
   }
   const watch = watchText(status, item.type === "Movie" || item.type === "剧场版");
-  const seen = watch && status.watch?.state !== "unwatched" ? " · " + watch : "";
-  return { text: (plex ? "Plex 就绪" : "已就绪") + count + seen, tone: "ready" };
+  const seen = watch && status.watch?.state !== "unwatched" ? watch : "";
+  const label = plex ? "Plex 就绪" : "已就绪";
+  return {
+    text: label + count + (seen ? " · " + seen : ""),
+    tone: "ready",
+    plex: !!plex,
+    label,
+    rest: [many ? status.total + " 集" : "", seen].filter(Boolean).join(" · "),
+  };
 }
 
 // 这里不播放。按钮做的是下一步该做的事：去收、去看进度，或者去 Plex。
@@ -258,8 +274,15 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           {meta.map((text) => (
             <span key={text}>{text}</span>
           ))}
-          {/* 「未收 / 追更中 / Plex 就绪」跟在这一行最后，不再单独占一行。 */}
-          <span className={"spot-standing is-" + place.tone}>{place.text}</span>
+          {/* 「未收 / 追更中」跟在这一行最后，不再单独占一行；就绪的换成就绪标记加一句话。 */}
+          {place.tone === "ready" ? (
+            <span className="spot-standing is-ready">
+              <ReadyBadge plex={place.plex} quiet />
+              {[place.label, place.rest].filter(Boolean).join(" · ")}
+            </span>
+          ) : (
+            <span className={"spot-standing is-" + place.tone}>{place.text}</span>
+          )}
         </p>
         {item.overview ? <p className="spot-overview">{item.overview}</p> : null}
         <div className="spot-actions">
@@ -330,6 +353,13 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
   const logo = images.ok(item.logo) ? item.logo : null;
   const tone = useLogoTone(style === "lockup" ? logo : null);
   const place = standing(item);
+  // 就绪的作品在片名后面跟一个就绪标记，鼠标停上去能看到集数和看到哪了。
+  const name = (
+    <span className="shelf-name">
+      <span className="shelf-title">{item.title}</span>
+      {place.tone === "ready" && <ReadyBadge plex={place.plex} label={place.text} />}
+    </span>
+  );
   if (style === "lockup") {
     const wide = images.ok(item.backdrop) ? item.backdrop : null;
     return (
@@ -349,8 +379,10 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
             <span className="lockup-title">{item.title}</span>
           )}
         </span>
-        <span className="shelf-name">{item.title}</span>
-        <span className={"shelf-sub shelf-standing is-" + place.tone}>{place.text}</span>
+        {name}
+        <span className={"shelf-sub shelf-standing is-" + place.tone}>
+          {place.tone === "ready" ? place.rest || facts(item, today).join(" · ") : place.text}
+        </span>
       </a>
     );
   }
@@ -367,11 +399,11 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
         ) : (
           <span className="shelf-blank">暂无封面</span>
         )}
-        {place.tone !== "new" && (
-          <span className={"shelf-flag is-" + place.tone}>{place.text}</span>
+        {place.tone === "progress" && (
+          <span className="shelf-flag is-progress">{place.text}</span>
         )}
       </span>
-      <span className="shelf-name">{item.title}</span>
+      {name}
       <span className="shelf-sub">
         {item.score ? (
           <>

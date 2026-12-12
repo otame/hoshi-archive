@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, test, libraryAsList } from "./fixtures";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -47,6 +47,7 @@ test("连接 Plex 后按实际季度标记海报，并筛选已下载和未下�
 });
 
 test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒内更新", async ({ page, request }) => {
+  await libraryAsList(page);
   const machine = "e2e0machine0identifier0000000000000000001";
   const episode = (n: number, seen: Record<string, number> = {}) => ({
     ratingKey: String(100 + n),

@@ -1285,7 +1285,13 @@
       },
       "CollectionSummary": {
         "additionalProperties": true,
+        "description": "片库列表里的一项。为了让列表轻一些，report 里不带逐集的 rows、transfers 和 extras，\n要看逐集明细请读 GET /api/collections/{cid}。",
         "properties": {
+          "awaiting_preview": {
+            "description": "开了「入库前预览」，有整理好、等你核对后才放进媒体库的集",
+            "title": "Awaiting Preview",
+            "type": "boolean"
+          },
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
@@ -1454,7 +1460,8 @@
           "report",
           "progress",
           "download_progress",
-          "readiness"
+          "readiness",
+          "awaiting_preview"
         ],
         "title": "CollectionSummary",
         "type": "object"
@@ -6306,6 +6313,19 @@
       "TrackingDashboard": {
         "additionalProperties": true,
         "properties": {
+          "collections": {
+            "description": "上面各栏提到的片单，各自走到哪一步、Plex 里看到哪，和片库列表里的同一项一样",
+            "items": {
+              "$ref": "#/components/schemas/CollectionSummary"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "collections_total": {
+            "description": "片库里一共有多少张片单",
+            "title": "Collections Total",
+            "type": "integer"
+          },
           "decisions_needed": {
             "items": {
               "$ref": "#/components/schemas/TrackingDecision"
@@ -6362,6 +6382,8 @@
           "recent_arrivals",
           "decisions_needed",
           "tracking_summary",
+          "collections",
+          "collections_total",
           "nav_badges"
         ],
         "title": "TrackingDashboard",

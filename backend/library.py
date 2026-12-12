@@ -99,6 +99,8 @@ class Library(BackgroundService):
         self.guard = threading.RLock()
         self.work = threading.RLock()
         self.maintained = 0.0
+        # 见 listed()：片单 id → (这一行的原始内容, 解析结果)。
+        self._parsed = {}
 
     def now(self):
         return self.clock.now()
@@ -147,6 +149,35 @@ class Library(BackgroundService):
         if not row or row["state"] == "deleted":
             raise HTTPException(404, "找不到片单")
         return self.from_row(row)
+
+    def listed(self, order="created"):
+        """所有没删除的片单，新的在前，给只读不改的列表视图用（片库、订阅页、导航角标）。
+
+        这些页面每隔几秒就把所有片单读一遍。片单有几百张时，把每一行的 JSON 重新解析一遍
+        是其中最慢的一步，而两次读取之间绝大多数片单一个字都没变。所以这里按片单记住
+        上次的解析结果，这一行的内容和上次完全一样就直接用。
+
+        返回的每一项是新的 dict，可以往上加字段；里面的 work、targets、report 等对象
+        在多次调用之间共用，只能读，不能改。要改片单请用 collection() 或 from_row()。
+        """
+        if order not in ("created", "updated"):
+            raise ValueError(order)
+        rows = self.store.all(
+            f"SELECT * FROM collections WHERE state<>'deleted' ORDER BY {order} DESC"
+        )
+        known = self._parsed
+        fresh = {}
+        found = []
+        for row in rows:
+            stamp = tuple(row.values())
+            kept = known.get(row["id"])
+            if kept is None or kept[0] != stamp:
+                kept = (stamp, self.from_row(row))
+            fresh[row["id"]] = kept
+            found.append(dict(kept[1]))
+        # 整个换掉：删掉的片单不留在内存里，同时在读的其他请求也不会看到改了一半的表。
+        self._parsed = fresh
+        return found
 
     @staticmethod
     def from_row(row):

@@ -1759,8 +1759,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** CollectionSummary */
+        /**
+         * CollectionSummary
+         * @description 片库列表里的一项。为了让列表轻一些，report 里不带逐集的 rows、transfers 和 extras，
+         *     要看逐集明细请读 GET /api/collections/{cid}。
+         */
         CollectionSummary: {
+            /**
+             * Awaiting Preview
+             * @description 开了「入库前预览」，有整理好、等你核对后才放进媒体库的集
+             */
+            awaiting_preview: boolean;
             /** Cancelled */
             cancelled: boolean;
             /** Control Note */
@@ -3559,6 +3568,16 @@ export interface components {
         };
         /** TrackingDashboard */
         TrackingDashboard: {
+            /**
+             * Collections
+             * @description 上面各栏提到的片单，各自走到哪一步、Plex 里看到哪，和片库列表里的同一项一样
+             */
+            collections: components["schemas"]["CollectionSummary"][];
+            /**
+             * Collections Total
+             * @description 片库里一共有多少张片单
+             */
+            collections_total: number;
             /** Decisions Needed */
             decisions_needed: components["schemas"]["TrackingDecision"][];
             /**

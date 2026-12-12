@@ -544,11 +544,18 @@ main.workspace-content:has(> .spotlight) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* 片名放不下时省略，后面的就绪标记始终留着。 */
 .shelf-name {
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
+}
+.shelf-title {
+  overflow: hidden;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1397,16 +1404,37 @@ img.is-mixed-logo {
   background: rgba(92, 148, 255, 0.24);
   border-color: rgba(150, 190, 255, 0.4);
 }
-.spot-standing.is-ready {
-  color: #c9f6dd;
-  background: rgba(60, 190, 120, 0.24);
-  border-color: rgba(120, 224, 170, 0.4);
+/* 就绪不用胶囊：一个就绪标记加一句话，和前面的评分、年份排成一行。 */
+.spot-facts .spot-standing.is-ready {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0;
+  padding: 0;
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: inherit;
+  color: #fff;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.spot-facts span + .spot-standing.is-ready::before {
+  content: "·";
+  margin-right: 10px;
+  font-weight: 400;
+  opacity: 0.5;
+}
+.spot-standing.is-ready .ready-badge {
+  margin: 0 5px 0 0;
+}
+/* 主视觉总是压在深色画面上，没连 Plex 时的灰底不跟浅色主题走。 */
+.spot-standing.is-ready .ready-badge:not(.is-plex) {
+  color: #8d90a0;
 }
 .shelf-standing.is-progress {
   color: var(--accent);
-}
-.shelf-standing.is-ready {
-  color: var(--ok);
 }
 .shelf-flag {
   position: absolute;
@@ -1428,9 +1456,6 @@ img.is-mixed-logo {
 }
 .shelf-flag.is-progress {
   background: rgba(28, 82, 190, 0.84);
-}
-.shelf-flag.is-ready {
-  background: rgba(16, 122, 76, 0.86);
 }
 
 } /* @layer pages */

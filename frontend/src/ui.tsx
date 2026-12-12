@@ -214,7 +214,11 @@ export function keptGet<T = Data>(path: string, fresh = false): Promise<T> {
     },
     (error) => {
       const now = kept.get(path);
-      if (now?.pending === pending) kept.set(path, { data: now.data, at: now.at });
+      // 服务端答了「不行」（比如片单已经删掉），上次的结果就不可信了；只是没连上的话先留着。
+      if (now?.pending === pending) {
+        if (error instanceof ApiError) kept.delete(path);
+        else kept.set(path, { data: now.data, at: now.at });
+      }
       throw error;
     },
   );
@@ -224,6 +228,11 @@ export function keptGet<T = Data>(path: string, fresh = false): Promise<T> {
 
 export function prefetch(path: string) {
   keptGet(path).catch(() => {});
+}
+
+/** 这个路径上的东西已经删掉了：留着的旧结果不要再画出来。 */
+export function forgetKept(path: string) {
+  kept.delete(path);
 }
 
 function peekKept<T>(path: string): T | null {
@@ -309,8 +318,9 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
           if (!mine() || controller.signal.aborted) return;
           // Keep what is on screen when a refresh fails: forms and search results in
           // the page would otherwise be lost to a single dropped request.
+          // 先画出来的旧结果（keep）只在没连上时留着：服务端答了「没有」，就不该再摆着它。
           setResult((old) => ({
-            data: refreshing || loaded || keep ? old.data : null,
+            data: refreshing || loaded || (keep && !(e instanceof ApiError)) ? old.data : null,
             error: e.message,
             loading: false,
           }));

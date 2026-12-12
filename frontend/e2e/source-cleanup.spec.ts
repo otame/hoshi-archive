@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "./fixtures";
+import { expect, test, type APIRequestContext, type Page, libraryAsList } from "./fixtures";
 
 async function orderWithDownload(
   request: APIRequestContext,
@@ -39,6 +39,7 @@ async function statuses(request: APIRequestContext, id: string) {
 const movie = { provider: "tmdb", kind: "movie", source_id: "900002" };
 
 test("进行中的片单可以预览并清理下载源文件", async ({ page, request }) => {
+  await libraryAsList(page);
   const id = await orderWithDownload(
     request,
     movie,
@@ -80,6 +81,7 @@ async function ready(request: APIRequestContext, id: string) {
 }
 
 test("片库里多选几张片单后一起清理源文件", async ({ page, request }) => {
+  await libraryAsList(page);
   // 两部电影均自动入库，随后一起清理下载源。
   const first = await orderWithDownload(request, movie, ["movie"], { strict_simplified: true }, "web");
   const second = await orderWithDownload(
@@ -124,6 +126,7 @@ test("片库里多选几张片单后一起清理源文件", async ({ page, reque
 });
 
 test("还在下载的片单不提供清理源文件", async ({ page }) => {
+  await libraryAsList(page);
   const order = (
     id: string,
     title: string,

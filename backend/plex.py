@@ -1576,7 +1576,7 @@ def _safe_json_list(raw) -> list:
     return data if isinstance(data, list) else []
 
 
-def snapshot(root, config, *, force=False, with_works=False, activity=None):
+def snapshot(root, config, *, force=False, with_works=False, activity=None, _again=True):
     if not config.get("plex_url"):
         return {
             "state": "unconfigured",
@@ -1586,12 +1586,9 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
     cfg_hash = _config_hash(config)
     key = (str(root), server)
     now = time.time()
-    cols = (
-        "updated,attempted,error,counts,sections,schema_version,config_hash"
-        + (",works" if with_works else "")
-    )
+    cols = "updated,attempted,error,counts,sections,schema_version,config_hash"
     with closing(_db(root)) as conn:
-        # Single atomic SELECT prevents mixing works from one sync with updated/sections from another.
+        # works 是整个 Plex 媒体库的清单，可能有好几 MB：先只读小字段，内存里没有这一版时才去读它。
         row = conn.execute(
             f"SELECT {cols} FROM library WHERE server=?",
             (server,),
@@ -1646,7 +1643,19 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None):
             if cached is not None:
                 works = cached
             else:
-                works = json.loads(row["works"])
+                # 按刚才读到的 updated 和 config_hash 去取，保证 works 和上面的状态出自同一次同步。
+                found = conn.execute(
+                    "SELECT works FROM library WHERE server=? AND updated=? AND config_hash IS ?",
+                    (server, row["updated"], row["config_hash"]),
+                ).fetchone()
+                if found is None:
+                    # 两次读取之间刚好同步完了一版：整个重读一遍。
+                    if _again:
+                        return snapshot(
+                            root, config, with_works=True, activity=activity, _again=False
+                        )
+                    return status, []
+                works = json.loads(found["works"])
                 with _works_cache_lock:
                     _works_cache[cache_key] = works
                     while len(_works_cache) > 8:

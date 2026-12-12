@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, libraryAsList } from "./fixtures";
 
 test("同一行海报、标题区和评分对齐，切回年份复用已读页面", async ({ page }) => {
   const requests: string[] = [];
@@ -632,6 +632,7 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
 test("片库在同一列表展示追更、下载、整理和已就绪作品，支持查找和交叉筛选", async ({
   page,
 }) => {
+  await libraryAsList(page);
   const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
     done,
     total: 12,
@@ -754,7 +755,9 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   const mixed = page.locator(".download-card", { hasText: "混合归档片" });
   await expect(mixed.getByRole("group", { name: "Plex 就绪 12/12" })).toBeVisible();
   await expect(mixed).toContainText("已看 5 集");
-  await expect(mixed.locator(".pill")).toContainText("Plex 就绪");
+  // 全部就绪不贴胶囊：片名后面跟一个 Plex 配色的就绪标记
+  await expect(mixed.getByRole("heading").getByRole("img", { name: "Plex 就绪" })).toBeVisible();
+  await expect(mixed.locator(".pill", { hasText: "Plex 就绪" })).toHaveCount(0);
   await expect(
     page.locator(".download-card", { hasText: "片源未知旧藏" }),
   ).toContainText("已入库 · 片源未知");
@@ -775,8 +778,18 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   await expect(list.locator(".download-card")).toHaveCount(1);
   await expect(tracking).toBeVisible();
 
+  // 订阅页从自己的接口知道片库里有没有东西，不再去读整个片库。
   await page.route("**/api/tracking/dashboard", (route) =>
-    route.fulfill({ json: { schedule: [], unscheduled: [], recent_arrivals: [], decisions_needed: [] } }),
+    route.fulfill({
+      json: {
+        schedule: [],
+        unscheduled: [],
+        recent_arrivals: [],
+        decisions_needed: [],
+        collections: [],
+        collections_total: 7,
+      },
+    }),
   );
   await page.goto("/#/tracking");
   await expect(page.getByRole("button", { name: "打开片库" })).toBeVisible();

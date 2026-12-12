@@ -313,6 +313,54 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.locator(".shelves.is-waiting")).toHaveCount(0);
   });
 
+  test("Plex 就绪的作品在片名后面跟一个 Plex 配色的标记，不再写绿色的「Plex 就绪」", async ({ page }) => {
+    // 把精选里的第一部、每条片架里的第一部改成「12 集都在 Plex 里、已看完」。
+    const ready = {
+      state: "ready",
+      total: 12,
+      ready: 12,
+      settled: 12,
+      done: true,
+      plex: "listed",
+      watch: { state: "watched", watched: 12, available: 12, next: null, last_viewed: 0 },
+    };
+    await page.route("**/api/spotlight", async (route) => {
+      const reply = await route.fetch();
+      const data = await reply.json();
+      data.hero[0].status = ready;
+      for (const shelf of data.shelves) shelf.items[0].status = ready;
+      await route.fulfill({ response: reply, json: data });
+    });
+    await page.goto("/#/wall");
+    const hero = page.getByRole("region", { name: "精选" });
+    // 主视觉：就绪标记加一句话，和评分、年份排在一行，没有胶囊底色。
+    const said = hero.locator(".spot-facts .spot-standing");
+    await expect(said).toHaveText("Plex 就绪 · 12 集 · 已看完");
+    await expect(said.locator(".ready-badge.is-plex")).toBeVisible();
+    expect(await said.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+
+    // 片架：标记紧跟片名，海报上不再压一枚「Plex 就绪」角标；鼠标停上去能看到细节。
+    const cards = page.locator(".shelf-card", { has: page.locator(".ready-badge") });
+    await expect(cards.first()).toBeVisible();
+    for (const card of await cards.all()) {
+      await expect(card.locator(".shelf-flag")).toHaveCount(0);
+      // 金色圆标、深色箭头：用的是 Plex 自己的颜色。
+      expect(
+        await card.locator(".ready-badge.is-plex .ready-badge-disc").evaluate((e) => getComputedStyle(e).fill),
+      ).toBe("rgb(229, 160, 13)");
+      await expect(card.locator(".shelf-name").getByRole("img")).toHaveAccessibleName(
+        "Plex 就绪 12/12 · 已看完",
+      );
+      const badge = (await card.locator(".ready-badge").boundingBox())!;
+      const title = (await card.locator(".shelf-title").boundingBox())!;
+      const whole = (await card.boundingBox())!;
+      // 片名放不下时省略的是片名，标记仍在卡片里面。
+      expect(badge.x).toBeGreaterThanOrEqual(title.x + title.width);
+      expect(badge.x + badge.width).toBeLessThanOrEqual(whole.x + whole.width + 0.5);
+    }
+    await expect(page.getByText(/^Plex 就绪 12\/12/)).toHaveCount(0);
+  });
+
   test("手机宽度下主视觉与片架不撑出横向滚动", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/wall");

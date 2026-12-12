@@ -8,7 +8,8 @@ from datetime import date
 
 from fastapi import HTTPException
 
-from .. import catalog, selection
+from .. import catalog, listing, selection
+from ..catalog.common import namespace
 from ..clock import local_time
 from ..library import dump
 from ..media.ledger import active_versions, library_versions, tier_rank
@@ -948,12 +949,11 @@ def _has_collection_fault(c: dict) -> bool:
     return False
 
 
-def nav_badges(library) -> dict:
+def nav_badges(library, collections=None) -> dict:
     """Compute strictly mutually exclusive badges: tracking decisions vs collection faults."""
-    rows = library.store.all(
-        "SELECT * FROM collections WHERE state<>'deleted'"
-    )
-    collections = {r["id"]: library.from_row(r) for r in rows}
+    # 每个页面都隔十几秒问一次：用 listed()，没变的片单不重新解析。
+    if collections is None:
+        collections = {c["id"]: c for c in library.listed()}
 
     # 1. Tracking decisions (user decisions: broken subscription feeds)
     decision_ids: set[str] = set()
@@ -991,14 +991,11 @@ def _is_active_tracking(c: dict | None, sub: dict | None) -> bool:
     )
 
 
-def dashboard(library) -> dict:
+def dashboard(library, mode=None) -> dict:
     """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary."""
     now = library.clock.now()
     today_weekday = local_time(now).weekday()
-    col_rows = library.store.all(
-        "SELECT * FROM collections WHERE state<>'deleted' ORDER BY updated DESC"
-    )
-    collections = {r["id"]: library.from_row(r) for r in col_rows}
+    collections = {c["id"]: c for c in library.listed("updated")}
     sub_rows = library.store.all("SELECT * FROM subscriptions ORDER BY updated DESC")
     subs_by_cid = {r["collection_id"]: _sub_from_row(r) for r in sub_rows}
 
@@ -1096,6 +1093,16 @@ def dashboard(library) -> dict:
         )
 
     config = library.config()
+    # 页面上提到的片单各自走到哪一步（Plex 就绪、观看进度）一并给出，
+    # 订阅页不用为了这几张再把整个片库读一遍。
+    shown = dict.fromkeys(
+        [card["collection_id"] for day in schedule for card in day["items"]]
+        + [card["collection_id"] for card in unscheduled]
+        + [arrival["collection_id"] for arrival in recent_arrivals]
+    )
+    mentioned = listing.entries(
+        library, mode or namespace(config), [collections[cid] for cid in shown]
+    )
     aired_items = []
     tracking_count = 0
     archived_count = 0
@@ -1131,5 +1138,7 @@ def dashboard(library) -> dict:
             "archived_count": archived_count,
             "aired_items": aired_items[:12],
         },
-        "nav_badges": nav_badges(library),
+        "collections": mentioned,
+        "collections_total": len(collections),
+        "nav_badges": nav_badges(library, collections),
     }

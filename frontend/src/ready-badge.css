@@ -1,0 +1,48 @@
+@layer pages {
+
+/* ---- 就绪标记：跟在片名后面的一枚小圆标，意思是「每一集都能看了」 ----
+   连着 Plex 时用 Plex 自己的金色和朝右的箭头；没连时是灰底对勾。大小跟着旁边的字走。 */
+.ready-badge {
+  display: inline-flex;
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  margin-left: 0.3em;
+  vertical-align: -0.19em;
+  color: light-dark(#8b8779, #7f8291);
+}
+.ready-badge.is-plex {
+  color: #e5a00d;
+}
+.ready-badge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.ready-badge-disc {
+  fill: currentColor;
+}
+.ready-badge-arrow {
+  fill: #17181c;
+}
+.ready-badge-check {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* 标记加一句话，用在片名不在旁边的地方（片单页的状态行）。 */
+.ready-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ready-line .ready-badge {
+  margin-left: 0;
+}
+
+} /* @layer pages */

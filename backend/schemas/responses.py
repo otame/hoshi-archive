@@ -366,7 +366,13 @@ class SubscriptionBrief(Shape):
 
 
 class CollectionSummary(_CollectionBase):
+    """片库列表里的一项。为了让列表轻一些，report 里不带逐集的 rows、transfers 和 extras，
+    要看逐集明细请读 GET /api/collections/{cid}。"""
+
     subscription: SubscriptionBrief | None = None
+    awaiting_preview: bool = Field(
+        description="开了「入库前预览」，有整理好、等你核对后才放进媒体库的集"
+    )
 
 
 class CollectionList(Shape):
@@ -552,6 +558,10 @@ class TrackingDashboard(Shape):
     recent_arrivals: list[TrackingArrival]
     decisions_needed: list[TrackingDecision]
     tracking_summary: TrackingSummary
+    collections: list[CollectionSummary] = Field(
+        description="上面各栏提到的片单，各自走到哪一步、Plex 里看到哪，和片库列表里的同一项一样"
+    )
+    collections_total: int = Field(description="片库里一共有多少张片单")
     nav_badges: NavBadges
 
 

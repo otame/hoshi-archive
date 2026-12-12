@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, apiForm, Back, fileForm, Icon, Notice } from "./ui";
+import { api, apiForm, Back, fileForm, Icon, keptGet, Notice } from "./ui";
 import type { IconName } from "./icons";
 import type { ArtworkChoice, StoredArtwork } from "./api/types";
 import { logoTone, useLogoTone } from "./logoTone";
@@ -55,6 +55,46 @@ function askArtwork(key: string): Promise<Artwork> {
 
 export function prefetchArtwork(work: WorkRef) {
   askArtwork(address(work)).catch(() => {});
+}
+
+// 鼠标移到片单入口上（片库的海报和列表卡片）就先去取片单和它的主视觉：等点下去，数据多半已经到了。
+// 同一个片单短时间内只取一次，来回划过一排卡片不会发一串请求。
+const warmed = new Map<string, number>();
+export function prefetchCollection(id: string, work?: Partial<WorkRef> | null) {
+  const now = Date.now();
+  if (now - (warmed.get(id) || 0) < 15_000) return;
+  warmed.set(id, now);
+  const ref = (w?: Partial<WorkRef> | null): WorkRef | null =>
+    w?.provider && w.kind && w.source_id ? (w as WorkRef) : null;
+  const known = ref(work);
+  if (known) prefetchArtwork(known);
+  keptGet<{ work?: Partial<WorkRef> }>("/collections/" + id)
+    .then((c) => {
+      const found = !known && ref(c.work);
+      if (found) prefetchArtwork(found);
+    })
+    .catch(() => {});
+}
+
+// 给片单入口用的事件：鼠标或键盘焦点停留一小会儿才取（一路划过去、一路 Tab 过去不算），按下时立刻取。
+let hovering = 0;
+export function warmCollection(id: string, work?: Partial<WorkRef> | null) {
+  const now = () => {
+    window.clearTimeout(hovering);
+    prefetchCollection(id, work);
+  };
+  const soon = () => {
+    window.clearTimeout(hovering);
+    hovering = window.setTimeout(now, 120);
+  };
+  const never = () => window.clearTimeout(hovering);
+  return {
+    onPointerEnter: soon,
+    onPointerLeave: never,
+    onPointerDown: now,
+    onFocus: soon,
+    onBlur: never,
+  };
 }
 
 /** `settled`：这一次的请求已经有了结果（取不到也算），主视觉不必再等它。 */
