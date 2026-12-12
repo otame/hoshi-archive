@@ -174,6 +174,16 @@ def test_uploaded_encrypted_rar_asks_for_its_password(tmp_path):
     assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
 
 
+def _kept(path):
+    """What the file holds now. SQLite deletes a database's -wal and -shm files when a
+    background thread closes the last connection, so a file listed a moment ago may be
+    gone: a file that no longer exists keeps nothing."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
 def test_forum_pack_password_retry_downloads_again_and_is_never_stored(
     tmp_path, monkeypatch
 ):
@@ -203,4 +213,4 @@ def test_forum_pack_password_retry_downloads_again_and_is_never_stored(
     # The repeat without a password came from the cache; password attempts skip it.
     assert downloads == [attachment] * 3
     stored = [p for p in tmp_path.rglob("*") if p.is_file()]
-    assert stored and not [p for p in stored if secret.encode() in p.read_bytes()]
+    assert stored and not [p for p in stored if secret.encode() in _kept(p)]
