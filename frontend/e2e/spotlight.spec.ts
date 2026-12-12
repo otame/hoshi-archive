@@ -361,6 +361,60 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.getByText(/^Plex 就绪 12\/12/)).toHaveCount(0);
   });
 
+  test("片架上已经有片单的作品点进去直接到片单，进度写在海报底部；还没收的照常进条目页", async ({ page }) => {
+    // 口碑榜的第一部改成「这一季有片单、追到第 3 集」，第二部保持没收过。
+    const owned = "0123456789abcdef0123456789abcdef";
+    let plain = "";
+    await page.route("**/api/spotlight", async (route) => {
+      const reply = await route.fetch();
+      const data = await reply.json();
+      const shelf = data.shelves.find((one: { style: string }) => one.style === "ranked");
+      shelf.items[0].status = {
+        state: "progress",
+        collection_id: owned,
+        airing: true,
+        total: 12,
+        ready: 3,
+        settled: 3,
+        plex: "listed",
+      };
+      shelf.items[1].status = { state: "new", collection_id: null };
+      plain = shelf.items[1].href;
+      await route.fulfill({ response: reply, json: data });
+    });
+    await page.goto("/#/wall");
+    const cards = page.getByRole("region", { name: "本季口碑榜" }).locator(".shelf-card");
+    const card = cards.nth(0);
+    await expect(card).toHaveAttribute("href", "#/collections/" + owned);
+    await expect(cards.nth(1)).toHaveAttribute("href", plain);
+    expect(plain).toMatch(/^#\/subjects\//);
+
+    // 进度：海报底部一层渐暗，白字前一个蓝色小圆点，和片库海报墙上一个样子。
+    const flag = card.locator(".shelf-flag");
+    await expect(flag).toHaveText("追更中 3/12");
+    const look = await flag.evaluate((e) => ({
+      shade: getComputedStyle(e).backgroundImage,
+      dot: getComputedStyle(e, "::before").backgroundColor,
+    }));
+    expect(look.shade).toContain("linear-gradient");
+    expect(look.dot).toBe("rgb(141, 184, 255)");
+    // 横贯海报、贴着底边。两个框在同一帧里量，免得入场动画还没停时量出差来。
+    const [wider, lower] = await flag.evaluate((e) => {
+      const art = e.parentElement!.getBoundingClientRect();
+      const strip = e.getBoundingClientRect();
+      return [strip.width - art.width, strip.bottom - art.bottom];
+    });
+    expect(Math.abs(wider)).toBeLessThan(1);
+    expect(Math.abs(lower)).toBeLessThan(1);
+
+    // 停在卡片上就先去取片单；点下去到的是片单页，不是条目页。
+    const warmed = page.waitForRequest("**/api/collections/" + owned);
+    await card.hover();
+    await warmed;
+    await card.click();
+    await expect(page).toHaveURL(new RegExp("#/collections/" + owned + "$"));
+  });
+
   test("手机宽度下主视觉与片架不撑出横向滚动", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/#/wall");

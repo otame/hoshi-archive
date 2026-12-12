@@ -1494,7 +1494,7 @@ export function Collection({ id }: { id: string }) {
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
   const poll = usePollTick(2500, { restartOn: id });
-  // keep：在片库的海报或列表卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
+  // keep：在片库或首页片架的卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
   const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
   const action = useAction(),
     change = () => T((v) => v + 1);

@@ -57,7 +57,8 @@ export function prefetchArtwork(work: WorkRef) {
   askArtwork(address(work)).catch(() => {});
 }
 
-// 鼠标移到片单入口上（片库的海报和列表卡片）就先去取片单和它的主视觉：等点下去，数据多半已经到了。
+// 鼠标移到片单入口上（片库的海报和列表卡片、首页片架上已有片单的卡片）就先去取片单和它的主视觉：
+// 等点下去，数据多半已经到了。
 // 同一个片单短时间内只取一次，来回划过一排卡片不会发一串请求。
 const warmed = new Map<string, number>();
 export function prefetchCollection(id: string, work?: Partial<WorkRef> | null) {
