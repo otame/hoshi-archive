@@ -176,3 +176,83 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
     expect((await request.delete("/api/collections/" + id)).ok()).toBe(true);
   }
 });
+
+test("海报上的状态：下载完了不再画进度，就绪但有事要处理的仍有提示，停止跟踪还缺集的不算就绪", async ({ page }) => {
+  const stages = (parts: Record<string, number>, done: boolean, plex: string) => ({
+    ...readiness(false, null),
+    done,
+    ready: parts.ready || 0,
+    settled: parts.ready || 0,
+    stages: parts,
+    plex,
+  });
+  const odd = [
+    // 文件都下完、也入了库，只差字幕：下载进度一直是 100%。
+    order("subs", "下完了在等字幕", {
+      lifecycle: "collecting",
+      report: { complete: false, issues: [] },
+      progress: { total: 12, downloaded: 12, subtitled: 0, published: 12, waived: 0 },
+      readiness: stages({ subtitle: 12 }, false, "listed"),
+    }),
+    // 每一集 Plex 都看得到，但还挂着一次失败。
+    order("fault", "就绪但清理失败", {
+      lifecycle: "aired",
+      report: { complete: false, issues: [] },
+      failure: "清理源文件失败",
+      readiness: readiness(true, "watched"),
+    }),
+    // 停止跟踪时只到了 5 集，没连 Plex。
+    order("stopped", "停止跟踪缺了集", {
+      cancelled: true,
+      lifecycle: "collecting",
+      report: { complete: false, issues: [] },
+      progress: { total: 12, downloaded: 5, subtitled: 5, published: 5, waived: 0 },
+      readiness: stages({ ready: 5, waiting: 7 }, true, "off"),
+    }),
+  ];
+  await page.route("**/api/collections", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: { items: odd } });
+  });
+  await page.goto("/#/collections");
+
+  const pending = page.getByRole("region", { name: "还没就绪" });
+  const subs = pending.getByRole("link", { name: /下完了在等字幕/ });
+  await expect(subs.locator(".lib-flag")).toHaveText("缺字幕 12 集");
+  await expect(subs.locator(".lib-bar")).toHaveCount(0);
+  const stopped = pending.getByRole("link", { name: /停止跟踪缺了集/ });
+  await expect(stopped.locator(".lib-flag")).toHaveText("已停止跟踪");
+  await expect(stopped.locator(".ready-badge")).toHaveCount(0);
+
+  const ready = page.getByRole("region", { name: "已就绪" });
+  await expect(ready.getByRole("link")).toHaveCount(1);
+  const fault = ready.getByRole("link", { name: /就绪但清理失败/ });
+  await expect(fault.locator(".ready-badge.is-plex")).toBeVisible();
+  await expect(fault.locator(".lib-flag.is-warn")).toHaveText("待处理");
+
+  await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+  const row = page.locator(".download-card", { hasText: "就绪但清理失败" });
+  await expect(row.getByRole("heading").getByRole("img", { name: "Plex 就绪" })).toBeVisible();
+  await expect(row.locator(".pill", { hasText: "待处理" })).toBeVisible();
+  await expect(
+    page.locator(".download-card", { hasText: "停止跟踪缺了集" }).locator(".ready-badge"),
+  ).toHaveCount(0);
+});
+
+test("删掉的片单，按浏览器的后退不会再画出来", async ({ page, request }) => {
+  const reply = await request.post("/api/collections", {
+    data: { work_ref: work, keys, policy: { text_only: true } },
+  });
+  const id = (await reply.json()).id;
+  await page.goto("/#/collections/" + id);
+  await expect(page.getByRole("button", { name: "去选片源" })).toBeVisible();
+  // 回到片库以后片单在别处被删掉：页面上次读到的结果还留在内存里。
+  await page.goto("/#/collections");
+  await expect(page.locator(".lib-card").first()).toBeVisible();
+  expect((await request.delete("/api/collections/" + id)).ok()).toBe(true);
+  await expect.poll(async () => (await request.get("/api/collections/" + id)).status()).toBe(404);
+
+  await page.goBack();
+  await expect(page.locator(".notice-error")).toBeVisible();
+  await expect(page.getByRole("button", { name: "去选片源" })).toHaveCount(0);
+});

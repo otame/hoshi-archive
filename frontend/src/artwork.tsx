@@ -57,7 +57,7 @@ export function prefetchArtwork(work: WorkRef) {
   askArtwork(address(work)).catch(() => {});
 }
 
-// 鼠标移到片单入口上（片架卡片、片库卡片）就先去取片单和它的主视觉：等点下去，数据多半已经到了。
+// 鼠标移到片单入口上（片库的海报和列表卡片）就先去取片单和它的主视觉：等点下去，数据多半已经到了。
 // 同一个片单短时间内只取一次，来回划过一排卡片不会发一串请求。
 const warmed = new Map<string, number>();
 export function prefetchCollection(id: string, work?: Partial<WorkRef> | null) {
@@ -76,21 +76,24 @@ export function prefetchCollection(id: string, work?: Partial<WorkRef> | null) {
     .catch(() => {});
 }
 
-// 给片单入口用的事件：鼠标停留一小会儿才取（拖着片架一路划过去不算），按下或键盘聚焦时立刻取。
+// 给片单入口用的事件：鼠标或键盘焦点停留一小会儿才取（一路划过去、一路 Tab 过去不算），按下时立刻取。
 let hovering = 0;
 export function warmCollection(id: string, work?: Partial<WorkRef> | null) {
   const now = () => {
     window.clearTimeout(hovering);
     prefetchCollection(id, work);
   };
+  const soon = () => {
+    window.clearTimeout(hovering);
+    hovering = window.setTimeout(now, 120);
+  };
+  const never = () => window.clearTimeout(hovering);
   return {
-    onPointerEnter: () => {
-      window.clearTimeout(hovering);
-      hovering = window.setTimeout(now, 120);
-    },
-    onPointerLeave: () => window.clearTimeout(hovering),
+    onPointerEnter: soon,
+    onPointerLeave: never,
     onPointerDown: now,
-    onFocus: now,
+    onFocus: soon,
+    onBlur: never,
   };
 }
 

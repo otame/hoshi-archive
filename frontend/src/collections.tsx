@@ -7,6 +7,7 @@ import {
   Data,
   Empty,
   EpisodeMeter,
+  forgetKept,
   Frame,
   go,
   Icon,
@@ -165,11 +166,20 @@ function statusTone(c: CollectionBase): Tone | "muted" {
   return "info";
 }
 
+// 每一集都就绪了，但还挂着一件要人来看的事（导航角标数的就是这些）：就绪标记照给，另外说一句是什么事。
+function settledFault(c: CollectionBase): string {
+  if (statusTone(c) !== "warn") return "";
+  if (c.failure || c.report?.issues?.length) return "待处理";
+  if (awaitsPreview(c)) return "待核对入库";
+  return c.subscription?.last_error ? "追更规则异常" : "";
+}
+
 // 「Plex 就绪」不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头）。
 function StatusPill({ collection: c }: { collection: CollectionBase }) {
   const text = downloadStatus(c);
-  if (text === "Plex 就绪") return null;
-  return <Pill tone={statusTone(c)}>{text}</Pill>;
+  if (text !== "Plex 就绪") return <Pill tone={statusTone(c)}>{text}</Pill>;
+  const fault = settledFault(c);
+  return fault ? <Pill tone="warn">{fault}</Pill> : null;
 }
 
 function sourceTierOf(c: CollectionBase): SourceTier | null {
@@ -391,6 +401,8 @@ function DownloadActions({
         name === "delete" ? "DELETE" : "POST",
       );
       if (name === "delete") {
+        // 片单页的数据会留在内存里（见 keptGet）：删掉以后按浏览器的后退，不该再画出这张片单。
+        forgetKept("/collections/" + c.id);
         removed(
           ["已删除片单", result.note]
             .filter(Boolean)
@@ -534,11 +546,11 @@ function savedView(): LibraryView {
   }
 }
 
-// 文件和字幕都已到位（连着 Plex 时 Plex 也看到了），也没有暂停、删除这类操作还在进行：
-// 这部作品没有还在路上的事了。
+// 每一集的文件和字幕都已到位（连着 Plex 时 Plex 也看到了），也没有暂停、删除这类操作还在进行。
+// 停止跟踪时还缺着集的不算：done 只说「不会再有东西来了」，不说每一集都在。
 function isSettled(c: CollectionBase): boolean {
   const r = c.readiness;
-  return !!r?.done && (r.plex === "off" || r.ready >= r.total) && !controlNames[c.state];
+  return !!r?.done && r.ready >= r.total && !controlNames[c.state];
 }
 
 // 就绪标记的样子和意思。没连 Plex 时，能确认的只到「文件和字幕都已放进媒体库」，
@@ -590,10 +602,12 @@ const PosterCard = React.memo(function PosterCard({
 }) {
   const movie = c.work.kind === "movie";
   const settled = isSettled(c);
-  const status = downloadStatus(c);
+  // 就绪的不贴状态，除非还挂着一件要人来看的事。
+  const flag = settled ? settledFault(c) : downloadStatus(c);
   const p = c.download_progress;
+  // 下载都完成以后（在等字幕、等下一集、等 Plex 扫描）进度一直是 100%，不再画。
   const percent =
-    !settled && p?.count && !c.report?.complete && typeof p.fraction === "number"
+    !settled && p?.count && !c.report?.complete && typeof p.fraction === "number" && p.fraction < 1
       ? Math.round(p.fraction * 100)
       : null;
   const tier = sourceTierOf(c);
@@ -604,9 +618,9 @@ const PosterCard = React.memo(function PosterCard({
       <span className="lib-art">
         <Cover src={c.work.poster} fallback={c.work.poster_fallback} alt="" />
         {tier && tierMarks[tier] && <span className="lib-tier">{tierMarks[tier]}</span>}
-        {!settled && (
-          <span className={"lib-flag is-" + statusTone(c)}>
-            <span>{status}</span>
+        {flag && (
+          <span className={"lib-flag is-" + (settled ? "warn" : statusTone(c))}>
+            <span>{flag}</span>
             {percent !== null && <b>{percent}%</b>}
           </span>
         )}
@@ -1480,7 +1494,7 @@ export function Collection({ id }: { id: string }) {
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
   const poll = usePollTick(2500, { restartOn: id });
-  // keep：从片架、片库卡片悬停时已经预取过（prefetchCollection），点进来直接用。
+  // keep：在片库的海报或列表卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
   const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
   const action = useAction(),
     change = () => T((v) => v + 1);
