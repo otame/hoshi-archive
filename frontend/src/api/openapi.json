@@ -357,6 +357,115 @@
         "title": "ArchiveBadge",
         "type": "object"
       },
+      "ArchiveExpansion": {
+        "additionalProperties": true,
+        "description": "复用片单的下载任务，追加完整季度或保留原范围。",
+        "properties": {
+          "dismiss": {
+            "default": false,
+            "title": "Dismiss",
+            "type": "boolean"
+          },
+          "mappings": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mappings"
+          },
+          "seasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seasons"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "title": "ArchiveExpansion",
+        "type": "object"
+      },
+      "ArchiveOptions": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ArchiveSeason"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "items"
+        ],
+        "title": "ArchiveOptions",
+        "type": "object"
+      },
+      "ArchiveSeason": {
+        "additionalProperties": true,
+        "properties": {
+          "covered": {
+            "title": "Covered",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeCandidate"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/Target"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "season",
+          "targets",
+          "files",
+          "covered"
+        ],
+        "title": "ArchiveSeason",
+        "type": "object"
+      },
       "ArtworkChoice": {
         "properties": {
           "backdrop_url": {
@@ -680,7 +789,7 @@
                 "type": "null"
               }
             ],
-            "description": "要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+            "description": "要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
             "title": "Keys"
           },
           "order": {
@@ -1056,6 +1165,20 @@
               }
             ],
             "title": "Rows"
+          },
+          "scope_candidates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ScopeCandidate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Candidates"
           },
           "source_cleanup": {
             "anyOf": [
@@ -2939,6 +3062,17 @@
       "ReportIssue": {
         "additionalProperties": true,
         "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
           "assets": {
             "anyOf": [
               {
@@ -3495,6 +3629,38 @@
           "items"
         ],
         "title": "ScheduleDay",
+        "type": "object"
+      },
+      "ScopeCandidate": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "relative",
+          "season",
+          "keys"
+        ],
+        "title": "ScopeCandidate",
         "type": "object"
       },
       "SearchMore": {
@@ -5269,7 +5435,7 @@
                 "type": "null"
               }
             ],
-            "description": "要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+            "description": "要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
             "title": "Keys"
           },
           "order": {
@@ -5487,7 +5653,7 @@
                 "type": "null"
               }
             ],
-            "description": "要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+            "description": "要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
             "title": "Keys"
           },
           "order": {
@@ -7419,6 +7585,127 @@
         "title": "Work",
         "type": "object"
       },
+      "WorkImport": {
+        "additionalProperties": true,
+        "description": "在作品页直接提交磁力或原始种子。",
+        "properties": {
+          "keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
+            "title": "Keys"
+          },
+          "magnet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Magnet"
+          },
+          "order": {
+            "default": "aired",
+            "description": "集序；dvd 只用于 TheTVDB 剧集",
+            "enum": [
+              "aired",
+              "dvd"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DownloadPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "下载偏好",
+            "title": "Policy"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "从海报墙进来时的 Bangumi 条目 ID",
+            "title": "Subject Id"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "keys 的旧名",
+            "title": "Targets"
+          },
+          "torrent_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrent Base64"
+          },
+          "work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "work_ref 的旧名",
+            "title": "Work"
+          },
+          "work_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "作品；旧客户端用 work",
+            "title": "Work Ref"
+          }
+        },
+        "title": "WorkImport",
+        "type": "object"
+      },
       "WorkRef": {
         "additionalProperties": true,
         "description": "元数据库里的一部作品。",
@@ -7528,7 +7815,7 @@
                 "type": "null"
               }
             ],
-            "description": "要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+            "description": "要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
             "title": "Keys"
           },
           "order": {
@@ -8287,6 +8574,90 @@
           }
         },
         "summary": "Detail"
+      }
+    },
+    "/api/collections/{cid}/archive-scope": {
+      "get": {
+        "operationId": "archive_options_api_collections__cid__archive_scope_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveOptions"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Archive Options"
+      },
+      "post": {
+        "operationId": "expand_archive_api_collections__cid__archive_scope_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveExpansion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Expand Archive"
       }
     },
     "/api/collections/{cid}/cancel": {
@@ -11126,6 +11497,42 @@
           }
         },
         "summary": "Download From Work"
+      }
+    },
+    "/api/work-transfers": {
+      "post": {
+        "operationId": "import_from_work_api_work_transfers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Import From Work"
       }
     },
     "/api/works": {

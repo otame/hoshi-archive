@@ -249,6 +249,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/archive-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Archive Options */
+        get: operations["archive_options_api_collections__cid__archive_scope_get"];
+        put?: never;
+        /** Expand Archive */
+        post: operations["expand_archive_api_collections__cid__archive_scope_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/cancel": {
         parameters: {
             query?: never;
@@ -1170,6 +1188,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/work-transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import From Work */
+        post: operations["import_from_work_api_work_transfers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/works": {
         parameters: {
             query?: never;
@@ -1373,6 +1408,49 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ArchiveExpansion
+         * @description 复用片单的下载任务，追加完整季度或保留原范围。
+         */
+        ArchiveExpansion: {
+            /**
+             * Dismiss
+             * @default false
+             */
+            dismiss?: boolean;
+            /** Mappings */
+            mappings?: {
+                [key: string]: string;
+            } | null;
+            /** Seasons */
+            seasons?: number[] | null;
+            /** Token */
+            token?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ArchiveOptions */
+        ArchiveOptions: {
+            /** Items */
+            items: components["schemas"]["ArchiveSeason"][];
+            /** Token */
+            token: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ArchiveSeason */
+        ArchiveSeason: {
+            /** Covered */
+            covered: number;
+            /** Files */
+            files: components["schemas"]["ScopeCandidate"][];
+            /** Season */
+            season: number;
+            /** Targets */
+            targets: components["schemas"]["Target"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** ArtworkChoice */
         ArtworkChoice: {
             /** Backdrop Url */
@@ -1523,7 +1601,7 @@ export interface components {
         CollectionCreate: {
             /**
              * Keys
-             * @description 要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季
+             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -1654,6 +1732,8 @@ export interface components {
             progress?: components["schemas"]["Progress"] | null;
             /** Rows */
             rows?: components["schemas"]["ReportRow"][] | null;
+            /** Scope Candidates */
+            scope_candidates?: components["schemas"]["ScopeCandidate"][] | null;
             source_cleanup?: components["schemas"]["SourceCleanup"] | null;
             /** Source Tier */
             source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
@@ -2416,6 +2496,8 @@ export interface components {
         };
         /** ReportIssue */
         ReportIssue: {
+            /** Asset Id */
+            asset_id?: string | null;
             /**
              * Assets
              * @description 对应到同一集的多个文件
@@ -2586,6 +2668,19 @@ export interface components {
              * @description 0（周一）至 6
              */
             weekday: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ScopeCandidate */
+        ScopeCandidate: {
+            /** Asset Id */
+            asset_id: string;
+            /** Keys */
+            keys: string[];
+            /** Relative */
+            relative: string;
+            /** Season */
+            season: number;
         } & {
             [key: string]: unknown;
         };
@@ -3142,7 +3237,7 @@ export interface components {
             feeds?: components["schemas"]["FeedSpec"][] | null;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季
+             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -3226,7 +3321,7 @@ export interface components {
             feeds?: components["schemas"]["FeedSpec"][] | null;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季
+             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -3907,6 +4002,55 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * WorkImport
+         * @description 在作品页直接提交磁力或原始种子。
+         */
+        WorkImport: {
+            /**
+             * Keys
+             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             */
+            keys?: string[] | null;
+            /** Magnet */
+            magnet?: string | null;
+            /**
+             * Order
+             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @default aired
+             * @enum {string}
+             */
+            order?: "aired" | "dvd";
+            /**
+             * Policy
+             * @description 下载偏好
+             */
+            policy?: components["schemas"]["DownloadPolicy"] | null;
+            /**
+             * Subject Id
+             * @description 从海报墙进来时的 Bangumi 条目 ID
+             */
+            subject_id?: number | string | null;
+            /**
+             * Targets
+             * @description keys 的旧名
+             */
+            targets?: string[] | null;
+            /** Torrent Base64 */
+            torrent_base64?: string | null;
+            /**
+             * Work
+             * @description work_ref 的旧名
+             */
+            work?: components["schemas"]["WorkRef"] | null;
+            /**
+             * Work Ref
+             * @description 作品；旧客户端用 work
+             */
+            work_ref?: components["schemas"]["WorkRef"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * WorkRef
          * @description 元数据库里的一部作品。
          */
@@ -3952,7 +4096,7 @@ export interface components {
         WorkSearchStart: {
             /**
              * Keys
-             * @description 要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季
+             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -4543,6 +4687,72 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    archive_options_api_collections__cid__archive_scope_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveOptions"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    expand_archive_api_collections__cid__archive_scope_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveExpansion"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6532,6 +6742,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["WorkSearchDownload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    import_from_work_api_work_transfers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkImport"];
             };
         };
         responses: {

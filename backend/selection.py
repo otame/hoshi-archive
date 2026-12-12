@@ -5,7 +5,7 @@ from .catalog import matching
 from .catalog.common import CatalogError
 
 
-def resolve(library, body):
+def resolve(library, body, *, archive=False):
     """Resolve the same snapshot of selected episodes for previews and collections."""
     ref = body.get("work_ref") or body.get("work") or {}
     if not isinstance(ref, dict):
@@ -51,7 +51,11 @@ def resolve(library, body):
                 )
             except CatalogError:
                 mapped = []
-        if len(seasons) != 1 or keys != season_keys:
+        if archive and len(seasons) > 1 and keys == season_keys:
+            # One Bangumi card may describe just a cour of the combined archive.
+            if set(mapped) != keys:
+                link_source = None
+        elif len(seasons) != 1 or keys != season_keys:
             if not mapped or set(mapped) != keys:
                 raise HTTPException(
                     422, "请选择完整的一季，或海报条目已核实的完整播出季"

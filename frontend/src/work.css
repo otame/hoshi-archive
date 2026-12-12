@@ -469,6 +469,34 @@ button.season-toggle[aria-expanded="true"] .icon {
 .season-overlap > span {
   color: var(--body);
 }
+.archive-picker {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 10px 8px 0 0;
+  display: grid;
+  gap: 12px;
+}
+.archive-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 8px;
+}
+.archive-choices label {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  cursor: pointer;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.archive-choices label:has(:checked) {
+  border-color: currentColor;
+  background: var(--raised);
+}
+.archive-choices small {
+  margin-left: auto;
+}
 .season-overlap a {
   display: inline-flex;
   align-items: center;

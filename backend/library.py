@@ -437,6 +437,7 @@ class Library(BackgroundService):
         }
 
     def compute(self, c):
+        from . import archive_scope
         from .media import build_plan
         from .transfers import poll_assets
 
@@ -454,6 +455,7 @@ class Library(BackgroundService):
             if not self.runnable(c["id"]):
                 raise Interrupted
             batch = poll_assets(self.folder, transfer_config, c)
+        archive_scope.prepare(c, batch)
         assets = batch.get("assets", [])
         enriched = self._with_subscription_meta(c)
         plan = build_plan(self.folder, config, enriched, assets, c["decisions"])
@@ -500,8 +502,11 @@ class Library(BackgroundService):
             for row in plan["rows"]
             if not (row["subtitle_satisfied"] or row["waived"])
         ]
+        if batch.get("scope_candidates"):
+            report["scope_candidates"] = batch["scope_candidates"]
         report["complete"] = (
-            bool(plan["rows"])
+            not report.get("scope_candidates")
+            and bool(plan["rows"])
             and all(row["published"] for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
             and not plan.get("swaps")

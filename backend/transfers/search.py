@@ -240,10 +240,19 @@ def get(root, config, ident, collection=None):
         if span:
             a, b = map(int, span.split("–"))
             title_s = re.search(r"\bS(\d{1,2})\b", i["title"], re.I)
+            seasons = {t.get("season") for t in targets}
+            if len(seasons) > 1 and not title_s:
+                # A bare range alone does not also cover the same numbers in
+                # every other season or in the specials.
+                regular = seasons - {0}
+                if len(regular) != 1:
+                    return 0
+                seasons = regular
             coverage = sum(
                 1
                 for t in targets
                 if isinstance(t.get("episode"), int)
+                and t.get("season") in seasons
                 and a <= t["episode"] <= b
                 and (not title_s or int(title_s[1]) == t.get("season"))
             )

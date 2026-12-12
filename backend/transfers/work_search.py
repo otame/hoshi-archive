@@ -5,6 +5,7 @@ import uuid
 
 from ..selection import resolve
 from . import search, season_pack, service
+from .sources import digest
 from .store import db, dumps, load
 from .torrents import TransferError
 
@@ -30,7 +31,7 @@ def search_owner(library, config, owner):
 
 
 def start(library, body):
-    selected = resolve(library, body)
+    selected = resolve(library, body, archive=True)
     config = {**library.config(), "data_dir": library.folder}
     owner = "draft-" + uuid.uuid4().hex
     context = {**selected, "id": owner}
@@ -41,6 +42,19 @@ def start(library, body):
             (owner, dumps(selected), time.time()),
         )
     return result
+
+
+def import_pack(library, body):
+    """Validate a local torrent or magnet before creating the archive."""
+    selected = resolve(library, body, archive=True)
+    config = library.config()
+    payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
+    payload["idempotency_key"] = "import:" + digest(dumps(payload))
+    prepared = service.prepare(library.folder, config, selected, payload)
+    collection = library.create(**selected)
+    transfer = service.submit(library.folder, config, collection, payload, prepared=prepared)
+    library.wake(collection["id"])
+    return {"collection_id": collection["id"], "transfer": transfer}
 
 
 def download(library, sid, body):
@@ -79,6 +93,7 @@ def download(library, sid, body):
                 "subject_id": selected.get("link_source"),
                 "policy": selected["policy"],
             },
+            archive=True,
         )
     # Confirm that the browser selected a real origin from this search before creating a collection.
     item, _ = search.resolve_item(root, config, scope_id, release, origin)

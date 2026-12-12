@@ -122,6 +122,7 @@ class Issue(Shape):
 
 class ReportIssue(Issue):
     id: str = Field(description="问题 ID")
+    asset_id: str | None = None
 
 
 class SubtitleCandidate(Shape):
@@ -241,6 +242,25 @@ class FontsSummary(Shape):
     problems: list[str]
 
 
+class ScopeCandidate(Shape):
+    asset_id: str
+    relative: str
+    season: int
+    keys: list[str]
+
+
+class ArchiveSeason(Shape):
+    season: int
+    targets: list[Target]
+    files: list[ScopeCandidate]
+    covered: int
+
+
+class ArchiveOptions(Shape):
+    token: str
+    items: list[ArchiveSeason]
+
+
 class CollectionReport(Shape):
     """后台最近一次检查的结果；新建的片单在第一次检查前是空对象。"""
 
@@ -251,6 +271,7 @@ class CollectionReport(Shape):
     issues: list[ReportIssue] | None = None
     transfers: list[ReportTransfer] | None = None
     extras: list[ReportExtra] | None = None
+    scope_candidates: list[ScopeCandidate] | None = None
     subtitles_pending: list[str] | None = None
     source_tier: SourceTier | None = None
     source_cleanup: SourceCleanup | None = None

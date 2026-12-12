@@ -443,6 +443,8 @@ def _resolve_upsert_target(
     """定位保存对象和已有订阅；片单还没有订阅时先拦下 BD 归档片单。"""
     if collection_id is not None:
         collection = library.collection(collection_id)
+        if len({t.get("season") for t in collection["targets"]}) > 1:
+            raise HTTPException(422, "RSS 追番请单独选择一季")
         existing_sub = get_subscription(
             library, collection_id, include_items=False, include_secrets=True
         )

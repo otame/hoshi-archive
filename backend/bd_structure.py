@@ -49,7 +49,7 @@ def seasons_in(text):
 _extra = re.compile(
     r"ノン(?:クレジット|テロップ)(?:op|ed|[・\s]*(?:オープニング|エンディング))|"
     r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|MV|menu|trailers?|samples?|previews?|"
-    r"creditless|opening|ending|interviews?|commentary|tokuten|特典映像|映像特典|"
+    r"creditless|opening|ending|interviews?|commentary|announcements?|teasers?|promo|tokuten|特典映像|映像特典|"
     r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾)(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
 )

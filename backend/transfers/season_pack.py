@@ -13,7 +13,7 @@ from ..bd_structure import (
     number,
     seasons_in,
 )
-from ..media.core import VIDEO_SUFFIXES, season_continuations
+from ..media.core import VIDEO_SUFFIXES, classify, episode_key, season_continuations, source_keys
 from .torrents import TransferError
 
 _range = re.compile(
@@ -67,6 +67,19 @@ def title_evidence(title, collection):
     name = _season_range.sub(" ", name)
     if advertised and not seasons.intersection(advertised):
         return "incompatible", "season"
+    if len(seasons) > 1:
+        # A single range/count cannot prove that all seasons are present. For a
+        # season plus specials, apply the existing strict checks to the main run.
+        regular = [t for t in targets if t["season"]]
+        if len(seasons - {0}) == 1:
+            state, reason = title_evidence(title, {**collection, "targets": regular})
+            if state == "incompatible":
+                return state, reason
+        elif len(advertised) == 1 and not (seasons - {0}) <= advertised:
+            return "incompatible", "season"
+        elif _single.search(_range.sub(" ", name)) and not _range.search(name):
+            return "incompatible", "episodes"
+        return "review", "ambiguous"
     # Exclude dates, bit depths and resolutions from episode labels.
     name = re.sub(
         r"(?<!\d)\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)|\b(?:8|10|12)[- ]bit\b|\[(?:480|720|1080|2160)\]",
@@ -126,6 +139,8 @@ def is_video(name):
 def manifest_status(paths, collection, *, release="", transfer_id=None):
     """Use only episode evidence from playable features, never their parent pack title."""
     paths = list(paths)
+    if _combined(collection):
+        return _combined_status(paths, collection, release, transfer_id)
     disposition = _manifest_status(
         paths, collection, release, transfer_id=transfer_id
     )
@@ -137,9 +152,55 @@ def manifest_status(paths, collection, *, release="", transfer_id=None):
     return disposition
 
 
+def _combined(collection):
+    return (collection.get("policy") or {}).get("season_pack") and len(
+        {t["season"] for t in collection["targets"]}
+    ) > 1
+
+
+def _combined_status(paths, collection, release, transfer_id):
+    """Validate full season/episode pairs with the same mapper used at publication."""
+    work = collection.get("work") or {"kind": "tv"}
+    scope = {**collection, "work": work}
+    wanted = {episode_key(t["season"], t["episode"]) for t in collection["targets"]}
+    mappings = (collection.get("decisions") or {}).get("mappings") or {}
+    continued = season_continuations(paths, scope, release)
+    covered = set()
+    ambiguous = False
+    has_specials = any(k.startswith("S00") for k in wanted)
+    for path in paths:
+        if not is_video(path):
+            continue
+        assigned = mappings.get(f"{transfer_id}:{path}", mappings.get(path))
+        if assigned is not None:
+            keys = [assigned] if isinstance(assigned, str) else assigned
+        else:
+            if classify(path, 0 if has_specials else None, work) != "video":
+                continue
+            keys, _ = source_keys(path, scope, release=release, continuations=continued)
+            if has_specials and bonus_material(path, None, work) and any(
+                not key.startswith("S00") for key in keys
+            ):
+                continue
+            if not keys and not bonus_material(path, None, work):
+                ambiguous = True
+        if set(keys) <= wanted:
+            covered.update(keys)
+    missing = wanted - covered
+    if not missing:
+        return "season"
+    if all(key.startswith("S00") for key in missing):
+        # Never count a regular E01 as S00E01. Let the regular episodes publish
+        # while unmatched specials remain outstanding in the library report.
+        return "specials_pending"
+    return "review" if ambiguous else "incompatible"
+
+
 def needs_specials(paths, collection, *, release="", transfer_id=None):
     """Whether the season is only complete when OVA and SP files count as episodes."""
     paths = list(paths)
+    if _combined(collection):
+        return False
     return (
         _manifest_status(paths, collection, release, transfer_id=transfer_id)
         not in (None, "season")

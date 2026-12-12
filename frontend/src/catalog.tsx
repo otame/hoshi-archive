@@ -505,6 +505,8 @@ function SeasonSourcePage({
   const subject = query.get("subject");
   const [chosen, setChosen] = useState<string | null>(null);
   const [sourceMode, setSourceMode] = useState<"rss" | "bd" | null>(null);
+  const [batch, setBatch] = useState<number[] | null>(null);
+  const multi = sourceMode === "bd" ? batch : null;
   const [preview, setPreview] = useState(false),
     [strict, setStrict] = useState(false),
     [text, setText] = useState(false);
@@ -553,11 +555,13 @@ function SeasonSourcePage({
   const keys =
     kind === "movie"
       ? ["movie"]
-      : picked === "mapped"
-        ? verified
-        : picked !== ""
-          ? forSeason(Number(picked))
-          : [];
+      : multi
+        ? seasons.filter((s) => multi.includes(s)).flatMap(forSeason)
+        : picked === "mapped"
+          ? verified
+          : picked !== ""
+            ? forSeason(Number(picked))
+            : [];
   const overlaps: Data[] = (scopes.data?.items || []).filter((s: Data) =>
     s.keys.some((k: string) => keys.includes(k)),
   );
@@ -671,7 +675,7 @@ function SeasonSourcePage({
           {subject ? "核对作品匹配" : "对应海报条目"}
         </MenuItem>
       )}
-      {subject && kind === "tv" && (
+      {subject && kind === "tv" && !multi && (
         <MenuItem
           icon="calendar"
           disabled={action.busy || !keys.length}
@@ -759,6 +763,35 @@ function SeasonSourcePage({
               <div className="season-line">
                 {kind === "movie" ? (
                   <b className="season-movie">电影正片</b>
+                ) : multi ? (
+                  <div className="archive-picker" role="group" aria-label="下载季">
+                    <div className="sectionline">
+                      <b>下载季 · 已选 {multi.length} 季，共 {keys.length} 集</b>
+                      <div className="inline">
+                        <button className="textbtn" onClick={() => setBatch(
+                          multi.length === seasons.length ? [] : seasons
+                        )}>
+                          {multi.length === seasons.length ? "清空" : "全选"}
+                        </button>
+                        <button className="textbtn" onClick={() => {
+                          if (multi.length) setChosen(String(multi.find((s) => s > 0) ?? multi[0]));
+                          setBatch(null);
+                        }}>单季选择</button>
+                      </div>
+                    </div>
+                    <div className="archive-choices">
+                      {[...seasons].sort((a, b) => Number(!a) - Number(!b)).map((s) => (
+                        <label key={s}>
+                          <input type="checkbox" checked={multi.includes(s)}
+                            onChange={(e) => setBatch(e.target.checked
+                              ? [...multi, s] : multi.filter((n) => n !== s))} />
+                          {s ? "第 " + s + " 季" : "特别篇"}
+                          <small>{forSeason(s).length} 集</small>
+                        </label>
+                      ))}
+                    </div>
+                    <small>选择包含这些季度的同一发行包，整包下载一次，按季整理。RSS 追番和自动洗版沿用单季模式。</small>
+                  </div>
                 ) : (
                   <>
                     <label className="season-pick">
@@ -788,6 +821,13 @@ function SeasonSourcePage({
                         ))}
                       </select>
                     </label>
+                    {seasons.length > 1 && (
+                      <button type="button" className="season-toggle" onClick={() => {
+                        setBatch(picked && picked !== "mapped" ? [Number(picked)] : []);
+                        setRemembered("");
+                        setSourceMode("bd");
+                      }}>多季合集</button>
+                    )}
                     <span className="season-facts">
                       <span>
                         {keys.length ? "整季 " + keys.length + " 集" : "请选择要搜索的整季"}

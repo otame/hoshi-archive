@@ -61,6 +61,10 @@ def search(collection, source, query, page):
         1,
     )
     part = "MOVIE" if work["kind"] == "movie" else f"S{season:02d}"
+    seasons = sorted({t.get("season") for t in collection["targets"] if t.get("season") is not None})
+    if len(seasons) > 1:
+        season = next(s for s in seasons if s)
+        part = "+".join(f"S{s:02d}" for s in seasons)
     whole, tail = (_span(numbers) for numbers in _numbers(collection, season))
     packs = [
         ("full", whole, "BDRip"),
@@ -96,7 +100,7 @@ def search(collection, source, query, page):
             "2026-04-10T10:00:00+00:00",
         )
         row["_recipe"] = recipe
-        row["_season"] = season
+        row["_season"] = ",".join(map(str, seasons)) if len(seasons) > 1 else season
         rows.append(row)
     return rows, page == 0
 
@@ -170,7 +174,8 @@ def materialize(data_dir, row, collection):
         ]
 
     kind, _, season_text = recipe.partition(":")
-    season = int(season_text or 1)
+    seasons = [int(s) for s in (season_text or "1").split(",")]
+    season = seasons[0]
     if collection["work"]["kind"] == "movie":
         entries = [
             (
@@ -191,6 +196,11 @@ def materialize(data_dir, row, collection):
             (n, f"[Orbit] {release_name} - S{season:02d}E{n:02d} [BD 1080p]")
             for n in numbers
         ]
+        if len(seasons) > 1:
+            entries = [
+                (target["episode"], f"[Orbit] {release_name} - {target['key']} [BD 1080p]")
+                for target in collection["targets"] if target["season"] in seasons
+            ]
 
     for number, stem in entries:
         write_once(folder / (stem + ".mkv"), lambda p: shutil.copyfile(fixture, p))

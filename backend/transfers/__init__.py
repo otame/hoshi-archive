@@ -91,6 +91,12 @@ def search_before_download(request: Request, payload: rq.WorkSearchStart):
     return call(work_search.start, request.app.state.library, payload.raw())
 
 
+@router.post("/work-transfers", status_code=202)
+def import_from_work(request: Request, payload: rq.WorkImport):
+    with transfer_guard(request):
+        return call(work_search.import_pack, request.app.state.library, payload.raw())
+
+
 @router.post("/work-searches/{sid}/download", status_code=202)
 def download_from_work(sid: str, request: Request, payload: rq.WorkSearchDownload):
     with transfer_guard(request):

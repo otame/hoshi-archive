@@ -14,6 +14,7 @@ LABELS = {
     "startup": "服务启动",
     "settings": "设置已保存",
     "created": "创建片单",
+    "scope": "调整入库范围",
     "cancelled": "停止跟踪",
     "paused": "暂停下载",
     "active": "继续下载",
@@ -64,7 +65,7 @@ CATEGORIES = {
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
-        "created", "cancelled", "paused", "active", "deleted",
+        "created", "scope", "cancelled", "paused", "active", "deleted",
         "transfer", "retry", "reconcile", "issue", "upgrade_hit",
     },
     "subtitle": {
