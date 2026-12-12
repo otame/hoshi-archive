@@ -227,6 +227,11 @@
 .settings-grid > .settings-panel .settings-fields {
   flex: 1;
 }
+/* Bangumi 账号接在连接卡片下面，通栏，标签在左 */
+.settings-grid + .settings-bangumi {
+  margin-top: 16px;
+  scroll-margin-top: 72px;
+}
 
 /* ---- 表单字段 ---- */
 .settings-fields {

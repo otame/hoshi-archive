@@ -25,7 +25,7 @@ export interface SubjectLibraryState {
   library_source_count?: number | null;
 }
 
-/** Bangumi 收藏状态（海报墙卡片的 bangumi 字段、Bangumi 账号页的计数）。 */
+/** Bangumi 收藏状态（海报墙卡片的 bangumi 字段、设置里 Bangumi 账号一栏的计数）。 */
 export type BangumiMark = "watching" | "wish" | "done" | "on_hold" | "dropped";
 export const BANGUMI_LABELS: Record<BangumiMark, string> = {
   watching: "在看",
