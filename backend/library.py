@@ -308,7 +308,15 @@ class Library(BackgroundService):
         self.changed.set()
 
     def decide(self, cid, action, data):
-        from .media.decisions import record_hardsub, record_subtitle, record_waive
+        from .media.decisions import (
+            MAX_SEQUENCE,
+            clear_mappings,
+            record_hardsub,
+            record_sequence,
+            record_subtitle,
+            record_waive,
+            sequence_from,
+        )
         from .media.ledger import legacy_version_id
 
         with self.guard:
@@ -360,6 +368,35 @@ class Library(BackgroundService):
                 and set(data["keys"]) <= keys
             ):
                 d.setdefault("mappings", {})[data["relative"]] = data["keys"]
+            elif (
+                action == "resequence"
+                and isinstance(data.get("files"), list)
+                and 0 < len(data["files"]) <= MAX_SEQUENCE
+                and all(isinstance(f, str) and f for f in data["files"])
+                and len(set(data["files"])) == len(data["files"])
+                and (data.get("start") is None or isinstance(data["start"], str))
+            ):
+                # 文件用报告里的 asset_id 指名；报告之后变了（任务删了、文件换了）就让页面重读。
+                listed = {
+                    v["asset_id"]: v["relative"]
+                    for v in c["report"].get("videos") or []
+                }
+                files = data["files"]
+                if any(f not in listed for f in files):
+                    raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
+                if data.get("start") is None:
+                    clear_mappings(d, [*files, *(listed[f] for f in files)])
+                else:
+                    sequence = sequence_from(c["targets"], data["start"])
+                    if sequence is None:
+                        raise HTTPException(422, "请指定该单内的目标集")
+                    if len(files) > len(sequence):
+                        raise HTTPException(
+                            422,
+                            f"从这一集往后只有 {len(sequence)} 集，"
+                            f"选了 {len(files)} 个文件",
+                        )
+                    record_sequence(d, files, sequence)
             else:
                 raise HTTPException(422, "不支持的处理动作或目标")
             stamp = self.utcnow()
@@ -369,7 +406,11 @@ class Library(BackgroundService):
                     (dump(d), stamp, cid),
                 )
                 self.log(
-                    run, cid, action, str(key or data.get("relative", "")), now=stamp
+                    run,
+                    cid,
+                    "map" if action == "resequence" else action,
+                    str(key or data.get("relative", "")),
+                    now=stamp,
                 )
             self.changed.set()
         return self.collection(cid)
@@ -487,6 +528,7 @@ class Library(BackgroundService):
             progress=plan["progress"],
             rows=plan["rows"],
             extras=plan.get("extras", []),
+            videos=plan.get("videos", []),
             issues=list(unique.values()),
             transfers=batch.get("transfers", []),
             plan_version=plan["plan_version"],

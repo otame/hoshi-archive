@@ -1234,6 +1234,21 @@
               }
             ],
             "title": "Transfers"
+          },
+          "videos": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReportVideo"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "下载到的全部正片视频，批量重排时从中选",
+            "title": "Videos"
           }
         },
         "title": "CollectionReport",
@@ -2207,7 +2222,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。",
         "properties": {
           "action": {
             "anyOf": [
@@ -2216,7 +2231,8 @@
                   "waive",
                   "hard_sub",
                   "subtitle",
-                  "map"
+                  "map",
+                  "resequence"
                 ],
                 "type": "string"
               },
@@ -2237,6 +2253,21 @@
             ],
             "description": "subtitle：字幕候选 ID",
             "title": "Candidate Id"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resequence：按先后排好的文件，用报告 videos 里的 asset_id",
+            "title": "Files"
           },
           "key": {
             "anyOf": [
@@ -2288,6 +2319,18 @@
             ],
             "description": "hard_sub：确认的视频标识",
             "title": "Source Identity"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resequence：第一个文件对应的集，后面的文件按片单集序顺延；不给则清除这些文件的手动对应",
+            "title": "Start"
           },
           "version_id": {
             "anyOf": [
@@ -3596,6 +3639,60 @@
           "status"
         ],
         "title": "ReportTransfer",
+        "type": "object"
+      },
+      "ReportVideo": {
+        "additionalProperties": true,
+        "description": "下载到的一个正片视频，和它现在对应的集。",
+        "properties": {
+          "asset_id": {
+            "description": "下载任务 ID 加相对路径，批量重排时用它指名文件",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "keys": {
+            "description": "现在对应的集；没对上或已忽略时为空",
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "怎么对上的；manual 表示手动指定",
+            "title": "Mapping"
+          },
+          "relative": {
+            "description": "下载目录里的相对路径",
+            "title": "Relative",
+            "type": "string"
+          },
+          "transfer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Id"
+          }
+        },
+        "required": [
+          "relative",
+          "asset_id",
+          "keys"
+        ],
+        "title": "ReportVideo",
         "type": "object"
       },
       "ScheduleDay": {

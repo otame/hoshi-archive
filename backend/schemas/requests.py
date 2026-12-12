@@ -128,9 +128,11 @@ class CompareOrderRequest(JsonBody):
 
 class IssueDecision(JsonBody):
     """处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
-    map 指定文件对应的集号。"""
+    map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。"""
 
-    action: SkipValidation[Literal["waive", "hard_sub", "subtitle", "map"] | None] = None
+    action: SkipValidation[
+        Literal["waive", "hard_sub", "subtitle", "map", "resequence"] | None
+    ] = None
     key: SkipValidation[str | None] = Field(None, description="目标集，例如 S01E03")
     version_id: SkipValidation[str | None] = Field(
         None, description="页面看到的版本；给了且与当前不符时返回 409"
@@ -139,6 +141,14 @@ class IssueDecision(JsonBody):
     candidate_id: SkipValidation[str | None] = Field(None, description="subtitle：字幕候选 ID")
     relative: SkipValidation[str | None] = Field(None, description="map：下载目录里的相对路径")
     keys: SkipValidation[list[str] | None] = Field(None, description="map：这个文件对应的集")
+    files: SkipValidation[list[str] | None] = Field(
+        None, description="resequence：按先后排好的文件，用报告 videos 里的 asset_id"
+    )
+    start: SkipValidation[str | None] = Field(
+        None,
+        description="resequence：第一个文件对应的集，后面的文件按片单集序顺延；"
+        "不给则清除这些文件的手动对应",
+    )
 
 
 class PlanApply(JsonBody):
