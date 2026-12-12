@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test("BD 多季合集只提交一次，按季展示进度，追番保持单季", async ({ page }) => {
   await page.goto("/#/work/tmdb/tv/900001");

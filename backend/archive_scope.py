@@ -23,7 +23,6 @@ from .media.core import (
     token,
 )
 
-
 _sp_reel = re.compile(
     r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
     re.IGNORECASE,
