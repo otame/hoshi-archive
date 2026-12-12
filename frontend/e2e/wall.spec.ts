@@ -48,12 +48,20 @@ test("同一行海报、标题区和评分对齐，切回年份复用已读页�
   await page.getByLabel("WEB", { exact: true }).check();
   await page.getByLabel("地区", { exact: true }).selectOption("CN");
   await expect(page.locator(".poster h3")).toHaveText(["南海风帆"]);
+  // 只数切回去的那一页（2026 年秋季、地区 CN）自己的请求：一季读完约 400ms 后海报墙会顺手预读
+  // 同一年的邻季（见文件末尾的用例），比如停在 2025 秋季时读 2025 夏季，这类请求随时可能插进来。
+  const autumnReads = () =>
+    requests.filter((url) => {
+      const q = new URL(url).searchParams;
+      return q.get("year") === "2026" && q.get("months") === "10,11,12" && q.get("region") === "CN";
+    }).length;
   await page.getByLabel("年份", { exact: true }).selectOption("2025");
   await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
-  const previous = requests.length;
+  const previous = autumnReads();
+  expect(previous).toBeGreaterThan(0);
   await page.getByLabel("年份", { exact: true }).selectOption("2026");
   await expect(page.locator(".poster h3")).toHaveText(["南海风帆"]);
-  expect(requests.length).toBe(previous);
+  expect(autumnReads()).toBe(previous);
   await expect(
     page.getByRole("button", { name: "秋季", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
