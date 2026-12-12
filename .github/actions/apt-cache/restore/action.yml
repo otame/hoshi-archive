@@ -2,7 +2,7 @@ name: 恢复 apt 安装包缓存
 description: >-
   让 apt 把下载的 .deb 放进 ~/apt-archives，并从缓存恢复上次下载过的包，之后照常 apt-get update 和 install。
   apt 仍用签名过的索引校验这些包，只从镜像取索引和有更新的包。装完用 ./.github/actions/apt-cache/save
-  保存，key-prefix 两边要一样。
+  保存，key-prefix 两边要一样。另外删掉运行器镜像自带的第三方 apt 源，只留 Ubuntu 官方源。
 inputs:
   key-prefix:
     description: 缓存键前缀。各作业装的包不同，各用各的前缀，互不覆盖。
@@ -30,3 +30,16 @@ runs:
         mkdir -p ~/apt-archives/partial
         printf '%s\n' 'Acquire::http::Timeout "15";' 'Acquire::https::Timeout "15";' 'Acquire::Retries "5";' \
           "Dir::Cache::archives \"$HOME/apt-archives/\";" | sudo tee /etc/apt/apt.conf.d/99ci > /dev/null
+    # 运行器镜像预先配了 packages.microsoft.com 这样的第三方 apt 源。它出问题时 apt-get update 也会失败
+    # （2026-12-12 它对 resolute 返回 403，backend 作业因此失败），而我们装的 FFmpeg 和 Chromium 系统依赖
+    # 都来自 Ubuntu 官方仓库，所以 sources.list.d 里只留 ubuntu.sources，其余删掉。playwright install-deps
+    # 自己会再跑一次 apt-get update，删文件才能连它一起管住。Ubuntu 仓库本身取不到索引时照样失败。
+    - name: 只保留 Ubuntu 官方 apt 源
+      shell: bash
+      run: |
+        if [ ! -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+          echo "::error::找不到 /etc/apt/sources.list.d/ubuntu.sources，运行器镜像的 apt 源布局变了，要改这一步"
+          exit 1
+        fi
+        echo "删掉的第三方 apt 源："
+        sudo find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 ! -name ubuntu.sources -print -delete
