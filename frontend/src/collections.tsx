@@ -18,6 +18,7 @@ import {
   useLoad,
 } from "./ui";
 import Releases from "./Releases";
+import { ArchiveScope, SeasonProgress } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
@@ -1347,6 +1348,12 @@ export function Collection({ id }: { id: string }) {
           <DownloadProgress collection={c} />
         </div>
       </section>
+      <SeasonProgress collection={c} rows={rows} />
+      {c.work.kind === "tv" && !hasTrackingTab && !c.cancelled && c.state === "active" &&
+        report.transfers?.some((t) => !["retiring", "retired"].includes(t.status)) && (
+          <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, report.transfers.map((t) => t.id)])}
+            collection={c} changed={() => { V(null); change(); }} />
+        )}
       <NextStep collection={c} rows={rows} open={B} />
       <UpgradeStrip collection={c} changed={change} />
       {notes.length > 0 && (
@@ -1414,6 +1421,24 @@ export function Collection({ id }: { id: string }) {
               <Notice key={i.id} tone="warn">
                 {i.message || i.code}
                 {i.relative && " · " + i.relative}
+                {i.code === "MAPPING_REQUIRED" && i.relative &&
+                  c.targets.some((t) => t.season === 0) && (
+                    <div className="inline">
+                      <label>特别篇对应集号
+                        <select value="" disabled={disabled}
+                          onChange={(e) => {
+                            const key = e.target.value;
+                            if (key) action.run(() => issueAction({
+                              action: "map", relative: i.asset_id || i.relative, keys: [key],
+                            }));
+                          }}>
+                          <option value="">核对后指定…</option>
+                          {c.targets.filter((t) => t.season === 0).map((t) =>
+                            <option key={t.key} value={t.key}>{t.key} · {t.title}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                  )}
               </Notice>
             ))}
           <div className="ep-list">

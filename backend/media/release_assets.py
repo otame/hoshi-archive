@@ -5,7 +5,7 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-from ..bd_structure import seasons_in
+from ..bd_structure import in_specials_directory, seasons_in
 from .core import (
     MediaError,
     classify,
@@ -53,6 +53,18 @@ def association(label, videos, collection, *, release="", continuations=None):
     include_specials = any(t.get("season") == 0 for t in collection["targets"])
     subtitle_as_video = str(rel.with_suffix(".mkv"))
     is_extra = classify_in(collection, subtitle_as_video) == "extra"
+    # Leftover SP videos only become extras after the whole pack is mapped.
+    # Only consider companions beside them or in their sidecar folders.
+    if include_specials and not is_extra and in_specials_directory(rel):
+        folders = {rel.parent}
+        if rel.parent.name.casefold() in {"audio", "subs", "subtitles"}:
+            folders.add(rel.parent.parent)
+        for _, key, name in videos:
+            if key is None:
+                video = PurePosixPath(name.replace("\\", "/"))
+                if video.parent in folders and same_video_name(rel.name, video):
+                    is_extra = True
+                    break
     # If a user manually mapped an extra-named video to an episode, still allow its
     # same-stem companion subtitles/audio to associate with that overridden video.
     if is_extra:
@@ -124,7 +136,7 @@ def association(label, videos, collection, *, release="", continuations=None):
     return next(iter(options)) if len(options) == 1 else None
 
 
-def indexed_subtitles(assets, found, roots, collection):
+def indexed_subtitles(assets, found, roots, collection, *, extra_videos):
     videos = defaultdict(list)
     for key, items in found.items():
         for item in items:
@@ -134,7 +146,7 @@ def indexed_subtitles(assets, found, roots, collection):
     for a in assets:
         rel = a.get("relative") or Path(a["path"]).name
         path = Path(a["path"])
-        if classify_in(collection, rel) == "extra" and not any(
+        if (a.get("transfer_id"), rel) in extra_videos and not any(
             path == known for known, _, _ in videos[a.get("transfer_id")]
         ):
             videos[a.get("transfer_id")].append((path, None, rel))

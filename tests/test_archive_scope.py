@@ -1,0 +1,252 @@
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from test_bd_structure import YABAI_RELEASE, yabai_order, yabai_pack
+from test_manifest_coverage import KEYS, REF, FakeDownloader, torrent
+from test_media import MOVIE, SRT
+from test_pack_review import pack
+
+from backend import archive_scope, selection
+from backend.app import create_app
+from backend.media import apply_plan, build_plan
+from backend.media.core import season_continuations, source_keys
+from backend.media.retirement import _transfer_ready
+from backend.transfers import season_pack, service
+from backend.transfers.store import db
+
+
+def test_regular_and_named_special_use_independent_evidence():
+    c = yabai_order(specials=(1,))
+    paths = yabai_pack()
+    c["targets"][0]["title"] = "Twi-Yaba"
+    assert season_pack.manifest_status(paths, c, release=YABAI_RELEASE) == "season"
+    assert season_pack.manifest_status(paths[:25], c, release=YABAI_RELEASE) == "specials_pending"
+    cont = season_continuations(paths, c, YABAI_RELEASE)
+    assert source_keys(paths[25], c, release=YABAI_RELEASE, continuations=cont) == (
+        ["S00E01"],
+        "special_title",
+    )
+    assert source_keys("SP01.mkv", c, release="Show S01")[0] == ["S00E01"]
+    assert not source_keys("Other show - Twi-Yaba.mkv", c)[0]
+    c["targets"][0]["title"] = "番外"
+    assert season_pack.manifest_status(paths, c, release=YABAI_RELEASE) == "specials_pending"
+    c["decisions"] = {"mappings": {"test:" + paths[25]: ["S00E01"]}}
+    assert (
+        season_pack.manifest_status(paths, c, release=YABAI_RELEASE, transfer_id="test") == "season"
+    )
+    assert (
+        season_pack.manifest_status(paths, c, release=YABAI_RELEASE, transfer_id="other")
+        != "season"
+    )
+    regular = {**yabai_order(), "decisions": {}}
+    found = archive_scope.discover(regular, {"pack_manifests": {("tid", YABAI_RELEASE): paths}})
+    assert [f["relative"] for f in found] == [paths[25]]
+
+
+def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, monkeypatch):
+    config = {"mode": "live", "qb_url": "http://127.0.0.1:19876"}
+    collection = {**yabai_order(), "id": "test", "decisions": {}}
+    qb = FakeDownloader()
+    monkeypatch.setattr(service, "QBittorrent", lambda _: qb)
+    service.submit(
+        tmp_path,
+        config,
+        collection,
+        {
+            "magnet": "magnet:?xt=urn:btih:" + "b" * 40 + "&dn=Show+Complete",
+        },
+    )
+    initial = service.poll_assets(tmp_path, config, collection)
+    assert not archive_scope.discover(collection, initial)
+    qb.rows[0]["state"] = "downloading"
+    qb.paths = [(p, 1) for p in yabai_pack()] + [("SP02.mkv", 0), ("SP01.mkv", 1)]
+    batch = service.poll_assets(tmp_path, config, collection)
+    archive_scope.prepare(collection, batch)
+    assert len(qb.rows) == 1 and not batch["assets"] and not batch["issues"]
+    assert {item["relative"] for item in batch["scope_candidates"]} == {
+        yabai_pack()[25],
+        "SP01.mkv",
+    }
+    # An OVA series confirmed as regular episodes must not be proposed as an extra season.
+    assert not archive_scope.discover(
+        collection,
+        {
+            "assets": [
+                {"relative": "OVA01.mkv", "specials_as_episodes": True, "transfer_id": "pack"}
+            ]
+        },
+    )
+
+
+def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras(tmp_path):
+    c = yabai_order(specials=(1,))
+    c["id"] = "yabai"
+    c["targets"][0]["title"] = "Twi-Yaba"
+    c["work"].update(provider="tmdb", source_id="900001", year=2023)
+    downloads = tmp_path / "downloads"
+    config = {"mode": "demo", "download_root": str(downloads), "tv_root": str(tmp_path / "TV")}
+    assets = []
+    # An unfamiliar name can appear before all the episodes in the manifest.
+    paths = ["SPs/A message from the cast.mkv", *yabai_pack()]
+    for relative in paths:
+        path = downloads / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for file, data in ((path, MOVIE.read_bytes()), (path.with_suffix(".chs.srt"), SRT)):
+            file.write_bytes(data)
+            assets.append(
+                {
+                    "relative": file.relative_to(downloads).as_posix(),
+                    "path": str(file),
+                    "transfer_id": "pack",
+                    "release": YABAI_RELEASE,
+                }
+            )
+    plan = build_plan(tmp_path, config, c, assets)
+    assert not plan["issues"], plan["issues"]
+    assert plan["progress"]["subtitled"] == 26
+    assert not apply_plan(tmp_path, config, c, plan)["issues"]
+    done = build_plan(tmp_path, config, c, assets)
+    assert done["progress"]["published"] == 26
+    assert all(f["mode"] == "existing" for f in done["files"])
+    videos = list((tmp_path / "TV").rglob("*.mkv"))
+    assert len([v for v in videos if v.parent.name == "S01"]) == 25
+    assert len([v for v in videos if v.parent.name == "S00"]) == 1
+    extras = [v for v in videos if v.parent.name == "Other"]
+    expected = [Path(p).name for p in paths if "SPs" in Path(p).parts]
+    assert sorted(v.name for v in extras) == sorted(expected)
+    assert all(video.with_suffix(".zh.srt").is_file() for video in extras)
+    assert not list((tmp_path / "TV").rglob("Subtitles/*.srt"))
+
+
+def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        c = api.post(
+            "/api/collections",
+            json={"work_ref": REF, "keys": KEYS + ["S00E01", "S00E02", "S02E01", "S02E02"]},
+        ).json()
+        names = ["S01E01.chs.srt", "S02E01.chs.srt", "SP01.chs.srt", "02.chs.srt", "NCOP.chs.srt"]
+        preview = api.post(f"/api/collections/{c['id']}/subtitle-packs/preview", files=pack(names))
+        selected = {
+            row["key"]: row["selected"] for row in preview.json()["rows"] if row["selected"]
+        }
+        assert set(selected) == {"S00E01", "S01E01", "S02E01"}
+        assert len(set(selected.values())) == 3
+
+
+def test_mixed_search_creation_and_same_number_across_seasons(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        body = {
+            "work_ref": REF,
+            "keys": KEYS + ["S02E01", "S02E02", "S00E01", "S00E02"],
+            "subject_id": 3303,
+            "sources": ["nyaa"],
+        }
+        library = api.app.state.library
+        with pytest.raises(HTTPException):
+            selection.resolve(library, body)  # RSS remains single-season.
+        for route in ["/api/collections", "/api/work-searches"]:
+            assert api.post(route, json={**body, "keys": body["keys"][:-1]}).status_code == 422
+        search = api.post("/api/work-searches", json=body).json()
+        item = next(i for i in search["items"] if i["type"] == "bdrip")
+        url = "/api/work-searches/" + search["id"] + "/download"
+        packet = {"release_id": item["id"], "origin_id": item["origins"][0]["id"]}
+        result = api.post(url, json=packet)
+        assert result.status_code == 202, result.text
+        assert api.post(url, json=packet).json() == result.json()
+        cid = result.json()["collection_id"]
+        c = library.collection(cid)
+        assert len(c["targets"]) == 16 and c["link_source"] is None
+        paths = [k + ".mkv" for k in body["keys"]]
+        assert season_pack.manifest_status(paths, c) == "season"
+        assert season_pack.manifest_status(paths[:12] + paths[14:], c) == "incompatible"
+        assert season_pack.manifest_status(paths[:14], c) == "specials_pending"
+        assert library._work_once()
+        report = library.collection(cid)["report"]
+        assert len(report["transfers"]) == 1
+        assert report["progress"]["downloaded"] == report["progress"]["published"] == 16, report[
+            "issues"
+        ]
+        assert {Path(r["destination"]).parent.name for r in report["rows"]} == {"S00", "S01", "S02"}
+        assert all(r["key"] in r["destination"] for r in report["rows"])
+
+
+def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
+    from backend.transfers import demo
+
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        library = api.app.state.library
+        body = {"work_ref": REF, "keys": KEYS}
+        c = api.post("/api/collections", json=body).json()
+        cid = c["id"]
+        url = f"/api/collections/{cid}"
+        task = api.post(
+            url + "/transfers",
+            json={
+                "magnet": "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Show+Complete",
+                "demo_recipe": "full:1",
+            },
+        ).json()
+        original = demo.materialize
+
+        def mixed(root, row, col):
+            all_targets = selection.resolve(
+                library, {**body, "keys": KEYS + ["S00E01", "S00E02"]}, archive=True
+            )["targets"]
+            return original(root, {**row, "recipe": "full:0,1"}, {**col, "targets": all_targets})
+
+        monkeypatch.setattr(demo, "materialize", mixed)
+        assert library._work_once()
+        report = library.collection(cid)["report"]
+        assert report["progress"]["published"] == 12, report["issues"]
+        assert len(report["scope_candidates"]) == 2
+        assert not report["complete"] and not _transfer_ready(c, task, report)
+        old_paths = {
+            r["destination"]: Path(r["destination"]).stat().st_mtime_ns for r in report["rows"]
+        }
+        url += "/archive-scope"
+        preview = api.get(url).json()
+        group = next(g for g in preview["items"] if g["season"] == 0)
+        assert group["covered"] == 2
+        submit = {"token": preview["token"], "seasons": [0]}
+        assert api.post(url, json={**submit, "seasons": [False]}).status_code == 422
+        assert api.post(url, json={**submit, "mappings": {"fake": "S00E01"}}).status_code == 422
+        assert api.post(url, json=submit).is_success
+        assert api.post(url, json=submit).status_code == 409
+        assert library._work_once()
+        c = library.collection(cid)
+        assert c["progress"]["published"] == 14, c["report"]["issues"]
+        assert not c["report"].get("scope_candidates")
+        assert [t["id"] for t in c["report"]["transfers"]] == [task["id"]]
+        assert all(Path(path).stat().st_mtime_ns == stamp for path, stamp in old_paths.items())
+        assert (
+            api.post("/api/collections", json={**body, "keys": KEYS + ["S00E01", "S00E02"]}).json()[
+                "id"
+            ]
+            == cid
+        )
+        with db(library.folder, "demo") as conn:
+            conn.execute("UPDATE transfers SET status='retired'")
+        assert api.get(url).status_code == 409
+
+
+def test_raw_manifest_review_and_dismissal(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        library = api.app.state.library
+        c = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()
+        cid = c["id"]
+        url = f"/api/collections/{cid}"
+        paths = [k + ".mkv" for k in KEYS] + ["Twi-Yaba.mkv", "NCOP.mkv", "SP02.mkv"]
+        assert api.post(
+            url + "/transfers", json={"torrent_base64": torrent("Show S01 Complete", paths, False)}
+        ).is_success
+        assert library._work_once()
+        preview = api.get(url + "/archive-scope").json()
+        files = next(s["files"] for s in preview["items"] if s["season"] == 0)
+        assert {f["relative"] for f in files} == {"Twi-Yaba.mkv", "SP02.mkv"}
+        assert api.post(
+            url + "/archive-scope", json={"token": preview["token"], "dismiss": True}
+        ).is_success
+        assert library._work_once()
+        assert not library.collection(cid)["report"].get("scope_candidates")

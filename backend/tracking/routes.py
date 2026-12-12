@@ -61,6 +61,8 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
     existing_feeds = []
     if cid:
         collection = library.collection(str(cid))
+        if len({t.get("season") for t in collection["targets"]}) > 1:
+            raise HTTPException(422, "RSS 追番请单独选择一季")
         installed = library_versions(library.folder, str(cid))
         existing_sub = service.get_subscription(
             library, str(cid), include_items=False, include_secrets=True

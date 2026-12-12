@@ -16,7 +16,9 @@ from ..bd_structure import (
     episode_evidence,
     episode_title_conflicts,
     fold_title,
+    mask_titles,
     seasons_in,
+    titles_of,
     work_names,
 )
 
@@ -289,7 +291,7 @@ def season_continuations(paths, collection, release=""):
         ):
             continue
         evidence = episode_evidence(rel, release, work=work, use_release_season=False)
-        if not evidence.numbers:
+        if not evidence.numbers or evidence.season == 0:
             continue
         if episode_title_conflicts(work, evidence.title_prefix, release, rel):
             continue
@@ -391,6 +393,33 @@ def _default_season(seasons, evidence, relative, work):
     return None
 
 
+def special_by_title(relative, targets, work):
+    """Accept only a unique, complete special title, never an arbitrary substring."""
+    path = PurePosixPath(str(relative).replace("\\", "/"))
+    if bonus_material(str(path), 0, work) or any(
+        seasons_in(part) - {0} and 0 not in seasons_in(part) for part in path.parts
+    ):
+        return []
+    stem = mask_titles(unicodedata.normalize("NFKC", path.stem), titles_of(work))
+    tags = re.findall(r"[\[【(（]([^\]】)）]+)[\]】)）]", stem)
+    plain = re.sub(r"[\[【(（][^\]】)）]*[\]】)）]", " ", stem)
+    # Don't turn another show's title followed by a shared tag into a match.
+    plain = re.sub(r"(?i)(?:^|[\W_])(?:OVA|OAD|SP|special|S00)(?=$|[\W_])", " ", plain)
+    names = {fold_title(plain)} if fold_title(plain) else {fold_title(v) for v in tags}
+    matches = []
+    for target in targets:
+        if target.get("season") != 0:
+            continue
+        title = fold_title(target.get("title") or "")
+        if len(title) < 3 or title.isdecimal() or title in {
+            "ova", "oad", "special", "specials", "bonus", "extra", "特别篇", "特別篇",
+        }:
+            continue
+        if title in names:
+            matches.append(episode_key(0, target["episode"]))
+    return matches if len(matches) == 1 else []
+
+
 def source_keys(relative, collection, *, release="", continuations=None):
     """Map a selected release member to the provider's saved season/episode numbering.
 
@@ -415,9 +444,22 @@ def source_keys(relative, collection, *, release="", continuations=None):
     seasons = {t["season"] for t in collection["targets"]}
     continuations = continuations or {}
     # A pack whose own labels were read as one season outranks its "S1-2" title.
+    separate = len(seasons) > 1 or 0 in seasons
     evidence = episode_evidence(
-        relative, release, work=work, use_release_season=not continuations
+        relative, release, work=work, use_release_season=not (continuations or separate)
     )
+    if 0 in seasons and evidence.season is None and not evidence.numbers:
+        if evidence.reason not in {"MAPPING_CONFLICT", "DECIMAL_OR_RECAP"}:
+            special = special_by_title(relative, collection["targets"], work)
+            if special:
+                return special, "special_title"
+    # A pack headed "S1" can contain an S00E01 or SP01. Conversely an
+    # unnumbered season in a multi-season title is not proof of a file's season.
+    independent = (0 in seasons and (evidence.special or evidence.season == 0)) or (
+        len(seasons) > 1 and evidence.season is not None
+    )
+    if separate and release and not continuations and not independent:
+        evidence = episode_evidence(relative, release, work=work)
     if evidence.season is None and evidence.numbers:
         default = _default_season(seasons, evidence, relative, work)
         if default is not None:

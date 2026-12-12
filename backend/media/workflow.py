@@ -10,7 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from ..bd_structure import episode_evidence, seasons_in, titles_of
+from ..bd_structure import (
+    episode_evidence,
+    has_decimal_episode,
+    in_specials_directory,
+    seasons_in,
+    titles_of,
+)
 from ..release_groups import credited_groups, preferred_name
 from . import rar
 from .core import (
@@ -545,10 +551,36 @@ def _inferred_keys(asset, rel, collection, continued, include_specials):
     return keys, reason
 
 
+def _unnumbered_sp_member(asset, rel, work):
+    """An unresolved number or an explicit episode link still needs review."""
+    if asset.get("link_role", "pack") != "pack" or not in_specials_directory(rel):
+        return False
+    evidence = episode_evidence(
+        rel, asset.get("release", ""), work=work, use_release_season=False
+    )
+    return (
+        not evidence.numbers
+        and evidence.reason != "MAPPING_CONFLICT"
+        and not has_decimal_episode(Path(rel.replace("\\", "/")).stem)
+    )
+
+
+def _complete_specials_transfer(found, special_keys):
+    """One pack must uniquely account for every selected special."""
+    transfers = set()
+    for key in special_keys:
+        options = found.get(key, ())
+        if len(options) != 1:
+            return None
+        transfers.add(options[0]["asset"].get("transfer_id"))
+    return transfers.pop() if len(transfers) == 1 else None
+
+
 def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
     found, issues, extras = defaultdict(list), [], []
     roots = source_roots(data_dir, config)
-    include_specials = any(k.startswith("S00") for k in all_keys)
+    special_keys = {k for k in all_keys if k.startswith("S00")}
+    pending_specials = []
     continuations = transfer_continuations(assets, collection)
     for a in assets:
         rel = str(a.get("relative") or Path(a["path"]).name)
@@ -584,18 +616,24 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
             keys, reason = _linked_episode_keys(a, rel, collection, continued)
         else:
             keys, reason = _inferred_keys(
-                a, rel, collection, continued, include_specials
+                a, rel, collection, continued, bool(special_keys)
             )
         if not keys:
-            issues.append(
-                issue(
-                    reason if reason.startswith("MAPPING") else "MAPPING_REQUIRED",
-                    "请确认该文件的季集范围",
-                    relative=rel,
-                    asset_id=asset_id,
-                    suggested=keys,
-                )
+            problem = issue(
+                reason if reason.startswith("MAPPING") else "MAPPING_REQUIRED",
+                "请确认该文件的季集范围",
+                relative=rel,
+                asset_id=asset_id,
+                suggested=keys,
             )
+            if (
+                special_keys
+                and reason == "MAPPING_REQUIRED"
+                and _unnumbered_sp_member(a, rel, collection["work"])
+            ):
+                pending_specials.append((a.get("transfer_id"), problem))
+            else:
+                issues.append(problem)
             continue
         if not set(keys).issubset(all_keys):
             if manual or len(keys) > 1:
@@ -619,6 +657,16 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
         for key in keys:
             if all(existing["path"] != path for existing in found[key]):
                 found[key].append(item)
+    # The unnumbered reels can precede the real special in the file list.
+    if pending_specials:
+        complete = _complete_specials_transfer(found, special_keys)
+        for transfer, problem in pending_specials:
+            if complete and transfer == complete:
+                extras.append(
+                    {"relative": problem["relative"], "type": "extra", "transfer_id": transfer}
+                )
+            else:
+                issues.append(problem)
     return found, issues, extras
 
 
@@ -695,7 +743,15 @@ def _extra_video_operation(db, key, src, dst, audio, info, doomed):
     return op
 
 
-def _index_extra_assets(assets, collection):
+def _extra_video_ids(extras):
+    return {
+        (item.get("transfer_id"), item["relative"])
+        for item in extras
+        if item["type"] == "extra"
+    }
+
+
+def _index_extra_assets(assets, collection, extra_videos):
     """Assets by ``(transfer, relative path)``, with the seasons each transfer's videos
     name and each transfer's release title."""
     by_rel = defaultdict(list)
@@ -708,7 +764,10 @@ def _index_extra_assets(assets, collection):
         if transfer is not None:
             if a.get("release"):
                 releases[transfer] = a["release"]
-            if classify_in(collection, relative) == "video":
+            if (
+                (transfer, relative) not in extra_videos
+                and classify_in(collection, relative) == "video"
+            ):
                 transfer_seasons[transfer].update(seasons_in(relative))
     return by_rel, transfer_seasons, releases
 
@@ -738,6 +797,7 @@ class _ExtrasPlanner:
         self,
         db,
         assets,
+        extras,
         collection,
         roots,
         root,
@@ -755,7 +815,7 @@ class _ExtrasPlanner:
         self.doomed, self.swept_sources, self.retiring = doomed, swept_sources, retiring
         self.continuations = transfer_continuations(assets, collection)
         self.by_rel, self.transfer_seasons, self.releases = _index_extra_assets(
-            assets, collection
+            assets, collection, _extra_video_ids(extras)
         )
         self.folders = {}
         self.published_seasons = defaultdict(set)
@@ -961,6 +1021,7 @@ def _plan_extras(
     planner = _ExtrasPlanner(
         db,
         assets,
+        extras,
         collection,
         roots,
         root,
@@ -2095,8 +2156,11 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     found, issues, extras = _source_entries(
         data_dir, config, collection, assets, decisions, targets
     )
-    indexed, videos = indexed_subtitles(assets, found, roots, collection)
-    audio_index = indexed_audio(assets, found, roots, collection)
+    extra_videos = _extra_video_ids(extras)
+    indexed, videos = indexed_subtitles(
+        assets, found, roots, collection, extra_videos=extra_videos
+    )
+    audio_index = indexed_audio(assets, found, roots, collection, extra_videos=extra_videos)
     prior = _published_targets(data_dir, cid)
     installed_versions = active_versions(data_dir, cid)
     transfer_meta = _unknown_tier_transfers(data_dir, installed_versions)

@@ -208,6 +208,11 @@ export default function Releases({
   }
   // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
   async function submit(payload: TransferSubmit & WorkSearchDownload) {
+    if (selection && (payload.magnet || payload.torrent_base64)) {
+      const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
+      go("/collections/" + accepted.collection_id);
+      return;
+    }
     const draft = selection && result;
     const accepted = await api(draft ? "/work-searches/" + draft.id + "/download" : prefix + "/transfers", "POST", payload);
     if (draft) {
@@ -476,10 +481,11 @@ export default function Releases({
           </>
         )}
       </section>
-      {!selection && (
+      {(!selection || collection.work.kind === "tv") && (
         <section className="panel">
           <details>
             <summary>手动导入磁力或种子</summary>
+            {selection && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
             <div className="inline import-row">
               <label>
                 磁力链接

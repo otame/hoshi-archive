@@ -49,7 +49,7 @@ def seasons_in(text):
 _extra = re.compile(
     r"ノン(?:クレジット|テロップ)(?:op|ed|[・\s]*(?:オープニング|エンディング))|"
     r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|MV|menu|trailers?|samples?|previews?|"
-    r"creditless|opening|ending|interviews?|commentary|tokuten|特典映像|映像特典|"
+    r"creditless|opening|ending|interviews?|commentary|announcements?|teasers?|promo|tokuten|特典映像|映像特典|"
     r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾)(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
 )
@@ -130,6 +130,15 @@ def _episode_title(tail):
     if not words or (meaningful and all(w in _qualifiers for w in meaningful)):
         return tail
     return _title_word.sub("", body) + tail[len(body) :]
+
+
+def in_specials_directory(label):
+    """Only a dedicated directory counts, not a release title advertising 'TV + SP'."""
+    path = PurePosixPath(unicodedata.normalize("NFKC", str(label)).replace("\\", "/"))
+    return any(
+        part.strip("[]()【】 ").casefold() in {"sp", "sps", "special", "specials"}
+        for part in path.parts[:-1]
+    )
 
 
 def bonus_material(label, season, work=None):

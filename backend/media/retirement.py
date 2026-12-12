@@ -576,6 +576,11 @@ def _result(status, message="", records=None):
 
 
 def _transfer_ready(collection, row, report, folder=None):
+    if report.get("scope_candidates") or (
+        not report.get("complete")
+        and len({t.get("season") for t in collection.get("targets", [])}) > 1
+    ):
+        return False
     if folder is not None and _transfer_superseded(folder, collection, row["id"]):
         return True
     if collection.get("kind", "archive") != "tracking":

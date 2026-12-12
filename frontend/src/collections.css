@@ -936,4 +936,46 @@ html[data-theme="dark"] .selection-bar {
   overflow-wrap: anywhere;
 }
 
+.season-progress {
+  margin: 12px 0;
+  display: grid;
+  gap: 10px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.season-progress > div {
+  display: grid;
+  grid-template-columns: 5em 1fr auto auto auto;
+  align-items: center;
+  gap: 12px;
+}
+.season-progress progress {
+  width: 100%;
+  height: 7px;
+}
+.archive-scope.panel {
+  margin: 14px 0;
+}
+.archive-scope p {
+  margin: 6px 0;
+}
+.scope-group {
+  padding: 12px 0;
+  border-top: 1px solid var(--glass-border);
+}
+.scope-group label, .scope-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.scope-group label { cursor: pointer; }
+.scope-file { margin: 8px 0; }
+.scope-file code { flex: 1 1 260px; overflow-wrap: anywhere; }
+.scope-file select { max-width: 100%; }
+@media (max-width: 620px) {
+  .season-progress > div { grid-template-columns: repeat(3, auto); gap: 4px 8px; }
+  .season-progress progress { grid-column: 2 / -1; }
+}
+
 } /* @layer pages */

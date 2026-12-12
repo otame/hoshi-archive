@@ -122,7 +122,7 @@ def _audio_destination(relative, candidates, folders, selected, collection, rele
     return dest
 
 
-def indexed_audio(assets, found, roots, collection):
+def indexed_audio(assets, found, roots, collection, *, extra_videos=frozenset()):
     sidecars = [a for a in assets if Path(a["path"]).suffix.lower() in AUDIO_SUFFIXES]
     if not sidecars:
         return {}
@@ -138,7 +138,11 @@ def indexed_audio(assets, found, roots, collection):
     # participates in ambiguity detection, even though it cannot be a destination.
     for asset in assets:
         relative = asset.get("relative") or Path(asset["path"]).name
-        category = classify_in(collection, relative)
+        category = (
+            "extra"
+            if (asset.get("transfer_id"), relative) in extra_videos
+            else classify_in(collection, relative)
+        )
         if category not in {"video", "extra"}:
             continue
         path = Path(asset["path"]).resolve()

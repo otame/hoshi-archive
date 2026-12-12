@@ -144,7 +144,7 @@ def create_collection(request: Request, payload: rq.CollectionCreate):
     from ..selection import resolve
 
     library = request.app.state.library
-    return library.create(**resolve(library, payload.raw()))
+    return library.create(**resolve(library, payload.raw(), archive=True))
 
 
 @router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
@@ -176,6 +176,20 @@ def detail(request: Request, cid: str):
         )
     ]
     return c
+
+
+@router.get("/collections/{cid}/archive-scope", responses=returns(rs.ArchiveOptions))
+def archive_options(request: Request, cid: str):
+    from ..archive_scope import options
+
+    return options(request.app.state.library, cid)
+
+
+@router.post("/collections/{cid}/archive-scope")
+def expand_archive(request: Request, cid: str, payload: rq.ArchiveExpansion):
+    from ..archive_scope import expand
+
+    return expand(request.app.state.library, cid, payload.raw())
 
 
 @router.get("/collections/{cid}/issues")

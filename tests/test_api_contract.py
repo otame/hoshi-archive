@@ -1,6 +1,7 @@
 """接口契约：文档里的响应形状与真实响应一致；请求体模型不改变原有行为；422 是中文。"""
 
 import json
+import os
 import subprocess
 import sys
 import types
@@ -217,6 +218,8 @@ MODELLED = [
     ("post", "/api/source-cleanup/preview", rq.SourceCleanupPreview),
     ("post", "/api/source-cleanup", rq.SourceCleanupRun),
     ("post", "/api/collections", rq.CollectionCreate),
+    ("post", "/api/work-transfers", rq.WorkImport),
+    ("post", "/api/collections/{cid}/archive-scope", rq.ArchiveExpansion),
     ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
     ("post", "/api/issues/{issue_id}/resolve", rq.IssueDecision),
     ("post", "/api/plans/{pid}/apply", rq.PlanApply),
@@ -419,6 +422,9 @@ def test_export_openapi_is_deterministic(tmp_path):
     script = ROOT / "scripts" / "export_openapi.py"
     target = tmp_path / "nested" / "openapi.json"
     env = {"PATH": "/usr/bin:/bin", "ANIMEBD_BIND": "0.0.0.0", "ANIMEBD_MODE": "live"}
+    if sys.platform == "win32":
+        # asyncio imports Winsock, which requires SystemRoot even in an isolated child.
+        env["SystemRoot"] = os.environ["SystemRoot"]
     subprocess.run([sys.executable, str(script), str(target)], check=True, cwd=tmp_path, env=env)
     printed = subprocess.run(
         [sys.executable, str(script)], check=True, cwd=tmp_path, capture_output=True, env=env

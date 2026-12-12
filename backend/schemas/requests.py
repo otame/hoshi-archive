@@ -71,7 +71,7 @@ class _Selection(JsonBody):
     )
     keys: SkipValidation[list[str] | None] = Field(
         None,
-        description="要收的集，例如 S01E01；剧集需是完整一季或海报条目已核实的播出季",
+        description="要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
     )
     targets: SkipValidation[list[str] | None] = Field(None, description="keys 的旧名")
     subject_id: SkipValidation[int | str | None] = Field(
@@ -85,6 +85,22 @@ class _Selection(JsonBody):
 
 class CollectionCreate(_Selection):
     """新建片单。"""
+
+
+class WorkImport(_Selection):
+    """在作品页直接提交磁力或原始种子。"""
+
+    magnet: SkipValidation[str | None] = None
+    torrent_base64: SkipValidation[str | None] = None
+
+
+class ArchiveExpansion(JsonBody):
+    """复用片单的下载任务，追加完整季度或保留原范围。"""
+
+    token: SkipValidation[str | None] = None
+    seasons: SkipValidation[list[int] | None] = None
+    mappings: SkipValidation[dict[str, str] | None] = None
+    dismiss: SkipValidation[bool] = False
 
 
 class SourceCleanupPreview(JsonBody):

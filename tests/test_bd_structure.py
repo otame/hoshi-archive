@@ -350,6 +350,11 @@ def yabai_pack(labels=None):
     ] + [
         f"{folder}/{YABAI} [Twi-Yaba][Ma10p_1080p][x265_flac].mkv",
         f"{folder}/SPs/{YABAI} [NCOP01][Ma10p_1080p][x265_flac].mkv",
+        f"{folder}/SPs/{YABAI} [Event01][Ma10p_1080p][x265_aac].mkv",
+        f"{folder}/SPs/{YABAI} [Event02][Ma10p_1080p][x265_aac].mkv",
+        f"{folder}/SPs/{YABAI} [S1 Compilation][Ma10p_1080p][x265_flac].mkv",
+        f"{folder}/SPs/{YABAI} [S1 Recap in 4min.][Ma10p_1080p][x265_flac].mkv",
+        f"{folder}/SPs/{YABAI} [Yamada ASMR][Ma10p_1080p][x265_flac].mkv",
         f"{folder}/SPs/{YABAI} [S2 Announcement][Ma10p_1080p][x265_flac].mkv",
     ]
 
@@ -418,6 +423,12 @@ def test_release_title_range_needs_one_unbroken_run_within_the_season():
     single = YABAI_RELEASE.replace("S1-2", "S1")
     assert season_continuations(yabai_pack(), c, single) == {}
     assert source_keys(yabai_pack()[0], c, release=single)[0] == ["S01E01"]
+
+
+def test_sp_folder_still_allows_an_exact_special_title():
+    c = yabai_order(specials=(1,))
+    c["targets"][0]["title"] = "The Event"
+    assert source_keys(f"SPs/{YABAI} [The Event].mkv", c) == (["S00E01"], "special_title")
 
 
 def test_specials_beside_one_season_leave_unlabelled_episodes_in_that_season():

@@ -5,7 +5,8 @@ import unicodedata
 from collections import defaultdict
 from pathlib import PurePosixPath
 
-from .core import episode_identity_conflicts, infer_keys
+from ..bd_structure import bonus_material, seasons_in
+from .core import episode_identity_conflicts, infer_keys, source_keys
 
 
 def normalized(title):
@@ -87,14 +88,41 @@ def match_season(collection, archive_name, context, items, allowed):
     work = collection.get("work", {})
     targets = collection.get("targets") or []
     seasons = {t.get("season") for t in targets}
-    if work.get("kind") != "tv" or len(seasons) != 1 or len(targets) < 2:
+    if work.get("kind") != "tv" or len(targets) < 2:
         return
-    season = next(iter(seasons))
-    if not season or collection.get("order", "aired") != "aired":
+    if collection.get("order", "aired") != "aired":
         return
     post = context.get("attribution", "")
     names = title_terms(work)
     if not (title_matches(names, post) or title_matches(names, archive_name)):
+        return
+    if len(seasons) > 1:
+        # Split only after reading the member's season. The same [01] must
+        # never be offered to two seasons, including S00.
+        scope = seasons_in(post + " " + archive_name)
+        by_key = {t["key"]: t["season"] for t in targets}
+        grouped = defaultdict(list)
+        explicit_keys = set()
+        for item in items:
+            member = item["label"]
+            if bonus_material(member, 0 if 0 in seasons else None, work):
+                continue
+            keys, reason = source_keys(member, collection, release=archive_name)
+            if len(keys) != 1 or keys[0] not in by_key:
+                continue
+            key = keys[0]
+            season = by_key[key]
+            if scope and season not in scope:
+                continue
+            if reason != "selected_season" or season == 0:
+                explicit_keys.add(key)
+            _add_item(item, key, context, collection, grouped, allowed)
+        for season in seasons:
+            wanted = {key for key, s in by_key.items() if s == season}
+            _mark_best(wanted, grouped, explicit_keys)
+        return
+    season = next(iter(seasons))
+    if not season:
         return
     season_hint = _seasons(post + " " + archive_name)
     if season_hint and season_hint != {season}:
@@ -138,19 +166,28 @@ def match_season(collection, archive_name, context, items, allowed):
             key = targets_by_number.get(number)
         if key not in target_keys:
             continue
-        item["key"] = key
-        script = context.get("package_script")
-        if item["language"] in {"zh", "und"} and script in {"zh-Hans", "zh-Hant"}:
-            item["language"] = script
-        if item["purpose"] == "unknown" and item.get("dialogue_timeline"):
-            item["purpose"] = "dialogue"
-        if allowed(item, collection.get("policy") or {}):
-            grouped[key].append(item)
+        _add_item(item, key, context, collection, grouped, allowed)
+    _mark_best(target_keys, grouped, explicit_keys)
+
+
+def _add_item(item, key, context, collection, grouped, allowed):
+    item["key"] = key
+    script = context.get("package_script")
+    if item["language"] in {"zh", "und"} and script in {"zh-Hans", "zh-Hant"}:
+        item["language"] = script
+    if item["purpose"] == "unknown" and item.get("dialogue_timeline"):
+        item["purpose"] = "dialogue"
+    if allowed(item, collection.get("policy") or {}):
+        grouped[key].append(item)
+
+
+def _mark_best(target_keys, grouped, explicit_keys):
     # Bare numbering needs the complete pack as corroboration. A partially valid
     # package still offers the correctly scoped candidates for explicit review.
     complete = target_keys.issubset(grouped)
     order = {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}
-    for key, choices in grouped.items():
+    for key in target_keys.intersection(grouped):
+        choices = grouped[key]
         if not complete and key not in explicit_keys:
             continue
         rank = min(order.get(c["language"], 3) for c in choices)

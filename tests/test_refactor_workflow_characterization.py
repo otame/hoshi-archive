@@ -193,6 +193,35 @@ def test_regular_episode_named_like_an_extra_needs_mapping_with_specials(downloa
     assert [(i["code"], i["suggested"]) for i in issues] == [("MAPPING_REQUIRED", [])]
 
 
+def test_only_leftover_unnumbered_sp_members_of_the_complete_pack_become_extras(downloads):
+    c = _collection(1, specials=True)
+    assets = [
+        downloads("Specials/After the show.mkv"),
+        downloads("SPs/Another story.mkv", transfer="other"),
+        downloads("SPs/[01].mkv"),
+        downloads("SPs/[12.5 Recap].mkv"),
+        downloads("Unknown.mkv"),
+        downloads("Show S00E01.mkv"),
+    ]
+    found, issues, extras = _entries(downloads, c, assets)
+    assert set(found) == {"S00E01"}
+    assert extras == [
+        {"relative": "Specials/After the show.mkv", "type": "extra", "transfer_id": "pack"}
+    ]
+    assert {i["relative"] for i in issues} == {a["relative"] for a in assets[1:-1]}
+
+
+@pytest.mark.parametrize("specials", [[], ["SP01.mkv", "Show S00E01.mkv"]])
+def test_unmatched_sp_member_stays_visible_if_special_is_missing_or_duplicated(downloads, specials):
+    unlisted = downloads("SPs/Unlisted.mkv")
+    assets = [unlisted, *(downloads(name) for name in specials)]
+    _, issues, extras = _entries(downloads, _collection(1, specials=True), assets)
+    assert [(i["code"], i["relative"]) for i in issues] == [
+        ("MAPPING_REQUIRED", unlisted["relative"])
+    ]
+    assert not extras
+
+
 def test_keys_outside_the_collection(downloads):
     single = downloads("Show - 05.mkv")
     double = downloads("Show S01E01-E02.mkv")
@@ -362,6 +391,17 @@ def test_two_files_for_one_episode_conflict(lib):
     ]
     assert plan["issues"] == row["issues"]
     assert plan["files"] == [] and plan["progress"]["downloaded"] == 1
+
+
+def test_leftover_sp_keeps_its_external_audio(lib):
+    c = lib.create(WORK, "aired", _targets("S00E01"), {"preview": False})
+    special = _file(lib, "Hoshi Archive S00E01.mkv", b"episode", "tr")
+    reel = _file(lib, "SPs/Behind the scenes.mkv", b"reel", "tr")
+    audio = _file(lib, "SPs/Audio/Behind the scenes.jpn.mka", b"audio", "tr")
+    plan = _plan(lib, c, [reel, audio, special])
+    [extra] = [item for item in plan["extras"] if item["type"] == "extra"]
+    assert extra["relative"] == reel["relative"]
+    assert extra["external_audio"] == [audio["relative"]]
 
 
 def test_installed_episode_with_two_other_files_still_conflicts(lib):

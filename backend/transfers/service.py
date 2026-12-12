@@ -703,6 +703,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     if check_pack and checkable:
         files = qb.files(remote.hash)
         if files:
+            row["manifest_names"] = _selected_names(files)
             issue, specials = _pack_issue(root, mode, row, qb, remote, files, pack)
             if issue:
                 return [], issue
@@ -722,6 +723,15 @@ def _pack_scope(row, collection):
     pack = dict(collection or {})
     if row.get("pack_selection"):
         pack.update(load(row["pack_selection"]))
+        # Keep the original validation scope when a user expands the library
+        # afterwards, but recover names and keys for title-only specials.
+        targets = {
+            (t["season"], t["episode"]): t for t in (collection or {}).get("targets", [])
+            if "season" in t and "episode" in t
+        }
+        pack["targets"] = [
+            targets.get((t["season"], t["episode"]), t) for t in pack["targets"]
+        ]
     return pack
 
 
@@ -999,6 +1009,8 @@ def poll_assets(data_dir, config, collection):
         if mode == "demo":
             for row in rows:
                 if not row["recipe"]:
+                    if row.get("raw") and row.get("link_role") == "pack":
+                        row["manifest_names"] = torrent_payload(bytes(row["raw"])).video_paths
                     _state(
                         root,
                         mode,
@@ -1056,11 +1068,18 @@ def poll_assets(data_dir, config, collection):
                 else "pack_incomplete"
             )
             transfer["message"] = issue["message"]
-    return {
+    batch = {
         "assets": assets,
         "transfers": transfers,
         "issues": issues,
     }
+    manifests = {
+        (r["id"], r["title"]): r["manifest_names"]
+        for r in rows if r.get("manifest_names")
+    }
+    if manifests:
+        batch["pack_manifests"] = manifests
+    return batch
 
 
 def reconcile(root, config, collection, ident, remote_hash, allow_resubmit):

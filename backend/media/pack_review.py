@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from ..bd_structure import titles_of
 from ..transfers.season_pack import bonus_material, seasons_in
-from .core import PASSWORD_CODES, infer_keys, token
+from .core import PASSWORD_CODES, infer_keys, source_keys, token
 from .season_subtitles import numbered_member, pack_script
 from .subtitles import database, purpose
 
@@ -39,6 +39,11 @@ def _episode_hint(item, collection):
         return None
     if collection["work"]["kind"] == "movie":
         return "movie"
+    if len({t.get("season") for t in collection["targets"]}) > 1:
+        if collection["order"] != "aired":
+            return None
+        keys, _ = source_keys(item["label"], collection)
+        return keys[0] if len(keys) == 1 else None
     number = numbered_member(item["label"])
     matches = [t["key"] for t in collection["targets"] if t.get("episode") == number]
     if len(matches) == 1 and collection["order"] == "aired":
@@ -55,7 +60,7 @@ def _review_reason(archive, label, collection):
     # A complete pack can explicitly include bonus material alongside the main series.
     mixed_bonus = re.search(r"[+&]|含|附带|附帶|\b(?:with|and)\b", archive, re.I)
     work = collection.get("work")
-    effective_season = 0 if collection.get("specials_as_episodes") else season
+    effective_season = 0 if 0 in wanted or collection.get("specials_as_episodes") else season
     if bonus_material(str(member), effective_season, work) or (
         bonus_material(archive, effective_season, work) and not mixed_bonus
     ):
