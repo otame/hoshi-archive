@@ -52,6 +52,29 @@ test("API 草稿可直接测试，密钥有独立显示开关", async ({ page })
   await expect(qb.getByLabel("qBittorrent API Key", { exact: true })).toBeVisible();
 });
 
+test("Bangumi 账号并在「连接」页里，不再单独占一个分类", async ({ page }) => {
+  await page.goto("/#/settings");
+  await expect(
+    page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: /Bangumi/ }),
+  ).toHaveCount(0);
+  const bangumi = page.locator("section").filter({
+    has: page.getByRole("heading", { name: "Bangumi 账号", exact: true }),
+  });
+  await expect(bangumi.getByLabel("Bangumi 个人令牌", { exact: true })).toBeVisible();
+  await expect(
+    bangumi.getByRole("checkbox", { name: /Plex 看完一集，在 Bangumi 标为看过/ }),
+  ).toBeVisible();
+  await expect(bangumi.getByRole("button", { name: "测试 Bangumi 连接" })).toBeVisible();
+  // 旧链接 ?section=bangumi 落到「连接」页
+  await page.goto("/#/settings?section=bangumi");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "连接", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(bangumi).toBeInViewport();
+});
+
 test("网络代理用一个按钮检测全部站点，并带上未保存的地址", async ({ page }) => {
   await page.route("**/api/settings/test-sites", (route) =>
     route.fulfill({

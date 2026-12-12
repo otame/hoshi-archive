@@ -89,6 +89,7 @@ docker compose up --build -d
    - TMDB v3 API Key 或 v4 Read Access Token，或者 TVDB v4 API Key（订阅型 key 另需 PIN）。
    - qBittorrent 的 WebUI 地址和 API Key。API Key 在 qBittorrent 5.2 及以上版本的「选项 → WebUI」中生成。
    - 可选：U2 搜索需要能查询 U2 的 Prowlarr、它的 API key 和 indexer ID；OpenSubtitles 自动下载需要应用 key 和用户授权。
+   - 可选：最下面填 Bangumi 个人令牌，海报墙就会标出你的收藏，见 [Bangumi 账号](#bangumi-账号)。
 3. **指定目录**：在「目录与入库」中设置下载目录、TV 库和电影库，例如 `/data/downloads`、`/data/TV Shows`、`/data/Movies`。追番的单集可以单独放进「追番目录」，留空则和 TV 库相同。如果 qB 报告的路径是 `/downloads`，添加一条路径映射。首次处理真实内容时，可以在选季页打开「入库前预览」先看一眼。
 4. **接入 Plex**：在 Plex 中把 TV 和电影分别设为媒体库根目录。然后在「设置 → 媒体服务器」填写 Plex 地址和访问令牌，保存并同步。如果 Plex 在另一台机器上，看到的追番目录路径不同，就再填写「Plex 侧追番目录」。有 Plex Pass 的话，再把同一页给出的 Webhook 地址填进 Plex，见 [Plex 就绪与观看进度](#plex-就绪与观看进度)。
 5. **海报墙更新**：「设置 → 海报墙更新」默认每 7 天同步当年、相邻年份和浏览过的年份，间隔可设为 1 至 365 天，也可以手动立即更新。
@@ -189,7 +190,7 @@ docker compose exec archive python -m backend.backup /state/backups/2026-12-10
 
 ## Bangumi 账号
 
-在「设置 → Bangumi 账号」填写 Bangumi 个人令牌（登录 Bangumi 后在[个人令牌页面](https://next.bgm.tv/demo/access-token)创建），点「测试 Bangumi 连接」确认账号后保存。
+在「设置 → 连接」最下面的「Bangumi 账号」一栏填写 Bangumi 个人令牌（登录 Bangumi 后在[个人令牌页面](https://next.bgm.tv/demo/access-token)创建），点「测试 Bangumi 连接」确认账号后保存。
 
 - **收藏同步**：保存后读取一次你的动画收藏，之后每 6 小时一次，也可以点「立即同步收藏」。只读动画，不读书籍、音乐和游戏。
 - **海报墙和首页**：海报左上角的类型标签旁标出「在看」「想看」「看过」等，筛选里多一项「Bangumi 收藏」。首页多一排「Bangumi 在看」，每张卡片照常写着没收、在路上还是已就绪。
