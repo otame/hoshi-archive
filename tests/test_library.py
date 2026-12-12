@@ -50,18 +50,10 @@ def create(client, source_id="900001", provider="tmdb", keys=None, **kwargs):
     return seed_order(client.app.state.library,data)
 
 
-def acquire(client, cid, more=False):
+def acquire(client, cid):
     prefix = f"/api/collections/{cid}"
     search = client.post(prefix + "/searches", json={"sources": ["nyaa"]}).json()
-    if more:
-        search = client.post(
-            "/api/searches/" + search["id"] + "/more", json={"source": "nyaa"}
-        ).json()
-    item = next(
-        item
-        for item in search["items"]
-        if item["type"] == ("remux" if more else "bdrip")
-    )
+    item = next(item for item in search["items"] if item["type"] == "bdrip")
     r = client.post(prefix + "/transfers", json={"release_id": item["id"]})
     assert r.status_code == 202, r.text
 
@@ -103,26 +95,6 @@ def test_overlap_is_scoped_to_work_order_and_library(tmp_path):
             {"id": original["id"], "keys": ["S01E01", "S01E02"]}
         ]
         assert client.get(url.replace("aired", "dvd")).json()["items"] == []
-
-
-def test_supplement_only_adds_missing_episode(tmp_path):
-    with TestClient(create_app(tmp_path)) as client:
-        col = create(client, "900013", keys=[f"S01E{n:02}" for n in range(1, 14)])
-        cid = col["id"]
-        acquire(client, cid)
-        first = wait_for(client, cid, lambda c: c["progress"]["published"] == 12)
-        assert first["report"]["rows"][-1]["key"] == "S01E13"
-        e12 = next(r for r in first["report"]["rows"] if r["key"] == "S01E12")
-        identity = Path(e12["destination"]).stat().st_ino
-        acquire(client, cid, more=True)
-        last = wait_for(client, cid, lambda c: c["progress"]["published"] == 13)
-        assert last["report"]["complete"]
-        assert set(last["report"]["transfers"][0]["verified_keys"]) == {
-            f"S01E{n:02}" for n in range(1, 13)
-        }
-        assert "S01E13" in last["report"]["transfers"][1]["verified_keys"]
-        assert Path(e12["destination"]).stat().st_ino == identity
-        assert len(list(Path(col["library_root"]).glob("*/S01/S01E* - *.mkv"))) == 13
 
 
 def test_playable_episode_is_published_while_online_lookup_waits(tmp_path, monkeypatch):

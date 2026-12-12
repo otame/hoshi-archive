@@ -77,18 +77,33 @@ def job(root, transfer):
 
 # --- 1. Only identified leftovers may be deleted ---------------------------------------
 
+UNIDENTIFIED = ["Show S01E01.mks", "SPs/PV.vob", "Extra.bin", "Setup.exe", "SPs/disc.mdf"]
+OLDER_CONTAINERS = ["SPs/Interview.wmv", "SPs/PV.mpg", "SPs/CM01.flv", "SPs/Menu.ogm"]
+COLLECTIBLES = [
+    "Scans/booklet.pdf",
+    "CDs/OST Vol.1/01.flac",
+    "CDs/OST Vol.1/01.tta",
+    "CDs/OST Vol.1/cover.png",
+    "readme.txt",
+    "CDs/OST Vol.1/01.cue",
+]
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "Show S01E01.mks",
-        "SPs/PV.vob",
-        "Extra.bin",
-        "Setup.exe",
-        "SPs/disc.mdf",
-        "Show S01E01.tta",
-    ],
-)
+
+def test_leftover_members_are_sorted_by_name():
+    """The rules behind the cleanups below. Each rule is also run once end to end."""
+    for name in UNIDENTIFIED:
+        assert classify("Show/" + name, 1) == "auxiliary", name
+        assert not retirement.disposable("Show/" + name), name
+    # Episode audio outside an album folder is not a collectible.
+    assert classify("Show/Show S01E01.tta", 1) == "audio"
+    assert not retirement.disposable("Show/Show S01E01.tta")
+    for name in OLDER_CONTAINERS:
+        assert classify("Show/" + name, 1) == "extra", name
+    for name in COLLECTIBLES:
+        assert retirement.disposable("Show/" + name), name
+
+
+@pytest.mark.parametrize("name", ["Show S01E01.mks", "Show S01E01.tta"])
 def test_unidentified_members_keep_the_whole_download(setup, name):  # noqa: F811
     _, root, qb, add, refresh = setup
     path = member(qb, root, name)
@@ -99,12 +114,9 @@ def test_unidentified_members_keep_the_whole_download(setup, name):  # noqa: F81
     assert qb.commands == []
 
 
-@pytest.mark.parametrize(
-    "name", ["SPs/Interview.wmv", "SPs/PV.mpg", "SPs/CM01.flv", "SPs/Menu.ogm"]
-)
-def test_extras_in_older_containers_reach_the_library(setup, tmp_path, name):  # noqa: F811
+def test_extras_in_older_containers_reach_the_library(setup, tmp_path):  # noqa: F811
     _, root, qb, add, refresh = setup
-    path = member(qb, root, name)
+    path = member(qb, root, OLDER_CONTAINERS[0])
     cid, _ = add()
     report = refresh(cid)
     assert report["source_cleanup"]["status"] == "completed", report
@@ -113,17 +125,7 @@ def test_extras_in_older_containers_reach_the_library(setup, tmp_path, name):  #
     assert not path.exists()
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "Scans/booklet.pdf",
-        "CDs/OST Vol.1/01.flac",
-        "CDs/OST Vol.1/01.tta",
-        "CDs/OST Vol.1/cover.png",
-        "readme.txt",
-        "CDs/OST Vol.1/01.cue",
-    ],
-)
+@pytest.mark.parametrize("name", ["Scans/booklet.pdf", "CDs/OST Vol.1/01.flac"])
 def test_collectibles_are_still_removed(setup, name):  # noqa: F811
     _, root, qb, add, refresh = setup
     path = member(qb, root, name)
