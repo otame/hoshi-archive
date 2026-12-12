@@ -33,7 +33,18 @@ def latin_title(title):
     )
 
 
-def source_terms(source, work, query="", season=None):
+_CJK_ORDINALS = "零一二三四五六七八九十"
+
+
+def later_seasons(collection):
+    """这张片单里，发行包会另叫作第几季的那几段（最多取最后两段）。"""
+    labels = [p["label"] for p in collection.get("parts") or [] if p.get("label")]
+    return tuple(labels[-2:])
+
+
+def source_terms(source, work, query="", season=None, later=()):
+    """``later`` 是并进这一季的续作在发行包里的季号：各加一个带季号的关键词，
+    不然只写「S2」「第二季」的续作包排不进前几页。"""
     if query and query.strip():
         return [query.strip()]
     names = [work["title"], work.get("original_title"), *work.get("aliases", [])]
@@ -54,12 +65,24 @@ def source_terms(source, work, query="", season=None):
         short = re.split(r"[:：]", primary, maxsplit=1)[0].strip()
         base = short if len(short) >= 4 else primary
         focused = [f"{base} S{season:02d}"] if season is not None else []
-        return unique_terms([*focused, base + " BDRip", base, *titles], 5)
+        # Nyaa 把「S2」和「S02」当成两个词，各有一批发布组在用：一次都搜。
+        focused += [
+            f"{base} (S{n}|S{n:02d})" if n < 10 else f"{base} S{n}" for n in later
+        ]
+        return unique_terms(
+            [*focused, base + " BDRip", base, *titles], 5 + len(later)
+        )
     if source == "dmhy":
         focused = [f"{work['title']} S{season:02d}"] if season is not None else []
-        return unique_terms([*focused, work["title"] + " BDRip", *names], 3)
+        focused += [
+            f"{work['title']} 第{_CJK_ORDINALS[n]}季" for n in later if n <= 10
+        ]
+        return unique_terms(
+            [*focused, work["title"] + " BDRip", *names], 3 + len(later)
+        )
     focused = [f"{work['title']} S{season:02d}"] if season is not None else []
-    return unique_terms([*focused, *names])
+    focused += [f"{work['title']} S{n:02d}" for n in later]
+    return unique_terms([*focused, *names], 4 + len(later))
 
 
 def saved_terms(stored, source):
@@ -68,7 +91,16 @@ def saved_terms(stored, source):
 
 
 def _fetch(
-    root, config, collection, ident, source, queries, page, enrich=False, season=None
+    root,
+    config,
+    collection,
+    ident,
+    source,
+    queries,
+    page,
+    enrich=False,
+    season=None,
+    later=(),
 ):
     mode = config.get("mode", "demo")
     if enrich:
@@ -80,7 +112,7 @@ def _fetch(
                 work["kind"],
                 work["source_id"],
             )
-            queries = source_terms(source, current, season=season)
+            queries = source_terms(source, current, season=season, later=later)
             with db(root, mode) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 saved = load(
@@ -183,7 +215,8 @@ def start(root, config, collection, body):
         if isinstance(t.get("season"), int)
     }
     season = next(iter(seasons)) if len(seasons) == 1 else None
-    queries = {s: source_terms(s, work, q, season) for s in enabled}
+    later = later_seasons(collection)
+    queries = {s: source_terms(s, work, q, season, later) for s in enabled}
     ident = uuid.uuid4().hex
     with db(root, config.get("mode")) as conn:
         conn.execute(
@@ -204,7 +237,9 @@ def start(root, config, collection, body):
             and work.get("source_id")
             and config.get("mode") == "live"
         )
-        args = (root, config, collection, ident, s, queries[s], 0, enrich, season)
+        args = (
+            root, config, collection, ident, s, queries[s], 0, enrich, season, later
+        )
         if config.get("mode") == "demo":
             _fetch(*args)
         else:
@@ -232,6 +267,14 @@ def get(root, config, ident, collection=None):
     if (collection or {}).get("policy", {}).get("season_pack"):
         for item in found:
             item["pack_status"] = season_pack.status(item["title"], collection)
+            # 只覆盖这一季其中一段的包（并进来的续作、分割放送的后半）：写明是哪几集。
+            part = season_pack.title_part(item["title"], collection)
+            if part:
+                item["pack_part"] = {
+                    "first": part["first"],
+                    "last": part["last"],
+                    "label": part.get("label"),
+                }
         found = [item for item in found if item["pack_status"] != "incompatible"]
 
     def estimated_coverage(i):

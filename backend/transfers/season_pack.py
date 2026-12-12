@@ -14,6 +14,7 @@ from ..bd_structure import (
     seasons_in,
 )
 from ..media.core import VIDEO_SUFFIXES, classify, episode_key, season_continuations, source_keys
+from ..release_seasons import named_part
 from .torrents import TransferError
 
 _range = re.compile(
@@ -29,6 +30,11 @@ _single = re.compile(
     r"|(?<![a-z0-9])(?!(?:4x3|16x9|16x10)(?![a-z0-9]))\d{1,2}x\d{1,3}(?:v\d+)?(?![a-z0-9])"
     r"|\s-\s+\d{1,3}(?:v\d+)?(?=\s*(?:[\[(]|\.(?:mkv|mp4)\b|$))",
     re.IGNORECASE,
+)
+# "S3 - 03 [1080p]": one episode of a later season. Read as a season range ("S3-03")
+# it would leave the title without any episode number.
+_lone = re.compile(
+    r"\s-\s+\d{1,3}(?:v\d+)?(?=\s*(?:[\[(]|\.(?:mkv|mp4)\b|$))", re.IGNORECASE
 )
 _count = re.compile(
     rf"全\s*({_numeral})\s*[話话集回]|\b(\d{{1,3}})\s+episodes\b", re.IGNORECASE
@@ -56,30 +62,35 @@ def title_evidence(title, collection):
     """``status`` plus why: ``vague`` means the title says nothing about episodes at all
     (typical of "[Group] Title [1080p]" BD packs), as opposed to a title whose episode or
     season labels are ambiguous; ``wider`` means the labelled episodes cover the season
-    but run past it ("[01-26]" for a 25-episode season)."""
+    but run past it ("[01-26]" for a 25-episode season); ``part`` means the title covers
+    one of the season's ``parts`` (see ``release_seasons``) rather than all of it."""
     if not (collection.get("policy") or {}).get("season_pack"):
         return None, ""
-    targets = collection["targets"]
-    episodes = {t["episode"] for t in targets}
-    seasons = {t["season"] for t in targets}
+    verdict = _whole_evidence(title, collection)
+    if verdict[0] == "incompatible":
+        part = _part_evidence(title, collection)
+        if part:
+            return part[:2]
+    return verdict
+
+
+def title_part(title, collection):
+    """The part of the season this title covers on its own, or None when the title is
+    about the whole season (or about nothing that was selected)."""
+    if not (collection.get("policy") or {}).get("season_pack"):
+        return None
+    if _whole_evidence(title, collection)[0] != "incompatible":
+        return None
+    part = _part_evidence(title, collection)
+    return part[2] if part else None
+
+
+def _labels(title):
+    """The title without season ranges, dates, bit depths, resolutions and volume
+    ranges, with the seasons and the episode ranges it names."""
     name = unicodedata.normalize("NFKC", title or "")
     advertised = seasons_in(name)
     name = _season_range.sub(" ", name)
-    if advertised and not seasons.intersection(advertised):
-        return "incompatible", "season"
-    if len(seasons) > 1:
-        # A single range/count cannot prove that all seasons are present. For a
-        # season plus specials, apply the existing strict checks to the main run.
-        regular = [t for t in targets if t["season"]]
-        if len(seasons - {0}) == 1:
-            state, reason = title_evidence(title, {**collection, "targets": regular})
-            if state == "incompatible":
-                return state, reason
-        elif len(advertised) == 1 and not (seasons - {0}) <= advertised:
-            return "incompatible", "season"
-        elif _single.search(_range.sub(" ", name)) and not _range.search(name):
-            return "incompatible", "episodes"
-        return "review", "ambiguous"
     # Exclude dates, bit depths and resolutions from episode labels.
     name = re.sub(
         r"(?<!\d)\d{4}[-.]\d{1,2}[-.]\d{1,2}(?!\d)|\b(?:8|10|12)[- ]bit\b|\[(?:480|720|1080|2160)\]",
@@ -89,6 +100,77 @@ def title_evidence(title, collection):
     )
     name = _volumes.sub(" ", name)
     spans = [(int(a), int(b)) for a, b in _range.findall(name) if int(a) <= int(b)]
+    return name, advertised, spans
+
+
+def _part_evidence(title, collection):
+    """``(status, "part", part)`` when the title covers one whole part of the season.
+
+    A part is named either by its own episode numbers ("[29-38]") or by what releases
+    call it — the season its ``label`` gives, or "Part 2" for the second part — counting
+    from 01 or not ("S2 [01-10]", "S2 [29-38]", "2nd Season", "Part 2 [01-12]"). A count
+    alone ("全10話") names no part.
+    """
+    targets = collection["targets"]
+    seasons = {t["season"] for t in targets}
+    if len(seasons) != 1:
+        return None
+    season = next(iter(seasons))
+    wanted = {t["episode"] for t in targets}
+    name, advertised, spans = _labels(title)
+    if len(spans) > 1 or len(advertised) > 1:
+        return None
+    counts = _count.search(name)
+    single = _single.search(_count.sub(" ", name) if counts else name) or _lone.search(
+        unicodedata.normalize("NFKC", title or "")
+    )
+    parts = collection.get("parts") or []
+    pointed, chosen = named_part(title, parts, season)
+    for part in parts:
+        first, last = part["first"], part["last"]
+        if part.get("season") != season or not set(range(first, last + 1)) <= wanted:
+            continue
+        # A title that names a part is about that part and no other.
+        if pointed and part is not chosen:
+            continue
+        named = pointed
+        if spans:
+            start, end = spans[0]
+            numbered = start <= first and last <= end and start != end
+            local = named and (start, end) == (1, last - first + 1)
+            if numbered or local:
+                return "season", "part", part
+            continue
+        if single or not named:
+            continue
+        if counts and number(counts[1] or counts[2]) != last - first + 1:
+            continue
+        complete = counts or _complete.search(name)
+        return ("season" if complete else "review"), "part", part
+    return None
+
+
+def _whole_evidence(title, collection):
+    targets = collection["targets"]
+    episodes = {t["episode"] for t in targets}
+    seasons = {t["season"] for t in targets}
+    name, advertised, spans = _labels(title)
+    if advertised and not seasons.intersection(advertised):
+        return "incompatible", "season"
+    if len(seasons) > 1:
+        # A single range/count cannot prove that all seasons are present. For a
+        # season plus specials, apply the existing strict checks to the main run.
+        regular = [t for t in targets if t["season"]]
+        plain = _season_range.sub(" ", unicodedata.normalize("NFKC", title or ""))
+        if len(seasons - {0}) == 1:
+            state, reason = title_evidence(title, {**collection, "targets": regular})
+            if state == "incompatible":
+                return state, reason
+        elif len(advertised) == 1 and not (seasons - {0}) <= advertised:
+            return "incompatible", "season"
+        elif _single.search(_range.sub(" ", plain)) and not _range.search(plain):
+            return "incompatible", "episodes"
+        return "review", "ambiguous"
     if len(spans) > 1 or len(advertised) > 1:
         return "review", "ambiguous"
     if spans:
@@ -248,8 +330,10 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
         evidence = episode_evidence(rel, release, work=work, use_release_season=False)
         if episode_title_conflicts(work, evidence.title_prefix, release, rel):
             continue
-        target, offset = continued.get(evidence.season, (evidence.season, 0))
-        if evidence.season is not None and target != season:
+        # Files that name no season belong to the selected one.
+        label = season if evidence.season is None else evidence.season
+        target, offset = continued.get(label, (label, 0))
+        if target != season:
             continue
         if evidence.numbers:
             covered.update(n + offset for n in evidence.numbers)
@@ -258,6 +342,17 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
         else:
             unknown = True
     if wanted <= covered:
+        return "season"
+    # A pack of one later season (or one cour) covers its own part of the selection.
+    parts = collection.get("parts") or []
+    pointed, chosen = named_part(release, parts, season)
+    if any(
+        part.get("season") == season
+        and (part is chosen or not pointed)
+        and (span := set(range(part["first"], part["last"] + 1))) <= wanted
+        and span <= covered
+        for part in parts
+    ):
         return "season"
     # A verified split cour may restart episode numbering locally.
     if (

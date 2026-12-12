@@ -761,6 +761,61 @@ def test_second_cour_folder_publishes_into_the_long_season(library):
     assert len(list((Path(cfg["tv_root"])).rglob("S01E*.mkv"))) == 24
 
 
+@pytest.mark.parametrize(
+    "release, name",
+    [
+        ("[Orbit] 星轨档案 S2 [BDRip 1080p]", "[Orbit] Hoshi Kiroku S2 [{:02d}][1080p]"),
+        ("[Orbit] 星轨档案 第二季 [BDRip 1080p]", "[Orbit] Hoshi Kiroku - {:02d} [1080p]"),
+    ],
+)
+def test_later_season_pack_publishes_onto_the_merged_numbers(library, release, name):
+    """The provider counts a sequel as S01E07–E10; its own pack counts from 01 again."""
+    data, cfg, c, video = library
+    c["work"]["romanized_titles"] = ["Hoshi Kiroku"]
+    c["targets"] += [
+        {"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"S01E{n:02d}"}
+        for n in range(1, 7)
+    ]
+    parts = [
+        {"season": 1, "index": 1, "first": 1, "last": 6, "label": None},
+        {"season": 1, "index": 2, "first": 7, "last": 10, "label": 2},
+    ]
+    root = Path(cfg["download_root"])
+    assets, stems = [], {}
+    for n in range(7, 11):
+        stem = name.format(n - 6)
+        stems[f"S01E{n:02d}"] = stem
+        episode = video(n, name=f"Hoshi Kiroku S2/{stem}.mkv")
+        subtitle = root / "Hoshi Kiroku S2" / f"{stem}.sc.ass"
+        subtitle.write_bytes(SRT)
+        assets += [
+            {**episode, "release": release},
+            {
+                "path": str(subtitle),
+                "relative": f"Hoshi Kiroku S2/{subtitle.name}",
+                "release": release,
+                "transfer_id": "torrent",
+            },
+        ]
+
+    def placed(plan, kind):
+        return {
+            Path(f["destination"]).name.split(" ")[0]: Path(f["source"]).name
+            for f in plan["files"]
+            if f["kind"] == kind
+        }
+
+    # Without the parts saved at submit, a "season two" file is nobody's episode 01.
+    assert not placed(build_plan(data, cfg, c, assets), "video").keys() & set(stems)
+    plan = build_plan(data, cfg, c, [{**a, "parts": parts} for a in assets])
+    assert placed(plan, "video") == {k: v + ".mkv" for k, v in stems.items()}
+    assert placed(plan, "subtitle") == {k: v + ".sc.ass" for k, v in stems.items()}
+    assert not [f for f in plan["files"] if f["kind"].startswith("extra")]
+    apply_plan(data, cfg, c, plan)
+    published = sorted(p.name[:6] for p in Path(cfg["tv_root"]).rglob("S01E*.mkv"))
+    assert published == sorted(stems)
+
+
 def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
     data, cfg, c, video = library
     feature = video(1)

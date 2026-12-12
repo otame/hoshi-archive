@@ -76,6 +76,12 @@ const stateTones: Record<string, Tone | "muted"> = {
   pack_incomplete: "warn",
   rejected: "error",
 };
+// 只覆盖这一季其中一段的包：元数据站并进同一季的续作（发行包叫它第几季），或分割放送的后半。
+function partLabel(part: { first: number; last: number; label?: number | null }) {
+  const range = `第 ${part.first}–${part.last} 集`;
+  return part.label ? `第 ${part.label} 季 → ${range}` : `只含${range}`;
+}
+
 // An empty choice keeps the order in which the server recommends the packs.
 const orders: Record<string, (a: Data, b: Data) => number> = {
   seeders: (a, b) => (b.seeders ?? -1) - (a.seeders ?? -1),
@@ -420,7 +426,9 @@ export default function Releases({
                       r.resolution,
                       r.codec,
                       r.bit_depth && r.bit_depth + "bit",
-                      r.pack_status === "season" && "整季包",
+                      r.pack_part
+                        ? partLabel(r.pack_part)
+                        : r.pack_status === "season" && "整季包",
                     ]
                       .filter(Boolean)
                       .map((t, idx) => (
