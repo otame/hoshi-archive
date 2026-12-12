@@ -312,6 +312,8 @@ class EpisodeEvidence:
     is_decimal_or_recap: bool = False
     # The running number since season one, when a label also gives one: "[01(13)]".
     running: tuple = ()
+    # The number came from a special's own label, such as "SP01" or "OVA 2".
+    special: bool = False
 
 
 def fold_title(value):
@@ -497,7 +499,7 @@ def episode_evidence(
     names = titles_of(work)
     masked_stem = mask_titles(stem, names) if names else stem
     aliases = {fold_title(n) for n in work_names(work or {}) if n}
-    revision, running = 1, ()
+    revision, running, special = 1, (), False
     scoped = _scoped.search(stem)
     if scoped:
         season = int(scoped[1] or scoped[2])
@@ -585,6 +587,7 @@ def episode_evidence(
             first = int(match[1])
             last = int(match[3] or first)
             revision = _parse_rev(match[2], match[4])
+            special = True
         if not first <= last <= first + 50:
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         numbers = list(range(first, last + 1))
@@ -615,5 +618,5 @@ def episode_evidence(
     elif default_season is not None:
         season, reason = default_season, "selected_season"
     return EpisodeEvidence(
-        season, tuple(numbers), reason, stem[:start], revision, False, running
+        season, tuple(numbers), reason, stem[:start], revision, False, running, special
     )

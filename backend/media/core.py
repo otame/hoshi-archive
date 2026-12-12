@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import unicodedata
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
@@ -15,6 +16,7 @@ from ..bd_structure import (
     episode_evidence,
     episode_title_conflicts,
     fold_title,
+    seasons_in,
     work_names,
 )
 
@@ -265,7 +267,9 @@ def season_continuations(paths, collection, release=""):
     "S2 [01]-[12]", "S2 [01(13)]" or "S2 [13(01)]". A label joins the selected season
     when, in the same release, its numbers either carry straight on from the previous
     label or restart at 01, the selection reaches that far, and any running numbers
-    agree. Returns ``{release season: (selected season, episode offset)}``.
+    agree. A release title such as "[S1-2 Fin]" over files without season labels can
+    say the same (see ``_release_range``).
+    Returns ``{release season: (selected season, episode offset)}``.
     """
     work = collection.get("work") or {}
     if work.get("kind") == "movie":
@@ -290,6 +294,9 @@ def season_continuations(paths, collection, release=""):
         if episode_title_conflicts(work, evidence.title_prefix, release, rel):
             continue
         blocks.setdefault(evidence.season, []).append(evidence)
+    if len(reach) == 1 and set(blocks) == {None}:
+        if merged := _release_range(blocks[None], reach, release):
+            return merged
     if len(reach) == 1 and None in blocks:
         # "Title [01]" beside "Title S2 [01]": the unlabelled files open the season.
         blocks.setdefault(next(iter(reach)), blocks[None])
@@ -321,6 +328,29 @@ def season_continuations(paths, collection, release=""):
     return continued
 
 
+def _release_range(block, reach, release):
+    """Release seasons that the one selected season already counts straight through.
+
+    "[Group] Title [S1-2 Fin]" with files "[01]" to "[25]": only the release title names
+    seasons, and the provider lists all 25 episodes as one season. The files carry no
+    season of their own, number on from 01 without gaps or repeats, and stay within the
+    selected episodes. Returns ``{release season: (selected season, 0)}``, or ``{}``.
+    """
+    labels = seasons_in(unicodedata.normalize("NFKC", str(release or "")))
+    ((season, last_selected),) = reach.items()
+    if len(labels) < 2 or labels != set(range(season, max(labels) + 1)):
+        return {}
+    numbers = [n for evidence in block for n in evidence.numbers]
+    if (
+        any(evidence.running for evidence in block)
+        or len(numbers) != len(set(numbers))
+        or set(numbers) != set(range(1, max(numbers) + 1))
+        or max(numbers) > last_selected
+    ):
+        return {}
+    return {label: (season, 0) for label in labels if label != season}
+
+
 def transfer_continuations(assets, collection):
     """``season_continuations`` of each download's files, keyed by transfer ID."""
     manifests, releases = {}, {}
@@ -342,6 +372,23 @@ def transfer_continuations(assets, collection):
             )
         )
     }
+
+
+def _default_season(seasons, evidence, relative, work):
+    """The selected season of a numbered file that names no season itself.
+
+    Specials selected beside one regular season leave no doubt: "[01]" is an episode of
+    that season and "[SP01]" or "OVA 2" is the special with that number. A file marked
+    as bonus material never falls back to the regular season.
+    """
+    regular = seasons - {0}
+    if 0 not in seasons or not regular:
+        return next(iter(seasons)) if len(seasons) == 1 else None
+    if evidence.special:
+        return 0
+    if len(regular) == 1 and not bonus_material(relative, None, work):
+        return next(iter(regular))
+    return None
 
 
 def source_keys(relative, collection, *, release="", continuations=None):
@@ -366,12 +413,15 @@ def source_keys(relative, collection, *, release="", continuations=None):
             return ["movie"], "movie_identity"
         return [], "MAPPING_REQUIRED"
     seasons = {t["season"] for t in collection["targets"]}
-    default = next(iter(seasons)) if len(seasons) == 1 else None
     continuations = continuations or {}
     # A pack whose own labels were read as one season outranks its "S1-2" title.
     evidence = episode_evidence(
-        relative, release, default, work=work, use_release_season=not continuations
+        relative, release, work=work, use_release_season=not continuations
     )
+    if evidence.season is None and evidence.numbers:
+        default = _default_season(seasons, evidence, relative, work)
+        if default is not None:
+            evidence = replace(evidence, season=default, reason="selected_season")
     if evidence.season is None or not evidence.numbers:
         return [], evidence.reason if evidence.reason.startswith(
             "MAPPING"
