@@ -332,3 +332,123 @@ def test_later_season_joins_only_when_its_numbers_fit_straight_on():
     second_only = [p for p in komi_pack() if " S2 " in p]
     assert season_continuations(second_only, c, KOMI_RELEASE) == {}
     assert manifest_status(second_only, c, release=KOMI_RELEASE) == "incompatible"
+
+
+YABAI = "[Nekomoe kissaten&VCB-Studio] Boku no Kokoro no Yabai Yatsu"
+YABAI_RELEASE = (
+    "[喵萌奶茶屋&VCB-Studio] 我内心的糟糕念头 / 我心里危险的东西 / "
+    "Boku no Kokoro no Yabai Yatsu / 僕の心のヤバイやつ 10-bit 1080p HEVC BDRip [S1-2 Fin]"
+)
+
+
+def yabai_pack(labels=None):
+    """Two broadcast seasons numbered straight through in one folder, no season labels."""
+    labels = labels or [f"{n:02d}" for n in range(1, 26)]
+    folder = f"{YABAI} [Ma10p_1080p]"
+    return [
+        f"{folder}/{YABAI} [{label}][Ma10p_1080p][x265_flac].mkv" for label in labels
+    ] + [
+        f"{folder}/{YABAI} [Twi-Yaba][Ma10p_1080p][x265_flac].mkv",
+        f"{folder}/SPs/{YABAI} [NCOP01][Ma10p_1080p][x265_flac].mkv",
+        f"{folder}/SPs/{YABAI} [S2 Announcement][Ma10p_1080p][x265_flac].mkv",
+    ]
+
+
+def yabai_order(episodes=25, specials=()):
+    return {
+        "work": {
+            "kind": "tv",
+            "title": "我心里危险的东西",
+            "original_title": "僕の心のヤバイやつ",
+            "english_title": "The Dangers in My Heart",
+            "aliases": ["Boku no Kokoro no Yabai Yatsu", "BokuYaba"],
+        },
+        "targets": [
+            {"season": 0, "episode": n, "key": f"S00E{n:02d}"} for n in specials
+        ]
+        + [
+            {"season": 1, "episode": n, "key": f"S01E{n:02d}"}
+            for n in range(1, episodes + 1)
+        ],
+        "policy": {"season_pack": True},
+        "order": "aired",
+    }
+
+
+def test_release_title_range_over_one_provider_season_numbers_straight_through():
+    # TMDB lists both broadcast seasons as one season of 25 episodes.
+    c, paths = yabai_order(), yabai_pack()
+    videos = paths[:25]
+    assert source_keys(videos[0], c, release=YABAI_RELEASE) == ([], "MAPPING_CONFLICT")
+    continued = season_continuations(paths, c, YABAI_RELEASE)
+    assert continued == {2: (1, 0)}
+    assert [
+        source_keys(p, c, release=YABAI_RELEASE, continuations=continued)
+        for p in videos
+    ] == [([t["key"]], "selected_season") for t in c["targets"]]
+    assert manifest_status(paths, c, release=YABAI_RELEASE) == "season"
+
+    # The pack's subtitles follow their videos.
+    named = [(Path(p), f"S01E{i:02d}", p) for i, p in enumerate(videos, 1)]
+    subtitle = Path(videos[14]).with_suffix(".JPSC.ass").as_posix()
+    assert (
+        association(subtitle, named, c, release=YABAI_RELEASE, continuations=continued)
+        == Path(videos[14])
+    )
+    # Bonus reels stay bonus reels, and an "S2" one belongs to the merged season.
+    announcement = paths[-1]
+    assert classify(announcement, None, c["work"]) == "extra"
+    assert extra_season(c, announcement, YABAI_RELEASE, continuations=continued) == 1
+
+
+def test_release_title_range_needs_one_unbroken_run_within_the_season():
+    c = yabai_order()
+    restart = [f"{n:02d}" for n in range(1, 13)] + [f"{n:02d}" for n in range(1, 14)]
+    gap = [f"{n:02d}" for n in range(1, 13)] + [f"{n:02d}" for n in range(14, 27)]
+    for labels in (restart, gap, [f"{n:02d}({n:02d})" for n in range(1, 26)]):
+        paths = yabai_pack(labels)
+        assert season_continuations(paths, c, YABAI_RELEASE) == {}, labels
+        assert source_keys(paths[0], c, release=YABAI_RELEASE)[1] == "MAPPING_CONFLICT"
+    # A provider that splits the seasons: season one never reaches episode 13.
+    assert season_continuations(yabai_pack(), yabai_order(12), YABAI_RELEASE) == {}
+    # The release must start at the selected season.
+    later = YABAI_RELEASE.replace("S1-2", "S2-3")
+    assert season_continuations(yabai_pack(), c, later) == {}
+    # One labelled season in the title is no range, and the default season applies.
+    single = YABAI_RELEASE.replace("S1-2", "S1")
+    assert season_continuations(yabai_pack(), c, single) == {}
+    assert source_keys(yabai_pack()[0], c, release=single)[0] == ["S01E01"]
+
+
+def test_specials_beside_one_season_leave_unlabelled_episodes_in_that_season():
+    c = yabai_order(specials=(1, 2))
+    folder = f"{YABAI} [Ma10p_1080p]"
+    keys = {
+        name: source_keys(f"{folder}/{YABAI} [{name}][Ma10p_1080p].mkv", c)
+        for name in ("01", "25", "SP01", "OVA 02", "OVA", "Twi-Yaba")
+    }
+    assert keys == {
+        "01": (["S01E01"], "selected_season"),
+        "25": (["S01E25"], "selected_season"),
+        "SP01": (["S00E01"], "selected_season"),
+        "OVA 02": (["S00E02"], "selected_season"),
+        "OVA": ([], "MAPPING_REQUIRED"),
+        "Twi-Yaba": ([], "MAPPING_REQUIRED"),
+    }
+    # A number inside a bonus folder never falls back to the regular season.
+    assert source_keys(f"{folder}/SPs/{YABAI} [01][Ma10p_1080p].mkv", c) == (
+        [],
+        "MAPPING_REQUIRED",
+    )
+    # With two regular seasons the season stays undecided.
+    two = yabai_order(specials=(1,))
+    two["targets"].append({"season": 2, "episode": 1, "key": "S02E01"})
+    assert source_keys(f"{folder}/{YABAI} [01][Ma10p_1080p].mkv", two) == (
+        [],
+        "MAPPING_REQUIRED",
+    )
+    # Specials alone still number as specials.
+    only = {**c, "targets": [t for t in c["targets"] if t["season"] == 0]}
+    assert source_keys(f"{folder}/{YABAI} [SP01][Ma10p_1080p].mkv", only)[0] == [
+        "S00E01"
+    ]
