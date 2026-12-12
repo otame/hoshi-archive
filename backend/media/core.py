@@ -21,6 +21,7 @@ from ..bd_structure import (
     titles_of,
     work_names,
 )
+from ..release_seasons import named_part, part_offset
 
 
 class MediaError(ValueError):
@@ -327,6 +328,10 @@ def season_continuations(paths, collection, release=""):
                 break
             continued[label] = (season, offset)
             last, label = max(numbers) + offset, label + 1
+    if not continued and len(reach) == 1:
+        return _part_continuations(
+            blocks, next(iter(reach)), collection.get("parts") or (), release
+        )
     return continued
 
 
@@ -353,9 +358,49 @@ def _release_range(block, reach, release):
     return {label: (season, 0) for label in labels if label != season}
 
 
+def _part_continuations(blocks, season, parts, release):
+    """A release that holds one later part of the selected season on its own
+    (``release_seasons.parts``): a sequel the provider merged into the season, or the
+    second half of a split season.
+
+    Its files either all carry the season releases call that part ("S2 [01]",
+    "Title II - 01"), or carry no other season while the release title names the part
+    ("Show S2", "Show Part 2"). Their numbers are the part's own or restart at 01;
+    any running numbers must agree.
+    """
+    seasons = {label for label in blocks if label is not None}
+    if not parts or len(seasons) != 1:
+        return {}
+    (source,) = seasons
+    pointed, chosen = named_part(release, parts, season)
+    if source == season:
+        part = chosen
+    elif None in blocks:
+        return {}
+    else:
+        part = next(
+            (
+                p
+                for p in parts
+                if p.get("label") == source and p.get("season") == season
+            ),
+            None,
+        )
+        if pointed and chosen is not part:
+            return {}
+    if not part:
+        return {}
+    offset = part_offset({n for e in blocks[source] for n in e.numbers}, part)
+    # Files of the selected season that already use the part's own numbers need no entry.
+    if offset is None or (source == season and not offset):
+        return {}
+    agree, _ = _running_drift(blocks[source], offset, 0)
+    return {source: (season, offset)} if agree else {}
+
+
 def transfer_continuations(assets, collection):
     """``season_continuations`` of each download's files, keyed by transfer ID."""
-    manifests, releases = {}, {}
+    manifests, releases, parts = {}, {}, {}
     for asset in assets:
         transfer = asset.get("transfer_id")
         if not transfer:
@@ -365,12 +410,19 @@ def transfer_continuations(assets, collection):
         )
         if asset.get("release"):
             releases.setdefault(transfer, asset["release"])
+        # The parts of the season this download was accepted for, saved with it.
+        if asset.get("parts"):
+            parts.setdefault(transfer, asset["parts"])
     return {
         transfer: continued
         for transfer, paths in manifests.items()
         if (
             continued := season_continuations(
-                paths, collection, releases.get(transfer, "")
+                paths,
+                {**collection, "parts": parts[transfer]}
+                if transfer in parts
+                else collection,
+                releases.get(transfer, ""),
             )
         )
     }

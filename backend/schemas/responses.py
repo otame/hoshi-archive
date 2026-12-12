@@ -211,6 +211,16 @@ class ReportTransfer(Shape):
     verified_keys: list[str] | None = Field(None, description="核实过包含的集")
 
 
+class ReportVideo(Shape):
+    """下载到的一个正片视频，和它现在对应的集。"""
+
+    relative: str = Field(description="下载目录里的相对路径")
+    asset_id: str = Field(description="下载任务 ID 加相对路径，批量重排时用它指名文件")
+    transfer_id: str | None = None
+    keys: list[str] = Field(description="现在对应的集；没对上或已忽略时为空")
+    mapping: str | None = Field(None, description="怎么对上的；manual 表示手动指定")
+
+
 class ReportExtra(Shape):
     """正片以外的文件：附加视频、字幕、字体、原盘等。"""
 
@@ -272,6 +282,9 @@ class CollectionReport(Shape):
     transfers: list[ReportTransfer] | None = None
     extras: list[ReportExtra] | None = None
     scope_candidates: list[ScopeCandidate] | None = None
+    videos: list[ReportVideo] | None = Field(
+        None, description="下载到的全部正片视频，批量重排时从中选"
+    )
     subtitles_pending: list[str] | None = None
     source_tier: SourceTier | None = None
     source_cleanup: SourceCleanup | None = None

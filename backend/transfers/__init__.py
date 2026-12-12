@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
+from .. import release_seasons
 from ..schemas import requests as rq
 from . import search, service, work_search
 from .service import poll_assets, test_connection
@@ -34,10 +35,15 @@ def transfer_guard(request):
     return library.guard if library else nullcontext()
 
 
+def with_parts(request, collection):
+    """片单带上这一季能由发行包单独覆盖的几段，搜索和提交下载都按它核对。"""
+    return release_seasons.with_parts(*context(request), collection)
+
+
 def owner_context(request, config, owner):
     if owner.startswith("draft-"):
         return work_search.search_owner(request.app.state.library, config, owner)
-    return request.app.state.collection(owner)
+    return with_parts(request, request.app.state.collection(owner))
 
 
 @router.post("/collections/{cid}/searches")
@@ -49,7 +55,7 @@ def create_search(
     return call(
         search.start,
         *context(request),
-        request.app.state.collection(cid),
+        with_parts(request, request.app.state.collection(cid)),
         payload.raw(),
     )
 
@@ -112,11 +118,13 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
     payload = {**body.raw()}
     if request.headers.get("idempotency-key"):
         payload["idempotency_key"] = request.headers["idempotency-key"]
+    # 分段要读作品的集表，可能联网：先在锁外读一次，锁里再读时已有缓存。
+    with_parts(request, request.app.state.collection(cid))
     with transfer_guard(request):
         row = call(
             service.submit,
             *context(request),
-            request.app.state.collection(cid),
+            with_parts(request, request.app.state.collection(cid)),
             payload,
         )
         request.app.state.wake_collection(cid)

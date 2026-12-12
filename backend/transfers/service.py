@@ -521,6 +521,10 @@ def _save_pack_link(conn, cid, tid, collection, confirmed):
         ],
         "link_source": collection.get("link_source"),
     }
+    # 这一季能由发行包单独覆盖的几段（release_seasons.parts）。和核对范围一起存下，
+    # 下载完对集时用的就是提交时认定的那几段，不随元数据站之后的改动变化。
+    if collection.get("parts"):
+        scope["parts"] = collection["parts"]
     conn.execute(
         """INSERT INTO season_pack_links VALUES(?,?,?,?)
            ON CONFLICT(collection,transfer_id) DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)""",
@@ -636,7 +640,7 @@ def _link_meta(row):
             keys = []
     except (ValueError, TypeError):
         keys = []
-    return {
+    meta = {
         "link_role": row.get("link_role") or "pack",
         "link_target_keys": keys,
         "episode_offset": int(row.get("link_episode_offset") or 0),
@@ -644,6 +648,13 @@ def _link_meta(row):
         "release_group": row.get("release_group") or "",
         "tier": row.get("tier") or "unknown",
     }
+    try:
+        parts = load(row.get("pack_selection") or "{}").get("parts")
+    except (ValueError, TypeError, AttributeError):
+        parts = None
+    if parts:
+        meta["parts"] = parts
+    return meta
 
 
 class _Remote(NamedTuple):

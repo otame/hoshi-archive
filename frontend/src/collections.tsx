@@ -21,6 +21,7 @@ import Releases from "./Releases";
 import { ArchiveScope, SeasonProgress } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
+import Resequence from "./Resequence";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
 import { ReadyMeter } from "./readiness";
 import { usePollTick } from "./polling";
@@ -1596,6 +1597,16 @@ export function Collection({ id }: { id: string }) {
           </div>
           <details>
             <summary>修正文件与目标集的对应</summary>
+            <h4 className="map-title">整包按顺序重排</h4>
+            <Resequence
+              videos={report.videos || []}
+              transfers={report.transfers || []}
+              targets={c.targets}
+              rows={rows}
+              disabled={disabled}
+              send={(payload) => action.run(() => issueAction(payload))}
+            />
+            <h4 className="map-title">单个文件</h4>
             <div className="inline map-form">
               <label>
                 下载文件相对路径

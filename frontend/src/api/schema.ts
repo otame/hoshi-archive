@@ -1741,6 +1741,11 @@ export interface components {
             subtitles_pending?: string[] | null;
             /** Transfers */
             transfers?: components["schemas"]["ReportTransfer"][] | null;
+            /**
+             * Videos
+             * @description 下载到的全部正片视频，批量重排时从中选
+             */
+            videos?: components["schemas"]["ReportVideo"][] | null;
         } & {
             [key: string]: unknown;
         };
@@ -2145,16 +2150,21 @@ export interface components {
         /**
          * IssueDecision
          * @description 处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
-         *     map 指定文件对应的集号。
+         *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。
          */
         IssueDecision: {
             /** Action */
-            action?: ("waive" | "hard_sub" | "subtitle" | "map") | null;
+            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence") | null;
             /**
              * Candidate Id
              * @description subtitle：字幕候选 ID
              */
             candidate_id?: string | null;
+            /**
+             * Files
+             * @description resequence：按先后排好的文件，用报告 videos 里的 asset_id
+             */
+            files?: string[] | null;
             /**
              * Key
              * @description 目标集，例如 S01E03
@@ -2175,6 +2185,11 @@ export interface components {
              * @description hard_sub：确认的视频标识
              */
             source_identity?: string | null;
+            /**
+             * Start
+             * @description resequence：第一个文件对应的集，后面的文件按片单集序顺延；不给则清除这些文件的手动对应
+             */
+            start?: string | null;
             /**
              * Version Id
              * @description 页面看到的版本；给了且与当前不符时返回 409
@@ -2652,6 +2667,36 @@ export interface components {
              * @description 核实过包含的集
              */
             verified_keys?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ReportVideo
+         * @description 下载到的一个正片视频，和它现在对应的集。
+         */
+        ReportVideo: {
+            /**
+             * Asset Id
+             * @description 下载任务 ID 加相对路径，批量重排时用它指名文件
+             */
+            asset_id: string;
+            /**
+             * Keys
+             * @description 现在对应的集；没对上或已忽略时为空
+             */
+            keys: string[];
+            /**
+             * Mapping
+             * @description 怎么对上的；manual 表示手动指定
+             */
+            mapping?: string | null;
+            /**
+             * Relative
+             * @description 下载目录里的相对路径
+             */
+            relative: string;
+            /** Transfer Id */
+            transfer_id?: string | null;
         } & {
             [key: string]: unknown;
         };

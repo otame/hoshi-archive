@@ -576,8 +576,17 @@ def _complete_specials_transfer(found, special_keys):
     return transfers.pop() if len(transfers) == 1 else None
 
 
-def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
+def _source_entries(
+    data_dir, config, collection, assets, decisions, all_keys, listing=None
+):
+    """Sort the downloaded files into episodes, extras and problems.
+
+    ``listing``, when given, receives every main video with the episodes it stands
+    for right now (none when it is unassigned or ignored): what a person
+    re-sequencing a pack by hand chooses from.
+    """
     found, issues, extras = defaultdict(list), [], []
+    listing = [] if listing is None else listing
     roots = source_roots(data_dir, config)
     special_keys = {k for k in all_keys if k.startswith("S00")}
     pending_specials = []
@@ -599,6 +608,14 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
                 _non_video_issues(data_dir, collection, roots, a, rel, category, assets)
             )
             continue
+        listed = {
+            "relative": rel,
+            "asset_id": asset_id,
+            "transfer_id": a.get("transfer_id"),
+            "keys": [],
+            "mapping": "manual" if manual else None,
+        }
+        listing.append(listed)
         try:
             path = confined(a["path"], roots)
         except MediaError as exc:
@@ -618,6 +635,8 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
             keys, reason = _inferred_keys(
                 a, rel, collection, continued, bool(special_keys)
             )
+        if keys:
+            listed.update(keys=list(keys), mapping=reason)
         if not keys:
             problem = issue(
                 reason if reason.startswith("MAPPING") else "MAPPING_REQUIRED",
@@ -665,6 +684,9 @@ def _source_entries(data_dir, config, collection, assets, decisions, all_keys):
                 extras.append(
                     {"relative": problem["relative"], "type": "extra", "transfer_id": transfer}
                 )
+                listing[:] = [
+                    video for video in listing if video["asset_id"] != problem["asset_id"]
+                ]
             else:
                 issues.append(problem)
     return found, issues, extras
@@ -2153,8 +2175,9 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     root = library_root(config, collection)
     roots = source_roots(data_dir, config)
     naming = _plan_naming(data_dir, config, collection, root)
+    listing = []
     found, issues, extras = _source_entries(
-        data_dir, config, collection, assets, decisions, targets
+        data_dir, config, collection, assets, decisions, targets, listing
     )
     extra_videos = _extra_video_ids(extras)
     indexed, videos = indexed_subtitles(
@@ -2219,6 +2242,8 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             ctx, assets, extras, files, issues, swept_extras, extra_doomed, extra_cleanup
         )
     _assign_modes(files, root, config, doomed_file_keys)
-    return _assemble_plan(
+    plan = _assemble_plan(
         ctx, rows, issues, files, swaps, extras, extra_cleanup, outside_extras
     )
+    plan["videos"] = listing
+    return plan

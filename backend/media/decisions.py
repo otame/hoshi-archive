@@ -107,3 +107,47 @@ def sanitize_subtitles(decisions, loaded, fits_episode):
                     cleaned_v2[key] = valid
             updated["subtitles_v2"] = cleaned_v2
     return updated
+
+
+MAX_SEQUENCE = 500
+
+
+def sequence_from(targets, start):
+    """The episodes a run of files fills when its first file is ``start``.
+
+    The provider's order is the standard: the rest of that season, then every later
+    regular season. A run that starts in the specials stays there. ``None`` when
+    ``start`` is not one of the targets.
+    """
+    numbered = sorted(
+        (int(t["season"]), int(t["episode"]), t["key"])
+        for t in targets
+        if t.get("season") is not None and t.get("episode") is not None
+    )
+    first = next((row for row in numbered if row[2] == start), None)
+    if first is None:
+        return None
+    return [
+        key
+        for season, episode, key in numbered
+        if (season, episode) >= first[:2] and (season == first[0] or first[0] > 0)
+    ]
+
+
+def record_sequence(decisions, files, keys):
+    """Give each file, in order, the next episode of ``keys``."""
+    mappings = decisions.setdefault("mappings", {})
+    if not isinstance(mappings, dict):
+        mappings = decisions["mappings"] = {}
+    for name, key in zip(files, keys, strict=False):
+        mappings[name] = [key]
+    return decisions
+
+
+def clear_mappings(decisions, names):
+    """Forget what was decided by hand about these files; their names decide again."""
+    mappings = decisions.get("mappings")
+    if isinstance(mappings, dict):
+        for name in names:
+            mappings.pop(name, None)
+    return decisions
