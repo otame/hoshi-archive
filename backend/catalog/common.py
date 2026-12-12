@@ -9,7 +9,6 @@ import threading
 import time
 import unicodedata
 import zlib
-from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlsplit
@@ -21,7 +20,7 @@ from urllib.request import (
     urlopen,
 )
 
-from ..db import catalog_path, open_migrated
+from ..db import catalog_path, transaction
 from ..settings import PROXY_HOSTS, proxy_address
 
 _ORIG_BUILD_OPENER = build_opener
@@ -345,22 +344,17 @@ def _migrate_catalog_v4(conn):
     )
 
 
-@contextmanager
 def db_at(root):
+    """catalog.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
-    conn = open_migrated(
+    return transaction(
         catalog_path(root),
         _CATALOG_BASE_SCHEMA,
         migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4},
         base_version=2,
         timeout=10,
     )
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def namespace(config):

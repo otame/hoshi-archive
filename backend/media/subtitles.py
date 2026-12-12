@@ -13,11 +13,10 @@ import tempfile
 import unicodedata
 import zipfile
 import zlib
-from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from ..bd_structure import mask_titles, titles_of
-from ..db import open_migrated, operations_path
+from ..db import operations_path, transaction
 from .core import (
     PASSWORD_CODES,
     WRONG_OR_DAMAGED,
@@ -142,22 +141,17 @@ def _migrate_operations_v5(conn):
     )
 
 
-@contextmanager
 def database(data_dir):
+    """media/operations.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     path = operations_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = open_migrated(
+    return transaction(
         path,
         _OPERATIONS_BASE_SCHEMA,
         {4: _migrate_operations_v4, 5: _migrate_operations_v5},
         base_version=3,
         timeout=30,
     )
-    try:
-        yield db
-        db.commit()
-    finally:
-        db.close()
 
 
 def pool(data_dir, collection):

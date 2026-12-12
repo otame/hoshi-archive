@@ -1,7 +1,10 @@
 """统一的 SQLite 连接入口：PRAGMA、只读、文件缺失时各调用点的行为。"""
 
 import json
+import os
+import shutil
 import sqlite3
+import threading
 from contextlib import closing
 
 import pytest
@@ -148,6 +151,125 @@ def test_open_migrated_closes_the_connection_when_setup_fails(tmp_path, monkeypa
     # 失败的一步已回滚，下次打开从这一步重来。
     with closing(real(tmp_path / "aux.sqlite3")) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+# --- transaction：辅助库的连接按线程复用 -------------------------------------------
+
+SCHEMA = "CREATE TABLE IF NOT EXISTS t(x INTEGER);"
+
+
+def _tx(path):
+    return db.transaction(path, SCHEMA, timeout=3)
+
+
+def _rows(path):
+    with closing(db.connect(path)) as conn:
+        return [r[0] for r in conn.execute("SELECT x FROM t ORDER BY x")]
+
+
+@pytest.fixture
+def fresh_thread_cache():
+    db.release_connections()
+    yield
+    db.release_connections()
+
+
+def test_transaction_reuses_the_connection_and_commits(tmp_path, fresh_thread_cache):
+    path = tmp_path / "aux.sqlite3"
+    with _tx(path) as conn:
+        conn.execute("INSERT INTO t VALUES (1)")
+        first = conn
+    assert _rows(path) == [1]
+    with _tx(path) as conn:
+        assert conn is first and not conn.in_transaction
+        assert _pragmas(conn) == (3000, 1)
+        conn.execute("INSERT INTO t VALUES (2)")
+    assert _rows(path) == [1, 2]
+
+
+def test_transaction_rolls_back_on_error_and_the_connection_stays_usable(
+    tmp_path, fresh_thread_cache
+):
+    path = tmp_path / "aux.sqlite3"
+    with pytest.raises(RuntimeError), _tx(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO t VALUES (1)")
+        failed = conn
+        raise RuntimeError("boom")
+    assert _rows(path) == []
+    with _tx(path) as conn:
+        assert conn is failed and not conn.in_transaction
+        conn.execute("INSERT INTO t VALUES (2)")
+    assert _rows(path) == [2]
+
+
+def test_nested_transactions_on_one_file_stay_separate(tmp_path, fresh_thread_cache):
+    path = tmp_path / "aux.sqlite3"
+    with _tx(path) as outer:
+        outer.execute("INSERT INTO t VALUES (1)")
+        with _tx(path) as inner:
+            assert inner is not outer
+            assert inner.execute("SELECT count(*) FROM t").fetchone()[0] == 0
+        with pytest.raises(RuntimeError), _tx(path) as inner:
+            raise RuntimeError("inner fails alone")
+    assert _rows(path) == [1]
+
+
+def test_threads_never_share_a_connection(tmp_path, fresh_thread_cache):
+    path = tmp_path / "aux.sqlite3"
+    with _tx(path) as conn:
+        mine = conn
+    seen = []
+
+    def other():
+        with _tx(path) as conn:
+            seen.append(conn)
+            conn.execute("INSERT INTO t VALUES (1)")
+
+    worker = threading.Thread(target=other)
+    worker.start()
+    worker.join()
+    assert seen and seen[0] is not mine
+    assert _rows(path) == [1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 不能移走仍打开着的文件")
+def test_a_replaced_or_removed_folder_is_opened_again(tmp_path, fresh_thread_cache):
+    folder = tmp_path / "live"
+    folder.mkdir()
+    path = folder / "aux.sqlite3"
+    with _tx(path) as conn:
+        conn.execute("INSERT INTO t VALUES (1)")
+        old = conn
+    # 恢复备份的做法：整个文件夹移开，换成备份里的同名文件夹。
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    with closing(db.connect(backup / "aux.sqlite3")) as conn:
+        conn.executescript(SCHEMA + "INSERT INTO t VALUES (7);")
+    folder.rename(tmp_path / "aside")
+    backup.rename(folder)
+    with _tx(path) as conn:
+        assert conn is not old
+        assert [r[0] for r in conn.execute("SELECT x FROM t")] == [7]
+        restored = conn
+    # 文件夹被删掉后重建：和以前每次新开连接一样，得到一个新的空库。
+    shutil.rmtree(folder)
+    folder.mkdir()
+    with _tx(path) as conn:
+        assert conn is not restored
+        assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == 0
+
+
+def test_idle_connections_are_bounded_per_thread(tmp_path, fresh_thread_cache):
+    opened = []
+    for n in range(db._IDLE_FILES + 3):
+        with _tx(tmp_path / f"{n}.sqlite3") as conn:
+            opened.append(conn)
+    assert len(db._idle()) == db._IDLE_FILES
+    # 最早的几个已经关掉，最近的留着。
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")
+    assert opened[-1].execute("SELECT 1").fetchone()[0] == 1
 
 
 # --- 各个库的连接设置 ------------------------------------------------------------
