@@ -244,11 +244,22 @@ test("删掉的片单，按浏览器的后退不会再画出来", async ({ page,
     data: { work_ref: work, keys, policy: { text_only: true } },
   });
   const id = (await reply.json()).id;
+  // 片单页每 2.5 秒重读一次片单：记下还没答复的读取。
+  const flying = new Set<unknown>();
+  page.on("request", (sent) => {
+    if (new URL(sent.url()).pathname === "/api/collections/" + id) flying.add(sent);
+  });
+  page.on("requestfinished", (sent) => flying.delete(sent));
+  page.on("requestfailed", (sent) => flying.delete(sent));
   await page.goto("/#/collections/" + id);
   await expect(page.getByRole("button", { name: "去选片源" })).toBeVisible();
   // 回到片库以后片单在别处被删掉：页面上次读到的结果还留在内存里。
   await page.goto("/#/collections");
   await expect(page.locator(".lib-card").first()).toBeVisible();
+  // 离开片单页时如果正好有一次读取在路上，等它答复了再删：不然它在删除之前发出、
+  // 后退之后才答复，页面会接上这次读取（见 keptGet），把删除前的片单当成刚读到的。
+  // 那是另一回事，这条用例只管「后退后的第一次读取拿到 404」。
+  await expect.poll(() => flying.size).toBe(0);
   expect((await request.delete("/api/collections/" + id)).ok()).toBe(true);
   await expect.poll(async () => (await request.get("/api/collections/" + id)).status()).toBe(404);
 
