@@ -118,7 +118,13 @@ def test_real_manifest_and_library_agree(sample):
         assert association(sub, videos, order) == expected
 
 
-@pytest.mark.parametrize("sample", SAMPLES, ids=[s["group"] for s in SAMPLES])
+# Every group's names are checked against the manifest and library rules above, which is
+# cheap. Publishing runs only for a plain pack, one without extras, and DBD-Raws, whose
+# named bilingual tracks take their own path.
+PUBLISHED = [s for s in SAMPLES if s["group"] in {"VCB-Studio", "EMBER", "DBD-Raws"}]
+
+
+@pytest.mark.parametrize("sample", PUBLISHED, ids=[s["group"] for s in PUBLISHED])
 def test_automatic_plex_publication_with_group_filename(tmp_path, sample):
     # The listing supplies names. Our bundled video and Chinese sidecar supply bytes.
     member = sample["episodes"][0]

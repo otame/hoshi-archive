@@ -11,6 +11,7 @@ from . import __version__
 from .activity import router as activity_router
 from .auth import install_auth
 from .clock import AdjustableClock
+from .db import release_connections
 from .library import Library
 from .schemas.base import ERRORS
 from .schemas.errors import validation_error
@@ -73,6 +74,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             rss_poller.close()
             schedule.close()
             library.close()
+            # 工作线程结束时各自的辅助库连接随之释放；这里关掉事件循环线程留着的。
+            release_connections()
 
     app = FastAPI(
         title="星轨片库",

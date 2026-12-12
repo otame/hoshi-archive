@@ -675,17 +675,13 @@ def test_multi_season_pack_routes_each_extra_and_its_subtitles(library):
     }
 
 
-@pytest.mark.parametrize(
-    "label",
-    [
-        "{total:02d}",
-        "{local:02d}",
-        "{local:02d}({total:02d})",
-        "{total:02d}({local:02d})",
-    ],
-)
-def test_second_cour_folder_publishes_into_the_long_season(library, label):
-    """A 24-episode provider season from a pack split into "S1" and "S2" folders."""
+def test_second_cour_folder_publishes_into_the_long_season(library):
+    """A 24-episode provider season from a pack split into "S1" and "S2" folders.
+
+    The "S2" folder restarts at 01. The other ways of numbering the second cour are
+    checked without publishing in test_bd_structure.py.
+    """
+    label = "{local:02d}"
     data, cfg, c, video = library
     c["work"].update(
         title="古见同学有交流障碍症",

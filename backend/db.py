@@ -27,9 +27,10 @@ backend/media 等模块还会用 :func:`readonly_library` 只读 library.sqlite3
   ``upgrade head``。它是核心库，有外键约束，结构变更多且可能要重建表，需要可审阅、
   有序号的迁移脚本，修订号记在 alembic_version 表里。
 * 其余辅助库用原生 sqlite3 + :func:`migrate_schema`，版本记在 ``PRAGMA user_version``。
-  它们各属一个模块，在热路径上按次打开、用完就关；结构是 ``CREATE TABLE IF NOT EXISTS``
-  基线加少量只增不改的步骤。每次打开只需读一次 user_version，不必为每个连接加载
-  SQLAlchemy/Alembic。
+  它们各属一个模块，结构是 ``CREATE TABLE IF NOT EXISTS`` 基线加少量只增不改的步骤。
+  每次打开只需读一次 user_version，不必为每个连接加载 SQLAlchemy/Alembic。
+  media/operations、transfer、catalog 三个库在热路径上按次做事务（:func:`transaction`），
+  连接按线程复用，不再每次新开新关；plex.sqlite3 用得少，仍按次打开再关闭。
 
 连接约定（:func:`connect`）：``busy_timeout`` 与 ``timeout`` 一致，打开 ``foreign_keys``
 （只有 library.sqlite3 有外键约束，辅助库里它不起作用）；
@@ -37,10 +38,12 @@ backend/media 等模块还会用 :func:`readonly_library` 只读 library.sqlite3
 （Storage 启动时、:func:`migrate_schema` 建库或升级时），这里不重复设置。
 """
 
+import os
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from collections import OrderedDict
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 DEFAULT_TIMEOUT = 5.0
@@ -148,6 +151,117 @@ def open_migrated(path, base_schema, migrations=None, *, base_version=1, timeout
         conn.close()
         raise
     return conn
+
+
+# --- 辅助库的事务：每个线程复用连接 ---------------------------------------------
+
+# 每个线程最多为几个数据库文件留着空闲连接，超出时关掉最久没用的。一个状态文件夹有
+# 3 个按次打开的辅助库；测试里一个进程会先后用到很多状态文件夹。
+_IDLE_FILES = 8
+# 同一个线程嵌套打开同一个库时会同时用到两个连接，用完都留下。
+_IDLE_PER_FILE = 2
+
+
+class _Idle(OrderedDict):
+    """一个线程的空闲连接：{(路径, 超时): [(连接, 文件身份), ...]}，最近用过的在后面。"""
+
+    def close_all(self):
+        while self:
+            _, idle = self.popitem(last=False)
+            for conn, _ in idle:
+                try:
+                    conn.close()
+                except Exception:  # 别的线程关不了（check_same_thread），交给连接自己回收。
+                    pass
+
+    def __del__(self):
+        # 线程结束时它的空闲连接随之释放。
+        try:
+            self.close_all()
+        except Exception:
+            pass
+
+
+_threads = threading.local()
+
+
+def _idle():
+    idle = getattr(_threads, "idle", None)
+    if idle is None:
+        idle = _threads.idle = _Idle()
+    return idle
+
+
+def _identity(path):
+    """数据库文件现在是哪一个；文件被换掉或删掉后，旧连接不能再用。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def release_connections():
+    """关掉当前线程留着的空闲连接（应用关闭时调用）。"""
+    _idle().close_all()
+
+
+@contextmanager
+def transaction(path, base_schema, migrations=None, *, base_version=1, timeout):
+    """在一个辅助库上做一次事务：正常结束时提交，抛出异常时回滚。
+
+    调用方的写法和以前一样（块里自己 ``BEGIN IMMEDIATE``，块结束即提交），但连接不再
+    每次新开新关：结束后留给同一个线程下次用。原来每次关闭最后一个连接，SQLite 都要
+    把 WAL 写回主库并 fsync、删掉 WAL 文件，下次打开再建；入库时按集、按文件读写账本，
+    这部分开销占了大头。提交时照常 fsync，持久性不变。
+
+    同一个线程里嵌套打开同一个库时，里面那层拿到另一个连接，两层仍是各自的事务。
+    文件被换掉或删掉（例如恢复备份）后，旧连接不再使用，重新打开并按需建库。
+    """
+    key = (os.path.abspath(path), timeout)
+    idle = _idle()
+    conn = None
+    while idle.get(key):
+        candidate, ident = idle[key].pop()
+        if ident is not None and ident == _identity(path):
+            conn = candidate
+            break
+        with suppress(Exception):
+            candidate.close()
+    if conn is None:
+        conn = open_migrated(
+            path, base_schema, migrations, base_version=base_version, timeout=timeout
+        )
+        ident = _identity(path)
+    reusable = False
+    try:
+        yield conn
+        conn.commit()
+        reusable = True
+    except BaseException:
+        with suppress(sqlite3.Error):
+            conn.rollback()
+            reusable = True
+        raise
+    finally:
+        if reusable and not conn.in_transaction:
+            _put_back(idle, key, conn, ident)
+        else:
+            conn.close()
+
+
+def _put_back(idle, key, conn, ident):
+    spare = idle.setdefault(key, [])
+    idle.move_to_end(key)
+    if len(spare) >= _IDLE_PER_FILE:
+        conn.close()
+        return
+    spare.append((conn, ident))
+    while len(idle) > _IDLE_FILES:
+        _, dropped = idle.popitem(last=False)
+        for old, _ in dropped:
+            with suppress(Exception):
+                old.close()
 
 
 # --- 辅助库的结构迁移（PRAGMA user_version）------------------------------------

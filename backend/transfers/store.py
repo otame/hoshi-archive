@@ -1,8 +1,7 @@
 import json
-from contextlib import contextmanager
 from pathlib import Path
 
-from ..db import add_column_if_missing, open_migrated, transfer_path
+from ..db import add_column_if_missing, transaction, transfer_path
 
 _TRANSFER_BASE_SCHEMA = """
     CREATE TABLE IF NOT EXISTS searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
@@ -90,11 +89,11 @@ def _migrate_transfer_v8(conn):
     add_column_if_missing(conn, "transfers", "submitted", "REAL NOT NULL DEFAULT 0")
 
 
-@contextmanager
 def db(data_dir, mode="demo"):
+    """下载库上的一次事务（见 backend.db.transaction）。"""
     folder = Path(data_dir)
     folder.mkdir(parents=True, exist_ok=True)
-    conn = open_migrated(
+    return transaction(
         transfer_path(folder, mode),
         _TRANSFER_BASE_SCHEMA,
         {
@@ -106,14 +105,6 @@ def db(data_dir, mode="demo"):
         base_version=4,
         timeout=20,
     )
-    try:
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def dumps(value):
