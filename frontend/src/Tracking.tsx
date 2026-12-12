@@ -15,7 +15,6 @@ import {
 import { readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
-  CollectionList,
   CollectionSummary,
   TrackingCard,
   TrackingDashboard,
@@ -95,10 +94,14 @@ export default function Tracking() {
 
   const poll = usePollTick(4000);
 
-  const { data, error, loading } = useLoad<TrackingDashboard>("/tracking/dashboard", tick + poll);
-  const library = useLoad<CollectionList>("/collections", tick + poll);
-  const collections = library.data?.items || [];
-  const byId = new Map(collections.map((c) => [c.id, c]));
+  // keep：再次打开订阅页时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
+  const { data, error, loading } = useLoad<TrackingDashboard>(
+    "/tracking/dashboard",
+    tick + poll,
+    true,
+  );
+  // 页面上提到的片单各自走到哪一步，随这一个接口一起给：不用为了这几张把整个片库读一遍。
+  const byId = new Map((data?.collections || []).map((c) => [c.id, c]));
   const schedule = data?.schedule || [];
   const unscheduled = data?.unscheduled || [];
   const arrivals = data?.recent_arrivals || [];
@@ -142,10 +145,9 @@ export default function Tracking() {
       </Frame>
 
       <Notice
-        tone={error || library.error || action.message ? "error" : receipt ? "ok" : "info"}
+        tone={error || action.message ? "error" : receipt ? "ok" : "info"}
       >
         {error ||
-          library.error ||
           action.message ||
           receipt ||
           (loading && !data && "正在读取订阅…")}
@@ -157,7 +159,7 @@ export default function Tracking() {
           <button className="primary" onClick={() => go("/wall?view=airing")}>
             浏览当季在播新番
           </button>
-          {collections.length > 0 && (
+          {(data?.collections_total || 0) > 0 && (
             <button type="button" onClick={() => go("/collections")}>
               打开片库
             </button>

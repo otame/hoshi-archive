@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -99,6 +100,10 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
     )
+    # JSON 和前端代码压缩后再发：片库、作品页这类大响应能小十倍左右，经 Wi-Fi 或外网访问
+    # NAS 时差别很明显。图片、压缩包、音视频在 Starlette 的默认排除列表里，不会再压一遍。
+    # 压缩级别取中间值：再高也小不了多少，却更吃 NAS 的 CPU。
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
     # 请求校验失败（422）：detail 是一句指明字段的中文，不是 FastAPI 默认的英文错误列表。
     app.add_exception_handler(RequestValidationError, validation_error)

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   Back,
@@ -22,8 +22,8 @@ import { ArchiveScope, SeasonProgress } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import Resequence from "./Resequence";
-import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "./artwork";
-import { ReadyMeter } from "./readiness";
+import { DetailPlaceholder, useReveal, useWorkArt, warmCollection, WorkBanner } from "./artwork";
+import { ReadyBadge, ReadyMeter, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CollectionBase,
@@ -82,7 +82,11 @@ const controlNames: Record<string, string> = {
 };
 
 // "入库前预览" holds finished files back until they are looked at.
+// 片库列表不带逐集明细，由后端算好放在 awaiting_preview；详情里有明细，就地算。
 function awaitsPreview(c: CollectionBase) {
+  if ("awaiting_preview" in c && typeof c.awaiting_preview === "boolean") {
+    return c.awaiting_preview;
+  }
   return (
     !!c.policy?.preview &&
     reportRows(c).some((r) => r.status === "ready" && !r.published)
@@ -161,8 +165,11 @@ function statusTone(c: CollectionBase): Tone | "muted" {
   return "info";
 }
 
+// 「Plex 就绪」不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头）。
 function StatusPill({ collection: c }: { collection: CollectionBase }) {
-  return <Pill tone={statusTone(c)}>{downloadStatus(c)}</Pill>;
+  const text = downloadStatus(c);
+  if (text === "Plex 就绪") return null;
+  return <Pill tone={statusTone(c)}>{text}</Pill>;
 }
 
 function sourceTierOf(c: CollectionBase): SourceTier | null {
@@ -516,6 +523,154 @@ function matchesSourceFilter(c: CollectionBase, key: SourceFilter): boolean {
   return tier === "unknown" || tier === null;
 }
 
+// 片库默认是一面海报墙，像媒体库那样翻；要暂停、删除、看下载进度时切到列表。选过的看法记在浏览器里。
+type LibraryView = "posters" | "list";
+const VIEW_KEY = "hoshi:library-view";
+function savedView(): LibraryView {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "posters";
+  } catch {
+    return "posters";
+  }
+}
+
+// 文件和字幕都已到位（连着 Plex 时 Plex 也看到了），也没有暂停、删除这类操作还在进行：
+// 这部作品没有还在路上的事了。
+function isSettled(c: CollectionBase): boolean {
+  const r = c.readiness;
+  return !!r?.done && (r.plex === "off" || r.ready >= r.total) && !controlNames[c.state];
+}
+
+// 就绪标记的样子和意思。没连 Plex 时，能确认的只到「文件和字幕都已放进媒体库」，
+// 标记也不用 Plex 的样子。
+function viaPlex(c: CollectionBase): boolean {
+  return c.readiness?.plex !== "off";
+}
+
+function settledLabel(c: CollectionBase): string {
+  return viaPlex(c) ? "Plex 就绪" : "已就绪";
+}
+
+const tierMarks: Record<SourceTier, string> = {
+  bd: "BD",
+  web: "WEB",
+  mixed: "BD/WEB",
+  unknown: "",
+};
+
+// 轮询每次都拿到一批新对象。内容没变的片单沿用上次的对象，海报卡片（React.memo）就不用重画。
+function useSameItems<T extends { id: string }>(items: T[]): T[] {
+  const seen = useRef(new Map<string, { text: string; item: T }>());
+  return useMemo(() => {
+    const next = new Map<string, { text: string; item: T }>();
+    const same = items.map((item) => {
+      const text = JSON.stringify(item);
+      const old = seen.current.get(item.id);
+      const kept = old && old.text === text ? old : { text, item };
+      next.set(item.id, kept);
+      return kept.item;
+    });
+    seen.current = next;
+    return same;
+  }, [items]);
+}
+
+// 海报墙上的一张：海报、片名、年份和集数、看到哪了。已经就绪的在片名后面跟一个就绪标记；
+// 还没就绪的在海报底部说明卡在哪一步，正在下载的再画一条进度。
+const PosterCard = React.memo(function PosterCard({
+  collection: c,
+  selecting,
+  chosen,
+  toggle,
+}: {
+  collection: CollectionBase;
+  selecting: boolean;
+  chosen: boolean;
+  toggle: (id: string) => void;
+}) {
+  const movie = c.work.kind === "movie";
+  const settled = isSettled(c);
+  const status = downloadStatus(c);
+  const p = c.download_progress;
+  const percent =
+    !settled && p?.count && !c.report?.complete && typeof p.fraction === "number"
+      ? Math.round(p.fraction * 100)
+      : null;
+  const tier = sourceTierOf(c);
+  const watch = watchText(c.readiness, movie);
+  const facts = [c.work.year, movie ? "电影" : c.progress.total + " 集"].filter(Boolean).join(" · ");
+  const body = (
+    <>
+      <span className="lib-art">
+        <Cover src={c.work.poster} fallback={c.work.poster_fallback} alt="" />
+        {tier && tierMarks[tier] && <span className="lib-tier">{tierMarks[tier]}</span>}
+        {!settled && (
+          <span className={"lib-flag is-" + statusTone(c)}>
+            <span>{status}</span>
+            {percent !== null && <b>{percent}%</b>}
+          </span>
+        )}
+        {percent !== null && (
+          <span className="lib-bar" aria-hidden="true">
+            <i style={{ width: percent + "%" }} />
+          </span>
+        )}
+      </span>
+      <strong className="lib-name">
+        <span className="lib-title">{c.work.title}</span>
+        {/* 整张卡片的说明里已经写了「Plex 就绪」，这里不再单独朗读。 */}
+        {settled && <ReadyBadge plex={viaPlex(c)} quiet />}
+      </strong>
+      <small className="lib-facts">{facts}</small>
+      {watch && (
+        <small className={"lib-watch" + (c.readiness?.watch ? " is-" + c.readiness.watch.state : "")}>
+          {watch}
+        </small>
+      )}
+    </>
+  );
+  const title = c.work.title + " · " + (settled ? settledLabel(c) : status);
+  // 读屏时按「片名、年份集数、片源、状态」念，不照海报上各个角标的摆放顺序。
+  const spoken = [
+    c.work.title,
+    facts,
+    tier && tierMarks[tier],
+    settled ? settledLabel(c) : status + (percent !== null ? " " + percent + "%" : ""),
+    watch,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (selecting) {
+    const able = hasSources(c);
+    return (
+      <label
+        className={"lib-card selecting" + (able ? "" : " unavailable")}
+        title={able ? title : "没有已下载完成、待清理的任务"}
+      >
+        <input
+          type="checkbox"
+          aria-label={`选择《${c.work.title}》`}
+          disabled={!able}
+          checked={able && chosen}
+          onChange={() => toggle(c.id)}
+        />
+        {body}
+      </label>
+    );
+  }
+  return (
+    <a
+      className="lib-card"
+      href={"#/collections/" + c.id}
+      title={title}
+      aria-label={spoken}
+      {...warmCollection(c.id, c.work)}
+    >
+      {body}
+    </a>
+  );
+});
+
 function CollectionCard({
   collection: c,
   changed,
@@ -536,6 +691,7 @@ function CollectionCard({
         (select ? " selecting" : "") +
         (select && !hasSources(c) ? " unavailable" : "")
       }
+      {...warmCollection(c.id, c.work)}
     >
       {select && (
         <label
@@ -557,6 +713,7 @@ function CollectionCard({
       <div className="download-card-title">
         <h2>
           <a href={"#/collections/" + c.id}>{c.work.title}</a>
+          {isSettled(c) && <ReadyBadge plex={viaPlex(c)} label={settledLabel(c)} />}
         </h2>
         <small>
           {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
@@ -584,6 +741,8 @@ function CollectionCard({
   );
 }
 
+const none: CollectionList["items"] = [];
+
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
@@ -597,8 +756,18 @@ export function Collections() {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
   const poll = usePollTick(3500);
-  const { data, error } = useLoad<CollectionList>("/collections", tick + poll);
-  const all = data?.items || [];
+  // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
+  const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
+  const all = useSameItems(data?.items || none);
+  const [view, setView] = useState<LibraryView>(savedView);
+  function show(next: LibraryView) {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // 存不下也不要紧，只是下次打开回到海报墙。
+    }
+  }
   // 观看状态只有连上 Plex 才有。
   const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
@@ -628,7 +797,8 @@ export function Collections() {
     setSelected(new Set());
     setConfirmBatch(false);
   }
-  function toggle(id: string) {
+  // useCallback：海报卡片靠它保持不变才能跳过重画。
+  const toggle = useCallback((id: string) => {
     setConfirmBatch(false);
     setSelected((old) => {
       const next = new Set(old);
@@ -636,7 +806,16 @@ export function Collections() {
       else next.add(id);
       return next;
     });
-  }
+  }, []);
+  // 海报墙上还没就绪的排在前面单独一栏：要留意、要处理的就是这几部。
+  const pending = items.filter((c) => !isSettled(c));
+  const shelves: { name: string; items: CollectionBase[] }[] =
+    pending.length && pending.length < items.length
+      ? [
+          { name: "还没就绪", items: pending },
+          { name: "已就绪", items: items.filter(isSettled) },
+        ]
+      : [{ name: "", items }];
   return (
     <>
       <Frame title="片库" tag={all.length ? `${all.length} 部作品` : undefined} />
@@ -676,6 +855,26 @@ export function Collections() {
           </div>
           {/* 多选和查找跟筛选放在同一行、靠右，和左边的分段控件上下对齐。 */}
           <div className="collections-tools">
+            <div className="segments view-switch" role="group" aria-label="片库的看法">
+              {(
+                [
+                  ["posters", "海报", "grid"],
+                  ["list", "列表", "rows"],
+                ] as const
+              ).map(([key, label, icon]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={view === key ? "chosen" : ""}
+                  aria-pressed={view === key}
+                  aria-label={label}
+                  title={label}
+                  onClick={() => show(key)}
+                >
+                  <Icon name={icon} size={16} />
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               aria-pressed={selecting}
@@ -723,29 +922,57 @@ export function Collections() {
           )}
         </Empty>
       )}
-      <div className="download-list">
-        {items.map((c) => (
-          <CollectionCard
-            key={c.id}
-            collection={c}
-            select={
-              selecting
-                ? { chosen: selected.has(c.id), toggle: () => toggle(c.id) }
-                : undefined
-            }
-            changed={() => T((v) => v + 1)}
-            notify={(text, tone) => {
-              setReceipt(text);
-              setReceiptTone(tone);
-            }}
-            removed={(message) => {
-              setReceipt(message);
-              setReceiptTone("ok");
-              T((v) => v + 1);
-            }}
-          />
-        ))}
-      </div>
+      {view === "posters" ? (
+        shelves.map((shelf) => (
+          <section
+            key={shelf.name}
+            className="lib-shelf"
+            aria-label={shelf.name || "片库作品"}
+          >
+            {shelf.name && (
+              <h2>
+                {shelf.name}
+                <small>{shelf.items.length}</small>
+              </h2>
+            )}
+            <div className="lib-posters">
+              {shelf.items.map((c) => (
+                <PosterCard
+                  key={c.id}
+                  collection={c}
+                  selecting={selecting}
+                  chosen={selected.has(c.id)}
+                  toggle={toggle}
+                />
+              ))}
+            </div>
+          </section>
+        ))
+      ) : (
+        <div className="download-list">
+          {items.map((c) => (
+            <CollectionCard
+              key={c.id}
+              collection={c}
+              select={
+                selecting
+                  ? { chosen: selected.has(c.id), toggle: () => toggle(c.id) }
+                  : undefined
+              }
+              changed={() => T((v) => v + 1)}
+              notify={(text, tone) => {
+                setReceipt(text);
+                setReceiptTone(tone);
+              }}
+              removed={(message) => {
+                setReceipt(message);
+                setReceiptTone("ok");
+                T((v) => v + 1);
+              }}
+            />
+          ))}
+        </div>
+      )}
       {selecting && (
         <div className="selection-bar" role="region" aria-label="多选清理">
           {confirmBatch && chosen.length > 0 ? (
@@ -1253,7 +1480,8 @@ export function Collection({ id }: { id: string }) {
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
   const poll = usePollTick(2500, { restartOn: id });
-  const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll);
+  // keep：从片架、片库卡片悬停时已经预取过（prefetchCollection），点进来直接用。
+  const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
   const action = useAction(),
     change = () => T((v) => v + 1);
   const issueAction = async (payload: IssueDecision) => {
@@ -1321,6 +1549,13 @@ export function Collection({ id }: { id: string }) {
           <div className="hero-title">
             <div>
               <div className="hero-meta">
+                {/* 这一页的片名在上面的横幅里（常常是一张标题图），就绪标记就带着字放在状态行开头。 */}
+                {isSettled(c) && (
+                  <span className="ready-line">
+                    <ReadyBadge plex={viaPlex(c)} quiet />
+                    {settledLabel(c)}
+                  </span>
+                )}
                 <StatusPill collection={c} />
                 <SourceTierBadge collection={c} />
                 {/* 集数和集序是一组：放不下时整组换行，不会在行尾或行首挂一个分隔点 */}

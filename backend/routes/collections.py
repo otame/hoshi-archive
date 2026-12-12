@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 
-from .. import catalog, media, readiness
+from .. import catalog, listing, media, readiness
 from ..activity import description
 from ..schemas import requests as rq
 from ..schemas import responses as rs
@@ -26,53 +27,11 @@ _ARCHIVES = {".zip", ".7z", ".rar"}
 
 @router.get("/collections", responses=returns(rs.CollectionList))
 def collections(request: Request):
-    from ..media.ledger import collection_source_tiers
-    from ..transfers import controls
-
     library = request.app.state.library
-    mode = request.app.state.mode
-    rows = library.store.all(
-        "SELECT * FROM collections WHERE state<>'deleted' ORDER BY created DESC"
-    )
-    sub_rows = library.store.all(
-        "SELECT collection_id, enabled, status, feeds, air_weekday, last_polled_at, last_error FROM subscriptions"
-    )
-    subs = {}
-    for sr in sub_rows:
-        feeds_list = json.loads(sr["feeds"] or "[]")
-        subgroup = next(
-            (
-                f.get("subgroup_name") or f.get("keyword") or f.get("type")
-                for f in feeds_list
-                if isinstance(f, dict)
-            ),
-            "",
-        )
-        subs[sr["collection_id"]] = {
-            "enabled": bool(sr["enabled"]),
-            "status": sr["status"],
-            "subgroup": subgroup,
-            "air_weekday": sr["air_weekday"],
-            "last_polled_at": float(sr["last_polled_at"] or 0),
-            "last_error": sr["last_error"] or "",
-        }
-    sizes = controls.summaries(library.folder, mode)
-    empty = controls.summary([])
-    cfg = library.config()
-    known_roots = known_media_roots(cfg)
-    cols = [library.from_row(row) for row in rows]
-    tiers = collection_source_tiers(library.folder, cols, roots=known_roots)
-    items = [
-        {
-            **col,
-            "source_tier": tiers.get(col["id"]),
-            "download_progress": sizes.get(col["id"], empty),
-            "subscription": subs.get(col["id"]),
-        }
-        for col in cols
-    ]
-    readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
-    return {"items": items}
+    items = listing.entries(library, request.app.state.mode, library.listed())
+    # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
+    # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
+    return JSONResponse({"items": items})
 
 
 @router.post("/collections/{cid}/pause")
@@ -175,7 +134,7 @@ def detail(request: Request, cid: str):
             (cid,),
         )
     ]
-    return c
+    return JSONResponse(c)
 
 
 @router.get("/collections/{cid}/archive-scope", responses=returns(rs.ArchiveOptions))

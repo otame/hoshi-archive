@@ -1,9 +1,10 @@
-import { test, expect } from "./fixtures";
+import { test, expect, libraryAsList } from "./fixtures";
 
 test("进行中的片单显示字节进度且支持暂停、继续和确认删除", async ({
   page,
   request,
 }) => {
+  await libraryAsList(page);
   const task = await (
     await request.post("/api/collections", {
       data: {

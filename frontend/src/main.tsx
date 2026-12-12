@@ -11,7 +11,7 @@ import { LogoMark } from "./LogoMark";
 import { StarTrails } from "./StarTrails";
 import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
-import { Back, Frame, Notice, useLoad } from "./ui";
+import { Back, Frame, Notice, prefetch, useLoad } from "./ui";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
 import { usePollTick } from "./polling";
 import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lazy";
@@ -115,6 +115,21 @@ const navItems: { route: string; label: string; icon: IconName }[] = [
   { route: "activity", label: "日志", icon: "log" },
   { route: "settings", label: "设置", icon: "settings" },
 ];
+
+// 停在导航上、按下或聚焦时，先把那一页的代码和它最重的数据取回来：点下去就能画。
+// 两页都用 keep 接着用这次取回来的结果。同一页几秒内只取一次。
+const navData: Record<string, string> = {
+  collections: "/collections",
+  tracking: "/tracking/dashboard",
+};
+const navWarmed = new Map<string, number>();
+function warmNav(route: string) {
+  lazyRoutes.get(route)?.preload();
+  const path = navData[route];
+  if (!path || Date.now() - (navWarmed.get(path) || 0) < 8000) return;
+  navWarmed.set(path, Date.now());
+  prefetch(path);
+}
 
 const themes: { value: Theme; label: string; icon: IconName }[] = [
   { value: "auto", label: "配色跟随系统", icon: "screen" },
@@ -277,6 +292,9 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                 aria-current={active === k ? "page" : undefined}
                 aria-label={label}
                 title={label}
+                onPointerEnter={() => warmNav(k)}
+                onPointerDown={() => warmNav(k)}
+                onFocus={() => warmNav(k)}
               >
                 <Icon name={icon} size={20} />
                 <span>{label}</span>

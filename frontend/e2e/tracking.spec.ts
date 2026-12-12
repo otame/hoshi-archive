@@ -1,9 +1,10 @@
-import { expect, test } from "./fixtures";
+import { expect, test, libraryAsList } from "./fixtures";
 
 test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送入库与完结停订", async ({
   page,
   request,
 }) => {
+  await libraryAsList(page);
   await page.goto("/#/work/tmdb/tv/900022");
   await expect(page.getByRole("heading", { name: "潮汐电台" })).toBeVisible();
 

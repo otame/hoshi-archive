@@ -1,5 +1,6 @@
 import React from "react";
 import { Data, Icon } from "./ui";
+import "./ready-badge.css";
 
 // 一部作品只有一个问题要回答：在 Plex 里能看了吗？
 // 每一集卡在哪一步由后端算好（backend/readiness.py），这里只负责说清楚。
@@ -69,6 +70,39 @@ export function readyCount(c: Data): { label: string; done: number; total: numbe
   };
 }
 
+/**
+ * 片名后面的就绪标记：这部作品每一集都能看了，不用在每张卡片上再写一遍「Plex 就绪」。
+ * 连着 Plex 时是一枚 Plex 配色的圆标（金色底、朝右的深色箭头），意思是在 Plex 里可以播了。
+ * 没连 Plex 时能确认的只到「文件和字幕都已入库」，换成灰色圆标加对勾，不借 Plex 的样子。
+ * label 是鼠标停上去和读屏时说的话；旁边已经写了字、或者外层自己有朗读文字时传 quiet，
+ * 读屏就不再念一遍。
+ */
+export function ReadyBadge({
+  plex = true,
+  label = plex ? "Plex 就绪" : "已就绪",
+  quiet = false,
+}: {
+  plex?: boolean;
+  label?: string;
+  quiet?: boolean;
+}) {
+  const said = quiet
+    ? { "aria-hidden": true as const }
+    : { role: "img", "aria-label": label, title: label };
+  return (
+    <span className={"ready-badge" + (plex ? " is-plex" : "")} {...said}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle className="ready-badge-disc" cx="12" cy="12" r="10" />
+        {plex ? (
+          <path className="ready-badge-arrow" d="M9.2 6.9h3.3l3.6 5.1-3.6 5.1H9.2l3.6-5.1z" />
+        ) : (
+          <path className="ready-badge-check" d="m7.6 12.5 3 3 5.8-6.4" />
+        )}
+      </svg>
+    </span>
+  );
+}
+
 // 进度条上从左到右的顺序，和一集往前走的顺序相反：已经到位的在前。
 const drawn: Stage[] = ["ready", "plex", "subtitle", "organizing", "downloading", "waiting"];
 
@@ -94,10 +128,8 @@ export function ReadyMeter({ collection: c, link = false }: { collection: Data; 
       aria-label={`${label} ${done}/${total}`}
     >
       <div className="meter-head">
-        <span>
-          {full && <Icon name="check" size={13} />}
-          {label}
-        </span>
+        {/* 全部就绪由片名旁的就绪标记来说，这里只是这条进度的名字，不再变绿打勾。 */}
+        <span>{label}</span>
         <b>
           {done}
           <i> / {total}</i>

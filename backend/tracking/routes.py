@@ -15,7 +15,7 @@ router = APIRouter()
 
 @router.get("/tracking/dashboard", responses=returns(rs.TrackingDashboard))
 def tracking_dashboard(request: Request):
-    return service.dashboard(request.app.state.library)
+    return service.dashboard(request.app.state.library, request.app.state.mode)
 
 
 @router.get("/tracking/badges", responses=returns(rs.NavBadges))

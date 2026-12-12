@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, test, libraryAsList } from "./fixtures";
 
 const work = { provider: "tmdb", kind: "tv", source_id: "900001" };
 const keys = Array.from(
@@ -129,6 +129,7 @@ test("确认条固定在视口底部，不遮挡所选发行包，错误显示�
 });
 
 test("没选片源的片单在片库显示待选片源，详情页指出下一步", async ({ page, request }) => {
+  await libraryAsList(page);
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { preview: true, text_only: true } },
   });

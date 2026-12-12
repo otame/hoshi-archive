@@ -1,4 +1,4 @@
-import { test as base, type TestInfo } from "@playwright/test";
+import { test as base, type Page, type TestInfo } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -14,6 +14,14 @@ export * from "@playwright/test";
 // 只开一个 worker 时与原来的 18879 / 18880 相同。
 
 export type Pack = "fixtures" | "showcase";
+
+/** 片库默认是海报墙。检查列表卡片（就绪进度、下载进度、暂停、删除）的用例，
+ *  在打开片库之前先调它，把「看法」记成列表，和用户点右上角的开关一样。 */
+export async function libraryAsList(page: Page) {
+  const remember = () => localStorage.setItem("hoshi:library-view", "list");
+  await page.addInitScript(remember);
+  if (page.url().startsWith("http")) await page.evaluate(remember);
+}
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const venvPython = path.join(
