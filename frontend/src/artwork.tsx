@@ -10,6 +10,8 @@ export interface WorkRef {
   provider: string;
   kind: string;
   source_id: string | number;
+  /** 剧集的某一季（0 是特别篇）：这一季有自己的海报，也可以有自己的 Logo 和横幅。不给就是整部作品。 */
+  season?: number | null;
 }
 interface Candidate {
   url: string;
@@ -25,6 +27,11 @@ export interface Artwork {
   backdrop: string | null;
   backdrop_full: string | null;
   backdrop_custom: boolean;
+  /** 以下四项只在问某一季时才有：这一季自己的海报（没有时为 null），Logo、横幅是不是为这一季单独选的。 */
+  season?: number;
+  poster?: string | null;
+  own_logo?: boolean;
+  own_backdrop?: boolean;
   logos?: Candidate[];
   backdrops?: Candidate[];
   notice?: string;
@@ -35,7 +42,22 @@ type Data = Record<string, unknown>;
 
 const seen = new Map<string, Artwork>();
 const asking = new Map<string, Promise<Artwork>>();
-const address = (work: WorkRef) => `/works/${work.provider}/${work.kind}/${work.source_id}/artwork`;
+const wholeAddress = (work: WorkRef) =>
+  `/works/${work.provider}/${work.kind}/${work.source_id}/artwork`;
+const seasonal = (work: WorkRef) => work.kind === "tv" && typeof work.season === "number";
+function address(work: WorkRef, detail = false) {
+  const query = [seasonal(work) ? "season=" + work.season : "", detail ? "detail=true" : ""]
+    .filter(Boolean)
+    .join("&");
+  return wholeAddress(work) + (query ? "?" + query : "");
+}
+// 改了一处的选择，同一部作品别的问法（整部作品、其他季）记下的结果可能跟着变了：下次用到时重新问。
+function forgetOthers(work: WorkRef, keep: string) {
+  const whole = wholeAddress(work);
+  for (const key of [...seen.keys()]) {
+    if (key !== keep && (key === whole || key.startsWith(whole + "?"))) seen.delete(key);
+  }
+}
 const languages: Record<string, string> = { zh: "中文", ja: "日文", en: "英文" };
 
 // 同一部作品同时只问一次：条目页预取的请求，作品页直接接着用。
@@ -292,12 +314,19 @@ function TitleStyleDialog({
   const [detail, setDetail] = useState<Artwork | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // 从某一季的片单页打开时，选择可以用在整部作品上，也可以只用在这一季。
+  const bySeason = seasonal(work);
+  const [onlySeason, setOnlySeason] = useState(false);
   useEffect(() => {
     const element = dialog.current;
     if (element && !element.open) element.showModal();
     let alive = true;
-    api<Artwork>(address(work) + "?detail=true")
-      .then((fresh) => alive && setDetail(fresh))
+    api<Artwork>(address(work, true))
+      .then((fresh) => {
+        if (!alive) return;
+        setDetail(fresh);
+        setOnlySeason(Boolean(fresh.own_logo || fresh.own_backdrop));
+      })
       .catch((e) => alive && setError((e as Error).message));
     return () => {
       alive = false;
@@ -307,7 +336,10 @@ function TitleStyleDialog({
     setBusy(true);
     setError("");
     try {
-      const fresh = (await job()) as unknown as Artwork;
+      let fresh = (await job()) as unknown as Artwork;
+      // 改的是整部作品时，回的也是整部作品的样子；这一页要的是这一季的。
+      if (bySeason) fresh = await api<Artwork>(address(work, true));
+      forgetOthers(work, address(work));
       setDetail(fresh);
       onChange(fresh);
     } catch (e) {
@@ -316,13 +348,24 @@ function TitleStyleDialog({
       setBusy(false);
     }
   };
-  const save = (payload: ArtworkChoice) => run(() => api<Data>(address(work), "PUT", payload));
+  // 这一季单独选过的那一样，再改也只改这一季的：不然改了整部作品，这一页看不出变化。
+  const target = (part: "logo" | "backdrop") => {
+    const own = part === "logo" ? detail?.own_logo : detail?.own_backdrop;
+    return address(bySeason && (onlySeason || own) ? work : { ...work, season: null });
+  };
+  const part = (payload: ArtworkChoice) => (payload.backdrop_url === undefined ? "logo" : "backdrop");
+  const save = (payload: ArtworkChoice) =>
+    run(() => api<Data>(target(part(payload)), "PUT", payload));
   const upload = (file: File, field: (url: string) => ArtworkChoice) =>
     run(async () => {
       if (file.size > 4 * 1024 * 1024) throw new Error("图片不能超过 4 MiB");
       const stored = await apiForm<StoredArtwork>("/artwork/custom", fileForm(file));
-      return api<Data>(address(work), "PUT", field(stored.url));
+      const payload = field(stored.url);
+      return api<Data>(target(part(payload)), "PUT", payload);
     });
+  const seasonName = work.season ? `第 ${work.season} 季` : "特别篇";
+  const own = Boolean(detail?.own_logo || detail?.own_backdrop);
+  const ownWhat = detail?.own_logo ? (detail.own_backdrop ? " Logo 和横幅" : " Logo ") : "横幅";
   const logos = detail?.logos || [];
   const backdrops = detail?.backdrops || [];
   const mode = detail?.logo_mode;
@@ -365,6 +408,48 @@ function TitleStyleDialog({
           <Notice tone="warn">没能从元数据源取到图片：{detail.notice}</Notice>
         )}
         {!detail && !error && <p className="art-dialog-wait">正在读取可用的 Logo 与横幅…</p>}
+        {detail && bySeason && (
+          <div className="art-scope">
+            <div className="segments" role="group" aria-label="选的样式用在哪里">
+              <button
+                type="button"
+                className={onlySeason ? "" : "chosen"}
+                aria-pressed={!onlySeason}
+                onClick={() => setOnlySeason(false)}
+              >
+                整部作品
+              </button>
+              <button
+                type="button"
+                className={onlySeason ? "chosen" : ""}
+                aria-pressed={onlySeason}
+                onClick={() => setOnlySeason(true)}
+              >
+                只{seasonName}
+              </button>
+            </div>
+            <p>
+              {onlySeason
+                ? `下面选的只用在${seasonName}的片单页，其他季和作品页不变。`
+                : "下面选的用在这部作品的每一季和作品页。"}
+              {own && `${seasonName}的${ownWhat}是单独选的，再改也只改这一季。`}
+            </p>
+            {own && (
+              <button
+                type="button"
+                className="quiet"
+                disabled={busy}
+                onClick={() =>
+                  run(() =>
+                    api<Data>(address(work), "PUT", { logo_mode: "inherit", backdrop_url: "" }),
+                  ).then(() => setOnlySeason(false))
+                }
+              >
+                {seasonName}改回跟着整部作品
+              </button>
+            )}
+          </div>
+        )}
         {detail && (
           <>
             <section aria-label="标题 Logo">

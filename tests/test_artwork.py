@@ -178,6 +178,139 @@ def test_manual_choice_custom_upload_and_reset(client, trigger):
     assert client.get(base).json()["logo_mode"] == "auto"
 
 
+def test_a_season_has_its_own_poster_and_follows_the_series_for_the_rest(client):
+    # 虚构条目里只有这一部的第二季另有一张主视觉。
+    base = "/api/works/tmdb/tv/900001/artwork"
+    second = client.get(base, params={"season": 2}).json()
+    assert second["season"] == 2 and second["poster"] == "/art/cover-5.jpg"
+    assert second["own_logo"] is False and second["own_backdrop"] is False
+    # 元数据源没有这一季的海报时为 null，页面接着用整部作品的。
+    assert client.get(base, params={"season": 1}).json()["poster"] is None
+    # 不说哪一季，就是整部作品：回复和以前一样，没有季的字段。
+    assert "poster" not in client.get(base).json()
+    assert client.get("/api/works/tvdb/tv/810001/artwork?season=2").json()["poster"] == (
+        "/art/cover-5.jpg"
+    )
+    # 电影没有季可分。
+    assert "season" not in client.get("/api/works/tmdb/movie/900002/artwork?season=2").json()
+    assert client.get(base, params={"season": -1}).status_code == 422
+
+
+def test_a_logo_and_backdrop_picked_for_one_season_leave_the_series_alone(client, trigger):
+    base = f"/api/works/tmdb/tv/{KLK}/artwork"
+    scraped = showcase.artwork("tmdb", "tv", KLK)
+    chinese = next(item for item in scraped["logos"] if item["language"] == "zh")
+    japanese = next(item for item in scraped["logos"] if item["language"] == "ja")
+    other = scraped["backdrops"][-1]["url"]
+    auto = client.get(base).json()
+    assert auto["logo"] == chinese["url"] and auto["backdrop"] != other
+
+    picked = client.put(
+        base, params={"season": 2}, json={"logo_mode": "image", "logo_url": japanese["url"]}
+    ).json()
+    assert picked["logo"] == japanese["url"] and picked["own_logo"] is True
+    assert picked["own_backdrop"] is False and picked["backdrop"] == auto["backdrop"]
+    assert picked["logos"]  # 和整部作品的选择一样，回的是带候选的那一份
+    # 整部作品和别的季没有变。
+    assert client.get(base).json()["logo"] == chinese["url"]
+    assert client.get(base, params={"season": 1}).json()["logo"] == chinese["url"]
+
+    # 整部作品改成文字标题：没单独选过的季跟着变，第二季还是它自己的。
+    assert client.put(base, json={"logo_mode": "text"}).json()["logo"] is None
+    assert client.get(base, params={"season": 1}).json()["logo"] is None
+    assert client.get(base, params={"season": 2}).json()["logo"] == japanese["url"]
+
+    # 横幅同样可以只给这一季；只改横幅不动这一季的 Logo。
+    both = client.put(base, params={"season": 2}, json={"backdrop_url": other}).json()
+    assert both["backdrop"] == other and both["own_backdrop"] is True
+    assert both["logo"] == japanese["url"]
+    assert client.get(base).json()["backdrop"] == auto["backdrop"]
+
+    # 交还给整部作品：Logo 用 inherit，横幅留空。
+    back = client.put(
+        base, params={"season": 2}, json={"logo_mode": "inherit", "backdrop_url": ""}
+    ).json()
+    assert back["logo"] is None and back["logo_mode"] == "text"
+    assert back["own_logo"] is False and back["own_backdrop"] is False
+    assert back["backdrop"] == auto["backdrop"]
+    # inherit 只对某一季有意义。
+    assert client.put(base, json={"logo_mode": "inherit"}).status_code in (400, 422)
+    unsafe = client.put(
+        base, params={"season": 2}, json={"logo_mode": "image", "logo_url": "http://x/l.png"}
+    )
+    assert unsafe.status_code in (400, 422)
+
+
+def test_season_posters_come_from_the_source_and_never_hold_up_the_rest(tmp_path, monkeypatch):
+    calls = []
+
+    def tmdb(config, path, **params):
+        calls.append(path)
+        if path == "/tv/42/images":
+            return tmdb_images(config, path, **params)
+        if path == "/tv/7":
+            raise CatalogError("无法连接上游数据源，请检查连接后重试", 503)
+        assert path == "/tv/42"
+        return {
+            "seasons": [
+                {"season_number": 0, "poster_path": "/specials.jpg"},
+                {"season_number": 1, "poster_path": "/first.jpg"},
+                {"season_number": 2, "poster_path": None},
+                {"season_number": 3, "poster_path": "../../etc/passwd"},
+                {"season_number": True, "poster_path": "/bool.jpg"},
+                "not a season",
+            ]
+        }
+
+    monkeypatch.setattr(metadata, "tmdb", tmdb)
+    config = live(tmp_path)
+    first = artwork.resolve(tmp_path, config, "tmdb", "tv", "42", season=1)
+    assert first["poster"] == "https://image.tmdb.org/t/p/w342/first.jpg"
+    assert first["logo"].endswith("/mainland.png")
+    assert artwork.resolve(tmp_path, config, "tmdb", "tv", "42", season=0)["poster"].endswith(
+        "/specials.jpg"
+    )
+    # 没有海报的季、不像图片地址的路径都不算。
+    assert artwork.resolve(tmp_path, config, "tmdb", "tv", "42", season=2)["poster"] is None
+    assert artwork.resolve(tmp_path, config, "tmdb", "tv", "42", season=3)["poster"] is None
+    # 各季的海报一次取回、记下来，换季不再问。
+    assert calls.count("/tv/42") == 1
+    # 取不到季海报时，Logo 和横幅照常给。
+    calls.clear()
+    monkeypatch.setattr(
+        metadata,
+        "tmdb",
+        lambda config, path, **params: (
+            tmdb(config, path, **params) if path == "/tv/7" else {"logos": [], "backdrops": []}
+        ),
+    )
+    failed = artwork.resolve(tmp_path, config, "tmdb", "tv", "7", season=1)
+    assert failed["poster"] is None and failed["season"] == 1
+
+
+def test_tvdb_season_posters_follow_the_aired_ordering(tmp_path, monkeypatch):
+    def tvdb(config, path, **params):
+        assert path == "/series/81/extended"
+        return {
+            "data": {
+                "artworks": [],
+                "seasons": [
+                    {"number": 1, "type": {"type": "dvd"}, "image": "/banners/v4/dvd-1.jpg"},
+                    {"number": 1, "type": {"type": "official"}, "image": "/banners/v4/aired-1.jpg"},
+                    {"number": 2, "type": {"type": "official"}, "image": None},
+                    {"number": 3, "image": "/banners/v4/untyped.jpg"},
+                ],
+            }
+        }
+
+    monkeypatch.setattr(metadata, "tvdb", tvdb)
+    config = {"mode": "live", "tvdb_key": "key", "data_dir": tmp_path}
+    assert artwork.season_posters(config, "tvdb", "tv", "81") == {
+        "1": "https://artworks.thetvdb.com/banners/v4/aired-1.jpg"
+    }
+    assert artwork.season_posters(config, "tvdb", "movie", "81") == {}
+
+
 def test_fictional_test_records_carry_no_artwork(client):
     found = client.get("/api/works/tmdb/tv/900022/artwork", params={"detail": True}).json()
     assert found["logo"] is None and found["backdrop"] is None and found["logos"] == []

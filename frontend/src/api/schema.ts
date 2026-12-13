@@ -1340,9 +1340,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Work Artwork */
+        /**
+         * Work Artwork
+         * @description 作品的标题 Logo 和横幅。带 season 时是那一季的：多一张这一季自己的海报（poster，
+         *     元数据源没有时为 null），Logo 和横幅在为这一季单独选过时用选的，否则跟着整部作品。
+         */
         get: operations["work_artwork_api_works__provider___kind___source_id__artwork_get"];
-        /** Choose Artwork */
+        /**
+         * Choose Artwork
+         * @description 手动选标题 Logo 和横幅。带 season 时只改这一季的，整部作品和其他季不变。
+         */
         put: operations["choose_artwork_api_works__provider___kind___source_id__artwork_put"];
         post?: never;
         delete?: never;
@@ -1566,8 +1573,11 @@ export interface components {
         ArtworkChoice: {
             /** Backdrop Url */
             backdrop_url?: string | null;
-            /** Logo Mode */
-            logo_mode?: ("auto" | "image" | "text") | null;
+            /**
+             * Logo Mode
+             * @description inherit 只用于某一季：这一季的 Logo 改回跟着整部作品
+             */
+            logo_mode?: ("auto" | "image" | "text" | "inherit") | null;
             /** Logo Url */
             logo_url?: string | null;
         };
@@ -7616,6 +7626,8 @@ export interface operations {
         parameters: {
             query?: {
                 detail?: boolean;
+                /** @description 只说剧集的这一季（0 是特别篇）；不给就是整部作品 */
+                season?: number | null;
             };
             header?: never;
             path: {
@@ -7649,7 +7661,10 @@ export interface operations {
     };
     choose_artwork_api_works__provider___kind___source_id__artwork_put: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 只说剧集的这一季（0 是特别篇）；不给就是整部作品 */
+                season?: number | null;
+            };
             header?: never;
             path: {
                 provider: string;

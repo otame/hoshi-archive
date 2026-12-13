@@ -486,7 +486,8 @@
                 "enum": [
                   "auto",
                   "image",
-                  "text"
+                  "text",
+                  "inherit"
                 ],
                 "type": "string"
               },
@@ -494,6 +495,7 @@
                 "type": "null"
               }
             ],
+            "description": "inherit 只用于某一季：这一季的 Logo 改回跟着整部作品",
             "title": "Logo Mode"
           },
           "logo_url": {
@@ -12659,6 +12661,7 @@
     },
     "/api/works/{provider}/{kind}/{source_id}/artwork": {
       "get": {
+        "description": "作品的标题 Logo 和横幅。带 season 时是那一季的：多一张这一季自己的海报（poster，\n元数据源没有时为 null），Logo 和横幅在为这一季单独选过时用选的，否则跟着整部作品。",
         "operationId": "work_artwork_api_works__provider___kind___source_id__artwork_get",
         "parameters": [
           {
@@ -12697,6 +12700,26 @@
               "title": "Detail",
               "type": "boolean"
             }
+          },
+          {
+            "description": "只说剧集的这一季（0 是特别篇）；不给就是整部作品",
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 999,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只说剧集的这一季（0 是特别篇）；不给就是整部作品",
+              "title": "Season"
+            }
           }
         ],
         "responses": {
@@ -12722,6 +12745,7 @@
         "summary": "Work Artwork"
       },
       "put": {
+        "description": "手动选标题 Logo 和横幅。带 season 时只改这一季的，整部作品和其他季不变。",
         "operationId": "choose_artwork_api_works__provider___kind___source_id__artwork_put",
         "parameters": [
           {
@@ -12749,6 +12773,26 @@
             "schema": {
               "title": "Source Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "只说剧集的这一季（0 是特别篇）；不给就是整部作品",
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 999,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只说剧集的这一季（0 是特别篇）；不给就是整部作品",
+              "title": "Season"
             }
           }
         ],

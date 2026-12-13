@@ -135,7 +135,9 @@ def episodes(
 
 
 class ArtworkChoice(BaseModel):
-    logo_mode: Literal["auto", "image", "text"] | None = None
+    logo_mode: Literal["auto", "image", "text", "inherit"] | None = Field(
+        None, description="inherit 只用于某一季：这一季的 Logo 改回跟着整部作品"
+    )
     logo_url: str | None = Field(None, max_length=2000)
     backdrop_url: str | None = Field(None, max_length=2000)
 
@@ -146,14 +148,39 @@ class ArtworkUpload(BaseModel):
     content_base64: str = Field(..., max_length=artwork.UPLOAD_LIMIT * 4 // 3 + 8)
 
 
+Season = Annotated[
+    int | None,
+    Query(ge=0, le=999, description="只说剧集的这一季（0 是特别篇）；不给就是整部作品"),
+]
+
+
 @router.get("/works/{provider}/{kind}/{source_id}/artwork")
-def work_artwork(request: Request, provider: str, kind: str, source_id: str, detail: bool = False):
+def work_artwork(
+    request: Request,
+    provider: str,
+    kind: str,
+    source_id: str,
+    detail: bool = False,
+    season: Season = None,
+):
+    """作品的标题 Logo 和横幅。带 season 时是那一季的：多一张这一季自己的海报（poster，
+    元数据源没有时为 null），Logo 和横幅在为这一季单独选过时用选的，否则跟着整部作品。"""
     root, config = _state(request)
-    return _call(artwork.resolve, root, config, provider, kind, source_id, detail=detail)
+    return _call(
+        artwork.resolve, root, config, provider, kind, source_id, detail=detail, season=season
+    )
 
 
 @router.put("/works/{provider}/{kind}/{source_id}/artwork")
-def choose_artwork(request: Request, provider: str, kind: str, source_id: str, body: ArtworkChoice):
+def choose_artwork(
+    request: Request,
+    provider: str,
+    kind: str,
+    source_id: str,
+    body: ArtworkChoice,
+    season: Season = None,
+):
+    """手动选标题 Logo 和横幅。带 season 时只改这一季的，整部作品和其他季不变。"""
     root, config = _state(request)
     return _call(
         artwork.choose,
@@ -165,6 +192,7 @@ def choose_artwork(request: Request, provider: str, kind: str, source_id: str, b
         logo_mode=body.logo_mode,
         logo_url=body.logo_url,
         backdrop_url=body.backdrop_url,
+        season=season,
     )
 
 

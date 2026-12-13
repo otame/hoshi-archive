@@ -643,6 +643,36 @@ function matchesSourceFilter(c: CollectionBase, key: SourceFilter): boolean {
   return tier === "unknown" || tier === null;
 }
 
+// 番剧、剧场版、特别篇分开看。元数据库只分「剧集」和「电影」，没有 OVA 这一类：
+// OVA 在那边大多记在剧集的特别篇（S00）里，所以只收特别篇的片单归到「特别篇 · OVA」。
+type KindFilter = "all" | "series" | "movie" | "special";
+const kindFilters: [KindFilter, string][] = [
+  ["all", "全部"],
+  ["series", "番剧"],
+  ["movie", "剧场版"],
+  ["special", "特别篇 · OVA"],
+];
+const KIND_KEY = "hoshi:library-kind";
+
+function kindOf(c: CollectionBase): Exclude<KindFilter, "all"> {
+  if (c.work.kind === "movie") return "movie";
+  const seasons = (c.targets || []).map((t) => t.season);
+  return seasons.length && seasons.every((season) => season === 0) ? "special" : "series";
+}
+
+function matchesKindFilter(c: CollectionBase, key: KindFilter): boolean {
+  return key === "all" || kindOf(c) === key;
+}
+
+function savedKind(): KindFilter {
+  try {
+    const kind = localStorage.getItem(KIND_KEY);
+    return kindFilters.some(([key]) => key === kind) ? (kind as KindFilter) : "all";
+  } catch {
+    return "all";
+  }
+}
+
 // 片库默认是一面海报墙，像媒体库那样翻；要暂停、删除、看下载进度时切到列表。选过的看法记在浏览器里。
 type LibraryView = "posters" | "list";
 const VIEW_KEY = "hoshi:library-view";
@@ -1062,6 +1092,7 @@ export function Collections() {
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
   const [watchFilter, setWatchFilter] = useState<WatchFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [pickedKind, setPickedKind] = useState<KindFilter>(savedKind);
   const [name, setName] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -1082,11 +1113,24 @@ export function Collections() {
       // 存不下也不要紧，只是下次打开回到海报墙。
     }
   }
+  // 选过的类型和看法一样记在浏览器里：只想看番剧的人，下次打开还是只有番剧。
+  function showKind(next: KindFilter) {
+    setPickedKind(next);
+    try {
+      localStorage.setItem(KIND_KEY, next);
+    } catch {
+      // 存不下也不要紧，只是下次打开回到全部。
+    }
+  }
+  // 片库里有哪几类。只有一类时不画这排按钮；记下的那一类已经没有片单时当作「全部」。
+  const kinds = useMemo(() => new Set(all.map(kindOf)), [all]);
+  const kindFilter: KindFilter =
+    pickedKind !== "all" && kinds.has(pickedKind) ? pickedKind : "all";
   // 观看状态只有连上 Plex 才有。
   const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
   // useMemo：筛选条件和片单都没变时沿用同一批数组，下面按作品归组才不用每次重画都重来。
-  const { watchCountBase, sourceCountBase, items } = useMemo(() => {
+  const { kindCountBase, watchCountBase, sourceCountBase, items } = useMemo(() => {
     const searchMatched = all.filter(
       (c) =>
         !needle ||
@@ -1095,17 +1139,22 @@ export function Collections() {
           .toLowerCase()
           .includes(needle),
     );
-    const sourceCountBase = searchMatched.filter((c) => matchesWatchFilter(c, watchFilter));
+    // 每排按钮上的数字，是其余几排筛完之后、这一排各选项各有多少。
+    const watched = searchMatched.filter((c) => matchesWatchFilter(c, watchFilter));
+    const sourced = searchMatched.filter((c) => matchesSourceFilter(c, sourceFilter));
+    const sourceCountBase = watched.filter((c) => matchesKindFilter(c, kindFilter));
     return {
-      watchCountBase: searchMatched.filter((c) => matchesSourceFilter(c, sourceFilter)),
+      kindCountBase: watched.filter((c) => matchesSourceFilter(c, sourceFilter)),
+      watchCountBase: sourced.filter((c) => matchesKindFilter(c, kindFilter)),
       sourceCountBase,
       items: sourceCountBase.filter((c) => matchesSourceFilter(c, sourceFilter)),
     };
-  }, [all, needle, watchFilter, sourceFilter]);
+  }, [all, needle, kindFilter, watchFilter, sourceFilter]);
   // 海报墙一部作品一张海报，列表一张片单一行：筛选按钮上的数字跟着当前的看法数。
   const tally = (list: CollectionBase[]) => (view === "posters" ? countWorks(list) : list.length);
   const works = useMemo(() => countWorks(all), [all]);
-  const hasFilters = watchFilter !== "all" || sourceFilter !== "all" || needle !== "";
+  const hasFilters =
+    kindFilter !== "all" || watchFilter !== "all" || sourceFilter !== "all" || needle !== "";
   // Only orders that are on screen are acted on, so a filter change never hides a choice.
   // 多选后可以清理源文件，也可以交给 115 加速；两样都做不了的片单选不了。
   const boostable = (c: CollectionBase) => connected && canBoost(c);
@@ -1163,6 +1212,25 @@ export function Collections() {
       <Frame title="片库" tag={all.length ? `${works} 部作品` : undefined} />
       {all.length > 0 && (
         <div className="collections-filters">
+          {kinds.size > 1 && (
+            <div className="segments" role="group" aria-label="按类型筛选">
+              {kindFilters
+                .filter(([key]) => key === "all" || kinds.has(key))
+                .map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={kindFilter === key ? "chosen" : ""}
+                    aria-pressed={kindFilter === key}
+                    onClick={() => showKind(key)}
+                  >
+                    {label}
+                    <span className="count">
+                      {tally(kindCountBase.filter((c) => matchesKindFilter(c, key)))}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          )}
           {watchKnown && (
             <div className="segments" role="group" aria-label="按观看进度筛选">
               {watchFilters.map(([key, label]) => (
@@ -1254,6 +1322,7 @@ export function Collections() {
             <button
               type="button"
               onClick={() => {
+                showKind("all");
                 setWatchFilter("all");
                 setSourceFilter("all");
                 setName("");
@@ -1880,7 +1949,20 @@ function siblingNames(siblings: CollectionSibling[]): Map<string, string> {
   return names;
 }
 
-function SeasonSwitch({ current, siblings }: { current: string; siblings: CollectionSibling[] }) {
+/** 片单页的主视觉按哪一季取：同一部剧有几张片单、这一张又只收一季时是那一季，否则是整部作品（null）。 */
+function ownSeason(kind: string, siblings: CollectionSibling[], seasons: number[]): number | null {
+  return kind === "tv" && siblings.length > 1 && seasons.length === 1 ? seasons[0] : null;
+}
+
+function SeasonSwitch({
+  current,
+  siblings,
+  work,
+}: {
+  current: string;
+  siblings: CollectionSibling[];
+  work: CollectionDetail["work"];
+}) {
   if (siblings.length < 2) return null;
   const names = siblingNames(siblings);
   return (
@@ -1891,7 +1973,15 @@ function SeasonSwitch({ current, siblings }: { current: string; siblings: Collec
           className={s.id === current ? "chosen" : ""}
           aria-current={s.id === current ? "page" : undefined}
           href={"#/collections/" + s.id}
-          {...(s.id === current ? {} : warmCollection(s.id))}
+          // 悬停时先去取那一季的主视觉：点过去时海报和横幅多半已经到了。
+          {...(s.id === current
+            ? {}
+            : warmCollection(s.id, {
+                provider: work.provider,
+                kind: work.kind,
+                source_id: work.source_id,
+                season: ownSeason(work.kind, siblings, s.seasons),
+              }))}
         >
           {names.get(s.id)}
         </a>
@@ -1917,13 +2007,20 @@ export function Collection({ id }: { id: string }) {
     await api("/issues/" + id + ".manual/resolve", "POST", payload);
     change();
   };
+  // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
+  // 只有一张片单时和片库的海报保持一致，用整部作品的。
+  const season = c ? ownSeason(c.work.kind, c.siblings || [], scopeOf(c).seasons) : null;
   const artRef = c?.work?.source_id
-    ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id }
+    ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id, season }
     : null;
   const art = useWorkArt(artRef);
   const shown = useReveal(Boolean(c), art.ready);
   if (!c && error) return <Notice tone="error">{error}</Notice>;
   if (!c) return <DetailPlaceholder back={null} />;
+  // 这一季有自己的海报就用它；那张图坏了再退回整部作品的。
+  const seasonPoster = art.art?.poster || null;
+  const poster = seasonPoster || c.work.poster;
+  const posterFallback = seasonPoster ? c.work.poster : c.work.poster_fallback;
   const banner = (
     <WorkBanner
       back={shown ? <Back href="/collections">片库</Back> : null}
@@ -1932,8 +2029,8 @@ export function Collection({ id }: { id: string }) {
       onArt={art.setArt}
       shown={shown}
       title={c.work.title}
-      poster={c.work.poster}
-      posterFallback={c.work.poster_fallback}
+      poster={poster}
+      posterFallback={posterFallback}
       facts={[
         c.work.original_title && c.work.original_title !== c.work.title
           ? c.work.original_title
@@ -1966,14 +2063,10 @@ export function Collection({ id }: { id: string }) {
   return (
     <>
       {banner}
-      <SeasonSwitch current={c.id} siblings={c.siblings || []} />
+      <SeasonSwitch current={c.id} siblings={c.siblings || []} work={c.work} />
       <section className="hero collection-hero">
         <div className="cover">
-          <Cover
-            src={c.work.poster}
-            fallback={c.work.poster_fallback}
-            alt={c.work.title}
-          />
+          <Cover src={poster} fallback={posterFallback} alt={c.work.title} />
         </div>
         <div className="hero-body">
           <div className="hero-title">

@@ -173,6 +173,13 @@ def artwork(provider, kind, source_id):
     return {"logos": [], "backdrops": []}
 
 
+def season_posters(provider, source_id):
+    """Each season's own poster. Of the fictional records, one series has a second key visual."""
+    if _real():
+        return {}
+    return {"2": "/art/cover-5.jpg"} if str(source_id) in ("900001", "810001") else {}
+
+
 def find_works(provider, query, kind=None, year=None):
     if _real():
         return showcase.find_works(provider, query, kind, year)
