@@ -80,6 +80,10 @@ export type WallCard = Model<"WallCard">;
 export type PlexStatus = Model<"PlexStatus">;
 export type CatalogRefreshStatus = Model<"CatalogRefreshStatus">;
 export type PlexSection = Model<"PlexSection">;
+/** 设置 → 媒体服务器 →「把 Plex 里已有的作品收进片库」。 */
+export type PlexImportOverview = Model<"PlexImportOverview">;
+export type PlexImportUnit = Model<"PlexImportUnit">;
+export type PlexImportJob = Model<"PlexImportJob">;
 export type Spotlight = Model<"Spotlight">;
 export type SpotItem = Model<"SpotItem">;
 export type SpotStatus = Model<"SpotStatus">;

@@ -2921,6 +2921,376 @@
         "title": "PlexCounts",
         "type": "object"
       },
+      "PlexImportJob": {
+        "additionalProperties": true,
+        "description": "一批认领的进度。还没有认领过时只有 state=idle。",
+        "properties": {
+          "done": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已经处理完多少个",
+            "title": "Done"
+          },
+          "episodes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "登记了多少集",
+            "title": "Episodes"
+          },
+          "finished": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished"
+          },
+          "imported": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认领成功、建了片单的个数",
+            "title": "Imported"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PlexImportSkipped"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没有认领的条目和原因",
+            "title": "Skipped"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "running",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这一批选了多少个",
+            "title": "Total"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "PlexImportJob",
+        "type": "object"
+      },
+      "PlexImportOverview": {
+        "additionalProperties": true,
+        "description": "从 Plex 认领的清单（GET /api/plex/import）。",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/PlexImportJob"
+          },
+          "plex": {
+            "$ref": "#/components/schemas/PlexImportPlex"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/PlexImportUnit"
+            },
+            "title": "Units",
+            "type": "array"
+          },
+          "upgrade_enabled": {
+            "description": "自动洗版是否开启：开启时认领后会按规则开始找新版本",
+            "title": "Upgrade Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plex",
+          "upgrade_enabled",
+          "units",
+          "job"
+        ],
+        "title": "PlexImportOverview",
+        "type": "object"
+      },
+      "PlexImportPlex": {
+        "additionalProperties": true,
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plex 同步状态，ready 时才有清单",
+            "title": "State"
+          },
+          "syncing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syncing"
+          },
+          "updated": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated"
+          }
+        },
+        "title": "PlexImportPlex",
+        "type": "object"
+      },
+      "PlexImportSkipped": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "season",
+          "reason"
+        ],
+        "title": "PlexImportSkipped",
+        "type": "object"
+      },
+      "PlexImportStart": {
+        "additionalProperties": true,
+        "properties": {
+          "hold_upgrade": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "true 时这一批片单先标成「这部不洗」，自动洗版不动它们，之后可以逐张恢复",
+            "title": "Hold Upgrade"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "要认领的单位 ID，取自 GET /api/plex/import 的 units[].id",
+            "title": "Ids"
+          }
+        },
+        "title": "PlexImportStart",
+        "type": "object"
+      },
+      "PlexImportUnit": {
+        "additionalProperties": true,
+        "description": "Plex 里可以认领的一个单位：剧集的一季，或一部电影。",
+        "properties": {
+          "count": {
+            "description": "Plex 里这一季有几集；电影为 1",
+            "title": "Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "tv",
+              "movie"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "provider": {
+            "description": "tmdb 或 tvdb；Plex 条目没有编号时为空",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reason": {
+            "description": "exists、blocked 时的说明",
+            "title": "Reason",
+            "type": "string"
+          },
+          "root": {
+            "description": "认领后片单所在的媒体库目录",
+            "title": "Root",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "第几季；电影为 null",
+            "title": "Season"
+          },
+          "section_key": {
+            "title": "Section Key",
+            "type": "string"
+          },
+          "section_title": {
+            "description": "所在的 Plex 媒体库",
+            "title": "Section Title",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "ready 可以认领，exists 片库里已经有，blocked 不能认领",
+            "enum": [
+              "ready",
+              "exists",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tier": {
+            "description": "Plex 同步时判断的片源",
+            "enum": [
+              "bd",
+              "web",
+              "mixed",
+              "unknown"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "title": {
+            "description": "Plex 里的标题",
+            "title": "Title",
+            "type": "string"
+          },
+          "year": {
+            "title": "Year",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "section_key",
+          "section_title",
+          "kind",
+          "provider",
+          "source_id",
+          "title",
+          "year",
+          "season",
+          "count",
+          "tier",
+          "status",
+          "reason",
+          "root"
+        ],
+        "title": "PlexImportUnit",
+        "type": "object"
+      },
       "PlexSection": {
         "additionalProperties": true,
         "description": "Plex 里的一个媒体库。",
@@ -11197,6 +11567,100 @@
           }
         },
         "summary": "Apply"
+      }
+    },
+    "/api/plex/import": {
+      "get": {
+        "description": "Plex 里可以认领的作品清单，以及上一批认领的进度。",
+        "operationId": "overview_api_plex_import_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexImportOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Overview"
+      },
+      "post": {
+        "operationId": "start_api_plex_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlexImportStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexImportJob"
+                }
+              }
+            },
+            "description": "已开始认领"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Start"
+      }
+    },
+    "/api/plex/import/job": {
+      "get": {
+        "description": "只看这一批认领的进度，不重新读清单。",
+        "operationId": "job_api_plex_import_job_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexImportJob"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Job"
       }
     },
     "/api/plex/status": {

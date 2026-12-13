@@ -37,7 +37,7 @@ class FrontendFiles(StaticFiles):
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
-    from . import bangumi, catalog, media, plex, tracking, transfers, upgrade
+    from . import bangumi, catalog, media, plex, plex_import, tracking, transfers, upgrade
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
@@ -102,6 +102,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.upgrade_scanner = upgrade_scanner
     app.state.bangumi = bangumi_worker
     app.state.cloud_worker = cloud_worker
+    app.state.plex_importer = plex_import.PlexImporter(library, upgrade_scanner)
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -138,6 +139,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(upgrade.router, prefix="/api")
     app.include_router(subtitle_pack_router, prefix="/api")
     app.include_router(plex.router, prefix="/api")
+    app.include_router(plex_import.router, prefix="/api")
     app.include_router(bangumi.router, prefix="/api")
     app.include_router(system.router)
     app.include_router(settings.router, prefix="/api")

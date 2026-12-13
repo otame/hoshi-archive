@@ -3,6 +3,7 @@ import "./settings.css";
 import CatalogRefresh from "./CatalogRefresh";
 import { IconName } from "./icons";
 import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
+import PlexImport from "./PlexImport";
 import PlexStatus from "./PlexStatus";
 import BangumiStatus from "./BangumiStatus";
 import AccountSettings from "./AccountSettings";
@@ -669,6 +670,7 @@ function SettingsForm({
                 sectionTiers={(value("plex_section_tiers") as Record<string, string>) || {}}
                 onChangeSectionTiers={editSectionTiers}
               />
+              {plexReady && <PlexImport disabled={dirty || action.busy} />}
             </section>
           )}
           {tab === "网络代理" && (
