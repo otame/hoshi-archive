@@ -134,7 +134,7 @@
   gap: 14px;
   padding: 10px 14px;
   text-decoration: none;
-  background: var(--raised);
+  background: light-dark(transparent, var(--raised));
   border-radius: 12px;
   transition: background-color 0.2s;
 }
@@ -191,8 +191,13 @@
   padding: 9px 12px;
   text-decoration: none;
   border-radius: 10px;
-  background: var(--raised);
+  background: light-dark(transparent, var(--raised));
   transition: background-color 0.2s;
+}
+
+.tracking-card + .tracking-card,
+.arrival-list li + li {
+  box-shadow: 0 -1px light-dark(var(--line), transparent);
 }
 
 .arrival-list li a:hover {

@@ -1,7 +1,6 @@
 @charset "UTF-8";
 
-/* 星夜 · 最后一层：白天是暖纸与墨，夜里是夜空与星光。
-   颜色仍然交给海报；界面只提供一张安静的纸、一片安静的天，和几道长曝光的星轨。
+/* 晨雾蓝 / 星夜：浅色用雾蓝底和白色卡片，深色保留夜空与星光。
    所有颜色用 light-dark() 写一次，跟随 :root 的 color-scheme（由 theme.ts 与前面的样式表决定）。 */
 
 @layer starlight {
@@ -10,60 +9,61 @@
    一、色彩
    ====================================================================== */
 html:root:root:root {
-  /* 纸 / 夜空 */
-  --bg: light-dark(#f4f2ec, #0b0c11);
-  --surface: light-dark(#fffefb, #15161d);
-  --surface-solid: light-dark(#fffefb, #15161d);
-  --surface-strong: light-dark(rgba(255, 254, 251, 0.9), rgba(29, 30, 40, 0.88));
-  --raised: light-dark(rgba(108, 98, 78, 0.1), rgba(150, 156, 186, 0.16));
-  --field: light-dark(rgba(108, 98, 78, 0.09), rgba(150, 156, 186, 0.14));
-  --hover: light-dark(rgba(70, 58, 34, 0.055), rgba(222, 226, 255, 0.07));
-  --press: light-dark(rgba(108, 98, 78, 0.18), rgba(150, 156, 186, 0.26));
-  --topbar-bg: light-dark(rgba(244, 242, 236, 0.78), rgba(11, 12, 17, 0.72));
-  --material: light-dark(rgba(255, 254, 250, 0.68), rgba(38, 40, 52, 0.56));
-  --material-line: light-dark(rgba(70, 58, 34, 0.08), rgba(222, 226, 255, 0.09));
-  --line: light-dark(rgba(70, 58, 34, 0.09), rgba(212, 217, 242, 0.1));
-  --line-strong: light-dark(rgba(70, 58, 34, 0.16), rgba(212, 217, 242, 0.18));
-  --group-line: light-dark(rgba(70, 58, 34, 0.12), rgba(196, 202, 232, 0.13));
-  --veil: light-dark(rgba(40, 34, 22, 0.32), rgba(4, 5, 10, 0.66));
+  /* 晨雾 / 夜空 */
+  --bg: light-dark(#f4f8fd, #0b0c11);
+  --surface: light-dark(#fff, #15161d);
+  --surface-solid: light-dark(#fff, #15161d);
+  --surface-strong: light-dark(rgba(255, 255, 255, 0.95), rgba(29, 30, 40, 0.88));
+  --raised: light-dark(rgba(42, 97, 178, 0.075), rgba(150, 156, 186, 0.16));
+  --field: light-dark(rgba(42, 97, 178, 0.06), rgba(150, 156, 186, 0.14));
+  --hover: light-dark(rgba(39, 95, 196, 0.09), rgba(222, 226, 255, 0.07));
+  --press: light-dark(rgba(42, 97, 178, 0.15), rgba(150, 156, 186, 0.26));
+  --topbar-bg: light-dark(rgba(244, 248, 253, 0.86), rgba(11, 12, 17, 0.72));
+  --material: light-dark(rgba(255, 255, 255, 0.88), rgba(38, 40, 52, 0.56));
+  --material-line: light-dark(rgba(32, 69, 117, 0.08), rgba(222, 226, 255, 0.09));
+  --line: light-dark(rgba(32, 69, 117, 0.09), rgba(212, 217, 242, 0.1));
+  --line-strong: light-dark(rgba(32, 69, 117, 0.16), rgba(212, 217, 242, 0.18));
+  --group-line: light-dark(rgba(32, 69, 117, 0.12), rgba(196, 202, 232, 0.13));
+  --veil: light-dark(rgba(20, 39, 65, 0.32), rgba(4, 5, 10, 0.66));
 
-  /* 墨 / 星光 */
-  --ink: light-dark(#1b1a1e, #f3f1ea);
-  --body: light-dark(#403e43, rgba(238, 235, 226, 0.82));
-  --muted: light-dark(#78746b, rgba(228, 226, 218, 0.54));
-  --sel-bg: light-dark(#1b1a1e, #f3f1ea);
-  --sel-ink: light-dark(#fffefb, #0b0c11);
+  /* 文字与交互 */
+  --ink: light-dark(#142741, #f3f1ea);
+  --body: light-dark(#304766, rgba(238, 235, 226, 0.82));
+  --muted: light-dark(#526784, rgba(228, 226, 218, 0.54));
+  --sel-bg: light-dark(var(--accent), #f3f1ea);
+  --sel-ink: light-dark(#fff, #0b0c11);
+  --tab-bg: light-dark(#e4efff, var(--sel-bg));
+  --tab-ink: light-dark(#2258b5, var(--sel-ink));
   --btn-primary-bg: var(--sel-bg);
-  --btn-primary-hover: light-dark(#000, #fff);
+  --btn-primary-hover: light-dark(var(--accent-hover), #fff);
   --accent-ink: var(--sel-ink);
 
-  /* 一点蓝（链接与焦点），一点金（评分与今天） */
-  --accent: light-dark(#2a5cc4, #8fb8ff);
-  --accent-hover: light-dark(#1f4cab, #add0ff);
-  --accent-soft: light-dark(rgba(70, 58, 34, 0.07), rgba(222, 226, 255, 0.1));
-  --accent-soft-solid: light-dark(rgba(42, 92, 196, 0.2), rgba(143, 184, 255, 0.28));
-  --star: light-dark(#b57710, #ecc16e);
-  /* 落在反色底（--sel-bg）上的金色：浅色主题底是黑的，用亮金；深色主题底是白的，用深金。 */
-  --star-on-sel: light-dark(#ecc16e, #8f5b00);
+  /* 蓝色强调交互，金色标出评分与今天 */
+  --accent: light-dark(#275fc4, #8fb8ff);
+  --accent-hover: light-dark(#1c4fae, #add0ff);
+  --accent-soft: light-dark(rgba(39, 95, 196, 0.09), rgba(222, 226, 255, 0.1));
+  --accent-soft-solid: light-dark(rgba(39, 95, 196, 0.18), rgba(143, 184, 255, 0.28));
+  --star: light-dark(#a3680f, #ecc16e);
+  --star-on-sel: light-dark(#fff2bc, #8f5b00);
 
   /* 状态色只表达状态 */
-  --ok: light-dark(#22804a, #58cf8c);
-  --warn: light-dark(#b55a00, #f2a64e);
+  --ok: light-dark(#19734e, #58cf8c);
+  --warn: light-dark(#a35200, #f2a64e);
   --danger: light-dark(#c62f27, #ff7166);
-  --track: light-dark(rgba(108, 98, 78, 0.17), rgba(150, 156, 186, 0.24));
+  --track: light-dark(rgba(42, 97, 178, 0.14), rgba(150, 156, 186, 0.24));
 
   --shadow-lift:
-    0 18px 48px -8px light-dark(rgba(58, 46, 22, 0.22), rgba(0, 0, 0, 0.62)),
-    0 0 0 0.5px light-dark(rgba(70, 58, 34, 0.1), rgba(222, 226, 255, 0.12));
+    0 18px 48px -8px light-dark(rgba(24, 54, 82, 0.22), rgba(0, 0, 0, 0.62)),
+    0 0 0 0.5px light-dark(rgba(32, 69, 117, 0.1), rgba(222, 226, 255, 0.12));
   --card-shadow:
-    0 0 0 0.5px light-dark(rgba(70, 58, 34, 0.07), rgba(222, 226, 255, 0.06)),
-    0 1px 2px light-dark(rgba(58, 46, 22, 0.03), transparent),
-    0 10px 28px -18px light-dark(rgba(58, 46, 22, 0.18), transparent);
+    0 0 0 0.5px light-dark(rgba(32, 69, 117, 0.07), rgba(222, 226, 255, 0.06)),
+    0 1px 2px light-dark(rgba(24, 54, 82, 0.03), transparent),
+    0 10px 28px -18px light-dark(rgba(24, 54, 82, 0.18), transparent);
 
   /* 星轨的三种光：星光、蓝、金 */
-  --trail-ink: light-dark(rgba(64, 54, 36, 0.17), rgba(243, 241, 234, 0.2));
-  --trail-blue: light-dark(rgba(42, 92, 196, 0.24), rgba(143, 184, 255, 0.34));
-  --trail-gold: light-dark(rgba(181, 119, 16, 0.3), rgba(236, 193, 110, 0.36));
+  --trail-ink: light-dark(rgba(50, 99, 156, 0.085), rgba(243, 241, 234, 0.2));
+  --trail-blue: light-dark(rgba(39, 95, 196, 0.13), rgba(143, 184, 255, 0.34));
+  --trail-gold: light-dark(rgba(176, 127, 49, 0.14), rgba(236, 193, 110, 0.36));
 }
 
 ::selection {
@@ -325,11 +325,30 @@ code {
 .brand-name b {
   letter-spacing: 0.04em;
 }
+/* 平板横屏给导航的角标预留空间，避免搜索框盖住末尾的标签。 */
+@media (min-width: 761px) and (max-width: 1128px) {
+  :root[data-theme="light"] {
+    --nav-padding: clamp(8px, 4vw - 24px, 18px);
+    --nav-tools: clamp(154px, 50vw - 280px, 284px);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --nav-padding: clamp(8px, 4vw - 24px, 18px);
+      --nav-tools: clamp(154px, 50vw - 280px, 284px);
+    }
+  }
+  .topbar {
+    --tools-w: var(--nav-tools, 284px);
+  }
+  .sidebar nav a {
+    padding-inline: var(--nav-padding, 18px);
+  }
+}
 @media (min-width: 761px) {
   .sidebar nav {
     box-shadow:
       0 0 0 0.5px var(--material-line),
-      0 8px 28px -6px light-dark(rgba(58, 46, 22, 0.14), rgba(0, 0, 0, 0.4));
+      0 8px 28px -6px light-dark(rgba(24, 54, 82, 0.14), rgba(0, 0, 0, 0.4));
     border: 0;
   }
   .sidebar nav a {
@@ -337,6 +356,11 @@ code {
     transition:
       background-color 0.3s var(--ease-out),
       color 0.2s;
+  }
+  .sidebar nav a.selected,
+  .sidebar nav a.selected:hover {
+    background: var(--tab-bg);
+    color: var(--tab-ink);
   }
   .sidebar nav a:active {
     transform: scale(0.96);
@@ -389,23 +413,23 @@ html:root:root:root .search-bar {
   border-radius: 10px;
   background: var(--raised);
   box-shadow:
-    0 1px 2px light-dark(rgba(58, 46, 22, 0.1), rgba(0, 0, 0, 0.3)),
-    0 10px 24px -12px light-dark(rgba(58, 46, 22, 0.3), rgba(0, 0, 0, 0.6));
+    0 1px 2px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
+    0 10px 24px -12px light-dark(rgba(24, 54, 82, 0.3), rgba(0, 0, 0, 0.6));
 }
 /* 印刷品的边：一道极细的内描边，让浅色封面不融进纸里，深色封面不融进夜里 */
 .wall-posters .posterart::after {
   display: block;
-  box-shadow: inset 0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.16), rgba(255, 255, 255, 0.14));
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.16), rgba(255, 255, 255, 0.14));
 }
 .poster:hover .posterart,
 .poster:focus-visible .posterart {
   box-shadow:
-    0 2px 4px light-dark(rgba(58, 46, 22, 0.1), rgba(0, 0, 0, 0.3)),
-    0 28px 48px -14px light-dark(rgba(58, 46, 22, 0.42), rgba(0, 0, 0, 0.75));
+    0 2px 4px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
+    0 28px 48px -14px light-dark(rgba(24, 54, 82, 0.42), rgba(0, 0, 0, 0.75));
 }
 .poster:hover .posterart::after,
 .poster:focus-visible .posterart::after {
-  box-shadow: inset 0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.2), rgba(255, 255, 255, 0.24));
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.2), rgba(255, 255, 255, 0.24));
 }
 .wall-posters .poster h3 {
   font-weight: 600;
@@ -456,7 +480,7 @@ html:root:root:root .wall-pagination {
   border: 0;
   box-shadow:
     0 0 0 0.5px var(--material-line),
-    0 10px 30px -6px light-dark(rgba(58, 46, 22, 0.2), rgba(0, 0, 0, 0.5));
+    0 10px 30px -6px light-dark(rgba(24, 54, 82, 0.2), rgba(0, 0, 0, 0.5));
 }
 .wall-filters.is-open {
   border-radius: 18px;
@@ -477,6 +501,14 @@ html:root:root:root .wall-pagination {
 .segments.wall-weekdays .chosen.is-today,
 .segments.wall-weekdays .chosen.is-today:hover:not(:disabled) {
   color: var(--star-on-sel);
+}
+.tracking-days {
+  background: light-dark(transparent, var(--raised));
+}
+.tracking-days .chosen,
+.tracking-days .chosen:hover:not(:disabled) {
+  color: var(--tab-ink);
+  background: var(--tab-bg);
 }
 .tracking-days .today-dot {
   background: var(--star);
@@ -510,16 +542,16 @@ progress::-webkit-progress-value {
 /* ======================================================================
    七、日志与设置：图标块改成同色系的淡底，不再是一排高饱和色块
    ====================================================================== */
-.cat-all { --cat: light-dark(#5d5a54, #b9b6ad); }
-.cat-system, .set-account { --cat: light-dark(#77736b, #a3a09a); }
+.cat-all { --cat: light-dark(#54667d, #b9b6ad); }
+.cat-system, .set-account { --cat: light-dark(#61738b, #a3a09a); }
 .cat-tracking, .set-tracking { --cat: light-dark(#0f8a7c, #4fd0c0); }
-.cat-download, .set-connections { --cat: light-dark(#2a5cc4, #8fb8ff); }
+.cat-download, .set-connections { --cat: light-dark(#275fc4, #8fb8ff); }
 .set-proxy { --cat: light-dark(#1c84b8, #6cc7f0); }
 .cat-subtitle, .set-release { --cat: light-dark(#8a48c8, #c79bf5); }
-.cat-library, .set-paths { --cat: light-dark(#22804a, #58cf8c); }
+.cat-library, .set-paths { --cat: light-dark(#19734e, #58cf8c); }
 .set-catalog { --cat: light-dark(#4f4cc9, #a3a2ff); }
-.set-media { --cat: light-dark(#b57710, #ecc16e); }
-.cat-attention, .needs-attention { --cat: light-dark(#b55a00, #f2a64e); }
+.set-media { --cat: light-dark(#a3680f, #ecc16e); }
+.cat-attention, .needs-attention { --cat: light-dark(#a35200, #f2a64e); }
 
 .activity-badge,
 .settings-badge {
@@ -553,13 +585,13 @@ progress::-webkit-progress-value {
   border-radius: 12px;
   box-shadow:
     0 24px 48px -16px rgba(0, 0, 0, 0.55),
-    0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.16), rgba(255, 255, 255, 0.14));
+    0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.16), rgba(255, 255, 255, 0.14));
 }
 .download-card .cover,
 .tracking-decision-row .cover {
   box-shadow:
-    0 2px 8px light-dark(rgba(58, 46, 22, 0.2), rgba(0, 0, 0, 0.4)),
-    0 0 0 0.5px light-dark(rgba(40, 30, 10, 0.12), rgba(255, 255, 255, 0.12));
+    0 2px 8px light-dark(rgba(24, 54, 82, 0.2), rgba(0, 0, 0, 0.4)),
+    0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.12), rgba(255, 255, 255, 0.12));
 }
 .pagehead h1,
 .hero-title h1,
@@ -637,6 +669,10 @@ button.work-result-card:active:not(:disabled) {
   }
   .sidebar nav {
     margin: 0;
+  }
+  .sidebar nav a.selected,
+  .sidebar nav a.selected:hover {
+    color: light-dark(var(--accent), var(--ink));
   }
   .sidebar nav a:active {
     transform: scale(0.94);

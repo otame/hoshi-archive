@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 
 /**
- * 标题 Logo 总是压在深色主视觉上，而不少官方 Logo 是为浅色底画的深色字。
- * 读一遍像素：整体偏暗的反白显示，明暗混杂的加一圈浅色描边。
+ * 只记录 Logo 本身的明暗。样式根据实际底色决定是否反白或加描边，
+ * 这样切换主题时不用重新读取像素。
  */
 export type LogoTone = "light" | "dark" | "mixed";
 

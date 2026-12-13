@@ -65,6 +65,52 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(page.getByRole("heading", { level: 1, name: "斩服少女" })).toBeVisible();
   });
 
+  test("切回首页时，深浅色横幅的底边都不会闪出原图", async ({ page }) => {
+    // 用高反差的纯色图暴露漏出的单行像素，避免依赖远端海报的颜色。
+    await page.route("https://image.tmdb.org/**", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body:
+          '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9">' +
+          '<rect width="16" height="9" fill="#f0f"/></svg>',
+      }),
+    );
+    await page.goto("/#/settings");
+    // 停在页面还带小数像素位移的一帧，横幅自身的缩放继续播放。
+    await page.addStyleTag({
+      content: ".workspace-content { animation-play-state: paused; animation-delay: -400ms; }",
+    });
+    await page.getByRole("link", { name: "首页", exact: true }).click();
+    const hero = page.getByRole("region", { name: "精选" });
+    const wide = hero.locator(".spot-slide.is-active .spot-wide.is-loaded");
+    await expect(wide).toHaveCSS("opacity", "1");
+
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      const box = (await hero.boundingBox())!;
+      const strip = await page.screenshot({
+        clip: {
+          x: Math.floor(box.width * 0.8),
+          y: Math.floor(box.y + box.height) - 3,
+          width: 1,
+          height: 7,
+        },
+      });
+      // 跨过横幅底边取样，每一行都应接近最后一行的页面底色。
+      const maxDelta = await page.evaluate(async (png) => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + png;
+        await img.decode();
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const pixels = ctx.getImageData(0, 0, 1, img.height).data;
+        const background = pixels.slice(-4);
+        return Math.max(...Array.from(pixels, (v, i) => Math.abs(v - background[i % 4])));
+      }, strip.toString("base64"));
+      expect.soft(maxDelta, colorScheme).toBeLessThan(15);
+    }
+  });
+
   test("片架和海报墙左右留白一致，按住鼠标可以左右拖动，不显示滚动条", async ({ page }) => {
     await page.goto("/#/wall");
     const chart = page.getByRole("region", { name: "本季口碑榜" });
@@ -449,4 +495,39 @@ test("没有刮削到图的作品，主视觉退回海报和文字标题", async
   await expect(hero.getByRole("heading", { level: 2 })).toHaveText("海边的夏末");
   await expect(hero.getByRole("heading", { level: 2 }).locator("img")).toHaveCount(0);
   await expect(hero.locator(".spot-slide.is-active .spot-poster")).toBeVisible();
+});
+
+test("精选的文字、主按钮与海报随系统或手动配色一起切换", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.goto("/#/wall");
+  const hero = page.getByRole("region", { name: "精选" });
+  const poster = hero.locator(".spot-slide.is-active .spot-poster");
+  const title = hero.getByRole("heading", { level: 2 });
+  const primary = hero.locator(".spot-primary");
+  const checkLight = async () => {
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 248, 253)");
+    await expect(title).toHaveCSS("color", "rgb(20, 39, 65)");
+    await expect(primary).toHaveCSS("background-color", "rgb(39, 95, 196)");
+    await expect(poster).toHaveCSS("border-radius", "0px");
+    // 没有横幅时，海报左沿渐隐，底下保留同一张图的虚化背景。
+    await expect(hero.locator(".spot-slide.is-active .spot-haze")).toBeVisible();
+    await expect(poster).toHaveCSS("mask-image", /linear-gradient/);
+  };
+  await checkLight();
+  const height = (await hero.boundingBox())!.height;
+  await page.emulateMedia({ colorScheme: "dark" });
+  expect((await hero.boundingBox())!.height).toBe(height);
+  await expect(title).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(primary).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(poster).toHaveCSS("border-radius", "14px");
+  await expect(poster).toHaveCSS("mask-image", "none");
+  await expect(hero.locator(".spot-slide.is-active .spot-haze")).toBeVisible();
+
+  await page.getByLabel("更多", { exact: true }).click();
+  await page.getByRole("button", { name: "浅色配色" }).click();
+  await checkLight();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(poster).toHaveCSS("width", "390px");
+  await expect(poster).toHaveCSS("mask-image", "none");
+  await expect(primary).toBeInViewport();
 });
