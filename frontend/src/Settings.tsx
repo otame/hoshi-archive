@@ -6,6 +6,7 @@ import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
 import PlexStatus from "./PlexStatus";
 import BangumiStatus from "./BangumiStatus";
 import AccountSettings from "./AccountSettings";
+import { OpenListSettings } from "./Cloud115";
 import NamingSettings from "./NamingSettings";
 import { usePollTick } from "./polling";
 import type {
@@ -872,6 +873,7 @@ function SettingsForm({
                     </section>
                   );
                 })}
+                {saved.mode === "live" && <OpenListSettings />}
               </div>
               <section className="panel settings-panel settings-bangumi" ref={bangumiPanel}>
                 <header className="settings-head">

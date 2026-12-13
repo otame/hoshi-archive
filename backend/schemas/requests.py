@@ -90,6 +90,8 @@ class CollectionCreate(_Selection):
 class WorkImport(_Selection):
     """在作品页直接提交磁力或原始种子。"""
 
+    downloader: SkipValidation[Literal["qb", "115"]] = "qb"
+    public_confirmed: SkipValidation[bool] = False
     magnet: SkipValidation[str | None] = None
     torrent_base64: SkipValidation[str | None] = None
 
@@ -343,6 +345,7 @@ class WorkSearchStart(SearchStart, _Selection):
 
 
 class WorkSearchDownload(JsonBody):
+    downloader: SkipValidation[Literal["qb", "115"]] = "qb"
     release_id: SkipValidation[str | None] = None
     origin_id: SkipValidation[str | None] = None
     policy: SkipValidation[DownloadPolicy | None] = None
@@ -358,6 +361,8 @@ class TransferSubmit(JsonBody):
     JSON 里提交，所以仍用 base64，没有改成 multipart。
     """
 
+    downloader: SkipValidation[Literal["qb", "115"]] = "qb"
+    public_confirmed: SkipValidation[bool] = False
     role: SkipValidation[Literal["pack", "episode"]] = "pack"
     release_id: SkipValidation[str | None] = None
     origin_id: SkipValidation[str | None] = None
@@ -385,6 +390,20 @@ class TransferSubmit(JsonBody):
     idempotency_key: SkipValidation[str | None] = None
     confirm_season_pack: SkipValidation[bool | None] = None
     demo_recipe: SkipValidation[str | None] = Field(None, description="仅演示模式")
+
+
+class OpenListConnection(JsonBody):
+    url: SkipValidation[str] = ""
+    folder: SkipValidation[str] = ""
+    token: SkipValidation[str] = ""
+
+
+class CloudBoostMany(JsonBody):
+    ids: SkipValidation[list[str] | None] = Field(None, description="要用 115 加速的片单 ID")
+
+
+class CloudDownloadAction(JsonBody):
+    action: SkipValidation[Literal["boost", "retry", "fallback", "cancel"]]
 
 
 class TransferReconcile(JsonBody):

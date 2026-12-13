@@ -4,7 +4,7 @@ from collections import Counter
 from time import sleep
 
 from .client import QBittorrent, lookup, torrent_identity
-from .store import db, load
+from .store import boostable, db, load
 from .torrents import TransferError
 
 
@@ -20,9 +20,13 @@ def record_size(root, mode, ident, completed, total):
 
 def summaries(root, mode, cid=None):
     with db(root, mode) as con:
-        query = """SELECT l.collection, t.status, s.completed, s.total FROM links l
-                   JOIN transfers t ON t.id=l.transfer_id
+        query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source,
+                   t.hashes, s.completed, s.total, j.kind AS cloud_kind, j.phase AS cloud_phase,
+                   j.message AS cloud_message, j.cloud_progress, j.done AS cloud_done,
+                   j.total AS cloud_total
+                   FROM links l JOIN transfers t ON t.id=l.transfer_id
                    LEFT JOIN transfer_stats s ON s.transfer_id=t.id
+                   LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
                    WHERE l.role IN ('pack', 'episode')"""
         rows = con.execute(
             query + (" AND l.collection=?" if cid else ""), (cid,) if cid else ()
@@ -30,7 +34,48 @@ def summaries(root, mode, cid=None):
     groups = {}
     for row in rows:
         groups.setdefault(row["collection"], []).append(row)
-    return {key: summary(items) for key, items in groups.items()}
+    found = {}
+    for key, items in groups.items():
+        found[key] = {
+            **summary(items),
+            # Public packs qB is still downloading that a 115 boost can start on.
+            "accelerable": sum(1 for row in items if boostable(row)),
+        }
+        cloud = cloud_summary(items)
+        if cloud:
+            found[key]["cloud"] = cloud
+    return found
+
+
+# The order a 115 job goes through. A collection shows its least advanced job.
+CLOUD_STAGES = ("queued", "cloud", "review", "sync", "installing", "checking", "restoring")
+
+
+def cloud_summary(rows):
+    """The 115 job of a collection that is still running, else the one that failed."""
+    live = [
+        row
+        for row in rows
+        if row["cloud_phase"] in (*CLOUD_STAGES, "failed")
+        and row["status"] not in {"retired", "retiring", "ready"}
+    ]
+    if not live:
+        return None
+    row = min(
+        live,
+        key=lambda r: CLOUD_STAGES.index(r["cloud_phase"])
+        if r["cloud_phase"] in CLOUD_STAGES
+        else len(CLOUD_STAGES),
+    )
+    return {
+        "kind": row["cloud_kind"],
+        "phase": row["cloud_phase"],
+        "message": row["cloud_message"],
+        "progress": row["cloud_progress"],
+        "done": row["cloud_done"],
+        "total": row["cloud_total"],
+        "count": len(live),
+    }
 
 
 def summary(rows):
@@ -85,6 +130,7 @@ def resume_managed(root, mode, row, qb, remote):
 
 def apply(library, cid, state):
     """Caller holds the library guard across polling, linking and remote commands."""
+    from .cloud_jobs import DIRECT, LOCKED
     from .service import client_key, list_transfers
 
     config = library.config()
@@ -110,6 +156,10 @@ def apply(library, cid, state):
         )
         remove_remote = state == "deleting" and not others
         needs_remote = (state == "resuming" or not active_other) and mode == "live"
+        if row["client"] == DIRECT:
+            needs_remote = False
+        if row.get("cloud_phase") in LOCKED:
+            raise TransferError("CLOUD_BUSY", "正在交接文件或等待 qB 校验，请稍后重试", 409)
         if active_other and state in {"pausing", "deleting"}:
             notes["个共享种子由其他片单继续使用"] += 1
         if row["status"] == "retiring" and state == "deleting":
@@ -190,6 +240,7 @@ def apply(library, cid, state):
                         "transfer_stats",
                         "controlled_stops",
                         "season_metadata_holds",
+                        "cloud_jobs",
                     ):
                         con.execute(
                             f"DELETE FROM {table} WHERE transfer_id=?", (ident,)

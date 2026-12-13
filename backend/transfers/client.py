@@ -70,7 +70,7 @@ class QBittorrent:
         return rows
 
     def control(self, command, ident):
-        if command not in {"stop", "start", "delete"} or not re.fullmatch(
+        if command not in {"stop", "start", "delete", "recheck"} or not re.fullmatch(
             r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident
         ):
             raise TransferError("INVALID_ACTION", "下载器操作或任务标识无效")
@@ -98,6 +98,26 @@ class QBittorrent:
             {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
         )
 
+    def release_download_path(self, ident, *, automatic):
+        """Store an incomplete torrent in its save path; qB moves the files already written.
+
+        qB ignores a per-torrent download path while Automatic Torrent Management is on,
+        so that is switched off first. The save path itself does not change."""
+        if not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident):
+            raise TransferError("INVALID_ACTION", "下载器任务标识无效")
+        form = {**self.headers, "Content-Type": "application/x-www-form-urlencoded"}
+        if automatic:
+            self.http.send(
+                self.base + "torrents/setAutoManagement",
+                urlencode({"hashes": ident, "enable": "false"}).encode(),
+                form,
+            )
+        self.http.send(
+            self.base + "torrents/setDownloadPath",
+            urlencode({"id": ident, "path": ""}).encode(),
+            form,
+        )
+
     def files(self, ident):
         rows = json_data(
             self.http.get(
@@ -112,7 +132,12 @@ class QBittorrent:
 
     def add(self, payload, tag, *, category=""):
         boundary = "bd-" + uuid.uuid4().hex
-        fields = [('form-data; name="tags"', tag.encode())]
+        # Download straight into the save path, even when qB keeps incomplete torrents
+        # elsewhere: a 115 boost hands files over where qB will keep them.
+        fields = [
+            ('form-data; name="tags"', tag.encode()),
+            ('form-data; name="useDownloadPath"', b"false"),
+        ]
         effective_category = (category or getattr(payload, "category", "") or "").strip()
         if effective_category:
             fields.append(('form-data; name="category"', effective_category.encode()))

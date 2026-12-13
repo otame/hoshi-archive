@@ -196,6 +196,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cloud-boost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cloud Boost Many */
+        post: operations["cloud_boost_many_api_cloud_boost_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections": {
         parameters: {
             query?: never;
@@ -554,6 +571,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/transfers/{tid}/openlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cloud Action */
+        post: operations["cloud_action_api_collections__cid__transfers__tid__openlist_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/transfers/{tid}/reconcile": {
         parameters: {
             query?: never;
@@ -736,6 +770,42 @@ export interface paths {
         put?: never;
         /** Resolve */
         post: operations["resolve_api_issues__issue_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/openlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Openlist Status */
+        get: operations["openlist_status_api_openlist_get"];
+        /** Save Openlist */
+        put: operations["save_openlist_api_openlist_put"];
+        post?: never;
+        /** Disconnect Openlist */
+        delete: operations["disconnect_openlist_api_openlist_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/openlist/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Openlist */
+        post: operations["test_openlist_api_openlist_test_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1579,6 +1649,64 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** CloudBoostMany */
+        CloudBoostMany: {
+            /**
+             * Ids
+             * @description 要用 115 加速的片单 ID
+             */
+            ids?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** CloudDownloadAction */
+        CloudDownloadAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "boost" | "retry" | "fallback" | "cancel";
+        } & {
+            [key: string]: unknown;
+        };
+        /** CloudProgress */
+        CloudProgress: {
+            /**
+             * Count
+             * @description 这个片单里正在进行或失败的 115 任务数
+             */
+            count: number;
+            /**
+             * Done
+             * @description 已回传到本地的字节数
+             */
+            done: number;
+            /**
+             * Kind
+             * @description direct：115 直接下载；boost：给 qB 任务加速
+             * @enum {string}
+             */
+            kind: "direct" | "boost";
+            /** Message */
+            message: string;
+            /**
+             * Phase
+             * @description queued/cloud/review/sync/installing/checking/restoring/failed
+             */
+            phase: string;
+            /**
+             * Progress
+             * @description 115 云端下载的完成比例
+             */
+            progress: number;
+            /**
+             * Total
+             * @description 需要回传的字节数，云端完成前为 0
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** CodedDetail */
         CodedDetail: {
             /**
@@ -1950,6 +2078,14 @@ export interface components {
         };
         /** DownloadProgress */
         DownloadProgress: {
+            /**
+             * Accelerable
+             * @description 可以发起 115 加速的下载任务数（还需连接 OpenList）
+             * @default 0
+             */
+            accelerable?: number;
+            /** @description 进行中的 115 任务；没有时不给 */
+            cloud?: components["schemas"]["CloudProgress"] | null;
             /** Completed Bytes */
             completed_bytes: number;
             /** Count */
@@ -2259,6 +2395,26 @@ export interface components {
             collections_issues: number;
             /** Tracking Decisions */
             tracking_decisions: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OpenListConnection */
+        OpenListConnection: {
+            /**
+             * Folder
+             * @default
+             */
+            folder?: string;
+            /**
+             * Token
+             * @default
+             */
+            token?: string;
+            /**
+             * Url
+             * @default
+             */
+            url?: string;
         } & {
             [key: string]: unknown;
         };
@@ -3695,6 +3851,12 @@ export interface components {
              */
             demo_recipe?: string | null;
             /**
+             * Downloader
+             * @default qb
+             * @enum {string}
+             */
+            downloader?: "qb" | "115";
+            /**
              * Episode Offset
              * @default 0
              */
@@ -3710,6 +3872,11 @@ export interface components {
             magnet?: string | null;
             /** Origin Id */
             origin_id?: string | null;
+            /**
+             * Public Confirmed
+             * @default false
+             */
+            public_confirmed?: boolean;
             /**
              * Qb Category
              * @default
@@ -4071,6 +4238,12 @@ export interface components {
          */
         WorkImport: {
             /**
+             * Downloader
+             * @default qb
+             * @enum {string}
+             */
+            downloader?: "qb" | "115";
+            /**
              * Keys
              * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
@@ -4089,6 +4262,11 @@ export interface components {
              * @description 下载偏好
              */
             policy?: components["schemas"]["DownloadPolicy"] | null;
+            /**
+             * Public Confirmed
+             * @default false
+             */
+            public_confirmed?: boolean;
             /**
              * Subject Id
              * @description 从海报墙进来时的 Bangumi 条目 ID
@@ -4144,6 +4322,12 @@ export interface components {
              * @description 核对过文件清单后确认整季覆盖
              */
             confirm_season_pack?: boolean | null;
+            /**
+             * Downloader
+             * @default qb
+             * @enum {string}
+             */
+            downloader?: "qb" | "115";
             /** Origin Id */
             origin_id?: string | null;
             /** Policy */
@@ -4601,6 +4785,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogRefreshStatus"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cloud_boost_many_api_cloud_boost_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudBoostMany"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -5559,6 +5776,42 @@ export interface operations {
             };
         };
     };
+    cloud_action_api_collections__cid__transfers__tid__openlist_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudDownloadAction"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     manual_reconcile_api_collections__cid__transfers__tid__reconcile_post: {
         parameters: {
             query?: never;
@@ -5961,6 +6214,130 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["IssueDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    openlist_status_api_openlist_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_openlist_api_openlist_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenListConnection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    disconnect_openlist_api_openlist_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    test_openlist_api_openlist_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenListConnection"];
             };
         };
         responses: {

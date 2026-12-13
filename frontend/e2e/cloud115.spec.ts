@@ -1,0 +1,155 @@
+import { expect, test } from "./fixtures";
+
+test("OpenList 先测试再保存，令牌不回显且不能随地址迁移", async ({ page }) => {
+  let connected = false;
+  const url = "http://openlist:5244";
+  const folder = "/115/AnimeBD";
+  await page.route("**/api/settings", async route => {
+    const original = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...original, mode: "live" } });
+  });
+  await page.route("**/api/openlist", route => {
+    if (route.request().method() === "PUT") {
+      expect(route.request().postDataJSON()).toEqual({ url, folder, token: "private" });
+      connected = true;
+    }
+    if (route.request().method() === "DELETE") connected = false;
+    return route.fulfill({ json: connected ? { connected, url, folder } : { connected } });
+  });
+  await page.route("**/api/openlist/test", route => {
+    expect(route.request().postDataJSON()).toEqual({ url, folder, token: connected ? "" : "private" });
+    return route.fulfill({ json: { connected: true } });
+  });
+  await page.goto("/#/settings");
+  const address = page.getByLabel("OpenList 地址");
+  const token = page.getByLabel("OpenList 令牌");
+  const save = page.getByRole("button", { name: "保存 OpenList" });
+  const check = page.getByRole("button", { name: "测试 OpenList" });
+  await address.fill(url);
+  await token.fill("private");
+  await check.click();
+  await expect(page.getByText(/已找到 115 Cloud 下载工具/)).toBeVisible();
+  await save.click();
+  await expect(page.getByText(/OpenList 连接已验证并保存/)).toBeVisible();
+  await expect(token).toHaveValue("");
+  await check.click();
+  await expect(page.getByText(/已找到 115 Cloud 下载工具/)).toBeVisible();
+  await address.fill("http://elsewhere");
+  await expect(save).toBeDisabled();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "断开 OpenList" }).click();
+  await expect(address).toHaveValue("");
+});
+
+test("选择 115 云下载提交；片源与下载只管进行中的 115 任务，不再有加速按钮", async ({ page, request }) => {
+  await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys: Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")) },
+  })).json();
+  expect(collection.id, JSON.stringify(collection)).toBeTruthy();
+  await page.route("**/api/work-searches/*/download", route => {
+    expect(route.request().postDataJSON().downloader).toBe("115");
+    return route.fulfill({ json: { collection_id: collection.id } });
+  });
+  await page.route("**/api/collections/*/transfers", route => route.fulfill({
+    json: { items: [
+      { id: "plain", title: "还没加速的 BDRip", source: "nyaa", status: "downloading", progress: 0.4 },
+      { id: "demo", title: "BDRip", source: "nyaa", status: "downloading", progress: 0.4,
+        cloud: { kind: "boost", phase: "sync", progress: 1, total: 300, done: 100, message: "正在从 115 回传至本地" } },
+    ] },
+  }));
+  let cancelled = false;
+  await page.route("**/api/collections/*/transfers/demo/openlist", route => {
+    expect(route.request().postDataJSON()).toEqual({ action: "cancel" });
+    cancelled = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/#/work/tmdb/tv/900001");
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  await page.getByRole("button", { name: "选择发行包" }).first().click();
+  const dock = page.getByRole("region", { name: "确认发行包" });
+  await expect(dock.getByLabel("下载方式")).toHaveValue("qb");
+  await dock.getByLabel("下载方式").selectOption("115");
+  await dock.getByRole("button", { name: "确认下载" }).click();
+  await expect(page).toHaveURL(new RegExp("collections/" + collection.id + "$"));
+  await page.getByRole("button", { name: "片源与下载" }).click({ timeout: 8000 });
+  await expect(page.getByLabel("115 云下载进度")).toHaveAttribute("value", "1");
+  await expect(page.getByLabel("115 本地回传进度")).toHaveAttribute("value", "100");
+  // 发起加速只在片单页右上角和片库多选里，这里一个都没有。
+  await expect(page.locator(".transfer").getByRole("button", { name: "115 加速" })).toHaveCount(0);
+  await expect(page.locator(".cloud115-transfer")).toHaveCount(1);
+  await page.getByRole("button", { name: "停止加速" }).click();
+  await expect.poll(() => cancelled).toBe(true);
+});
+
+test("手动导入选 115 云下载直接提交，不弹确认框", async ({ page, request }) => {
+  await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys: Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")) },
+  })).json();
+  expect(collection.id, JSON.stringify(collection)).toBeTruthy();
+  const magnet = "magnet:?xt=urn:btih:" + "ab".repeat(20);
+  let sent: unknown = null;
+  await page.route("**/api/collections/*/transfers", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent = route.request().postDataJSON();
+    return route.fulfill({ status: 202, json: { id: "cloud", title: "Show", source: "manual", status: "queued" } });
+  });
+  // Without a handler Playwright dismisses dialogs, so a leftover confirm would block the request.
+  await page.goto("/#/collections/" + collection.id);
+  await page.getByRole("button", { name: "片源与下载" }).click({ timeout: 8000 });
+  await page.getByText("手动导入磁力或种子").click();
+  await page.getByLabel("下载方式").selectOption("115");
+  await page.getByLabel("磁力链接").fill(magnet);
+  await page.getByRole("button", { name: "提交磁力" }).click();
+  await expect(page.getByText("下载任务已受理 · Show")).toBeVisible();
+  expect(sent).toMatchObject({ magnet, downloader: "115", public_confirmed: true });
+});
+
+test("片单页右上角点 115 加速，进度显示在下载进度区和片库海报上", async ({ page, request }) => {
+  await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys: Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")) },
+  })).json();
+  expect(collection.id, JSON.stringify(collection)).toBeTruthy();
+  let boosted = false;
+  const progress = () => ({
+    count: 1, known: 1, finished: 0, completed_bytes: 40, total_bytes: 100, fraction: 0.4,
+    statuses: ["downloading"], accelerable: boosted ? 0 : 1,
+    ...(boosted ? { cloud: { kind: "boost", phase: "sync", message: "正在从 115 回传至本地",
+      progress: 1, done: 50, total: 200, count: 1 } } : {}),
+  });
+  await page.route("**/api/collections/" + collection.id, async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const original = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...original, download_progress: progress() } });
+  });
+  await page.route("**/api/collections", async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const original = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...original, items: original.items.map((c: { id: string }) =>
+      c.id === collection.id ? { ...c, download_progress: progress() } : c) } });
+  });
+  await page.route("**/api/cloud-boost", route => {
+    expect(route.request().postDataJSON()).toEqual({ ids: [collection.id] });
+    boosted = true;
+    return route.fulfill({ status: 202, json: { boosted: 1, skipped: [] } });
+  });
+  await page.goto("/#/collections/" + collection.id);
+  const actions = page.locator(".collection-hero .download-actions");
+  await expect(actions.getByRole("button", { name: "暂停" })).toBeVisible();
+  await expect(page.getByLabel("115 进度")).toHaveCount(0);
+  await actions.getByRole("button", { name: "115 加速" }).click();
+  const bar = page.locator(".collection-progress").getByLabel("115 进度");
+  await expect(bar).toHaveAttribute("value", "25");
+  await expect(page.locator(".collection-progress")).toContainText("115 加速 · 正在从 115 回传至本地");
+  await expect(actions.getByRole("button", { name: "115 加速" })).toHaveCount(0);
+
+  await page.goto("/#/collections");
+  const poster = page.locator(`a.lib-card[href="#/collections/${collection.id}"]`);
+  await expect(poster.locator(".lib-flag")).toContainText("115 回传");
+  await expect(poster.locator(".lib-flag b")).toHaveText("25%");
+});

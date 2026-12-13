@@ -14,9 +14,11 @@ import {
   safeSessionSet,
   Tone,
   useAction,
+  useLoad,
 } from "./ui";
+import { Cloud115Transfer } from "./Cloud115";
 import "./releases.css";
-import { pollTimeout } from "./polling";
+import { pollTimeout, usePollTick } from "./polling";
 import type {
   SearchMore,
   SearchStart,
@@ -112,6 +114,13 @@ export default function Releases({
   const confirmation = useRef<HTMLElement>(null);
   const chosenButton = useRef<HTMLButtonElement | null>(null);
   const [origin, setOrigin] = useState("");
+  const [useCloud, setUseCloud] = useState(false);
+  const [manualCloud, setManualCloud] = useState(false);
+  const connected = !!useLoad("/openlist").data?.connected;
+  const [cloudTick, refreshCloud] = useState(0);
+  const showCloud = !selection && (connected || collection.report?.transfers?.some((t: Data) => t.cloud));
+  const cloudPoll = usePollTick(3500, { enabled: !!showCloud, restartOn: cid });
+  const latest = useLoad(showCloud ? prefix + "/transfers" : "", cloudTick + cloudPoll);
   const [magnet, setMagnet] = useState("");
   const [torrent, setTorrent] = useState<File | null>(null);
   const torrentInput = useRef<HTMLInputElement>(null);
@@ -214,6 +223,9 @@ export default function Releases({
   }
   // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
   async function submit(payload: TransferSubmit & WorkSearchDownload) {
+    // 选「115 云下载（仅公开种子）」本身就是确认公开。
+    if (connected && manualCloud && (payload.magnet || payload.torrent_base64))
+      payload = { ...payload, downloader: "115", public_confirmed: true };
     if (selection && (payload.magnet || payload.torrent_base64)) {
       const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
       go("/collections/" + accepted.collection_id);
@@ -249,6 +261,13 @@ export default function Releases({
   [...localTransfers, ...(collection.report?.transfers || [])].forEach((t) =>
     transfers.set(t.id, t),
   );
+  for (const fresh of latest.data?.items || []) {
+    const known = transfers.get(fresh.id);
+    const status = ["pack_review", "pack_incomplete"].includes(known?.status) && fresh.cloud?.phase === "review"
+      ? known?.status : fresh.status;
+    if (fresh.cloud || known?.cloud)
+      transfers.set(fresh.id, { ...known, ...fresh, status, cloud: fresh.cloud });
+  }
   const detail = chosen?.origins.find((o: Data) => o.id === origin)?.detail_url;
 
   return (
@@ -478,6 +497,7 @@ export default function Releases({
                     chosenButton.current = event.currentTarget;
                     setChosen(r);
                     setOrigin(r.origins[0].id);
+                    setUseCloud(false);
                     setReceipt("");
                     action.clear();
                   }}
@@ -493,6 +513,13 @@ export default function Releases({
         <section className="panel">
           <details>
             <summary>手动导入磁力或种子</summary>
+            {connected && <label className="inline import-row">
+              下载方式
+              <select value={manualCloud ? "115" : "qb"} onChange={e => setManualCloud(e.target.value === "115")}>
+                <option value="qb">qBittorrent</option>
+                <option value="115">115 云下载（仅公开种子）</option>
+              </select>
+            </label>}
             {selection && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
             <div className="inline import-row">
               <label>
@@ -562,14 +589,20 @@ export default function Releases({
                   {states[t.status] || t.status}
                 </Pill>
               </div>
-              <div className="transfer-progress">
+              {t.cloud?.kind !== "direct" && <div className="transfer-progress">
                 <progress max={1} value={t.progress || 0} />
                 <span>
                   {Math.round((t.progress || 0) * 100)}% ·{" "}
                   {sourceNames[t.source] || t.source}
                 </span>
-              </div>
-              {t.message && <small>{t.message}</small>}
+              </div>}
+              {(t.cloud?.kind !== "direct" || t.cloud?.message !== t.message) && t.message && <small>{t.message}</small>}
+              <Cloud115Transfer task={t} disabled={!!disabled} connected={connected}
+                onAction={command => action.run(async () => {
+                  await api(prefix + "/transfers/" + t.id + "/openlist", "POST", { action: command });
+                  refreshCloud(n => n + 1);
+                  onChange?.();
+                })} />
               {t.status === "pack_review" && (
                 <div>
                   <button disabled={disabled} onClick={() => action.run(async () => {
@@ -662,7 +695,7 @@ export default function Releases({
                 下载来源
                 <select
                   value={origin}
-                  onChange={(e) => setOrigin(e.target.value)}
+                  onChange={(e) => { setOrigin(e.target.value); setUseCloud(false); }}
                 >
                   {chosen.origins.map((o: Data) => (
                     <option key={o.id} value={o.id}>
@@ -671,6 +704,15 @@ export default function Releases({
                   ))}
                 </select>
               </label>
+              {connected && chosen.origins.find((o: Data) => o.id === origin)?.source !== "u2" && (
+                <label>
+                  下载方式
+                  <select value={useCloud ? "115" : "qb"} onChange={e => setUseCloud(e.target.value === "115")}>
+                    <option value="qb">qBittorrent</option>
+                    <option value="115">115 云下载（消耗配额）</option>
+                  </select>
+                </label>
+              )}
               {detail && (
                 <a
                   className="link"
@@ -699,7 +741,8 @@ export default function Releases({
                     submit({
                       release_id: chosen.id,
                       origin_id: origin,
-                      idempotency_key: "release:" + chosen.id + ":" + origin,
+                      ...(useCloud && connected ? { downloader: "115" as const } : {}),
+                      idempotency_key: "release:" + chosen.id + ":" + origin + (useCloud && connected ? ":115" : ""),
                       ...(selection?.policy ? { policy: selection.policy } : {}),
                     }),
                   )

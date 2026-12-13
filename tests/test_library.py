@@ -18,7 +18,7 @@ def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
     stores = [
         (db_at, "years", 4),
         (media_database, "episode_mux", 5),
-        (transfer_database, "searches", 8),
+        (transfer_database, "searches", 10),
     ]
     for index in range(3):
         root = tmp_path / str(index)

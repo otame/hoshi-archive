@@ -769,11 +769,15 @@ class Library(BackgroundService):
             if row["state"] == final:
                 return {"id": cid, "state": final, "note": row["control_note"]}
             if action in {"delete", "pause"}:
+                from .transfers.cloud_jobs import LOCKED
                 from .transfers.service import list_transfers
 
+                linked = list_transfers(self.folder, self.config(), cid)
+                if any(t.get("cloud_phase") in LOCKED for t in linked):
+                    raise HTTPException(409, "正在交接文件或等待 qB 校验，请稍后重试")
                 if any(
                     t["status"] == "retiring"
-                    for t in list_transfers(self.folder, self.config(), cid)
+                    for t in linked
                 ):
                     raise HTTPException(409, "片库正在清理下载源文件，请稍后重试")
             if (

@@ -1,0 +1,712 @@
+"""Real transfer DB, filesystem and library. Remote APIs are deterministic fakes."""
+
+import hashlib
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.library import Library
+from backend.transfers import acceleration, cloud_jobs, controls, openlist, service
+from backend.transfers.client import QBittorrent
+from backend.transfers.cloud_worker import CloudWorker
+from backend.transfers.store import db
+from backend.transfers.torrents import TransferError
+
+HASH = "ab" * 20
+MAGNET = "magnet:?xt=urn:btih:" + HASH
+BODY = {"magnet": MAGNET + "&dn=Show&tr=https://tracker.invalid/passkey", "public_confirmed": True}
+SAMPLE = Path(__file__).parents[1] / "backend/media/fixtures/sample.mkv"
+VIDEO = SAMPLE.read_bytes()
+SUB = b"1\n00:00:00,100 --> 00:00:00,400\n" + "字幕对白。\n".encode()
+FILES = {"Show S01E01.mkv": VIDEO, "Show S01E01.chs.srt": SUB}
+
+
+CONFIG = {"url": "http://openlist:5244", "token": "private-access", "folder": "/115/AnimeBD"}
+
+
+def ok(data):
+    return {"code": 200, "message": "success", "data": data}
+
+
+def test_openlist_settings_are_private(tmp_path, monkeypatch):
+    app = create_app(tmp_path, "live", start_worker=False)
+    calls = []
+
+    def request(url, method, **kwargs):
+        assert kwargs["headers"]["Authorization"] == CONFIG["token"]
+        assert url.startswith(CONFIG["url"] + "/api/")
+        calls.append(url)
+        if url.endswith("fs/list"):
+            assert kwargs["json"]["path"] == CONFIG["folder"]
+            return ok({"provider": "115 Cloud", "content": [], "total": 0})
+        if url.endswith("fs/get"):
+            assert method == "POST"
+            return ok(
+                {
+                    "is_dir": True,
+                    "provider": "115 Cloud"
+                    if kwargs["json"]["path"] == CONFIG["folder"]
+                    else "Local",
+                }
+            )
+        assert method == "GET"
+        if url.endswith("offline_download_tools"):
+            assert kwargs["params"] == {"path": CONFIG["folder"]}
+            return ok(["115 Cloud"])
+        assert url.endswith("/task/offline_download/undone")
+        return ok([])
+
+    monkeypatch.setattr(openlist, "_request", request)
+    with TestClient(app) as client:
+        root = app.state.data_dir
+        assert client.get("/api/openlist").json() == {"connected": False}
+        assert client.post("/api/openlist/test", json=CONFIG).is_success
+        assert not openlist.read(root)
+        assert client.put("/api/openlist", json=CONFIG).is_success
+        assert client.get("/api/openlist").json() == {
+            "connected": True,
+            "url": CONFIG["url"],
+            "folder": CONFIG["folder"],
+        }
+        saved = openlist.read(root)
+        assert saved["token"] == CONFIG["token"]
+        assert client.put("/api/openlist", json={**CONFIG, "token": ""}).is_success
+        assert client.put("/api/openlist", json={**CONFIG, "folder": "/other"}).status_code == 409
+        assert openlist.read(root) == saved
+        count = len(calls)
+        for changes in (
+            {"url": "http://other", "token": ""},
+            {"folder": "/x/../y"},
+            {"url": "http://user:password@openlist"},
+            {"token": "bad\r\nheader"},
+        ):
+            assert client.put("/api/openlist", json={**CONFIG, **changes}).status_code == 409
+        assert len(calls) == count
+        assert "private-access" not in client.get("/api/settings").text
+        assert not client.delete("/api/openlist").json()["connected"]
+        assert not openlist.read(root)
+
+
+@pytest.mark.parametrize(
+    ("provider", "tools", "hint"),
+    [("115 Open", ["115 Open"], "115 Cloud 目录"), ("115 Cloud", ["115 Open"], "115 临时目录")],
+)
+def test_only_115_cloud_mount_and_tool_are_accepted(monkeypatch, provider, tools, hint):
+    def request(url, method, **kwargs):
+        if url.endswith("offline_download_tools"):
+            return ok(tools)
+        if url.endswith("fs/list"):
+            return ok({"provider": provider, "content": [], "total": 0})
+        return ok({"is_dir": True, "provider": provider})
+
+    monkeypatch.setattr(openlist, "_request", request)
+    with pytest.raises(TransferError, match=hint):
+        openlist.Client(CONFIG).test()
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    lib = Library(tmp_path / "state", "live")
+    lib.configure(
+        {
+            "download_root": str(tmp_path / "downloads"),
+            "movie_root": str(tmp_path / "movies"),
+            "tv_root": str(tmp_path / "tv"),
+            "font_root": str(tmp_path / "fonts"),
+        }
+    )
+    c = lib.create(
+        {"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "5", "year": 2026},
+        "aired",
+        [{"key": "S01E01", "season": 1, "episode": 1}],
+        {"season_pack": True},
+    )
+    openlist._save(lib.folder, {**CONFIG, "id": "session"})
+    calls = []
+    task = {"id": "remote-1", "state": 2, "total_bytes": sum(map(len, FILES.values()))}
+    items = [
+        {
+            "name": name,
+            "size": len(data),
+            "is_dir": False,
+            "hash_info": {"sha1": hashlib.sha1(data).hexdigest().upper()},
+        }
+        for name, data in FILES.items()
+    ]
+
+    def request(url, method, **kwargs):
+        assert kwargs["headers"]["Authorization"] == CONFIG["token"]
+        assert url.startswith(CONFIG["url"] + "/api/")
+        calls.append((url, kwargs))
+        if url.endswith(("/undone", "/done")):
+            assert method == "GET"
+            return ok([])
+        assert method == "POST"
+        if url.endswith("/info"):
+            assert kwargs["params"] == {"tid": task["id"]}
+            return ok(task)
+        body = kwargs["json"]
+        path = body["path"]
+        assert path.startswith(CONFIG["folder"] + "/hoshi-")
+        if url.endswith("/mkdir"):
+            return ok(None)
+        if url.endswith("/add_offline_download"):
+            assert body == {
+                "urls": [MAGNET],
+                "tool": "115 Cloud",
+                "path": path,
+                "delete_policy": "delete_never",
+            }
+            task.setdefault("name", f"download {MAGNET} to (/user{path})")
+            return ok({"tasks": [task]})
+        if url.endswith("/list"):
+            content = []
+            if "name" in task and task["state"] == 2:
+                content = items if path.endswith("/Show") else [{"name": "Show", "is_dir": True}]
+            return ok({"provider": "115 Cloud", "total": len(content), "content": content})
+        if url.endswith("/get"):
+            i = list(FILES).index(path.rpartition("/")[2])
+            return ok({**items[i], "provider": "115 Cloud", "raw_url": f"/p/{i}"})
+        raise AssertionError(url)
+
+    monkeypatch.setattr(openlist, "_request", request)
+    monkeypatch.setattr(
+        openlist,
+        "stream",
+        lambda url, offset, size, **kw: [list(FILES.values())[int(url[-1])][offset:]],
+    )
+    yield lib, c, task, calls
+    lib.close()
+
+
+def direct(lib, c):
+    result = service.submit(lib.folder, lib.config(), c, {**BODY, "downloader": "115"})
+    return result["id"]
+
+
+def step(lib, tid):
+    cloud_jobs.update(lib.folder, tid, due=0)
+    CloudWorker(lib)._step()
+    return cloud_jobs.job_for(lib.folder, tid)
+
+
+def poll(lib, c):
+    return service.poll_assets(lib.folder, lib.config(), c)
+
+
+def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, monkeypatch):
+    lib, c, task, _ = setup
+    tid = direct(lib, c)
+    assert direct(lib, c) == tid
+    task.update(state=1, progress=42)
+    assert step(lib, tid)["cloud_progress"] == 0.42
+    task.update(state=2)
+    job = step(lib, tid)
+    assert job["phase"] == "review"
+    assert poll(lib, c)["assets"] == []
+    part = cloud_jobs.local_path(job, "parts/" + hashlib.sha1(VIDEO).hexdigest() + ".part")
+    part.parent.mkdir(parents=True)
+    part.write_bytes(VIDEO[:123])
+    offsets = []
+
+    def stream(url, offset, size, **kwargs):
+        offsets.append(offset)
+        return [list(FILES.values())[int(url[-1])][offset:]]
+
+    monkeypatch.setattr(openlist, "stream", stream)
+    assert step(lib, tid)["done"] == len(VIDEO)
+    assert not poll(lib, c)["assets"]
+    step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    assert offsets == [123, 0]
+    batch = poll(lib, c)
+    assert len(batch["assets"]) == 2
+    assert "private-access" not in str(batch)
+    assert "passkey" not in str(batch)
+    assert batch["transfers"][0]["status"] == "ready"
+    directory = Path(batch["assets"][0]["path"]).parent
+    (directory / "unrelated").write_text("keep")
+    with lib.store.tx() as run:
+        run("UPDATE collections SET lease='test' WHERE id=?", (c["id"],))
+    lib.refresh(c["id"], "test")
+    report = lib.collection(c["id"])["report"]
+    assert report["source_cleanup"]["status"] == "completed", report
+    assert report["transfers"][0]["status"] == "retired"
+    assert next((tmp_path / "tv").rglob("*.mkv")).read_bytes() == VIDEO
+    assert [f.name for f in directory.iterdir()] == ["unrelated"]
+
+
+def test_rejected_private_unconfirmed_and_pure_v2(setup):
+    lib, c, _, _ = setup
+    with pytest.raises(TransferError):
+        service.submit(lib.folder, lib.config(), c, {"magnet": MAGNET, "downloader": "115"})
+    for source, scope, hashes in [
+        ("u2", "public", [HASH]),
+        ("manual", "private", [HASH]),
+        ("nyaa", "public", ["a" * 64]),
+    ]:
+        with pytest.raises(TransferError):
+            cloud_jobs.check(lib.folder, lib.config(), source, scope, hashes, "pack", True)
+    assert not service.list_transfers(lib.folder, lib.config(), c["id"])
+
+
+def test_ambiguous_add_never_resubmits_or_sends_tracker(setup, monkeypatch):
+    lib, c, _, _ = setup
+    tid = direct(lib, c)
+    calls = []
+
+    def submit(client, job):
+        def lost_response(route, **kwargs):
+            assert route == "fs/add_offline_download"
+            calls.append(kwargs["json"])
+            openlist.retry()
+
+        client._call = lost_response
+        return original(client, job)
+
+    original = openlist.Client.submit
+    monkeypatch.setattr(openlist.Client, "submit", submit)
+    assert step(lib, tid)["phase"] == "cloud"
+    step(lib, tid)
+    assert calls == [
+        {
+            "urls": [MAGNET],
+            "path": CONFIG["folder"] + "/hoshi-" + tid,
+            "tool": "115 Cloud",
+            "delete_policy": "delete_never",
+        }
+    ]
+    cloud_jobs.update(lib.folder, tid, submitted=time.time() - 181)
+    assert step(lib, tid)["phase"] == "failed"
+    lib.configure({"qb_url": "http://localhost:18913", "qb_api_key": "qbt_" + "a" * 28})
+    cloud_jobs.action(lib, c["id"], tid, "fallback")
+    row = service.list_transfers(lib.folder, lib.config(), c["id"])[0]
+    assert row["client"] == service.client_key(lib.config()) and row["status"] == "queued"
+    assert cloud_jobs.job_for(lib.folder, tid) is None
+
+
+def test_bad_hash_never_reaches_media(setup, monkeypatch):
+    lib, c, _, _ = setup
+    tid = direct(lib, c)
+    step(lib, tid)
+    poll(lib, c)
+    monkeypatch.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+    assert step(lib, tid)["phase"] == "failed"
+    assert poll(lib, c)["issues"][0]["code"] == "CLOUD115"
+    assert not poll(lib, c)["assets"]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_boost_skips_complete_files_and_rolls_back_failed_recheck(setup, monkeypatch, valid):
+    lib, c, _, calls = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    result = service.submit(lib.folder, lib.config(), c, BODY)
+    tid = result["id"]
+    base = Path(lib.config()["download_root"])
+    folder = base / "Show"
+    folder.mkdir(parents=True)
+    video = folder / "Show S01E01.mkv"
+    subtitle = folder / "Show S01E01.chs.srt"
+    video.write_bytes(VIDEO)
+    subtitle.write_bytes(b"partial")
+    remote = {
+        "state": "stalledDL",
+        "private": False,
+        "hash": HASH,
+        "progress": 0.8,
+        "tags": "animebd-" + tid,
+        "content_path": str(folder),
+        "save_path": str(base),
+    }
+    commands = []
+
+    class QB:
+        def torrents(self):
+            return [remote]
+
+        def files(self, h):
+            return [
+                {"name": "Show/" + name, "size": len(data), "index": i, "progress": 0.3 if i else 1}
+                for i, (name, data) in enumerate(FILES.items())
+            ]
+
+        def control(self, cmd, h):
+            commands.append(cmd)
+            if cmd == "stop":
+                remote["state"] = "stoppedDL"
+            if cmd == "recheck" and valid:
+                remote.update(state="stoppedUP", progress=1)
+            if cmd == "start":
+                remote.update(state="downloading")
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda config: QB())
+    poll(lib, c)
+    assert controls.summaries(lib.folder, "live")[c["id"]]["accelerable"] == 1
+    remote["private"] = True
+    with pytest.raises(TransferError):
+        cloud_jobs.action(lib, c["id"], tid, "boost")
+    assert not calls
+    remote["private"] = False
+    cloud_jobs.action(lib, c["id"], tid, "boost")
+    assert step(lib, tid)["total"] == len(SUB)
+    assert step(lib, tid)["done"] == len(SUB)
+    assert subtitle.read_bytes() == b"partial"
+    assert step(lib, tid)["phase"] == "checking"
+    assert not poll(lib, c)["assets"]
+    assert subtitle.read_bytes() == SUB
+    assert commands == ["stop", "recheck"]
+    if valid:
+        assert step(lib, tid)["phase"] == "ready"
+        assert subtitle.read_bytes() == SUB
+    else:
+        assert step(lib, tid)["phase"] == "restoring"
+        assert step(lib, tid)["phase"] == "failed"
+        assert subtitle.read_bytes() == b"partial"
+        assert commands == ["stop", "recheck", "recheck", "start"]
+    assert video.read_bytes() == VIDEO
+    assert len([url for url, _ in calls if url.endswith("/get")]) == 1
+    with db(lib.folder, "live") as con:
+        assert con.execute("SELECT count(*) FROM transfers").fetchone()[0] == 1
+
+
+def test_boost_moves_torrent_out_of_incomplete_folder_first(setup, monkeypatch):
+    lib, c, _, calls = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    tid = service.submit(lib.folder, lib.config(), c, BODY)["id"]
+    base = Path(lib.config()["download_root"])
+    incomplete = base.parent / "incomplete"  # Outside the save path, as qB usually has it.
+    (incomplete / "Show").mkdir(parents=True)
+    (incomplete / "Show" / "Show S01E01.mkv").write_bytes(VIDEO)
+    base.mkdir()
+    remote = {
+        "state": "stalledDL",
+        "private": False,
+        "hash": HASH,
+        "progress": 0.5,
+        "tags": "animebd-" + tid,
+        "auto_tmm": True,
+        "save_path": str(base),
+        "download_path": str(incomplete),
+        "content_path": str(incomplete / "Show"),
+    }
+    released = []
+
+    class QB:
+        def torrents(self):
+            return [remote]
+
+        def files(self, h):
+            return [
+                {"name": "Show/" + name, "size": len(data), "index": i, "progress": 0.3 if i else 1}
+                for i, (name, data) in enumerate(FILES.items())
+            ]
+
+        def release_download_path(self, h, *, automatic):
+            released.append((h, automatic))
+            remote["state"] = "moving"  # qB clears download_path only once the move is done.
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda config: QB())
+    poll(lib, c)
+    assert controls.summaries(lib.folder, "live")[c["id"]]["accelerable"] == 1
+    cloud_jobs.action(lib, c["id"], tid, "boost")
+    assert released == [(HASH, True)]
+    for _ in range(8):  # Waiting for qB never uses up the retries.
+        job = step(lib, tid)
+        assert (job["phase"], job["attempts"], job["message"]) == ("queued", 0, acceleration.MOVING)
+    (incomplete / "Show").rename(base / "Show")
+    remote.update(state="stalledDL", download_path="")  # content_path lags one status update.
+    assert step(lib, tid)["attempts"] == 1
+    assert not calls  # Nothing goes to OpenList before the files sit in the save path.
+    remote["content_path"] = str(base / "Show")
+    job = step(lib, tid)
+    assert (job["phase"], job["total"]) == ("sync", len(SUB))
+    assert released == [(HASH, True)]
+
+
+def test_boost_many_starts_each_boostable_download_once(setup, monkeypatch):
+    lib, c, _, _ = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    tid = service.submit(lib.folder, lib.config(), c, BODY)["id"]
+    base = Path(lib.config()["download_root"])
+    (base / "Show").mkdir(parents=True)
+    remote = {
+        "state": "stalledDL",
+        "private": True,
+        "hash": HASH,
+        "progress": 0.5,
+        "tags": "animebd-" + tid,
+        "save_path": str(base),
+        "content_path": str(base / "Show"),
+    }
+
+    class QB:
+        def torrents(self):
+            return [remote]
+
+        def files(self, h):
+            return [{"name": "Show/" + n, "size": len(d), "index": i, "progress": 0}
+                    for i, (n, d) in enumerate(FILES.items())]
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda config: QB())
+    poll(lib, c)
+
+    def accelerable():
+        return controls.summaries(lib.folder, "live")[c["id"]]["accelerable"]
+
+    assert accelerable() == 1
+    result = cloud_jobs.boost_many(lib, [c["id"]])
+    assert result["boosted"] == 0 and "公开" in result["skipped"][0]["reason"]
+    remote["private"] = False
+    assert cloud_jobs.boost_many(lib, [c["id"], c["id"], "missing"]) == {"boosted": 1, "skipped": []}
+    assert cloud_jobs.job_for(lib.folder, tid)["kind"] == "boost"
+    assert accelerable() == 0
+    summary = controls.summaries(lib.folder, "live")[c["id"]]
+    assert summary["cloud"] == {
+        "kind": "boost", "phase": "queued", "message": "等待提交至 115",
+        "progress": 0, "done": 0, "total": 0, "count": 1,
+    }
+    cloud_jobs.update(lib.folder, tid, phase="sync", cloud_progress=1, done=5, total=9)
+    assert controls.summaries(lib.folder, "live")[c["id"]]["cloud"]["done"] == 5
+    cloud_jobs.update(lib.folder, tid, phase="cancelled")
+    assert "cloud" not in controls.summaries(lib.folder, "live")[c["id"]]
+    cloud_jobs.update(lib.folder, tid, phase="queued")
+    assert cloud_jobs.boost_many(lib, [c["id"]]) == {"boosted": 0, "skipped": []}
+    with pytest.raises(TransferError):
+        cloud_jobs.boost_many(lib, [])
+
+
+def test_qb_adds_without_incomplete_folder_and_can_release_it(monkeypatch):
+    qb = QBittorrent({"qb_url": "http://localhost:18913"})
+    sent = []
+    monkeypatch.setattr(
+        qb.http, "send", lambda url, data, headers: sent.append((url.rpartition("/")[2], data)) or b"Ok."
+    )
+    payload = SimpleNamespace(
+        start_stopped=False, raw=b"", magnet=MAGNET, stop_at_metadata=False, category=""
+    )
+    qb.add(payload, "animebd-x")
+    assert b'name="useDownloadPath"\r\n\r\nfalse' in sent.pop()[1]
+    qb.release_download_path(HASH, automatic=True)
+    qb.release_download_path(HASH, automatic=False)
+    assert sent == [
+        ("setAutoManagement", f"hashes={HASH}&enable=false".encode()),
+        ("setDownloadPath", f"id={HASH}&path=".encode()),
+        ("setDownloadPath", f"id={HASH}&path=".encode()),
+    ]
+
+
+def test_unsafe_paths_and_mismatched_manifest_blocked(tmp_path):
+    job = {"root": str(tmp_path), "transfer_id": "c" * 32}
+    for name in ("../a", "C:/bad", "/tmp/a", "x\\y", "a/../b"):
+        with pytest.raises(TransferError):
+            cloud_jobs.local_path(job, name)
+    with pytest.raises(TransferError):
+        acceleration.match([{"name": "Show/a", "size": 3}], {"Show/a": (4, tmp_path)})
+    with pytest.raises(TransferError):
+        next(openlist.stream("https://not115.invalid/a", 0, 3))
+
+
+def test_direct_pauses_retries_and_preserves_wrong_folder(setup):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    lib.control_download(c["id"], "pause")
+    assert step(lib, tid)["phase"] == "queued"
+    assert not calls
+    lib.control_download(c["id"], "resume")
+    task.update(state=1)
+    job = step(lib, tid)
+    assert job["remote_id"] == "remote-1"
+    name = task["name"]
+    task.update(name=f"download {MAGNET} to (/other)")
+    assert step(lib, tid)["phase"] == "failed"
+    assert all("fs/get" not in u for u, _ in calls)
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    task.update(state=2, name=name)
+    assert step(lib, tid)["phase"] == "review"
+    assert not poll(lib, c)["issues"]
+    lib.control_download(c["id"], "delete")
+    assert not cloud_jobs.job_for(lib.folder, tid)
+
+
+def test_download_range_restarts_without_leaking_tokens(monkeypatch):
+    seen = []
+
+    class Response:
+        is_redirect = False
+        status_code = 206
+        headers = {"Content-Range": "bytes 2-4/5"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def iter_content(self, size):
+            yield b"cde" if self.status_code == 206 else b"abcde"
+
+    def get(self, url, **kwargs):
+        seen.append((url, kwargs))
+        return Response()
+
+    monkeypatch.setattr(openlist.requests.Session, "get", get)
+    url = "http://cdnfhnfile.115cdn.net/test"
+    assert list(openlist.stream(url, 2, 5)) == [b"cde"]
+    assert seen[0][0].startswith("https://")
+    assert seen[0][1]["headers"]["Range"] == "bytes=2-"
+    assert "Authorization" not in seen[0][1]["headers"]
+    base = CONFIG["url"]
+    assert list(openlist.stream(base + "/p/file?sign=abc", 2, 5, base=base)) == [b"cde"]
+    assert "Authorization" not in seen[-1][1]["headers"]
+    for bad in (base + "/api/fs/get", "http://other:5244/p/file", base + "/p/%2e%2e/secret"):
+        with pytest.raises(TransferError):
+            list(openlist.stream(bad, 2, 5, base=base))
+    Response.headers = {"Content-Range": "bytes 3-4/5"}
+    with pytest.raises(TransferError):
+        list(openlist.stream(url, 2, 5))
+    Response.status_code = 200
+    assert list(openlist.stream(url, 2, 5)) == [None, b"abcde"]
+
+
+def test_openlist_failure_and_cloud_error_do_not_leak_details(setup, monkeypatch):
+    lib, c, task, _ = setup
+    task.update(state=7, error="private-access")
+    job = step(lib, direct(lib, c))
+    assert job["phase"] == "failed" and "配额" in job["message"]
+    assert "private-access" not in job["message"]
+    monkeypatch.setattr(
+        openlist, "_request", lambda *a, **kw: {"code": 403, "message": "private-access"}
+    )
+    with pytest.raises(TransferError, match="权限") as error:
+        openlist.Client(CONFIG).test()
+    assert "private-access" not in str(error.value)
+
+
+def test_lost_response_recovered_by_exact_task_and_path(setup, monkeypatch):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    request = openlist._request
+
+    def lost(url, method, **kwargs):
+        if url.endswith("/done"):
+            return ok([{**task, "id": "other", "name": f"download {MAGNET} to (/somewhere)"}, task])
+        result = request(url, method, **kwargs)
+        if url.endswith("add_offline_download"):
+            openlist.retry()
+        return result
+
+    monkeypatch.setattr(openlist, "_request", lost)
+    assert step(lib, tid)["phase"] == "cloud"
+    job = step(lib, tid)
+    assert job["phase"] == "review" and job["remote_id"] == "remote-1"
+    assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
+
+
+def test_directory_pagination_and_missing_integrity(monkeypatch):
+    client = openlist.Client(CONFIG)
+    pages = []
+
+    def listing(route, *, json):
+        pages.append(json)
+        page = json["page"]
+        return {
+            "provider": "115 Cloud",
+            "total": 2,
+            "content": [
+                {
+                    "name": f"ep{page}.mkv",
+                    "size": 123,
+                    "is_dir": False,
+                    "hashinfo": '{"SHA-1":"' + HASH + '"}',
+                }
+            ],
+        }
+
+    monkeypatch.setattr(client, "_call", listing)
+    manifest = client.manifest("/115/x", {"total_bytes": 246})
+    assert [f["name"] for f in manifest] == ["ep1.mkv", "ep2.mkv"]
+    assert [q["refresh"] for q in pages] == [True, False]
+    with pytest.raises(TransferError, match="大小"):
+        client.manifest("/115/x", {"total_bytes": 123})
+    for invalid in ("../escape", "ep.mkv"):
+        monkeypatch.setattr(
+            client,
+            "entries",
+            lambda path, name=invalid: [{"name": name, "size": 1, "is_dir": False}],
+        )
+        with pytest.raises(TransferError):
+            client.manifest("/115/x", {})
+
+
+def test_retry_reuses_completed_task_and_does_not_resubmit(setup):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    assert step(lib, tid)["phase"] == "review"
+    cloud_jobs.update(lib.folder, tid, phase="failed")
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
+    openlist.disconnect(lib.folder)
+    poll(lib, c)
+    assert step(lib, tid)["phase"] == "failed"
+
+
+def test_http_openlist_subpath_and_proxy_only_authenticate_api():
+    requests = []
+    item = {"name": "Show/01.mkv", "size": 5, "sha1": HASH}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers, body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    ok(
+                        {
+                            "provider": "115 Cloud",
+                            "is_dir": False,
+                            "size": 5,
+                            "hash_info": {"sha1": HASH},
+                            "raw_url": "/ol/p/movie?sign=temporary",
+                        }
+                    )
+                ).encode()
+            )
+
+        def do_GET(self):
+            requests.append((self.path, self.headers, None))
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 2-4/5")
+            self.end_headers()
+            self.wfile.write(b"cde")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}/ol"
+            client = openlist.Client({**CONFIG, "url": base})
+            url = client.download_url("/115/番剧", item)
+            assert b"".join(openlist.stream(url, 2, 5, base=base)) == b"cde"
+        finally:
+            server.shutdown()
+            thread.join()
+    api, download = requests
+    assert api[0] == "/ol/api/fs/get" and api[2] == {"path": "/115/番剧/Show/01.mkv"}
+    assert api[1]["Authorization"] == CONFIG["token"]
+    assert download[0] == "/ol/p/movie?sign=temporary" and download[1]["Range"] == "bytes=2-"
+    assert download[1]["User-Agent"] == api[1]["User-Agent"]
+    assert "Authorization" not in download[1]

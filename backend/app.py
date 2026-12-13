@@ -41,6 +41,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
+    from .transfers.cloud_worker import CloudWorker
 
     published_bind = os.environ.get("ANIMEBD_BIND")
     mode = mode or os.environ.get("ANIMEBD_MODE", "demo")
@@ -58,6 +59,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     library.rss_poller = rss_poller
     upgrade_scanner = upgrade.UpgradeScanner(library)
     bangumi_worker = bangumi.BangumiWorker(library)
+    cloud_worker = CloudWorker(library)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -67,9 +69,12 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             rss_poller.start()
             upgrade_scanner.start()
             bangumi_worker.start()
+            if mode == "live":
+                cloud_worker.start()
         try:
             yield
         finally:
+            cloud_worker.close()
             bangumi_worker.close()
             upgrade_scanner.close()
             rss_poller.close()
@@ -96,6 +101,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.rss_poller = rss_poller
     app.state.upgrade_scanner = upgrade_scanner
     app.state.bangumi = bangumi_worker
+    app.state.cloud_worker = cloud_worker
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind

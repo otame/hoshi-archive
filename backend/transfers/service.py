@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
-from . import controls, demo, search, season_pack
+from . import cloud_jobs, controls, demo, search, season_pack
 from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
 from .store import db, dumps, load, public_transfer
@@ -124,6 +124,8 @@ def prepare(root, config, collection, body):
                 p.video_paths, collection, submitting=True, release=title
             )
     scope = source + ":" + hashlib.sha256(p.raw).hexdigest() if p.private else "public"
+    if body.get("downloader") == "115":
+        cloud_jobs.check(root, config, source, scope, p.hashes, role, body.get("public_confirmed") is True)
     return p, source, scope, title, recipe
 
 
@@ -179,14 +181,30 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
         known = None
     if known:
         return _replay(root, mode, request, known)
-    client = client_key(config)
+    if body.get("downloader", "qb") not in ("qb", "115"):
+        raise TransferError("INVALID_INPUT", "不支持的下载器")
+    direct = body.get("downloader") == "115"
+    client = cloud_jobs.DIRECT if direct else client_key(config)
     p, source, scope, title, recipe = prepared or prepare(
         root, config, request.context, body
     )
     options = _transfer_options(body, role, title)
+    if direct:
+        checked = cloud_jobs.check(root, config, source, scope, p.hashes, role,
+                                   body.get("public_confirmed") is True)
+        if options.retention_mode != "retire_on_publish":
+            raise TransferError("INVALID_INPUT", "保种任务请使用 qB")
     with db(root, mode) as conn:
         conn.execute("BEGIN IMMEDIATE")
         matches = _identity_matches(conn, client, p.hashes)
+        if mode == "live":
+            for h in p.hashes:
+                conflict = conn.execute(
+                    "SELECT 1 FROM identities WHERE hash=? AND client<>? AND (client=? OR ?=?)",
+                    (h, client, cloud_jobs.DIRECT, client, cloud_jobs.DIRECT),
+                ).fetchone()
+                if conflict:
+                    raise TransferError("DUPLICATE", "已存在同种子任务，请到原片单操作或选择 115 加速", 409)
         _require_one_scope(matches, scope)
         known = _find_intent(conn, request.cid, request.key)
         if known:
@@ -203,6 +221,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
             ident = _create_transfer(
                 conn, client, p, source, scope, title, recipe, options
             )
+            if direct:
+                cloud_jobs.create(conn, ident, "direct", checked)
         _link_transfer(conn, request, ident, client, p.hashes, options)
         row = conn.execute("SELECT * FROM transfers WHERE id=?", (ident,)).fetchone()
     return public_transfer(row)
@@ -237,8 +257,8 @@ def _request_signature(body):
         json.dumps(
             {
                 k: body[k]
-                for k in ("release_id", "origin_id", "magnet", "torrent_base64")
-                if k in body
+                for k in ("release_id", "origin_id", "magnet", "torrent_base64", "downloader")
+                if k in body and (k != "downloader" or body[k] != "qb")
             },
             sort_keys=True,
         )
@@ -589,8 +609,11 @@ def list_transfers(root, config, cid):
                       l.target_keys AS link_target_keys,
                       l.episode_offset AS link_episode_offset,
                       p.selection AS pack_selection,
-                      p.confirmed AS pack_confirmed
+                      p.confirmed AS pack_confirmed,
+                      j.kind AS cloud_kind, j.phase AS cloud_phase, j.message AS cloud_message,
+                      j.cloud_progress AS cloud_progress, j.done AS cloud_done, j.total AS cloud_total
                FROM links l JOIN transfers t ON t.id=l.transfer_id
+               LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
                LEFT JOIN season_pack_links p ON p.collection=l.collection AND p.transfer_id=t.id
                WHERE l.collection=? AND l.role IN ('pack', 'episode')
                ORDER BY t.rowid""",
@@ -1048,21 +1071,36 @@ def poll_assets(data_dir, config, collection):
                     )
                     issues.append(_issue("DEMO_FILES", msg, row["id"]))
         else:
-            try:
-                qb = QBittorrent(config)
-                torrents = qb.torrents()
-                for row in rows:
+            qb_rows = []
+            for row in rows:
+                if row["client"] == cloud_jobs.DIRECT:
                     try:
-                        files, issue = _poll_one(
-                            root, config, row, qb, torrents, collection
-                        )
+                        files, issue = cloud_jobs.direct_poll(root, config, row, collection)
                         assets.extend(files)
                         if issue:
                             issues.append(issue)
                     except TransferError as exc:
                         issues.append(_issue(exc.code, exc.message, row["id"]))
-            except TransferError as exc:
-                issues.append(_issue(exc.code, exc.message))
+                elif row["cloud_phase"] in cloud_jobs.LOCKED:
+                    _state(root, mode, row["id"], "checking", row["cloud_message"])
+                else:
+                    qb_rows.append(row)
+            if qb_rows:
+                try:
+                    qb = QBittorrent(config)
+                    torrents = qb.torrents()
+                    for row in qb_rows:
+                        try:
+                            files, issue = _poll_one(
+                                root, config, row, qb, torrents, collection
+                            )
+                            assets.extend(files)
+                            if issue:
+                                issues.append(issue)
+                        except TransferError as exc:
+                            issues.append(_issue(exc.code, exc.message, row["id"]))
+                except TransferError as exc:
+                    issues.append(_issue(exc.code, exc.message))
     transfers = [public_transfer(r) for r in list_transfers(root, config, cid)]
     # A shared remote torrent can cover one collection and be incomplete for another.
     notices = {
