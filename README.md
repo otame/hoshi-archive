@@ -5,15 +5,15 @@
 # 星轨片库 · Hoshi Archive
 
 **自托管的动画收藏与追番应用**<br>
-在海报墙上挑番，新番按 RSS 逐集追更，蓝光整季交给 qBittorrent，下完自动整理进 Plex。
+在海报墙上挑番，新番按 RSS 逐集追更，蓝光整季交给 qBittorrent 或 115 云下载，下完自动整理进 Plex。
 
 [![Offline regressions](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml/badge.svg)](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![Plex](https://img.shields.io/badge/Plex-ready-EBAF00?logo=plex&logoColor=black)
 
-[功能](#功能) · [截图](#截图) · [快速开始](#快速开始) · [接入媒体环境](#接入自己的媒体环境) · [新番追更](#新番追更) · [Bangumi 账号](#bangumi-账号) · [入库规则](#入库规则) · [常见问题](#常见问题) · [本地开发](#本地开发)
+[功能](#功能) · [截图](#截图) · [快速开始](#快速开始) · [接入媒体环境](#接入自己的媒体环境) · [115 云下载](#115-云下载与慢种补全) · [新番追更](#新番追更) · [Bangumi 账号](#bangumi-账号) · [入库规则](#入库规则) · [常见问题](#常见问题) · [本地开发](#本地开发)
 
 <img src="docs/screenshots/wall-dark.jpg" width="880" alt="首页（深色）">
 
@@ -30,19 +30,20 @@
 - **标题 Logo 与横幅**：从 TMDB / TheTVDB 刮削作品的标题艺术字（clear logo）和横幅背景，代替纯文字标题显示在首页、作品页和片单页。「设置 → 连接」可选中文、日文原版或英文优先，也可以关闭；单部作品可在详情页的「标题样式」里从候选中另选、粘贴图片地址、上传自己的图片，或改回文字。
 - **搜索**：按作品名、别名或条目 ID 搜索，使用 TMDB 或 TVDB 作为元数据来源。
 - **新番追更**：订阅 Mikan 蜜柑、AniBT、AnimeGarden 或自定义 RSS，每出一集就自动下载、校验并入库。「订阅」页按放送日排出本周追更，并列出最近 7 天到货的集数和需要你确认的订阅。详见[新番追更](#新番追更)。
-- **整季下载**：选季、选片源站点（Nyaa、动漫花园，以及通过 Prowlarr 接入的 U2），选中 BDRip 后一键交给 qBittorrent。单集、错季和缺集的发行包会被拦下来。下载的 BD 入库时会先清掉库里同一集的旧版本，详见常见问题「追番下载的 WEB 版怎样换成 BD？」；打开[自动洗版](#自动洗版)后还能自动把 WEB 换成 BD、把 BD 换成指定压制组。
+- **整季下载**：选季、选片源站点（Nyaa、动漫花园，以及通过 Prowlarr 接入的 U2），选中 BDRip 后一键交给 qBittorrent。单集、错季和缺集的发行包会被拦下来。BD 合集可以一次勾选几季和特别篇，见 [BD 多季合集与特别篇](#bd-多季合集与特别篇)。下载的 BD 入库时会先清掉库里同一集的旧版本，详见常见问题「追番下载的 WEB 版怎样换成 BD？」；打开[自动洗版](#自动洗版)后还能自动把 WEB 换成 BD、把 BD 换成指定压制组。
+- **115 云下载**：可选通过 OpenList 把公开整包交给 115 云下载，下完回传到本地，校验后照常入库；qB 下得慢的公开种子也能让 115 补全剩下的部分，详见 [115 云下载与慢种补全](#115-云下载与慢种补全)。
 - **自动入库**：按 Plex 习惯的 `S01`、`S00`、`Other` 目录整理正片、字幕和视频特典。下载包里自带的 ZIP、7z、RAR 字幕包（含 RAR 分卷）会自动解开，按集改名。匹配到外挂音轨时，无损封装成 MKV。
 - **字幕**：在线搜索 VCB 论坛和喵萌奶茶屋，或上传 ZIP、7z、RAR 字幕包和单份字幕。确认前可预览整季匹配结果，优先匹配简体中文对白。
 - **入库后清理**：核对成品后，自动停种、移除任务、删除下载源，字体单独归档。只要有一项核对不过，就整包保留。
 - **片源标签**：已入库的作品在海报左下角标出 `BD`、`WEB` 或 `BD/WEB`，依据本应用的入库记录和 Plex 中的文件。海报墙可以按「入库片源」和 Plex 下载状态筛选，「片库」页也能按片源筛选。
-- **为自托管而做**：顶部五个标签（首页、订阅、片库、日志、设置），登录与会话管理、内网 HTTPS 证书工具、健康检查、非 root 运行，界面支持浅色和深色。
+- **为自托管而做**：顶部五个标签（首页、订阅、片库、日志、设置），登录与会话管理、内网 HTTPS 证书工具、健康检查、非 root 运行。界面有深色和晨雾蓝浅色两套配色，默认跟随系统，也可以在右上角「⋯」菜单里固定一种。
 
 ## 截图
 
-|                              浅色                               |                             深色 · 筛选                             |
+|                        首页片架 · 浅色                         |                          海报墙筛选 · 深色                          |
 | :-----------------------------------------------------------: | :-------------------------------------------------------------: |
-|   <img src="docs/screenshots/wall-light.jpg" alt="片架与海报墙（浅色）">   |  <img src="docs/screenshots/filters-dark.jpg" alt="筛选浮层（深色）">   |
-|                            **订阅**                             |                          **片库**                          |
+|   <img src="docs/screenshots/wall-light.jpg" alt="首页片架与海报墙（浅色）">   |  <img src="docs/screenshots/filters-dark.jpg" alt="海报墙筛选浮层（深色）">   |
+|                         **订阅 · 浅色**                          |                        **片库 · 深色**                        |
 | <img src="docs/screenshots/tracking-light.jpg" alt="订阅页（浅色）"> | <img src="docs/screenshots/collections-dark.jpg" alt="片库页（深色）"> |
 
 > 截图来自测试用的虚构条目库（`ANIMEBD_DEMO_PACK=fixtures`），海报、评分和发布记录都是虚构的。图中的 Plex 是一台本地模拟的服务器。
@@ -61,7 +62,7 @@ docker compose up --build -d
 > [!TIP]
 > 克隆前没装 git-lfs 的话，仓库里只有指针文件，镜像构建会直接报错。装好后在仓库目录运行 `git lfs pull` 再构建即可。
 >
-> 仓库每推送一个 `v*` 标签，都会自动往 GHCR 发布 amd64 和 arm64 双架构镜像。想跳过本地构建，可以把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（或固定版本，如 `:0.2.0`），然后 `docker compose pull && docker compose up -d`。
+> 仓库每推送一个 `v*` 标签，都会自动往 GHCR 发布 amd64 和 arm64 双架构镜像。想跳过本地构建，可以把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（或固定版本，如 `:0.6.1`），然后 `docker compose pull && docker compose up -d`。
 >
 > 不想用 Docker 的话，同一个标签的 GitHub Release 里还附带群晖原生套件（`.spk`，DSM 7.2 及以上、x86_64），说明见 [`packaging/synology`](packaging/synology/README.md)。
 
@@ -74,8 +75,8 @@ docker compose up --build -d
 
 试一遍完整流程：
 
-1. 在首页搜索「星轨档案」，按海报和年份选中 2023 年的剧集。
-2. 选第一季和片源站点，点「搜索片源」。
+1. 在首页右上角搜索「小魔女学园」，结果里有 2013、2015 年的两部电影和 2017 年的剧集，点剧集的「查看片源」。
+2. 「下载季」选第 1 季，选「BD 整季」，勾选片源站点后点「搜索片源」。
 3. 选中 BDRip，点「确认下载」。
 4. 在「片库」找到这部作品，点进去查看下载、字幕和入库进度。在「日志」查看处理记录。
 
