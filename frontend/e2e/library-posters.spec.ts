@@ -270,6 +270,80 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
   }
 });
 
+test("番剧、剧场版、特别篇可以分开看，选过的类型下次还在", async ({ page }) => {
+  const film = order("film", "一部剧场版", {
+    library_root: "/movies",
+    work: { provider: "tmdb", kind: "movie", source_id: "film", title: "一部剧场版", year: "2026" },
+    targets: [{ key: "movie", season: null, episode: null, title: "一部剧场版" }],
+    readiness: readiness(true, "watched"),
+  });
+  const items = [
+    film,
+    // 同一部剧：正片两季，另有一张只收特别篇（OVA 在元数据库里多半记在这里）的片单。
+    season("sp", 0, { readiness: readiness(true, "unwatched") }),
+    season("s2", 2, { source_tier: "web", readiness: readiness(true, "watching") }),
+    season("s1", 1, { readiness: readiness(true, "watched") }),
+    order("other", "只有一季的剧", { readiness: readiness(true, "unwatched") }),
+  ];
+  await page.route("**/api/collections", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: { items } });
+  });
+  await page.goto("/#/collections");
+  const kinds = page.getByRole("group", { name: "按类型筛选" });
+  // 海报墙里数的是作品：三部作品，其中那部剧在番剧和特别篇里各算一次。
+  await expect(kinds.getByRole("button")).toHaveText([
+    "全部3",
+    "番剧2",
+    "剧场版1",
+    "特别篇 · OVA1",
+  ]);
+  await expect(page.locator(".lib-card")).toHaveCount(3);
+
+  await kinds.getByRole("button", { name: /剧场版/ }).click();
+  await expect(page.locator(".lib-card")).toHaveCount(1);
+  await expect(page.getByRole("link", { name: /一部剧场版/ })).toBeVisible();
+  // 其余几排按钮上的数字跟着只数剧场版。
+  await expect(
+    page.getByRole("group", { name: "按片源筛选" }).getByRole("button", { name: /WEB 源/ }),
+  ).toHaveText("WEB 源0");
+
+  // 只看番剧时，那部剧的海报只代表正片两季；特别篇那张片单单独在「特别篇 · OVA」里。
+  await kinds.getByRole("button", { name: /番剧/ }).click();
+  await expect(page.locator(".lib-card")).toHaveCount(2);
+  await expect(
+    page.getByRole("link", { name: /分了三季的剧/ }).locator(".lib-facts"),
+  ).toHaveText("2026 · 2 季 · 24 集");
+  await kinds.getByRole("button", { name: /特别篇/ }).click();
+  await expect(page.locator(".lib-card")).toHaveCount(1);
+  await expect(page.locator(".lib-card .lib-facts")).toHaveText("2026 · 特别篇 · 12 集");
+
+  // 选过的类型记在浏览器里；列表里一张片单一行，数字也跟着按片单数。
+  await page.reload();
+  await expect(kinds.getByRole("button", { name: /特别篇/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await kinds.getByRole("button", { name: /番剧/ }).click();
+  await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+  await expect(kinds.getByRole("button", { name: /番剧/ })).toHaveText("番剧3");
+  await expect(page.locator(".download-card")).toHaveCount(3);
+
+  // 筛到什么都没有时，「重置筛选」把类型也放开。
+  await page.getByRole("group", { name: "按片源筛选" }).getByRole("button", { name: /片源未知/ }).click();
+  await page.getByRole("button", { name: "重置筛选" }).click();
+  await expect(kinds.getByRole("button", { name: /全部/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".download-card")).toHaveCount(5);
+
+  // 记下的那一类已经没有片单（比如剧场版都删了）：当作全部，不会对着一面空墙。
+  await kinds.getByRole("button", { name: /剧场版/ }).click();
+  items.splice(0, 1);
+  await page.reload();
+  await expect(kinds.getByRole("button", { name: /全部/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(kinds.getByRole("button", { name: /剧场版/ })).toHaveCount(0);
+  await expect(page.locator(".download-card")).toHaveCount(4);
+});
+
 test("真实片单出现在海报墙上，点海报进片单；订阅页不再读整个片库", async ({ page, request }) => {
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { text_only: true } },
