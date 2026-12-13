@@ -73,11 +73,17 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
     await expect(panel.getByText("片库里已经有这一季")).toBeVisible();
     await expect(panel.getByRole("button", { name: "认领所选（0）" })).toBeDisabled();
 
-    const adopted = (await (await request.get("/api/collections")).json()).items.find(
-      (item: { library_root: string; targets?: { season: number }[] }) =>
-        item.library_root === settings.tv_root && item.targets?.[0]?.season === 2,
-    );
-    expect(adopted.progress).toMatchObject({ published: 2, total: 2 });
+    const find = async () =>
+      (await (await request.get("/api/collections")).json()).items.find(
+        (item: { library_root: string; targets?: { season: number }[] }) =>
+          item.library_root === settings.tv_root && item.targets?.[0]?.season === 2,
+      );
+    // 认领只登记文件，片单的进度要等后台下一轮刷新才算出来：刚认领完的一瞬间还是 0 / 2，
+    // 机器忙的时候（CI 上）就会读到，所以等它算好再看。
+    await expect
+      .poll(async () => (await find())?.progress, { timeout: 15_000 })
+      .toMatchObject({ published: 2, total: 2 });
+    const adopted = await find();
     await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
     await expect(page.locator('a[href="#/collections/' + adopted.id + '"]').first()).toBeVisible();
     // 文件还是原来的两个，一个字节都没动。
