@@ -143,6 +143,133 @@ test("片库默认是海报墙：还没就绪的排在前面说明卡在哪，�
   await expect(page.locator(".lib-card")).toHaveCount(3);
 });
 
+// 同一部作品的一季：片单按季建，海报墙上合成一张海报。
+const season = (id: string, number: number, overrides: Record<string, unknown>) =>
+  order(id, "分了三季的剧", {
+    work: {
+      provider: "tmdb",
+      kind: "tv",
+      source_id: "series",
+      title: "分了三季的剧",
+      original_title: "分了三季的剧",
+      year: "2026",
+    },
+    targets: [{ key: `S0${number}E01`, season: number, episode: 1, title: "Ep 1" }],
+    ...overrides,
+  });
+
+test("同一部作品的几季在海报墙上是一张海报，列表里还是一季一行", async ({ page }) => {
+  const items = [
+    // 接口按建片单的先后给，新的在前：第三季还在下载，前两季已经就绪。
+    season("s3", 3, {
+      lifecycle: "collecting",
+      source_tier: "web",
+      report: { complete: false, issues: [] },
+      progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+      download_progress: {
+        count: 1,
+        known: 1,
+        finished: 0,
+        completed_bytes: 33,
+        total_bytes: 100,
+        fraction: 0.33,
+        statuses: ["downloading"],
+      },
+      readiness: readiness(false, null, "downloading"),
+    }),
+    order("other", "只有一季的剧", { readiness: readiness(true, "unwatched") }),
+    season("s2", 2, { readiness: readiness(true, "watching") }),
+    season("s1", 1, { readiness: readiness(true, "watched") }),
+  ];
+  await page.route("**/api/collections", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({ json: { items } });
+  });
+  await page.goto("/#/collections");
+  // 四张片单，两部作品，两张海报。
+  await expect(page.getByText("2 部作品", { exact: true })).toBeVisible();
+  await expect(page.locator(".lib-card")).toHaveCount(2);
+
+  // 有一季没就绪，这部作品就排在「还没就绪」里；海报说的是那一季，点进去也是那一季。
+  const pending = page.getByRole("region", { name: "还没就绪" });
+  const series = pending.getByRole("link", { name: /分了三季的剧/ });
+  await expect(series).toHaveAttribute("href", "#/collections/s3");
+  await expect(series.locator(".lib-flag")).toHaveText("S3 · 下载中33%");
+  await expect(series).toHaveAccessibleName(/第 3 季 下载中 33%/);
+  await expect(series.locator(".lib-facts")).toHaveText("2026 · 3 季 · 36 集");
+  await expect(series.locator(".lib-tier")).toHaveText("BD/WEB");
+  await expect(series.locator(".lib-watch")).toHaveText("已看 17 集");
+  await expect(series.locator(".ready-badge")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
+
+  // 筛选之后只算筛出来的那几季：看完的只有第一季，按钮上数的是作品。
+  const watch = page.getByRole("group", { name: "按观看进度筛选" });
+  await expect(watch.getByRole("button", { name: /^全部/ })).toHaveText("全部2");
+  await watch.getByRole("button", { name: /^已看完/ }).click();
+  const seen = page.getByRole("link", { name: /分了三季的剧/ });
+  await expect(seen).toHaveAttribute("href", "#/collections/s1");
+  await expect(seen.locator(".lib-facts")).toHaveText("2026 · 12 集");
+  await expect(seen.locator(".lib-flag")).toHaveCount(0);
+  await expect(seen.locator(".ready-badge.is-plex")).toBeVisible();
+  await watch.getByRole("button", { name: /^全部/ }).click();
+
+  // 多选：点一张海报，这部作品里能清理的片单一起选上。
+  await page.getByRole("button", { name: "多选", exact: true }).click();
+  await page.locator(".lib-card", { hasText: "分了三季的剧" }).click();
+  await expect(page.getByLabel("选择《分了三季的剧》")).toBeChecked();
+  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 2 个片单");
+  await page.locator(".lib-card", { hasText: "分了三季的剧" }).click();
+  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 0 个片单");
+  await page.getByRole("button", { name: "退出多选" }).click();
+
+  // 列表里还是一张片单一行，每行说清是哪一季；筛选按钮改数片单。
+  await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+  await expect(page.locator(".download-card")).toHaveCount(4);
+  await expect(watch.getByRole("button", { name: /^全部/ })).toHaveText("全部4");
+  await expect(page.locator(".download-card", { hasText: "第 3 季 · 12 集" })).toHaveCount(1);
+  await expect(page.locator(".download-card", { hasText: "只有一季的剧" })).toContainText("2026 · 12 集 · TMDB");
+});
+
+test("片单页顶上可以在同一部作品的几季之间切换", async ({ page, request }) => {
+  const create = async (picked: string[]) =>
+    (
+      await (
+        await request.post("/api/collections", {
+          data: { work_ref: work, keys: picked, policy: { text_only: true } },
+        })
+      ).json()
+    ).id as string;
+  const first = await create(keys);
+  const second = await create(["S02E01", "S02E02"]);
+  try {
+    await page.goto("/#/collections");
+    // 两季一张海报；都在等选片源，先说第一季。
+    await expect(page.locator(".lib-card")).toHaveCount(1);
+    const card = page.locator("a.lib-card");
+    await expect(card).toHaveAttribute("href", "#/collections/" + first);
+    await expect(card.locator(".lib-flag")).toHaveText("S1 · 等待选择片源");
+    await expect(card.locator(".lib-facts")).toContainText("2 季 · 14 集");
+    await card.click();
+
+    const seasons = page.getByRole("navigation", { name: "这部作品的片单" });
+    await expect(seasons.getByRole("link")).toHaveText(["第 1 季", "第 2 季"]);
+    await expect(seasons.getByRole("link", { name: "第 1 季" })).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".hero-facts")).toContainText("第 1 季 · 12 集");
+
+    await seasons.getByRole("link", { name: "第 2 季" }).click();
+    await expect(page).toHaveURL(new RegExp("#/collections/" + second + "$"));
+    await expect(seasons.getByRole("link", { name: "第 2 季" })).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".hero-facts")).toContainText("第 2 季 · 2 集");
+
+    // 删掉一季，剩下的那张片单就没有可切换的了。
+    expect((await request.delete("/api/collections/" + first)).ok()).toBe(true);
+    await expect(seasons).toHaveCount(0);
+  } finally {
+    await request.delete("/api/collections/" + first);
+    expect((await request.delete("/api/collections/" + second)).ok()).toBe(true);
+  }
+});
+
 test("真实片单出现在海报墙上，点海报进片单；订阅页不再读整个片库", async ({ page, request }) => {
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { text_only: true } },

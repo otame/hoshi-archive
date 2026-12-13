@@ -1817,6 +1817,11 @@ export interface components {
             progress: components["schemas"]["Progress"];
             readiness: components["schemas"]["Readiness"];
             report: components["schemas"]["CollectionReport"];
+            /**
+             * Siblings
+             * @description 同一部作品的全部片单（含这一张），按季排好；只有这一张时为空
+             */
+            siblings: components["schemas"]["CollectionSibling"][];
             /** Source Tier */
             source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
             /**
@@ -1874,6 +1879,36 @@ export interface components {
              * @description 下载到的全部正片视频，批量重排时从中选
              */
             videos?: components["schemas"]["ReportVideo"][] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * CollectionSibling
+         * @description 同一部作品的一张片单：收的是哪几季。
+         */
+        CollectionSibling: {
+            /**
+             * First Episode
+             * @description 只收一季时，这一季里最早的一集
+             */
+            first_episode?: number | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @description archive 收藏，tracking 追番
+             */
+            kind: string;
+            /**
+             * Last Episode
+             * @description 只收一季时，这一季里最晚的一集
+             */
+            last_episode?: number | null;
+            /**
+             * Seasons
+             * @description 收的是哪几季，0 是特别篇；电影为空
+             */
+            seasons: number[];
         } & {
             [key: string]: unknown;
         };

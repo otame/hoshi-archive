@@ -486,9 +486,22 @@ class HistoryEntry(Shape):
     message: str
 
 
+class CollectionSibling(Shape):
+    """同一部作品的一张片单：收的是哪几季。"""
+
+    id: str
+    kind: str = Field(description="archive 收藏，tracking 追番")
+    seasons: list[int] = Field(description="收的是哪几季，0 是特别篇；电影为空")
+    first_episode: int | None = Field(None, description="只收一季时，这一季里最早的一集")
+    last_episode: int | None = Field(None, description="只收一季时，这一季里最晚的一集")
+
+
 class CollectionDetail(_CollectionBase):
     subscription: Subscription | None = None
     upgrade_watch: UpgradeWatch
+    siblings: list[CollectionSibling] = Field(
+        description="同一部作品的全部片单（含这一张），按季排好；只有这一张时为空"
+    )
     history: list[HistoryEntry] = Field(description="最近 50 条片单记录，新的在前")
 
 

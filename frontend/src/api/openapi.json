@@ -1077,6 +1077,14 @@
           "report": {
             "$ref": "#/components/schemas/CollectionReport"
           },
+          "siblings": {
+            "description": "同一部作品的全部片单（含这一张），按季排好；只有这一张时为空",
+            "items": {
+              "$ref": "#/components/schemas/CollectionSibling"
+            },
+            "title": "Siblings",
+            "type": "array"
+          },
           "source_tier": {
             "anyOf": [
               {
@@ -1152,6 +1160,7 @@
           "download_progress",
           "readiness",
           "upgrade_watch",
+          "siblings",
           "history"
         ],
         "title": "CollectionDetail",
@@ -1348,6 +1357,60 @@
           }
         },
         "title": "CollectionReport",
+        "type": "object"
+      },
+      "CollectionSibling": {
+        "additionalProperties": true,
+        "description": "同一部作品的一张片单：收的是哪几季。",
+        "properties": {
+          "first_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只收一季时，这一季里最早的一集",
+            "title": "First Episode"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "archive 收藏，tracking 追番",
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只收一季时，这一季里最晚的一集",
+            "title": "Last Episode"
+          },
+          "seasons": {
+            "description": "收的是哪几季，0 是特别篇；电影为空",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Seasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "seasons"
+        ],
+        "title": "CollectionSibling",
         "type": "object"
       },
       "CollectionSubscription": {

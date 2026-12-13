@@ -160,6 +160,36 @@
   gap: 8px;
 }
 
+/* ---- 片单页的季切换 ----
+   同一部作品有几张片单时，横幅下面的一排分段：样子和筛选用的分段控件一样，只是每一段是个链接。 */
+.season-switch {
+  margin-bottom: 18px;
+}
+.season-switch a {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--body);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: 999px;
+  transition:
+    background-color 0.25s var(--ease-out),
+    color 0.2s;
+}
+.season-switch a:hover:not(.chosen) {
+  color: var(--ink);
+  background: light-dark(var(--hover), rgba(120, 120, 128, 0.14));
+}
+.season-switch a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* ---- 下载单详情 ---- */
 .collection-hero {
   display: grid;
