@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import HTTPException
 
-from ..transfers import controls
+from ..transfers import cloud_jobs, controls
 from ..transfers.client import QBittorrent, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
@@ -162,6 +162,16 @@ def _job(library, config, qb, c, row, roots):
             if p.is_file() and not p.is_symlink()
         }
         return {"base": base, "pack": pack, "records": records, "kept": [], "hash": ""}
+    if row.get("cloud_phase") in cloud_jobs.LOCKED:
+        raise Skip("正在交接文件或等待 qB 校验")
+    if row["client"] == cloud_jobs.DIRECT:
+        if row["cloud_phase"] != "ready":
+            raise Skip("115 回传尚未完成")
+        pack, files = cloud_jobs.direct_files(cloud_jobs.job_for(folder, tid), config)
+        _check_library(pack, roots)
+        records = {str(pack / f["name"]): stamp(pack / f["name"]) for f in files}
+        return {"base": Path(config["download_root"]).resolve(), "pack": pack,
+                "records": records, "kept": [], "hash": ""}
     if row["client"] != client_key(config):
         raise Skip("此任务属于另一个下载器连接，请恢复原连接后再清理")
     client, torrents = qb.load()

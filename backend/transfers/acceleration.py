@@ -1,0 +1,258 @@
+"""File-level qB supplementation. No writes until the torrent has actually stopped."""
+
+import os
+import time
+from pathlib import Path, PurePosixPath
+
+from . import controls
+from .client import QBittorrent, map_path, pure_path
+from .cloud_jobs import local_path, stamp, update
+from .openlist import fail
+from .store import db, dumps, load
+from .torrents import TransferError
+
+MOVING = "qB 正在把已下载的部分移出未完成目录，完成后自动继续"
+
+
+def _remote(qb, row):
+    torrents = qb.torrents()
+    task = controls.owned_remote(row, torrents)
+    if (
+        not task
+        or task.get("private", task.get("isPrivate")) is not False
+        or task["hash"] != row["remote_hash"]
+    ):
+        fail("只能加速片库管理且 qB 已确认公开的种子")
+    return task, torrents
+
+
+def _separate(task):
+    return bool(task.get("download_path")) and task["download_path"] != task["save_path"]
+
+
+def _eligible(root, cfg, row, stopped):
+    from .service import _exclusive, client_key
+
+    tid = row["id"]
+    with db(root, "live") as con:
+        held = con.execute(
+            "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (tid,)
+        ).fetchone()
+        if held or not _exclusive(con, tid):
+            fail("请先完成整季核对，多个片单共用的任务暂不支持加速")
+    if row["client"] != client_key(cfg) or row["scope"] != "public":
+        fail("请核对下载器和种子来源")
+    qb = QBittorrent(cfg)
+    task, torrents = _remote(qb, row)
+    if task["state"] == "moving":
+        raise TransferError("CLOUD_WAIT", MOVING, 503)
+    allowed = ("stoppedDL", "pausedDL") if stopped else ("downloading", "stalledDL", "forcedDL")
+    if task["state"] not in allowed or task["progress"] >= 1:
+        fail("qB 未在下载或已完成，已停止加速")
+    return qb, task, torrents
+
+
+def release(root, cfg, row):
+    """Before a boost, move a torrent out of qB's separate incomplete folder.
+
+    After the forced recheck qB would move completed files out of that folder, and the
+    handover could no longer be verified or rolled back. Returns True if a move started."""
+    qb, task, _ = _eligible(root, cfg, row, False)
+    if not _separate(task):
+        return False
+    qb.release_download_path(task["hash"], automatic=bool(task.get("auto_tmm")))
+    return True
+
+
+def inspect(root, cfg, row, *, stopped=False):
+    qb, task, torrents = _eligible(root, cfg, row, stopped)
+    if _separate(task):
+        fail("qB 任务仍在独立的未完成目录，可点「重试 115」再次移出")
+    if not pure_path(task["content_path"]).is_relative_to(pure_path(task["save_path"])):
+        # qB has not finished moving the files into the save path yet.
+        raise TransferError("CLOUD_RETRY", MOVING, 503)
+    base = Path(cfg["download_root"]).resolve()
+    content = map_path(task["content_path"], cfg, lexical=True)
+    if (
+        not content.is_relative_to(base)
+        or content == base
+        or content.resolve() != content
+        or content.is_relative_to(base / ".hoshi115")
+    ):
+        fail("qB 下载包超出本地下载目录")
+    for other in torrents:
+        if other["hash"] == task["hash"]:
+            continue
+        location = other.get("content_path") or other.get("save_path")
+        if not location:
+            fail("无法排除其他 qB 任务占用同一目录")
+        remote = pure_path(location)
+        own = pure_path(task["content_path"])
+        if remote.is_relative_to(own) or own.is_relative_to(remote):
+            fail("其他 qB 任务也在使用同一目录")
+        try:
+            local = map_path(remote, cfg)
+        except TransferError as exc:
+            if exc.code != "PATH_UNMAPPED":
+                raise
+        else:
+            if local.is_relative_to(content) or content.is_relative_to(local):
+                fail("其他 qB 任务映射到相同本地目录")
+    files = qb.files(task["hash"])
+    selected, seen = {}, set()
+    for item in files:
+        name = item["name"].replace("\\", "/")
+        rel = PurePosixPath(name)
+        if (
+            not rel.parts
+            or rel.is_absolute()
+            or ".." in rel.parts
+            or ":" in name
+            or str(rel) != name
+            or name.casefold() in seen
+        ):
+            fail("qB 文件名或路径无效")
+        seen.add(name.casefold())
+        if item.get("priority", 1) and item["progress"] < 1:
+            raw = pure_path(task["save_path"]).joinpath(*rel.parts)
+            path = map_path(raw, cfg, lexical=True)
+            if (
+                not path.is_relative_to(content)
+                or path.resolve() != path
+                or path.is_symlink()
+                or path.is_relative_to(base / ".hoshi115")
+            ):
+                fail("qB 文件路径超出任务目录")
+            if Path(str(path) + ".!qB").exists():
+                fail("检测到 .!qB 临时文件，请关闭 qB 的未完成文件后缀后重试")
+            if path.exists() and (
+                not path.is_file()
+                or path.stat().st_size > item["size"]
+                or path.stat().st_nlink != 1
+            ):
+                fail("目标文件可能由其他任务使用，已保留原文件")
+            selected[name] = (item["size"], path)
+    if not selected:
+        fail("没有待补全的文件")
+    return qb, selected
+
+
+def match(files, selected):
+    # Allow only one uniform top-directory difference. Never match by basename alone.
+    for trim_cloud, trim_qb in ((False, False), (True, True), (True, False), (False, True)):
+
+        def key(name, trim):
+            return name.partition("/")[2] if trim else name
+
+        src = {key(f["name"], trim_cloud): f for f in files}
+        if len(src) != len(files):
+            continue
+        wanted = []
+        for name, (size, _) in selected.items():
+            relative = key(name, trim_qb)
+            f = src.get(relative)
+            if not relative or not f or f["size"] != size:
+                break
+            wanted.append({**f, "target": name})
+        if len(wanted) == len(selected) and len({f["name"] for f in wanted}) == len(wanted):
+            return wanted
+    fail("115 与 qB 的相对路径或文件大小不一致，原任务继续下载")
+
+
+def install(root, cfg, row, job, files):
+    qb, _ = inspect(root, cfg, row)
+    tid, h = row["id"], row["remote_hash"]
+    update(root, tid, phase="installing", message="正在暂停 qB 并核对文件")
+    qb.control("stop", h)
+    for _ in range(20):
+        if _remote(qb, row)[0]["state"].startswith(("stopped", "paused")):
+            break
+        time.sleep(0.25)
+    _, selected = inspect(root, cfg, row, stopped=True)
+    staged = {f["target"]: f for f in files}
+    journal = []
+    for i, (name, (size, path)) in enumerate(selected.items()):
+        f = staged.get(name)
+        src = local_path(job, "files/" + name)
+        backup = local_path(job, f"backup/{i}")
+        if not f or f["size"] != size or stamp(src) != f["stamp"] or backup.exists():
+            fail("交接前文件清单发生变化，已停止写入")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent.stat().st_dev != src.stat().st_dev:
+            fail("暂存和 qB 文件需要在同一卷")
+        journal.append(
+            {
+                "name": name,
+                "path": str(path),
+                "before": stamp(path) if path.exists() else None,
+                "after": f["stamp"],
+            }
+        )
+    update(root, tid, journal=dumps(journal))
+    for i, rec in enumerate(journal):
+        path = Path(rec["path"])
+        if rec["before"]:
+            backup = local_path(job, f"backup/{i}")
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if stamp(path) != rec["before"]:
+                fail("qB 文件发生变化")
+            os.replace(path, backup)
+        if path.exists() or path.is_symlink():
+            fail("目标文件已被其他程序写入")
+        os.replace(local_path(job, "files/" + rec["name"]), path)
+    qb.control("recheck", h)
+    update(root, tid, phase="checking", message="等待 qB 分块校验", due=time.time() + 5)
+
+
+def finish(root, cfg, row, job):
+    from .service import client_key
+
+    if row["client"] != client_key(cfg):
+        fail("请先恢复原 qB 连接")
+    qb = QBittorrent(cfg)
+    task, _ = _remote(qb, row)
+    tid, h = row["id"], task["hash"]
+    if task["state"].startswith("checking") or task["state"] == "moving":
+        update(root, tid, due=time.time() + 5)
+        return
+    journal = load(job["journal"])
+    if (
+        job["phase"] == "checking"
+        and task["progress"] >= 1
+        and task["state"] not in ("error", "unknown", "missingFiles")
+    ):
+        for rec in journal:
+            path = Path(rec["path"])
+            if path.resolve() != path or not path.is_file() or stamp(path) != rec["after"]:
+                fail("qB 校验后文件位置或内容已变化，保留原备份等待核对")
+        for i, rec in enumerate(journal):
+            backup = local_path(job, f"backup/{i}")
+            if rec["before"] and backup.exists() and stamp(backup) == rec["before"]:
+                backup.unlink()
+        update(root, tid, phase="ready", message="补全完成，qB 校验通过", journal="[]")
+        return
+    if job["phase"] == "restoring" or not journal:
+        if task["state"].startswith(("stopped", "paused")) and task["progress"] < 1:
+            qb.control("start", h)
+        update(root, tid, phase="failed", journal="[]", message="补全未成功，已保留原 qB 任务")
+        return
+    if not task["state"].startswith(("stopped", "paused")):
+        fail("qB 正在写入，保留备份等待任务停止")
+    for i, rec in enumerate(journal):
+        path = Path(rec["path"])
+        backup = local_path(job, f"backup/{i}")
+        if path.resolve() != path or not path.is_relative_to(Path(job["root"])):
+            fail("下载路径已变化，保留备份等待核对")
+        if path.exists() and stamp(path) == rec["after"]:
+            staged = local_path(job, "files/" + rec["name"])
+            if staged.exists():
+                fail("暂存目录出现同名文件，保留备份等待核对")
+            os.replace(path, staged)
+        if rec["before"] and backup.exists():
+            if path.exists() or stamp(backup) != rec["before"]:
+                fail("下载文件发生变化，保留备份等待核对")
+            os.replace(backup, path)
+        if rec["before"] and (not path.exists() or stamp(path) != rec["before"]):
+            fail("无法确认原文件已恢复，保留备份等待核对")
+    qb.control("recheck", h)
+    update(root, tid, phase="restoring", message="已恢复原文件，等待 qB 校验", due=time.time() + 5)

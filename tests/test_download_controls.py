@@ -96,6 +96,7 @@ def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
         total_bytes=4096,
         fraction=0.25,
         statuses=["downloading"],
+        accelerable=1,  # A public pack qB is downloading: 115 can boost it.
     )
     assert action(a, "pause").json()["state"] == "paused" and not qb.calls
     assert "共享" in get(a)["control_note"]

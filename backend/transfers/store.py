@@ -89,6 +89,22 @@ def _migrate_transfer_v8(conn):
     add_column_if_missing(conn, "transfers", "submitted", "REAL NOT NULL DEFAULT 0")
 
 
+def _migrate_transfer_v9(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS cloud_jobs(
+        transfer_id TEXT PRIMARY KEY, kind TEXT NOT NULL, account TEXT NOT NULL,
+        folder TEXT NOT NULL, root TEXT NOT NULL, btih TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'queued', message TEXT NOT NULL DEFAULT '',
+        cloud_progress REAL NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
+        total INTEGER NOT NULL DEFAULT 0, manifest TEXT NOT NULL DEFAULT '[]',
+        journal TEXT NOT NULL DEFAULT '[]', submitted REAL NOT NULL DEFAULT 0,
+        due REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0)""")
+
+
+def _migrate_transfer_v10(conn):
+    """OpenList task ID. account holds the id of the OpenList connection, not a 115 account."""
+    add_column_if_missing(conn, "cloud_jobs", "remote_id", "TEXT NOT NULL DEFAULT ''")
+
+
 def db(data_dir, mode="demo"):
     """下载库上的一次事务（见 backend.db.transaction）。"""
     folder = Path(data_dir)
@@ -101,6 +117,8 @@ def db(data_dir, mode="demo"):
             6: _migrate_transfer_v6,
             7: _migrate_transfer_v7,
             8: _migrate_transfer_v8,
+            9: _migrate_transfer_v9,
+            10: _migrate_transfer_v10,
         },
         base_version=4,
         timeout=20,
@@ -115,6 +133,23 @@ def load(s):
     return json.loads(s)
 
 
+def accelerable(row):
+    """qB is still downloading this public pack, so 115 can boost it. Needs the cloud_jobs join."""
+    return (
+        row["scope"] == "public"
+        and row["source"] in ("nyaa", "dmhy", "manual")
+        and row["link_role"] == "pack"
+        and row["status"] == "downloading"
+        and row["cloud_kind"] != "direct"
+        and any(len(h) == 40 for h in load(row["hashes"]))
+    )
+
+
+def boostable(row):
+    """Accelerable, and no 115 boost is running for it now."""
+    return accelerable(row) and row["cloud_phase"] in (None, "failed", "cancelled")
+
+
 def public_transfer(row):
     data = {
         key: row[key]
@@ -122,4 +157,9 @@ def public_transfer(row):
     }
     if "tier" in row.keys():
         data["tier"] = row["tier"] or "unknown"
+    if "cloud_kind" in row.keys():
+        if row["cloud_kind"]:
+            data["cloud"] = {
+                k: row["cloud_" + k] for k in ("kind", "phase", "message", "progress", "done", "total")
+            }
     return data

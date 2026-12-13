@@ -97,6 +97,7 @@ export type TrackingRules = Model<"TrackingRules">;
 export type CollectionCreate = Model<"CollectionCreate">;
 export type SourceCleanupPreview = Model<"SourceCleanupPreview">;
 export type SourceCleanupRun = Model<"SourceCleanupRun">;
+export type CloudBoostMany = Model<"CloudBoostMany">;
 export type CompareOrderRequest = Model<"CompareOrderRequest">;
 export type IssueDecision = Model<"IssueDecision">;
 export type PlanApply = Model<"PlanApply">;

@@ -27,6 +27,7 @@ import { DetailPlaceholder, useReveal, useWorkArt, warmCollection, WorkBanner } 
 import { ReadyBadge, ReadyMeter, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
+  CloudBoostMany,
   CollectionBase,
   CollectionDetail,
   CollectionList,
@@ -212,6 +213,7 @@ function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
   if (!p?.count || c.report?.complete) return null;
   const percent =
     typeof p.fraction === "number" ? Math.round(p.fraction * 1000) / 10 : null;
+  const cloud = cloudView(c);
   return (
     <div className="download-progress">
       <progress aria-label="下载进度" max={100} value={percent ?? undefined} />
@@ -224,6 +226,26 @@ function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
         </span>
         {percent !== null && <b>{percent}%</b>}
       </div>
+      {cloud && (
+        <>
+          <progress
+            className={"cloud-bar" + (cloud.failed ? " is-failed" : "")}
+            aria-label="115 进度"
+            max={100}
+            value={cloud.failed ? 0 : (cloud.percent ?? undefined)}
+          />
+          <div>
+            <span>
+              {cloud.label}
+              {cloud.amount && " · " + cloud.amount}
+            </span>
+            {cloud.percent !== null && <b>{cloud.percent}%</b>}
+          </div>
+          {cloud.message && (
+            <small className={"cloud-note" + (cloud.failed ? " cloud-failed" : "")}>{cloud.message}</small>
+          )}
+        </>
+      )}
       {c.control_note && <small>{c.control_note}</small>}
     </div>
   );
@@ -233,6 +255,69 @@ function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
 // progress are left alone; the preview lists them as skipped.
 function hasSources(c: CollectionBase): boolean {
   return (c.download_progress?.finished || 0) > 0 && c.state !== "deleting";
+}
+
+// qB 还在下载、可以交给 115 加速的公开整包。还要连上 OpenList 才能用。
+function canBoost(c: CollectionBase): boolean {
+  return (c.download_progress?.accelerable || 0) > 0 && c.state !== "deleting";
+}
+
+// 115 任务走到哪一步：海报角标用短的，进度区用长的。
+const cloudSteps: Record<string, [string, string]> = {
+  queued: ["115 排队", "等待提交"],
+  cloud: ["115 云下载", "云端下载"],
+  review: ["115 核对", "核对文件清单"],
+  sync: ["115 回传", "回传到本地"],
+  installing: ["115 交接", "交接文件"],
+  checking: ["115 校验", "等待 qB 校验"],
+  restoring: ["115 恢复", "恢复原文件"],
+};
+
+type CloudView = {
+  short: string;
+  label: string;
+  percent: number | null;
+  amount: string;
+  message: string;
+  failed: boolean;
+};
+
+// 片单里进行中（没有就是失败了）的 115 任务；海报和进度区都按它来写。
+function cloudView(c: CollectionBase): CloudView | null {
+  const j = c.download_progress?.cloud;
+  if (!j) return null;
+  const name = j.kind === "direct" ? "115 云下载" : "115 加速";
+  if (j.phase === "failed") {
+    return { short: "", label: name + "未完成", percent: null, amount: "", message: j.message, failed: true };
+  }
+  const [short, step] = cloudSteps[j.phase] || ["115", j.phase];
+  const syncing = j.phase === "sync" && j.total > 0;
+  const fraction = j.phase === "cloud" ? j.progress : syncing ? j.done / j.total : null;
+  return {
+    short,
+    // 任务自己的说明更具体（比如在等 qB 移文件、第几次重试），有就用它。
+    label: name + " · " + (j.message || step) + (j.count > 1 ? `（${j.count} 个任务）` : ""),
+    percent: fraction === null ? null : Math.round(fraction * 1000) / 10,
+    amount: syncing ? bytes(j.done) + " / " + bytes(j.total) : "",
+    message: "",
+    failed: false,
+  };
+}
+
+function boostReceipt(result: Data): { text: string; tone: Tone } {
+  const skipped: Data[] = result.skipped || [];
+  const parts: string[] = [];
+  if (result.boosted) parts.push(`已开始用 115 加速 ${result.boosted} 个下载任务`);
+  if (skipped.length) {
+    const first = skipped[0];
+    parts.push(
+      `${skipped.length} 个任务未加速：${first.title ? `《${first.title}》` : ""}${first.reason}`,
+    );
+  }
+  return {
+    text: parts.join("；") || "没有可加速的下载任务",
+    tone: result.boosted && !skipped.length ? "ok" : "warn",
+  };
 }
 
 function cleanupReceipt(result: Data): { text: string; tone: Tone } {
@@ -394,6 +479,9 @@ function DownloadActions({
   const deleting = c.state === "deleting";
   const resume =
     c.cancelled || c.state === "paused" || c.state === "resuming";
+  // 有 qB 还在下载的公开整包时才去问 OpenList 连没连上。
+  const boostable = canBoost(c) && c.state === "active" && !c.cancelled;
+  const connected = !!useLoad(boostable ? "/openlist" : "").data?.connected;
   async function control(name: string) {
     try {
       const result = await api(
@@ -420,6 +508,25 @@ function DownloadActions({
     <div className="download-actions">
       {!confirmDelete && !confirmCleanup && (
         <div className="actions">
+          {boostable && connected && (
+            <button
+              disabled={action.busy}
+              onClick={() =>
+                action.run(async () => {
+                  const result = await api("/cloud-boost", "POST", {
+                    ids: [c.id],
+                  } satisfies CloudBoostMany);
+                  changed();
+                  if (!result.boosted) {
+                    throw new Error(result.skipped?.[0]?.reason || "没有可加速的下载任务");
+                  }
+                })
+              }
+            >
+              <Icon name="download" size={15} />
+              115 加速
+            </button>
+          )}
           {hasSources(c) && (
             <button
               disabled={action.busy}
@@ -594,20 +701,30 @@ const PosterCard = React.memo(function PosterCard({
   selecting,
   chosen,
   toggle,
+  blocked,
 }: {
   collection: CollectionBase;
   selecting: boolean;
   chosen: boolean;
   toggle: (id: string) => void;
+  // 多选时选不了的原因；空字符串表示可以选。
+  blocked: string;
 }) {
   const movie = c.work.kind === "movie";
   const settled = isSettled(c);
+  // 正在用 115 下载或加速时，角标和进度条说的是 115 这一路走到哪了。
+  const cloud = settled ? null : cloudView(c);
+  const boosting = cloud && !cloud.failed ? cloud : null;
+  const status = boosting ? boosting.label : downloadStatus(c);
   // 就绪的不贴状态，除非还挂着一件要人来看的事。
-  const flag = settled ? settledFault(c) : downloadStatus(c);
+  const flag = settled ? settledFault(c) : boosting ? boosting.short : status;
   const p = c.download_progress;
   // 下载都完成以后（在等字幕、等下一集、等 Plex 扫描）进度一直是 100%，不再画。
-  const percent =
-    !settled && p?.count && !c.report?.complete && typeof p.fraction === "number" && p.fraction < 1
+  const percent = boosting
+    ? boosting.percent === null
+      ? null
+      : Math.round(boosting.percent)
+    : !settled && p?.count && !c.report?.complete && typeof p.fraction === "number" && p.fraction < 1
       ? Math.round(p.fraction * 100)
       : null;
   const tier = sourceTierOf(c);
@@ -655,11 +772,11 @@ const PosterCard = React.memo(function PosterCard({
     .filter(Boolean)
     .join(" · ");
   if (selecting) {
-    const able = hasSources(c);
+    const able = !blocked;
     return (
       <label
         className={"lib-card selecting" + (able ? "" : " unavailable")}
-        title={able ? title : "没有已下载完成、待清理的任务"}
+        title={able ? title : blocked}
       >
         <input
           type="checkbox"
@@ -696,27 +813,24 @@ function CollectionCard({
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
-  select?: { chosen: boolean; toggle: () => void };
+  select?: { chosen: boolean; toggle: () => void; blocked: string };
 }) {
   return (
     <article
       className={
         "download-card" +
         (select ? " selecting" : "") +
-        (select && !hasSources(c) ? " unavailable" : "")
+        (select?.blocked ? " unavailable" : "")
       }
       {...warmCollection(c.id, c.work)}
     >
       {select && (
-        <label
-          className="card-select"
-          title={hasSources(c) ? undefined : "没有已下载完成、待清理的任务"}
-        >
+        <label className="card-select" title={select.blocked || undefined}>
           <input
             type="checkbox"
             aria-label={`选择《${c.work.title}》`}
-            disabled={!hasSources(c)}
-            checked={hasSources(c) && select.chosen}
+            disabled={!!select.blocked}
+            checked={!select.blocked && select.chosen}
             onChange={select.toggle}
           />
         </label>
@@ -769,6 +883,9 @@ export function Collections() {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
+  const boost = useAction();
+  // 只在多选时去问 OpenList 连没连上：没连上就不提供 115 加速。
+  const connected = !!useLoad(selecting ? "/openlist" : "").data?.connected;
   const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
   const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
@@ -802,14 +919,22 @@ export function Collections() {
     matchesSourceFilter(c, sourceFilter),
   );
   const hasFilters = watchFilter !== "all" || sourceFilter !== "all" || needle !== "";
-  // Only orders that are on screen are cleaned, so a filter change never hides a choice.
-  const cleanable = items.filter(hasSources);
-  const chosen = cleanable.filter((c) => selected.has(c.id)).map((c) => c.id);
-  const allChosen = cleanable.length > 0 && chosen.length === cleanable.length;
+  // Only orders that are on screen are acted on, so a filter change never hides a choice.
+  // 多选后可以清理源文件，也可以交给 115 加速；两样都做不了的片单选不了。
+  const boostable = (c: CollectionBase) => connected && canBoost(c);
+  const blocked = connected
+    ? "没有待清理的源文件，也没有可 115 加速的任务"
+    : "没有已下载完成、待清理的任务";
+  const selectable = items.filter((c) => hasSources(c) || boostable(c));
+  const picked = selectable.filter((c) => selected.has(c.id));
+  const toClean = picked.filter(hasSources).map((c) => c.id);
+  const toBoost = picked.filter(boostable).map((c) => c.id);
+  const allChosen = selectable.length > 0 && picked.length === selectable.length;
   function stopSelecting() {
     setSelecting(false);
     setSelected(new Set());
     setConfirmBatch(false);
+    boost.clear();
   }
   // useCallback：海报卡片靠它保持不变才能跳过重画。
   const toggle = useCallback((id: string) => {
@@ -895,7 +1020,7 @@ export function Collections() {
               onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
             >
               <Icon name={selecting ? "close" : "check"} size={15} />
-              {selecting ? "退出多选" : "多选清理"}
+              {selecting ? "退出多选" : "多选"}
             </button>
             {(all.length > 6 || name.trim() !== "") && (
               <input
@@ -957,6 +1082,7 @@ export function Collections() {
                   selecting={selecting}
                   chosen={selected.has(c.id)}
                   toggle={toggle}
+                  blocked={selecting && !hasSources(c) && !boostable(c) ? blocked : ""}
                 />
               ))}
             </div>
@@ -970,7 +1096,11 @@ export function Collections() {
               collection={c}
               select={
                 selecting
-                  ? { chosen: selected.has(c.id), toggle: () => toggle(c.id) }
+                  ? {
+                      chosen: selected.has(c.id),
+                      toggle: () => toggle(c.id),
+                      blocked: !hasSources(c) && !boostable(c) ? blocked : "",
+                    }
                   : undefined
               }
               changed={() => T((v) => v + 1)}
@@ -988,10 +1118,10 @@ export function Collections() {
         </div>
       )}
       {selecting && (
-        <div className="selection-bar" role="region" aria-label="多选清理">
-          {confirmBatch && chosen.length > 0 ? (
+        <div className="selection-bar" role="region" aria-label="多选">
+          {confirmBatch && toClean.length > 0 ? (
             <CleanupConfirm
-              ids={chosen}
+              ids={toClean}
               onClose={() => setConfirmBatch(false)}
               onDone={(text, tone) => {
                 setReceipt(text);
@@ -1003,25 +1133,50 @@ export function Collections() {
           ) : (
             <div className="actions">
               <span className="selection-count">
-                {cleanable.length
-                  ? `已选 ${chosen.length} 个片单`
-                  : "当前列表没有已下载完成、待清理的片单"}
+                {selectable.length
+                  ? `已选 ${picked.length} 个片单`
+                  : connected
+                    ? "当前列表没有可清理或可加速的片单"
+                    : "当前列表没有已下载完成、待清理的片单"}
               </span>
               <button
                 type="button"
-                disabled={!cleanable.length}
+                disabled={!selectable.length}
                 onClick={() =>
                   setSelected(
-                    allChosen ? new Set() : new Set(cleanable.map((c) => c.id)),
+                    allChosen ? new Set() : new Set(selectable.map((c) => c.id)),
                   )
                 }
               >
                 {allChosen ? "取消全选" : "全选"}
               </button>
+              {connected && (
+                <button
+                  type="button"
+                  disabled={!toBoost.length || boost.busy}
+                  title={picked.length && !toBoost.length ? "选中的片单没有可加速的下载任务" : undefined}
+                  onClick={() =>
+                    boost.run(async () => {
+                      const result = await api("/cloud-boost", "POST", {
+                        ids: toBoost,
+                      } satisfies CloudBoostMany);
+                      const receipt = boostReceipt(result);
+                      setReceipt(receipt.text);
+                      setReceiptTone(receipt.tone);
+                      stopSelecting();
+                      T((v) => v + 1);
+                    })
+                  }
+                >
+                  <Icon name="download" size={15} />
+                  {boost.busy ? "正在提交…" : "115 加速"}
+                </button>
+              )}
               <button
                 type="button"
                 className="danger"
-                disabled={!chosen.length}
+                disabled={!toClean.length}
+                title={picked.length && !toClean.length ? "选中的片单没有已下载完成的任务" : undefined}
                 onClick={() => setConfirmBatch(true)}
               >
                 <Icon name="box" size={15} />
@@ -1030,6 +1185,7 @@ export function Collections() {
               <button type="button" className="quiet" onClick={stopSelecting}>
                 取消
               </button>
+              <Notice tone="error">{boost.message}</Notice>
             </div>
           )}
         </div>

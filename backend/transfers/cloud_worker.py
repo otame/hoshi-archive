@@ -1,0 +1,295 @@
+"""The cloud worker streams files outside Library.guard. Never block normal BT polling."""
+
+import hashlib
+import os
+import time
+
+import requests
+
+from ..background import BackgroundService
+from . import acceleration, cloud_jobs, controls, openlist, service
+from .cloud_jobs import LOCKED, destination, job_for, local_path, stamp, update
+from .openlist import fail, retry
+from .store import db, dumps, load
+from .torrents import TransferError
+
+
+class Interrupted(Exception):
+    pass
+
+
+class CloudWorker(BackgroundService):
+    thread_name = "openlist"
+    failure_message = "115 下载线程异常"
+
+    def __init__(self, library):
+        super().__init__()
+        self.library = library
+        self.root = library.folder
+
+    def _step(self):
+        with db(self.root, "live") as con:
+            rows = con.execute(
+                """SELECT j.transfer_id, l.collection FROM cloud_jobs j
+                JOIN links l ON j.transfer_id=l.transfer_id JOIN transfers t ON t.id=j.transfer_id
+                WHERE j.phase NOT IN ('failed','ready','cancelled','review') AND j.due<=?
+                AND t.status NOT IN ('retired','retiring','ready')
+                ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due""",
+                (time.time(),),
+            ).fetchall()
+        for found in rows:
+            if self.library.runnable(found["collection"]):
+                job = job_for(self.root, found["transfer_id"])
+                if job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
+                    self.run_one({**job, "collection": found["collection"]})
+                return 0.3
+        return 3
+
+    def _alive(self, job):
+        with db(self.root, "live") as con:
+            current = con.execute(
+                """SELECT j.phase,j.account FROM cloud_jobs j
+                JOIN transfers t ON j.transfer_id=t.id WHERE j.transfer_id=?
+                AND t.status NOT IN ('retiring','retired','ready')""",
+                (job["transfer_id"],),
+            ).fetchone()
+        if (
+            self.stopped.is_set()
+            or not current
+            or current["phase"] != job["phase"]
+            or current["account"] != job["account"]
+            or not self.library.runnable(job["collection"])
+        ):
+            raise Interrupted
+        if job["root"] != destination(self.library.config()):
+            fail("下载目录已改变，已停止回传")
+        if job["phase"] not in LOCKED and openlist.read(self.root).get("id") != job["account"]:
+            fail("OpenList 连接已改变，请核对后手动重试")
+
+    def _move(self, job, **changes):
+        with self.library.guard:
+            self._alive(job)
+            update(self.root, job["transfer_id"], attempts=0, **changes)
+            self.library.wake(job["collection"])
+
+    def run_one(self, job):
+        tid = job["transfer_id"]
+        try:
+            self._alive(job)
+            cfg = self.library.config()
+            row = next(
+                (
+                    r
+                    for r in service.list_transfers(self.root, cfg, job["collection"])
+                    if r["id"] == tid
+                ),
+                None,
+            )
+            if not row:
+                return
+            if job["phase"] in LOCKED:
+                with self.library.guard:
+                    self._alive(job)
+                    acceleration.finish(self.root, cfg, row, job)
+                    self.library.wake(job["collection"])
+                return
+            connection = openlist.read(self.root)
+            if connection.get("id") != job["account"]:
+                fail("OpenList 连接已改变，请核对后手动重试")
+            client = openlist.Client(connection)
+            if job["kind"] == "boost":
+                acceleration.inspect(self.root, cfg, row)
+            if job["phase"] == "sync":
+                self._sync(client, job, cfg, row)
+            else:
+                self._cloud(client, job, cfg, row)
+        except Interrupted:
+            return
+        except TransferError as exc:
+            transient = exc.code == "CLOUD_RETRY" or exc.status >= 500
+            self._error(job, exc.message, transient, wait=exc.code == "CLOUD_WAIT")
+        except (OSError, requests.RequestException):
+            self._error(job, "115 回传中断，请检查网络、磁盘空间及写入权限", True)
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            self._error(job, "OpenList 或 qB 返回了不完整的数据，请核对任务", False)
+
+    def _error(self, job, message, transient, wait=False):
+        """wait: qB is still busy (moving files). Check again later without using up retries."""
+        tid = job["transfer_id"]
+        with self.library.guard:
+            current = job_for(self.root, tid)
+            if (
+                not current
+                or current["phase"] in cloud_jobs.FINISHED
+                or current["account"] != job["account"]
+                or (current["phase"] != job["phase"] and current["phase"] not in LOCKED)
+            ):
+                return
+            if current["phase"] == "queued" and job["submitted"] != current["submitted"]:
+                return
+            n = current["attempts"] + 1
+            if wait:
+                update(self.root, tid, message=message, due=time.time() + 10)
+            elif current["phase"] in LOCKED or (transient and n <= 5):
+                update(
+                    self.root,
+                    tid,
+                    message=message,
+                    attempts=n,
+                    due=time.time() + min(120, 2 ** min(n, 7)),
+                )
+            else:
+                update(self.root, tid, message=message, phase="failed")
+            self.library.wake(job["collection"])
+
+    def _cloud(self, client, job, cfg, row):
+        now = time.time()
+        task = client.find(job) if job["submitted"] else None
+        if job["phase"] == "queued":
+            if task and int(task["state"]) in (4, 7):
+                task = None
+            if not task:
+                client.prepare(job)
+            # Persist intent before the POST. Only a manual retry may issue a new one.
+            self._move(
+                job,
+                phase="cloud",
+                message="等待 OpenList 确认任务",
+                submitted=now,
+                remote_id=task["id"] if task else "",
+                due=now + 10,
+            )
+            job.update(phase="cloud", submitted=now, remote_id=task["id"] if task else "")
+            if not task:
+                self._alive(job)
+                task = client.submit(job)
+        if not task:
+            if now - job["submitted"] > 180:
+                fail("OpenList 尚未确认提交，请先在云端核对，再手动重试")
+            self._move(job, due=now + 15)
+            return
+        if task["id"] != job["remote_id"]:
+            self._move(job, remote_id=task["id"])
+        status = int(task["state"])
+        if status in (4, 7):
+            fail("OpenList 离线任务已取消或失败，请核对 115 配额及任务详情")
+        if status != 2:
+            if now - job["submitted"] > 1200:
+                fail("115 云下载已等待 20 分钟，云端任务保留，可稍后重试")
+            self._move(
+                job,
+                cloud_progress=min(1, max(0, float(task.get("progress") or 0) / 100)),
+                message="OpenList 正在执行 115 云下载",
+                due=now + 15,
+            )
+            return
+        files = client.manifest(job["folder"], task)
+        if job["kind"] == "boost":
+            _, selected = acceleration.inspect(self.root, cfg, row)
+            files = acceleration.match(files, selected)
+        total = sum(f["size"] for f in files)
+        self._move(
+            job,
+            phase="review" if job["kind"] == "direct" else "sync",
+            message="115 云下载完成，核对文件清单",
+            cloud_progress=1,
+            total=total,
+            manifest=dumps(files),
+            due=0,
+        )
+        if job["kind"] == "direct":
+            controls.record_size(self.root, "live", job["transfer_id"], 0, total)
+
+    def _sync(self, client, job, cfg, row):
+        files = load(job["manifest"])
+        done = 0
+        for item in files:
+            self._alive(job)
+            path = local_path(job, "files/" + item.get("target", item["name"]))
+            if not item.get("stamp") or not path.is_file() or stamp(path) != item["stamp"]:
+                self._download(client, job, item, path, done)
+                item["stamp"] = stamp(path)
+                self._move(
+                    job,
+                    manifest=dumps(files),
+                    message="正在从 115 回传至本地",
+                    done=done + item["size"],
+                    due=time.time(),
+                )
+                if job["kind"] == "direct":
+                    controls.record_size(
+                        self.root, "live", row["id"], done + item["size"], job["total"]
+                    )
+                # Give other cloud jobs a turn between files.
+                return
+            done += item["size"]
+        if job["kind"] == "direct":
+            self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
+        else:
+            with self.library.guard:
+                self._alive(job)
+                acceleration.install(self.root, cfg, row, job, files)
+                self.library.wake(job["collection"])
+
+    def _download(self, client, job, item, path, done):
+        part = local_path(job, "parts/" + item["sha1"] + ".part")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        existing = path.exists()
+        source = path if existing else part
+        if source.exists() and (source.stat().st_nlink != 1 or not source.is_file()):
+            fail("暂存文件已由其他程序使用")
+        size = item["size"]
+        digest = hashlib.sha1()
+        offset = 0
+        last = time.monotonic()
+        if source.exists():
+            with source.open("rb") as fp:
+                while chunk := fp.read(2**20):
+                    digest.update(chunk)
+                    offset += len(chunk)
+                    if time.monotonic() - last > 1:
+                        self._alive(job)
+                        last = time.monotonic()
+        if existing:
+            if offset == size and digest.hexdigest() == item["sha1"]:
+                return
+            fail("暂存目录已有不同文件，已保留供核对")
+        if offset > size:
+            fail("未完成文件超过预期大小，请核对暂存目录")
+        with part.open("ab") as fp:
+            if offset < size:
+                url = client.download_url(job["folder"], item)
+                for chunk in openlist.stream(url, offset, size, base=client.url):
+                    if chunk is None:
+                        fp.truncate(0)
+                        digest = hashlib.sha1()
+                        offset = 0
+                        continue
+                    if offset + len(chunk) > size:
+                        fail("115 回传超出预期文件大小")
+                    fp.write(chunk)
+                    digest.update(chunk)
+                    offset += len(chunk)
+                    if time.monotonic() - last > 1:
+                        self._alive(job)
+                        update(
+                            self.root,
+                            job["transfer_id"],
+                            done=done + offset,
+                            message="正在从 115 回传至本地",
+                        )
+                        if job["kind"] == "direct":
+                            controls.record_size(
+                                self.root, "live", job["transfer_id"], done + offset, job["total"]
+                            )
+                        last = time.monotonic()
+            fp.flush()
+            os.fsync(fp.fileno())
+        self._alive(job)
+        if offset < size:
+            retry()
+        if digest.hexdigest() != item["sha1"]:
+            part.unlink()
+            fail("115 文件 SHA-1 不匹配，已丢弃本次临时文件")
+        os.replace(part, path)

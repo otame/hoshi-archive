@@ -1,0 +1,244 @@
+"""Persistent 115 jobs. A direct job owns a local download, a boost belongs to qB."""
+
+import re
+from pathlib import Path, PurePosixPath
+
+from . import openlist
+from .openlist import fail
+from .store import boostable, db, load
+from .torrents import TransferError
+
+DIRECT = "115-cloud"
+LOCKED = ("installing", "checking", "restoring")
+FINISHED = ("failed", "cancelled", "ready")
+
+
+def destination(config):
+    p = Path(config.get("download_root") or "")
+    if not p.is_absolute():
+        fail("请先配置本地下载目录")
+    return str(p.resolve())
+
+
+def check(root, config, source, scope, hashes, role, confirmed=False):
+    if (
+        config["mode"] != "live"
+        or scope != "public"
+        or role != "pack"
+        or source not in ("nyaa", "dmhy", "manual")
+        or (source == "manual" and not confirmed)
+    ):
+        fail("115 仅支持已确认公开的整包资源，私种和追番单集请用 qB")
+    v1 = [h for h in hashes if re.fullmatch("[0-9a-f]{40}", h)]
+    if len(v1) != 1:
+        fail("115 需要唯一的 BT v1 标识，纯 v2 种子请用 qB")
+    account = openlist.read(root)
+    if not account:
+        fail("请先在设置 → 连接中配置 OpenList 的 115 Cloud 目录")
+    return v1[0], account["id"], account["folder"], destination(config)
+
+
+def create(conn, tid, kind, checked):
+    btih, account, folder, root = checked
+    folder = folder.rstrip("/") + "/hoshi-" + tid
+    conn.execute(
+        """INSERT INTO cloud_jobs(transfer_id, kind, btih, account, folder, root, message)
+           VALUES(?,?,?,?,?,?,'等待提交至 115')""",
+        (tid, kind, btih, account, folder, root),
+    )
+
+
+def update(root, tid, **values):
+    with db(root, "live") as con:
+        con.execute(
+            "UPDATE cloud_jobs SET "
+            + ",".join(f"{key}=?" for key in values)
+            + " WHERE transfer_id=?",
+            (*values.values(), tid),
+        )
+
+
+def job_for(root, tid):
+    with db(root, "live") as con:
+        row = con.execute("SELECT * FROM cloud_jobs WHERE transfer_id=?", (tid,)).fetchone()
+    return dict(row) if row else None
+
+
+def action(library, cid, tid, command):
+    from . import acceleration, service
+
+    root, cfg = library.folder, library.config()
+    if cfg["mode"] != "live" or not library.runnable(cid):
+        fail("仅可操作真实模式的活动片单")
+    row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
+    if not row or row["status"] in ("retiring", "retired", "ready"):
+        fail("下载任务已完成或不存在")
+    job = job_for(root, tid)
+    if job and job["phase"] in LOCKED:
+        fail("正在交接文件或等待 qB 校验，请稍后操作")
+    if command == "cancel" and job and job["kind"] == "boost":
+        update(root, tid, phase="cancelled", message="已停止加速，保留 qB 任务、暂存和云端文件")
+    elif command == "fallback" and job and job["kind"] == "direct":
+        client = service.client_key(cfg)
+        if "qb_api_key" in cfg and not (cfg.get("qb_api_key") or cfg.get("qb_username")):
+            fail("请先在设置中连接 qB，再切换下载器")
+        with db(root, "live") as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not service._exclusive(con, tid) or service._identity_matches(
+                con, client, load(row["hashes"])
+            ):
+                fail("存在其他关联任务，不能切换下载器")
+            con.execute("UPDATE identities SET client=? WHERE transfer_id=?", (client, tid))
+            con.execute(
+                """UPDATE transfers SET client=?,status='queued',progress=0,
+                           message='已切换回 qB' WHERE id=?""",
+                (client, tid),
+            )
+            con.execute("DELETE FROM transfer_stats WHERE transfer_id=?", (tid,))
+            con.execute("DELETE FROM cloud_jobs WHERE transfer_id=?", (tid,))
+    elif command in ("boost", "retry"):
+        if command == "retry" and not job:
+            fail("没有可重试的 115 任务")
+        if job and job["phase"] not in ("failed", "cancelled"):
+            fail("115 任务已在处理")
+        kind = job["kind"] if job else "boost"
+        checked = check(
+            root, cfg, row["source"], row["scope"], load(row["hashes"]), row["link_role"], True
+        )
+        if kind == "boost":
+            try:
+                if not acceleration.release(root, cfg, row):
+                    acceleration.inspect(root, cfg, row)
+            except TransferError as exc:
+                if exc.code != "CLOUD_WAIT":  # The worker waits until qB has moved the files.
+                    raise
+        with db(root, "live") as con:
+            if job:
+                con.execute("DELETE FROM cloud_jobs WHERE transfer_id=?", (tid,))
+            create(con, tid, kind, checked)
+            if job and job["account"] == checked[1] and job["submitted"]:
+                # Reconcile a previous submission before spending quota again.
+                con.execute(
+                    "UPDATE cloud_jobs SET submitted=?,remote_id=? WHERE transfer_id=?",
+                    (job["submitted"], job["remote_id"], tid),
+                )
+    else:
+        fail("当前任务不支持该操作")
+    library.wake(cid)
+
+
+def boost_many(library, ids):
+    """Start a 115 boost for every boostable download of the given collections."""
+    from . import service
+
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        fail("请选择要加速的片单")
+    cfg = library.config()
+    boosted, skipped = 0, []
+    for cid in dict.fromkeys(ids):
+        for row in service.list_transfers(library.folder, cfg, cid):
+            if not boostable(row):
+                continue
+            try:
+                action(library, cid, row["id"], "boost")
+                boosted += 1
+            except TransferError as exc:
+                skipped.append({"collection": cid, "title": row["title"], "reason": exc.message})
+    return {"boosted": boosted, "skipped": skipped}
+
+
+def local_path(job, name):
+    # Revalidate persisted paths on every use, including after restarting with a new mount.
+    rel = PurePosixPath(name)
+    tid = job["transfer_id"]
+    if (
+        not re.fullmatch("[a-f0-9]{32}", tid)
+        or not rel.parts
+        or rel.is_absolute()
+        or ".." in rel.parts
+        or "\\" in name
+        or ":" in name
+        or str(rel) != name
+    ):
+        fail("115 下载路径无效")
+    base = Path(job["root"])
+    path = base / ".hoshi115" / tid / Path(*rel.parts)
+    if path.resolve() != path or path.is_symlink():
+        fail("115 下载路径发生变化，已停止写入")
+    return path
+
+
+def direct_files(job, config):
+    if not job or job["root"] != destination(config):
+        fail("115 下载目录已变更，请恢复原目录")
+    directory = local_path(job, "files")
+    files = []
+    for index, f in enumerate(load(job["manifest"])):
+        path = local_path(job, "files/" + f["name"])
+        if not path.is_file() or stamp(path) != f.get("stamp"):
+            fail("115 本地文件不足或已变化，请重新核对")
+        files.append({"name": f["name"], "size": f["size"], "index": index, "progress": 1})
+    if not files:
+        fail("115 没有可读取的文件")
+    return directory, files
+
+
+def stamp(path):
+    s = path.stat()
+    return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
+
+
+def direct_poll(root, config, row, collection):
+    from . import service
+
+    job = job_for(root, row["id"])
+    if not job:
+        fail("缺少 115 任务记录")
+    tid = row["id"]
+    phase = job["phase"]
+    if phase == "failed":
+        service._state(root, "live", tid, "blocked", job["message"])
+        return [], service._issue("CLOUD115", job["message"], tid)
+    manifest = load(job["manifest"])
+    pack = service._pack_scope(row, collection)
+    specials = False
+    if manifest and (pack.get("policy") or {}).get("season_pack"):
+        names = [f["name"] for f in manifest]
+        row["manifest_names"] = names
+        try:
+            service.season_pack.require_manifest(
+                names, pack, bool(row.get("pack_confirmed")), release=row["title"], transfer_id=tid
+            )
+        except TransferError as exc:
+            return [], service._file_issue(exc, tid, names, 200)
+        specials = bool(row.get("pack_confirmed")) and service.season_pack.needs_specials(
+            names, pack, release=row["title"], transfer_id=tid
+        )
+    if phase == "review":
+        update(root, tid, phase="sync", message="清单已核对，等待回传")
+    if phase != "ready":
+        progress = job["done"] / max(1, job["total"])
+        service._state(root, "live", tid, "downloading", job["message"], progress)
+        return [], None
+    try:
+        directory, files = direct_files(job, config)
+    except TransferError as exc:
+        update(root, tid, phase="failed", message=exc.message)
+        service._state(root, "live", tid, "blocked", exc.message)
+        raise
+    meta = service._link_meta(row)
+    assets = [
+        {
+            "path": str(directory / item["name"]),
+            "relative": item["name"],
+            "size": item["size"],
+            "release": row["title"],
+            "transfer_id": tid,
+            "index": item["index"],
+            **meta,
+            "specials_as_episodes": specials,
+        }
+        for item in files
+    ]
+    service._state(root, "live", tid, "ready", "115 文件已回传并校验", 1)
+    return assets, None

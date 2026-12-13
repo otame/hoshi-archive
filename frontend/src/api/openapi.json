@@ -752,6 +752,102 @@
         "title": "CatalogRefreshStatus",
         "type": "object"
       },
+      "CloudBoostMany": {
+        "additionalProperties": true,
+        "properties": {
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "要用 115 加速的片单 ID",
+            "title": "Ids"
+          }
+        },
+        "title": "CloudBoostMany",
+        "type": "object"
+      },
+      "CloudDownloadAction": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "enum": [
+              "boost",
+              "retry",
+              "fallback",
+              "cancel"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "CloudDownloadAction",
+        "type": "object"
+      },
+      "CloudProgress": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "description": "这个片单里正在进行或失败的 115 任务数",
+            "title": "Count",
+            "type": "integer"
+          },
+          "done": {
+            "description": "已回传到本地的字节数",
+            "title": "Done",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "direct：115 直接下载；boost：给 qB 任务加速",
+            "enum": [
+              "direct",
+              "boost"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "phase": {
+            "description": "queued/cloud/review/sync/installing/checking/restoring/failed",
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "description": "115 云端下载的完成比例",
+            "title": "Progress",
+            "type": "number"
+          },
+          "total": {
+            "description": "需要回传的字节数，云端完成前为 0",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "phase",
+          "message",
+          "progress",
+          "done",
+          "total",
+          "count"
+        ],
+        "title": "CloudProgress",
+        "type": "object"
+      },
       "CodedDetail": {
         "additionalProperties": true,
         "properties": {
@@ -1681,6 +1777,23 @@
       "DownloadProgress": {
         "additionalProperties": true,
         "properties": {
+          "accelerable": {
+            "default": 0,
+            "description": "可以发起 115 加速的下载任务数（还需连接 OpenList）",
+            "title": "Accelerable",
+            "type": "integer"
+          },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "进行中的 115 任务；没有时不给"
+          },
           "completed_bytes": {
             "title": "Completed Bytes",
             "type": "integer"
@@ -2495,6 +2608,28 @@
           "collections_issues"
         ],
         "title": "NavBadges",
+        "type": "object"
+      },
+      "OpenListConnection": {
+        "additionalProperties": true,
+        "properties": {
+          "folder": {
+            "default": "",
+            "title": "Folder",
+            "type": "string"
+          },
+          "token": {
+            "default": "",
+            "title": "Token",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "title": "OpenListConnection",
         "type": "object"
       },
       "PackConfirm": {
@@ -6567,6 +6702,15 @@
             "description": "仅演示模式",
             "title": "Demo Recipe"
           },
+          "downloader": {
+            "default": "qb",
+            "enum": [
+              "qb",
+              "115"
+            ],
+            "title": "Downloader",
+            "type": "string"
+          },
           "episode_offset": {
             "default": 0,
             "title": "Episode Offset",
@@ -6616,6 +6760,11 @@
               }
             ],
             "title": "Origin Id"
+          },
+          "public_confirmed": {
+            "default": false,
+            "title": "Public Confirmed",
+            "type": "boolean"
           },
           "qb_category": {
             "default": "",
@@ -7708,6 +7857,15 @@
         "additionalProperties": true,
         "description": "在作品页直接提交磁力或原始种子。",
         "properties": {
+          "downloader": {
+            "default": "qb",
+            "enum": [
+              "qb",
+              "115"
+            ],
+            "title": "Downloader",
+            "type": "string"
+          },
           "keys": {
             "anyOf": [
               {
@@ -7755,6 +7913,11 @@
             ],
             "description": "下载偏好",
             "title": "Policy"
+          },
+          "public_confirmed": {
+            "default": false,
+            "title": "Public Confirmed",
+            "type": "boolean"
           },
           "subject_id": {
             "anyOf": [
@@ -7880,6 +8043,15 @@
             ],
             "description": "核对过文件清单后确认整季覆盖",
             "title": "Confirm Season Pack"
+          },
+          "downloader": {
+            "default": "qb",
+            "enum": [
+              "qb",
+              "115"
+            ],
+            "title": "Downloader",
+            "type": "string"
           },
           "origin_id": {
             "anyOf": [
@@ -8493,6 +8665,42 @@
           }
         },
         "summary": "Configure"
+      }
+    },
+    "/api/cloud-boost": {
+      "post": {
+        "operationId": "cloud_boost_many_api_cloud_boost_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudBoostMany"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Cloud Boost Many"
       }
     },
     "/api/collections": {
@@ -9802,6 +10010,62 @@
         "summary": "Confirm Season Manifest"
       }
     },
+    "/api/collections/{cid}/transfers/{tid}/openlist": {
+      "post": {
+        "operationId": "cloud_action_api_collections__cid__transfers__tid__openlist_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudDownloadAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Cloud Action"
+      }
+    },
     "/api/collections/{cid}/transfers/{tid}/reconcile": {
       "post": {
         "operationId": "manual_reconcile_api_collections__cid__transfers__tid__reconcile_post",
@@ -10703,6 +10967,126 @@
           }
         },
         "summary": "Resolve"
+      }
+    },
+    "/api/openlist": {
+      "delete": {
+        "operationId": "disconnect_openlist_api_openlist_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Disconnect Openlist"
+      },
+      "get": {
+        "operationId": "openlist_status_api_openlist_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Openlist Status"
+      },
+      "put": {
+        "operationId": "save_openlist_api_openlist_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenListConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Save Openlist"
+      }
+    },
+    "/api/openlist/test": {
+      "post": {
+        "operationId": "test_openlist_api_openlist_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenListConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Test Openlist"
       }
     },
     "/api/plans/{pid}/apply": {

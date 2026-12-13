@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 
 from .. import release_seasons
 from ..schemas import requests as rq
-from . import search, service, work_search
+from . import cloud_jobs, openlist, search, service, work_search
 from .service import poll_assets, test_connection
 from .store import public_transfer
 from .torrents import TransferError
@@ -17,9 +17,9 @@ __all__ = ["router", "poll_assets", "test_connection", "TransferError"]
 router = APIRouter()
 
 
-def call(function, *args):
+def call(function, *args, **kwargs):
     try:
-        return function(*args)
+        return function(*args, **kwargs)
     except TransferError as exc:
         raise HTTPException(
             exc.status, detail={"code": exc.code, "message": exc.message}
@@ -33,6 +33,61 @@ def context(request):
 def transfer_guard(request):
     library = getattr(request.app.state, "library", None)
     return library.guard if library else nullcontext()
+
+
+@router.get("/openlist")
+def openlist_status(request: Request):
+    state = request.app.state
+    if state.mode != "live":
+        return {"connected": False}
+    return openlist.public(call(openlist.read, state.data_dir))
+
+
+def _openlist_connection(request, payload=None, *, save=False):
+    state = request.app.state
+    if state.mode != "live":
+        raise HTTPException(409, "演示模式不连接 OpenList")
+    try:
+        if payload is None:
+            return call(openlist.disconnect, state.data_dir)
+        return call(openlist.configure, state.data_dir, payload.raw(), save=save)
+    except OSError:
+        raise HTTPException(500, "无法保存 OpenList 连接，请检查状态目录权限") from None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise HTTPException(502, "OpenList 返回的数据不完整，请核对地址和版本") from None
+
+
+@router.post("/openlist/test")
+def test_openlist(request: Request, payload: rq.OpenListConnection):
+    return _openlist_connection(request, payload)
+
+
+@router.put("/openlist")
+def save_openlist(request: Request, payload: rq.OpenListConnection):
+    return _openlist_connection(request, payload, save=True)
+
+
+@router.delete("/openlist")
+def disconnect_openlist(request: Request):
+    return _openlist_connection(request)
+
+
+@router.post("/cloud-boost", status_code=202)
+def cloud_boost_many(request: Request, payload: rq.CloudBoostMany):
+    if request.app.state.mode != "live":
+        raise HTTPException(409, "演示模式不连接 OpenList")
+    with transfer_guard(request):
+        result = call(cloud_jobs.boost_many, request.app.state.library, payload.raw().get("ids"))
+        request.app.state.cloud_worker.wake_event.set()
+    return result
+
+
+@router.post("/collections/{cid}/transfers/{tid}/openlist", status_code=202)
+def cloud_action(cid: str, tid: str, request: Request, payload: rq.CloudDownloadAction):
+    with transfer_guard(request):
+        call(cloud_jobs.action, request.app.state.library, cid, tid, payload.action)
+        request.app.state.cloud_worker.wake_event.set()
+    return {"ok": True}
 
 
 def with_parts(request, collection):

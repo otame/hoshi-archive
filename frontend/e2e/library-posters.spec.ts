@@ -113,12 +113,12 @@ test("片库默认是海报墙：还没就绪的排在前面说明卡在哪，�
   await expect(page.getByRole("heading", { name: /已就绪/ })).toHaveCount(0);
   await page.getByRole("group", { name: "按观看进度筛选" }).getByRole("button", { name: /^全部/ }).click();
 
-  // 多选清理：海报整张可点，没有可清理源文件的选不了。
-  await page.getByRole("button", { name: "多选清理" }).click();
+  // 多选：海报整张可点，没有可清理源文件（演示模式也没有 115 加速）的选不了。
+  await page.getByRole("button", { name: "多选", exact: true }).click();
   await expect(page.getByLabel("选择《下到三分之一》")).toBeDisabled();
   await page.locator(".lib-card", { hasText: "看完的整季" }).click();
   await expect(page.getByLabel("选择《看完的整季》")).toBeChecked();
-  await expect(page.getByRole("region", { name: "多选清理" })).toContainText("已选 1 个片单");
+  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 1 个片单");
   await page.getByRole("button", { name: "退出多选" }).click();
 
   // 切到列表：还是原来那张带进度和操作的卡片；刷新后仍是列表。

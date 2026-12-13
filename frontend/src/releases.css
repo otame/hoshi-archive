@@ -169,6 +169,20 @@
 .transfer details {
   margin-top: 4px;
 }
+.cloud115-transfer {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin-top: 6px;
+}
+.cloud115-transfer progress {
+  min-width: 32px;
+  flex: 1 1 0;
+}
+.cloud115-transfer .transfer-progress {
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .import-row {
   margin-top: 10px;
 }

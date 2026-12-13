@@ -291,10 +291,22 @@ class CollectionReport(Shape):
     fonts: FontsSummary | None = None
 
 
+class CloudProgress(Shape):
+    kind: Literal["direct", "boost"] = Field(description="direct：115 直接下载；boost：给 qB 任务加速")
+    phase: str = Field(description="queued/cloud/review/sync/installing/checking/restoring/failed")
+    message: str
+    progress: float = Field(description="115 云端下载的完成比例")
+    done: int = Field(description="已回传到本地的字节数")
+    total: int = Field(description="需要回传的字节数，云端完成前为 0")
+    count: int = Field(description="这个片单里正在进行或失败的 115 任务数")
+
+
 class DownloadProgress(Shape):
     count: int
     known: int
     finished: int
+    accelerable: int = Field(0, description="可以发起 115 加速的下载任务数（还需连接 OpenList）")
+    cloud: CloudProgress | None = Field(None, description="进行中的 115 任务；没有时不给")
     completed_bytes: int
     total_bytes: int
     fraction: float | None = Field(description="全部任务大小已知时的完成比例")

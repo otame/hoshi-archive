@@ -99,8 +99,8 @@ test("片库里多选几张片单后一起清理源文件", async ({ page, reque
     for (const id of [first, second]) {
       await expect(card(page, id).getByRole("group", { name: "已就绪 1/1" })).toBeVisible();
     }
-    await page.getByRole("button", { name: "多选清理", exact: true }).click();
-    const bar = page.getByRole("region", { name: "多选清理" });
+    await page.getByRole("button", { name: "多选", exact: true }).click();
+    const bar = page.getByRole("region", { name: "多选", exact: true });
     await expect(bar).toContainText("已选 0 个片单");
     await expect(bar.getByRole("button", { name: "清理源文件" })).toBeDisabled();
     await card(page, first).getByRole("checkbox").check();
@@ -113,7 +113,7 @@ test("片库里多选几张片单后一起清理源文件", async ({ page, reque
     await confirm.getByRole("button", { name: "确认清理", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: /已清理 \d+ 个下载源文件/ })).toBeVisible();
     await expect(bar).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "多选", exact: true })).toBeVisible();
     expect(await statuses(request, first)).toEqual(["retired"]);
     expect(await statuses(request, second)).toEqual(["retired"]);
     // 源文件清掉了，入库的文件还在：片单仍然是就绪的。
@@ -125,46 +125,48 @@ test("片库里多选几张片单后一起清理源文件", async ({ page, reque
   }
 });
 
+// 片库列表里的一张假片单：done 表示已就绪。
+const order = (
+  id: string,
+  title: string,
+  done: boolean,
+  progress: Record<string, unknown>,
+) => ({
+  id,
+  created: "2026-10-01T00:00:00Z",
+  updated: "2026-10-01T00:00:00Z",
+  library_root: "/tv",
+  failure: null,
+  state: "active",
+  control_note: "",
+  cancelled: false,
+  kind: "archive",
+  lifecycle: "collecting",
+  order: "aired",
+  work: { provider: "tmdb", kind: "tv", source_id: id, title, original_title: title, year: "2026" },
+  targets: [{ key: "S01E01", season: 1, episode: 1, title: "Ep 1" }],
+  policy: {},
+  decisions: {},
+  report: { complete: false, rows: [], issues: [] },
+  progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+  download_progress: { count: 1, known: 1, completed_bytes: 40, total_bytes: 100, ...progress },
+  subscription: null,
+  source_tier: null,
+  readiness: {
+    done,
+    total: 1,
+    ready: done ? 1 : 0,
+    settled: done ? 1 : 0,
+    stages: done ? { ready: 1 } : { downloading: 1 },
+    plex: "off",
+    watch: null,
+    open_url: "",
+    episodes: [{ key: "S01E01", stage: done ? "ready" : "downloading", watched: false, progress: 0 }],
+  },
+});
+
 test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await libraryAsList(page);
-  const order = (
-    id: string,
-    title: string,
-    done: boolean,
-    progress: Record<string, unknown>,
-  ) => ({
-    id,
-    created: "2026-10-01T00:00:00Z",
-    updated: "2026-10-01T00:00:00Z",
-    library_root: "/tv",
-    failure: null,
-    state: "active",
-    control_note: "",
-    cancelled: false,
-    kind: "archive",
-    lifecycle: "collecting",
-    order: "aired",
-    work: { provider: "tmdb", kind: "tv", source_id: id, title, original_title: title, year: "2026" },
-    targets: [{ key: "S01E01", season: 1, episode: 1, title: "Ep 1" }],
-    policy: {},
-    decisions: {},
-    report: { complete: false, rows: [], issues: [] },
-    progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
-    download_progress: { count: 1, known: 1, completed_bytes: 40, total_bytes: 100, ...progress },
-    subscription: null,
-    source_tier: null,
-    readiness: {
-      done,
-      total: 1,
-      ready: done ? 1 : 0,
-      settled: done ? 1 : 0,
-      stages: done ? { ready: 1 } : { downloading: 1 },
-      plex: "off",
-      watch: null,
-      open_url: "",
-      episodes: [{ key: "S01E01", stage: done ? "ready" : "downloading", watched: false, progress: 0 }],
-    },
-  });
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({
@@ -198,9 +200,9 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await expect(busy.getByRole("group", { name: "已就绪 0/1" })).toContainText("下载中");
   const done = card(page, "done");
   const clean = card(page, "clean");
-  // 「多选清理」和筛选条在同一行，靠右，上下对齐，不再一高一低。
+  // 「多选」和筛选条在同一行，靠右，上下对齐，不再一高一低。
   // 两者在同一帧里量：页面入场时整页还在上滑，分两次量会差几个像素。
-  await expect(page.getByRole("button", { name: "多选清理", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "多选", exact: true })).toBeVisible();
   const [sources, pick] = await page.evaluate(() =>
     ['[aria-label="按片源筛选"]', ".collections-tools > button"].map((selector) => {
       const box = document.querySelector(selector)!.getBoundingClientRect();
@@ -212,11 +214,66 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await expect(done.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
   await expect(clean.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "多选清理", exact: true }).click();
+  await page.getByRole("button", { name: "多选", exact: true }).click();
   await expect(busy.getByRole("checkbox")).toBeDisabled();
   await expect(clean.getByRole("checkbox")).toBeDisabled();
-  const bar = page.getByRole("region", { name: "多选清理" });
+  const bar = page.getByRole("region", { name: "多选", exact: true });
   await bar.getByRole("button", { name: "全选" }).click();
   await expect(bar).toContainText("已选 1 个片单");
   await expect(done.getByRole("checkbox")).toBeChecked();
+});
+
+test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115 加速", async ({ page }) => {
+  await libraryAsList(page);
+  await page.route("**/api/openlist", (route) => route.fulfill({ json: { connected: true } }));
+  await page.route("**/api/collections", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    await route.fulfill({
+      json: {
+        items: [
+          order("busy", "正在下载的整季", false, {
+            fraction: 0.4,
+            finished: 0,
+            accelerable: 1,
+            statuses: ["downloading"],
+          }),
+          order("slow", "私种下载中", false, { fraction: 0.2, finished: 0, statuses: ["downloading"] }),
+          order("done", "已经下完的整季", true, {
+            completed_bytes: 100,
+            fraction: 1,
+            finished: 1,
+            statuses: ["ready"],
+          }),
+        ],
+      },
+    });
+  });
+  let previewed: unknown = null;
+  await page.route("**/api/source-cleanup/preview", async (route) => {
+    previewed = route.request().postDataJSON();
+    await route.fulfill({ json: { items: [], transfers: 0, files: 0, bytes: 0, token: "" } });
+  });
+  let sent: unknown = null;
+  await page.route("**/api/cloud-boost", async (route) => {
+    sent = route.request().postDataJSON();
+    await route.fulfill({
+      status: 202,
+      json: { boosted: 1, skipped: [] },
+    });
+  });
+  await page.goto("/#/collections");
+  await page.getByRole("button", { name: "多选", exact: true }).click();
+  const bar = page.getByRole("region", { name: "多选", exact: true });
+  await expect(card(page, "slow").getByRole("checkbox")).toBeDisabled();
+  await bar.getByRole("button", { name: "全选" }).click();
+  await expect(bar).toContainText("已选 2 个片单");
+  // 两样操作各管各的：加速只发还在下载的，清理只算已下完的。
+  await bar.getByRole("button", { name: "清理源文件" }).click();
+  await expect(bar.getByRole("group", { name: "确认清理源文件" })).toContainText("没有可清理的源文件");
+  expect(previewed).toEqual({ ids: ["done"] });
+  await bar.getByRole("button", { name: "关闭" }).click();
+  await bar.getByRole("button", { name: "115 加速" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "已开始用 115 加速 1 个下载任务" })).toBeVisible();
+  expect(sent).toEqual({ ids: ["busy"] });
+  await expect(bar).toHaveCount(0);
 });

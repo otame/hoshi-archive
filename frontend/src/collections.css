@@ -99,6 +99,17 @@
   font-weight: 600;
   color: var(--body);
 }
+/* 115 这一路接在 qB 进度下面，同样的细条和字，隔开一点。 */
+.download-progress .cloud-bar {
+  margin-top: 6px;
+}
+.download-progress .cloud-note {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.download-progress .cloud-failed {
+  color: var(--warn);
+}
 .download-actions {
   position: relative;
   min-width: 0;

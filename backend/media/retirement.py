@@ -5,7 +5,7 @@ import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from ..transfers import controls
+from ..transfers import cloud_jobs, controls
 from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
@@ -412,15 +412,19 @@ def _manifest(config, row, remote, files, torrents, proofs):
         _flag("正在等待下载器完成校验", "CLEANUP_PENDING")
     content = pure_path(str(remote.get("content_path") or ""))
     base, pack = _check_scope(config, content, remote["hash"], torrents)
+    selected = actual_files(remote, files, config, row)
+    return _verified_members(config, content, base, pack, remote["hash"],
+                             pure_path(str(remote["save_path"])), selected, files, proofs)
+
+
+def _verified_members(config, content, base, pack, remote_hash, save, selected, files, proofs):
     for proof in proofs:
         library_root = Path(proof["library"]).resolve()
         if pack.is_relative_to(library_root) or library_root.is_relative_to(pack):
             _flag("下载包与媒体库重叠，已保留所有文件")
-    save = pure_path(str(remote["save_path"]))
     covered = {p: sig for proof in proofs for p, sig in proof["covered"].items()}
     if not files or not covered:
         _flag("清单中缺少与入库成品对应的下载文件")
-    selected = actual_files(remote, files, config, row)
     selected_names = {a["relative"]: a["path"] for a in selected}
     records = {}
     for item in files:
@@ -485,7 +489,7 @@ def _manifest(config, row, remote, files, torrents, proofs):
                 _flag("下载内容中存在尚未核验入库的影音或字幕文件：" + name)
         records[str(path)] = identity
     return {
-        "remote_hash": remote["hash"],
+        "remote_hash": remote_hash,
         "content": str(content),
         "pack": str(pack),
         "base": str(base),
@@ -509,7 +513,7 @@ def _remove(library, cfg, row, qb, torrents, proofs, journal):
     current = lookup(torrents, load(row["hashes"]), row["tag"])
     started = current is None
     try:
-        if row["client"] != client_key(cfg):
+        if row["client"] != cloud_jobs.DIRECT and row["client"] != client_key(cfg):
             _flag("下载器连接已更改")
         base, pack = _check_scope(cfg, pure_path(journal["content"]), h, torrents)
         if str(base) != journal["base"] or str(pack) != journal["pack"]:
@@ -707,10 +711,21 @@ def process(library, config, collection, assets, plan, report, fonts=None):
             ]
             if not all(proofs):
                 _flag("等待共用种子的片单全部完成入库", "CLEANUP_PENDING")
-            if qb is None:
-                qb = QBittorrent(config)
-            torrents = qb.torrents()
-            if row["status"] != "retiring":
+            direct = row["client"] == cloud_jobs.DIRECT
+            torrents = []
+            if not direct:
+                if qb is None:
+                    qb = QBittorrent(config)
+                torrents = qb.torrents()
+            if row["status"] != "retiring" and direct:
+                pack, files = cloud_jobs.direct_files(cloud_jobs.job_for(library.folder, tid), config)
+                base, local = _check_scope(config, pack, "", [])
+                if local != pack:
+                    _flag("115 本地下载目录与路径映射冲突")
+                selected = [{"relative": f["name"], "path": str(pack / f["name"])} for f in files]
+                _check_outputs(proofs)
+                journal = _verified_members(config, pack, base, pack, "", pack, selected, files, proofs)
+            elif row["status"] != "retiring":
                 remote = controls.owned_remote(row, torrents)
                 if not remote:
                     _flag("此种子由其他工具管理或已手动移除")
@@ -723,6 +738,7 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 journal = _manifest(
                     config, row, remote, qb.files(remote["hash"]), torrents, proofs
                 )
+            if row["status"] != "retiring":
                 with transfer_db(library.folder, "live") as db:
                     db.execute("BEGIN IMMEDIATE")
                     current = sorted(

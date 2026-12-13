@@ -49,6 +49,8 @@ def import_pack(library, body):
     selected = resolve(library, body, archive=True)
     config = library.config()
     payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
+    if body.get("downloader") == "115":
+        payload.update(downloader="115", public_confirmed=body.get("public_confirmed") is True)
     payload["idempotency_key"] = "import:" + digest(dumps(payload))
     prepared = service.prepare(library.folder, config, selected, payload)
     collection = library.create(**selected)
@@ -106,6 +108,9 @@ def download(library, sid, body):
         "confirm_season_pack": confirmed is True,
     }
     context = {**selected, "id": scope_id}
+    if body.get("downloader") == "115":
+        payload["downloader"] = "115"
+        payload["idempotency_key"] += ":115"
     collection = library.find_equivalent(**selected)
     prepared = None
     if not collection:
