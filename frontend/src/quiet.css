@@ -370,7 +370,7 @@ html:root:root[data-theme="dark"] .wall-ambient img { opacity: .5; }
 .wall-updated { margin: 14px 0 0; padding-top: 12px; border-top: .5px solid var(--line); font-size: 12px; color: var(--muted); text-align: left; }
 .wall-filters:not(.is-open) .wall-updated { display: none; }
 .wall-view .wall-stepper button.icon-btn { background: transparent; box-shadow: none; border: 0; }
-.wall-view .wall-stepper button.icon-btn:hover:not(:disabled) { background: rgba(120,120,128,.14); }
+.wall-view .wall-stepper button.icon-btn:hover:not(:disabled) { background: light-dark(var(--hover), rgba(120,120,128,.14)); }
 .wall-ambient img { opacity: .24; }
 .wall-view .wall-stepper button.icon-btn { backdrop-filter: none; -webkit-backdrop-filter: none; }
 /* 品牌区：实色印记 + 16px 字标，与 14px 线性导航拉开层级 */
@@ -388,7 +388,7 @@ html:root:root[data-theme="dark"] { --field: rgba(118,118,128,.24); --raised: rg
 .topbar { border-bottom: .5px solid transparent; }
 .topbar.is-raised { border-bottom-color: var(--line); }
 .wall-stepper .icon-btn { color: var(--accent); }
-.wall-tools select, .wall-view .wall-filter-toggle { background: rgba(120,120,128,.14); }
+.wall-tools select, .wall-view .wall-filter-toggle { background: light-dark(var(--raised), rgba(120,120,128,.14)); }
 .brand-name b { font-size: 16px; font-weight: 650; letter-spacing: .02em; color: var(--ink); }
 .sidebar nav a { font-size: 14px; font-weight: 400; }
 } /* @layer base */
@@ -473,7 +473,7 @@ body { background: var(--bg); }
 }
 } /* @layer base */
 @layer quiet {
-/* 选中态全部改成黑白，蓝色只留给链接 */
+/* 筛选项和计数角标沿用全局选中态。 */
 .wall-chip input:checked + span { background: var(--sel-bg); color: var(--sel-ink); }
 .wall-filter-toggle i { background: var(--sel-bg); color: var(--sel-ink); }
 .wall-stepper .textbtn { color: var(--muted); }
@@ -561,7 +561,7 @@ html:root:root { --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent); --wa
   min-height: 30px; padding: 0 16px; font-size: 13.5px; font-weight: 500; color: var(--body);
   border-radius: 999px; transition: background-color .25s var(--ease-out), color .2s;
 }
-.segments button:hover:not(:disabled), .tabs button:hover:not(:disabled) { background: rgba(120,120,128,.14); color: var(--ink); }
+.segments button:hover:not(:disabled), .tabs button:hover:not(:disabled) { background: light-dark(var(--hover), rgba(120,120,128,.14)); color: var(--ink); }
 } /* @layer base */
 @layer quiet {
 /* 状态标签：无描边的浅色底 */
@@ -689,7 +689,7 @@ button.primary, .primary { font-weight: 600; }
 .switch button { border: 0; border-radius: 999px; min-height: 30px; padding: 0 14px; color: var(--body); font-weight: 500; }
 .switch button[aria-pressed="true"], .switch button[aria-pressed="true"]:hover:not(:disabled) { background: var(--sel-bg); color: var(--sel-ink); font-weight: 600; border: 0; box-shadow: none; }
 .release-sources label { border: 0; box-shadow: none; background: var(--raised); border-radius: 999px; color: var(--body); }
-.release-sources label:has(input:checked) { color: var(--ink); background: rgba(120,120,128,.26); }
+.release-sources label:has(input:checked) { color: var(--ink); background: light-dark(var(--tab-bg), rgba(120,120,128,.26)); }
 input[type="checkbox"] { accent-color: var(--sel-bg); }
 /* 底色保留 !important：同在 quiet 层里，还要压过 .switch 按钮更具体的选中、悬停底色（分层前就靠它） */
 .panel .sectionline button:not(.primary), .panel > .actions button:not(.primary):not(.danger) {
@@ -788,7 +788,7 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 /* 原版琉璃光盘 Logo：透明底，放大至与顶栏胶囊均衡的比例 */
 .brand-mark { width: 44px; height: 44px; border-radius: 0; box-shadow: none; filter: none; }
 .brand { gap: 9px; }
-/* 筛选浮层里的季度按钮：选中也用黑白反色 */
+/* 筛选浮层里的季度按钮 */
 .wall-filters button[aria-pressed="true"], .wall-filters button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--sel-bg); color: var(--sel-ink); border-color: transparent; box-shadow: none;
 }

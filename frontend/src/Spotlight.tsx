@@ -49,7 +49,7 @@ addEventListener("hoshi:signed-out", () => {
   }
 });
 
-// 画过的横幅再出现时不再从夜色里淡入一遍。
+// 画过的横幅再出现时不再从底色里淡入一遍。
 const painted = new Set<string>();
 
 function facts(item: SpotItem, today?: number | null) {
@@ -230,7 +230,7 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           const active = position === current;
           const wide = images.ok(slide.backdrop) ? slide.backdrop : null;
           const poster = [slide.poster, slide.poster_fallback].find((url) => images.ok(url));
-          // 图到了才从夜色里淡出来，不会先露一块空的再突然蹦出画面。
+          // 图片加载后再从当前主题的底色中淡入。
           const fade = (url: string, name: string) => ({
             className: name + (painted.has(url) ? " is-loaded" : ""),
             alt: "",
