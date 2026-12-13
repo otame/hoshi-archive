@@ -35,7 +35,7 @@ CHECK_INTERVAL = 24 * 3600      # 搜过一次之后，隔多久再搜这张片�
 IDLE_INTERVAL = 3600            # 暂时不需要洗的片单，隔多久再看一眼（不联网）
 ERROR_INTERVAL = 2 * 3600       # 片源站都连不上时的重试间隔
 SEARCH_WAIT = 90                # 等一次搜索出结果的秒数
-MAX_ACTIVE = 2                  # 同时进行的洗版下载上限
+MAX_ACTIVE = 10                 # 同时进行的洗版下载上限
 MAX_TRIES = 3                   # 一次检查里最多尝试提交几个候选
 # 只搜公开站。私有站下载会计入分享率，不替用户自动下。
 SOURCES = ("nyaa", "dmhy")
