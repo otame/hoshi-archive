@@ -31,6 +31,7 @@ import type {
   CollectionBase,
   CollectionDetail,
   CollectionList,
+  CollectionSibling,
   CollectionSubscription,
   CompareOrderRequest,
   IssueDecision,
@@ -694,30 +695,208 @@ function useSameItems<T extends { id: string }>(items: T[]): T[] {
   }, [items]);
 }
 
-// 海报墙上的一张：海报、片名、年份和集数、看到哪了。已经就绪的在片名后面跟一个就绪标记；
-// 还没就绪的在海报底部说明卡在哪一步，正在下载的再画一条进度。
+// ---- 同一部作品的几张片单 ----
+// 片单按季建（追更和洗版都只认单季），媒体库和 Plex 里却是一部剧一个文件夹。
+// 海报墙照后者排：同一部作品的几张片单合成一张海报，点进去在片单页切换季。
+
+/** 片单收的是哪几季（0 是特别篇）；只收一季时再说从第几集到第几集。 */
+type Scope = { seasons: number[]; first: number | null; last: number | null };
+
+function scopeOf(c: CollectionBase): Scope {
+  const seasons = new Set<number>();
+  let first = Infinity;
+  let last = -Infinity;
+  for (const t of c.targets || []) {
+    if (typeof t.season === "number") seasons.add(t.season);
+    if (typeof t.episode === "number") {
+      first = Math.min(first, t.episode);
+      last = Math.max(last, t.episode);
+    }
+  }
+  const one = seasons.size === 1 && first <= last;
+  return {
+    seasons: [...seasons].sort((a, b) => a - b),
+    first: one ? first : null,
+    last: one ? last : null,
+  };
+}
+
+/** 按正片季说：「第 2 季」「第 1–3 季」「第 1、3 季」；只有特别篇时是「特别篇」，电影为空。 */
+function seasonsName(seasons: number[]): string {
+  const regular = seasons.filter((s) => s > 0);
+  if (!regular.length) return seasons.length ? "特别篇" : "";
+  const run = regular.every((s, i) => i === 0 || s === regular[i - 1] + 1);
+  const text =
+    regular.length === 1
+      ? String(regular[0])
+      : run
+        ? regular[0] + "–" + regular[regular.length - 1]
+        : regular.join("、");
+  return `第 ${text} 季`;
+}
+
+/** 片单的叫法。只收了一季的后半段（分割放送、中途开始追）时带上集数：「第 1 季 13–24 集」。 */
+function scopeName(scope: Scope): string {
+  const name = seasonsName(scope.seasons);
+  if (!name || scope.first === null || scope.last === null || scope.first <= 1) return name;
+  return scope.first === scope.last
+    ? `${name} 第 ${scope.first} 集`
+    : `${name} ${scope.first}–${scope.last} 集`;
+}
+
+/** 海报角标里放得下的写法：S2、S1–2、SP。 */
+function scopeMark(scope: Scope): string {
+  const regular = scope.seasons.filter((s) => s > 0);
+  if (!regular.length) return scope.seasons.length ? "SP" : "";
+  return (
+    "S" + (regular.length === 1 ? regular[0] : regular[0] + "–" + regular[regular.length - 1])
+  );
+}
+
+/** 「12 集」「第 2 季 · 12 集」「2 季 · 25 集」「特别篇 · 2 集」「电影」。第 1 季是默认的，不写。 */
+function scaleOf(members: CollectionBase[]): string {
+  if (members[0].work.kind === "movie") return "电影";
+  const seasons = new Set<number>();
+  let episodes = 0;
+  for (const c of members) {
+    for (const season of scopeOf(c).seasons) seasons.add(season);
+    episodes += c.progress.total || 0;
+  }
+  const regular = [...seasons].filter((s) => s > 0);
+  const name =
+    regular.length > 1
+      ? regular.length + " 季"
+      : regular.length === 1 && regular[0] === 1
+        ? ""
+        : seasonsName([...seasons]);
+  return [name, episodes + " 集"].filter(Boolean).join(" · ");
+}
+
+function workKey(c: CollectionBase): string {
+  const w = c.work;
+  return w.source_id ? [w.provider, w.kind, w.source_id].join(":") : "collection:" + c.id;
+}
+
+function countWorks(items: CollectionBase[]): number {
+  return new Set(items.map(workKey)).size;
+}
+
+type WorkGroup = { key: string; members: CollectionBase[] };
+
+// 正片季在前，只有特别篇的排最后；同一季里先播的在前，再按建片单的先后。
+function bySeason(a: CollectionBase, b: CollectionBase): number {
+  const place = (c: CollectionBase): [number, number] => {
+    const scope = scopeOf(c);
+    return [scope.seasons.find((s) => s > 0) ?? Infinity, scope.first ?? 0];
+  };
+  const [x, y] = [place(a), place(b)];
+  return x[0] - y[0] || x[1] - y[1] || a.created.localeCompare(b.created);
+}
+
+// 把片单按作品归组，组的先后照片单原来的顺序（最新的那张在哪，这部作品就排在哪）。
+// 成员没变的组沿用上次的对象，海报卡片（React.memo）就不用重画。
+function useWorkGroups(items: CollectionBase[]): WorkGroup[] {
+  const seen = useRef(new Map<string, WorkGroup>());
+  return useMemo(() => {
+    const found = new Map<string, CollectionBase[]>();
+    for (const c of items) {
+      const key = workKey(c);
+      const members = found.get(key);
+      if (members) members.push(c);
+      else found.set(key, [c]);
+    }
+    const next = new Map<string, WorkGroup>();
+    const groups: WorkGroup[] = [];
+    for (const [key, members] of found) {
+      if (members.length > 1) members.sort(bySeason);
+      const old = seen.current.get(key);
+      const kept =
+        old &&
+        old.members.length === members.length &&
+        old.members.every((m, i) => m === members[i])
+          ? old
+          : { key, members };
+      next.set(key, kept);
+      groups.push(kept);
+    }
+    seen.current = next;
+    return groups;
+  }, [items]);
+}
+
+// 一张海报只说一句状态，说的是这部作品里最该留意的那张片单：等人处理的先说，其次是还在路上的；
+// 都就绪了就是挂着事的那张，再没有就是第一季。点海报进的也是这一张。
+function leadOf(members: CollectionBase[]): CollectionBase {
+  const open = members.filter((c) => !isSettled(c));
+  return (
+    open.find((c) => statusTone(c) === "warn") ||
+    open.find((c) => statusTone(c) === "info") ||
+    open[0] ||
+    members.find((c) => settledFault(c)) ||
+    members[0]
+  );
+}
+
+function tierOf(members: CollectionBase[]): SourceTier | null {
+  const tiers = new Set(members.map(sourceTierOf).filter((t) => t !== null));
+  const known = [...tiers].filter((t) => t !== "unknown");
+  if (!known.length) return tiers.size ? "unknown" : null;
+  return known.length === 1 ? known[0] : "mixed";
+}
+
+// 几季合在一起看到哪了：都看完、都没看照直说，否则说一共看了多少集。
+function watchOf(members: CollectionBase[]): { text: string; state: string } | null {
+  const movie = members[0].work.kind === "movie";
+  if (members.length === 1) {
+    const r = members[0].readiness;
+    const text = watchText(r, movie);
+    return text ? { text, state: r?.watch?.state || "" } : null;
+  }
+  const seen = members.flatMap((c) => (c.readiness?.watch ? [c.readiness.watch] : []));
+  if (!seen.length) return null;
+  if (seen.length === members.length && seen.every((w) => w.state === "watched")) {
+    return { text: "已看完", state: "watched" };
+  }
+  if (seen.every((w) => w.state === "unwatched")) return { text: "还没看", state: "unwatched" };
+  const watched = seen.reduce((sum, w) => sum + (w.watched || 0), 0);
+  return { text: `已看 ${watched} 集`, state: "watching" };
+}
+
+// 海报墙上的一张：一部作品。海报、片名、年份和季数集数、看到哪了。每一季都就绪的在片名后面
+// 跟一个就绪标记；还有没就绪的，在海报底部说明是哪一季卡在哪一步，正在下载的再画一条进度。
 const PosterCard = React.memo(function PosterCard({
-  collection: c,
+  group,
   selecting,
   chosen,
   toggle,
   blocked,
+  connected,
 }: {
-  collection: CollectionBase;
+  group: WorkGroup;
   selecting: boolean;
   chosen: boolean;
-  toggle: (id: string) => void;
+  // 多选时整部作品一起选：把这几张片单都选上或都去掉。
+  toggle: (ids: string[], on: boolean) => void;
   // 多选时选不了的原因；空字符串表示可以选。
   blocked: string;
+  // 连上了 OpenList：还在下载的片单可以选来做 115 加速。
+  connected: boolean;
 }) {
-  const movie = c.work.kind === "movie";
-  const settled = isSettled(c);
+  const members = group.members;
+  const c = leadOf(members);
+  const work = c.work;
+  const several = members.length > 1;
+  const settled = members.every(isSettled);
+  // 几季合在一张海报上时，状态前面说明是哪一季的。
+  const mark = several ? scopeMark(scopeOf(c)) : "";
+  const season = several ? scopeName(scopeOf(c)) : "";
   // 正在用 115 下载或加速时，角标和进度条说的是 115 这一路走到哪了。
   const cloud = settled ? null : cloudView(c);
   const boosting = cloud && !cloud.failed ? cloud : null;
   const status = boosting ? boosting.label : downloadStatus(c);
   // 就绪的不贴状态，除非还挂着一件要人来看的事。
-  const flag = settled ? settledFault(c) : boosting ? boosting.short : status;
+  const said = settled ? settledFault(c) : boosting ? boosting.short : status;
+  const flag = said && mark ? mark + " · " + said : said;
   const p = c.download_progress;
   // 下载都完成以后（在等字幕、等下一集、等 Plex 扫描）进度一直是 100%，不再画。
   const percent = boosting
@@ -727,13 +906,13 @@ const PosterCard = React.memo(function PosterCard({
     : !settled && p?.count && !c.report?.complete && typeof p.fraction === "number" && p.fraction < 1
       ? Math.round(p.fraction * 100)
       : null;
-  const tier = sourceTierOf(c);
-  const watch = watchText(c.readiness, movie);
-  const facts = [c.work.year, movie ? "电影" : c.progress.total + " 集"].filter(Boolean).join(" · ");
+  const tier = tierOf(members);
+  const watch = watchOf(members);
+  const facts = [work.year, scaleOf(members)].filter(Boolean).join(" · ");
   const body = (
     <>
       <span className="lib-art">
-        <Cover src={c.work.poster} fallback={c.work.poster_fallback} alt="" />
+        <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
         {tier && tierMarks[tier] && <span className="lib-tier">{tierMarks[tier]}</span>}
         {flag && (
           <span className={"lib-flag is-" + (settled ? "warn" : statusTone(c))}>
@@ -748,31 +927,35 @@ const PosterCard = React.memo(function PosterCard({
         )}
       </span>
       <strong className="lib-name">
-        <span className="lib-title">{c.work.title}</span>
+        <span className="lib-title">{work.title}</span>
         {/* 整张卡片的说明里已经写了「Plex 就绪」，这里不再单独朗读。 */}
         {settled && <ReadyBadge plex={viaPlex(c)} quiet />}
       </strong>
       <small className="lib-facts">{facts}</small>
       {watch && (
-        <small className={"lib-watch" + (c.readiness?.watch ? " is-" + c.readiness.watch.state : "")}>
-          {watch}
+        <small className={"lib-watch" + (watch.state ? " is-" + watch.state : "")}>
+          {watch.text}
         </small>
       )}
     </>
   );
-  const title = c.work.title + " · " + (settled ? settledLabel(c) : status);
+  const state = settled ? settledLabel(c) : [season, status].filter(Boolean).join(" ");
+  const title = work.title + " · " + state;
   // 读屏时按「片名、年份集数、片源、状态」念，不照海报上各个角标的摆放顺序。
   const spoken = [
-    c.work.title,
+    work.title,
     facts,
     tier && tierMarks[tier],
-    settled ? settledLabel(c) : status + (percent !== null ? " " + percent + "%" : ""),
-    watch,
+    state + (!settled && percent !== null ? " " + percent + "%" : ""),
+    watch?.text,
   ]
     .filter(Boolean)
     .join(" · ");
   if (selecting) {
     const able = !blocked;
+    const pickable = members
+      .filter((m) => hasSources(m) || (connected && canBoost(m)))
+      .map((m) => m.id);
     return (
       <label
         className={"lib-card selecting" + (able ? "" : " unavailable")}
@@ -780,10 +963,10 @@ const PosterCard = React.memo(function PosterCard({
       >
         <input
           type="checkbox"
-          aria-label={`选择《${c.work.title}》`}
+          aria-label={`选择《${work.title}》`}
           disabled={!able}
           checked={able && chosen}
-          onChange={() => toggle(c.id)}
+          onChange={() => toggle(pickable, !chosen)}
         />
         {body}
       </label>
@@ -795,7 +978,7 @@ const PosterCard = React.memo(function PosterCard({
       href={"#/collections/" + c.id}
       title={title}
       aria-label={spoken}
-      {...warmCollection(c.id, c.work)}
+      {...warmCollection(c.id, work)}
     >
       {body}
     </a>
@@ -844,8 +1027,8 @@ function CollectionCard({
           {isSettled(c) && <ReadyBadge plex={viaPlex(c)} label={settledLabel(c)} />}
         </h2>
         <small>
-          {c.work.year} · {c.work.kind === "movie" ? "电影" : c.progress.total + " 集"}{" "}
-          · {c.work.provider.toUpperCase()}
+          {/* 列表里还是一季一行，所以每行都说清是哪一季。 */}
+          {c.work.year} · {scaleOf([c])} · {c.work.provider.toUpperCase()}
         </small>
         <div className="collection-badges">
           <StatusPill collection={c} />
@@ -902,30 +1085,35 @@ export function Collections() {
   // 观看状态只有连上 Plex 才有。
   const watchKnown = all.some((c) => c.readiness?.watch);
   const needle = name.trim().toLowerCase();
-  const matchesSearch = (c: CollectionBase) =>
-    !needle ||
-    [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
-      .join("\n")
-      .toLowerCase()
-      .includes(needle);
-  const searchMatched = all.filter(matchesSearch);
-  const watchCountBase = searchMatched.filter((c) =>
-    matchesSourceFilter(c, sourceFilter),
-  );
-  const sourceCountBase = searchMatched.filter((c) =>
-    matchesWatchFilter(c, watchFilter),
-  );
-  const items = sourceCountBase.filter((c) =>
-    matchesSourceFilter(c, sourceFilter),
-  );
+  // useMemo：筛选条件和片单都没变时沿用同一批数组，下面按作品归组才不用每次重画都重来。
+  const { watchCountBase, sourceCountBase, items } = useMemo(() => {
+    const searchMatched = all.filter(
+      (c) =>
+        !needle ||
+        [c.work.title, c.work.original_title, ...(c.work.aliases || [])]
+          .join("\n")
+          .toLowerCase()
+          .includes(needle),
+    );
+    const sourceCountBase = searchMatched.filter((c) => matchesWatchFilter(c, watchFilter));
+    return {
+      watchCountBase: searchMatched.filter((c) => matchesSourceFilter(c, sourceFilter)),
+      sourceCountBase,
+      items: sourceCountBase.filter((c) => matchesSourceFilter(c, sourceFilter)),
+    };
+  }, [all, needle, watchFilter, sourceFilter]);
+  // 海报墙一部作品一张海报，列表一张片单一行：筛选按钮上的数字跟着当前的看法数。
+  const tally = (list: CollectionBase[]) => (view === "posters" ? countWorks(list) : list.length);
+  const works = useMemo(() => countWorks(all), [all]);
   const hasFilters = watchFilter !== "all" || sourceFilter !== "all" || needle !== "";
   // Only orders that are on screen are acted on, so a filter change never hides a choice.
   // 多选后可以清理源文件，也可以交给 115 加速；两样都做不了的片单选不了。
   const boostable = (c: CollectionBase) => connected && canBoost(c);
+  const pickable = (c: CollectionBase) => hasSources(c) || boostable(c);
   const blocked = connected
     ? "没有待清理的源文件，也没有可 115 加速的任务"
     : "没有已下载完成、待清理的任务";
-  const selectable = items.filter((c) => hasSources(c) || boostable(c));
+  const selectable = items.filter(pickable);
   const picked = selectable.filter((c) => selected.has(c.id));
   const toClean = picked.filter(hasSources).map((c) => c.id);
   const toBoost = picked.filter(boostable).map((c) => c.id);
@@ -946,18 +1134,33 @@ export function Collections() {
       return next;
     });
   }, []);
-  // 海报墙上还没就绪的排在前面单独一栏：要留意、要处理的就是这几部。
-  const pending = items.filter((c) => !isSettled(c));
-  const shelves: { name: string; items: CollectionBase[] }[] =
-    pending.length && pending.length < items.length
+  // 海报墙上整部作品一起选。
+  const toggleWork = useCallback((ids: string[], on: boolean) => {
+    setConfirmBatch(false);
+    setSelected((old) => {
+      const next = new Set(old);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+  // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
+  const groups = useWorkGroups(items);
+  // 还没就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，这部作品就算没就绪。
+  const ready = (g: WorkGroup) => g.members.every(isSettled);
+  const pending = groups.filter((g) => !ready(g));
+  const shelves: { name: string; groups: WorkGroup[] }[] =
+    pending.length && pending.length < groups.length
       ? [
-          { name: "还没就绪", items: pending },
-          { name: "已就绪", items: items.filter(isSettled) },
+          { name: "还没就绪", groups: pending },
+          { name: "已就绪", groups: groups.filter(ready) },
         ]
-      : [{ name: "", items }];
+      : [{ name: "", groups }];
   return (
     <>
-      <Frame title="片库" tag={all.length ? `${all.length} 部作品` : undefined} />
+      <Frame title="片库" tag={all.length ? `${works} 部作品` : undefined} />
       {all.length > 0 && (
         <div className="collections-filters">
           {watchKnown && (
@@ -971,7 +1174,7 @@ export function Collections() {
                 >
                   {label}
                   <span className="count">
-                    {watchCountBase.filter((c) => matchesWatchFilter(c, key)).length}
+                    {tally(watchCountBase.filter((c) => matchesWatchFilter(c, key)))}
                   </span>
                 </button>
               ))}
@@ -987,7 +1190,7 @@ export function Collections() {
               >
                 {label}
                 <span className="count">
-                  {sourceCountBase.filter((c) => matchesSourceFilter(c, key)).length}
+                  {tally(sourceCountBase.filter((c) => matchesSourceFilter(c, key)))}
                 </span>
               </button>
             ))}
@@ -1071,20 +1274,24 @@ export function Collections() {
             {shelf.name && (
               <h2>
                 {shelf.name}
-                <small>{shelf.items.length}</small>
+                <small>{shelf.groups.length}</small>
               </h2>
             )}
             <div className="lib-posters">
-              {shelf.items.map((c) => (
-                <PosterCard
-                  key={c.id}
-                  collection={c}
-                  selecting={selecting}
-                  chosen={selected.has(c.id)}
-                  toggle={toggle}
-                  blocked={selecting && !hasSources(c) && !boostable(c) ? blocked : ""}
-                />
-              ))}
+              {shelf.groups.map((g) => {
+                const able = selecting && g.members.some(pickable);
+                return (
+                  <PosterCard
+                    key={g.key}
+                    group={g}
+                    selecting={selecting}
+                    chosen={able && g.members.filter(pickable).every((c) => selected.has(c.id))}
+                    toggle={toggleWork}
+                    blocked={selecting && !able ? blocked : ""}
+                    connected={connected}
+                  />
+                );
+              })}
             </div>
           </section>
         ))
@@ -1099,7 +1306,7 @@ export function Collections() {
                   ? {
                       chosen: selected.has(c.id),
                       toggle: () => toggle(c.id),
-                      blocked: !hasSources(c) && !boostable(c) ? blocked : "",
+                      blocked: pickable(c) ? "" : blocked,
                     }
                   : undefined
               }
@@ -1641,6 +1848,58 @@ function UpgradeStrip({
   );
 }
 
+// 同一部作品有几张片单时，片单页顶上的季切换。片库的海报墙把它们合成了一张海报，
+// 进来以后靠这一排换季。叫法重了（同一季既有追更又有收藏）就在后面注明或编号。
+function siblingNames(siblings: CollectionSibling[]): Map<string, string> {
+  const base = siblings.map((s) => ({
+    id: s.id,
+    kind: s.kind,
+    name:
+      scopeName({
+        seasons: s.seasons,
+        first: s.first_episode ?? null,
+        last: s.last_episode ?? null,
+      }) || "电影",
+  }));
+  const names = new Map<string, string>();
+  for (const item of base) {
+    const same = base.filter((other) => other.name === item.name);
+    // 同名的里面只有一张是追更，就管它叫「追更」；剩下的还重名再按先后编号。
+    const tracking = same.filter((other) => other.kind === "tracking");
+    const lone = tracking.length === 1 ? tracking[0] : null;
+    const rest = same.filter((other) => other !== lone);
+    names.set(
+      item.id,
+      item === lone && same.length > 1
+        ? item.name + " · 追更"
+        : rest.length > 1
+          ? `${item.name}（${rest.indexOf(item) + 1}）`
+          : item.name,
+    );
+  }
+  return names;
+}
+
+function SeasonSwitch({ current, siblings }: { current: string; siblings: CollectionSibling[] }) {
+  if (siblings.length < 2) return null;
+  const names = siblingNames(siblings);
+  return (
+    <nav className="segments season-switch" aria-label="这部作品的片单">
+      {siblings.map((s) => (
+        <a
+          key={s.id}
+          className={s.id === current ? "chosen" : ""}
+          aria-current={s.id === current ? "page" : undefined}
+          href={"#/collections/" + s.id}
+          {...(s.id === current ? {} : warmCollection(s.id))}
+        >
+          {names.get(s.id)}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 export function Collection({ id }: { id: string }) {
   const [tick, T] = useState(0),
     [tab, B] = useState("targets"),
@@ -1707,6 +1966,7 @@ export function Collection({ id }: { id: string }) {
   return (
     <>
       {banner}
+      <SeasonSwitch current={c.id} siblings={c.siblings || []} />
       <section className="hero collection-hero">
         <div className="cover">
           <Cover
@@ -1730,7 +1990,10 @@ export function Collection({ id }: { id: string }) {
                 <SourceTierBadge collection={c} />
                 {/* 集数和集序是一组：放不下时整组换行，不会在行尾或行首挂一个分隔点 */}
                 <span className="hero-facts">
-                  {(c.work.kind === "movie" ? "电影" : c.progress.total + " 集") +
+                  {/* 收的是哪一季写在集数前面：没有别的季可切换时，这里是唯一说明。 */}
+                  {(c.work.kind === "movie"
+                    ? "电影"
+                    : [scopeName(scopeOf(c)), c.progress.total + " 集"].filter(Boolean).join(" · ")) +
                     " · " +
                     c.work.provider.toUpperCase() +
                     " " +

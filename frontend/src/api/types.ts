@@ -37,6 +37,7 @@ export type ArchiveOptions = Model<"ArchiveOptions">;
 export type ArchiveExpansion = Model<"ArchiveExpansion">;
 export type CollectionSummary = Model<"CollectionSummary">;
 export type CollectionDetail = Model<"CollectionDetail">;
+export type CollectionSibling = Model<"CollectionSibling">;
 /** 列表和详情共有的字段；两处都能用的组件收这个。 */
 export type CollectionBase = CollectionSummary | CollectionDetail;
 export type CollectionReport = Model<"CollectionReport">;

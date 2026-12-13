@@ -77,3 +77,61 @@ def entries(library, mode, cols):
         item["awaiting_preview"] = _awaiting_preview(item)
         item["report"] = {k: v for k, v in report.items() if k not in _DETAIL_ONLY_REPORT}
     return items
+
+
+def scope(targets):
+    """片单收的是哪几季；只收一季时再说从第几集到第几集（分割放送的后半是 13–24）。
+
+    界面用它拼「第 2 季」「第 1 季 13–24 集」这样的叫法。0 是特别篇，电影没有季。
+    """
+    targets = [t for t in targets or () if isinstance(t, dict)]
+    seasons = sorted({int(t["season"]) for t in targets if t.get("season") is not None})
+    first = last = None
+    if len(seasons) == 1:
+        episodes = [int(t["episode"]) for t in targets if t.get("episode") is not None]
+        if episodes:
+            first, last = min(episodes), max(episodes)
+    return {"seasons": seasons, "first_episode": first, "last_episode": last}
+
+
+def siblings(library, col):
+    """同一部作品的全部片单（含这一张），按季排好；只有这一张时为空。
+
+    片单按季建，片库的海报墙把同一部作品的几季合成一张海报，片单页就靠这个在几季之间切换。
+    只读编号、类型和目标集这几列：片单页每隔几秒读一次，不为它把整个片库解析一遍。
+    """
+    work = col["work"]
+    rows = library.store.all(
+        "SELECT id,created,kind,targets FROM collections WHERE state<>'deleted' "
+        "AND json_extract(work,'$.provider')=? AND json_extract(work,'$.kind')=? "
+        "AND CAST(json_extract(work,'$.source_id') AS TEXT)=?",
+        (work["provider"], work["kind"], str(work["source_id"])),
+    )
+    if len(rows) < 2:
+        return []
+    found = []
+    for row in rows:
+        try:
+            targets = json.loads(row["targets"] or "[]")
+        except ValueError:
+            targets = []
+        found.append(
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "created": row["created"],
+                **scope(targets if isinstance(targets, list) else []),
+            }
+        )
+
+    def position(item):
+        # 正片季在前，只有特别篇的排最后；同一季里先播的在前，再按建片单的先后。
+        regular = [s for s in item["seasons"] if s > 0]
+        return (
+            regular[0] if regular else float("inf"),
+            item["first_episode"] or 0,
+            item["created"],
+        )
+
+    found.sort(key=position)
+    return [{k: v for k, v in item.items() if k != "created"} for item in found]
