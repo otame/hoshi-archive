@@ -123,17 +123,23 @@ def test_list_views_only_read_what_they_share(tmp_path):
         library = client.app.state.library
         filed(client, order(library))
         order(library, "900022")
-        for path in ("/collections", "/tracking/dashboard", "/tracking/badges", "/spotlight"):
-            assert client.get("/api" + path).status_code == 200, path
-        # 后台还在处理第二张片单，所以不和调用前比，而是和同一行现在重新解析出来的比：
-        # 记着的结果只要被哪个列表视图改过，就会对不上。
-        checked = 0
-        for row in library.store.all("SELECT * FROM collections"):
-            stamp, parsed = library._parsed[row["id"]]
-            if stamp == tuple(row.values()):
-                assert parsed == Library.from_row(row)
-                checked += 1
-        assert checked
+        # 后台还在处理这两张片单，所以不和调用前比，而是和同一行现在重新解析出来的比：
+        # 记着的结果只要被哪个列表视图改过，就会对不上。后台也可能在读完列表之后
+        # 又改了每一行，这时一行都比不上，就再读一遍，直到至少有一行读完后没再变。
+        deadline = time.monotonic() + 10
+        while True:
+            for path in ("/collections", "/tracking/dashboard", "/tracking/badges", "/spotlight"):
+                assert client.get("/api" + path).status_code == 200, path
+            checked = 0
+            for row in library.store.all("SELECT * FROM collections"):
+                stamp, parsed = library._parsed[row["id"]]
+                if stamp == tuple(row.values()):
+                    assert parsed == Library.from_row(row)
+                    checked += 1
+            if checked:
+                break
+            assert time.monotonic() < deadline, "后台一直在改片单，没有一行可以比"
+            time.sleep(0.2)
 
 
 def test_the_tracking_page_gets_its_collections_with_the_dashboard(tmp_path):
