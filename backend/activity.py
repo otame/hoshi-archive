@@ -42,6 +42,7 @@ LABELS = {
     "plex_scan_error": "Plex 扫描请求失败",
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
+    "adopted": "从 Plex 认领",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
     "tracking_created": "新建追番订阅",
@@ -75,7 +76,7 @@ CATEGORIES = {
     "library": {
         "progress", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
-        "source_override", "replaced",
+        "source_override", "replaced", "adopted",
     },
 }
 

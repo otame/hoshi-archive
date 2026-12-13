@@ -829,6 +829,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plex/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Overview
+         * @description Plex 里可以认领的作品清单，以及上一批认领的进度。
+         */
+        get: operations["overview_api_plex_import_get"];
+        put?: never;
+        /** Start */
+        post: operations["start_api_plex_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/job": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Job
+         * @description 只看这一批认领的进度，不重新读清单。
+         */
+        get: operations["job_api_plex_import_job_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plex/status": {
         parameters: {
             query?: never;
@@ -2556,6 +2597,177 @@ export interface components {
             sections?: number | null;
             /** Works */
             works?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlexImportJob
+         * @description 一批认领的进度。还没有认领过时只有 state=idle。
+         */
+        PlexImportJob: {
+            /**
+             * Done
+             * @description 已经处理完多少个
+             */
+            done?: number | null;
+            /**
+             * Episodes
+             * @description 登记了多少集
+             */
+            episodes?: number | null;
+            /** Finished */
+            finished?: number | null;
+            /**
+             * Imported
+             * @description 认领成功、建了片单的个数
+             */
+            imported?: number | null;
+            /**
+             * Skipped
+             * @description 没有认领的条目和原因
+             */
+            skipped?: components["schemas"]["PlexImportSkipped"][] | null;
+            /** Started */
+            started?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "idle" | "running" | "done";
+            /**
+             * Total
+             * @description 这一批选了多少个
+             */
+            total?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlexImportOverview
+         * @description 从 Plex 认领的清单（GET /api/plex/import）。
+         */
+        PlexImportOverview: {
+            job: components["schemas"]["PlexImportJob"];
+            plex: components["schemas"]["PlexImportPlex"];
+            /** Units */
+            units: components["schemas"]["PlexImportUnit"][];
+            /**
+             * Upgrade Enabled
+             * @description 自动洗版是否开启：开启时认领后会按规则开始找新版本
+             */
+            upgrade_enabled: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportPlex */
+        PlexImportPlex: {
+            /** Message */
+            message?: string | null;
+            /**
+             * State
+             * @description Plex 同步状态，ready 时才有清单
+             */
+            state?: string | null;
+            /** Syncing */
+            syncing?: boolean | null;
+            /** Updated */
+            updated?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportSkipped */
+        PlexImportSkipped: {
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Season */
+            season: number | null;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportStart */
+        PlexImportStart: {
+            /**
+             * Hold Upgrade
+             * @description true 时这一批片单先标成「这部不洗」，自动洗版不动它们，之后可以逐张恢复
+             */
+            hold_upgrade?: boolean | null;
+            /**
+             * Ids
+             * @description 要认领的单位 ID，取自 GET /api/plex/import 的 units[].id
+             */
+            ids?: string[] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlexImportUnit
+         * @description Plex 里可以认领的一个单位：剧集的一季，或一部电影。
+         */
+        PlexImportUnit: {
+            /**
+             * Count
+             * @description Plex 里这一季有几集；电影为 1
+             */
+            count: number;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "tv" | "movie";
+            /**
+             * Provider
+             * @description tmdb 或 tvdb；Plex 条目没有编号时为空
+             */
+            provider: string;
+            /**
+             * Reason
+             * @description exists、blocked 时的说明
+             */
+            reason: string;
+            /**
+             * Root
+             * @description 认领后片单所在的媒体库目录
+             */
+            root: string;
+            /**
+             * Season
+             * @description 第几季；电影为 null
+             */
+            season: number | null;
+            /** Section Key */
+            section_key: string;
+            /**
+             * Section Title
+             * @description 所在的 Plex 媒体库
+             */
+            section_title: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Status
+             * @description ready 可以认领，exists 片库里已经有，blocked 不能认领
+             * @enum {string}
+             */
+            status: "ready" | "exists" | "blocked";
+            /**
+             * Tier
+             * @description Plex 同步时判断的片源
+             * @enum {string}
+             */
+            tier: "bd" | "web" | "mixed" | "unknown";
+            /**
+             * Title
+             * @description Plex 里的标题
+             */
+            title: string;
+            /** Year */
+            year: string;
         } & {
             [key: string]: unknown;
         };
@@ -6418,6 +6630,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    overview_api_plex_import_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexImportOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start_api_plex_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlexImportStart"];
+            };
+        };
+        responses: {
+            /** @description 已开始认领 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexImportJob"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    job_api_plex_import_job_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexImportJob"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

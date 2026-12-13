@@ -1,0 +1,612 @@
+"""从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
+
+import json
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from backend.media import ledger
+from backend.media.subtitles import database as operations_db
+from tests.test_plex import settled
+from tests.test_upgrade import _app, _drain, _with_group_pack
+
+SAMPLE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
+SHOW = "星轨档案 (2023) {tmdb-900001}"
+
+
+def _video(path, tag):
+    """一个能被 ffprobe 读出来、内容各不相同的小视频。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mark = tag.encode()
+    path.write_bytes(SAMPLE.read_bytes() + b"\xec" + bytes([0x80 | len(mark)]) + mark)
+    return path
+
+
+@contextmanager
+def fake_plex(sections):
+    """按 ``sections`` 应答的 Plex：``[{key, type, title, locations, shows, episodes, movies}]``。"""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            if self.headers.get("X-Plex-Token") != "test-plex-token":
+                self.send_error(401)
+                return
+            if url.path == "/library/sections":
+                body = {
+                    "size": len(sections),
+                    "Directory": [
+                        {
+                            "key": s["key"],
+                            "type": s["type"],
+                            "title": s["title"],
+                            "Location": [{"path": p} for p in s["locations"]],
+                        }
+                        for s in sections
+                    ],
+                }
+            else:
+                kind = query.get("type", [""])[0]
+                rows = next(
+                    (
+                        s.get({"1": "movies", "2": "shows", "4": "episodes"}.get(kind, ""), [])
+                        for s in sections
+                        if url.path == f"/library/sections/{s['key']}/all"
+                    ),
+                    None,
+                )
+                if rows is None:
+                    self.send_error(404)
+                    return
+                start = int(query["X-Plex-Container-Start"][0])
+                size = int(query["X-Plex-Container-Size"][0])
+                page = rows[start : start + size]
+                body = {
+                    "size": len(page),
+                    "offset": start,
+                    "totalSize": len(rows),
+                    "Metadata": page,
+                }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"MediaContainer": body}).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _show(key, title, tmdb, year=2023):
+    return {"ratingKey": key, "title": title, "year": year, "Guid": [{"id": f"tmdb://{tmdb}"}]}
+
+
+def _episode(show, season, number, *files):
+    return {
+        "ratingKey": f"{show}{season:02d}{number:02d}",
+        "grandparentRatingKey": show,
+        "parentIndex": season,
+        "index": number,
+        "Media": [{"Part": [{"exists": 1, "file": str(f)}]} for f in files],
+    }
+
+
+def _tree(*roots):
+    """目录里每个文件的大小、修改时间和 inode：认领前后必须一模一样。"""
+    found = {}
+    for root in roots:
+        for path in sorted(Path(root).rglob("*")):
+            if path.is_file() and path.name != ".hoshi-library":
+                stat = path.stat()
+                found[str(path)] = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+    return found
+
+
+def _connect(client, base, **settings):
+    saved = client.put(
+        "/api/settings", json={"plex_url": base, "plex_token": "test-plex-token", **settings}
+    )
+    assert saved.status_code == 200, saved.text
+    assert settled(client)["state"] == "ready"
+
+
+def _adopt(client, ids, **options):
+    started = client.post("/api/plex/import", json={"ids": ids, **options})
+    assert started.status_code == 202, started.text
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        job = client.get("/api/plex/import/job").json()
+        if job["state"] == "done":
+            return job
+        time.sleep(0.02)
+    pytest.fail("认领没有结束")
+
+
+def _units(client):
+    return {u["id"]: u for u in client.get("/api/plex/import").json()["units"]}
+
+
+def _library(tmp_path):
+    """和真实媒体库一样的目录：改过名的正片、同名外挂字幕和音轨、特别篇、特典。"""
+    app, client, clock = _app(tmp_path)
+    config = app.state.library.config()
+    tv, movies = Path(config["tv_root"]), Path(config["movie_root"])
+    season = tv / SHOW / "S01"
+    episodes = []
+    for n in range(1, 13):
+        video = _video(season / f"Hoshi Kiroku - S01E{n:02d}.mkv", f"bd-{n}")
+        (season / f"Hoshi Kiroku - S01E{n:02d}.ass").write_text(
+            "[Script Info]\nTitle: 简体中文\n\n[Events]\n"
+            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,这是一句简体中文对白\n",
+            encoding="utf-8",
+        )
+        (season / f"Hoshi Kiroku - S01E{n:02d}.mka").write_bytes(b"audio")
+        episodes.append(_episode("1", 1, n, video))
+    special = _video(tv / SHOW / "S00" / "Hoshi Kiroku - S00E01.mkv", "sp-1")
+    episodes.append(_episode("1", 0, 1, special))
+    _video(tv / SHOW / "S01" / "Other" / "NCOP.mkv", "ncop")
+    film = _video(movies / "星轨档案 剧场版 (2025)" / "Hoshi Kiroku Movie.mkv", "film")
+    sections = [
+        {
+            "key": "1",
+            "type": "show",
+            "title": "Anime",
+            "locations": [str(tv)],
+            "shows": [_show("1", "星轨档案", "900001")],
+            "episodes": episodes,
+        },
+        {
+            "key": "2",
+            "type": "movie",
+            "title": "Movie",
+            "locations": [str(movies)],
+            "movies": [
+                {
+                    "ratingKey": "50",
+                    "title": "星轨档案 剧场版",
+                    "year": 2025,
+                    "Guid": [{"id": "tmdb://900002"}],
+                    "Media": [{"Part": [{"exists": 1, "file": str(film)}]}],
+                }
+            ],
+        },
+    ]
+    return app, client, clock, tv, movies, sections
+
+
+def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library = app.state.library
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        units = _units(client)
+        # 特别篇（S00）不认领；一季、一部电影各是一个单位。
+        assert set(units) == {"1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"}
+        season = units["1:tmdb:tv:900001:1"]
+        assert (season["status"], season["count"], season["tier"]) == ("ready", 12, "bd")
+        assert season["root"] == str(tv)
+        assert units["2:tmdb:movie:900002:movie"]["status"] == "ready"
+
+        before = _tree(tv, movies)
+        job = _adopt(client, list(units))
+        assert (job["imported"], job["episodes"], job["skipped"]) == (2, 13, [])
+        _drain(library, rounds=8)
+        assert _tree(tv, movies) == before
+
+        collections = {
+            c["work"]["kind"]: c for c in client.get("/api/collections").json()["items"]
+        }
+        show, film = collections["tv"], collections["movie"]
+        assert (show["kind"], show["lifecycle"], show["source_tier"]) == ("archive", "archived", "bd")
+        assert show["library_root"] == str(tv)
+        assert show["progress"]["published"] == show["progress"]["total"] == 12
+        # 现有文件不再追着要字幕，也没有留下待处理的问题。
+        assert show["report"]["subtitles_pending"] == [] and show["report"]["issues"] == []
+        assert show["report"]["complete"] is True
+        assert film["progress"]["published"] == 1 and film["report"]["complete"] is True
+
+        versions = ledger.active_versions(library.folder, show["id"])
+        assert {v["tier"] for v in versions.values()} == {"bdrip"}
+        assert versions["S01E03"]["dest"] == str(tv / SHOW / "S01" / "Hoshi Kiroku - S01E03.mkv")
+        # 现有文件的字幕归用户自己管：这一版标成不追字幕，原来的外挂字幕照样认得出来。
+        report = client.get(f"/api/collections/{show['id']}").json()["report"]
+        row = next(r for r in report["rows"] if r["key"] == "S01E03")
+        assert row["status"] == "published" and row["waived"] is True
+        assert [c["label"] for c in row["candidates"]] == ["Hoshi Kiroku - S01E03.ass"]
+        assert report["progress"]["waived"] == 12
+
+        # 再看清单：已经在片库里，不能重复认领。
+        again = _units(client)
+        assert {u["status"] for u in again.values()} == {"exists"}
+        rejected = _adopt(client, list(again))
+        assert rejected["imported"] == 0 and len(rejected["skipped"]) == 2
+        assert len(client.get("/api/collections").json()["items"]) == 2
+
+        log = client.get("/api/activity").json()["items"]
+        assert any(e["label"] == "从 Plex 认领" for e in log)
+
+
+def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
+    tmp_path, monkeypatch
+):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        _adopt(client, ["1:tmdb:tv:900001:1"])
+        _drain(library, rounds=4)
+        cid = client.get("/api/collections").json()["items"][0]["id"]
+        saved = client.put(
+            "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"}
+        )
+        assert saved.status_code == 200, saved.text
+        watch = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+        assert watch["rule"] == "group" and watch["accept"] == ["VCB-Studio"]
+
+        season = tv / SHOW / "S01"
+        old = {p.name: p.read_bytes() for p in season.glob("*.mkv")}
+        others = _tree(season)
+        _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+        hit = scan.run_once()
+        assert hit[0]["submitted"] and hit[0]["target_collection"] == cid
+        _drain(library, rounds=8)
+
+        after = ledger.active_versions(library.folder, cid)
+        assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
+        # 新正片沿用原来的文件名，内容换成了新版本；字幕、音轨和特典原样留着。
+        assert {p.name for p in season.glob("*.mkv")} == set(old)
+        assert all((season / name).read_bytes() != data for name, data in old.items())
+        now = _tree(season)
+        for path, stat in others.items():
+            if not path.endswith(".mkv") or "/Other/" in path:
+                assert now[path] == stat
+        final = client.get(f"/api/collections/{cid}").json()
+        assert final["progress"]["published"] == 12
+        assert final["upgrade_watch"]["state"] == "done"
+
+
+def test_a_season_with_a_second_copy_of_an_episode_is_not_adopted(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library = app.state.library
+    # Plex 不知道的另一份第 3 集：登记成 BD 之后它会被当成旧版本清掉，所以整季不认领。
+    stray = _video(tv / SHOW / "S01" / "Another Release - S01E03.mkv", "stray")
+    # 另一部分段电影。
+    part = _video(movies / "分段 (2025)" / "Split (2025) - pt1.mkv", "pt1")
+    sections[1]["movies"].append(
+        {
+            "ratingKey": "51",
+            "title": "轨道补录",
+            "year": 2025,
+            "Guid": [{"id": "tmdb://900003"}],
+            "Media": [{"Part": [{"exists": 1, "file": str(part)}]}],
+        }
+    )
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        units = _units(client)
+        split = units["2:tmdb:movie:900003:movie"]
+        assert split["status"] == "blocked" and "分段电影" in split["reason"]
+        before = _tree(tv, movies)
+        job = _adopt(client, ["1:tmdb:tv:900001:1"])
+        assert job["imported"] == 0
+        assert "Another Release - S01E03.mkv" in job["skipped"][0]["reason"]
+        _drain(library, rounds=4)
+        assert _tree(tv, movies) == before and stray.is_file()
+        assert client.get("/api/collections").json()["items"] == []
+        with operations_db(library.folder) as db:
+            assert db.execute("SELECT COUNT(*) FROM writes").fetchone()[0] == 0
+
+
+def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
+    app, client, _, tv, _movies, _ = _library(tmp_path)
+    library = app.state.library
+    tracking = tmp_path / "bangumi"
+    web = tracking / "海岬电台 (2026) {tmdb-900022}" / "S01"
+    bd = tv / "白银航路 (2026) {tmdb-900023}" / "S01"
+    again = tracking / "白银航路 (2026) {tmdb-900023}" / "S01"
+    sections = [
+        {
+            "key": "24",
+            "type": "show",
+            "title": "Anime",
+            "locations": [str(tv)],
+            "shows": [_show("7", "白银航路", "900023", 2026)],
+            "episodes": [
+                _episode("7", 1, n, _video(bd / f"Ginro - S01E{n:02d}.mkv", f"g{n}"))
+                for n in range(1, 7)
+            ],
+        },
+        {
+            "key": "25",
+            "type": "show",
+            "title": "bangumi",
+            "locations": [str(tracking)],
+            "shows": [_show("8", "海岬电台", "900022", 2026), _show("9", "白银航路", "900023", 2026)],
+            "episodes": [
+                *[
+                    _episode("8", 1, n, _video(web / f"[LoliHouse] Misaki S01E{n:02d}.mkv", f"w{n}"))
+                    for n in range(1, 5)
+                ],
+                # 同一季在 Anime 库里已经有 BD：这一份 WEB 不认领。
+                _episode("9", 1, 1, _video(again / "[LoliHouse] Ginro S01E01.mkv", "dup")),
+            ],
+        },
+    ]
+    with fake_plex(sections) as base:
+        _connect(
+            client,
+            base,
+            tracking_root=str(tracking),
+            plex_section_tiers={"24": "bd", "25": "web"},
+            upgrade_web="any",
+        )
+        units = _units(client)
+        assert {u["status"] for u in units.values()} == {"ready"}
+        before = _tree(tv, tracking)
+        job = _adopt(client, list(units))
+        assert (job["imported"], job["episodes"]) == (2, 10)
+        assert [s["id"] for s in job["skipped"]] == ["25:tmdb:tv:900023:1"]
+        assert "已经有这一季" in job["skipped"][0]["reason"]
+        _drain(library, rounds=8)
+        assert _tree(tv, tracking) == before
+
+        by_root = {c["library_root"]: c for c in client.get("/api/collections").json()["items"]}
+        tracked = by_root[str(tracking)]
+        assert (tracked["kind"], tracked["lifecycle"], tracked["source_tier"]) == (
+            "tracking",
+            "aired",
+            "web",
+        )
+        # 一季 6 集里 Plex 只有 4 集：片单照整季建，缺的两集照实显示。
+        assert (tracked["progress"]["published"], tracked["progress"]["total"]) == (4, 6)
+        versions = ledger.active_versions(library.folder, tracked["id"])
+        assert {v["release_group"] for v in versions.values()} == {"LoliHouse"}
+        watch = client.get(f"/api/collections/{tracked['id']}").json()["upgrade_watch"]
+        assert watch["rule"] == "web"
+
+
+def test_units_that_cannot_be_adopted_say_why(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    elsewhere = _video(tmp_path / "elsewhere" / "Show" / "S01" / "Show - S01E01.mkv", "x")
+    twice = _video(tv / "Twice" / "S01" / "Twice - S01E01 [1080p].mkv", "a")
+    again = _video(tv / "Twice" / "S01" / "Twice - S01E01 [720p].mkv", "b")
+    double = _video(tv / "Double" / "S01" / "Double - S01E01-E02.mkv", "d")
+    legacy = _video(tv / "Legacy" / "Season 01" / "Legacy - S01E01.mkv", "l")
+    sections[0]["shows"] += [
+        _show("2", "别处的作品", "900021"),
+        _show("3", "两个版本", "900023"),
+        {"ratingKey": "4", "title": "没有编号", "year": 2020},
+        _show("5", "两集一个文件", "900022"),
+        _show("6", "旧版目录", "900025"),
+    ]
+    sections[0]["episodes"] += [
+        _episode("2", 1, 1, elsewhere),
+        _episode("3", 1, 1, twice, again),
+        _episode("4", 1, 1, tv / "Missing" / "S01" / "gone.mkv"),
+        _episode("5", 1, 1, double),
+        _episode("5", 1, 2, double),
+        _episode("6", 1, 1, legacy),
+    ]
+    with fake_plex(sections) as base:
+        _connect(client, base)
+        reasons = {u["title"]: (u["status"], u["reason"]) for u in _units(client).values()}
+        assert reasons["别处的作品"][0] == "blocked" and "媒体库目录" in reasons["别处的作品"][1]
+        assert reasons["两个版本"][0] == "blocked" and "多个版本" in reasons["两个版本"][1]
+        assert reasons["没有编号"][0] == "blocked" and "编号" in reasons["没有编号"][1]
+        assert reasons["两集一个文件"][0] == "blocked" and "多集" in reasons["两集一个文件"][1]
+        assert reasons["旧版目录"][0] == "blocked" and "Season 01" in reasons["旧版目录"][1]
+        # 清单上说不能认领的，硬要认领也只会被跳过。
+        before = _tree(tv, movies, tmp_path / "elsewhere")
+        blocked = [u["id"] for u in _units(client).values() if u["status"] == "blocked"]
+        job = _adopt(client, blocked)
+        assert job["imported"] == 0 and len(job["skipped"]) == len(blocked) == 5
+        assert _tree(tv, movies, tmp_path / "elsewhere") == before
+        assert client.get("/api/collections").json()["items"] == []
+        assert client.post("/api/plex/import", json={"ids": []}).status_code == 422
+        assert client.post("/api/plex/import", json={"ids": ["nope"]}).status_code == 409
+
+
+def test_a_batch_can_be_adopted_without_joining_the_wash(tmp_path, monkeypatch):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    with fake_plex(sections) as base:
+        _connect(
+            client,
+            base,
+            plex_section_tiers={"1": "bd"},
+            upgrade_bd=True,
+            upgrade_groups="VCB-Studio",
+        )
+        assert client.get("/api/plex/import").json()["upgrade_enabled"] is True
+        assert (
+            client.post(
+                "/api/plex/import", json={"ids": ["1:tmdb:tv:900001:1"], "hold_upgrade": "yes"}
+            ).status_code
+            == 422
+        )
+        _adopt(client, ["1:tmdb:tv:900001:1"], hold_upgrade=True)
+        _drain(library, rounds=4)
+        cid = client.get("/api/collections").json()["items"][0]["id"]
+        assert client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["disabled"] is True
+        # 指定压制组的整季包就在站上，也不去动这张片单。
+        before = _tree(tv, movies)
+        _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
+        assert not [hit for hit in scan.run_once() if hit.get("submitted")]
+        _drain(library, rounds=4)
+        assert _tree(tv, movies) == before
+        # 在片单页恢复之后照常洗版。
+        resumed = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": False})
+        assert resumed.status_code == 200 and resumed.json()["disabled"] is False
+        assert scan.run_once()[0]["submitted"]
+
+
+def _split_cours(monkeypatch, starts):
+    """让这几部只有一季的作品变成分割放送：``{source_id: 后半段从第几集开始}``。"""
+    from datetime import date, timedelta
+
+    from backend import plex_import
+
+    listed = plex_import.get_episodes
+
+    def get_episodes(config, provider, kind, source_id, order="aired"):
+        rows = listed(config, provider, kind, source_id, order)
+        first = starts.get(str(source_id))
+        if not first:
+            return rows
+        return [
+            {**row, "date": (date.fromisoformat(row["date"]) + timedelta(days=200)).isoformat()}
+            if row["season"] == 1 and row["episode"] >= first
+            else row
+            for row in rows
+        ]
+
+    monkeypatch.setattr(plex_import, "get_episodes", get_episodes)
+
+
+def test_a_later_cour_filed_as_its_own_season_is_matched_to_the_single_season(
+    tmp_path, monkeypatch
+):
+    app, client, _, tv, _movies, _ = _library(tmp_path)
+    library = app.state.library
+    tracking = tmp_path / "bangumi"
+    # 元数据里只有一季：轨道补录 13 集（后半段从第 7 集起），海岬电台 6 集（后半段从第 4 集起）。
+    _split_cours(monkeypatch, {"900013": 7, "900022": 4})
+    front = tv / "轨道补录 (2024) {tmdb-900013}" / "S01"
+    back = tracking / "轨道补录 (2024) {tmdb-900013}" / "S02"
+    radio = tracking / "海岬电台 (2026) {tmdb-900022}" / "S02"
+    whole = tracking / "白银航路 (2026) {tmdb-900023}" / "S02"
+    sections = [
+        {
+            "key": "24",
+            "type": "show",
+            "title": "Anime",
+            "locations": [str(tv)],
+            "shows": [_show("1", "轨道补录", "900013", 2024)],
+            "episodes": [
+                _episode("1", 1, n, _video(front / f"Hokan - S01E{n:02d}.mkv", f"f{n}"))
+                for n in range(1, 7)
+            ],
+        },
+        {
+            "key": "25",
+            "type": "show",
+            "title": "bangumi",
+            "locations": [str(tracking)],
+            "shows": [
+                _show("2", "轨道补录", "900013", 2024),
+                _show("3", "海岬电台", "900022", 2026),
+                _show("4", "白银航路", "900023", 2026),
+            ],
+            "episodes": [
+                # 集号接着前半段往下数：S02E07 就是第 7 集。
+                *[
+                    _episode("2", 2, n, _video(back / f"[LoliHouse] Hokan S02E{n:02d}.mkv", f"b{n}"))
+                    for n in range(7, 14)
+                ],
+                # 后半段重新从 1 数起：S02E01 是第 4 集。少一集，片单照实显示。
+                *[
+                    _episode("3", 2, n, _video(radio / f"[LoliHouse] Misaki S02E{n:02d}.mkv", f"r{n}"))
+                    for n in (1, 2)
+                ],
+                # 没有分割放送的作品，Plex 的第 2 季对不到任何一段上。
+                _episode("4", 2, 1, _video(whole / "[LoliHouse] Ginro S02E01.mkv", "w1")),
+            ],
+        },
+    ]
+    with fake_plex(sections) as base:
+        _connect(
+            client,
+            base,
+            tracking_root=str(tracking),
+            plex_section_tiers={"24": "bd", "25": "web"},
+            upgrade_web="any",
+        )
+        units = _units(client)
+        before = _tree(tv, tracking)
+        job = _adopt(client, list(units))
+        assert (job["imported"], job["episodes"]) == (3, 15)
+        assert [(s["title"], s["season"]) for s in job["skipped"]] == [("白银航路", 2)]
+        assert "没有 Plex 这一季的集号" in job["skipped"][0]["reason"]
+        _drain(library, rounds=8)
+        assert _tree(tv, tracking) == before
+
+        found = {
+            (c["work"]["source_id"], c["library_root"]): c
+            for c in client.get("/api/collections").json()["items"]
+        }
+        archive = found[("900013", str(tv))]
+        later = found[("900013", str(tracking))]
+        # 剧集库里的前半段照旧管整季；追番目录里的后半段只管它这一段。
+        assert (archive["progress"]["published"], archive["progress"]["total"]) == (6, 13)
+        assert [t["key"] for t in later["targets"]] == [f"S01E{n:02d}" for n in range(7, 14)]
+        assert (later["kind"], later["lifecycle"], later["source_tier"]) == ("tracking", "aired", "web")
+        assert (later["progress"]["published"], later["progress"]["total"]) == (7, 7)
+        versions = ledger.active_versions(library.folder, later["id"])
+        assert versions["S01E07"]["dest"] == str(back / "[LoliHouse] Hokan S02E07.mkv")
+        radio_list = found[("900022", str(tracking))]
+        assert [t["key"] for t in radio_list["targets"]] == ["S01E04", "S01E05", "S01E06"]
+        assert (radio_list["progress"]["published"], radio_list["progress"]["total"]) == (2, 3)
+        versions = ledger.active_versions(library.folder, radio_list["id"])
+        assert versions["S01E04"]["dest"] == str(radio / "[LoliHouse] Misaki S02E01.mkv")
+        watch = client.get(f"/api/collections/{later['id']}").json()["upgrade_watch"]
+        assert watch["rule"] == "web"
+        # 认领过的这几段在清单里算已在片库，不会重复建片单。
+        listed = _units(client)
+        assert listed["25:tmdb:tv:900013:2"]["status"] == "exists"
+        assert listed["25:tmdb:tv:900022:2"]["status"] == "exists"
+        again = _adopt(client, ["25:tmdb:tv:900013:2"])
+        assert again["imported"] == 0 and "已经有" in again["skipped"][0]["reason"]
+
+
+def test_a_cour_is_only_matched_when_the_numbering_is_unambiguous():
+    from datetime import date, timedelta
+
+    from backend.plex_import import _remap
+
+    def season(*cours):
+        rows, number, day = [], 0, 0
+        for size in cours:
+            for _ in range(size):
+                number += 1
+                day += 7
+                rows.append(
+                    {
+                        "key": f"S01E{number:02d}",
+                        "season": 1,
+                        "episode": number,
+                        "date": (date(2024, 1, 1) + timedelta(days=day)).isoformat(),
+                    }
+                )
+            day += 180
+        return rows
+
+    rows = season(12, 12)
+    cour, mapping = _remap(2, ["S02E13", "S02E24"], rows)
+    assert [r["key"] for r in cour][::11] == ["S01E13", "S01E24"]
+    assert mapping == {"S01E13": "S02E13", "S01E24": "S02E24"}
+    assert _remap(2, ["S02E01", "S02E12"], rows)[1] == {"S01E13": "S02E01", "S01E24": "S02E12"}
+    # 一半像连续编号、一半像从 1 数起：不猜。
+    assert _remap(2, ["S02E01", "S02E13"], rows) is None
+    # 第 3 段不存在；Plex 的第 1 季不需要对应。
+    assert _remap(3, ["S03E01"], rows) is None
+    assert _remap(1, ["S01E30"], rows) is None
+    # 前半段比后半段短时，第 5 集既可以是「第 5 集」也可以是「后半段第 5 集」。
+    assert _remap(2, ["S02E05"], season(3, 12)) is None
+    # 元数据里本来就有两季的作品不在此列。
+    two = rows + [{"key": "S02E01", "season": 2, "episode": 1, "date": "2026-01-01"}]
+    assert _remap(3, ["S03E01"], two) is None

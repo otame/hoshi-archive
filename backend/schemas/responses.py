@@ -674,6 +674,63 @@ class PlexStatus(Shape):
     sections: list[PlexSection] | None = None
 
 
+class PlexImportUnit(Shape):
+    """Plex 里可以认领的一个单位：剧集的一季，或一部电影。"""
+
+    id: str
+    section_key: str
+    section_title: str = Field(description="所在的 Plex 媒体库")
+    kind: Literal["tv", "movie"]
+    provider: str = Field(description="tmdb 或 tvdb；Plex 条目没有编号时为空")
+    source_id: str
+    title: str = Field(description="Plex 里的标题")
+    year: str
+    season: int | None = Field(description="第几季；电影为 null")
+    count: int = Field(description="Plex 里这一季有几集；电影为 1")
+    tier: SourceTier = Field(description="Plex 同步时判断的片源")
+    status: Literal["ready", "exists", "blocked"] = Field(
+        description="ready 可以认领，exists 片库里已经有，blocked 不能认领"
+    )
+    reason: str = Field(description="exists、blocked 时的说明")
+    root: str = Field(description="认领后片单所在的媒体库目录")
+
+
+class PlexImportSkipped(Shape):
+    id: str
+    title: str
+    season: int | None
+    reason: str
+
+
+class PlexImportJob(Shape):
+    """一批认领的进度。还没有认领过时只有 state=idle。"""
+
+    state: Literal["idle", "running", "done"]
+    total: int | None = Field(None, description="这一批选了多少个")
+    done: int | None = Field(None, description="已经处理完多少个")
+    imported: int | None = Field(None, description="认领成功、建了片单的个数")
+    episodes: int | None = Field(None, description="登记了多少集")
+    skipped: list[PlexImportSkipped] | None = Field(None, description="没有认领的条目和原因")
+    started: float | None = None
+    finished: float | None = None
+
+
+class PlexImportPlex(Shape):
+    state: str | None = Field(None, description="Plex 同步状态，ready 时才有清单")
+    message: str | None = None
+    syncing: bool | None = None
+    updated: float | None = None
+
+
+class PlexImportOverview(Shape):
+    """从 Plex 认领的清单（GET /api/plex/import）。"""
+
+    plex: PlexImportPlex
+    upgrade_enabled: bool = Field(description="自动洗版是否开启：开启时认领后会按规则开始找新版本")
+    units: list[PlexImportUnit]
+    job: PlexImportJob
+
+
 class ArchiveBadge(Shape):
     """海报上的片单角标：这部作品在片库里最靠前的那张片单。"""
 

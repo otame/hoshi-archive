@@ -421,6 +421,16 @@ class UpgradeToggle(JsonBody):
     disabled: SkipValidation[bool | None] = Field(None, description="true 表示这张片单不参与自动洗版")
 
 
+class PlexImportStart(JsonBody):
+    ids: SkipValidation[list[str] | None] = Field(
+        None, description="要认领的单位 ID，取自 GET /api/plex/import 的 units[].id"
+    )
+    hold_upgrade: SkipValidation[bool | None] = Field(
+        None,
+        description="true 时这一批片单先标成「这部不洗」，自动洗版不动它们，之后可以逐张恢复",
+    )
+
+
 # ---- 整季字幕包 ----
 
 

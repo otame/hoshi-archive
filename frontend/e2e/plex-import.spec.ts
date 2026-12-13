@@ -1,0 +1,97 @@
+import { expect, test } from "./fixtures";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const sample = readFileSync(
+  fileURLToPath(new URL("../../backend/media/fixtures/sample.mkv", import.meta.url)),
+);
+
+test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({ page, request }) => {
+  const settings = await (await request.get("/api/settings")).json();
+  const show = path.join(settings.tv_root, "星轨档案 (2023) {tmdb-900001}");
+  const files = [1, 2].map((n) => path.join(show, "S02", `Hoshi Kiroku - S02E0${n}.mkv`));
+  mkdirSync(path.dirname(files[0]), { recursive: true });
+  // 两集内容各不相同：样片后面接一个长度不同的 EBML Void 元素。
+  files.forEach((file, n) =>
+    writeFileSync(file, Buffer.concat([sample, Buffer.from([0xec, 0x81 + n, ...Array(n + 1).fill(0)])])),
+  );
+  const episodes = files.map((file, n) => ({
+    ratingKey: String(200 + n),
+    grandparentRatingKey: "1",
+    parentIndex: 2,
+    index: n + 1,
+    Media: [{ Part: [{ id: n + 1, exists: 1, file }] }],
+  }));
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://127.0.0.1");
+    if (req.headers["x-plex-token"] !== "local-only-test") {
+      res.writeHead(401).end();
+      return;
+    }
+    const type = url.searchParams.get("type");
+    const body =
+      url.pathname === "/library/sections"
+        ? {
+            size: 1,
+            Directory: [
+              { type: "show", key: "1", title: "Anime", Location: [{ path: settings.tv_root }] },
+            ],
+          }
+        : type === "2"
+          ? {
+              size: 1,
+              Metadata: [
+                { ratingKey: "1", title: "星轨档案", year: 2023, Guid: [{ id: "tmdb://900001" }] },
+              ],
+            }
+          : { size: episodes.length, Metadata: episodes };
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ MediaContainer: body }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await page.goto("/#/settings");
+    await page.getByRole("button", { name: "媒体服务器", exact: true }).click();
+    await page
+      .getByLabel("Plex 服务器地址", { exact: true })
+      .fill("http://127.0.0.1:" + (server.address() as AddressInfo).port);
+    await page.getByLabel("Plex 访问令牌", { exact: true }).fill("local-only-test");
+    await page.getByRole("button", { name: "保存设置" }).click();
+    await expect(page.getByText(/上次同步.*1 部作品.*2 集剧集/)).toBeVisible();
+
+    const panel = page.getByRole("group", { name: "从 Plex 认领" });
+    await panel.getByRole("button", { name: "查看可以认领的作品" }).click();
+    await expect(panel.getByText("已选 1 / 1")).toBeVisible();
+    await panel.getByRole("button", { name: "展开" }).click();
+    await expect(panel.getByRole("checkbox", { name: "星轨档案 · 第 2 季" })).toBeChecked();
+    await panel.getByRole("button", { name: "认领所选（1）" }).click();
+    await expect(panel.getByText("认领了 1 张片单、2 集，已经在片库里。")).toBeVisible();
+    // 认领完，清单上这一季变成「已在片库」，不能再选。
+    await expect(panel.getByText("片库里已经有这一季")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "认领所选（0）" })).toBeDisabled();
+
+    const adopted = (await (await request.get("/api/collections")).json()).items.find(
+      (item: { library_root: string; targets?: { season: number }[] }) =>
+        item.library_root === settings.tv_root && item.targets?.[0]?.season === 2,
+    );
+    expect(adopted.progress).toMatchObject({ published: 2, total: 2 });
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
+    await expect(page.locator('a[href="#/collections/' + adopted.id + '"]').first()).toBeVisible();
+    // 文件还是原来的两个，一个字节都没动。
+    files.forEach((file, n) => expect(readFileSync(file).length).toBe(sample.length + n + 3));
+  } finally {
+    const listed = await (await request.get("/api/collections")).json();
+    for (const item of listed.items) {
+      if (item.library_root === settings.tv_root && item.targets?.[0]?.season === 2) {
+        await request.delete("/api/collections/" + item.id);
+      }
+    }
+    await request.put("/api/settings", { data: { plex_url: "", plex_token: "" } });
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(show, { recursive: true, force: true });
+  }
+});

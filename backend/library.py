@@ -18,6 +18,8 @@ log = logging.getLogger(__name__)
 BUSY_TIMEOUT = 20
 # The next run of an order that has nothing to do until it is woken (see `wake`).
 UNTIL_WOKEN = 1e15
+# How often a complete collection with no downloads is looked at again.
+SETTLED_REFRESH = 6 * 3600
 
 
 def waits_for_rss(report, needs_search=False):
@@ -1070,6 +1072,11 @@ class Library(BackgroundService):
                     "legacy",
                 }:
                     delay = 1800  # Only watches for library files that disappear later.
+                elif done and not batch.get("transfers"):
+                    # Complete with nothing downloading, as adopted Plex seasons are from
+                    # the start. A library of several thousand such episodes re-probed
+                    # every five minutes would never let the disks rest.
+                    delay = SETTLED_REFRESH
                 elif done or not batch.get("transfers"):
                     delay = 300
                 elif report["progress"]["downloaded"] == report["progress"]["total"]:
