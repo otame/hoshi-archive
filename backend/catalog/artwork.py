@@ -4,6 +4,11 @@ A *title logo* is the transparent wordmark streaming apps show instead of plain 
 (TMDB calls it a logo, TheTVDB and Plex a clear logo). Candidates are cached; which one
 is shown is decided on every read, so a changed language preference or a manual pick
 takes effect at once.
+
+A season of a series can look different from the series: it has its own poster where the
+source lists one, and its own logo and backdrop when someone picked them for that season.
+The sources file logos and backdrops under the series only, so those are never told
+apart by season automatically; a season without a pick of its own follows the series.
 """
 
 import base64
@@ -37,6 +42,9 @@ _UPLOAD_TYPES = (
     (b"\xff\xd8\xff", "jpg", "image/jpeg"),
 )
 _UPLOAD_NAME = re.compile(r"[a-f0-9]{32}\.(?:png|jpg|webp)")
+_WORK_DEFAULT = dict(logo_mode="auto", logo_url="", backdrop_url="")
+# A season follows the series until it gets a pick of its own.
+_SEASON_DEFAULT = dict(logo_mode="inherit", logo_url="", backdrop_url="")
 UPLOAD_LIMIT = 4 * 1024 * 1024
 _CUSTOM_PREFIX = "/api/artwork/custom/"
 
@@ -131,17 +139,66 @@ _PAUSE_SECONDS = 300
 _paused_until = {}
 
 
-def _scrape(config, provider, kind, source_id, patient):
+def _ask(provider, patient, call):
     if not patient and time.monotonic() < _paused_until.get(provider, 0):
         raise CatalogError("元数据源暂不可用", 503)
     try:
-        found = _fetch(config, provider, kind, source_id)
+        found = call()
     except CatalogError as exc:
         if exc.status in (401, 403, 409, 429, 502, 503):
             _paused_until[provider] = time.monotonic() + _PAUSE_SECONDS
         raise
     _paused_until.pop(provider, None)
     return found
+
+
+def _scrape(config, provider, kind, source_id, patient):
+    return _ask(provider, patient, lambda: _fetch(config, provider, kind, source_id))
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _fetch_season_posters(config, provider, source_id):
+    found = {}
+    if provider == "tmdb":
+        raw = metadata.tmdb(config, f"/tv/{source_id}")
+        for item in (raw.get("seasons") if isinstance(raw, dict) else None) or []:
+            if not isinstance(item, dict):
+                continue
+            number, path = item.get("season_number"), item.get("poster_path")
+            if _whole(number) and isinstance(path, str) and _TMDB_PATH.fullmatch(path):
+                found[str(number)] = _TMDB_IMAGE + "w342" + path
+        return found
+    raw = metadata.tvdb(config, f"/series/{source_id}/extended").get("data")
+    for item in (raw.get("seasons") if isinstance(raw, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        # TheTVDB lists every ordering's seasons together; collections follow the aired one.
+        order = item.get("type")
+        if not isinstance(order, dict) or order.get("type") != "official":
+            continue
+        number, url = item.get("number"), metadata._tvdb_artwork(item.get("image"))
+        if _whole(number) and url:
+            found.setdefault(str(number), url)
+    return found
+
+
+def season_posters(config, provider, kind, source_id, *, patient=True):
+    """Each season's own poster, ``{"2": url}``; seasons the source has none for are absent."""
+    metadata.validate(provider, kind)
+    if kind != "tv":
+        return {}
+    source_id = numeric_id(source_id)
+    if namespace(config) == "demo":
+        return fixtures.season_posters(provider, source_id)
+    return metadata.memo(
+        config,
+        ["work:season-posters-v1", provider, source_id],
+        lambda: _ask(provider, patient, lambda: _fetch_season_posters(config, provider, source_id)),
+        ttl=24 * 3600,
+    )
 
 
 def candidates(config, provider, kind, source_id, *, patient=True):
@@ -212,12 +269,28 @@ def _override(root, key):
                WHERE namespace=? AND provider=? AND kind=? AND work_id=?""",
             key,
         ).fetchone()
-    return dict(row) if row else dict(logo_mode="auto", logo_url="", backdrop_url="")
+    return dict(row) if row else dict(_WORK_DEFAULT)
 
 
-def resolve(root, config, provider, kind, source_id, *, detail=False, patient=True):
-    """The artwork to show for one work: the override if there is one, else the best match."""
+def _season_override(root, key, season):
+    with db_at(root) as con:
+        row = con.execute(
+            """SELECT logo_mode, logo_url, backdrop_url FROM artwork_season_overrides
+               WHERE namespace=? AND provider=? AND kind=? AND work_id=? AND season=?""",
+            (*key, season),
+        ).fetchone()
+    return dict(row) if row else dict(_SEASON_DEFAULT)
+
+
+def resolve(root, config, provider, kind, source_id, *, detail=False, patient=True, season=None):
+    """The artwork to show for one work: the override if there is one, else the best match.
+
+    With ``season``, the artwork for that season of a series: its own poster, and its own
+    logo and backdrop where they were picked for it; the rest follows the series.
+    """
     metadata.validate(provider, kind)
+    if kind != "tv":
+        season = None  # A film has no seasons to tell apart.
     notice = ""
     try:
         found = candidates(config, provider, kind, source_id, patient=patient)
@@ -226,7 +299,14 @@ def resolve(root, config, provider, kind, source_id, *, detail=False, patient=Tr
     preferred = preference(config)
     logos = _ranked_logos(found.get("logos") or [], "zh" if preferred == "off" else preferred)
     backdrops = _ranked_backdrops(found.get("backdrops") or [])
-    chosen = _override(root, _work_key(config, provider, kind, source_id))
+    key = _work_key(config, provider, kind, source_id)
+    chosen = _override(root, key)
+    own = _season_override(root, key, season) if season is not None else _SEASON_DEFAULT
+    own_logo, own_backdrop = own["logo_mode"] != "inherit", bool(own["backdrop_url"])
+    if own_logo:
+        chosen.update(logo_mode=own["logo_mode"], logo_url=own["logo_url"])
+    if own_backdrop:
+        chosen["backdrop_url"] = own["backdrop_url"]
     mode = chosen["logo_mode"]
     if mode == "image" and chosen["logo_url"]:
         logo = chosen["logo_url"]
@@ -248,6 +328,17 @@ def resolve(root, config, provider, kind, source_id, *, detail=False, patient=Tr
         backdrop_full=backdrop["full"] if backdrop else None,
         backdrop_custom=bool(chosen["backdrop_url"]),
     )
+    if season is not None:
+        try:
+            posters = season_posters(config, provider, kind, source_id, patient=patient)
+        except CatalogError:
+            posters = {}  # The series poster does until the source answers again.
+        result.update(
+            season=season,
+            poster=posters.get(str(season)),
+            own_logo=own_logo,
+            own_backdrop=own_backdrop,
+        )
     if detail:
         result.update(
             logos=logos[:18],
@@ -276,13 +367,31 @@ def _allowed_url(value):
     )
 
 
-def choose(root, config, provider, kind, source_id, *, logo_mode=None, logo_url=None, backdrop_url=None):
-    """Save a manual pick. Arguments left as None keep what was chosen before."""
+def choose(
+    root,
+    config,
+    provider,
+    kind,
+    source_id,
+    *,
+    logo_mode=None,
+    logo_url=None,
+    backdrop_url=None,
+    season=None,
+):
+    """Save a manual pick. Arguments left as None keep what was chosen before.
+
+    With ``season`` the pick is that season's own and leaves the series alone; a logo mode
+    of ``inherit`` or an empty backdrop hands that part back to the series.
+    """
     metadata.validate(provider, kind)
+    if kind != "tv":
+        season = None
     key = _work_key(config, provider, kind, source_id)
-    current = _override(root, key)
+    scoped = season is not None
+    current = _season_override(root, key, season) if scoped else _override(root, key)
     if logo_mode is not None:
-        if logo_mode not in ("auto", "image", "text"):
+        if logo_mode not in ("auto", "image", "text", *(("inherit",) if scoped else ())):
             raise CatalogError("标题样式无效")
         if logo_mode == "image":
             if not _allowed_url(logo_url):
@@ -296,7 +405,26 @@ def choose(root, config, provider, kind, source_id, *, logo_mode=None, logo_url=
             raise CatalogError("横幅背景需要 https 图片地址或已上传的图片")
         current["backdrop_url"] = backdrop_url
     with db_at(root) as con:
-        if current == dict(logo_mode="auto", logo_url="", backdrop_url=""):
+        if scoped:
+            if current == _SEASON_DEFAULT:
+                con.execute(
+                    """DELETE FROM artwork_season_overrides
+                       WHERE namespace=? AND provider=? AND kind=? AND work_id=? AND season=?""",
+                    (*key, season),
+                )
+            else:
+                con.execute(
+                    "INSERT OR REPLACE INTO artwork_season_overrides VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        *key,
+                        season,
+                        current["logo_mode"],
+                        current["logo_url"],
+                        current["backdrop_url"],
+                        time.time(),
+                    ),
+                )
+        elif current == _WORK_DEFAULT:
             con.execute(
                 """DELETE FROM artwork_overrides
                    WHERE namespace=? AND provider=? AND kind=? AND work_id=?""",
@@ -313,7 +441,7 @@ def choose(root, config, provider, kind, source_id, *, logo_mode=None, logo_url=
                     time.time(),
                 ),
             )
-    return resolve(root, config, provider, kind, source_id, detail=True)
+    return resolve(root, config, provider, kind, source_id, detail=True, season=season)
 
 
 def _upload_dir(root):

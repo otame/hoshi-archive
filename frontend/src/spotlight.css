@@ -1334,6 +1334,20 @@ dialog.art-dialog::backdrop {
   margin: 18px 0;
   color: var(--muted);
 }
+/* 从某一季的片单页打开时：选的样式用在整部作品，还是只用在这一季。 */
+.art-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.art-scope p {
+  flex: 1 1 260px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .art-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));

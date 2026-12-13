@@ -270,6 +270,75 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
   }
 });
 
+test("同一部作品的几季各用各的海报，标题样式可以只改其中一季", async ({ page, request }) => {
+  const create = async (picked: string[]) =>
+    (
+      await (
+        await request.post("/api/collections", {
+          data: { work_ref: work, keys: picked, policy: { text_only: true } },
+        })
+      ).json()
+    ).id as string;
+  const artwork = async (season?: number) =>
+    (
+      await request.get(
+        "/api/works/tmdb/tv/900001/artwork" + (season === undefined ? "" : "?season=" + season),
+      )
+    ).json();
+  const first = await create(keys);
+  const second = await create(["S02E01", "S02E02"]);
+  try {
+    await page.goto("/#/collections/" + first);
+    const cover = page.locator(".collection-hero .cover img");
+    // 元数据源没有第一季自己的海报：用整部作品的。
+    await expect(cover).toHaveAttribute("src", /cover-1\.jpg$/);
+    // 第二季另有一张主视觉。
+    const seasons = page.getByRole("navigation", { name: "这部作品的片单" });
+    await seasons.getByRole("link", { name: "第 2 季" }).click();
+    await expect(cover).toHaveAttribute("src", /cover-5\.jpg$/);
+
+    // 标题样式默认改整部作品；也可以只改这一季。
+    await page.getByRole("button", { name: "标题样式" }).click();
+    const dialog = page.getByRole("dialog", { name: "标题样式" });
+    const scope = dialog.getByRole("group", { name: "选的样式用在哪里" });
+    await expect(scope.getByRole("button", { name: "整部作品" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await scope.getByRole("button", { name: "只第 2 季" }).click();
+    await dialog.getByRole("button", { name: "只用文字标题" }).click();
+    await expect(dialog).toContainText("第 2 季的 Logo 是单独选的");
+    expect(await artwork(2)).toMatchObject({ logo_mode: "text", own_logo: true });
+    expect(await artwork(1)).toMatchObject({ logo_mode: "auto", own_logo: false });
+    expect((await artwork()).logo_mode).toBe("auto");
+
+    // 交还给整部作品。
+    const back = dialog.getByRole("button", { name: "第 2 季改回跟着整部作品" });
+    await back.click();
+    await expect(back).toHaveCount(0);
+    await expect(scope.getByRole("button", { name: "整部作品" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(await artwork(2)).toMatchObject({ logo_mode: "auto", own_logo: false });
+    await dialog.getByRole("button", { name: "完成" }).click();
+
+    // 只剩一张片单时不再按季区分，和片库的海报一样用整部作品的；标题样式里也没有那排选择。
+    expect((await request.delete("/api/collections/" + first)).ok()).toBe(true);
+    await expect(seasons).toHaveCount(0);
+    await expect(cover).toHaveAttribute("src", /cover-1\.jpg$/);
+    await page.getByRole("button", { name: "标题样式" }).click();
+    await expect(dialog.getByRole("region", { name: "标题 Logo" })).toBeVisible();
+    await expect(scope).toHaveCount(0);
+  } finally {
+    await request.put("/api/works/tmdb/tv/900001/artwork?season=2", {
+      data: { logo_mode: "inherit", backdrop_url: "" },
+    });
+    await request.delete("/api/collections/" + first);
+    expect((await request.delete("/api/collections/" + second)).ok()).toBe(true);
+  }
+});
+
 test("番剧、剧场版、特别篇可以分开看，选过的类型下次还在", async ({ page }) => {
   const film = order("film", "一部剧场版", {
     library_root: "/movies",

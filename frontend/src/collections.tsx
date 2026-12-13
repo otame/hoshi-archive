@@ -1949,7 +1949,20 @@ function siblingNames(siblings: CollectionSibling[]): Map<string, string> {
   return names;
 }
 
-function SeasonSwitch({ current, siblings }: { current: string; siblings: CollectionSibling[] }) {
+/** 片单页的主视觉按哪一季取：同一部剧有几张片单、这一张又只收一季时是那一季，否则是整部作品（null）。 */
+function ownSeason(kind: string, siblings: CollectionSibling[], seasons: number[]): number | null {
+  return kind === "tv" && siblings.length > 1 && seasons.length === 1 ? seasons[0] : null;
+}
+
+function SeasonSwitch({
+  current,
+  siblings,
+  work,
+}: {
+  current: string;
+  siblings: CollectionSibling[];
+  work: CollectionDetail["work"];
+}) {
   if (siblings.length < 2) return null;
   const names = siblingNames(siblings);
   return (
@@ -1960,7 +1973,15 @@ function SeasonSwitch({ current, siblings }: { current: string; siblings: Collec
           className={s.id === current ? "chosen" : ""}
           aria-current={s.id === current ? "page" : undefined}
           href={"#/collections/" + s.id}
-          {...(s.id === current ? {} : warmCollection(s.id))}
+          // 悬停时先去取那一季的主视觉：点过去时海报和横幅多半已经到了。
+          {...(s.id === current
+            ? {}
+            : warmCollection(s.id, {
+                provider: work.provider,
+                kind: work.kind,
+                source_id: work.source_id,
+                season: ownSeason(work.kind, siblings, s.seasons),
+              }))}
         >
           {names.get(s.id)}
         </a>
@@ -1986,13 +2007,20 @@ export function Collection({ id }: { id: string }) {
     await api("/issues/" + id + ".manual/resolve", "POST", payload);
     change();
   };
+  // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
+  // 只有一张片单时和片库的海报保持一致，用整部作品的。
+  const season = c ? ownSeason(c.work.kind, c.siblings || [], scopeOf(c).seasons) : null;
   const artRef = c?.work?.source_id
-    ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id }
+    ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id, season }
     : null;
   const art = useWorkArt(artRef);
   const shown = useReveal(Boolean(c), art.ready);
   if (!c && error) return <Notice tone="error">{error}</Notice>;
   if (!c) return <DetailPlaceholder back={null} />;
+  // 这一季有自己的海报就用它；那张图坏了再退回整部作品的。
+  const seasonPoster = art.art?.poster || null;
+  const poster = seasonPoster || c.work.poster;
+  const posterFallback = seasonPoster ? c.work.poster : c.work.poster_fallback;
   const banner = (
     <WorkBanner
       back={shown ? <Back href="/collections">片库</Back> : null}
@@ -2001,8 +2029,8 @@ export function Collection({ id }: { id: string }) {
       onArt={art.setArt}
       shown={shown}
       title={c.work.title}
-      poster={c.work.poster}
-      posterFallback={c.work.poster_fallback}
+      poster={poster}
+      posterFallback={posterFallback}
       facts={[
         c.work.original_title && c.work.original_title !== c.work.title
           ? c.work.original_title
@@ -2035,14 +2063,10 @@ export function Collection({ id }: { id: string }) {
   return (
     <>
       {banner}
-      <SeasonSwitch current={c.id} siblings={c.siblings || []} />
+      <SeasonSwitch current={c.id} siblings={c.siblings || []} work={c.work} />
       <section className="hero collection-hero">
         <div className="cover">
-          <Cover
-            src={c.work.poster}
-            fallback={c.work.poster_fallback}
-            alt={c.work.title}
-          />
+          <Cover src={poster} fallback={posterFallback} alt={c.work.title} />
         </div>
         <div className="hero-body">
           <div className="hero-title">

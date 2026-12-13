@@ -321,6 +321,13 @@ _CATALOG_BASE_SCHEMA = """
             logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
             updated REAL NOT NULL,
             PRIMARY KEY(namespace, provider, kind, work_id));
+        CREATE TABLE IF NOT EXISTS artwork_season_overrides(
+            namespace TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL,
+            work_id TEXT NOT NULL, season INTEGER NOT NULL,
+            logo_mode TEXT NOT NULL DEFAULT 'inherit',
+            logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
+            updated REAL NOT NULL,
+            PRIMARY KEY(namespace, provider, kind, work_id, season));
 """
 
 
@@ -344,6 +351,19 @@ def _migrate_catalog_v4(conn):
     )
 
 
+def _migrate_catalog_v5(conn):
+    # 某一季自己的标题 Logo 和横幅；没有这一行的季跟着整部作品（artwork_overrides）。
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS artwork_season_overrides(
+               namespace TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL,
+               work_id TEXT NOT NULL, season INTEGER NOT NULL,
+               logo_mode TEXT NOT NULL DEFAULT 'inherit',
+               logo_url TEXT NOT NULL DEFAULT '', backdrop_url TEXT NOT NULL DEFAULT '',
+               updated REAL NOT NULL,
+               PRIMARY KEY(namespace, provider, kind, work_id, season))"""
+    )
+
+
 def db_at(root):
     """catalog.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     root = Path(root)
@@ -351,7 +371,7 @@ def db_at(root):
     return transaction(
         catalog_path(root),
         _CATALOG_BASE_SCHEMA,
-        migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4},
+        migrations={3: _migrate_catalog_v3, 4: _migrate_catalog_v4, 5: _migrate_catalog_v5},
         base_version=2,
         timeout=10,
     )
