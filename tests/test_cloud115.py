@@ -4,9 +4,9 @@ import hashlib
 import json
 import threading
 import time
-from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.library import Library
 from backend.transfers import acceleration, cloud_jobs, controls, openlist, service
-from backend.transfers.cloud_worker import CloudWorker
 from backend.transfers.client import QBittorrent
+from backend.transfers.cloud_worker import CloudWorker
 from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
 
