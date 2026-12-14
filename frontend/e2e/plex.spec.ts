@@ -27,7 +27,8 @@ test("连接 Plex 后按实际季度标记海报，并筛选已下载和未下�
     await page.getByRole("button", { name: "测试 Plex 连接" }).click();
     await expect(page.getByText("Plex 连接成功，可读取 1 个电影和剧集库")).toBeVisible();
     await page.getByRole("button", { name: "保存设置" }).click();
-    await expect(page.getByRole("heading", { name: "媒体库索引" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "媒体库索引与同步" })).toBeVisible();
+    await expect(page.locator("#settings-panel-connection .pill")).toHaveText("已验证");
     await expect(page.getByText(/上次同步.*1 部作品.*1 集剧集/)).toBeVisible();
     await page.getByRole("link", { name: "首页", exact: true }).click();
     await page.getByRole("button", { name: /^筛选条件/ }).click();
@@ -187,8 +188,9 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     ).toHaveText("已看 2 集");
 
     // 换一个地址后，旧地址立刻失效。
-    await page.goto("/#/settings");
-    await page.getByRole("button", { name: "媒体服务器", exact: true }).click();
+    await page.goto("/#/settings?section=plex&panel=webhook");
+    // 换地址会让旧地址立刻失效，先确认。
+    page.once("dialog", (dialog) => void dialog.accept());
     await hook.getByRole("button", { name: "换一个地址" }).click();
     await expect(address).not.toHaveValue(new RegExp(first.split("/").pop()! + "$"));
     expect((await request.post(first, event("108"))).status()).toBe(404);

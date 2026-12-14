@@ -236,6 +236,11 @@ fieldset.subscribe-checks legend {
   align-items: center;
   gap: 8px;
 }
+.subscribe-checks > small {
+  flex-basis: 100%;
+  margin-top: -6px;
+  font-size: 12.5px;
+}
 
 /* 底部：左边是选好的订阅源，右边是试匹配和开启订阅 */
 .subscribe-footer {

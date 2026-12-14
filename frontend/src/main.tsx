@@ -11,7 +11,7 @@ import { LogoMark } from "./LogoMark";
 import { StarTrails } from "./StarTrails";
 import { Spotlight } from "./Spotlight";
 import { Theme, useTheme } from "./theme";
-import { Back, Frame, Notice, prefetch, useLoad } from "./ui";
+import { Back, Frame, mayLeave, Notice, prefetch, useLoad } from "./ui";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
 import { usePollTick } from "./polling";
 import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lazy";
@@ -216,13 +216,33 @@ function useScrolled() {
 
 function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const [route, setRoute] = useState(location.hash.slice(1) || "/wall");
+  const shown = useRef(route);
   useEffect(() => {
     const h = () => {
-      setRoute(location.hash.slice(1) || "/wall");
+      const next = location.hash.slice(1) || "/wall";
+      // 设置页有未保存的更改、用户选择留下：地址栏改回原页，不再触发 hashchange。
+      if (!mayLeave(next)) {
+        history.replaceState(history.state, "", "#" + shown.current);
+        return;
+      }
+      shown.current = next;
+      setRoute(next);
       window.scrollTo(0, 0);
     };
+    // 点页内链接时先问，用户选择留下就不跳，免得历史记录里多出一条。
+    const click = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = (event.target as Element | null)?.closest?.("a[href^='#/']");
+      if (!link || link.getAttribute("target")) return;
+      if (!mayLeave(link.getAttribute("href")!.slice(1))) event.preventDefault();
+    };
     addEventListener("hashchange", h);
-    return () => removeEventListener("hashchange", h);
+    document.addEventListener("click", click, true);
+    return () => {
+      removeEventListener("hashchange", h);
+      document.removeEventListener("click", click, true);
+    };
   }, []);
   const [path, search = ""] = route.split("?"),
     parts = path.split("/"),
@@ -397,7 +417,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
             ) : tab === "activity" ? (
               <Activity />
             ) : tab === "settings" ? (
-              <Settings accountEnabled={Boolean(onLogout)} />
+              <Settings accountEnabled={Boolean(onLogout)} search={search} />
             ) : (
               <>
                 <Spotlight />

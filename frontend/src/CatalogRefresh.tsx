@@ -1,18 +1,31 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { CatalogRefreshStatus } from "./api/types";
-import { api, Notice, useAction } from "./ui";
+import { api } from "./ui";
 import { invalidateWallPages } from "./Wall";
 import { pollTimeout } from "./polling";
 
-function formatted(seconds: number) {
+export function formatted(seconds: number) {
   return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
-export default function CatalogRefresh() {
+// 海报墙缓存只在真的更新完一轮时清：上次完成时间变了，或者刚从「更新中」变回空闲。
+// 记在模块里，来回切换页面不会因为又读到同一个完成时间而反复清。
+let seenSuccess: number | null | undefined;
+let seenRunning = false;
+function noteRefresh(status: CatalogRefreshStatus) {
+  const running = status.status === "running";
+  const success = status.last_success ?? null;
+  const finished = seenRunning && !running;
+  const changed = seenSuccess !== undefined && success !== seenSuccess;
+  if (finished || changed) invalidateWallPages();
+  seenSuccess = success;
+  seenRunning = running;
+}
+
+/** 海报墙年度目录的定时更新：读状态并轮询（更新中 1.2 秒一次，平时 15 秒一次）。 */
+export function useCatalogRefresh() {
   const [status, setStatus] = useState<CatalogRefreshStatus | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const action = useAction();
   useEffect(() => {
     const controller = new AbortController();
     let stop = () => {};
@@ -25,10 +38,9 @@ export default function CatalogRefresh() {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        noteRefresh(current);
         setStatus(current);
         setError("");
-        if (current.status === "running" || current.last_success)
-          invalidateWallPages();
         stop = pollTimeout(read, current.status === "running" ? 1200 : 15000);
       } catch (e) {
         if (!controller.signal.aborted) {
@@ -43,93 +55,39 @@ export default function CatalogRefresh() {
       stop();
     };
   }, [status?.started]);
-  const busy = status?.status === "running";
+  /** 立即更新一轮；海报墙先清缓存，更新中翻页读到的就是新结果。 */
+  async function refreshNow() {
+    invalidateWallPages();
+    const next = await api<CatalogRefreshStatus>("/catalog-refresh", "POST");
+    noteRefresh(next);
+    setStatus(next);
+  }
+  return { status, error, setStatus, refreshNow };
+}
+
+/** 同步状态一行：更新中写进度，平时写上次完成时间和下次计划。 */
+export function CatalogRefreshState({ status }: { status: CatalogRefreshStatus }) {
+  const busy = status.status === "running";
   return (
-    <section className="panel settings-panel">
-      <header className="settings-head">
-        <div>
-          <h2>Bangumi 海报墙更新</h2>
-          <small>
-            同步当年、上一年、下一年和已浏览的年份。首次浏览其他年份时会检查更新。
-          </small>
-        </div>
-      </header>
-      {status && (
-        <>
-          <div className="settings-fields">
-            <form
-              className="settings-field refresh-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (draft === null) return;
-                void action.run(async () => {
-                  setStatus(
-                    await api<CatalogRefreshStatus>("/catalog-refresh", "PUT", { days: Number(draft) }),
-                  );
-                  setDraft(null);
-                });
-              }}
-            >
-              <label htmlFor="setting-catalog-interval">更新间隔（天）</label>
-              <div className="settings-entry refresh-entry">
-                <input
-                  id="setting-catalog-interval"
-                  type="number"
-                  min={1}
-                  max={365}
-                  step={1}
-                  required
-                  value={draft ?? status.interval_days}
-                  onChange={(event) => setDraft(event.target.value)}
-                />
-                <button type="submit" disabled={draft === null || action.busy}>
-                  保存间隔
-                </button>
-              </div>
-            </form>
-            <div className="settings-field">
-              <span className="settings-field-label">同步状态</span>
-              <div className="refresh-status">
-                <p aria-live="polite">
-                  {busy
-                    ? `正在更新 ${status.year} 年 · 已完成 ${status.completed} / ${status.total} 个年份`
-                    : status.error ||
-                      (status.last_success
-                        ? `上次更新完成于 ${formatted(status.last_success)}，共 ${status.total} 个年份`
-                        : "尚未执行定时更新")}
-                  {busy && status.page_total > 0
-                    ? ` · 已读取 ${status.page_read} / ${status.page_total} 条`
-                    : ""}
-                </p>
-                {!busy && (
-                  <p className="muted">
-                    {status.error ? "下次重试" : "下次更新"}　
-                    {formatted(status.next_run)}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-          <div className="settings-test">
-            <button
-              type="button"
-              className="primary"
-              disabled={action.busy || busy}
-              onClick={() =>
-                void action.run(async () => {
-                  invalidateWallPages();
-                  setStatus(await api<CatalogRefreshStatus>("/catalog-refresh", "POST"));
-                })
-              }
-            >
-              {busy ? "更新中…" : "立即更新"}
-            </button>
-          </div>
-        </>
+    <div className="refresh-status">
+      <p aria-live="polite">
+        {busy
+          ? `正在更新 ${status.year} 年 · 已完成 ${status.completed} / ${status.total} 个年份`
+          : status.error ||
+            (status.last_success
+              ? `上次更新完成于 ${formatted(status.last_success)}，共 ${status.total} 个年份`
+              : "尚未执行定时更新")}
+        {busy && status.page_total > 0
+          ? ` · 已读取 ${status.page_read} / ${status.page_total} 条`
+          : ""}
+      </p>
+      {!busy && (
+        <p className="muted">
+          {status.error ? "下次重试" : "下次更新"}　{formatted(status.next_run)}
+        </p>
       )}
-      <Notice tone={action.message || error ? "error" : "info"}>
-        {action.message || error || (!status && "正在读取更新计划…")}
-      </Notice>
-    </section>
+    </div>
   );
 }
+
+export type CatalogRefreshHook = ReturnType<typeof useCatalogRefresh>;

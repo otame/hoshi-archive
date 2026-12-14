@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Notice, useAction } from "./ui";
 import { pollTimeout } from "./polling";
 import type { PlexImportJob, PlexImportOverview, PlexImportUnit } from "./api/types";
@@ -12,7 +12,14 @@ function unitName(unit: { title: string; season: number | null }) {
   return unit.season ? `${unit.title} · 第 ${unit.season} 季` : unit.title;
 }
 
-export default function PlexImport({ disabled = false }: { disabled?: boolean }) {
+/** disabled：相关设置还没保存或正在保存；reason 写明为什么暂时不能认领。 */
+export default function PlexImport({
+  disabled = false,
+  reason = "",
+}: {
+  disabled?: boolean;
+  reason?: string;
+}) {
   const [data, setData] = useState<PlexImportOverview | null>(null);
   const [job, setJob] = useState<PlexImportJob | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -78,12 +85,12 @@ export default function PlexImport({ disabled = false }: { disabled?: boolean })
 
   return (
     <div className="plex-import" role="group" aria-label="从 Plex 认领">
-      <h3>把 Plex 里已有的作品收进片库</h3>
       <p>
         给 Plex 里已经有的每一季、每部电影建一张片单，现有文件原样登记：不移动、不改名、不删除。
         收进片库之后，它们才会出现在片库里，也才参与自动洗版。
       </p>
       {action.message && <Notice tone="error">{action.message}</Notice>}
+      {reason && <small className="settings-blocked">{reason}</small>}
       {!data && (
         <button type="button" disabled={locked} onClick={() => action.run(() => load(true))}>
           {action.busy ? "正在读取…" : "查看可以认领的作品"}

@@ -560,7 +560,8 @@ function TitleStyleDialog({
       </div>
       <footer className="art-dialog-foot">
         <span>
-          优先使用哪种语言的 Logo，可在 <a href="#/settings">设置 → 连接</a> 中调整。
+          优先使用哪种语言的 Logo，可在{" "}
+          <a href="#/settings?section=metadata&panel=logo">设置 → 元数据与标题</a> 中调整。
         </span>
         <button type="button" className="primary" onClick={() => dialog.current?.close()}>
           完成

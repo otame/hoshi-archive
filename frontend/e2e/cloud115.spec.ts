@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 
-test("OpenList 先测试再保存，令牌不回显且不能随地址迁移", async ({ page }) => {
+test("OpenList 先测试再随底部保存栏保存，令牌不回显且不能随地址迁移", async ({ page }) => {
   let connected = false;
   const url = "http://openlist:5244";
   const folder = "/115/AnimeBD";
@@ -20,25 +20,41 @@ test("OpenList 先测试再保存，令牌不回显且不能随地址迁移", as
     expect(route.request().postDataJSON()).toEqual({ url, folder, token: connected ? "" : "private" });
     return route.fulfill({ json: { connected: true } });
   });
-  await page.goto("/#/settings");
+  await page.goto("/#/settings?section=download&panel=openlist");
+  const card = page.locator("#settings-panel-openlist");
+  await expect(card).toBeInViewport();
   const address = page.getByLabel("OpenList 地址");
-  const token = page.getByLabel("OpenList 令牌");
-  const save = page.getByRole("button", { name: "保存 OpenList" });
+  const token = page.getByLabel("OpenList 令牌", { exact: true });
+  const dock = page.getByRole("group", { name: "未保存的更改" });
+  const save = dock.getByRole("button", { name: "保存设置" });
   const check = page.getByRole("button", { name: "测试 OpenList" });
+  // 不再有单独的「保存 OpenList」：和其他设置一起由底部保存栏提交。
+  await expect(page.getByRole("button", { name: "保存 OpenList" })).toHaveCount(0);
   await address.fill(url);
   await token.fill("private");
   await check.click();
   await expect(page.getByText(/已找到 115 Cloud 下载工具/)).toBeVisible();
+  // 头部标记按已保存的连接：还没保存时是「未配置」，保存后测试通过的结果让它变成「已验证」。
+  await expect(card.locator(".pill")).toHaveText("未配置");
+  await expect(dock).toContainText("下载与字幕");
   await save.click();
-  await expect(page.getByText(/OpenList 连接已验证并保存/)).toBeVisible();
+  await expect(page.getByText("设置已保存")).toBeVisible();
+  await expect(card.locator(".pill")).toHaveText("已验证");
+  await expect(card.getByRole("status")).not.toContainText("基于未保存更改");
   await expect(token).toHaveValue("");
+  await expect(token).toHaveAttribute("placeholder", "已保存，留空沿用");
   await check.click();
   await expect(page.getByText(/已找到 115 Cloud 下载工具/)).toBeVisible();
+  // 换了地址就不能沿用已保存的令牌：测试按钮不可用，保存时定位到令牌一栏。
   await address.fill("http://elsewhere");
-  await expect(save).toBeDisabled();
+  await expect(check).toBeDisabled();
+  await save.click();
+  await expect(dock.getByRole("alert")).toHaveText("更换 OpenList 地址后需要重新填写令牌");
+  await expect(token).toBeFocused();
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "断开 OpenList" }).click();
   await expect(address).toHaveValue("");
+  await expect(dock).toHaveCount(0);
 });
 
 test("选择 115 云下载提交；片源与下载只管进行中的 115 任务，不再有加速按钮", async ({ page, request }) => {

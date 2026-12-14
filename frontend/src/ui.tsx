@@ -82,10 +82,76 @@ export const quarters = ["冬季", "春季", "夏季", "秋季"];
 export const quarterMonths = (q: number) =>
   [q * 3 + 1, q * 3 + 2, q * 3 + 3].join(",");
 
+/** 出错字段的位置：设置接口 422 时后端可以指明是哪个字段（列表里第几行）、在设置页哪个分区。 */
+export interface ApiErrorMeta {
+  field?: string;
+  fields?: string[];
+  index?: number;
+  settings?: { section: string; panel?: string };
+}
+
 export class ApiError extends Error {
-  constructor(message: string, readonly code?: string) {
+  readonly field?: string;
+  readonly fields?: string[];
+  readonly index?: number;
+  readonly settings?: { section: string; panel?: string };
+  constructor(
+    message: string,
+    readonly code?: string,
+    meta: ApiErrorMeta = {},
+  ) {
     super(message);
+    this.field = meta.field;
+    this.fields = meta.fields;
+    this.index = meta.index;
+    this.settings = meta.settings;
   }
+}
+
+/** 从响应体里取出字段位置：先看顶层，再看对象形式的 detail；类型不对的一律不要。 */
+function errorMeta(data: Data): ApiErrorMeta {
+  const detail = data.detail && typeof data.detail === "object" && !Array.isArray(data.detail)
+    ? (data.detail as Data)
+    : {};
+  const pick = (key: string) => (data[key] !== undefined ? data[key] : detail[key]);
+  const meta: ApiErrorMeta = {};
+  const field = pick("field");
+  if (typeof field === "string" && field) meta.field = field;
+  const fields = pick("fields");
+  if (Array.isArray(fields)) {
+    const names = fields.filter((f): f is string => typeof f === "string" && !!f);
+    if (names.length) meta.fields = names;
+  }
+  const index = pick("index");
+  if (Number.isInteger(index) && index >= 0) meta.index = index;
+  const spot = pick("settings");
+  if (spot && typeof spot === "object" && typeof spot.section === "string" && spot.section)
+    meta.settings = {
+      section: spot.section,
+      ...(typeof spot.panel === "string" && spot.panel ? { panel: spot.panel } : {}),
+    };
+  return meta;
+}
+
+// 离开当前页之前先问一声：设置页有没保存的更改时登记，主导航、页内链接和浏览器后退都会经过这里。
+type LeaveGuard = { stays: (route: string) => boolean; message: () => string };
+let leaveGuard: LeaveGuard | null = null;
+
+/** 登记离开前的确认，返回注销函数。stays(route) 为 true 的去处（比如同一页换分区）不问。 */
+export function guardLeave(guard: LeaveGuard): () => void {
+  leaveGuard = guard;
+  return () => {
+    if (leaveGuard === guard) leaveGuard = null;
+  };
+}
+
+/** 要去 route（不带 #）之前调用；用户选择留下时返回 false。确认离开后不再重复询问。 */
+export function mayLeave(route: string): boolean {
+  const guard = leaveGuard;
+  if (!guard || guard.stays(route)) return true;
+  if (!window.confirm(guard.message())) return false;
+  leaveGuard = null;
+  return true;
 }
 
 function formatApiDetail(detail: unknown): string | undefined {
@@ -186,6 +252,7 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
       (detail && typeof detail === "object" && !Array.isArray(detail)
         ? detail.code
         : undefined) ?? data.code,
+      data && typeof data === "object" ? errorMeta(data) : {},
     );
   }
   return data;

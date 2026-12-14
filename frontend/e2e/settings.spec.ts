@@ -1,81 +1,342 @@
 import { expect, test } from "./fixtures";
 
-test("目录设置说明入库后的清理方式，移除保种写入选项", async ({ page }) => {
+const dock = (page: import("@playwright/test").Page) =>
+  page.getByRole("group", { name: "未保存的更改" });
+
+test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接和别名都能落到新分区", async ({ page }) => {
   await page.goto("/#/settings");
-  await page.getByRole("button", { name: "目录与入库" }).click();
-  await expect(page.getByRole("textbox", { name: "下载目录", exact: true })).toBeVisible();
-  const tracking = page.getByRole("textbox", { name: "追番目录", exact: true });
-  await expect(tracking).toHaveValue("");
-  await expect(tracking).toHaveAttribute("placeholder", /留空则与 Plex 剧集库目录相同/);
-  await expect(page.getByText(/RSS 追番订阅的单集下载完成后整理到追番目录/)).toBeVisible();
-  // 左侧标题下不再显示“已配置 N / 5 项连接”
+  const nav = page.getByRole("navigation", { name: "设置分类" });
+  await expect(nav.getByRole("heading")).toHaveText(["基础配置", "媒体同步", "获取规则", "系统"]);
+  await expect(nav.getByRole("button")).toHaveText([
+    "元数据与标题",
+    "下载与字幕",
+    "目录与入库",
+    "媒体服务器",
+    "海报墙与收藏",
+    "新番追更",
+    "片源偏好与洗版",
+    "网络代理",
+    "账户管理",
+  ]);
+  // 左侧不再显示「已配置 N / 5 项连接」
   await expect(page.getByText(/项连接/)).toHaveCount(0);
-  await expect(page.getByText(/入库并校验后.*删除对应的源文件/)).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "写入方式" })).toHaveCount(0);
+  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute("aria-pressed", "true");
+
+  // 换分区只改地址，表单不卸载：没保存的输入还在。
+  const tmdb = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });
+  await tmdb.fill("draft-kept-across-sections");
+  await nav.getByRole("button", { name: "下载与字幕" }).click();
+  await expect(page).toHaveURL(/#\/settings\?section=download$/);
+  await expect(page.getByRole("heading", { name: "qBittorrent", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute(
+    "aria-description",
+    /未保存/,
+  );
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "TMDB", exact: true })).toBeVisible();
+  await expect(tmdb).toHaveValue("draft-kept-across-sections");
+  await expect(dock(page)).toContainText("1 项更改未保存");
+  await expect(dock(page)).toContainText("元数据与标题");
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
+  await expect(dock(page)).toHaveCount(0);
+
+  for (const [link, name] of [
+    ["?section=plex", "媒体服务器"],
+    ["?section=media", "媒体服务器"],
+    ["?section=tracking", "新番追更"],
+    ["?section=bangumi", "海报墙与收藏"],
+    ["?section=connections", "元数据与标题"],
+    ["?section=paths", "目录与入库"],
+    ["?section=downloads", "下载与字幕"],
+    ["?section=nonsense", "元数据与标题"],
+  ]) {
+    await page.goto("/#/settings" + link);
+    await expect(nav.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+  }
+  // 旧的「海报墙更新」链接落到海报墙与收藏，并滚到年度目录那张卡。
+  await page.goto("/#/settings?section=catalog");
+  await expect(nav.getByRole("button", { name: "海报墙与收藏" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#settings-panel-catalog")).toBeInViewport();
+  await expect(page.getByText("公共内容 · 无需 Bangumi 账号")).toBeVisible();
+
+  // 带 panel 时展开折叠中的命名区并滚动过去。
+  await page.goto("/#/settings?section=library&panel=naming");
+  await expect(page.getByRole("list", { name: "剧集命名预览" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "电影命名预览" })).toBeVisible();
+  await expect(page.locator("#settings-panel-naming")).toBeInViewport();
+  // 卡片里的只读跳转直接换分区。
+  await page.goto("/#/settings?section=download");
+  await page.locator("#settings-panel-qbittorrent").getByRole("link", { name: "新番追更" }).click();
+  await expect(page).toHaveURL(/section=tracking&panel=filters/);
+  await expect(page.getByLabel("全局排除正则")).toBeVisible();
 });
 
-test("API 草稿可直接测试，密钥有独立显示开关", async ({ page }) => {
+test("目录与入库：目录、路径映射、命名和入库后的清理依次排列，命名默认折叠但看得到预览", async ({ page }) => {
+  await page.goto("/#/settings");
+  await page.getByRole("button", { name: "目录与入库" }).click();
+  await expect(page.locator("[data-panel]")).toHaveCount(4);
+  expect(
+    await page.locator("[data-panel]").evaluateAll((all) => all.map((el) => el.getAttribute("data-panel"))),
+  ).toEqual(["roots", "mappings", "naming", "cleanup"]);
+  await expect(page.getByRole("textbox", { name: "下载目录", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "剧集库目录", exact: true })).toBeVisible();
+  const tracking = page.getByRole("textbox", { name: "追番目录", exact: true });
+  await expect(tracking).toHaveValue("");
+  await expect(tracking).toHaveAttribute("placeholder", /留空则与剧集库目录相同/);
+  await expect(page.getByText(/Plex 侧对应路径：未设置/)).toBeVisible();
+  await expect(page.getByText(/RSS 追番订阅的单集下载完成后整理到追番目录/)).toBeVisible();
+  await expect(page.getByText(/入库并校验后.*删除对应的源文件/)).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "写入方式" })).toHaveCount(0);
+  // 命名折叠时只露出预览，展开后才是格式和模板。
+  await expect(page.getByRole("combobox", { name: "剧集文件夹" })).toHaveCount(0);
+  await expect(page.locator(".naming-peek").first()).toContainText("星轨档案/S01/S01E03 - 星轨档案 (2023).mkv");
+  await page.getByRole("button", { name: "展开剧集命名" }).click();
+  await expect(page.getByRole("combobox", { name: "剧集文件夹" })).toBeVisible();
+});
+
+test("API 草稿可直接测试，密钥有独立显示开关，测试结果标明基于未保存更改", async ({ page }) => {
   await page.goto("/#/settings");
   const field = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });
   await field.fill("example-credential-not-stored");
   await expect(field).toHaveAttribute("type", "password");
   await expect(field).toHaveAttribute("autocomplete", "off");
-  await page
-    .getByRole("button", { name: "显示TMDB API Key / Read Access Token" })
-    .click();
+  await page.getByRole("button", { name: "显示TMDB API Key / Read Access Token" }).click();
   await expect(field).toHaveAttribute("type", "text");
   const captured = page.waitForRequest(
-    (req) =>
-      req.url().endsWith("/api/settings/test") && req.method() === "POST",
+    (req) => req.url().endsWith("/api/settings/test") && req.method() === "POST",
   );
   await page.getByRole("button", { name: "测试 TMDB", exact: true }).click();
   expect((await captured).postDataJSON()).toEqual({
     service: "tmdb",
     draft: { tmdb_token: "example-credential-not-stored" },
   });
-  await expect(
-    page.getByText("本地演示连接正常", { exact: false }),
-  ).toBeVisible();
+  const card = page.locator("#settings-panel-tmdb");
+  await expect(card.getByRole("status")).toContainText("本地演示连接正常");
+  await expect(card.getByRole("status")).toContainText("基于未保存更改");
+  // 头部标记按已保存的配置：还没保存过凭据，「未配置」排在「已验证」前面。
+  await expect(card.locator(".pill")).toHaveText("未配置");
   await expect(page.getByRole("button", { name: "保存设置" })).toBeEnabled();
   await page.reload();
   await expect(field).toHaveValue("");
-  await expect(
-    page.getByRole("button", { name: "关于", exact: true }),
-  ).toHaveCount(0);
-  await expect(page.getByText("已启用真实服务", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("button", { name: "关于", exact: true })).toHaveCount(0);
+  await expect(page.getByText("已启用真实服务", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "下载与字幕" }).click();
   const qb = page.locator("section").filter({
     has: page.getByRole("heading", { name: "qBittorrent", exact: true }),
   });
   await expect(qb.locator("input")).toHaveCount(2);
   await expect(qb.getByLabel("qBittorrent API Key", { exact: true })).toBeVisible();
+  // 只读跳转：路径映射与追番分类。
+  await expect(qb.getByRole("link", { name: "目录与入库" })).toHaveAttribute(
+    "href",
+    "#/settings?section=library&panel=mappings",
+  );
+  // 下载与字幕分三段，公开源说明在片源索引器一段。
+  await expect(page.locator(".settings-subhead")).toHaveText(["下载器", "片源索引器", "在线字幕"]);
+  await expect(page.getByText(/U2 只用于手动搜索，不参与自动洗版/)).toBeVisible();
+  // 115 云下载只在实际运行模式出现。
+  await expect(page.getByLabel("OpenList 地址")).toHaveCount(0);
 });
 
-test("Bangumi 账号并在「连接」页里，不再单独占一个分类", async ({ page }) => {
+test("每张服务卡各自保留测试结果，只在影响它的字段改动时失效，失败时侧栏标出异常", async ({ page }) => {
+  // 当作两项凭据都已保存，头部标记才会在「已配置」「已验证」「测试失败」之间变化。
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const original = await (await route.fetch()).json();
+    await route.fulfill({
+      json: { ...original, configured: { ...original.configured, tmdb_token: true, tvdb_key: true } },
+    });
+  });
+  await page.route("**/api/settings/test", async (route) => {
+    const { service } = route.request().postDataJSON();
+    await route.fulfill({
+      json:
+        service === "tvdb"
+          ? { ok: false, message: "TheTVDB 授权失败" }
+          : { ok: true, message: service + " 授权有效" },
+    });
+  });
   await page.goto("/#/settings");
-  await expect(
-    page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: /Bangumi/ }),
-  ).toHaveCount(0);
-  const bangumi = page.locator("section").filter({
+  const tmdb = page.locator("#settings-panel-tmdb");
+  const tvdb = page.locator("#settings-panel-tvdb");
+  await tmdb.getByRole("button", { name: "测试 TMDB" }).click();
+  await expect(tmdb.getByRole("status")).toHaveText("tmdb 授权有效");
+  await expect(tmdb.locator(".pill")).toHaveText("已验证");
+  await tvdb.getByRole("button", { name: "测试 TheTVDB" }).click();
+  await expect(tvdb.getByRole("status")).toHaveText("TheTVDB 授权失败");
+  await expect(tvdb.locator(".pill")).toHaveText("测试失败");
+  // 测另一张卡不会清掉这张卡的结果。
+  await expect(tmdb.getByRole("status")).toHaveText("tmdb 授权有效");
+  const nav = page.getByRole("navigation", { name: "设置分类" });
+  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute("aria-description", "有异常");
+  // 改 TheTVDB 的字段只清 TheTVDB 的结果。
+  await tvdb.getByLabel("API Key", { exact: true }).fill("new-key");
+  await expect(tvdb.getByRole("status")).toHaveCount(0);
+  await expect(tvdb.locator(".pill")).toHaveText("已配置");
+  await expect(tmdb.getByRole("status")).toHaveText("tmdb 授权有效");
+  // 切到别的分区再回来，结果还在（本次打开设置页期间保留）。
+  await nav.getByRole("button", { name: "网络代理" }).click();
+  // 改代理会让走代理的服务重新测试。
+  await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
+  await nav.getByRole("button", { name: "元数据与标题" }).click();
+  await expect(tmdb.getByRole("status")).toHaveCount(0);
+  await expect(tmdb.locator(".pill")).toHaveText("已配置");
+});
+
+test("海报墙与收藏：公共目录、个人账号、观看进度回写三张卡", async ({ page }) => {
+  await page.goto("/#/settings?section=bangumi");
+  await expect(page.locator("[data-panel]")).toHaveCount(3);
+  const account = page.locator("section").filter({
     has: page.getByRole("heading", { name: "Bangumi 账号", exact: true }),
   });
-  await expect(bangumi.getByLabel("Bangumi 个人令牌", { exact: true })).toBeVisible();
+  await expect(account.getByLabel("Bangumi 个人令牌", { exact: true })).toBeVisible();
+  await expect(account.getByRole("button", { name: "测试 Bangumi 连接" })).toBeVisible();
+  const watched = page.locator("#settings-panel-watched");
   await expect(
-    bangumi.getByRole("checkbox", { name: /Plex 看完一集，在 Bangumi 标为看过/ }),
+    watched.getByRole("checkbox", { name: /Plex 看完一集，在 Bangumi 标为看过/ }),
   ).toBeVisible();
-  await expect(bangumi.getByRole("button", { name: "测试 Bangumi 连接" })).toBeVisible();
-  // 旧链接 ?section=bangumi 落到「连接」页
-  await page.goto("/#/settings?section=bangumi");
-  await page.reload();
-  await expect(page.getByRole("button", { name: "连接", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
+  await expect(watched).toContainText("未连接 Plex");
+  await expect(watched.getByRole("link", { name: "媒体服务器" })).toHaveAttribute(
+    "href",
+    "#/settings?section=plex&panel=connection",
   );
-  await expect(bangumi).toBeInViewport();
+  // 海报墙间隔并入底部统一保存，没有单独的「保存间隔」。
+  await expect(page.getByRole("button", { name: "保存间隔" })).toHaveCount(0);
 });
 
-test("网络代理用一个按钮检测全部站点，并带上未保存的地址", async ({ page }) => {
+test("执行类按钮只在相关字段未保存时禁用，并写明原因", async ({ page }) => {
+  await page.goto("/#/settings?section=bangumi");
+  const run = page.getByRole("button", { name: "立即更新", exact: true });
+  await expect(run).toBeEnabled();
+  await page.getByRole("spinbutton", { name: "更新间隔（天）" }).fill("5");
+  await expect(run).toBeDisabled();
+  await expect(page.locator("#settings-panel-catalog")).toContainText("先保存「海报墙更新间隔」的更改");
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
+  await expect(run).toBeEnabled();
+  // 改了无关的字段（TMDB 凭据）不影响立即更新。
+  await page.getByRole("button", { name: "元数据与标题" }).click();
+  await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("unrelated");
+  await page.getByRole("button", { name: "海报墙与收藏" }).click();
+  await expect(run).toBeEnabled();
+  // 改了代理（海报墙要经代理访问 Bangumi）就要先保存。
+  await page.getByRole("button", { name: "网络代理" }).click();
+  await page.getByRole("combobox", { name: "代理模式" }).selectOption("off");
+  await page.getByRole("button", { name: "海报墙与收藏" }).click();
+  await expect(run).toBeDisabled();
+  await expect(page.locator("#settings-panel-catalog")).toContainText("先保存「代理模式」的更改");
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
+});
+
+test("统一保存：海报墙间隔与设置一起提交，部分失败分别汇报并定位到出错项", async ({ page, request }) => {
+  const original = (await (await request.get("/api/settings")).json()).rss_global_exclude;
+  try {
+    await page.goto("/#/settings?section=bangumi");
+    await page.getByRole("spinbutton", { name: "更新间隔（天）" }).fill("4");
+    await page.getByRole("button", { name: "新番追更" }).click();
+    const exclude = page.getByLabel("全局排除正则");
+    await exclude.fill("(");
+    await expect(dock(page)).toContainText("2 项更改未保存");
+    await expect(dock(page)).toContainText("海报墙与收藏、新番追更");
+    await dock(page).getByRole("button", { name: "查看更改" }).click();
+    await expect(page.locator("#settings-changes")).toContainText("海报墙更新间隔");
+    await expect(page.locator("#settings-changes")).toContainText("全局排除正则");
+    // 先离开出错项所在的分区，保存失败后应自动切回来并聚焦。
+    await page.getByRole("button", { name: "账户管理" }).click();
+    const order: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "PUT") order.push(new URL(r.url()).pathname);
+    });
+    await dock(page).getByRole("button", { name: "保存设置" }).click();
+    await expect(dock(page).getByRole("alert")).toContainText("已保存海报墙更新间隔");
+    await expect(dock(page).getByRole("alert")).toContainText("主设置未保存：全局排除正则无效");
+    expect(order).toEqual(["/api/settings", "/api/catalog-refresh"]);
+    await expect(page).toHaveURL(/section=tracking&panel=filters/);
+    await expect(exclude).toBeFocused();
+    await expect(exclude).toHaveAttribute("aria-invalid", "true");
+    // 成功的部分已经清出草稿，失败的留着。
+    await expect(dock(page)).not.toContainText("2 项");
+    await exclude.fill("720p|合集");
+    await expect(dock(page)).toContainText("1 项更改未保存");
+    await dock(page).getByRole("button", { name: "保存设置" }).click();
+    await expect(page.getByText("设置已保存")).toBeVisible();
+    await expect(dock(page)).toHaveCount(0);
+    await page.reload();
+    await page.getByRole("button", { name: "海报墙与收藏" }).click();
+    await expect(page.getByRole("spinbutton", { name: "更新间隔（天）" })).toHaveValue("4");
+  } finally {
+    await request.put("/api/settings", { data: { rss_global_exclude: original } });
+    await request.put("/api/catalog-refresh", { data: { days: 7 } });
+  }
+});
+
+test("后端指明出错字段时切到对应分区并聚焦，路径映射按行定位", async ({ page }) => {
+  let reply: Record<string, unknown> = {};
+  await page.route("**/api/settings", (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 422, json: reply })
+      : route.fallback(),
+  );
+  await page.goto("/#/settings?section=library");
+  const add = page.getByRole("button", { name: "添加目录映射" });
+  await add.click();
+  await add.click();
+  await page.getByRole("button", { name: "元数据与标题" }).click();
+  await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("two-fields-changed");
+  await page.getByRole("button", { name: "网络代理" }).click();
+
+  // detail 里带字段、行号和分区。
+  reply = {
+    detail: {
+      message: "目录映射的本地路径不能为根目录",
+      field: "path_mappings",
+      index: 1,
+      settings: { section: "library", panel: "mappings" },
+    },
+  };
+  await dock(page).getByRole("button", { name: "保存设置" }).click();
+  await expect(page).toHaveURL(/section=library&panel=mappings/);
+  await expect(page.locator("#setting-path_mappings-1")).toBeFocused();
+  await expect(page.locator("#setting-path_mappings-1")).toHaveAttribute("aria-invalid", "true");
+  await expect(dock(page).getByRole("alert")).toHaveText("目录映射的本地路径不能为根目录");
+
+  // 字段写在顶层也认；只有 fields 时取第一个。
+  reply = { detail: "TMDB 凭据格式无效", fields: ["tmdb_token", "tvdb_key"] };
+  await dock(page).getByRole("button", { name: "保存设置" }).click();
+  await expect(page).toHaveURL(/section=metadata&panel=tmdb/);
+  await expect(page.getByLabel("TMDB API Key / Read Access Token", { exact: true })).toBeFocused();
+
+  // 没有字段信息时只显示原错误，不乱跳。
+  reply = { detail: "保存失败，请稍后重试" };
+  await page.getByRole("button", { name: "网络代理" }).click();
+  await dock(page).getByRole("button", { name: "保存设置" }).click();
+  await expect(dock(page).getByRole("alert")).toHaveText("保存失败，请稍后重试");
+  await expect(page).toHaveURL(/section=proxy$/);
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
+});
+
+test("有未保存的更改时离开设置页要确认", async ({ page }) => {
+  await page.goto("/#/settings");
+  const field = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });
+  await field.fill("unsaved");
+  let asked = "";
+  page.once("dialog", (dialog) => {
+    asked = dialog.message();
+    void dialog.dismiss();
+  });
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "首页" }).click();
+  await expect.poll(() => asked).toContain("1 项更改没有保存");
+  await expect(page).toHaveURL(/#\/settings/);
+  await expect(field).toHaveValue("unsaved");
+  // 设置页内换分区不问。
+  await page.getByRole("button", { name: "下载与字幕" }).click();
+  await expect(page).toHaveURL(/section=download/);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "首页" }).click();
+  await expect(page).toHaveURL(/#\/wall/);
+  await expect(page.getByRole("heading", { name: "新番海报墙" })).toBeVisible();
+});
+
+test("网络代理按组勾选服务，用一个按钮检测外部站点，并带上未保存的地址", async ({ page }) => {
   await page.route("**/api/settings/test-sites", (route) =>
     route.fulfill({
       json: {
@@ -96,21 +357,21 @@ test("网络代理用一个按钮检测全部站点，并带上未保存的地�
   );
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "网络代理", exact: true }).click();
+  await expect(page.locator(".settings-section-head")).toContainText("一键检测 9 个外部站点");
   await page.getByRole("combobox", { name: "代理模式" }).selectOption("custom");
-  await page
-    .getByLabel("HTTP(S) 代理地址", { exact: true })
-    .fill("http://lan-proxy:8080");
-  await expect(page.getByRole("checkbox", { name: "AniBT", exact: true })).toBeChecked();
+  await page.getByLabel("HTTP(S) 代理地址", { exact: true }).fill("http://lan-proxy:8080");
+  await expect(page.getByRole("group", { name: "元数据" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "片源与订阅" })).toBeVisible();
   await expect(
-    page.getByRole("checkbox", { name: "AnimeGarden", exact: true }),
-  ).toBeChecked();
+    page.getByRole("checkbox", { name: "在线字幕（VCB、喵萌奶茶屋、OpenSubtitles）" }),
+  ).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "AniBT", exact: true })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "AnimeGarden", exact: true })).toBeChecked();
   await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
   // 旧的逐站测试按钮合并成一个。
   await expect(page.getByRole("button", { name: /^测试网络|^测试 Nyaa|^测试动漫花园/ })).toHaveCount(0);
-  const captured = page.waitForRequest((req) =>
-    req.url().endsWith("/api/settings/test-sites"),
-  );
-  await page.getByRole("button", { name: "一键测试全部站点" }).click();
+  const captured = page.waitForRequest((req) => req.url().endsWith("/api/settings/test-sites"));
+  await page.getByRole("button", { name: "检测外部站点" }).click();
   const draft = (await captured).postDataJSON().draft;
   expect(draft.proxy_url).toBe("http://lan-proxy:8080");
   expect(draft.proxy_services).toEqual([
@@ -122,7 +383,8 @@ test("网络代理用一个按钮检测全部站点，并带上未保存的地�
     "animegarden",
     "tmdb",
   ]);
-  await expect(page.getByText("2 个正常 · 1 个异常", { exact: true })).toBeVisible();
+  await expect(page.getByText("2 个正常 · 1 个异常")).toBeVisible();
+  await expect(page.getByText("2 个正常 · 1 个异常")).toContainText("基于未保存更改");
   const rows = page.getByRole("list", { name: "站点检测结果" }).getByRole("listitem");
   await expect(rows).toHaveCount(3);
   // 异常站点排在最前，并写明原因。
@@ -131,14 +393,15 @@ test("网络代理用一个按钮检测全部站点，并带上未保存的地�
   await expect(rows.first()).toContainText("evil.example");
   await expect(rows.nth(1)).toContainText("代理 · 0.4 秒");
   await expect(page.getByRole("button", { name: "重新检测" })).toBeEnabled();
-  await page.reload();
-  await page.getByRole("button", { name: "网络代理", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "代理模式" })).toHaveValue(
-    "inherit",
-  );
   await expect(
-    page.request.get("/licenses.html").then((r) => r.status()),
-  ).resolves.toBe(200);
+    page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "网络代理" }),
+  ).toHaveAttribute("aria-description", "有异常，有未保存的更改");
+  // 改代理会让检测结果失效。
+  await page.getByRole("checkbox", { name: "AniBT", exact: true }).uncheck();
+  await expect(rows).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "代理模式" })).toHaveValue("inherit");
+  await expect(page.request.get("/licenses.html").then((r) => r.status())).resolves.toBe(200);
 });
 
 test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认片源", async ({ page }) => {
@@ -173,6 +436,10 @@ test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认�
   });
 
   await page.goto("/#/settings?section=plex");
+  await expect(page.locator("[data-panel]")).toHaveCount(5);
+  expect(
+    await page.locator("[data-panel]").evaluateAll((all) => all.map((el) => el.getAttribute("data-panel"))),
+  ).toEqual(["connection", "scan", "index", "webhook", "sections"]);
   const rules = page.locator(".plex-sections");
   await expect(rules).toBeVisible();
   await expect(rules).toContainText("BD 番剧库");
@@ -180,9 +447,10 @@ test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认�
 
   // 改回原值后应不再提示未保存的更改（P2-18）
   await page.getByLabel("BD 番剧库 默认片源").selectOption("bd");
-  await expect(page.locator(".settings-summary")).toHaveText("有未保存的更改");
+  await expect(dock(page)).toContainText("1 项更改未保存");
+  await expect(dock(page)).toContainText("媒体服务器");
   await page.getByLabel("BD 番剧库 默认片源").selectOption("auto");
-  await expect(page.locator(".settings-summary")).toHaveCount(0);
+  await expect(dock(page)).toHaveCount(0);
 
   await page.getByLabel("BD 番剧库 默认片源").selectOption("bd");
   await page.getByLabel("当季追番 默认片源").selectOption("web");
@@ -194,12 +462,76 @@ test("媒体服务器设置展示 Plex 媒体库列表并可保存分库默认�
   await page.getByLabel("Plex 服务器地址").fill("http://192.168.1.99:32400");
   await expect(page.getByLabel("BD 番剧库 默认片源")).toBeDisabled();
   await expect(rules).toContainText("检测到 Plex 服务器地址变更");
+  // 改地址会让「同步 Plex 媒体库」先等保存。
+  await expect(page.getByRole("button", { name: "同步 Plex 媒体库" })).toBeDisabled();
+  await expect(page.locator("#settings-panel-index")).toContainText("先保存「Plex 服务器地址」的更改");
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("整理命名：剧集与电影文件夹格式可选，文件名模板实时预览、校验并保存", async ({ page }) => {
+test("Plex 侧追番目录：没填 Plex 地址时灰显，与剧集库重合时提醒会被判为 WEB", async ({ page }) => {
+  await page.route("**/api/plex/status", (route) =>
+    route.fulfill({
+      json: {
+        state: "ready",
+        syncing: false,
+        updated: 1790000000,
+        counts: { sections: 1, works: 1, episodes: 1 },
+        sections: [{ key: "1", title: "Anime", type: "show", locations: ["/media/anime"] }],
+        message: "",
+      },
+    }),
+  );
+  await page.goto("/#/settings?section=plex&panel=scan");
+  const scan = page.locator("#settings-panel-scan");
+  await expect(scan).toBeInViewport();
+  await expect(scan).toContainText("未单独设置，与剧集库目录相同");
+  const remote = page.getByLabel("Plex 侧追番目录（可选）");
+  await expect(remote).toBeDisabled();
+  await page.getByLabel("Plex 服务器地址").fill("http://plex:32400");
+  await expect(remote).toBeEnabled();
+  await remote.fill("/media/anime/tracking");
+  const warning = scan.locator(".settings-path-warning");
+  await expect(warning).toContainText("这个路径也会被当作追番目录，其中的文件在自动识别时会被判为 WEB");
+  await expect(warning).not.toHaveClass(/is-error/);
+  // 覆盖了 Plex 剧集库的根目录：升级为错误样式，仍可编辑和清空。
+  await remote.fill("/media");
+  await expect(warning).toHaveClass(/is-error/);
+  await warning.getByRole("button", { name: "清空" }).click();
+  await expect(remote).toHaveValue("");
+  await expect(warning).toHaveCount(0);
+  // 换 Plex 地址时提醒会一并清空的项：演示数据没有已保存的 Plex，所以没有提醒。
+  await expect(page.locator("#settings-panel-connection .notice-warn")).toHaveCount(0);
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
+});
+
+test("窄屏用顶部的分区选择器和分组抽屉切换分区", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/settings");
-  await page.getByRole("button", { name: "目录与入库" }).click();
+  await expect(page.getByRole("navigation", { name: "设置分类" })).toBeHidden();
+  const picker = page.getByRole("button", { name: "切换设置分区，当前：元数据与标题" });
+  await expect(picker).toBeVisible();
+  await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("mobile-draft");
+  await picker.click();
+  const drawer = page.getByRole("dialog", { name: "设置分区" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole("heading")).toHaveText(["基础配置", "媒体同步", "获取规则", "系统"]);
+  await expect(drawer.getByRole("button", { name: "元数据与标题" })).toHaveAttribute(
+    "aria-description",
+    "有未保存的更改",
+  );
+  await drawer.getByRole("button", { name: "网络代理" }).click();
+  await expect(drawer).toBeHidden();
+  await expect(page).toHaveURL(/section=proxy/);
+  await expect(page.getByRole("button", { name: "切换设置分区，当前：网络代理" })).toBeVisible();
+  // 选择器吸附在顶部：滚到页面下方仍然可见。
+  await page.mouse.wheel(0, 1200);
+  await expect(page.getByRole("button", { name: "切换设置分区，当前：网络代理" })).toBeInViewport();
+  await expect(dock(page)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+});
+
+test("整理命名：剧集与电影文件夹格式可选，文件名模板实时预览、校验并保存", async ({ page }) => {
+  await page.goto("/#/settings?section=library&panel=naming");
   const folder = page.getByRole("combobox", { name: "剧集文件夹" });
   const template = page.getByRole("textbox", { name: "单集文件名" });
   const tvPreview = page.getByRole("list", { name: "剧集命名预览" });
@@ -217,27 +549,25 @@ test("整理命名：剧集与电影文件夹格式可选，文件名模板实�
   await expect(tvPreview).toContainText("星轨档案 (2023) {tmdb-900001}/S01/");
 
   await template.fill("{{title}}");
-  await expect(
-    page.getByRole("alert").filter({ hasText: "季集编号" }),
-  ).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "季集编号" })).toBeVisible();
   await template.fill("{{title}} - ");
   await page
     .getByRole("list", { name: "剧集可用变量" })
     .getByRole("button", { name: "{{season_episode}}", exact: true })
     .click();
   await expect(template).toHaveValue("{{title}} - {{season_episode}}");
-  await expect(tvPreview).toContainText(
+  await expect(tvPreview).toContainText("星轨档案 (2023) {tmdb-900001}/S01/星轨档案 - S01E03.mkv");
+  // 收起后仍能看到按草稿生成的路径。
+  await page.getByRole("button", { name: "收起剧集命名" }).click();
+  await expect(page.locator(".naming-peek").first()).toContainText(
     "星轨档案 (2023) {tmdb-900001}/S01/星轨档案 - S01E03.mkv",
   );
+  await page.getByRole("button", { name: "展开剧集命名" }).click();
 
   await movieFolder.selectOption("title_year_id");
-  await expect(moviePreview).toContainText(
-    "星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版.mkv",
-  );
+  await expect(moviePreview).toContainText("星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版.mkv");
   await movieTemplate.fill("movie");
-  await expect(
-    page.getByRole("alert").filter({ hasText: "相同的文件名" }),
-  ).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "相同的文件名" })).toBeVisible();
   await movieTemplate.fill("{{title}} (");
   await page
     .getByRole("list", { name: "电影可用变量" })
@@ -252,13 +582,10 @@ test("整理命名：剧集与电影文件夹格式可选，文件名模板实�
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.getByText("设置已保存")).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "目录与入库" }).click();
   await expect(folder).toHaveValue("title_year_id");
   await expect(template).toHaveValue("{{title}} - {{season_episode}}");
   await expect(movieFolder).toHaveValue("title_year_id");
-  await expect(movieTemplate).toHaveValue(
-    "{{title}}{% if year %} ({{year}}){% endif %}",
-  );
+  await expect(movieTemplate).toHaveValue("{{title}}{% if year %} ({{year}}){% endif %}");
 
   // Put the defaults back for the other specs sharing this server.
   await folder.selectOption("title");

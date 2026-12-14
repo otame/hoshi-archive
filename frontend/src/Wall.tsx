@@ -1279,7 +1279,7 @@ export function Wall() {
             </label>
           )}
           {activeData?.plex?.state === "unconfigured" && (
-            <a className="plex-configure" href="#/settings?section=plex">连接 Plex 媒体服务器</a>
+            <a className="plex-configure" href="#/settings?section=plex&panel=connection">连接 Plex 媒体服务器</a>
           )}
           {activeData?.plex && ["error", "syncing"].includes(activeData.plex.state) && (
             <div className="plex-filter-message" role="status">{activeData.plex.message}</div>

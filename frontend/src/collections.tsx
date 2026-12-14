@@ -415,7 +415,12 @@ function CleanupConfirm({
         <p>
           {preview.font_root
             ? `${fonts} 个字体文件会先收集到字体目录，再删除。`
-            : `尚未设置字体目录，${fonts} 个字体文件会保留。`}
+            : (
+              <>
+                尚未设置字体目录，{fonts} 个字体文件会保留。可在{" "}
+                <a href="#/settings?section=library&panel=roots">设置 → 目录与入库</a> 中设置。
+              </>
+            )}
         </p>
       )}
       {skippedLines.length > 0 && (
@@ -1913,6 +1918,9 @@ function UpgradeStrip({
       >
         {info.disabled ? "恢复洗版" : "这部不洗"}
       </button>
+      <a className="textbtn" href="#/settings?section=release&panel=upgrade">
+        洗版规则
+      </a>
     </div>
   );
 }
