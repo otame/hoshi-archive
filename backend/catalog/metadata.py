@@ -61,6 +61,33 @@ def memo_peek(config, key, max_age):
     return _peek(config, key, max_age)[1]
 
 
+def memo_peek_many(config, keys, max_age):
+    """Several cached values at once: ``{index: value}`` for the keys that are fresh."""
+    scope = _cache_scope(config)
+    if scope is None or not keys:
+        return {}
+    path, credential_hash = scope
+    wanted = {}
+    for index, key in enumerate(keys):
+        wanted.setdefault(compact(key), []).append(index)
+    found, oldest = {}, time.time() - max_age
+    names = list(wanted)
+    with db_at(path) as con:
+        for start in range(0, len(names), 400):
+            chunk = names[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            for row in con.execute(
+                f"""SELECT cache_key, value, updated FROM metadata_cache
+                    WHERE namespace=? AND cache_key IN ({marks})""",
+                (credential_hash, *chunk),
+            ):
+                if row["updated"] > oldest:
+                    value = json.loads(row["value"])
+                    for index in wanted[row["cache_key"]]:
+                        found[index] = value
+    return found
+
+
 def memo_put(config, key, value):
     scope = _cache_scope(config)
     if scope is None:

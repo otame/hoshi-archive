@@ -21,10 +21,10 @@ export const SECTIONS: Record<
   { name: string; about: string; icon: IconName; panels: string[] }
 > = {
   metadata: {
-    name: "元数据与标题",
-    about: "默认元数据源、TMDB 与 TheTVDB 凭据、标题 Logo",
+    name: "元数据",
+    about: "默认元数据源、TMDB 与 TheTVDB 凭据、标题 Logo 与海报语言",
     icon: "info",
-    panels: ["preferences", "tmdb", "tvdb", "logo"],
+    panels: ["preferences", "tmdb", "tvdb", "logo", "poster"],
   },
   download: {
     name: "下载与字幕",
@@ -134,6 +134,7 @@ export const FIELDS: Record<string, FieldInfo> = {
   tvdb_key: at("metadata", "tvdb", "TheTVDB API Key"),
   tvdb_pin: at("metadata", "tvdb", "TheTVDB 订阅 PIN"),
   title_logo: at("metadata", "logo", "标题 Logo"),
+  poster_language: at("metadata", "poster", "海报语言"),
 
   qb_url: at("download", "qbittorrent", "qBittorrent 地址"),
   qb_api_key: at("download", "qbittorrent", "qBittorrent API Key"),

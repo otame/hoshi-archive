@@ -27,9 +27,10 @@ export interface Artwork {
   backdrop: string | null;
   backdrop_full: string | null;
   backdrop_custom: boolean;
-  /** 以下四项只在问某一季时才有：这一季自己的海报（没有时为 null），Logo、横幅是不是为这一季单独选的。 */
-  season?: number;
+  /** 按「海报语言」挑的海报：问某一季时先用这一季自己的；元数据源没有合适的时为 null。 */
   poster?: string | null;
+  /** 以下三项只在问某一季时才有：哪一季，Logo、横幅是不是为这一季单独选的。 */
+  season?: number;
   own_logo?: boolean;
   own_backdrop?: boolean;
   logos?: Candidate[];
@@ -42,6 +43,8 @@ type Data = Record<string, unknown>;
 
 const seen = new Map<string, Artwork>();
 const asking = new Map<string, Promise<Artwork>>();
+// 改了标题 Logo 或海报语言之后，记下的主视觉可能不再对：下次用到时重新问。
+addEventListener("hoshi:settings-changed", () => seen.clear());
 const wholeAddress = (work: WorkRef) =>
   `/works/${work.provider}/${work.kind}/${work.source_id}/artwork`;
 const seasonal = (work: WorkRef) => work.kind === "tv" && typeof work.season === "number";
@@ -561,7 +564,7 @@ function TitleStyleDialog({
       <footer className="art-dialog-foot">
         <span>
           优先使用哪种语言的 Logo，可在{" "}
-          <a href="#/settings?section=metadata&panel=logo">设置 → 元数据与标题</a> 中调整。
+          <a href="#/settings?section=metadata&panel=logo">设置 → 元数据</a> 中调整。
         </span>
         <button type="button" className="primary" onClick={() => dialog.current?.close()}>
           完成

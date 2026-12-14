@@ -4,6 +4,8 @@
 import base64
 import binascii
 import json
+import logging
+import sqlite3
 from pathlib import Path
 from typing import Annotated
 
@@ -12,6 +14,8 @@ from fastapi.responses import JSONResponse
 
 from .. import catalog, listing, media, readiness
 from ..activity import description
+from ..catalog import posters
+from ..catalog.common import CatalogError
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
@@ -19,6 +23,7 @@ from ..schemas.base import returns
 from ..settings import known_media_roots
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 # 单份字幕上传的上限：原先按 base64 文本计 48 MiB，折合原始字节 36 MiB。
 SUBTITLE_UPLOAD_LIMIT = 36 * 1024 * 1024
@@ -29,6 +34,13 @@ _ARCHIVES = {".zip", ".7z", ".rar"}
 def collections(request: Request):
     library = request.app.state.library
     items = listing.entries(library, request.app.state.mode, library.listed())
+    try:
+        # 片库的海报按「设置 → 元数据 → 海报语言」换；还没查到的在后台查，下一次轮询就换上。
+        items = posters.apply_collections(
+            {**library.config(), "data_dir": request.app.state.data_dir}, items
+        )
+    except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
+        log.warning("片库换海报语言失败", exc_info=True)
     # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
     # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
     return JSONResponse({"items": items})

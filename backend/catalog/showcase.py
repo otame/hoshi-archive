@@ -109,8 +109,12 @@ def targets(work):
 def artwork(provider, kind, source_id):
     record = _index().get((provider, kind, str(source_id)))
     if record is None:
-        return {"logos": [], "backdrops": []}
-    return {"logos": list(record["logos"]), "backdrops": list(record["backdrops"])}
+        return {"logos": [], "backdrops": [], "posters": []}
+    return {
+        "logos": list(record["logos"]),
+        "backdrops": list(record["backdrops"]),
+        "posters": list(record.get("posters") or []),
+    }
 
 
 def _card(record, season=None):

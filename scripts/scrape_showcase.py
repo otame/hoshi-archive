@@ -24,7 +24,7 @@ STUDIO = "TRIGGER"
 # Streaming-only premieres are filed as WEB on the poster wall, like Bangumi does.
 _STREAMERS = {"netflix", "disney+", "amazon prime video", "prime video", "crunchyroll", "hulu"}
 _BASES = ("https://api.themoviedb.org/3", "https://api.tmdb.org/3")
-_LOGOS, _BACKDROPS = 4, 8
+_LOGOS, _BACKDROPS, _POSTERS = 4, 8, 2
 
 
 def _token():
@@ -97,6 +97,17 @@ def _logos(images):
     return kept
 
 
+def _posters(images):
+    """The best couple in each language, so every poster-language preference has one."""
+    kept = []
+    for language in artwork.LANGUAGES:
+        mine = [item for item in images if item["language"] == language]
+        best = artwork.pick_poster(mine, language)
+        mine.sort(key=lambda item: item["url"] != best)
+        kept.extend(mine[:_POSTERS])
+    return kept
+
+
 def _record(config, kind, source_id):
     raw = metadata.tmdb(config, f"/{kind}/{source_id}")
     work = metadata.get_work(config, "tmdb", kind, source_id)
@@ -131,6 +142,7 @@ def _record(config, kind, source_id):
         episodes=episodes,
         logos=_logos(art["logos"]),
         backdrops=artwork._ranked_backdrops(art["backdrops"])[:_BACKDROPS],
+        posters=_posters(art["posters"]),
     )
 
 

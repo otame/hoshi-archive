@@ -167,10 +167,10 @@ def works(provider):
 
 
 def artwork(provider, kind, source_id):
-    """Scraped logos and backdrops. The fictional records have none."""
+    """Scraped logos, backdrops and posters. The fictional records have none."""
     if _real():
         return showcase.artwork(provider, kind, str(source_id))
-    return {"logos": [], "backdrops": []}
+    return {"logos": [], "backdrops": [], "posters": []}
 
 
 def season_posters(provider, source_id):

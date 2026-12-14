@@ -1,7 +1,7 @@
 """设置页的跳转目标和中文路径。分区、面板键与前端路由共用。"""
 
 SECTIONS = {
-    "metadata": "元数据与标题",
+    "metadata": "元数据",
     "download": "下载与字幕",
     "library": "目录与入库",
     "plex": "媒体服务器",
@@ -18,6 +18,7 @@ PANEL_FIELDS = {
     ("metadata", "tmdb"): ("tmdb_token",),
     ("metadata", "tvdb"): ("tvdb_key", "tvdb_pin"),
     ("metadata", "logo"): ("title_logo",),
+    ("metadata", "poster"): ("poster_language",),
     ("download", "qbittorrent"): ("qb_url", "qb_username", "qb_password", "qb_api_key"),
     ("download", "openlist"): ("url", "folder", "token"),
     ("download", "prowlarr"): ("prowlarr_url", "prowlarr_key", "u2_indexer"),

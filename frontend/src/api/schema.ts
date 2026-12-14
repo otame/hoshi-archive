@@ -1454,6 +1454,12 @@ export interface components {
             page: number;
             plex: components["schemas"]["PlexStatus"];
             /**
+             * Posters Pending
+             * @description 还有海报在后台按「海报语言」查找；为 true 时过一会儿再取一次
+             * @default false
+             */
+            posters_pending?: boolean;
+            /**
              * Preview Items
              * @description 目录还在同步时先给出的部分结果
              */
@@ -3311,6 +3317,8 @@ export interface components {
             plex_url?: string | null;
             /** Plex Web Url */
             plex_web_url?: string | null;
+            /** Poster Language */
+            poster_language?: ("zh" | "ja" | "en") | null;
             /** Prowlarr Key */
             prowlarr_key?: string | null;
             /** Prowlarr Url */
@@ -3439,6 +3447,11 @@ export interface components {
             plex_url: string;
             /** Plex Web Url */
             plex_web_url: string;
+            /**
+             * Poster Language
+             * @enum {string}
+             */
+            poster_language: "zh" | "ja" | "en";
             /** Prowlarr Url */
             prowlarr_url: string;
             /**
@@ -4431,8 +4444,16 @@ export interface components {
             plex_source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
             /** Plex Watched */
             plex_watched?: number | null;
-            /** Poster */
+            /**
+             * Poster
+             * @description 按「海报语言」换过的海报；没有该语言的海报时是 Bangumi 封面
+             */
             poster?: string | null;
+            /**
+             * Poster Fallback
+             * @description 换过海报时原来的 Bangumi 封面，新海报读不出来时用
+             */
+            poster_fallback?: string | null;
             /** Regions */
             regions?: string[] | null;
             /** Score */
@@ -4471,6 +4492,12 @@ export interface components {
             /** Page */
             page: number;
             plex: components["schemas"]["PlexStatus"];
+            /**
+             * Posters Pending
+             * @description 还有海报在后台按「海报语言」查找；为 true 时过一会儿再取一次
+             * @default false
+             */
+            posters_pending?: boolean;
             /**
              * Preview Items
              * @description 目录还在同步时先给出的部分结果

@@ -23,6 +23,7 @@ class SettingsView(Shape):
     mode: Literal["demo", "live"]
     default_provider: Literal["tmdb", "tvdb"]
     title_logo: Literal["zh", "ja", "en", "off"]
+    poster_language: Literal["zh", "ja", "en"]
     release_type: str
     release_resolution: str
     release_group: str
@@ -752,7 +753,12 @@ class WallCard(Shape):
     score: float | None = None
     votes: int | None = None
     regions: list[str] | None = None
-    poster: str | None = None
+    poster: str | None = Field(
+        None, description="按「海报语言」换过的海报；没有该语言的海报时是 Bangumi 封面"
+    )
+    poster_fallback: str | None = Field(
+        None, description="换过海报时原来的 Bangumi 封面，新海报读不出来时用"
+    )
     weekday: int | None = Field(None, description="当季在播：放送星期 1（周一）至 7")
     in_library: bool | None = None
     plex_downloaded: bool | None = None
@@ -786,6 +792,9 @@ class WallPage(Shape):
     syncing: bool
     message: str
     progress: dict[str, int] | None = None
+    posters_pending: bool = Field(
+        False, description="还有海报在后台按「海报语言」查找；为 true 时过一会儿再取一次"
+    )
 
 
 class AiringPage(WallPage):

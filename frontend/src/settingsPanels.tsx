@@ -413,7 +413,7 @@ function Blocked({ reason }: { reason: string }) {
   return reason ? <small className="settings-blocked">{reason}</small> : null;
 }
 
-// ---------------------------------------------------------------- 元数据与标题
+// ---------------------------------------------------------------- 元数据
 
 export function MetadataSection({ form }: { form: Form }) {
   return (
@@ -486,6 +486,17 @@ export function MetadataSection({ form }: { form: Form }) {
         <option value="ja">日文原版优先</option>
         <option value="en">英文优先</option>
         <option value="off">不使用 Logo</option>
+      </ChoiceCard>
+      <ChoiceCard
+        form={form}
+        panel="poster"
+        name="poster_language"
+        title="海报语言"
+        about="海报墙和片库换用 TMDB / TheTVDB 上这种语言的海报，没有时保留原海报；海报墙的 Bangumi 封面本身就是日文原版"
+      >
+        <option value="zh">中文优先</option>
+        <option value="ja">日文原版优先</option>
+        <option value="en">英文优先</option>
       </ChoiceCard>
     </>
   );

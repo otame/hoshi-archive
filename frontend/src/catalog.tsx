@@ -715,8 +715,8 @@ function SeasonSourcePage({
       onArt={art.setArt}
       shown={shown}
       title={work?.title || "作品详情"}
-      poster={work?.poster}
-      posterFallback={work?.poster_fallback}
+      poster={art.art?.poster || work?.poster}
+      posterFallback={art.art?.poster ? work?.poster : work?.poster_fallback}
       facts={work ? facts : []}
       overview={work?.overview}
       menu={menu}

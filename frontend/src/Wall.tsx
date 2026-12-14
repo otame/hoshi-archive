@@ -162,6 +162,8 @@ function clearWallCache(broadcast = false) {
 window.addEventListener("plex-library-changed", () => clearWallCache(true));
 window.addEventListener("hoshi:tracking-changed", () => clearWallCache(true));
 window.addEventListener("hoshi:bangumi-changed", () => clearWallCache(true));
+// 换了海报语言，记下的几页海报都不对了。
+window.addEventListener("hoshi:settings-changed", () => clearWallCache(true));
 window.addEventListener("storage", (event) => {
   if (event.key === "hoshi:wall-cache-gen") clearWallCache(false);
 });
@@ -204,7 +206,12 @@ function useWallPage(path: string) {
     const saved = forced ? undefined : cachedPage(path);
     if (saved) {
       choose({ path, data: saved.data });
-      if (saved.at + FRESH_MS > Date.now() && !saved.data.plex?.syncing) return;
+      if (
+        saved.at + FRESH_MS > Date.now() &&
+        !saved.data.plex?.syncing &&
+        !saved.data.posters_pending
+      )
+        return;
     }
     async function read(force = false) {
       const gen = cacheGen;
@@ -219,6 +226,8 @@ function useWallPage(path: string) {
         choose({ path, data });
         if (data.syncing || data.status === "syncing" || data.plex?.syncing)
           stop = pollTimeout(read, data.plex?.syncing && !data.syncing ? 1500 : 600);
+        // 有海报还在后台按海报语言查：过一会儿再取，查到的就换上。
+        else if (data.posters_pending) stop = pollTimeout(read, 2000);
       } catch (error) {
         // Already showing a cached page: keep it rather than replacing it with an error.
         if (alive && gen === cacheGen && !saved)
@@ -946,7 +955,11 @@ export function Wall() {
                   }}
                 >
                   <div className="posterart">
-                    <Cover src={subject.poster} alt={subject.title} />
+                    <Cover
+                      src={subject.poster}
+                      fallback={subject.poster_fallback}
+                      alt={subject.title}
+                    />
                     <span className="format">
                       {types[subject.type ?? ""] || subject.type}
                     </span>

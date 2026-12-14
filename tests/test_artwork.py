@@ -186,8 +186,9 @@ def test_a_season_has_its_own_poster_and_follows_the_series_for_the_rest(client)
     assert second["own_logo"] is False and second["own_backdrop"] is False
     # 元数据源没有这一季的海报时为 null，页面接着用整部作品的。
     assert client.get(base, params={"season": 1}).json()["poster"] is None
-    # 不说哪一季，就是整部作品：回复和以前一样，没有季的字段。
-    assert "poster" not in client.get(base).json()
+    # 不说哪一季，就是整部作品：没有季的字段；虚构条目没有按语言分的海报。
+    whole = client.get(base).json()
+    assert "season" not in whole and whole["poster"] is None
     assert client.get("/api/works/tvdb/tv/810001/artwork?season=2").json()["poster"] == (
         "/art/cover-5.jpg"
     )
@@ -250,6 +251,8 @@ def test_season_posters_come_from_the_source_and_never_hold_up_the_rest(tmp_path
             return tmdb_images(config, path, **params)
         if path == "/tv/7":
             raise CatalogError("无法连接上游数据源，请检查连接后重试", 503)
+        if path.startswith("/tv/42/season/"):
+            return {"posters": []}  # 没有按语言分的季海报：用元数据源默认的那张。
         assert path == "/tv/42"
         return {
             "seasons": [
