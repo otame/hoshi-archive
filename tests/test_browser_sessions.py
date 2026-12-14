@@ -357,7 +357,11 @@ def test_chrome_login_deep_link_reload_and_logout(tmp_path, monkeypatch):
                     ).to_be_visible()
                     assert auth.COOKIE not in page.evaluate("document.cookie")
                     page.goto(base + "/#/settings")
-                    page.get_by_role("button", name="账户管理", exact=True).click()
+                    # 窄屏分区收在顶部的选择抽屉里。
+                    page.get_by_role("button", name="切换设置分区").click()
+                    page.get_by_role("dialog", name="设置分区").get_by_role(
+                        "button", name="账户管理", exact=True
+                    ).click()
                     current = page.get_by_label("当前密码", exact=True)
                     new = page.get_by_label("新密码", exact=True)
                     confirm = page.get_by_label("确认新密码", exact=True)
