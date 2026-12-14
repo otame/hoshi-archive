@@ -124,7 +124,8 @@ def match_season(collection, archive_name, context, items, allowed):
     season = next(iter(seasons))
     if not season:
         return
-    season_hint = _seasons(post + " " + archive_name)
+    # 喵萌的包名用下划线连接（Komi-san_S2_BD_JPCH.7z），先换成空格再读季号。
+    season_hint = _seasons((post + " " + archive_name).replace("_", " "))
     if season_hint and season_hint != {season}:
         return
     # An authenticated title match supplies the aliases printed in this particular thread.

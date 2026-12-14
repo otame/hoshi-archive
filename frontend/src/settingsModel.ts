@@ -28,9 +28,9 @@ export const SECTIONS: Record<
   },
   download: {
     name: "下载与字幕",
-    about: "下载器、片源索引器与在线字幕",
+    about: "下载器、片源索引器、整季字幕包自动补全与在线字幕",
     icon: "download",
-    panels: ["qbittorrent", "openlist", "prowlarr", "opensubtitles"],
+    panels: ["qbittorrent", "openlist", "prowlarr", "autofill", "opensubtitles"],
   },
   library: {
     name: "目录与入库",
@@ -146,6 +146,7 @@ export const FIELDS: Record<string, FieldInfo> = {
   opensubtitles_key: at("download", "opensubtitles", "OpenSubtitles 应用 Key"),
   opensubtitles_username: at("download", "opensubtitles", "OpenSubtitles 账号"),
   opensubtitles_password: at("download", "opensubtitles", "OpenSubtitles 密码"),
+  subtitle_pack_autofill: at("download", "autofill", "自动补全整季字幕包"),
 
   download_root: at("library", "roots", "下载目录"),
   tv_root: at("library", "roots", "剧集库目录"),

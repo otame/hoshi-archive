@@ -671,6 +671,20 @@ export function DownloadSection({ form }: { form: Form }) {
 
       <h3 className="settings-subhead">在线字幕</h3>
       <Card
+        panel="autofill"
+        title="整季字幕包自动补全"
+        about="给缺字幕的片单找 VCB 字幕论坛和喵萌奶茶屋的整季字幕包"
+      >
+        <div className="settings-fields">
+          <Check
+            form={form}
+            name="subtitle_pack_autofill"
+            title="自动下载对得上的整季字幕包"
+            about="后台每分钟查一张缺中文字幕的片单，同一张隔 3 天再查。标题要写着这部作品和这一季、包里的字幕要按集号对上整季，才会下载选用；对得上的帖子不止一个、季号或片源对不上时不下载，留在作品的「字幕」页手动选。从 Plex 认领的作品也一样补。"
+          />
+        </div>
+      </Card>
+      <Card
         panel="opensubtitles"
         title="OpenSubtitles.com"
         about="查找单集字幕"

@@ -42,7 +42,13 @@ _MASKED_QUERY_KEYS = frozenset(
     {"token", "apikey", "api_key", "key", "passkey", "auth", "secret"}
 )
 
-BOOL_FIELDS = {"rss_v2_enabled", "upgrade_bd", "plex_scan", "bangumi_sync_watched"}
+BOOL_FIELDS = {
+    "rss_v2_enabled",
+    "upgrade_bd",
+    "plex_scan",
+    "bangumi_sync_watched",
+    "subtitle_pack_autofill",
+}
 UPGRADE_WEB_MODES = {"off", "any", "groups"}
 LIST_FIELDS = {"path_mappings", "proxy_services"}
 DICT_FIELDS = {"plex_section_tiers"}
@@ -293,6 +299,8 @@ def defaults(folder: Path, mode: str):
         opensubtitles_key="",
         opensubtitles_username="",
         opensubtitles_password="",
+        # 后台给缺字幕的片单去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包，对得上就下载选用。
+        subtitle_pack_autofill=True,
         # Bangumi 个人令牌：海报墙标出收藏，首页列出在看；勾选后把 Plex 看完的集标为看过。
         bangumi_token="",
         bangumi_sync_watched=False,

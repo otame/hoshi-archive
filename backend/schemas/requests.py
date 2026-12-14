@@ -219,6 +219,9 @@ class SettingsPatch(JsonBody):
     opensubtitles_key: SkipValidation[str | None] = None
     opensubtitles_username: SkipValidation[str | None] = None
     opensubtitles_password: SkipValidation[str | None] = None
+    subtitle_pack_autofill: SkipValidation[bool | None] = Field(
+        None, description="后台自动去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包补全缺的字幕"
+    )
     download_root: SkipValidation[str | None] = None
     tv_root: SkipValidation[str | None] = None
     movie_root: SkipValidation[str | None] = None

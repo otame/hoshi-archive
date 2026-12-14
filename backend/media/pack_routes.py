@@ -8,7 +8,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..schemas import requests as rq
+from ..schemas import responses as rs
 from ..schemas import uploads
+from ..schemas.base import returns
 from . import network, pack_review, pack_sources
 from .core import MediaError
 from .subtitles import import_subtitles
@@ -70,6 +72,15 @@ def packages(
     if result["issues"]:
         lib.record_activity("subtitle_error", result["issues"][0]["message"], cid)
     return result
+
+
+@router.post("/auto", responses=returns(rs.SubtitleAutofill))
+def find_now(request: Request, cid: str):
+    """马上去 VCB 字幕论坛和喵萌奶茶屋找一次整季字幕包（后台进行）。"""
+    c = request.app.state.library.collection(cid)
+    if c["cancelled"] or c.get("state") != "active":
+        raise HTTPException(409, "请先恢复片单")
+    return request.app.state.subtitle_autofill.request(cid)
 
 
 @router.get("/preview")
