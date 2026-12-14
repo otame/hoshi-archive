@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -42,6 +43,22 @@ def _numbers(collection, season):
 
 def _span(numbers):
     return f"{numbers[0]:02d}-{numbers[-1]:02d}"
+
+
+_RELEASED = "2026-04-10T10:00:00+00:00"
+
+
+def release_date(collection):
+    """演示发行包的发布时间：片单最后一集播出的第二天，不早于固定的那一天。
+
+    真实片源的 BD 包总在播完之后才发布，自动洗版也按这一点核对，演示数据不能反过来。
+    """
+    days = [str(t.get("date") or "")[:10] for t in collection.get("targets") or []]
+    days = [d for d in days if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
+    if not days:
+        return _RELEASED
+    after = date.fromisoformat(max(days)) + timedelta(days=1)
+    return max(_RELEASED, f"{after.isoformat()}T10:00:00+00:00")
 
 
 def search(collection, source, query, page):
@@ -99,7 +116,7 @@ def search(collection, source, query, page):
             digest_id,
             (28 if recipe == "full" else 11) * 1024**3,
             18 if recipe == "full" else None,
-            "2026-04-10T10:00:00+00:00",
+            release_date(collection),
         )
         row["_recipe"] = recipe
         row["_season"] = ",".join(map(str, seasons)) if len(seasons) > 1 else season
