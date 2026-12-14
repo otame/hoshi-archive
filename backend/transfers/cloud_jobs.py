@@ -3,6 +3,7 @@
 import re
 from pathlib import Path, PurePosixPath
 
+from ..settings_ui import settings_path
 from . import openlist
 from .openlist import fail
 from .store import boostable, db, load
@@ -16,7 +17,7 @@ FINISHED = ("failed", "cancelled", "ready")
 def destination(config):
     p = Path(config.get("download_root") or "")
     if not p.is_absolute():
-        fail("请先配置本地下载目录")
+        fail(f"请先在{settings_path('download_root')}配置本地下载目录", field="download_root")
     return str(p.resolve())
 
 
@@ -34,7 +35,7 @@ def check(root, config, source, scope, hashes, role, confirmed=False):
         fail("115 需要唯一的 BT v1 标识，纯 v2 种子请用 qB")
     account = openlist.read(root)
     if not account:
-        fail("请先在设置 → 连接中配置 OpenList 的 115 Cloud 目录")
+        fail(f"请先在{settings_path('folder')}配置 115 Cloud 目录", field="folder")
     return v1[0], account["id"], account["folder"], destination(config)
 
 
@@ -81,7 +82,7 @@ def action(library, cid, tid, command):
     elif command == "fallback" and job and job["kind"] == "direct":
         client = service.client_key(cfg)
         if "qb_api_key" in cfg and not (cfg.get("qb_api_key") or cfg.get("qb_username")):
-            fail("请先在设置中连接 qB，再切换下载器")
+            fail(f"请先在{settings_path('qb_api_key')}连接 qB，再切换下载器", field="qb_api_key")
         with db(root, "live") as con:
             con.execute("BEGIN IMMEDIATE")
             if not service._exclusive(con, tid) or service._identity_matches(
@@ -170,7 +171,7 @@ def local_path(job, name):
 
 def direct_files(job, config):
     if not job or job["root"] != destination(config):
-        fail("115 下载目录已变更，请恢复原目录")
+        fail(f"115 下载目录已变更，请在{settings_path('download_root')}恢复原目录", field="download_root")
     directory = local_path(job, "files")
     files = []
     for index, f in enumerate(load(job["manifest"])):

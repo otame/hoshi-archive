@@ -19,7 +19,7 @@
 
 不备份：
 
-* OpenList 连接文件 openlist.json。恢复后在「设置 → 连接」中重新配置。
+* OpenList 连接文件 openlist.json。恢复后在「设置 → 下载与字幕 → 115 云下载 · OpenList」中重新配置。
 * 媒体库和下载目录。正式模式的媒体在 ANIMEBD_MEDIA_DIR（容器里是 /data），演示模式
   状态文件夹里的 Movies、TV Shows、downloads 是程序生成的演示文件。媒体请另行备份。
 * TLS 证书。它们不在模式文件夹里（宿主机上的 ./tls 或只读挂载的 /state/tls），

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..db import readonly_library
+from ..settings_ui import settings_path
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -45,7 +46,7 @@ def library_root(config, collection):
     field = "movie_root" if collection["work"]["kind"] == "movie" else "tv_root"
     raw = collection.get("library_root") or config.get(field)
     if not raw:
-        raise MediaError("LIBRARY_ROOT", "请设置对应的媒体库目录")
+        raise MediaError("LIBRARY_ROOT", f"请在{settings_path(field)}填写对应的媒体库目录", field=field)
     return Path(raw).resolve()
 
 

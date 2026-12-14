@@ -3,6 +3,7 @@
 from collections import Counter
 from time import sleep
 
+from ..settings_ui import settings_path
 from .client import QBittorrent, lookup, torrent_identity
 from .store import boostable, db, load
 from .torrents import TransferError
@@ -178,7 +179,9 @@ def apply(library, cid, state):
                     needs_remote = False
                 else:
                     raise TransferError(
-                        "CLIENT_CHANGED", "请恢复这张片单原来的下载器连接后重试", 409
+                        "CLIENT_CHANGED",
+                        f"请在{settings_path('qb_url')}恢复这张片单原来的下载器连接后重试",
+                        409, field="qb_url",
                     )
         if needs_remote and row["status"] not in {
             "queued",

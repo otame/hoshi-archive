@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from .base import Shape
+from .base import SettingsLocation, SettingsTarget, Shape
 from .requests import FeedType, PathMapping, TrackingRules
 
 SourceTier = Literal["bd", "web", "mixed", "unknown"]
@@ -110,7 +110,7 @@ class IssueAsset(Shape):
     asset_id: str | None = None
 
 
-class Issue(Shape):
+class Issue(SettingsLocation):
     """一条待处理的问题：code 和 message 总有，其余字段视问题而定。"""
 
     code: str
@@ -661,10 +661,10 @@ class BangumiStatus(Shape):
     error: str
 
 
-class PlexStatus(Shape):
+class PlexStatus(SettingsLocation):
     """Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。
 
-    未连接 Plex（unconfigured）时只有 state 和 message。"""
+    未连接 Plex（unconfigured）时给出连接设置入口。"""
 
     state: Literal["unconfigured", "syncing", "ready", "error"]
     message: str
@@ -718,6 +718,7 @@ class PlexImportJob(Shape):
 class PlexImportPlex(Shape):
     state: str | None = Field(None, description="Plex 同步状态，ready 时才有清单")
     message: str | None = None
+    settings: SettingsTarget | None = None
     syncing: bool | None = None
     updated: float | None = None
 

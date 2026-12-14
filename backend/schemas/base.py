@@ -20,10 +20,10 @@ class JsonBody(Shape):
     这些接口原来收 ``dict``，由处理函数和下游服务自己检查每个字段、给出中文提示。
     换成模型后行为必须完全不变，所以：
 
-    - 子类的字段一律用 ``SkipValidation[...]`` 声明：类型写进文档，运行时不校验，
+    - 默认用 ``SkipValidation[...]`` 声明字段：类型写进文档，运行时不校验，
       也就不会把原来能过的请求挡下来，或把 ``"1"`` 转成 ``1`` 之类改掉取值；
     - ``extra="allow"``：没声明的键照样收下；
-    - 只有请求体不是 JSON 对象（数组、字符串、null 等）时才是 422，和 ``dict`` 一样；
+    - 请求体不是 JSON 对象时返回 422。设置页还检查列表结构，以定位出错的行；
     - ``raw()`` 交出客户端发来的那个 JSON 对象本身：键的顺序、缺省和显式 ``null``
       的区别都原样保留，下游的 ``"key" in body`` 判断照旧成立。
     """
@@ -56,7 +56,21 @@ class CodedDetail(Shape):
     message: str = Field(description="给用户看的中文说明")
 
 
-class ApiError(Shape):
+class SettingsTarget(Shape):
+    section: str
+    panel: str | None = None
+
+
+class SettingsLocation(Shape):
+    """接口错误、片单问题和服务状态中可选的设置定位信息。"""
+
+    field: str | None = Field(None, description="主出错字段")
+    fields: list[str] | None = Field(None, description="相关字段，主字段排在首位")
+    index: int | None = Field(None, ge=0, description="出错列表项的下标，从 0 开始")
+    settings: SettingsTarget | None = Field(None, description="设置页的分区和面板")
+
+
+class ApiError(SettingsLocation):
     """出错时的响应。"""
 
     detail: str | CodedDetail = Field(

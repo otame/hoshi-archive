@@ -4,9 +4,11 @@ FastAPI 默认把 pydantic 的错误列表原样返回（英文 msg、带 loc �
 detail，这里改成一句指明字段的中文；也不再回显客户端发来的取值。
 """
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+from ..settings_ui import settings_metadata
 
 _PLACES = {"query": "查询参数", "path": "路径参数", "header": "请求头", "cookie": "Cookie"}
 
@@ -82,5 +84,38 @@ def summary(errors) -> str:
     return "；".join(texts[:5]) or "请求参数有误"
 
 
-async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
-    return JSONResponse({"detail": summary(exc.errors())}, 422)
+class SettingsError(HTTPException):
+    """保留 HTTPException 的字符串 detail，把定位信息放到响应顶层。"""
+
+    def __init__(self, detail, field, *related, index=None, status_code=422, code=None, unknown=False):
+        super().__init__(status_code, detail)
+        self.metadata = settings_metadata(field, *related, index=index)
+        if unknown:
+            # 例如 PUT /settings 中的 token 是未知字段，不能误指向独立的 OpenList 表单。
+            self.metadata.pop("settings", None)
+        if code is not None:
+            self.metadata["code"] = code
+
+
+async def settings_error(_request: Request, exc: SettingsError) -> JSONResponse:
+    return JSONResponse({"detail": exc.detail, **exc.metadata}, exc.status_code)
+
+
+_SETTINGS_BODIES = {
+    "/api/settings", "/api/settings/naming-preview", "/api/settings/test",
+    "/api/settings/test-sites", "/api/catalog-refresh", "/api/openlist", "/api/openlist/test",
+}
+
+
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = exc.errors()
+    body = {"detail": summary(errors)}
+    if errors and request.url.path in _SETTINGS_BODIES:
+        loc = tuple(errors[0].get("loc") or ())
+        if loc[:2] == ("body", "draft"):
+            loc = ("body", *loc[2:])
+        # JSON 解析失败时 loc[1] 是解析位置，不能当成列表下标。
+        if len(loc) > 1 and loc[0] == "body" and isinstance(loc[1], str):
+            index = next((part for part in loc[2:] if isinstance(part, int)), None)
+            body.update(settings_metadata(loc[1], index=index))
+    return JSONResponse(body, 422)

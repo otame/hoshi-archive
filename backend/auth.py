@@ -14,6 +14,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from .settings_ui import settings_metadata
+
 COOKIE = "hoshi_session"
 SESSION_SECONDS = 7 * 24 * 60 * 60
 # Remembers that a browser has signed in before. It grants no access: it only gives that
@@ -364,14 +366,18 @@ def install_auth(app, store, password, published_bind):
             body.get(key)
             for key in ("current_password", "new_password", "confirm_password")
         )
+
+        def invalid(message, field, *related, status=422):
+            return _json({"detail": message, **settings_metadata(field, *related)}, status)
+
         if not isinstance(current, str) or not current:
-            return _json({"detail": "请输入当前密码"}, 422)
+            return invalid("请输入当前密码", "current_password")
         if not isinstance(new, str) or not 8 <= len(new) <= 128:
-            return _json({"detail": "新密码须为 8 至 128 个字符"}, 422)
+            return invalid("新密码须为 8 至 128 个字符", "new_password")
         if new != confirm:
-            return _json({"detail": "两次输入的新密码不一致"}, 422)
+            return invalid("两次输入的新密码不一致", "confirm_password", "new_password")
         if new == current:
-            return _json({"detail": "请使用不同于当前密码的新密码"}, 422)
+            return invalid("请使用不同于当前密码的新密码", "new_password", "current_password")
         credential = await run_in_threadpool(sessions.credential)
         if not await run_in_threadpool(
             sessions.verify,
@@ -379,7 +385,7 @@ def install_auth(app, store, password, published_bind):
             current.encode("utf-8", "surrogatepass"),
             credential,
         ):
-            return _json({"detail": "当前密码不正确"}, 400)
+            return invalid("当前密码不正确", "current_password", status=400)
         salt = secrets.token_bytes(16)
         verifier = await run_in_threadpool(
             hashlib.pbkdf2_hmac,

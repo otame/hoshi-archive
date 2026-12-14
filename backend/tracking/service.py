@@ -19,6 +19,7 @@ from ..settings import (
     mask_feed_url,
     validate_safe_regex,
 )
+from ..settings_ui import settings_path
 from ..storage import compute_owner_key
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
@@ -1054,7 +1055,8 @@ def dashboard(library, mode=None) -> dict:
                     "collection_id": cid,
                     "title": c["work"]["title"],
                     "poster": c["work"].get("poster"),
-                    "summary": sub["last_error"] or "订阅拉取异常，请检查订阅规则或代理设置",
+                    "summary": sub["last_error"]
+                    or f"订阅拉取异常，请检查订阅规则或{settings_path('proxy_services')}中的服务选择",
                     "action_label": "查看追更规则",
                 }
             )

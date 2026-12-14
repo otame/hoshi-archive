@@ -165,6 +165,8 @@ def test_account_password_rotation_revokes_sessions_and_persists(tmp_path, monke
         ):
             reply = client.post("/api/auth/password", json={**body, **patch})
             assert reply.status_code == status
+            assert reply.json()["settings"] == {"section": "account", "panel": "password"}
+            assert reply.json()["field"] == next(iter(patch))
             assert original not in reply.text and replacement not in reply.text
         rejected = client.post("/api/auth/password", json=[replacement])
         assert rejected.status_code == 422 and replacement not in rejected.text
