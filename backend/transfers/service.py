@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
+from ..settings_ui import settings_metadata, settings_path
 from . import cloud_jobs, controls, demo, search, season_pack
 from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
@@ -42,7 +43,7 @@ def _merge_retention(existing_row, mode, ratio, hours):
 
 def client_key(config):
     return digest(
-        "demo" if config.get("mode") == "demo" else base_url(config.get("qb_url"))
+        "demo" if config.get("mode") == "demo" else base_url(config.get("qb_url"), "qb_url")
     )
 
 
@@ -74,7 +75,7 @@ def prepare(root, config, collection, body):
         else:
             headers = {"X-Api-Key": config["prowlarr_key"]} if source == "u2" else {}
             if source == "u2" and origin(link) != origin(
-                base_url(config.get("prowlarr_url"))
+                base_url(config.get("prowlarr_url"), "prowlarr_url")
             ):
                 raise TransferError("CONFIG_CHANGED", "索引器地址已变更，请重新搜索")
             p = torrent_payload(
@@ -638,8 +639,8 @@ def confirm_manifest(root, config, collection, ident):
         _save_pack_link(conn, collection["id"], ident, scope, True)
 
 
-def _issue(code, msg, ident=None):
-    return {"code": code, "message": msg, "transfer_id": ident}
+def _issue(code, msg, ident=None, *, field=None):
+    return {"code": code, "message": msg, "transfer_id": ident, **settings_metadata(field)}
 
 
 def _is_public(remote):
@@ -699,7 +700,8 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     )
     if row["client"] != client_key(config):
         return [], _issue(
-            "CLIENT_CHANGED", "此下载任务属于另一下载器，请恢复原连接", ident
+            "CLIENT_CHANGED", f"此下载任务属于另一下载器，请在{settings_path('qb_url')}恢复原连接",
+            ident, field="qb_url",
         )
     hashes = load(row["hashes"])
     found = lookup(torrents, hashes, tag)
@@ -821,7 +823,7 @@ def _add_to_client(root, mode, row, qb, hashes, stop_at_metadata, start_stopped)
     except TransferError as exc:
         if exc.code == "CLIENT_REJECTED":
             _state(root, mode, ident, "rejected", exc.message)
-            return None, _issue(exc.code, exc.message, ident)
+            return None, _issue(exc.code, exc.message, ident, field=exc.field)
         # A response can disappear after qB has already created the torrent.
     return lookup(qb.torrents(), hashes, tag), None
 
@@ -921,7 +923,7 @@ def _running_and_owned(row, remote):
 def _file_issue(exc, ident, names, limit):
     """文件清单未通过核对时的问题，附上视频文件名供手动对应集号。"""
     return {
-        **_issue(exc.code, exc.message, ident),
+        **_issue(exc.code, exc.message, ident, field=exc.field),
         "assets": [{"relative": name} for name in names if season_pack.is_video(name)][
             :limit
         ],
@@ -1022,7 +1024,7 @@ def _ready_assets(root, config, row, qb, remote, files, meta, specials):
         _state(
             root, config["mode"], ident, "waiting_files", exc.message, remote.progress
         )
-        return [], _issue(exc.code, exc.message, ident)
+        return [], _issue(exc.code, exc.message, ident, field=exc.field)
 
 
 def poll_assets(data_dir, config, collection):
@@ -1080,7 +1082,7 @@ def poll_assets(data_dir, config, collection):
                         if issue:
                             issues.append(issue)
                     except TransferError as exc:
-                        issues.append(_issue(exc.code, exc.message, row["id"]))
+                        issues.append(_issue(exc.code, exc.message, row["id"], field=exc.field))
                 elif row["cloud_phase"] in cloud_jobs.LOCKED:
                     _state(root, mode, row["id"], "checking", row["cloud_message"])
                 else:
@@ -1098,9 +1100,9 @@ def poll_assets(data_dir, config, collection):
                             if issue:
                                 issues.append(issue)
                         except TransferError as exc:
-                            issues.append(_issue(exc.code, exc.message, row["id"]))
+                            issues.append(_issue(exc.code, exc.message, row["id"], field=exc.field))
                 except TransferError as exc:
-                    issues.append(_issue(exc.code, exc.message))
+                    issues.append(_issue(exc.code, exc.message, field=exc.field))
     transfers = [public_transfer(r) for r in list_transfers(root, config, cid)]
     # A shared remote torrent can cover one collection and be incomplete for another.
     notices = {
@@ -1141,7 +1143,9 @@ def reconcile(root, config, collection, ident, remote_hash, allow_resubmit):
     if row["status"] in {"retiring", "retired"}:
         raise TransferError("RETIRED", "该种子已经进入入库后清理流程", 409)
     if row["client"] != client_key(config) or config["mode"] != "live":
-        raise TransferError("CLIENT_CHANGED", "请先恢复原下载器配置", 409)
+        raise TransferError(
+            "CLIENT_CHANGED", f"请先在{settings_path('qb_url')}恢复原下载器配置", 409, field="qb_url"
+        )
     qb = QBittorrent(config)
     found = lookup(qb.torrents(), load(row["hashes"]), row["tag"])
     if (

@@ -10,6 +10,7 @@ from ..clock import local_today
 from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
+from ..schemas.errors import SettingsError
 from . import artwork, discovery, matching, spotlight, work_library
 from .common import CatalogError
 from .metadata import get_episodes, get_work, search_page
@@ -28,6 +29,8 @@ def _call(func, *args, **kwargs):
     try:
         return func(*args, **kwargs)
     except CatalogError as exc:
+        if exc.field:
+            raise SettingsError(str(exc), exc.field, status_code=exc.status) from None
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
     except (KeyError, TypeError):
         raise HTTPException(status_code=502, detail="上游元数据格式有误") from None

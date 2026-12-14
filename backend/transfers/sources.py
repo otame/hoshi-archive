@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 from ..release_groups import credited_groups
 from ..settings import proxy_address
+from ..settings_ui import settings_path
 from .torrents import TransferError, magnet_payload
 from .transport import Http, base_url, origin
 
@@ -87,7 +88,7 @@ def safe_link(source, url, config, *, detail=False):
     if source == "u2":
         try:
             # Details can carry private tracker tokens. Expose only the origin label.
-            if detail or origin(url) != origin(base_url(config.get("prowlarr_url"))):
+            if detail or origin(url) != origin(base_url(config.get("prowlarr_url"), "prowlarr_url")):
                 return ""
             parsed = urlsplit(url)
             if parsed.query:
@@ -401,7 +402,10 @@ def source_http(source, config):
     proxy = ""
     if source in BASES and source in config.get("proxy_services", []):
         proxy = proxy_address(config)
-    return Http(direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12))
+    return Http(
+        direct=True, proxy=proxy, timeout=config.get("probe_timeout", 12),
+        field="prowlarr_url" if source == "u2" else None,
+    )
 
 
 def public_page(http, source, config, url, params):
@@ -409,20 +413,23 @@ def public_page(http, source, config, url, params):
         return http.get(url, params=params)
     except TransferError as exc:
         name = "Nyaa" if source == "nyaa" else "动漫花园"
+        field = exc.field
         if exc.code in {"UPSTREAM_TIMEOUT", "UPSTREAM_UNAVAILABLE"}:
             proxy = source in config.get("proxy_services", []) and proxy_address(config)
+            field = "proxy_url" if proxy else "proxy_services"
             route = (
-                "已使用代理，请检查代理连通性"
+                f"已使用代理，请在{settings_path(field)}检查代理连通性"
                 if proxy
-                else "正在直连，可在“设置 → 网络代理”中为此来源启用代理"
+                else f"正在直连，可在{settings_path(field)}中为此来源启用代理"
             )
             reason = "请求超时" if exc.code == "UPSTREAM_TIMEOUT" else "连接失败"
             message = f"{name} {reason}。{route}"
         elif exc.code == "AUTH_REQUIRED":
-            message = f"{name} 拒绝本次公开请求，请检查来源的访问限制或代理出口"
+            field = "proxy_services"
+            message = f"{name} 拒绝本次公开请求，请检查来源的访问限制或{settings_path(field)}中的代理出口"
         else:
             message = f"{name}：{exc.message}"
-        raise TransferError(exc.code, message, exc.status) from None
+        raise TransferError(exc.code, message, exc.status, field=field) from None
 
 
 def query_source(source, query, config, page=0):
@@ -434,10 +441,13 @@ def query_source(source, query, config, page=0):
             str(config.get("u2_indexer") or ""),
         )
         if not url or not key or not index.isdecimal():
+            field = "prowlarr_url" if not url else "prowlarr_key" if not key else "u2_indexer"
             raise TransferError(
-                "CONFIG_REQUIRED", "请配置 Prowlarr 和 U2 索引器，也可以上传原始种子"
+                "CONFIG_REQUIRED",
+                f"请在{settings_path(field)}配置 Prowlarr 和 U2 索引器，也可以上传原始种子",
+                field=field,
             )
-        api = base_url(url) + "/" + index + "/api"
+        api = base_url(url, "prowlarr_url") + "/" + index + "/api"
         body = http.get(
             api,
             params={"t": "search", "q": query, "limit": 100, "offset": page * 100},
@@ -445,7 +455,8 @@ def query_source(source, query, config, page=0):
         )
         if b"<error " in body[:2048].lower():
             raise TransferError(
-                "INDEXER_ERROR", "U2 搜索失败，请在 Prowlarr 检查索引器及登录状态", 502
+                "INDEXER_ERROR", "U2 搜索失败，请在 Prowlarr 检查索引器及登录状态", 502,
+                field="u2_indexer",
             )
         items = parse_feed(body, source, config)
         return items, len(items) >= 100

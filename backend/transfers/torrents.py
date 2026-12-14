@@ -13,9 +13,10 @@ _VIDEO_SUFFIX_BYTES = tuple(ext.encode("ascii") for ext in VIDEO_SUFFIXES)
 
 
 class TransferError(ValueError):
-    def __init__(self, code, message, status=400):
+    def __init__(self, code, message, status=400, *, field=None):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
+        self.field = field
 
 
 @dataclass(frozen=True)

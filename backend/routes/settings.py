@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
 from .. import bangumi, plex, transfers
 from ..directory_probe import probe_directory
@@ -10,7 +10,9 @@ from ..media import library_roots
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
+from ..schemas.errors import SettingsError
 from ..settings import public_settings
+from ..settings_ui import settings_metadata, settings_path
 
 router = APIRouter()
 
@@ -63,34 +65,19 @@ def naming_preview(payload: rq.NamingPreviewRequest):
         and "tv_episode_template" not in body
     )
     if is_movie:
-        folder_format = body.get("movie_folder_format")
-        template = body.get("movie_file_template")
-        if not isinstance(folder_format, str) or not isinstance(template, str):
-            raise HTTPException(422, "需要电影文件夹格式和文件名模板")
-        try:
-            examples = movie_naming_examples(
-                {
-                    "movie_folder_format": folder_format,
-                    "movie_file_template": template.strip(),
-                }
-            )
-        except HTTPException as exc:
-            return {"ok": False, "message": exc.detail, "examples": []}
-        return {"ok": True, "message": "", "examples": examples}
-
-    folder_format = body.get("tv_folder_format")
-    template = body.get("tv_episode_template")
-    if not isinstance(folder_format, str) or not isinstance(template, str):
-        raise HTTPException(422, "需要剧集文件夹格式和文件名模板")
+        folder, template = "movie_folder_format", "movie_file_template"
+        preview, label = movie_naming_examples, "电影"
+    else:
+        folder, template = "tv_folder_format", "tv_episode_template"
+        preview, label = library_naming_examples, "剧集"
+    missing = [key for key in (folder, template) if not isinstance(body.get(key), str)]
+    if missing:
+        raise SettingsError(f"需要{label}文件夹格式和文件名模板", *missing)
     try:
-        examples = library_naming_examples(
-            {
-                "tv_folder_format": folder_format,
-                "tv_episode_template": template.strip(),
-            }
-        )
-    except HTTPException as exc:
-        return {"ok": False, "message": exc.detail, "examples": []}
+        examples = preview({folder: body[folder], template: body[template].strip()})
+    except SettingsError as exc:
+        # 模板预览失败仍按原约定返回 200 和 ok=false。
+        return {"ok": False, "message": exc.detail, "examples": [], **exc.metadata}
     return {"ok": True, "message": "", "examples": examples}
 
 
@@ -104,7 +91,7 @@ def test_sites(request: Request, payload: rq.SiteTest):
     mode = request.app.state.mode
     patch = body.get("draft", {})
     if not isinstance(patch, dict):
-        raise HTTPException(422, "连接草稿需要是设置字段")
+        raise SettingsError("连接草稿需要是设置字段", "draft")
     return check_sites(validated(library.config(), patch), mode)
 
 
@@ -119,7 +106,7 @@ def test_config(request: Request, payload: rq.ConnectionTest):
     service = body.get("service")
     patch = body.get("draft", {})
     if not isinstance(patch, dict):
-        raise HTTPException(422, "连接草稿需要是设置字段")
+        raise SettingsError("连接草稿需要是设置字段", "draft")
     config = validated(library.config(), patch)
     config["probe_timeout"] = 8
     if service == "plex":
@@ -140,7 +127,7 @@ def test_config(request: Request, payload: rq.ConnectionTest):
                 "message": "Bangumi 连通" if ok else "上游返回了未知结果",
             }
         except common.CatalogError as exc:
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": str(exc), **settings_metadata("proxy_url")}
     if service in ("qb", "qbittorrent", "u2", "prowlarr", "nyaa", "dmhy"):
         return transfers.test_connection(config, service)
     if service == "mikan":
@@ -149,7 +136,7 @@ def test_config(request: Request, payload: rq.ConnectionTest):
         try:
             return test_mikan_connection(config)
         except transfers.TransferError as exc:
-            return {"ok": False, "message": exc.message}
+            return {"ok": False, "message": exc.message, **settings_metadata("mikan_base_url")}
     if service in ("tmdb", "tvdb"):
         if mode == "demo":
             return {
@@ -163,9 +150,12 @@ def test_config(request: Request, payload: rq.ConnectionTest):
                 ok = bool(metadata.tvdb(config, "/series/424536").get("data"))
             return {"ok": ok, "message": "授权有效" if ok else "上游未确认授权"}
         except common.CatalogError as exc:
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": str(exc), **settings_metadata(exc.field)}
     if service == "tracking_root" and not config["tracking_root"]:
-        return {"ok": True, "message": "未单独设置，追番将入库到 Plex 剧集库目录"}
+        return {
+            "ok": True,
+            "message": f"未单独设置追番目录，将使用{settings_path('tv_root')}中的剧集库目录",
+        }
     if service in ("download_root", "tv_root", "movie_root", "tracking_root", "font_root"):
         saved_path = library.config().get(service) or ""
         same_saved = bool(saved_path) and (
@@ -191,4 +181,4 @@ def test_config(request: Request, payload: rq.ConnectionTest):
                     library.changed.set()
                 return accepted
         return result
-    raise HTTPException(422, "未知连接")
+    raise SettingsError("未知连接", "service")

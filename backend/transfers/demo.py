@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from ..catalog import fixtures
+from ..settings_ui import settings_path
 from .sources import make_item
 from .torrents import TransferError
 
@@ -50,7 +51,8 @@ def search(collection, source, query, page):
         return [], False
     if source == "u2":
         raise TransferError(
-            "CONFIG_REQUIRED", "演示环境未连接 U2；真实连接可以在设置中配置"
+            "CONFIG_REQUIRED", f"演示环境未连接 U2，真实连接可以在{settings_path('u2_indexer')}配置",
+            field="u2_indexer",
         )
     season = next(
         (

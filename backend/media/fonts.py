@@ -10,6 +10,7 @@ from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
+from ..settings_ui import settings_path
 from . import rar
 from .cleanup import _receipt
 from .core import FONT_SUFFIXES, MediaError, clean_segment, confined, digest, stamp, token
@@ -32,7 +33,7 @@ _TEMPORARY = ".hoshi-font-"
 def font_root(config):
     raw = config.get("font_root")
     if not raw:
-        raise MediaError("FONT_ROOT", "请在“设置 → 目录与入库”填写字体目录")
+        raise MediaError("FONT_ROOT", f"请在{settings_path('font_root')}填写字体目录", field="font_root")
     root = Path(raw).resolve()
     candidates = [
         config.get("download_root"),
@@ -45,13 +46,13 @@ def font_root(config):
     for other in filter(None, candidates):
         base = Path(other).resolve()
         if root.is_relative_to(base) or base.is_relative_to(root):
-            raise MediaError("FONT_ROOT", "字体目录不能与下载目录或映射目录互相包含")
+            raise MediaError("FONT_ROOT", "字体目录不能与下载目录或映射目录互相包含", field="font_root")
     for field in ("tv_root", "movie_root", "tracking_root"):
         other = config.get(field)
         if other:
             base = Path(other).resolve()
             if root.is_relative_to(base) or base.is_relative_to(root):
-                raise MediaError("FONT_ROOT", "字体目录不能与媒体库目录互相包含")
+                raise MediaError("FONT_ROOT", "字体目录不能与媒体库目录互相包含", field="font_root")
     return root
 
 

@@ -55,6 +55,7 @@ def test_public_sources_route_independently_and_private_indexer_stays_direct(
             "direct": True,
             "proxy": "",
             "timeout": 12,
+            "field": "prowlarr_url" if site == "u2" else None,
         }
     assert not sources.source_http("nyaa", {**config, "proxy_mode": "off"})["proxy"]
 

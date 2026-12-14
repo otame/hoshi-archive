@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
+from ..settings_ui import settings_path
 from . import fixtures
 from .common import CatalogError, compact, db_at, http_json, namespace, numeric_id
 
@@ -88,13 +89,19 @@ def tmdb(config, path, **params):
     if token[:7].lower() == "bearer ":
         token = token[7:].strip()
     if not token:
-        raise CatalogError("请填写 TMDB API Key 或 Read Access Token", 409)
+        raise CatalogError(
+            f"请在{settings_path('tmdb_token')}填写 TMDB API Key 或 Read Access Token",
+            409, field="tmdb_token",
+        )
     if (
         not token.isascii()
         or not token.isprintable()
         or any(c.isspace() for c in token)
     ):
-        raise CatalogError("TMDB 凭据含有无效字符，请重新粘贴完整 Key 或 Token", 422)
+        raise CatalogError(
+            f"TMDB 凭据含有无效字符，请在{settings_path('tmdb_token')}重新粘贴完整 Key 或 Token",
+            422, field="tmdb_token",
+        )
     headers = {}
     if re.fullmatch(r"[a-fA-F0-9]{32}", token):
         params["api_key"] = token
@@ -112,7 +119,9 @@ def tmdb(config, path, **params):
 def tvdb(config, path, **params):
     key = config.get("tvdb_key")
     if not key:
-        raise CatalogError("请在设置中配置 TVDB API key 及适用的 PIN", 409)
+        raise CatalogError(
+            f"请在{settings_path('tvdb_key')}配置 TVDB API Key 及适用的 PIN", 409, field="tvdb_key"
+        )
     pin = config.get("tvdb_pin")
     cred = hashlib.sha256(compact([key, pin]).encode()).hexdigest()
     for attempt in range(2):
@@ -130,7 +139,9 @@ def tvdb(config, path, **params):
                 )
                 token = (resp.get("data") or {}).get("token")
                 if not token:
-                    raise CatalogError("TVDB 登录失败，请检查授权", 401)
+                    raise CatalogError(
+                        f"TVDB 登录失败，请在{settings_path('tvdb_key')}检查授权", 401, field="tvdb_key"
+                    )
                 _tokens[cred] = (token, time.time() + 24 * 3600)
         try:
             return http_json(

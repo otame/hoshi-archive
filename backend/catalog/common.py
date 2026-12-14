@@ -22,6 +22,7 @@ from urllib.request import (
 
 from ..db import catalog_path, transaction
 from ..settings import PROXY_HOSTS, proxy_address
+from ..settings_ui import settings_path
 
 _ORIG_BUILD_OPENER = build_opener
 _ORIG_URLOPEN = urlopen
@@ -49,9 +50,10 @@ class _SafeAuthRedirectHandler(HTTPRedirectHandler):
 
 
 class CatalogError(ValueError):
-    def __init__(self, message, status=422):
+    def __init__(self, message, status=422, *, field=None):
         super().__init__(message)
         self.status = status
+        self.field = field
 
 
 def fold(value):
@@ -67,18 +69,36 @@ def numeric_id(value):
 
 
 _UPSTREAM_ERRORS = {
-    401: "授权失效，请检查连接设置",
+    401: "授权失效，请检查访问凭据",
     403: "当前授权无权访问",
     404: "目标不存在或已移除",
     429: "上游请求频率受限，请稍后重试",
 }
 
 
-def _status_error(code):
+def _status_error(code, host):
+    if code in (401, 403):
+        field = {
+            "api.themoviedb.org": "tmdb_token",
+            "api4.thetvdb.com": "tvdb_key",
+            "api.bgm.tv": "bangumi_token",
+        }.get(host)
+        if field:
+            reason = "授权失效" if code == 401 else "当前授权无权访问"
+            return CatalogError(f"{reason}，请在{settings_path(field)}检查访问凭据", code, field=field)
     return CatalogError(
         _UPSTREAM_ERRORS.get(code, "上游服务暂不可用"),
         code if code in _UPSTREAM_ERRORS else 502,
     )
+
+
+def _connection_error(service):
+    if service:
+        return CatalogError(
+            f"无法连接上游数据源，请检查网络及{settings_path('proxy_services')}中的服务选择",
+            503, field="proxy_services",
+        )
+    return CatalogError("无法连接上游数据源，请检查连接后重试", 503)
 
 
 # ── 连接复用 ──
@@ -185,7 +205,7 @@ def _pooled_get(request, timeout, limit, proxy_url):
             # 跳转交给 urllib，它会在跨站时去掉授权头。
             return None
         if response.status >= 400:
-            raise _status_error(response.status)
+            raise _status_error(response.status, host)
         if len(body) > limit:
             return body
         if (response.getheader("Content-Encoding") or "").lower() == "gzip":
@@ -251,7 +271,7 @@ def read_url(
                 request, timeout, limit, proxy_handler.proxies.get("https", "")
             )
         except (OSError, http.client.HTTPException):
-            raise CatalogError("无法连接上游数据源，请检查连接后重试", 503) from None
+            raise _connection_error(service) from None
         if result is not None:
             if len(result) > limit:
                 raise CatalogError("上游响应超过大小限制", 502)
@@ -267,9 +287,9 @@ def read_url(
         with open_request(request, timeout=timeout) as response:
             result = response.read(limit + 1)
     except HTTPError as exc:
-        raise _status_error(exc.code) from None
+        raise _status_error(exc.code, request.host) from None
     except (OSError, URLError, TimeoutError, http.client.HTTPException):
-        raise CatalogError("无法连接上游数据源，请检查连接后重试", 503) from None
+        raise _connection_error(service) from None
     if len(result) > limit:
         raise CatalogError("上游响应超过大小限制", 502)
     return result

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import HTTPException
 
+from ..settings_ui import settings_path
 from ..transfers import cloud_jobs, controls
 from ..transfers.client import QBittorrent, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
@@ -173,7 +174,7 @@ def _job(library, config, qb, c, row, roots):
         return {"base": Path(config["download_root"]).resolve(), "pack": pack,
                 "records": records, "kept": [], "hash": ""}
     if row["client"] != client_key(config):
-        raise Skip("此任务属于另一个下载器连接，请恢复原连接后再清理")
+        raise Skip(f"此任务属于另一个下载器连接，请在{settings_path('qb_url')}恢复原连接后再清理")
     client, torrents = qb.load()
     remote = controls.owned_remote(row, torrents)
     if remote is None:

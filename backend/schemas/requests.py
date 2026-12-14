@@ -1,6 +1,6 @@
 """JSON 请求体模型。
 
-字段全部 ``SkipValidation``：类型和说明只写进文档，取值由处理函数和下游服务自己校验
+``JsonBody`` 的字段通常使用 ``SkipValidation``：类型和说明只写进文档，取值由处理函数和下游服务自己校验
 （见 ``base.JsonBody``）。字段默认值也只是文档，说明缺省时服务端按什么处理。
 """
 
@@ -211,7 +211,8 @@ class SettingsPatch(JsonBody):
     plex_scan: SkipValidation[bool | None] = Field(None, description="入库后通知 Plex 扫描对应文件夹")
     proxy_mode: SkipValidation[Literal["inherit", "custom", "off"] | None] = None
     proxy_url: SkipValidation[str | None] = None
-    proxy_services: SkipValidation[list[str] | None] = None
+    # 列表由 Pydantic 检查结构并保留下标，服务名和路径仍由 validated 校验。
+    proxy_services: list[str] | None = None
     prowlarr_url: SkipValidation[str | None] = None
     prowlarr_key: SkipValidation[str | None] = None
     u2_indexer: SkipValidation[str | None] = None
@@ -227,7 +228,7 @@ class SettingsPatch(JsonBody):
     tv_episode_template: SkipValidation[str | None] = None
     movie_folder_format: SkipValidation[str | None] = None
     movie_file_template: SkipValidation[str | None] = None
-    path_mappings: SkipValidation[list[PathMapping] | None] = None
+    path_mappings: list[PathMapping] | None = None
     mikan_base_url: SkipValidation[str | None] = None
     rss_global_exclude: SkipValidation[str | None] = None
     rss_default_category: SkipValidation[str | None] = None
@@ -392,10 +393,10 @@ class TransferSubmit(JsonBody):
     demo_recipe: SkipValidation[str | None] = Field(None, description="仅演示模式")
 
 
-class OpenListConnection(JsonBody):
-    url: SkipValidation[str] = ""
-    folder: SkipValidation[str] = ""
-    token: SkipValidation[str] = ""
+class OpenListConnection(Shape):
+    url: str = ""
+    folder: str = ""
+    token: str = ""
 
 
 class CloudBoostMany(JsonBody):

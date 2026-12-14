@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from ..directory_probe import container_unmounted
+from ..settings_ui import settings_path
 from .core import MediaError
 from .subtitles import database
 
@@ -41,7 +42,8 @@ def _write_marker(root, ident):
 
 
 def _unmounted(message):
-    raise MediaError("LIBRARY_UNMOUNTED", message)
+    # 挂载异常只知道磁盘目录，无法确定是哪个根目录字段。
+    raise MediaError("LIBRARY_UNMOUNTED", message, target=("library", "roots"))
 
 
 def _under(root, raw):
@@ -91,7 +93,7 @@ def ensure_root(data_dir, root, *, demo=False, register=True):
             if not row or _marker(root) != row["ident"]:
                 _unmounted(
                     f"{root} 与上次入库时的目录不同，可能是共享文件夹未挂载，已暂停入库和清理。"
-                    "确认目录正确后，请在“设置 → 目录与入库”点击“测试目录”。"
+                    f"确认目录正确后，请在{settings_path('tv_root')}点击“测试目录”。"
                 )
             return
         if not register:

@@ -809,6 +809,8 @@ class Library(BackgroundService):
                     "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=?",
                     (exc.message, self.now() + 20, cid),
                 )
+            if exc.field:
+                raise
             raise HTTPException(exc.status, exc.message) from None
         state, detail = {
             "pausing": ("paused", "已暂停片单"),

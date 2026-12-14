@@ -476,7 +476,10 @@ def test_poll_reports_other_client_without_touching_anything(tmp_path, trace):
         [],
         {
             "code": "CLIENT_CHANGED",
-            "message": "此下载任务属于另一下载器，请恢复原连接",
+            "message": "此下载任务属于另一下载器，请在「设置 → 下载与字幕 → qBittorrent」恢复原连接",
+            "field": "qb_url",
+            "fields": ["qb_url"],
+            "settings": {"section": "download", "panel": "qbittorrent"},
             "transfer_id": t["id"],
         },
     )

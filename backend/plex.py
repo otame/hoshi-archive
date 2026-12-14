@@ -29,6 +29,7 @@ from .media.ledger import (
 from .schemas import responses as rs
 from .schemas.base import returns
 from .settings import known_media_roots
+from .settings_ui import settings_metadata, settings_path
 
 router = APIRouter()
 _lock = threading.Lock()
@@ -138,10 +139,10 @@ def _read(session, base, path, params=None):
             timeout=(5, 20),
         ) as res:
             if res.status_code in (401, 403):
-                raise PlexError("Plex 授权失败，请检查访问令牌和媒体库权限")
+                raise PlexError(f"Plex 授权失败，请在{settings_path('plex_token')}检查访问令牌和媒体库权限")
             if res.status_code != 200:
                 raise PlexError(
-                    f"Plex 服务返回 HTTP {res.status_code}，请检查服务器地址"
+                    f"Plex 服务返回 HTTP {res.status_code}，请在{settings_path('plex_url')}检查服务器地址"
                 )
             data = bytearray()
             for chunk in res.iter_content(65536):
@@ -153,7 +154,7 @@ def _read(session, base, path, params=None):
             raise TypeError
         return container
     except (requests.RequestException, OSError):
-        raise PlexError("无法连接 Plex，请检查地址、网络和服务器状态") from None
+        raise PlexError(f"无法连接 Plex，请检查网络、服务器状态及{settings_path('plex_url')}中的地址") from None
     except (ValueError, TypeError, KeyError) as exc:
         if isinstance(exc, PlexError):
             raise
@@ -192,7 +193,11 @@ def _sections(session, base):
 
 def test_connection(config):
     if not config.get("plex_url"):
-        return {"ok": False, "message": "请填写 Plex 服务器地址"}
+        return {
+            "ok": False,
+            "message": f"请在{settings_path('plex_url')}填写 Plex 服务器地址",
+            **settings_metadata("plex_url"),
+        }
     try:
         with _session(config) as session:
             sections = _sections(session, config["plex_url"].rstrip("/"))
@@ -201,7 +206,10 @@ def test_connection(config):
             "message": f"Plex 连接成功，可读取 {len(sections)} 个电影和剧集库",
         }
     except PlexError as exc:
-        return {"ok": False, "message": str(exc)}
+        return {
+            "ok": False, "message": str(exc),
+            **settings_metadata(None, target=("plex", "connection")),
+        }
 
 
 def _items(session, base, section, kind):
@@ -1580,7 +1588,8 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None, _aga
     if not config.get("plex_url"):
         return {
             "state": "unconfigured",
-            "message": "请先在设置中连接 Plex 媒体服务器",
+            "message": f"请先在{settings_path('plex_url')}连接 Plex 媒体服务器",
+            **settings_metadata("plex_url"),
         }, []
     server = _server_id(config)
     cfg_hash = _config_hash(config)
@@ -1815,7 +1824,7 @@ def _refresh_section(session, base, section: str, path: str | None):
             if res.status_code != 200:
                 raise PlexError(f"Plex 扫描请求返回 HTTP {res.status_code}")
     except (requests.RequestException, OSError):
-        raise PlexError("无法连接 Plex，请检查地址、网络和服务器状态") from None
+        raise PlexError(f"无法连接 Plex，请检查网络、服务器状态及{settings_path('plex_url')}中的地址") from None
 
 
 def scan_folders(config, folders) -> tuple[bool, str]:
