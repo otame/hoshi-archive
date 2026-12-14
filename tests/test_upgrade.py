@@ -289,20 +289,36 @@ def _aired(work, episodes):
     }
 
 
+def test_a_later_part_of_a_season_needs_episode_numbers_in_the_title():
+    # 元数据站把隔了两年的续作记成 S01E29–E38。发行组说的「S1」是前半段 1–28 集，
+    # 重新发布（发布时间比播出晚）或者不知道发布时间，内容都还是那些集。
+    later_part = _aired(CARAVAN, {29: "2026-01-16", 38: "2026-03-27"})
+    unnumbered = "标题没写集数，分不清是不是这一段"
+    for title, published in (
+        ("[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 10-bit 1080p HEVC BDRip [S1 Fin]", None),
+        (
+            "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 10-bit 1080p HEVC BDRip [S1 Reseed Fin]",
+            "2026-10-01T12:00:00+08:00",
+        ),
+        ("[Group] Hoshikuzu no Ryodan S1 Complete [BDRip 1080p]", "2026-10-01T00:00:00+00:00"),
+        ("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", "2026-10-01T00:00:00+00:00"),
+    ):
+        item = _item(title, published=published)
+        assert rules.reject_reason(item, later_part, season_size=38) == unnumbered, title
+    # 写明了集号的包照常可用。
+    numbered = _item(
+        "[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 29-38 [简繁字幕] BDrip 1080p x265 OPUS 2.0",
+        published="2026-10-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(numbered, later_part, season_size=38) is None
+    # 从第 1 集开始的片单，没写集数的整季包还是能用（是否覆盖整季下载后再核对文件清单）。
+    from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
+    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]", published="2024-09-01T00:00:00+00:00")
+    assert rules.reject_reason(plain, from_start, season_size=28) is None
+
+
 def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
     early = "发布时片单里最后一集还没播出"
-    # 元数据站把隔了两年的续作记成 S01E29–E38；「S1」整季包是前半段，发布时后半段还没播。
-    later_part = _aired(CARAVAN, {29: "2026-01-16", 38: "2026-03-27"})
-    first_part = "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 10-bit 1080p HEVC BDRip [S1 Fin]"
-    assert (
-        rules.reject_reason(_item(first_part, published="2025-07-25T12:03:01+08:00"), later_part)
-        == early
-    )
-    assert (
-        rules.reject_reason(_item(first_part, published="2026-07-01T00:00:00+00:00"), later_part)
-        is None
-    )
-
     # 两段播出的一季：只覆盖第一段的包发布时第二段已开播，但最后一集还没播。
     two_cours = _aired(
         CARAVAN, {1: "2026-01-11", 12: "2026-03-29", 13: "2026-07-05", 25: "2026-10-04"}
