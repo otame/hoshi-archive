@@ -189,6 +189,7 @@ class SettingsPatch(JsonBody):
 
     default_provider: SkipValidation[Literal["tmdb", "tvdb"] | None] = None
     title_logo: SkipValidation[Literal["zh", "ja", "en", "off"] | None] = None
+    poster_language: SkipValidation[Literal["zh", "ja", "en"] | None] = None
     release_type: SkipValidation[Literal["bdrip", "remux"] | None] = None
     release_resolution: SkipValidation[
         Literal["", "2160p", "1080p", "720p", "480p"] | None

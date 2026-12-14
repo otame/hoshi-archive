@@ -46,7 +46,7 @@ def check(response, status, field, section, panel, *, related=(), index=None, co
 
 def test_registry_covers_each_writable_field_once():
     assert SECTIONS == {
-        "metadata": "元数据与标题", "download": "下载与字幕", "library": "目录与入库",
+        "metadata": "元数据", "download": "下载与字幕", "library": "目录与入库",
         "plex": "媒体服务器", "bangumi": "海报墙与收藏", "tracking": "新番追更",
         "release": "片源偏好与洗版", "proxy": "网络代理", "account": "账户管理",
     }
@@ -66,6 +66,7 @@ def test_registry_covers_each_writable_field_once():
     [
         ("default_provider", "invalid", "metadata", "preferences", "元数据源无效"),
         ("title_logo", "fr", "metadata", "logo", "标题 Logo"),
+        ("poster_language", "off", "metadata", "poster", "海报语言"),
         ("tmdb_token", 12, "metadata", "tmdb", "需要文本"),
         ("tvdb_pin", False, "metadata", "tvdb", "需要文本"),
         ("qb_url", "bad", "download", "qbittorrent", "完整的 HTTP"),
@@ -238,7 +239,7 @@ def test_legacy_plex_type_checked_only_when_submitted(tmp_path):
 def test_missing_service_settings(client):
     for provider, field in (("tmdb", "tmdb_token"), ("tvdb", "tvdb_key")):
         response = client.get("/api/works", params={"provider": provider, "q": "Anime"})
-        assert "设置 → 元数据与标题" in check(response, 409, field, "metadata", provider)
+        assert "设置 → 元数据" in check(response, 409, field, "metadata", provider)
     response = client.post("/api/bangumi/sync")
     assert "设置 → 海报墙与收藏" in check(response, 409, "bangumi_token", "bangumi", "account")
     response = client.post("/api/plex/import", json={"ids": ["id"]})

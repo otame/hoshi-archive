@@ -273,6 +273,8 @@ def defaults(folder: Path, mode: str):
         default_provider="tmdb",
         # Which language of title logo to prefer; "off" keeps plain text titles.
         title_logo="zh",
+        # Which language of poster the poster wall and the library show, where one exists.
+        poster_language="zh",
         release_type="bdrip",
         release_resolution="",
         release_group="",
@@ -401,11 +403,13 @@ def _reject_unknown_fields(config, patch):
 
 
 def _check_choices_and_types(value, patch):
-    """元数据源和标题 Logo 语言是否可选，文本字段是否为文本、开关字段是否为布尔值。"""
+    """元数据源、标题 Logo 和海报语言是否可选，文本字段是否为文本、开关字段是否为布尔值。"""
     if value["default_provider"] not in ("tmdb", "tvdb"):
         raise SettingsError("元数据源无效", "default_provider")
     if value["title_logo"] not in ("zh", "ja", "en", "off"):
         raise SettingsError("标题 Logo 语言无效", "title_logo")
+    if value["poster_language"] not in ("zh", "ja", "en"):
+        raise SettingsError("海报语言无效", "poster_language")
     for key, item in value.items():
         # 旧版保存的 Plex 侧路径可能不符合现行规则，无关修改不应被它拦下。
         if key == "plex_tracking_root" and key not in patch:

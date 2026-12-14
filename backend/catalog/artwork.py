@@ -9,6 +9,9 @@ A season of a series can look different from the series: it has its own poster w
 source lists one, and its own logo and backdrop when someone picked them for that season.
 The sources file logos and backdrops under the series only, so those are never told
 apart by season automatically; a season without a pick of its own follows the series.
+
+Posters come in languages too. The poster language setting picks which one a work (or a
+season) shows; where the source has none in that language the default poster stays.
 """
 
 import base64
@@ -26,8 +29,12 @@ from .common import CatalogError, db_at, namespace, numeric_id
 LANGUAGES = ("zh", "ja", "en")
 _TMDB_IMAGE = "https://image.tmdb.org/t/p/"
 _TMDB_PATH = re.compile(r"/[A-Za-z0-9_-]{1,64}\.(?:png|jpe?g|svg|webp)")
-# TheTVDB artwork type ids: series/movie backgrounds and clear logos.
-_TVDB_TYPES = {"tv": {"logo": 23, "backdrop": 3}, "movie": {"logo": 25, "backdrop": 15}}
+# TheTVDB artwork type ids: series/movie posters, backgrounds and clear logos.
+_TVDB_TYPES = {
+    "tv": {"logo": 23, "backdrop": 3, "poster": 2},
+    "movie": {"logo": 25, "backdrop": 15, "poster": 14},
+}
+_TVDB_SLOTS = {"logo": "logos", "backdrop": "backdrops", "poster": "posters"}
 _TVDB_LANGUAGES = {
     "zho": "zh",
     "zhs": "zh",
@@ -84,26 +91,20 @@ def _tmdb_candidates(raw):
     return dict(
         logos=rows("logos", "w500", "original"),
         backdrops=rows("backdrops", "w1280", "original"),
+        # The same size the scraped poster has always been shown at.
+        posters=rows("posters", "w342", "w780"),
     )
 
 
 def _tvdb_candidates(kind, raw):
-    wanted = _TVDB_TYPES[kind]
-    found = dict(logos=[], backdrops=[])
+    slots = {type_id: _TVDB_SLOTS[name] for name, type_id in _TVDB_TYPES[kind].items()}
+    found = dict(logos=[], backdrops=[], posters=[])
     for item in raw.get("artworks") or []:
         if not isinstance(item, dict):
             continue
         url = metadata._tvdb_artwork(item.get("image"))
-        if not url:
-            continue
-        slot = (
-            "logos"
-            if item.get("type") == wanted["logo"]
-            else "backdrops"
-            if item.get("type") == wanted["backdrop"]
-            else None
-        )
-        if not slot:
+        slot = slots.get(item.get("type"))
+        if not url or not slot:
             continue
         found[slot].append(
             dict(
@@ -224,13 +225,63 @@ def candidates(config, provider, kind, source_id, *, patient=True):
         return found
 
     return metadata.memo(
-        config, ["work:artwork-v1", provider, kind, source_id], fetch, ttl=24 * 3600
+        config, ["work:artwork-v2", provider, kind, source_id], fetch, ttl=24 * 3600
+    )
+
+
+def _fetch_season_images(config, source_id, season):
+    try:
+        raw = metadata.tmdb(
+            config,
+            f"/tv/{source_id}/season/{season}/images",
+            include_image_language="zh,ja,en,null",
+        )
+    except CatalogError as exc:
+        if exc.status != 404:
+            raise
+        raw = None  # A season TMDB does not list (yet) has no posters of its own.
+    return _tmdb_candidates(raw if isinstance(raw, dict) else {})["posters"]
+
+
+def season_poster_candidates(config, provider, kind, source_id, season, *, patient=True):
+    """The posters one season of a series has, in every language the source lists.
+
+    Only TMDB files posters by season and language; for TheTVDB this is always empty.
+    """
+    metadata.validate(provider, kind)
+    if provider != "tmdb" or kind != "tv" or not _whole(season):
+        return []
+    source_id = numeric_id(source_id)
+    if namespace(config) == "demo":
+        return []
+    return metadata.memo(
+        config,
+        ["work:season-images-v1", source_id, season],
+        lambda: _ask(provider, patient, lambda: _fetch_season_images(config, source_id, season)),
+        ttl=24 * 3600,
     )
 
 
 def preference(config):
     value = config.get("title_logo", "zh")
     return value if value in (*LANGUAGES, "off") else "zh"
+
+
+def poster_preference(config):
+    value = config.get("poster_language", "zh")
+    return value if value in LANGUAGES else "zh"
+
+
+def pick_poster(posters, language):
+    """The best poster in ``language``, or None when the source has none in it."""
+
+    def key(item):
+        # Simplified Chinese art first when both scripts exist.
+        mainland = 0 if item.get("region") in ("CN", "SG", "") else 1
+        return (mainland, -item.get("score", 0), -item.get("width", 0))
+
+    found = sorted((item for item in posters or [] if item.get("language") == language), key=key)
+    return found[0]["url"] if found else None
 
 
 def _ranked_logos(logos, preferred):
@@ -328,17 +379,26 @@ def resolve(root, config, provider, kind, source_id, *, detail=False, patient=Tr
         backdrop_full=backdrop["full"] if backdrop else None,
         backdrop_custom=bool(chosen["backdrop_url"]),
     )
+    language = poster_preference(config)
+    poster = pick_poster(found.get("posters"), language)
     if season is not None:
         try:
             posters = season_posters(config, provider, kind, source_id, patient=patient)
         except CatalogError:
             posters = {}  # The series poster does until the source answers again.
-        result.update(
-            season=season,
-            poster=posters.get(str(season)),
-            own_logo=own_logo,
-            own_backdrop=own_backdrop,
+        try:
+            own_posters = season_poster_candidates(
+                config, provider, kind, source_id, season, patient=patient
+            )
+        except CatalogError:
+            own_posters = []
+        # The season's own art comes first, in the preferred language where there is one;
+        # the series poster only stands in for a season that has none of its own.
+        poster = (
+            pick_poster(own_posters, language) or posters.get(str(season)) or poster
         )
+        result.update(season=season, own_logo=own_logo, own_backdrop=own_backdrop)
+    result["poster"] = poster
     if detail:
         result.update(
             logos=logos[:18],

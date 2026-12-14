@@ -185,6 +185,12 @@
           "plex": {
             "$ref": "#/components/schemas/PlexStatus"
           },
+          "posters_pending": {
+            "default": false,
+            "description": "还有海报在后台按「海报语言」查找；为 true 时过一会儿再取一次",
+            "title": "Posters Pending",
+            "type": "boolean"
+          },
           "preview_items": {
             "description": "目录还在同步时先给出的部分结果",
             "items": {
@@ -4868,6 +4874,22 @@
             ],
             "title": "Plex Web Url"
           },
+          "poster_language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "zh",
+                  "ja",
+                  "en"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Language"
+          },
           "prowlarr_key": {
             "anyOf": [
               {
@@ -5340,6 +5362,15 @@
             "title": "Plex Web Url",
             "type": "string"
           },
+          "poster_language": {
+            "enum": [
+              "zh",
+              "ja",
+              "en"
+            ],
+            "title": "Poster Language",
+            "type": "string"
+          },
           "prowlarr_url": {
             "title": "Prowlarr Url",
             "type": "string"
@@ -5461,6 +5492,7 @@
           "mode",
           "default_provider",
           "title_logo",
+          "poster_language",
           "release_type",
           "release_resolution",
           "release_group",
@@ -8152,7 +8184,20 @@
                 "type": "null"
               }
             ],
+            "description": "按「海报语言」换过的海报；没有该语言的海报时是 Bangumi 封面",
             "title": "Poster"
+          },
+          "poster_fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "换过海报时原来的 Bangumi 封面，新海报读不出来时用",
+            "title": "Poster Fallback"
           },
           "regions": {
             "anyOf": [
@@ -8269,6 +8314,12 @@
           },
           "plex": {
             "$ref": "#/components/schemas/PlexStatus"
+          },
+          "posters_pending": {
+            "default": false,
+            "description": "还有海报在后台按「海报语言」查找；为 true 时过一会儿再取一次",
+            "title": "Posters Pending",
+            "type": "boolean"
           },
           "preview_items": {
             "description": "目录还在同步时先给出的部分结果",

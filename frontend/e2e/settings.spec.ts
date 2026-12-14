@@ -8,7 +8,7 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
   const nav = page.getByRole("navigation", { name: "设置分类" });
   await expect(nav.getByRole("heading")).toHaveText(["基础配置", "媒体同步", "获取规则", "系统"]);
   await expect(nav.getByRole("button")).toHaveText([
-    "元数据与标题",
+    "元数据",
     "下载与字幕",
     "目录与入库",
     "媒体服务器",
@@ -20,7 +20,7 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
   ]);
   // 左侧不再显示「已配置 N / 5 项连接」
   await expect(page.getByText(/项连接/)).toHaveCount(0);
-  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute("aria-pressed", "true");
+  await expect(nav.getByRole("button", { name: "元数据", exact: true })).toHaveAttribute("aria-pressed", "true");
 
   // 换分区只改地址，表单不卸载：没保存的输入还在。
   const tmdb = page.getByLabel("TMDB API Key / Read Access Token", { exact: true });
@@ -28,7 +28,7 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
   await nav.getByRole("button", { name: "下载与字幕" }).click();
   await expect(page).toHaveURL(/#\/settings\?section=download$/);
   await expect(page.getByRole("heading", { name: "qBittorrent", exact: true })).toBeVisible();
-  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute(
+  await expect(nav.getByRole("button", { name: "元数据", exact: true })).toHaveAttribute(
     "aria-description",
     /未保存/,
   );
@@ -36,7 +36,7 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
   await expect(page.getByRole("heading", { name: "TMDB", exact: true })).toBeVisible();
   await expect(tmdb).toHaveValue("draft-kept-across-sections");
   await expect(dock(page)).toContainText("1 项更改未保存");
-  await expect(dock(page)).toContainText("元数据与标题");
+  await expect(dock(page)).toContainText("元数据");
   await dock(page).getByRole("button", { name: "撤销更改" }).click();
   await expect(dock(page)).toHaveCount(0);
 
@@ -45,10 +45,10 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
     ["?section=media", "媒体服务器"],
     ["?section=tracking", "新番追更"],
     ["?section=bangumi", "海报墙与收藏"],
-    ["?section=connections", "元数据与标题"],
+    ["?section=connections", "元数据"],
     ["?section=paths", "目录与入库"],
     ["?section=downloads", "下载与字幕"],
-    ["?section=nonsense", "元数据与标题"],
+    ["?section=nonsense", "元数据"],
   ]) {
     await page.goto("/#/settings" + link);
     await expect(nav.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -168,7 +168,7 @@ test("每张服务卡各自保留测试结果，只在影响它的字段改动�
   // 测另一张卡不会清掉这张卡的结果。
   await expect(tmdb.getByRole("status")).toHaveText("tmdb 授权有效");
   const nav = page.getByRole("navigation", { name: "设置分类" });
-  await expect(nav.getByRole("button", { name: "元数据与标题" })).toHaveAttribute("aria-description", "有异常");
+  await expect(nav.getByRole("button", { name: "元数据", exact: true })).toHaveAttribute("aria-description", "有异常");
   // 改 TheTVDB 的字段只清 TheTVDB 的结果。
   await tvdb.getByLabel("API Key", { exact: true }).fill("new-key");
   await expect(tvdb.getByRole("status")).toHaveCount(0);
@@ -178,7 +178,7 @@ test("每张服务卡各自保留测试结果，只在影响它的字段改动�
   await nav.getByRole("button", { name: "网络代理" }).click();
   // 改代理会让走代理的服务重新测试。
   await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
-  await nav.getByRole("button", { name: "元数据与标题" }).click();
+  await nav.getByRole("button", { name: "元数据", exact: true }).click();
   await expect(tmdb.getByRole("status")).toHaveCount(0);
   await expect(tmdb.locator(".pill")).toHaveText("已配置");
 });
@@ -214,7 +214,7 @@ test("执行类按钮只在相关字段未保存时禁用，并写明原因", as
   await dock(page).getByRole("button", { name: "撤销更改" }).click();
   await expect(run).toBeEnabled();
   // 改了无关的字段（TMDB 凭据）不影响立即更新。
-  await page.getByRole("button", { name: "元数据与标题" }).click();
+  await page.getByRole("button", { name: "元数据", exact: true }).click();
   await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("unrelated");
   await page.getByRole("button", { name: "海报墙与收藏" }).click();
   await expect(run).toBeEnabled();
@@ -280,7 +280,7 @@ test("后端指明出错字段时切到对应分区并聚焦，路径映射按�
   const add = page.getByRole("button", { name: "添加目录映射" });
   await add.click();
   await add.click();
-  await page.getByRole("button", { name: "元数据与标题" }).click();
+  await page.getByRole("button", { name: "元数据", exact: true }).click();
   await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("two-fields-changed");
   await page.getByRole("button", { name: "网络代理" }).click();
 
@@ -508,14 +508,14 @@ test("窄屏用顶部的分区选择器和分组抽屉切换分区", async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/settings");
   await expect(page.getByRole("navigation", { name: "设置分类" })).toBeHidden();
-  const picker = page.getByRole("button", { name: "切换设置分区，当前：元数据与标题" });
+  const picker = page.getByRole("button", { name: "切换设置分区，当前：元数据" });
   await expect(picker).toBeVisible();
   await page.getByLabel("TMDB API Key / Read Access Token", { exact: true }).fill("mobile-draft");
   await picker.click();
   const drawer = page.getByRole("dialog", { name: "设置分区" });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByRole("heading")).toHaveText(["基础配置", "媒体同步", "获取规则", "系统"]);
-  await expect(drawer.getByRole("button", { name: "元数据与标题" })).toHaveAttribute(
+  await expect(drawer.getByRole("button", { name: "元数据", exact: true })).toHaveAttribute(
     "aria-description",
     "有未保存的更改",
   );

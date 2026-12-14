@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -11,7 +12,7 @@ from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
 from ..schemas.errors import SettingsError
-from . import artwork, discovery, matching, spotlight, work_library
+from . import artwork, discovery, matching, posters, spotlight, work_library
 from .common import CatalogError
 from .metadata import get_episodes, get_work, search_page
 
@@ -23,6 +24,19 @@ def _state(request):
     root = request.app.state.data_dir
     config = {**request.app.state.config(), "data_dir": root}
     return root, config
+
+
+def _with_posters(root, config, page):
+    """A poster wall page with its posters in the preferred language (see ``posters``)."""
+    try:
+        pending = posters.apply_cards(
+            root, config, [*page.get("items", []), *page.get("preview_items", [])]
+        )
+    except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
+        # The posters it had are still good ones.
+        log.warning("海报墙换海报语言失败", exc_info=True)
+        pending = False
+    return {**page, "posters_pending": pending}
 
 
 def _call(func, *args, **kwargs):
@@ -240,13 +254,18 @@ def custom_artwork(request: Request, name: str):
 def home_spotlight(request: Request):
     root, config = _state(request)
     library = getattr(request.app.state, "library", None)
-    return _call(
+    page = _call(
         spotlight.build,
         root,
         config,
         library=library,
         activity=getattr(library, "record_activity", None),
     )
+    try:
+        return posters.apply_spotlight(root, config, page)
+    except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
+        log.warning("首页换海报语言失败", exc_info=True)
+        return page
 
 
 @router.get("/discovery", responses=returns(rs.WallPage))
@@ -273,7 +292,7 @@ def catalog(
     if months is None and year is None:
         start = ((today.month - 1) // 3) * 3 + 1
         months = ",".join(str(m) for m in range(start, start + 3))
-    return _call(
+    found = _call(
         discovery.listed,
         root,
         config,
@@ -295,6 +314,7 @@ def catalog(
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
+    return _with_posters(root, config, found)
 
 
 @router.get("/discovery/airing", responses=returns(rs.AiringPage))
@@ -315,7 +335,7 @@ def airing(
     bangumi: str = "all",
 ):
     root, config = _state(request)
-    return _call(
+    found = _call(
         discovery.airing,
         root,
         config,
@@ -335,6 +355,7 @@ def airing(
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
+    return _with_posters(root, config, found)
 
 
 @router.get("/discovery/{subject_id}")

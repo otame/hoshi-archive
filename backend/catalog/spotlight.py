@@ -23,7 +23,7 @@ def _chunks(values, size=400):
         yield values[start : start + size]
 
 
-def _subject_works(root, config, cards):
+def subject_works(root, config, cards):
     """Bangumi subject → the metadata work it belongs to, where that is known."""
     ns = namespace(config)
     ids = [card["subject_id"] for card in cards]
@@ -219,7 +219,7 @@ def _watching(root, config, collections, *, library=None, activity=None):
         return []
     _, cards = annotate(root, config, cards, activity)
     cards = discovery._attach_library_state(root, cards, config, library)
-    works, seasons = _subject_works(root, config, cards)
+    works, seasons = subject_works(root, config, cards)
     items = []
     for card in cards:
         ref = works.get(card["subject_id"])
@@ -247,7 +247,7 @@ def build(root, config, *, library=None, activity=None):
         page = dict(items=[], today_weekday=None)
     cards = page.get("items") or []
     today = page.get("today_weekday")
-    works, seasons = _subject_works(root, config, cards) if cards else ({}, {})
+    works, seasons = subject_works(root, config, cards) if cards else ({}, {})
     collections = _collections(library)
 
     # Only the shows that can lead the page are looked up; the rest keep their posters.
