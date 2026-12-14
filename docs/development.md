@@ -1,0 +1,62 @@
+# 开发与测试指南
+
+## 环境与启动
+
+后端使用 Python 3.12（3.11 亦可跑回归），前端使用 Node 22.12+（镜像与 CI 使用 Node 26），克隆前请先安装 [Git LFS](https://git-lfs.com)。检查真实媒体与合并音轨需要 `ffprobe` 和 `ffmpeg`（置于 `PATH` 或通过 `FFPROBE_PATH`、`FFMPEG_PATH` 指定）。
+
+```sh
+python -m venv .venv && source .venv/bin/activate
+python -m pip install -r requirements-dev.txt -c constraints.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
+python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 --no-access-log
+```
+
+- 接口文档：<http://127.0.0.1:8787/api/docs>；前端开发热更新：`npm --prefix frontend run dev`。
+- 运行状态默认保存在 `.state/showcase`（演示）、`.state/demo`（虚构条目库）或 `.state/live`，启动时自动执行迁移。本地备份：`python -m backend.backup <目录>`（`--state` 指定状态目录）。
+
+## 项目约定
+
+- **数据库与迁移**：各数据库的职责以及主库使用 Alembic、其余辅助库使用 `user_version` 的说明见 [`backend/db.py`](../backend/db.py) 文件头注释。
+- **后端结构与日志**：`create_app` 只负责组装，接口按领域拆分在 `backend/routes/`，后台线程（下载、海报墙、RSS、洗版、字幕自动补全）共用 [`backend/background.py`](../backend/background.py)。新代码在 `DEBUG` 级别可记录完整异常（日志自动脱敏），`ERROR` 级别仅记异常类型，不写异常原文。
+- **API 契约与前端类型**：请求体和主要响应模型定义在 [`backend/schemas/`](../backend/schemas)（仅作文档生成，不过滤返回值），`tests/test_api_contract.py` 会校验演示响应与文档一致。改动模型或路由 `responses=` 后运行 `npm --prefix frontend run gen:api` 并提交 `frontend/src/api/openapi.json` 与 `schema.ts`（CI 通过 `check:api` 校验）；页面代码从 `frontend/src/api/types.ts` 引入类型。导出文档：`python scripts/export_openapi.py [输出文件]`。
+  - 直接调用 API 注意：校验失败（422）时 `detail` 为中文说明；字幕、字幕包和自定义图片上传使用 `multipart/form-data`（`file` 字段），旧 base64 JSON 方式已弃用。
+- **前端轮询**：定时刷新统一使用 [`frontend/src/polling.ts`](../frontend/src/polling.ts)（切后台自动暂停），新增轮询不要直接使用 `setInterval`。
+- **CSS 级联层**：层序在 `frontend/src/style.css` 开头统一声明为 `base, pages, quiet, starlight, reduced-motion`。新页面样式放进 `@layer pages { … }`，避免使用 `!important`（跨层时前层优先级反而更高）。
+- **设置页模型**：分区、卡片、旧链接别名、字段位置（`FIELDS`）及执行按钮依赖（`ACTION_DEPENDS`）统一在 [`frontend/src/settingsModel.ts`](../frontend/src/settingsModel.ts) 维护。新增设置字段须登记到 `FIELDS`；`PUT /api/settings` 返回 422 时可在顶层或 `detail` 对象中附带 `field`、`fields`、`index` 与 `settings: {section, panel}`，前端 `ApiError` 据此自动切换分区并聚焦出错输入框。
+- **按需加载页面**：订阅、片库、日志、设置按需加载并在首屏空闲后预加载。新增导航入口页面时，在 `frontend/src/main.tsx` 的 `lazyRoutes` 中登记并用 `lazyModule(...).page(...)` 包装。
+
+## 测试与 CI
+
+```sh
+python -m pytest -q
+ruff check                           # 后端 lint，规则见 ruff.toml，只检查不格式化
+npm --prefix frontend run lint       # 前端 ESLint，警告不算失败
+npm --prefix frontend run check:api  # 检查前端类型是否与 OpenAPI 文档一致
+npm --prefix frontend run build
+npm --prefix frontend run test:e2e   # 未装 Playwright 浏览器时用 CHROME_PATH 指定本机 Chrome
+```
+
+- CI（[`.github/workflows/checks.yml`](../.github/workflows/checks.yml)）并行执行 lint、后端、前端、分片 E2E 和演示镜像健康检查。`ruff` 版本钉在 `constraints.txt`，升级时同步调整 `requirements-dev.txt` 范围。
+- E2E 为每个用例文件独立拉起临时演示后端（默认虚构库，主视觉和标题 Logo 用例使用 TRIGGER 演示库），每个 worker 从 `ANIMEBD_E2E_PORT`（默认 `18879`）起占两个端口，撞端口时可调整该变量。
+- Windows 实机下载与清理验证：
+
+```powershell
+python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second-volume "D:/"
+```
+
+产品需求、模块分工与历次验收记录见 [产品需求](01-product.md)、[开发任务书](02-agent-handoff.md) 及 [docs/](.) 目录。
+
+## 更新内置数据
+
+- **更新内置 Bangumi 索引**：从 Bangumi 官方归档下载全量 ZIP 并核对 SHA-256，执行（`--updated` 填归档的 `created_at`）：
+
+```sh
+python -m scripts.build_bangumi_index archive.zip --updated 2026-11-17T21:04:20Z
+```
+
+- **重新刮削演示片库**：更新 [`backend/catalog/showcase.json`](../backend/catalog/showcase.json)（密钥也可写入 `.env`）：
+
+```sh
+TMDB_TOKEN=<密钥> python -m scripts.scrape_showcase
+```
