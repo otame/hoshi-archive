@@ -47,10 +47,17 @@ def _season(work, season, count, year=2023):
     }
 
 
-def _item(title, seeders=5, digest_seed=None):
+def _item(title, seeders=5, digest_seed=None, published=None):
     infohash = hashlib.sha1((digest_seed or title).encode()).hexdigest()
     return make_item(
-        "nyaa", title, "/view/1", "magnet:?xt=urn:btih:" + infohash, infohash, 1, seeders
+        "nyaa",
+        title,
+        "/view/1",
+        "magnet:?xt=urn:btih:" + infohash,
+        infohash,
+        1,
+        seeders,
+        published,
     )
 
 
@@ -270,6 +277,104 @@ def test_movies_reject_series_packs_of_the_same_name():
     )
 
 
+def _aired(work, episodes):
+    """片单只选了这几集，``episodes`` 是 ``{集号: 播出日期}``。"""
+    return {
+        "work": work,
+        "policy": {"season_pack": True},
+        "targets": [
+            {"key": f"S01E{ep:02d}", "season": 1, "episode": ep, "date": day}
+            for ep, day in episodes.items()
+        ],
+    }
+
+
+def test_a_later_part_of_a_season_needs_episode_numbers_in_the_title():
+    # 元数据站把隔了两年的续作记成 S01E29–E38。发行组说的「S1」是前半段 1–28 集，
+    # 重新发布（发布时间比播出晚）或者不知道发布时间，内容都还是那些集。
+    later_part = _aired(CARAVAN, {29: "2026-01-16", 38: "2026-03-27"})
+    unnumbered = "标题没写集数，分不清是不是这一段"
+    for title, published in (
+        ("[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 10-bit 1080p HEVC BDRip [S1 Fin]", None),
+        (
+            "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 10-bit 1080p HEVC BDRip [S1 Reseed Fin]",
+            "2026-10-01T12:00:00+08:00",
+        ),
+        ("[Group] Hoshikuzu no Ryodan S1 Complete [BDRip 1080p]", "2026-10-01T00:00:00+00:00"),
+        ("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", "2026-10-01T00:00:00+00:00"),
+    ):
+        item = _item(title, published=published)
+        assert rules.reject_reason(item, later_part, season_size=38) == unnumbered, title
+    # 写明了集号的包照常可用。
+    numbered = _item(
+        "[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 29-38 [简繁字幕] BDrip 1080p x265 OPUS 2.0",
+        published="2026-10-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(numbered, later_part, season_size=38) is None
+    # 从第 1 集开始的片单，没写集数的整季包还是能用（是否覆盖整季下载后再核对文件清单）。
+    from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
+    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]", published="2024-09-01T00:00:00+00:00")
+    assert rules.reject_reason(plain, from_start, season_size=28) is None
+
+
+def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
+    early = "发布时片单里最后一集还没播出"
+    # 两段播出的一季：只覆盖第一段的包发布时第二段已开播，但最后一集还没播。
+    two_cours = _aired(
+        CARAVAN, {1: "2026-01-11", 12: "2026-03-29", 13: "2026-07-05", 25: "2026-10-04"}
+    )
+    cour_one = "Stardust.Caravan.Beyond.the.Travelers.Road.S01.1080p.BluRay.x265-Group"
+    assert (
+        rules.reject_reason(_item(cour_one, published="2026-07-18T04:54:37+00:00"), two_cours)
+        == early
+    )
+
+    # 电影的别名正好是同名 TV 动画的名字：TV 版的 BD 包早在电影上映前就发布了。
+    movie = {
+        "kind": "movie",
+        "title": "星轨档案 Regards",
+        "aliases": ["星轨档案"],
+        "date": "2020-02-14",
+        "year": 2020,
+    }
+    scope = {
+        "work": movie,
+        "policy": {"season_pack": False},
+        "targets": [{"key": "movie", "date": "2020-02-14"}],
+    }
+    series = "[VCB-Studio] Hoshi Kiroku / 星轨档案 10-bit 1080p HEVC BDRip [Fin]"
+    assert rules.reject_reason(_item(series), scope) is None  # 只凭标题分不出来
+    assert (
+        rules.reject_reason(_item(series, published="2019-07-09T05:17:39+00:00"), scope)
+        == early
+    )
+    # 片单里没有日期时，退到作品的首播日。
+    undated = {**scope, "targets": [{"key": "movie"}]}
+    assert (
+        rules.reject_reason(_item(series, published="2019-07-09T05:17:39+00:00"), undated)
+        == early
+    )
+
+
+def test_publish_dates_allow_for_time_zones_and_missing_data():
+    season = _aired(CARAVAN, {1: "2026-01-11", 12: "2026-03-29"})
+    pack = "[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]"
+    # 发布站记 UTC，首播地已经是第二天：差一两天不算早。
+    assert rules.reject_reason(_item(pack, published="2026-03-27T20:00:00+00:00"), season) is None
+    assert (
+        rules.reject_reason(_item(pack, published="2026-03-26T00:00:00+00:00"), season)
+        == "发布时片单里最后一集还没播出"
+    )
+    # 不知道发布时间或播出日期时不判断，交给其余规则。
+    assert rules.reject_reason(_item(pack), season) is None
+    assert rules.reject_reason(_item(pack, published="not a date"), season) is None
+    undated = {**season, "targets": [{**t, "date": None} for t in season["targets"]]}
+    assert (
+        rules.reject_reason(_item(pack, published="2001-01-01T00:00:00+00:00"), undated)
+        is None
+    )
+
+
 def test_pick_puts_the_preferred_group_first():
     season = _season(CARAVAN, 1, 28)
     items = [
@@ -430,7 +535,7 @@ def _with_group_pack(monkeypatch, group, year=None):
                 infohash,
                 30 * 1024**3,
                 7,
-                "2026-05-01T10:00:00+00:00",
+                demo.release_date(collection),
             )
             row["_recipe"], row["_season"] = "full", season
             rows.append(row)

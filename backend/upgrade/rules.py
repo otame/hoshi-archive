@@ -5,14 +5,18 @@
 - 发行包标题里必须有一段「就是这部作品的名字」，名字后面只能跟季号、集数范围和技术标记。
   「作品名 2」「作品名 外传」这类多出一截名字的一律不要。
 - 第二季及以后必须在标题里写明季号；没写季号的只当作第一季。
+- 片单不是从这一季第 1 集开始的（元数据站把续作并进同一季，记成 S01E29–E38），
+  标题必须写明集号：「[S1 Fin]」在发行组那里说的是前半段，重新发布也还是那些集。
 - 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
 - 标题写的集数比这一季多的不要；只有 OVA / SP 的包不要。
+- 发布时片单里最后一集还没播出的不要：它不可能含有片单要的全部集。标题没写集数时，
+  这是认出「分两段播出的季只出了前一段」「同名系列的 TV 版」的线索。
 - 只要 BDRip / BD Remux，不要原盘、WEB 和认不出类型的。
 """
 
 import re
 import unicodedata
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 
 from ..bd_structure import (
     NUMERAL,
@@ -66,6 +70,11 @@ _ANY_SERIES = {
 _RESOLUTION = re.compile(r"\d{3,4}x\d{3,4}", re.IGNORECASE)
 _LOW_RESOLUTIONS = frozenset({"720p", "480p"})
 BD_TYPES = frozenset({"bdrip", "remux"})
+# title_evidence 给出的这两种原因说明标题一个集号都没写（「[Fin]」「[S1 Complete]」）。
+_NO_EPISODES = frozenset({"vague", "complete"})
+# 元数据站记的是首播地的日期，发布站记的多是 UTC：留两天误差。BD 总在播出几个月后才出，
+# 不会因为这两天误差放过一个不该要的包。
+_AIRING_SLACK = timedelta(days=2)
 
 
 def parse_groups(text):
@@ -244,6 +253,45 @@ def year_conflicts(title, collection):
     return not any(low <= year <= high for year in found)
 
 
+def _first_episode(collection):
+    return min(
+        (
+            t["episode"]
+            for t in collection.get("targets") or []
+            if isinstance(t.get("episode"), int)
+        ),
+        default=1,
+    )
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def _last_aired(collection):
+    """片单里最晚播出的一集是哪天；集都没有日期时退到作品的首播日。"""
+    days = [
+        _day(t.get("date") or t.get("air_date")) for t in collection.get("targets") or []
+    ]
+    days = [d for d in days if d]
+    return max(days) if days else _day((collection.get("work") or {}).get("date"))
+
+
+def published_before_airing(item, collection):
+    """发行包发布时，片单里最后一集还没播出。不知道发布时间或播出日期时不判断。"""
+    try:
+        published = datetime.fromisoformat(str(item.get("published") or ""))
+    except ValueError:
+        return False
+    if published.tzinfo:
+        published = published.astimezone(UTC)
+    aired = _last_aired(collection)
+    return aired is not None and published.date() < aired - _AIRING_SLACK
+
+
 def _name_key(name):
     return "".join(_words(name)).casefold()
 
@@ -320,10 +368,14 @@ def reject_reason(
             return "不是单独这一季的发行包"
         if not advertised and season != 1:
             return "标题没有写明是第几季"
+        if cause in _NO_EPISODES and _first_episode(collection) > 1:
+            return "标题没写集数，分不清是不是这一段"
     if not names_work(title, work):
         return "标题和作品名对不上"
     if year_conflicts(title, collection):
         return "标题里的年份和播出年份对不上"
+    if published_before_airing(item, collection):
+        return "发布时片单里最后一集还没播出"
     if require_year and not _title_years(title, collection):
         return "有同名作品，标题里没写年份"
     if accept is not None:
