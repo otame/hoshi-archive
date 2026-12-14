@@ -7,6 +7,8 @@
 - 第二季及以后必须在标题里写明季号；没写季号的只当作第一季。
 - 片单不是从这一季第 1 集开始的（元数据站把续作并进同一季，记成 S01E29–E38），
   标题必须写明集号：「[S1 Fin]」在发行组那里说的是前半段，重新发布也还是那些集。
+  发行组把这一段叫作第二季时（见 ``release_seasons.parts``），写「S2」「第二季」的包
+  正好就是这一段，可以用。
 - 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
 - 标题写的集数比这一季多的不要；只有 OVA / SP 的包不要。
 - 发布时片单里最后一集还没播出的不要：它不可能含有片单要的全部集。标题没写集数时，
@@ -315,6 +317,34 @@ def _runs_past_season(title, season, size):
     return season_pack.title_evidence(title, whole)[1] == "wider"
 
 
+def _season_problem(title, name, collection, season, season_size):
+    """整季包的标题能不能覆盖片单里这一季的集；能的时候返回 ``None``。"""
+    disposition, cause = season_pack.title_evidence(title, collection)
+    if disposition == "incompatible":
+        return "没有覆盖整季"
+    if cause == "part":
+        # 片单是元数据站并进这一季的后一段（S01E29–E38），标题按发行组的叫法写了
+        # 「S2」「第二季」「Part 2」或这一段的集号。这一段必须正好是片单要的全部集：
+        # 只换掉其中一段的包，其余的集还得另找，交给人去下。
+        part = season_pack.title_part(title, collection)
+        wanted = {t["episode"] for t in collection.get("targets") or []}
+        if not part or set(range(part["first"], part["last"] + 1)) != wanted:
+            return "只覆盖片单里的其中一段"
+        return None
+    if cause == "wider" and _runs_past_season(title, season, season_size):
+        return "标题里的集数比这一季多"
+    if disposition == "review" and cause != "vague":
+        return "标题里的季或集数需要人工核对"
+    advertised = seasons_in(name)
+    if advertised and advertised != {season}:
+        return "不是单独这一季的发行包"
+    if not advertised and season != 1:
+        return "标题没有写明是第几季"
+    if cause in _NO_EPISODES and _first_episode(collection) > 1:
+        return "标题没写集数，分不清是不是这一段"
+    return None
+
+
 def reject_reason(
     item,
     collection,
@@ -355,21 +385,8 @@ def reject_reason(
         cause = season_pack.title_evidence(title, _ANY_SERIES)[1]
         if seasons_in(name) or cause in {"episodes", "wider", "ambiguous"}:
             return "标题像是剧集而不是电影"
-    else:
-        disposition, cause = season_pack.title_evidence(title, collection)
-        if disposition == "incompatible":
-            return "没有覆盖整季"
-        if cause == "wider" and _runs_past_season(title, season, season_size):
-            return "标题里的集数比这一季多"
-        if disposition == "review" and cause != "vague":
-            return "标题里的季或集数需要人工核对"
-        advertised = seasons_in(name)
-        if advertised and advertised != {season}:
-            return "不是单独这一季的发行包"
-        if not advertised and season != 1:
-            return "标题没有写明是第几季"
-        if cause in _NO_EPISODES and _first_episode(collection) > 1:
-            return "标题没写集数，分不清是不是这一段"
+    elif problem := _season_problem(title, name, collection, season, season_size):
+        return problem
     if not names_work(title, work):
         return "标题和作品名对不上"
     if year_conflicts(title, collection):

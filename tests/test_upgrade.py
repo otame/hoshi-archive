@@ -1,6 +1,7 @@
 """自动洗版：WEB 扫到 BD 就换成 BD，BD 换成指定压制组。"""
 
 import hashlib
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -315,6 +316,74 @@ def test_a_later_part_of_a_season_needs_episode_numbers_in_the_title():
     from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
     plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]", published="2024-09-01T00:00:00+00:00")
     assert rules.reject_reason(plain, from_start, season_size=28) is None
+
+
+# release_seasons.parts 给这一季切出的后一段：发行组把它叫作第二季。
+LATER_PART = {"season": 1, "index": 2, "first": 29, "last": 38, "label": 2}
+
+
+def _merged(first=29, parts=(LATER_PART,)):
+    """元数据站把两年后的续作记成 S01E29–E38；片单从 ``first`` 集选到 38 集。"""
+
+    def aired(ep):
+        start, base = (date(2023, 10, 6), 1) if ep < 29 else (date(2026, 1, 16), 29)
+        return (start + timedelta(weeks=ep - base)).isoformat()
+
+    days = {ep: aired(ep) for ep in range(first, 39)}
+    return {**_aired(CARAVAN, days), "parts": list(parts)}
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "[喵萌奶茶屋&VCB-Studio] 星屑旅团 第二季 / Hoshikuzu no Ryodan Season 2 / 星屑の旅団 第2期 "
+        "10-bit 1080p HEVC BDRip [Fin]",
+        "[VCB-Studio] Hoshikuzu no Ryodan S2 [Ma10p_1080p]",
+        "[Group] Hoshikuzu no Ryodan S2 [01-10][BDRip 1080p]",
+        "[Group] Hoshikuzu no Ryodan 2nd Season [29-38][BDRip 1080p]",
+    ],
+)
+def test_a_later_season_pack_covers_the_part_merged_into_the_season(title):
+    # 发行组把这一段叫作第二季。标题写「S2」「第二季」的包正是片单要的 29–38 集。
+    item = _item(title, published="2026-09-01T00:00:00+00:00")
+    assert rules.reject_reason(item, _merged(), season_size=38) is None
+
+
+def test_later_season_packs_must_name_exactly_the_selected_part():
+    published = "2026-09-01T00:00:00+00:00"
+    s2 = _item("[VCB-Studio] Hoshikuzu no Ryodan S2 [Ma10p_1080p]", published=published)
+    # 元数据站连不上、没切出几段时，「S2」说的是哪几集分不清，照旧不要。
+    assert rules.reject_reason(s2, _merged(parts=()), season_size=38) == "没有覆盖整季"
+    # 片单是整季 1–38 集：第二季的包只换得了其中一段。
+    whole = _merged(
+        first=1,
+        parts=({"season": 1, "index": 1, "first": 1, "last": 28, "label": None}, LATER_PART),
+    )
+    assert rules.reject_reason(s2, whole, season_size=38) == "只覆盖片单里的其中一段"
+    for title, reason in (
+        ("[Group] Hoshikuzu no Ryodan S3 [BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Hoshikuzu no Ryodan S2 [01-12][BDRip 1080p]", "没有覆盖整季"),
+        ("[VCB-Studio] Hoshikuzu no Ryodan [S1-S2 Fin]", "标题里的季或集数需要人工核对"),
+        ("[VCB-Studio] Hoshikuzu no Ryodan [S1 Reseed Fin]", "标题没写集数，分不清是不是这一段"),
+    ):
+        item = _item(title, published=published)
+        assert rules.reject_reason(item, _merged(), season_size=38) == reason, title
+
+
+def test_the_preferred_group_wins_with_its_later_season_pack():
+    published = "2026-09-01T00:00:00+00:00"
+    items = [
+        _item(
+            "[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 29-38 [简繁字幕] BDrip 1080p x265 OPUS 2.0",
+            seeders=9,
+            published=published,
+        ),
+        _item("[VCB-Studio] Hoshikuzu no Ryodan S2 [Ma10p_1080p]", seeders=2, published=published),
+    ]
+    best = rules.pick(items, _merged(), prefer=["VCB-Studio"], season_size=38)
+    assert [i["groups"][0] for i in best] == ["VCB-Studio", "73ACG"]
+    only = rules.pick(items, _merged(), accept=["VCB-Studio"], prefer=["VCB-Studio"])
+    assert [i["groups"] for i in only] == [["VCB-Studio"]]
 
 
 def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
@@ -760,3 +829,82 @@ def test_the_download_limit_is_explained_and_the_thread_is_in_health(tmp_path, m
     result = scan.run_once()
     assert result[0]["searched"] is False and "排队" in result[0]["reason"]
     assert "排队" in client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["text"]
+
+
+def test_the_scanner_searches_and_downloads_with_the_parts_of_a_merged_season(
+    tmp_path, monkeypatch
+):
+    # 元数据站：前 6 集 2024 年播，两年后的 4 集记成同一季的 E07–E10。
+    from backend import release_seasons
+    from backend.catalog import fixtures
+
+    def weekly(first, count, start):
+        day = date.fromisoformat(start)
+        return [
+            {
+                "key": f"S01E{first + i:02d}",
+                "season": 1,
+                "episode": first + i,
+                "date": (day + timedelta(weeks=i)).isoformat(),
+                "provider_episode_id": f"S01E{first + i:02d}",
+                "title": f"S01E{first + i:02d}",
+            }
+            for i in range(count)
+        ]
+
+    episodes = weekly(1, 6, "2024-01-05") + weekly(7, 4, "2026-01-09")
+    monkeypatch.setattr(fixtures, "targets", lambda work, order="aired": episodes)
+    release_seasons._failed.clear()
+    app, client, _ = _app(tmp_path)
+    scan = app.state.upgrade_scanner
+    made = client.post(
+        "/api/collections",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "keys": [e["key"] for e in episodes],
+        },
+    )
+    assert made.status_code == 200, made.text
+    # 只有后一段的片单（比如追番建的）：接口只让选整季，这里直接建。
+    whole = made.json()
+    later_only = [t for t in whole["targets"] if t["episode"] >= 7]
+    cid = app.state.library.create(whole["work"], "aired", later_only, whole["policy"])["id"]
+    saved = client.put("/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"})
+    assert saved.status_code == 200, saved.text
+
+    want = {"rule": "group", "accept": ["VCB-Studio"], "prefer": ["VCB-Studio"]}
+    monkeypatch.setattr(
+        scan,
+        "assess",
+        lambda collection, config=None, watch=None: {
+            "want": want,
+            "reason": "",
+            "settled": None,
+            "known": set(),
+        },
+    )
+    monkeypatch.setattr(scan, "_has_namesake", lambda work, config: False)
+    published = "2026-06-01T00:00:00+00:00"
+    found = [
+        _item("[7³ACG] 星轨档案 S01 | 07-10 [简繁字幕] BDrip 1080p x265", 20, published=published),
+        _item("[VCB-Studio] 星轨档案 S2 [Ma10p_1080p]", 3, published=published),
+    ]
+    searched, submitted = [], []
+
+    def search(context, config):
+        searched.append(context)
+        return found, False
+
+    def submit(collection, selection, context, item, config):
+        submitted.append((item, context))
+        return {"id": cid}, {"id": "upgrade-transfer"}
+
+    monkeypatch.setattr(scan, "_search", search)
+    monkeypatch.setattr(scan, "_submit", submit)
+
+    result = scan.check(cid)
+    later = [{"season": 1, "index": 2, "first": 7, "last": 10, "label": 2}]
+    # 搜索按「S2」「第二季」多搜一遍，下载后按这一段对集：都要拿到切好的几段。
+    assert searched[0]["parts"] == later
+    assert result["submitted"] and result["title"] == "[VCB-Studio] 星轨档案 S2 [Ma10p_1080p]"
+    assert submitted[0][1]["parts"] == later

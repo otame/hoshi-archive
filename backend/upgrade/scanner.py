@@ -14,6 +14,7 @@ import threading
 import uuid
 from collections import defaultdict
 
+from .. import release_seasons
 from ..background import BackgroundService
 from ..catalog import metadata
 from ..catalog.common import CatalogError
@@ -526,7 +527,10 @@ class UpgradeScanner(BackgroundService):
             )
             return {"collection_id": cid, "searched": False, "submitted": False}
         selection = self._selection(collection, work)
-        context = {**selection, "id": "upgrade-" + uuid.uuid4().hex}
+        # 元数据站把续作并进同一季时，发行包把后一段叫作「S2」。和手动搜索一样带上切好
+        # 的几段：搜索会多搜「S2」「第二季」，规则认得出这样的包，下载完也按这一段对集。
+        scope = release_seasons.with_parts(self.library.folder, config, selection)
+        context = {**scope, "id": "upgrade-" + uuid.uuid4().hex}
         label = _RULE_LABELS[want["rule"]]
         try:
             items, unreachable = self._search(context, config)
