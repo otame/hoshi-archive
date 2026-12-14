@@ -24,6 +24,7 @@ PANEL_FIELDS = {
     ("download", "opensubtitles"): (
         "opensubtitles_key", "opensubtitles_username", "opensubtitles_password",
     ),
+    ("download", "autofill"): ("subtitle_pack_autofill",),
     ("library", "roots"): ("download_root", "tv_root", "movie_root", "tracking_root", "font_root"),
     ("library", "mappings"): ("path_mappings",),
     ("library", "naming"): (

@@ -32,10 +32,8 @@ from . import plex
 from .catalog.common import CatalogError
 from .catalog.metadata import get_episodes, get_work
 from .catalog.plex_matches import _resolve_slot_observations, _work_slot_observations
-from .library import dump
 from .media.adoption import adopt
 from .media.core import MediaError, episode_key
-from .media.decisions import record_waive
 from .media.ledger import classify_source_text, summarize_tier
 from .media.library_roots import ensure_root
 from .media.publish import _path_key
@@ -598,16 +596,11 @@ class PlexImporter:
                     run("DELETE FROM audit WHERE collection_id=?", (cid,))
                     run("DELETE FROM collections WHERE id=?", (cid,))
                 raise
-            # 这些文件本来就在 Plex 里看：现有版本不再追着要字幕，换了新版本再照常要。
-            decisions = {}
-            for key, version_id in versions.items():
-                record_waive(decisions, key, version_id=version_id)
+            # 认领的作品和这里下载的一样补字幕：缺中文对白字幕的集会自动去找整季字幕包和
+            # OpenSubtitles（见 subtitle_autofill.py），也可以在「字幕」页手动补。
             stamp = library.utcnow()
             with library.store.tx() as run:
-                run(
-                    "UPDATE collections SET decisions=?,next_run=0,updated=? WHERE id=?",
-                    (dump(decisions), stamp, cid),
-                )
+                run("UPDATE collections SET next_run=0,updated=? WHERE id=?", (stamp, cid))
                 library.log(
                     run,
                     cid,

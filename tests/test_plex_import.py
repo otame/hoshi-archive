@@ -206,7 +206,13 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
         job = _adopt(client, list(units))
         assert (job["imported"], job["episodes"], job["skipped"]) == (2, 13, [])
         _drain(library, rounds=8)
-        assert _tree(tv, movies) == before
+        # 原有的文件一个都没动。认领的作品也补字幕：演示模式的在线字幕只有第 11 集对得上，
+        # 补上的中文字幕写在正片旁边。
+        after = _tree(tv, movies)
+        assert {path: after[path] for path in before} == before
+        assert sorted(Path(p).name for p in after.keys() - before.keys()) == [
+            "Hoshi Kiroku - S01E11.zh.srt"
+        ]
 
         collections = {
             c["work"]["kind"]: c for c in client.get("/api/collections").json()["items"]
@@ -215,20 +221,29 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
         assert (show["kind"], show["lifecycle"], show["source_tier"]) == ("archive", "archived", "bd")
         assert show["library_root"] == str(tv)
         assert show["progress"]["published"] == show["progress"]["total"] == 12
-        # 现有文件不再追着要字幕，也没有留下待处理的问题。
-        assert show["report"]["subtitles_pending"] == [] and show["report"]["issues"] == []
+        # 认领的作品也补字幕：文件名没写语言的外挂字幕认不出是中文，这几集算缺字幕；
+        # 缺字幕不算待处理的问题，片单照样整理完成。
+        assert show["report"]["subtitles_pending"] == [
+            f"S01E{n:02d}" for n in range(1, 13) if n != 11
+        ]
+        assert show["report"]["issues"] == []
         assert show["report"]["complete"] is True
         assert film["progress"]["published"] == 1 and film["report"]["complete"] is True
 
         versions = ledger.active_versions(library.folder, show["id"])
         assert {v["tier"] for v in versions.values()} == {"bdrip"}
         assert versions["S01E03"]["dest"] == str(tv / SHOW / "S01" / "Hoshi Kiroku - S01E03.mkv")
-        # 现有文件的字幕归用户自己管：这一版标成不追字幕，原来的外挂字幕照样认得出来。
-        report = client.get(f"/api/collections/{show['id']}").json()["report"]
+        # 认领时不再标「不再补字幕」，原来的外挂字幕照样列在候选里，可以手动选用。
+        detail = client.get(f"/api/collections/{show['id']}").json()
+        report = detail["report"]
         row = next(r for r in report["rows"] if r["key"] == "S01E03")
-        assert row["status"] == "published" and row["waived"] is True
+        assert row["status"] == "published" and row["waived"] is False
         assert [c["label"] for c in row["candidates"]] == ["Hoshi Kiroku - S01E03.ass"]
-        assert report["progress"]["waived"] == 12
+        assert report["progress"]["waived"] == 0
+        assert detail["subtitle_autofill"]["text"] == "演示模式不连外网，不自动找整季字幕包"
+        app.state.subtitle_autofill.in_demo = True
+        detail = client.get(f"/api/collections/{show['id']}").json()
+        assert detail["subtitle_autofill"]["state"] == "queued"
 
         # 再看清单：已经在片库里，不能重复认领。
         again = _units(client)

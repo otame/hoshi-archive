@@ -38,7 +38,17 @@ class FrontendFiles(StaticFiles):
 
 
 def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
-    from . import bangumi, catalog, media, plex, plex_import, tracking, transfers, upgrade
+    from . import (
+        bangumi,
+        catalog,
+        media,
+        plex,
+        plex_import,
+        subtitle_autofill,
+        tracking,
+        transfers,
+        upgrade,
+    )
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
@@ -59,6 +69,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     rss_poller = tracking.RssPoller(library, mode)
     library.rss_poller = rss_poller
     upgrade_scanner = upgrade.UpgradeScanner(library)
+    subtitle_filler = subtitle_autofill.SubtitleAutofill(library)
     bangumi_worker = bangumi.BangumiWorker(library)
     cloud_worker = CloudWorker(library)
 
@@ -69,6 +80,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             schedule.start()
             rss_poller.start()
             upgrade_scanner.start()
+            subtitle_filler.start()
             bangumi_worker.start()
             if mode == "live":
                 cloud_worker.start()
@@ -77,6 +89,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         finally:
             cloud_worker.close()
             bangumi_worker.close()
+            subtitle_filler.close()
             upgrade_scanner.close()
             rss_poller.close()
             schedule.close()
@@ -101,6 +114,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.catalog_schedule = schedule
     app.state.rss_poller = rss_poller
     app.state.upgrade_scanner = upgrade_scanner
+    app.state.subtitle_autofill = subtitle_filler
     app.state.bangumi = bangumi_worker
     app.state.cloud_worker = cloud_worker
     app.state.plex_importer = plex_import.PlexImporter(library, upgrade_scanner)

@@ -126,6 +126,7 @@ def detail(request: Request, cid: str):
     )
     c["subscription"] = get_subscription(library, cid, include_items=False)
     c["upgrade_watch"] = upgrade_scanner.describe(c)
+    c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
     readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
     c["history"] = [

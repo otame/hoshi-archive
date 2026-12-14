@@ -1170,6 +1170,9 @@
               }
             ]
           },
+          "subtitle_autofill": {
+            "$ref": "#/components/schemas/SubtitleAutofill"
+          },
           "target_mode": {
             "title": "Target Mode",
             "type": "string"
@@ -1213,6 +1216,7 @@
           "download_progress",
           "readiness",
           "upgrade_watch",
+          "subtitle_autofill",
           "siblings",
           "history"
         ],
@@ -5048,6 +5052,18 @@
             ],
             "title": "Rss V2 Enabled"
           },
+          "subtitle_pack_autofill": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "后台自动去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包补全缺的字幕",
+            "title": "Subtitle Pack Autofill"
+          },
           "title_logo": {
             "anyOf": [
               {
@@ -5382,6 +5398,10 @@
             "title": "Rss V2 Enabled",
             "type": "boolean"
           },
+          "subtitle_pack_autofill": {
+            "title": "Subtitle Pack Autofill",
+            "type": "boolean"
+          },
           "supported_release_groups": {
             "items": {
               "type": "string"
@@ -5455,6 +5475,7 @@
           "prowlarr_url",
           "u2_indexer",
           "opensubtitles_username",
+          "subtitle_pack_autofill",
           "download_root",
           "tv_root",
           "movie_root",
@@ -6697,6 +6718,44 @@
           }
         },
         "title": "SubscriptionUpsert",
+        "type": "object"
+      },
+      "SubtitleAutofill": {
+        "additionalProperties": true,
+        "description": "一张片单自动补全整季字幕包的状态。",
+        "properties": {
+          "enabled": {
+            "description": "设置里是否开启了自动补全整季字幕包",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "last_checked_at": {
+            "title": "Last Checked At",
+            "type": "number"
+          },
+          "next_check_at": {
+            "title": "Next Check At",
+            "type": "number"
+          },
+          "state": {
+            "description": "idle、queued、found、none、choose、error、unsupported",
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "description": "作品页上显示的一句话；没有缺字幕的集时为空",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "enabled",
+          "state",
+          "last_checked_at",
+          "next_check_at"
+        ],
+        "title": "SubtitleAutofill",
         "type": "object"
       },
       "SubtitleCandidate": {
@@ -10318,6 +10377,46 @@
           }
         },
         "summary": "Packages"
+      }
+    },
+    "/api/collections/{cid}/subtitle-packs/auto": {
+      "post": {
+        "description": "马上去 VCB 字幕论坛和喵萌奶茶屋找一次整季字幕包（后台进行）。",
+        "operationId": "find_now_api_collections__cid__subtitle_packs_auto_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleAutofill"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Find Now"
       }
     },
     "/api/collections/{cid}/subtitle-packs/confirm": {

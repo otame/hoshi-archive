@@ -37,6 +37,7 @@ class SettingsView(Shape):
     prowlarr_url: str
     u2_indexer: str
     opensubtitles_username: str
+    subtitle_pack_autofill: bool
     download_root: str
     tv_root: str
     movie_root: str
@@ -478,6 +479,16 @@ class UpgradeWatch(Shape):
     next_check_at: float
 
 
+class SubtitleAutofill(Shape):
+    """一张片单自动补全整季字幕包的状态。"""
+
+    text: str = Field(description="作品页上显示的一句话；没有缺字幕的集时为空")
+    enabled: bool = Field(description="设置里是否开启了自动补全整季字幕包")
+    state: str = Field(description="idle、queued、found、none、choose、error、unsupported")
+    last_checked_at: float
+    next_check_at: float
+
+
 class HistoryEntry(Shape):
     time: str
     action: str
@@ -499,6 +510,7 @@ class CollectionSibling(Shape):
 class CollectionDetail(_CollectionBase):
     subscription: Subscription | None = None
     upgrade_watch: UpgradeWatch
+    subtitle_autofill: SubtitleAutofill
     siblings: list[CollectionSibling] = Field(
         description="同一部作品的全部片单（含这一张），按季排好；只有这一张时为空"
     )

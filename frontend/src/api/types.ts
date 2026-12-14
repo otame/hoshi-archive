@@ -53,6 +53,7 @@ export type Target = Model<"Target">;
 export type Work = Model<"Work">;
 export type HistoryEntry = Model<"HistoryEntry">;
 export type UpgradeWatch = Model<"UpgradeWatch">;
+export type SubtitleAutofill = Model<"SubtitleAutofill">;
 
 // ---- 追番 ----
 export type Subscription = Model<"Subscription">;

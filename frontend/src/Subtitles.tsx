@@ -14,6 +14,7 @@ import type {
   IssueDecision,
   PackConfirm,
   PackPreviewJson,
+  SubtitleAutofill,
   SubtitleInputJson,
 } from "./api/types";
 import "./subtitles.css";
@@ -433,6 +434,45 @@ function RemoteEpisodes({
   );
 }
 
+/** 后台自动补全整季字幕包的状态：上次查到了什么、为什么没下载。 */
+function AutoFill({
+  base,
+  status,
+  disabled,
+  changed,
+}: {
+  base: string;
+  status?: SubtitleAutofill;
+  disabled: boolean;
+  changed: () => void;
+}) {
+  const action = useAction();
+  if (!status?.text) return null;
+  const canRequest =
+    status.enabled && !["queued", "unsupported"].includes(status.state);
+  return (
+    <div className="muted pack-autofill">
+      <span>自动补全：{status.text}</span>
+      {canRequest && (
+        <button
+          type="button"
+          className="textbtn"
+          disabled={disabled || action.busy}
+          onClick={() =>
+            action.run(async () => {
+              await api(base + "/auto", "POST");
+              changed();
+            })
+          }
+        >
+          立即查找
+        </button>
+      )}
+      <Notice tone="error">{action.message}</Notice>
+    </div>
+  );
+}
+
 export default function Subtitles(props: Props) {
   return <SeasonPacks {...props} key={props.collection.id} />;
 }
@@ -574,6 +614,14 @@ function SeasonPacks({ collection, onChange }: Props) {
           </button>
         </div>
       </div>
+      {wanting.length > 0 && (
+        <AutoFill
+          base={base}
+          status={collection.subtitle_autofill}
+          disabled={disabled}
+          changed={onChange}
+        />
+      )}
       {mode === "online" && allLocal && !showOnline ? (
         <div className="actions">
           <button onClick={() => setShowOnline(true)}>搜索其他版本的字幕</button>

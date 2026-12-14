@@ -857,7 +857,8 @@ def import_subtitles(
                 if number:
                     item["episode_hint"] = int(number[1])
                 items.append(item)
-            if source == "vcb" and Path(filename).suffix.lower() in {
+            # 论坛帖子和喵萌的整季包：按这一季的集号对集，对上的才会被自动选用。
+            if source in ("vcb", "nekomoe") and Path(filename).suffix.lower() in {
                 ".zip",
                 ".7z",
                 ".rar",

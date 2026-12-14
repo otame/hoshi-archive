@@ -496,6 +496,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/subtitle-packs/auto": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find Now
+         * @description 马上去 VCB 字幕论坛和喵萌奶茶屋找一次整季字幕包（后台进行）。
+         */
+        post: operations["find_now_api_collections__cid__subtitle_packs_auto_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/subtitle-packs/confirm": {
         parameters: {
             query?: never;
@@ -1898,6 +1918,7 @@ export interface components {
              */
             state: string;
             subscription?: components["schemas"]["Subscription"] | null;
+            subtitle_autofill: components["schemas"]["SubtitleAutofill"];
             /** Target Mode */
             target_mode: string;
             /** Targets */
@@ -3341,6 +3362,11 @@ export interface components {
             rss_global_exclude?: string | null;
             /** Rss V2 Enabled */
             rss_v2_enabled?: boolean | null;
+            /**
+             * Subtitle Pack Autofill
+             * @description 后台自动去 VCB 字幕论坛和喵萌奶茶屋找整季字幕包补全缺的字幕
+             */
+            subtitle_pack_autofill?: boolean | null;
             /** Title Logo */
             title_logo?: ("zh" | "ja" | "en" | "off") | null;
             /** Tmdb Token */
@@ -3472,6 +3498,8 @@ export interface components {
             rss_global_exclude: string;
             /** Rss V2 Enabled */
             rss_v2_enabled: boolean;
+            /** Subtitle Pack Autofill */
+            subtitle_pack_autofill: boolean;
             /** Supported Release Groups */
             supported_release_groups: string[];
             /**
@@ -3912,6 +3940,33 @@ export interface components {
              * @description 作品；旧客户端用 work
              */
             work_ref?: components["schemas"]["WorkRef"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleAutofill
+         * @description 一张片单自动补全整季字幕包的状态。
+         */
+        SubtitleAutofill: {
+            /**
+             * Enabled
+             * @description 设置里是否开启了自动补全整季字幕包
+             */
+            enabled: boolean;
+            /** Last Checked At */
+            last_checked_at: number;
+            /** Next Check At */
+            next_check_at: number;
+            /**
+             * State
+             * @description idle、queued、found、none、choose、error、unsupported
+             */
+            state: string;
+            /**
+             * Text
+             * @description 作品页上显示的一句话；没有缺字幕的集时为空
+             */
+            text: string;
         } & {
             [key: string]: unknown;
         };
@@ -5858,6 +5913,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    find_now_api_collections__cid__subtitle_packs_auto_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleAutofill"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
