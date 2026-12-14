@@ -1,16 +1,17 @@
-/* 设置：左栏是标题与分类导航（与日志页同一套两栏骨架），右栏是铺满宽度的圆角分组卡片。
-   每个分类一个 iOS 设置式的彩色图标块；连接页宽屏采用双列编排，避免右侧大片留白。 */
+/* 设置：左栏是标题与按 4 组排列的 9 个分区（与日志页同一套两栏骨架），右栏是铺满宽度的圆角分组卡片。
+   每个分区一个 iOS 设置式的彩色图标块；成对的服务卡在宽屏并排。窄屏改为顶部吸附的分区选择器和分组抽屉。 */
 
 @layer pages {
 
-/* ---- 分类图标颜色 ---- */
-.set-connections { --cat: #0a84ff; }
-.set-media { --cat: #ff9500; }
-.set-proxy { --cat: #32ade6; }
+/* ---- 分区图标颜色 ---- */
+.set-metadata { --cat: #0a84ff; }
+.set-download { --cat: #2f6fe0; }
+.set-library { --cat: #30b158; }
+.set-plex { --cat: #ff9500; }
+.set-bangumi { --cat: #5e5ce6; }
 .set-tracking { --cat: #00a896; }
 .set-release { --cat: #bf5af2; }
-.set-paths { --cat: #30b158; }
-.set-catalog { --cat: #5e5ce6; }
+.set-proxy { --cat: #32ade6; }
 .set-account { --cat: #8e8e93; }
 
 .settings-badge {
@@ -48,11 +49,23 @@
   color: var(--muted);
 }
 
-/* ---- 左栏分类：竖排，与日志页筛选完全一致 ---- */
+/* ---- 左栏分区：竖排，与日志页筛选一致；4 个轻分组标题 ---- */
 .settings-tabs {
   display: grid;
-  gap: 2px;
+  gap: 14px;
   margin: 22px 0 18px;
+}
+.settings-tab-group {
+  display: grid;
+  gap: 2px;
+}
+.settings-group-name {
+  margin: 0;
+  padding: 0 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
 }
 .settings-tabs button,
 .settings-tabs button:hover:not(:disabled) {
@@ -86,18 +99,27 @@
   background: var(--surface);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
 }
-.settings-tab-divider {
-  position: relative;
-  margin-top: 13px;
+.settings-tab-name {
+  flex: 1;
+  min-width: 0;
 }
-.settings-tab-divider::before {
-  content: "";
-  position: absolute;
-  top: -8px;
-  left: 6px;
-  right: 6px;
-  height: 0.5px;
-  background: var(--group-line);
+
+/* ---- 未保存（主题色）与异常（琥珀色）圆点 ---- */
+.settings-marks {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+.settings-marks i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.mark-dirty {
+  background: var(--accent);
+}
+.mark-alert {
+  background: light-dark(#d97706, #f2a64e);
 }
 
 /* ---- 右栏内容区 ---- */
@@ -171,10 +193,9 @@
   color: var(--body);
 }
 
-/* ---- 默认元数据源横条 ---- */
-.settings-default {
+/* ---- 只有一个选择的轻卡片（默认元数据源、标题 Logo） ---- */
+.settings-light {
   padding: 14px 20px;
-  margin-bottom: 16px;
 }
 .settings-choice {
   display: flex;
@@ -213,11 +234,12 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
-/* ---- 连接卡片网格：宽屏双列，末项单出时通栏三列 ---- */
+/* ---- 成对的服务卡（TMDB 与 TheTVDB、qBittorrent 与 OpenList）：宽屏并排，只有一张时通栏 ---- */
 .settings-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  margin-bottom: 16px;
 }
 .settings-grid > .settings-panel {
   display: flex;
@@ -227,10 +249,32 @@
 .settings-grid > .settings-panel .settings-fields {
   flex: 1;
 }
-/* Bangumi 账号接在连接卡片下面，通栏，标签在左 */
-.settings-grid + .settings-bangumi {
-  margin-top: 16px;
-  scroll-margin-top: 72px;
+/* 定位到卡片时让出顶栏 */
+.settings-panel {
+  scroll-margin-top: 84px;
+}
+
+/* ---- 分区内的小标题（下载与字幕：下载器 / 片源索引器 / 在线字幕） ---- */
+.settings-subhead {
+  margin: 22px 2px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.settings-section-head + .settings-subhead {
+  margin-top: 0;
+}
+
+/* ---- 卡片头部的说明标签（公共内容 / 个人收藏） ---- */
+.settings-tag {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--raised);
+  border-radius: 999px;
 }
 
 /* ---- 表单字段 ---- */
@@ -336,6 +380,113 @@
   grid-column: 2;
   justify-self: start;
   padding-left: 0;
+  font-size: 13px;
+}
+.settings-field-note,
+.settings-error {
+  grid-column: 2;
+  min-width: 0;
+}
+.settings-error {
+  font-size: 12.5px;
+  color: var(--danger);
+}
+.settings-entry input[aria-invalid="true"],
+.settings-panel select[aria-invalid="true"],
+.naming-template textarea[aria-invalid="true"],
+.mapping-row input[aria-invalid="true"] {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.settings-entry input:disabled {
+  opacity: 0.55;
+}
+
+/* ---- 只读行：值和跳转链接（追番分类、路径映射、Plex 连接状态等） ---- */
+.settings-info-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.settings-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.settings-jump:hover {
+  text-decoration: underline;
+}
+
+/* ---- 卡片里的补充说明、执行按钮的禁用原因、测试结果的草稿标注 ---- */
+.settings-card-note {
+  margin: 0;
+  padding: 10px 20px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.settings-card-note .notice {
+  margin: 0;
+}
+.settings-blocked {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.settings-draft-note {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.settings-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.settings-later {
+  margin: 4px 2px 0;
+  font-size: 13.5px;
+}
+
+/* ---- Plex 侧追番目录的警示：与剧集库重合时升级为错误 ---- */
+.settings-path-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--body);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-radius: 10px;
+}
+.settings-path-warning > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.settings-path-warning > span {
+  flex: 1;
+  min-width: 0;
+}
+.settings-path-warning.is-error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.settings-path-warning.is-error > .icon {
+  color: var(--danger);
+}
+.settings-path-warning .textbtn {
+  flex: none;
   font-size: 13px;
 }
 
@@ -492,14 +643,31 @@
   }
 }
 
-/* ---- 代理范围勾选 ---- */
+/* ---- 代理范围勾选：按元数据 / 片源与订阅 / 字幕分组 ---- */
+.proxy-groups {
+  display: grid;
+  gap: 0;
+}
 .proxy-scopes {
   display: flex;
   flex-wrap: wrap;
   gap: 10px 22px;
   margin: 0;
-  padding: 0;
+  padding: 12px 20px;
   border: 0;
+  border-bottom: 0.5px solid var(--group-line);
+}
+.proxy-scopes:last-of-type {
+  border-bottom: 0;
+}
+.proxy-scopes legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 2px;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
 }
 .proxy-scopes label {
   display: inline-flex;
@@ -531,6 +699,19 @@
   padding: 0;
   border-top: 0;
 }
+.settings-root .settings-test [role="status"] {
+  max-width: 260px;
+}
+.settings-root-note {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: -6px 0 12px;
+  padding-left: 260px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
 .settings-note {
   margin: 16px 20px 20px;
   padding: 14px 18px;
@@ -558,6 +739,9 @@
 }
 .mapping-row:last-child {
   border-bottom: 0;
+}
+.mapping-row.is-invalid {
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
 }
 .mapping-row label {
   flex: 1 1 220px;
@@ -593,6 +777,19 @@
   font-weight: 600;
   color: var(--ink);
 }
+/* 卡片头部下面直接接内容时不再画一条分隔线 */
+.settings-head + .plex-index,
+.settings-head + .plex-webhook,
+.settings-head + .plex-sections,
+.settings-head + .plex-import,
+.settings-head + .site-check,
+.settings-head + .upgrade-overview,
+.settings-head + .notice {
+  border-top: 0;
+}
+.settings-panel > .notice {
+  margin: 12px 20px 16px;
+}
 .plex-index p {
   font-size: 13.5px;
 }
@@ -619,29 +816,18 @@
   box-shadow: none;
 }
 .plex-sections {
-  width: 100%;
-  margin-top: 10px;
-  padding-top: 14px;
-  border-top: 0.5px solid var(--group-line);
-}
-.plex-sections-head {
   display: grid;
-  gap: 3px;
-  margin-bottom: 10px;
+  gap: 10px;
+  padding: 14px 20px 18px;
 }
-.plex-sections-head h4 {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.plex-sections-head p {
+.plex-sections-about {
   font-size: 13px;
   line-height: 1.5;
 }
 } /* @layer pages */
 @layer base {
 /* 放面板里时，分层前 style.css 的 .panel p:not(.muted)（更具体）压过这里的颜色；颜色放进 base 层保持原样 */
-.plex-sections-head p {
+.plex-sections-about {
   color: var(--muted);
 }
 } /* @layer base */
@@ -846,7 +1032,7 @@
   color: var(--ink);
 }
 
-/* ---- 海报墙更新 ---- */
+/* ---- 海报墙年度目录 ---- */
 .refresh-entry {
   max-width: 300px;
 }
@@ -863,9 +1049,6 @@
 }
 .refresh-status .muted {
   font-size: 13px;
-}
-.settings-panel > .notice {
-  margin: 12px 20px 16px;
 }
 .settings-panel > .notice:empty {
   display: none;
@@ -884,14 +1067,14 @@
   color: var(--muted);
 }
 
-/* ---- 未保存浮动条与保存提示 ---- */
+/* ---- 底部唯一的保存栏：改动数、涉及分区、查看更改，以及保存提示 ---- */
 .settings-dock {
   left: clamp(18px, 2.6vw, 44px);
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 620px;
-  padding: 12px 12px 12px 20px;
+  max-width: 760px;
+  padding: 10px 10px 10px 20px;
   background: var(--material);
   border: 0.5px solid var(--material-line);
   border-radius: 999px;
@@ -899,10 +1082,69 @@
   backdrop-filter: blur(30px) saturate(1.8);
   -webkit-backdrop-filter: blur(30px) saturate(1.8);
 }
-.settings-dock > span {
+.settings-dock-text {
   flex: 1;
   min-width: 0;
   font-size: 14px;
+}
+.settings-dock-text > span:not([role]) {
+  display: grid;
+  gap: 1px;
+}
+.settings-dock-text b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.settings-dock-text small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-dock-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.settings-dock-actions button.quiet {
+  padding: 0 10px;
+}
+.settings-changes {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  display: grid;
+  gap: 10px;
+  width: min(420px, 100%);
+  max-height: min(50vh, 420px);
+  padding: 12px 16px;
+  overflow-y: auto;
+  font-size: 13.5px;
+  background: var(--surface-strong);
+  border: 0.5px solid var(--material-line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lift);
+  backdrop-filter: blur(30px) saturate(1.8);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+}
+.settings-changes strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.settings-changes ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-changes .textbtn {
+  padding: 0;
+  font-size: 13.5px;
 }
 .settings-spacer {
   height: 84px;
@@ -930,10 +1172,10 @@
   padding: 0 6px;
 }
 
-/* ---- 宽屏：连接卡片双列，末项通栏三列 ---- */
+/* ---- 宽屏：成对的服务卡并排；只有一张时 auto-fit 让它占满整行 ---- */
 @media (min-width: 1140px) {
   .settings-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
     align-items: stretch;
   }
   .settings-grid > .settings-panel .settings-fields {
@@ -951,23 +1193,65 @@
   .settings-grid > .settings-panel .settings-field .clear-secret {
     grid-column: 1;
   }
-  .settings-grid > .settings-panel:last-child:nth-child(odd) {
-    grid-column: 1 / -1;
+  .settings-grid > .settings-panel:only-child .settings-field {
+    grid-template-columns: 220px minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 20px;
   }
-  .settings-grid > .settings-panel:last-child:nth-child(odd) .settings-fields {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .settings-grid > .settings-panel:only-child .settings-entry {
+    max-width: 560px;
   }
-  .settings-grid > .settings-panel:last-child:nth-child(odd) .settings-field {
-    align-content: start;
-    border-bottom: 0;
-    border-right: 0.5px solid var(--group-line);
+  .settings-grid > .settings-panel:only-child .settings-field .clear-secret,
+  .settings-grid > .settings-panel:only-child .settings-field-note,
+  .settings-grid > .settings-panel:only-child .settings-error {
+    grid-column: 2;
   }
-  .settings-grid > .settings-panel:last-child:nth-child(odd) .settings-field:last-child {
-    border-right: 0;
+  .settings-grid > .settings-panel .settings-field-note,
+  .settings-grid > .settings-panel .settings-error {
+    grid-column: 1;
   }
 }
 
-/* ---- 窄屏：与日志页一致，分类改成横向滑动的胶囊 ---- */
+/* ---- 分区选择器与抽屉：只在窄屏出现 ---- */
+.settings-picker {
+  display: none;
+}
+.settings-drawer {
+  width: min(440px, calc(100vw - 20px));
+  max-height: min(82vh, 680px);
+  margin: auto auto max(10px, env(safe-area-inset-bottom, 0px));
+  padding: 0;
+  color: var(--ink);
+  background: var(--surface-strong);
+  border: 0.5px solid var(--material-line);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lift);
+}
+.settings-drawer[open] {
+  animation: dock-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.settings-drawer::backdrop {
+  background: rgba(0, 0, 0, 0.32);
+}
+.settings-drawer-body {
+  padding: 12px 12px 14px;
+}
+.settings-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 8px;
+  font-size: 15px;
+}
+.settings-drawer-head button {
+  min-height: 32px;
+  padding: 0 8px;
+}
+.settings-drawer .settings-tabs {
+  margin: 0;
+}
+
+/* ---- 窄屏：侧栏换成吸附在顶部的当前分区选择器，点开是按 4 组排列的抽屉 ---- */
 @media (max-width: 899px) {
   .settings-page {
     grid-template-columns: minmax(0, 1fr);
@@ -977,45 +1261,63 @@
     position: relative;
     top: auto;
   }
-  .settings-tabs {
+  .settings-side .settings-tabs {
+    display: none;
+  }
+  .settings-picker {
+    position: sticky;
+    top: 64px;
+    z-index: 12;
+    display: block;
+    margin: 12px -14px 14px;
+    padding: 6px 14px;
+    background: var(--material);
+    backdrop-filter: blur(30px) saturate(1.8);
+    -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  }
+  .settings-picker-button,
+  .settings-picker-button:hover:not(:disabled) {
     display: flex;
-    gap: 6px;
-    margin: 16px -14px 18px;
-    padding: 0 14px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 0 14px 0 8px;
+    text-align: left;
+    color: var(--ink);
+    background: var(--surface);
+    border: 0;
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
   }
-  .settings-tabs::-webkit-scrollbar {
-    display: none;
+  .settings-picker-text {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    line-height: 1.25;
   }
-  .settings-tabs button,
-  .settings-tabs button:hover:not(:disabled) {
-    flex: none;
-    width: auto;
-    gap: 7px;
-    min-height: 36px;
-    padding: 0 12px 0 5px;
-    border-radius: 999px;
-    background: var(--raised);
+  .settings-picker-text small {
+    font-size: 11.5px;
+    color: var(--muted);
   }
-  .settings-tabs button.chosen,
-  .settings-tabs button.chosen:hover:not(:disabled) {
-    color: var(--sel-ink);
-    background: var(--sel-bg);
-    box-shadow: none;
-  }
-  .settings-badge {
-    border-radius: 50%;
-  }
-  .settings-tab-divider {
-    margin-top: 0;
-  }
-  .settings-tab-divider::before {
-    display: none;
+  .settings-picker-text strong {
+    font-size: 15px;
+    font-weight: 600;
   }
   .settings-section-head {
     min-height: 36px;
     padding-bottom: 10px;
+  }
+  .settings-panel {
+    scroll-margin-top: 140px;
+  }
+  .settings-root-note {
+    padding-left: 20px;
+  }
+}
+@media (max-width: 760px) {
+  .settings-picker {
+    top: var(--topbar-h, 58px);
   }
 }
 
@@ -1041,12 +1343,28 @@
   .settings-root .settings-test {
     padding: 0 20px;
   }
-  .settings-default .settings-choice {
+  .settings-light .settings-choice {
     flex-direction: column;
     align-items: flex-start;
   }
   .settings-dock {
+    flex-wrap: wrap;
+    gap: 8px;
     padding: 10px 10px 10px 14px;
+    border-radius: 18px;
+  }
+  .settings-dock-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+  .settings-root-note {
+    margin-top: 0;
+    padding: 0 20px;
+  }
+  .settings-field-note,
+  .settings-error {
+    grid-column: 1;
   }
 }
 
@@ -1080,18 +1398,39 @@
   color: var(--muted);
 }
 
-/* ---- 整理命名 ---- */
+/* ---- 整理命名：剧集、电影两组默认折叠，折叠时露出一条实时预览 ---- */
 .naming-group + .naming-group {
   border-top: 0.5px solid var(--group-line);
 }
 .naming-group-head {
-  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 10px 20px;
+  background: var(--raised);
+}
+.naming-group-head h3 {
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--muted);
-  background: var(--raised);
-  border-bottom: 0.5px solid var(--group-line);
+}
+.naming-group-head .textbtn {
+  font-size: 13px;
+}
+.naming-group-head + .settings-fields {
+  border-top: 0.5px solid var(--group-line);
+}
+.naming-peek {
+  margin: 0;
+  padding: 10px 20px 12px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.naming-peek code {
+  font-family: var(--font-code);
+  color: var(--ink);
 }
 .naming-template {
   display: grid;
@@ -1199,20 +1538,16 @@
 }
 } /* @layer base */
 @layer pages {
-.settings-default .settings-choice + .settings-choice {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 0.5px solid var(--line);
-}
 
 /* ---- Plex 实时通知 ---- */
 .plex-webhook {
   display: grid;
   gap: 8px;
-  width: 100%;
-  margin-top: 10px;
-  padding-top: 14px;
-  border-top: 0.5px solid var(--group-line);
+  padding: 14px 20px 18px;
+}
+.plex-webhook > p {
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 .plex-webhook-url {
   display: flex;
@@ -1237,7 +1572,7 @@
   color: var(--muted);
 }
 
-/* ---- 自动洗版 ---- */
+/* ---- 自动洗版与运行概览 ---- */
 .upgrade-groups {
   display: grid;
   gap: 8px;
@@ -1251,6 +1586,9 @@
 }
 .upgrade-overview {
   border-top: 0.5px solid var(--group-line);
+}
+.settings-status-card {
+  background: color-mix(in srgb, var(--raised) 45%, var(--surface));
 }
 .upgrade-list {
   list-style: none;

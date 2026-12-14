@@ -7,6 +7,7 @@ import time
 import requests
 
 from ..background import BackgroundService
+from ..settings_ui import settings_path
 from . import acceleration, cloud_jobs, controls, openlist, service
 from .cloud_jobs import LOCKED, destination, job_for, local_path, stamp, update
 from .openlist import fail, retry
@@ -62,9 +63,9 @@ class CloudWorker(BackgroundService):
         ):
             raise Interrupted
         if job["root"] != destination(self.library.config()):
-            fail("下载目录已改变，已停止回传")
+            fail(f"下载目录已改变，已停止回传，请在{settings_path('download_root')}核对下载目录")
         if job["phase"] not in LOCKED and openlist.read(self.root).get("id") != job["account"]:
-            fail("OpenList 连接已改变，请核对后手动重试")
+            fail(f"OpenList 连接已改变，请在{settings_path('url')}核对后手动重试")
 
     def _move(self, job, **changes):
         with self.library.guard:
@@ -95,7 +96,7 @@ class CloudWorker(BackgroundService):
                 return
             connection = openlist.read(self.root)
             if connection.get("id") != job["account"]:
-                fail("OpenList 连接已改变，请核对后手动重试")
+                fail(f"OpenList 连接已改变，请在{settings_path('url')}核对后手动重试")
             client = openlist.Client(connection)
             if job["kind"] == "boost":
                 acceleration.inspect(self.root, cfg, row)

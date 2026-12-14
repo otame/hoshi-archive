@@ -46,6 +46,8 @@ from .release_seasons import stretches
 from .schemas import requests as rq
 from .schemas import responses as rs
 from .schemas.base import returns
+from .schemas.errors import SettingsError
+from .settings_ui import settings_path
 from .upgrade import rules as upgrade_rules
 
 router = APIRouter()
@@ -292,7 +294,7 @@ def _assess(unit, config, roots, existing):
         paths[key] = path
         homes.add(_home(roots, unit["kind"], path))
     if None in homes or len(homes) != 1:
-        result["reason"] = "文件不在星轨的媒体库目录里（设置 → 目录与入库）"
+        result["reason"] = f"文件不在星轨的媒体库目录里，请核对{settings_path('tv_root')}中的目录"
         return result
     if unit["kind"] == "movie" and _STACKED.search(paths["movie"].stem):
         result["reason"] = "分段电影（pt1、pt2）暂不支持认领"
@@ -409,8 +411,11 @@ class PlexImporter:
     def overview(self):
         config = self.config()
         status, units = self.scan(config)
+        summary = {k: status.get(k) for k in ("state", "message", "syncing", "updated")}
+        if "settings" in status:
+            summary["settings"] = status["settings"]
         return {
-            "plex": {k: status.get(k) for k in ("state", "message", "syncing", "updated")},
+            "plex": summary,
             "upgrade_enabled": upgrade_rules.enabled(config),
             "units": [_public(u) for u in units],
             "job": self.status(),
@@ -430,7 +435,10 @@ class PlexImporter:
         config = self.config()
         status, units = self.scan(config)
         if status.get("state") != "ready":
-            raise HTTPException(409, status.get("message") or "Plex 媒体库还没有同步好")
+            message = status.get("message") or "Plex 媒体库还没有同步好"
+            if status.get("state") in {"unconfigured", "error"}:
+                raise SettingsError(message, "plex_url", status_code=409)
+            raise HTTPException(409, message)
         by_id = {u["id"]: u for u in units}
         unknown = [i for i in ids if i not in by_id]
         if unknown:

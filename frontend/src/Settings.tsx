@@ -1,1239 +1,823 @@
-import React, { useEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import "./settings.css";
-import CatalogRefresh from "./CatalogRefresh";
-import { IconName } from "./icons";
-import { api, Data, Frame, Icon, Notice, Pill, useAction, useLoad } from "./ui";
-import PlexImport from "./PlexImport";
-import PlexStatus from "./PlexStatus";
-import BangumiStatus from "./BangumiStatus";
 import AccountSettings from "./AccountSettings";
-import { OpenListSettings } from "./Cloud115";
-import NamingSettings from "./NamingSettings";
-import { usePollTick } from "./polling";
+import { useCatalogRefresh } from "./CatalogRefresh";
+import type { NamingKind } from "./NamingSettings";
+import { pollTimeout } from "./polling";
+import { api, ApiError, Data, Frame, go, guardLeave, Icon, Notice, useLoad } from "./ui";
+import {
+  ActionKey,
+  ACTION_DEPENDS,
+  CATALOG_DAYS,
+  ErrorSpot,
+  EXTRA_KEYS,
+  FIELDS,
+  fieldLabel,
+  GROUPS,
+  locateError,
+  OPENLIST_KEYS,
+  resolveSpot,
+  sameValue,
+  SectionKey,
+  SECTIONS,
+  settingsRoute,
+  testFields,
+} from "./settingsModel";
+import {
+  BangumiSection,
+  DownloadSection,
+  Form,
+  LibrarySection,
+  MetadataSection,
+  normalizeUrl,
+  PlexSection,
+  Probe,
+  ProxySection,
+  ReleaseSection,
+  TestResult,
+  TrackingSection,
+} from "./settingsPanels";
 import type {
+  CatalogRefreshStatus,
   ConnectionTest,
+  PlexStatus as PlexState,
   Settings as SettingsView,
   SettingsPatch,
-  SiteTest,
-  UpgradeOverview as UpgradeSummary,
 } from "./api/types";
 
-type Mapping = { remote: string; local: string };
-type FieldSpec = {
-  name: string;
-  label: string;
-  secret?: boolean;
-  hint?: string;
+const VIEWS: Record<Exclude<SectionKey, "account">, (props: { form: Form }) => ReactNode> = {
+  metadata: MetadataSection,
+  download: DownloadSection,
+  library: LibrarySection,
+  plex: PlexSection,
+  bangumi: BangumiSection,
+  tracking: TrackingSection,
+  release: ReleaseSection,
+  proxy: ProxySection,
 };
 
-const SECTIONS: {
-  key: string;
-  name: string;
-  about: string;
-  icon: IconName;
-  divider?: boolean;
-}[] = [
-  { key: "connections", name: "连接", about: "元数据源、下载器、索引器、字幕服务与 Bangumi 账号", icon: "link" },
-  { key: "media", name: "媒体服务器", about: "连接 Plex 以同步片库与已入库标记", icon: "play" },
-  { key: "proxy", name: "网络代理", about: "为外部元数据与站点请求配置代理", icon: "globe" },
-  { key: "tracking", name: "新番追更", about: "Mikan 镜像、全局排除、追番分类与受限 v2 洗集开关", icon: "rss" },
-  { key: "release", name: "片源偏好", about: "搜索发行包时的默认排序倾向，以及自动洗版", icon: "settings" },
-  { key: "paths", name: "目录与入库", about: "容器挂载路径、整理命名与下载器路径映射", icon: "box" },
-  { key: "catalog", name: "海报墙更新", about: "Bangumi 年度目录定时同步计划", icon: "refresh" },
-  { key: "account", name: "账户管理", about: "管理员登录密码与访问控制", icon: "user", divider: true },
-];
-
-const connections: {
-  title: string;
-  about: string;
-  needs: string[];
-  fields: FieldSpec[];
-  test?: string;
-}[] = [
-  {
-    title: "TMDB",
-    about: "作品资料与季集表",
-    needs: ["tmdb_token"],
-    test: "tmdb",
-    fields: [
-      {
-        name: "tmdb_token",
-        label: "TMDB API Key / Read Access Token",
-        secret: true,
-        hint: "v3 API Key 或 v4 Read Access Token",
-      },
-    ],
-  },
-  {
-    title: "TheTVDB",
-    about: "作品资料，另有 DVD 集序",
-    needs: ["tvdb_key"],
-    test: "tvdb",
-    fields: [
-      { name: "tvdb_key", label: "API Key", secret: true },
-      { name: "tvdb_pin", label: "订阅 PIN（如适用）", secret: true },
-    ],
-  },
-  {
-    title: "qBittorrent",
-    about: "执行下载任务",
-    needs: ["qb_url", "qb_api_key"],
-    test: "qb",
-    fields: [
-      { name: "qb_url", label: "WebUI 地址", hint: "http://qbittorrent:8080" },
-      {
-        name: "qb_api_key",
-        label: "qBittorrent API Key",
-        secret: true,
-        hint: "WebUI 设置中生成，以 qbt_ 开头",
-      },
-    ],
-  },
-  {
-    title: "U2 · Prowlarr",
-    about: "通过 Prowlarr 索引器搜索 U2",
-    needs: ["prowlarr_url", "prowlarr_key", "u2_indexer"],
-    test: "u2",
-    fields: [
-      {
-        name: "prowlarr_url",
-        label: "Prowlarr 地址",
-        hint: "http://prowlarr:9696",
-      },
-      { name: "prowlarr_key", label: "API Key", secret: true },
-      { name: "u2_indexer", label: "U2 索引器 ID" },
-    ],
-  },
-  {
-    title: "OpenSubtitles.com",
-    about: "查找单集字幕",
-    needs: ["opensubtitles_key"],
-    fields: [
-      { name: "opensubtitles_key", label: "应用 API Key", secret: true },
-      { name: "opensubtitles_username", label: "账号" },
-      { name: "opensubtitles_password", label: "密码", secret: true },
-    ],
-  },
-];
-
-const roots: FieldSpec[] = [
-  { name: "download_root", label: "下载目录" },
-  { name: "tv_root", label: "Plex 剧集库目录" },
-  {
-    name: "tracking_root",
-    label: "追番目录",
-    hint: "留空则与 Plex 剧集库目录相同，例如 /volume1/video/Bangumi",
-  },
-  { name: "movie_root", label: "Plex 电影库目录" },
-  { name: "font_root", label: "字体目录" },
-];
-
-type SiteResult = {
-  service: string;
-  label: string;
-  ok: boolean;
-  message: string;
-  route: string;
-  ms: number;
+// 测试失败时在侧栏哪个分区标出异常。
+const SERVICE_SECTION: Record<string, SectionKey> = {
+  tmdb: "metadata",
+  tvdb: "metadata",
+  qb: "download",
+  u2: "download",
+  openlist: "download",
+  plex: "plex",
+  bangumi: "bangumi",
+  mikan: "tracking",
+  sites: "proxy",
+  download_root: "library",
+  tv_root: "library",
+  tracking_root: "library",
+  movie_root: "library",
+  font_root: "library",
 };
 
-// 一键检测所有外部站点；未保存的代理与凭据草稿也一并参与检测。
-const siteCheckFields = [
-  "proxy_mode",
-  "proxy_url",
-  "proxy_services",
-  "mikan_base_url",
-  "tmdb_token",
-  "tvdb_key",
-  "tvdb_pin",
+// 这些字段保存后 Plex 要按新路径重新读一遍。
+const PLEX_RESYNC = [
+  "plex_url",
+  "plex_token",
+  "plex_tracking_root",
+  "download_root",
+  "tv_root",
+  "movie_root",
+  "tracking_root",
 ];
-function SiteCheck({ draft, disabled }: { draft: Data; disabled: boolean }) {
-  const [items, setItems] = useState<SiteResult[] | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
-  async function run() {
-    pending.current?.abort();
-    const controller = new AbortController();
-    pending.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 30000);
-    setBusy(true);
-    setError("");
-    try {
-      const changes = Object.fromEntries(
-        Object.entries(draft)
-          .filter(([k]) => siteCheckFields.includes(k))
-          .map(([k, v]) => [k, v ?? ""]),
-      );
-      const body: SiteTest = { draft: changes };
-      const r = await api("/settings/test-sites", "POST", body, controller.signal);
-      if (pending.current === controller) setItems(r.items || []);
-    } catch (e) {
-      if (pending.current === controller)
-        setError(
-          controller.signal.aborted
-            ? "检测超时，请检查网络或代理后重试"
-            : (e as Error).message,
-        );
-    } finally {
-      clearTimeout(timer);
-      if (pending.current === controller) {
-        pending.current = null;
-        setBusy(false);
-      }
-    }
-  }
-  const failed = items?.filter((i) => !i.ok) || [];
+
+/** 去掉 drop 选中的键；什么都没去掉时原样返回，免得无谓地重画。 */
+function without<T>(record: Record<string, T>, drop: (key: string) => boolean) {
+  const keys = Object.keys(record).filter(drop);
+  if (!keys.length) return record;
+  const next = { ...record };
+  for (const key of keys) delete next[key];
+  return next;
+}
+
+/** 草稿本身不完整（还没发给后端）时的错误，带上出错字段，和后端 422 走同一套定位。 */
+const draftError = (message: string, field: string) =>
+  new ApiError(message, "DRAFT_INVALID", { field });
+
+/** 按字段名找到要聚焦的输入框；列表字段先找第 index 行。 */
+function findField(field: string, index?: number): HTMLElement | null {
+  const direct =
+    (index !== undefined && document.getElementById(`setting-${field}-${index}`)) ||
+    document.getElementById("setting-" + field);
+  if (direct) return direct;
+  const box = document.querySelector<HTMLElement>(`[data-field="${CSS.escape(field)}"]`);
   return (
-    <div className="site-check">
-      <div className="site-check-bar">
-        <button type="button" disabled={busy || disabled} onClick={run}>
-          <Icon name="refresh" size={15} />
-          {busy ? "正在检测全部站点…" : items ? "重新检测" : "一键测试全部站点"}
-        </button>
-        {items && !busy && (
-          <span
-            role="status"
-            className={failed.length ? "probe-failed" : "probe-ok"}
-          >
-            {failed.length
-              ? `${items.length - failed.length} 个正常 · ${failed.length} 个异常`
-              : `全部 ${items.length} 个站点正常`}
-          </span>
-        )}
-        {error && (
-          <span role="alert" className="probe-failed">
-            {error}
-          </span>
-        )}
-      </div>
-      {items && (
-        <ul className="site-check-list" aria-label="站点检测结果" aria-busy={busy}>
-          {[...failed, ...items.filter((i) => i.ok)].map((i) => (
-            <li key={i.service} className={i.ok ? "is-ok" : "is-failed"}>
-              <span className="site-check-mark" aria-hidden="true">
-                <Icon name={i.ok ? "check" : "alert"} size={14} />
-              </span>
-              <strong>{i.label}</strong>
-              <span className="site-check-state">{i.ok ? "正常" : "异常"}</span>
-              <span className="site-check-message">{i.message}</span>
-              <small className="site-check-meta">
-                {i.route}
-                {i.ms > 0 ? ` · ${(i.ms / 1000).toFixed(1)} 秒` : ""}
-              </small>
-            </li>
+    box?.querySelector<HTMLElement>("input:not([disabled]), select:not([disabled]), textarea") ?? box
+  );
+}
+
+function Marks({ dirty, alert }: { dirty: boolean; alert: boolean }) {
+  return dirty || alert ? (
+    <span className="settings-marks" aria-hidden="true">
+      {alert && <i className="mark-alert" />}
+      {dirty && <i className="mark-dirty" />}
+    </span>
+  ) : null;
+}
+
+function SectionButton({
+  section,
+  chosen,
+  dirty,
+  alert,
+  onPick,
+}: {
+  section: SectionKey;
+  chosen: boolean;
+  dirty: boolean;
+  alert: boolean;
+  onPick: () => void;
+}) {
+  const info = SECTIONS[section];
+  const notes = [alert && "有异常", dirty && "有未保存的更改"].filter(Boolean).join("，");
+  return (
+    <button
+      type="button"
+      className={"set-" + section + (chosen ? " chosen" : "")}
+      aria-pressed={chosen}
+      aria-description={notes || undefined}
+      title={notes || undefined}
+      onClick={onPick}
+    >
+      <span className="settings-badge" aria-hidden="true">
+        <Icon name={info.icon} size={14} />
+      </span>
+      <span className="settings-tab-name">{info.name}</span>
+      <Marks dirty={dirty} alert={alert} />
+    </button>
+  );
+}
+
+function SectionNav({
+  label,
+  current,
+  dirty,
+  alerts,
+  onPick,
+}: {
+  label: string;
+  current: SectionKey;
+  dirty: Set<SectionKey>;
+  alerts: Set<SectionKey>;
+  onPick: (section: SectionKey) => void;
+}) {
+  return (
+    <nav className="settings-tabs" aria-label={label}>
+      {GROUPS.map((group) => (
+        <div className="settings-tab-group" key={group.name}>
+          <h3 className="settings-group-name">{group.name}</h3>
+          {group.sections.map((key) => (
+            <SectionButton
+              key={key}
+              section={key}
+              chosen={current === key}
+              dirty={dirty.has(key)}
+              alert={alerts.has(key)}
+              onPick={() => onPick(key)}
+            />
           ))}
-        </ul>
-      )}
+        </div>
+      ))}
+    </nav>
+  );
+}
+
+/** 底部保存栏的「查看更改」：按分区列出改了哪些项，点一项跳过去。 */
+function ChangeList({ keys, onPick }: { keys: string[]; onPick: (key: string) => void }) {
+  const rows = GROUPS.flatMap((g) => g.sections)
+    .map((s) => [s, keys.filter((k) => FIELDS[k]?.section === s)] as const)
+    .filter(([, list]) => list.length);
+  return (
+    <div className="settings-changes" id="settings-changes">
+      {rows.map(([section, list]) => (
+        <div key={section}>
+          <strong>{SECTIONS[section].name}</strong>
+          <ul>
+            {list.map((key) => (
+              <li key={key}>
+                <button type="button" className="textbtn" onClick={() => onPick(key)}>
+                  {fieldLabel(key)}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }
 
-// 自动洗版的现状：有几部在等新版本、几部正在下。读的是已保存的设置。
-function UpgradeOverview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
-  const [tick, setTick] = useState(0);
-  const poll = usePollTick(5000, { enabled });
-  const { data } = useLoad<UpgradeSummary>("/upgrade", tick + poll);
-  const action = useAction();
-  const [queued, setQueued] = useState(false);
-  useEffect(() => {
-    if (!queued) return;
-    const timer = setTimeout(() => setQueued(false), 6000);
-    return () => clearTimeout(timer);
-  }, [queued]);
-  if (!enabled) return null;
-  const items = data?.items ?? [];
-  return (
-    <div className="upgrade-overview">
-      <div className="settings-test">
-        <button
-          type="button"
-          disabled={action.busy || dirty}
-          title={dirty ? "先保存更改" : undefined}
-          onClick={() =>
-            action.run(async () => {
-              await api("/upgrade/scan", "POST");
-              setQueued(true);
-              setTick((n) => n + 1);
-            })
-          }
-        >
-          立即扫描全部片单
-        </button>
-        <span role="status" className={action.message ? "probe-failed" : "probe-ok"}>
-          {action.message ||
-            (queued
-              ? "已排队，后台每分钟检查一部"
-              : data
-                ? `${data.waiting} 部在等新版本 · ${data.downloading} 部正在下载` +
-                  (data.attention ? ` · ${data.attention} 部等你处理` : "")
-                : "")}
-        </span>
-      </div>
-      {items.length > 0 && (
-        <ul className="upgrade-list" aria-label="洗版中的片单">
-          {items.slice(0, 30).map((i) => (
-            <li key={i.collection_id}>
-              <a href={"#/collections/" + i.collection_id}>{i.title}</a>
-              <span>{i.text}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
+type Failure = { message: string; spot: ErrorSpot | null };
 
 function SettingsForm({
   initial,
   accountEnabled,
+  search,
 }: {
   initial: SettingsView;
   accountEnabled: boolean;
+  search: string;
 }) {
   const [saved, setSaved] = useState(initial);
-  // 表单按字段名读写：draft 是还没保存的改动，已保存的值也按字段名取。
+  // 表单按字段名读写：draft 是所有分区还没保存的改动（含海报墙更新间隔和 OpenList 连接）。
   const savedFields: Readonly<Record<string, unknown>> = saved;
   const [draft, setDraft] = useState<Data>({});
-  const [tab, setTab] = useState(() =>
-    location.hash.endsWith("?section=plex")
-      ? "媒体服务器"
-      : location.hash.endsWith("?section=tracking")
-        ? "新番追更"
-        : "连接",
-  );
-  // Bangumi 账号并进了「连接」页的末尾；旧链接 ?section=bangumi 直接滚到那一栏。
-  const bangumiPanel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (location.hash.endsWith("?section=bangumi")) bangumiPanel.current?.scrollIntoView();
-  }, []);
-  const [plexRevision, refreshPlex] = useState(0);
-  const [bangumiRevision, refreshBangumi] = useState(0);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const [saving, setSaving] = useState(false);
   const [result, setResult] = useState("");
-  const action = useAction();
-  const dirty = Object.keys(draft).length > 0;
-  const value = (key: string) => draft[key] ?? savedFields[key] ?? "";
-  const boolValue = (key: string) => Boolean(draft[key] ?? savedFields[key]);
-  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
-  const [testing, setTesting] = useState("");
-  const [feedback, setFeedback] = useState<{
-    service: string;
-    ok: boolean;
-    text: string;
-    confirm?: boolean;
-  } | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [invalid, setInvalid] = useState<Form["invalid"]>(null);
+  const [showChanges, setShowChanges] = useState(false);
+
+  // 地址是唯一的来源：#/settings?section=<分区>&panel=<卡片>，换分区只改地址，表单不卸载。
+  const query = new URLSearchParams(search);
+  const { section, panel } = resolveSpot(query.get("section"), query.get("panel"));
+  const [naming, setNaming] = useState<Record<NamingKind, boolean>>(() => {
+    const open = section === "library" && panel === "naming";
+    return { tv: open, movie: open };
+  });
+  const [seenSearch, setSeenSearch] = useState(search);
+  if (seenSearch !== search) {
+    setSeenSearch(search);
+    if (section === "library" && panel === "naming") setNaming({ tv: true, movie: true });
+  }
+
+  // ---- 各模块的状态：侧栏异常标记和各分区共用，切换分区不重读。
+  const [plexTick, setPlexTick] = useState(0);
+  const [plexRevision, setPlexRevision] = useState(0);
+  const plexLoad = useLoad<PlexState>("/plex/status", plexTick);
   useEffect(() => {
-    // A request to re-enter a key stays until the next edit; a plain receipt leaves.
-    if (!result || result.includes("请重新填写")) return;
-    const timer = setTimeout(() => setResult(""), 6000);
-    return () => clearTimeout(timer);
-  }, [result]);
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
-  function stopTest() {
-    pending.current?.abort();
-    pending.current = null;
-    setTesting("");
-    setFeedback(null);
-  }
-  const normalizeTiers = (raw: unknown): Record<string, string> => {
-    if (!raw || typeof raw !== "object") return {};
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (v === "bd" || v === "web") out[k] = v;
+    if (!plexLoad.data?.syncing) return;
+    return pollTimeout(() => setPlexTick((n) => n + 1), 1200);
+  }, [plexLoad.data]);
+
+  const [bangumiTick, setBangumiTick] = useState(0);
+  const bangumiLoad = useLoad("/bangumi/status", bangumiTick);
+  useEffect(() => {
+    if (!bangumiLoad.data?.syncing) return;
+    return pollTimeout(() => setBangumiTick((n) => n + 1), 1500);
+  }, [bangumiLoad.data]);
+  // 后台同步完成后收藏数会变，海报墙也要跟着重新标。
+  const synced = bangumiLoad.data?.synced || 0;
+  useEffect(() => {
+    if (synced) window.dispatchEvent(new Event("hoshi:bangumi-changed"));
+  }, [synced]);
+
+  const catalog = useCatalogRefresh();
+
+  const live = saved.mode === "live";
+  const [openlist, setOpenlist] = useState<{ data: Data | null; error: string; loading: boolean }>({
+    data: null,
+    error: "",
+    loading: live,
+  });
+  const loadOpenlist = useCallback(async () => {
+    if (!live) return;
+    setOpenlist((old) => ({ ...old, loading: true }));
+    try {
+      const data = await api("/openlist");
+      setOpenlist({ data, error: "", loading: false });
+    } catch (e) {
+      setOpenlist((old) => ({ ...old, error: (e as Error).message, loading: false }));
     }
-    return out;
-  };
-  const sameTiers = (a: Record<string, string>, b: Record<string, string>) => {
-    const ka = Object.keys(a).sort();
-    const kb = Object.keys(b).sort();
-    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
-  };
-  const normalizeUrl = (u: unknown) => String(u || "").trim().replace(/\/+$/, "");
-  const plexEndpointChanged =
-    "plex_url" in draft && normalizeUrl(draft.plex_url) !== normalizeUrl(saved.plex_url);
-  function edit(key: string, v: unknown) {
-    stopTest();
-    setDraft((prev) => {
-      const next = { ...prev, [key]: v };
-      if (key === "plex_url" && normalizeUrl(v) !== normalizeUrl(saved.plex_url)) {
-        delete next.plex_section_tiers;
+  }, [live]);
+  useEffect(() => {
+    void loadOpenlist();
+  }, [loadOpenlist]);
+
+  // ---- 读写草稿
+  function savedValue(key: string): unknown {
+    if (key === CATALOG_DAYS) return catalog.status?.interval_days;
+    if (key === "openlist_url") return openlist.data?.url ?? "";
+    if (key === "openlist_folder") return openlist.data?.folder ?? "/115/AnimeBD";
+    if (key === "openlist_token") return "";
+    return savedFields[key];
+  }
+  const value = (key: string) => draft[key] ?? savedValue(key) ?? "";
+  const boolValue = (key: string) => Boolean(draft[key] ?? savedFields[key]);
+  const secrets = new Set([...Object.keys(saved.configured ?? {}), "openlist_token"]);
+
+  // ---- 连接测试：每项服务各自的结果，只在影响它的字段（或代理）改动时失效。
+  const [results, setResults] = useState<Record<string, TestResult>>({});
+  const [running, setRunning] = useState<Record<string, true>>({});
+  const controllers = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const pending = controllers.current;
+    return () => pending.forEach((c) => c.abort());
+  }, []);
+
+  function invalidate(keys: string[]) {
+    const hit = (service: string) => testFields(service).some((k) => keys.includes(k));
+    for (const [service, controller] of controllers.current)
+      if (hit(service)) {
+        controller.abort();
+        controllers.current.delete(service);
       }
-      return next;
-    });
-    setResult("");
-    action.clear();
+    setRunning((old) => without(old, hit));
+    setResults((old) => without(old, hit));
   }
-  function editSectionTiers(nextRaw: Record<string, string>) {
-    const cleanNext = normalizeTiers(nextRaw);
-    const cleanSaved = normalizeTiers(saved.plex_section_tiers);
-    if (sameTiers(cleanNext, cleanSaved)) {
-      discardField("plex_section_tiers");
-    } else {
-      edit("plex_section_tiers", cleanNext);
-    }
-  }
-  function discardField(key: string) {
-    stopTest();
-    setDraft((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setResult("");
-    action.clear();
-  }
-  function field(spec: FieldSpec) {
-    const { name, label, secret, hint } = spec;
-    const configured = !!saved.configured?.[name];
-    const removed = secret && draft[name] === null;
-    const concealed = secret && !revealed[name];
-    const id = "setting-" + name;
-    return (
-      <div className="settings-field" key={name}>
-        <label htmlFor={id}>{label}</label>
-        <div className="settings-entry">
-          <input
-            id={id}
-            type={concealed ? "password" : "text"}
-            aria-label={label}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            data-1p-ignore={secret || undefined}
-            data-lpignore={secret || undefined}
-            value={secret ? (draft[name] ?? "") : value(name)}
-            placeholder={
-              removed
-                ? "保存后清除"
-                : configured && secret
-                  ? name === "proxy_url"
-                    ? saved.proxy_custom_address
-                    : "已配置，留空保留"
-                  : (hint ?? "")
-            }
-            onChange={(e) =>
-              secret && !e.target.value
-                ? discardField(name)
-                : edit(name, e.target.value)
-            }
-          />
-          {secret && (
-            <button
-              type="button"
-              className="key-visibility"
-              disabled={!draft[name]}
-              title="显示或隐藏本次输入"
-              aria-label={(concealed ? "显示" : "隐藏") + label}
-              aria-pressed={!concealed}
-              onClick={() =>
-                setRevealed((prev) => ({ ...prev, [name]: !prev[name] }))
-              }
-            >
-              {concealed ? "显示" : "隐藏"}
-            </button>
-          )}
-        </div>
-        {secret && configured && (
-          <button
-            type="button"
-            className="textbtn clear-secret"
-            onClick={() => (removed ? discardField(name) : edit(name, null))}
-          >
-            {removed ? "撤销清除" : "清除已保存凭据"}
-          </button>
-        )}
-      </div>
-    );
-  }
-  const proxyKeys = ["proxy_mode", "proxy_url", "proxy_services"];
-  async function probe(service: string, confirm = false) {
-    stopTest();
+
+  async function runProbe(service: string, send: Probe, timeoutMs: number, timeoutText: string) {
+    controllers.current.get(service)?.abort();
     const controller = new AbortController();
-    pending.current = controller;
-    setResult("");
-    setTesting(service);
-    const targetFields = connections
-      .find((c) => c.test === service)
-      ?.fields.map((f) => f.name) ?? [service];
-    const relevant = new Set([
-      ...(service === "plex"
-        ? ["plex_url", "plex_token"]
-        : service === "bangumi"
-          ? ["bangumi_token"]
-        : service === "mikan"
-          ? ["mikan_base_url"]
-          : targetFields),
-      ...(["tmdb", "tvdb", "nyaa", "dmhy", "mikan", "proxy", "bangumi"].includes(service)
-        ? proxyKeys
-        : []),
-    ]);
+    controllers.current.set(service, controller);
+    setRunning((old) => ({ ...old, [service]: true }));
+    setResults((old) => without(old, (s) => s === service));
+    const fields = testFields(service);
     const changes = Object.fromEntries(
-      Object.entries(draft)
-        .filter(([k]) => relevant.has(k))
+      Object.entries(draftRef.current)
+        .filter(([k]) => fields.includes(k))
         .map(([k, v]) => [k, v ?? ""]),
     );
-    const timer = window.setTimeout(() => controller.abort(), 24000);
+    const draftBased = Object.keys(changes).length > 0;
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    let outcome: TestResult;
     try {
-      const body: ConnectionTest = { service, draft: changes, ...(confirm ? { confirm } : {}) };
-      const r = await api("/settings/test", "POST", body, controller.signal);
-      if (pending.current === controller)
-        setFeedback({
-          service,
-          ok: !!r.ok,
-          text: r.message,
-          confirm: !!r.confirm,
-        });
+      outcome = { ...(await send(changes, controller.signal)), draft: draftBased };
     } catch (error) {
-      if (pending.current === controller)
-        setFeedback({
-          service,
-          ok: false,
-          text: controller.signal.aborted
-            ? "连接超时，请检查地址或代理后重试"
-            : (error as Error).message,
-        });
+      outcome = {
+        ok: false,
+        text: controller.signal.aborted ? timeoutText : (error as Error).message,
+        draft: draftBased,
+      };
     } finally {
       clearTimeout(timer);
-      if (pending.current === controller) {
-        pending.current = null;
-        setTesting("");
-      }
     }
+    // 测试途中改了相关字段（或又点了一次）：这次的结果已经作废。
+    if (controllers.current.get(service) !== controller) return;
+    controllers.current.delete(service);
+    setRunning((old) => without(old, (s) => s === service));
+    setResults((old) => ({ ...old, [service]: outcome }));
   }
-  function test(service: string, label: string) {
-    return (
-      <div className="settings-test">
-        <button
-          type="button"
-          disabled={testing === service || action.busy}
-          onClick={() => probe(service)}
-        >
-          {testing === service
-            ? "测试中…"
-            : "测试" + (/^\w/.test(label) ? " " : "") + label}
-        </button>
-        {feedback?.service === service && (
-          <span
-            role="status"
-            className={feedback.ok ? "probe-ok" : "probe-failed"}
-          >
-            {feedback.text}
-          </span>
-        )}
-        {feedback?.service === service && feedback.confirm && (
-          <button type="button" onClick={() => probe(service, true)}>
-            仍使用此目录
-          </button>
-        )}
-      </div>
+
+  function probe(service: string, confirm = false) {
+    void runProbe(
+      service,
+      async (changes, signal) => {
+        const body: ConnectionTest = { service, draft: changes, ...(confirm ? { confirm } : {}) };
+        const r = await api("/settings/test", "POST", body, signal);
+        return { ok: !!r.ok, text: r.message, confirm: !!r.confirm };
+      },
+      24000,
+      "连接超时，请检查地址或代理后重试",
     );
   }
-  const mappings: Mapping[] = value("path_mappings");
-  function changeRow(n: number, patch: Partial<Mapping>) {
-    edit(
-      "path_mappings",
-      mappings.map((m, i) => (i === n ? { ...m, ...patch } : m)),
-    );
+
+  function touched(key: string) {
+    setResult("");
+    setFailure(null);
+    setInvalid((old) => (old?.field === key ? null : old));
   }
-  async function save() {
-    const submitted = { ...draft };
+
+  function edit(key: string, next: unknown) {
+    // 换 OpenList 地址时清掉刚填的令牌；换 Plex 地址时旧服务器的媒体库规则作废。
+    invalidate([key]);
+    setDraft((prev) => {
+      const out = { ...prev };
+      const unchanged = secrets.has(key) ? next === "" : sameValue(next, savedValue(key));
+      if (unchanged) delete out[key];
+      else out[key] = next;
+      if (key === "plex_url" && normalizeUrl(next) !== normalizeUrl(saved.plex_url))
+        delete out.plex_section_tiers;
+      if (key === "openlist_url") delete out.openlist_token;
+      return out;
+    });
+    touched(key);
+  }
+
+  function discard(key: string) {
+    invalidate([key]);
+    setDraft((prev) => {
+      if (!(key in prev)) return prev;
+      const out = { ...prev };
+      delete out[key];
+      return out;
+    });
+    touched(key);
+  }
+
+  function blocked(action: ActionKey) {
+    const keys = ACTION_DEPENDS[action].filter((k) => k in draft);
+    if (!keys.length) return "";
+    const names = keys.slice(0, 3).map(fieldLabel).join("、") + (keys.length > 3 ? " 等" : "");
+    return `先保存「${names}」的更改`;
+  }
+
+  // ---- 定位：切到分区、展开折叠的卡片、滚动并聚焦到出错的输入框。
+  const focusTarget = useRef<{ field?: string; index?: number } | null>(null);
+  const [revealTick, setRevealTick] = useState(0);
+  function reveal(spot: ErrorSpot) {
+    if (spot.section === "library" && spot.panel === "naming") {
+      const f = spot.field ?? "";
+      setNaming((open) => ({
+        tv: open.tv || !f.startsWith("movie_"),
+        movie: open.movie || !f.startsWith("tv_"),
+      }));
+    }
+    focusTarget.current = { field: spot.field, index: spot.index };
+    const route = settingsRoute(spot.section, spot.panel);
+    if (route !== "/settings?" + search) go(route);
+    else setRevealTick((n) => n + 1);
+  }
+  useEffect(() => {
+    const target = focusTarget.current;
+    focusTarget.current = null;
+    if (!panel && !target?.field) return;
+    // 等新分区（或刚展开的命名区）画出来再滚动。
+    const frame = requestAnimationFrame(() => {
+      const input = target?.field ? findField(target.field, target.index) : null;
+      const box = input ?? (panel ? document.getElementById("settings-panel-" + panel) : null);
+      if (!box) return;
+      box.scrollIntoView({ behavior: "smooth", block: input ? "center" : "start" });
+      input?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [search, panel, revealTick]);
+
+  // ---- 保存：按 /settings → /catalog-refresh → /openlist 的顺序提交改动过的部分，各自汇报。
+  async function saveSettings(patchDraft: Data) {
     const patch: SettingsPatch = Object.fromEntries(
-      Object.entries(submitted).map(([k, v]) => [k, v === null ? "" : v]),
+      Object.entries(patchDraft).map(([k, v]) => [k, v === null ? "" : v]),
     );
+    const before = saved;
     const newValues = await api<SettingsView>("/settings", "PUT", patch);
     window.dispatchEvent(new Event("hoshi:settings-changed"));
-    const plexResyncKeys = [
-      "plex_url",
-      "plex_token",
-      "plex_tracking_root",
-      "download_root",
-      "tv_root",
-      "movie_root",
-      "tracking_root",
-    ];
-    const touchedPlex =
-      "plex_section_tiers" in patch || plexResyncKeys.some((k) => k in patch);
-    if (touchedPlex) {
+    const resync = PLEX_RESYNC.some((k) => k in patch);
+    if (resync || "plex_section_tiers" in patch) {
       window.dispatchEvent(new Event("plex-library-changed"));
-      if (plexResyncKeys.some((k) => k in patch)) {
-        refreshPlex((n) => n + 1);
+      if (resync) {
+        setPlexTick((n) => n + 1);
+        setPlexRevision((n) => n + 1);
       }
     }
     if (Object.keys(patch).some((k) => k.startsWith("bangumi_"))) {
       window.dispatchEvent(new Event("hoshi:bangumi-changed"));
-      refreshBangumi((n) => n + 1);
+      setBangumiTick((n) => n + 1);
     }
-    stopTest();
     setSaved(newValues);
-    setRevealed({});
-    setDraft((prev) => {
-      const remaining: Data = {};
-      for (const [k, v] of Object.entries(prev)) {
-        if (!(k in submitted) || !Object.is(v, submitted[k])) {
-          remaining[k] = v;
-        }
-      }
-      return remaining;
-    });
     const cleared = [
       ["qb_url", "qb_api_key", "qBittorrent"],
       ["prowlarr_url", "prowlarr_key", "Prowlarr"],
       ["plex_url", "plex_token", "Plex"],
     ].filter(
-      ([url, key]) =>
-        url in patch && saved.configured?.[key] && !newValues.configured?.[key],
+      ([url, key]) => url in patch && before.configured?.[key] && !newValues.configured?.[key],
     );
-    setResult(
-      cleared.length
-        ? `设置已保存。地址已更改，请重新填写 ${cleared.map((c) => c[2]).join("、")} 的密钥`
-        : "设置已保存",
-    );
+    return cleared.length
+      ? `地址已更改，请重新填写 ${cleared.map((c) => c[2]).join("、")} 的密钥`
+      : "";
   }
-  const plexReady = Boolean(saved.plex_url);
-  const currentSection = SECTIONS.find((s) => s.name === tab) ?? SECTIONS[0];
+
+  async function saveCatalog(raw: unknown) {
+    const days = Number(raw);
+    if (!Number.isInteger(days) || days < 1 || days > 365)
+      throw draftError("更新间隔需为 1 至 365 之间的整数天数", CATALOG_DAYS);
+    catalog.setStatus(await api<CatalogRefreshStatus>("/catalog-refresh", "PUT", { days }));
+    return "";
+  }
+
+  async function saveOpenlist(submitted: Data) {
+    const data = openlist.data;
+    const url = String(submitted.openlist_url ?? data?.url ?? "").trim();
+    const folder = String(submitted.openlist_folder ?? data?.folder ?? "/115/AnimeBD").trim();
+    const token = String(submitted.openlist_token ?? "");
+    const canReuse = Boolean(data?.connected) && url.replace(/\/+$/, "") === data?.url;
+    if (!url) throw draftError("请填写 OpenList 地址", "openlist_url");
+    if (!folder) throw draftError("请填写 115 保存目录", "openlist_folder");
+    if (!canReuse && !token.trim())
+      throw draftError(
+        data?.connected ? "更换 OpenList 地址后需要重新填写令牌" : "请填写 OpenList 令牌",
+        "openlist_token",
+      );
+    await api("/openlist", "PUT", { url, folder, token });
+    await loadOpenlist();
+    return "";
+  }
+
+  async function save() {
+    if (saving) return;
+    const submitted = { ...draftRef.current };
+    const settingsKeys = Object.keys(submitted).filter((k) => !EXTRA_KEYS.has(k));
+    const openKeys = OPENLIST_KEYS.filter((k) => k in submitted);
+    const parts: { keys: string[]; label: string; run: () => Promise<string> }[] = [];
+    if (settingsKeys.length)
+      parts.push({
+        keys: settingsKeys,
+        label: "主设置",
+        run: () => saveSettings(Object.fromEntries(settingsKeys.map((k) => [k, submitted[k]]))),
+      });
+    if (CATALOG_DAYS in submitted)
+      parts.push({
+        keys: [CATALOG_DAYS],
+        label: "海报墙更新间隔",
+        run: () => saveCatalog(submitted[CATALOG_DAYS]),
+      });
+    if (openKeys.length)
+      parts.push({ keys: openKeys, label: "OpenList 连接", run: () => saveOpenlist(submitted) });
+    setSaving(true);
+    setFailure(null);
+    setInvalid(null);
+    setResult("");
+    setShowChanges(false);
+    const done = new Set<string>();
+    const savedParts: string[] = [];
+    const failures: { label: string; message: string; spot: ErrorSpot | null }[] = [];
+    let warning = "";
+    for (const part of parts) {
+      try {
+        warning = (await part.run()) || warning;
+        part.keys.forEach((k) => done.add(k));
+        savedParts.push(part.label);
+      } catch (error) {
+        // 后端没指明字段时，只改了一项就是它；改了好几项就只报错，不乱定位。
+        const only = part.keys.length === 1 ? part.keys[0] : "";
+        const fallback = only && FIELDS[only] ? { ...FIELDS[only], field: only } : undefined;
+        failures.push({
+          label: part.label,
+          message: (error as Error).message,
+          spot: locateError(error, fallback),
+        });
+      }
+    }
+    // 只清掉已保存的部分；提交途中又改过的字段留在草稿里，不被旧响应覆盖。
+    const remaining: Data = {};
+    for (const [k, v] of Object.entries(draftRef.current))
+      if (!done.has(k) || !Object.is(v, submitted[k])) remaining[k] = v;
+    setDraft((prev) => {
+      const out: Data = {};
+      for (const [k, v] of Object.entries(prev))
+        if (!done.has(k) || !Object.is(v, submitted[k])) out[k] = v;
+      return out;
+    });
+    // 测试时用的草稿已经保存：结果不再标「基于未保存更改」。
+    setResults((old) =>
+      Object.fromEntries(
+        Object.entries(old).map(([s, r]) => [
+          s,
+          r.draft && !testFields(s).some((k) => k in remaining) ? { ...r, draft: false } : r,
+        ]),
+      ),
+    );
+    setSaving(false);
+    if (!failures.length) {
+      setResult(warning ? "设置已保存。" + warning : "设置已保存");
+      return;
+    }
+    const message =
+      parts.length === 1
+        ? failures[0].message
+        : [
+            savedParts.length ? "已保存" + savedParts.join("、") : "",
+            ...failures.map((f) => `${f.label}未保存：${f.message}`),
+            warning,
+          ]
+            .filter(Boolean)
+            .join("；");
+    const first = failures.find((f) => f.spot)?.spot ?? null;
+    setFailure({ message, spot: first });
+    if (first) {
+      if (first.field)
+        setInvalid({
+          field: first.field,
+          index: first.index,
+          message: failures.find((f) => f.spot === first)!.message,
+        });
+      reveal(first);
+    }
+  }
+
+  function undo() {
+    invalidate(Object.keys(draft));
+    setDraft({});
+    setFailure(null);
+    setInvalid(null);
+    setShowChanges(false);
+    setResult("更改已撤销");
+  }
+
+  // ---- 离开设置页前确认：关闭或刷新页面、点主导航和页内链接、浏览器后退。
+  const count = Object.keys(draft).length;
+  const dirty = count > 0;
+  const countRef = useRef(count);
+  countRef.current = count;
+  useEffect(
+    () =>
+      guardLeave({
+        stays: (route) =>
+          countRef.current === 0 || route === "/settings" || route.startsWith("/settings?"),
+        message: () => `设置里还有 ${countRef.current} 项更改没有保存，离开后会丢失。确定离开吗？`,
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  useEffect(() => {
+    // 提示保留到下一次编辑：要求重填密钥的那句不自动消失。
+    if (!result || result.includes("请重新填写")) return;
+    const timer = setTimeout(() => setResult(""), 6000);
+    return () => clearTimeout(timer);
+  }, [result]);
+
+  // ---- 侧栏标记
+  const dirtySections = new Set(
+    Object.keys(draft)
+      .map((k) => FIELDS[k]?.section)
+      .filter((s): s is SectionKey => Boolean(s)),
+  );
+  const alertSections = new Set<SectionKey>();
+  if (saved.plex_url && plexLoad.data?.state === "error") alertSections.add("plex");
+  if (bangumiLoad.data?.error || catalog.error || catalog.status?.error) alertSections.add("bangumi");
+  for (const [service, r] of Object.entries(results))
+    if (!r.ok && SERVICE_SECTION[service]) alertSections.add(SERVICE_SECTION[service]);
+
+  const drawer = useRef<HTMLDialogElement>(null);
+  function pick(key: SectionKey) {
+    drawer.current?.close();
+    if (key === section && !panel) window.scrollTo({ top: 0, behavior: "smooth" });
+    else go(settingsRoute(key));
+  }
+
+  const form: Form = {
+    saved,
+    draft,
+    value,
+    boolValue,
+    edit,
+    discard,
+    saving,
+    invalid,
+    result: (service) => results[service],
+    testing: (service) => Boolean(running[service]),
+    probe,
+    runProbe: (...args) => void runProbe(...args),
+    blocked,
+    plex: {
+      data: plexLoad.data,
+      error: plexLoad.error,
+      refresh: () => setPlexTick((n) => n + 1),
+      revision: plexRevision,
+    },
+    bangumi: {
+      data: bangumiLoad.data,
+      error: bangumiLoad.error,
+      refresh: () => setBangumiTick((n) => n + 1),
+    },
+    catalog,
+    openlist: { ...openlist, refresh: loadOpenlist },
+    naming: {
+      open: naming,
+      toggle: (kind) => setNaming((open) => ({ ...open, [kind]: !open[kind] })),
+    },
+  };
+  const info = SECTIONS[section];
+  const groupName = GROUPS.find((g) => g.sections.includes(section))?.name ?? "";
+  const View = section === "account" ? null : VIEWS[section];
+  const changedSections = [...dirtySections].map((s) => SECTIONS[s].name);
   return (
     <>
       <div className="settings-page settings-layout">
         <aside className="settings-side">
           <Frame title="设置" />
-          {dirty && <p className="settings-summary">有未保存的更改</p>}
-          <nav className="settings-tabs" aria-label="设置分类">
-            {SECTIONS.map((s) => (
-              <button
-                type="button"
-                key={s.name}
-                className={
-                  "set-" +
-                  s.key +
-                  (tab === s.name ? " chosen" : "") +
-                  (s.divider ? " settings-tab-divider" : "")
-                }
-                aria-pressed={tab === s.name}
-                onClick={() => setTab(s.name)}
-              >
-                <span className="settings-badge" aria-hidden="true">
-                  <Icon name={s.icon} size={14} />
-                </span>
-                <span className="settings-tab-name">{s.name}</span>
-              </button>
-            ))}
-          </nav>
+          <SectionNav
+            label="设置分类"
+            current={section}
+            dirty={dirtySections}
+            alerts={alertSections}
+            onPick={pick}
+          />
         </aside>
         <div className="settings-body">
+          <div className="settings-picker">
+            <button
+              type="button"
+              className={"settings-picker-button set-" + section}
+              aria-haspopup="dialog"
+              aria-label={"切换设置分区，当前：" + info.name}
+              onClick={() => drawer.current?.showModal()}
+            >
+              <span className="settings-badge" aria-hidden="true">
+                <Icon name={info.icon} size={14} />
+              </span>
+              <span className="settings-picker-text">
+                <small>{groupName}</small>
+                <strong>{info.name}</strong>
+              </span>
+              <Marks dirty={dirty} alert={alertSections.size > 0} />
+              <Icon name="down" size={16} />
+            </button>
+          </div>
           <header className="settings-section-head">
             <h2>
-              {currentSection.name}
-              <small>{currentSection.about}</small>
+              {info.name}
+              <small>{info.about}</small>
             </h2>
           </header>
-          {tab === "账户管理" && <AccountSettings enabled={accountEnabled} />}
-          {tab === "海报墙更新" && <CatalogRefresh />}
-          {tab === "媒体服务器" && (
-            <section className="panel settings-panel">
-              <header className="settings-head">
-                <div>
-                  <h2>Plex 媒体服务器</h2>
-                  <small>保存后读取电影和剧集库，自动区分 BD 与 WEB 片源，并在海报墙显示简洁标签。</small>
-                </div>
-                <Pill tone={plexReady ? "ok" : "muted"}>
-                  {plexReady ? "已配置" : "未配置"}
-                </Pill>
-              </header>
-              <div className="settings-fields">
-                {field({name: "plex_url", label: "Plex 服务器地址", hint: "http://你的服务器:32400"})}
-                {field({name: "plex_token", label: "Plex 访问令牌", secret: true, hint: "X-Plex-Token · 允许局域网免认证时可留空"})}
-                {field({name: "plex_tracking_root", label: "Plex 侧追番目录（可选）", hint: "远端 Plex 看到的追番路径（如 /media/tracking），同机部署可留空"})}
-                {field({name: "plex_web_url", label: "Plex 网页地址（可选）", hint: "留空走 app.plex.tv；或填浏览器能打开的服务器地址"})}
-                <div className="settings-field settings-field-check">
-                  <label className="settings-check-row" htmlFor="setting-plex_scan">
-                    <input
-                      id="setting-plex_scan"
-                      type="checkbox"
-                      checked={boolValue("plex_scan")}
-                      onChange={(e) => edit("plex_scan", e.target.checked)}
-                    />
-                    <span>
-                      <strong>入库后通知 Plex 扫描</strong>
-                      <small>整理好一集后，请 Plex 只扫描这部作品的文件夹，几十秒内变成「Plex 就绪」。Plex 看到的路径对不上时改为扫描整个媒体库。需要服务器管理员的访问令牌。</small>
-                    </span>
-                  </label>
-                </div>
-              </div>
-              {test("plex", "Plex 连接")}
-              <PlexStatus
-                revision={plexRevision}
-                dirty={dirty}
-                disabled={action.busy}
-                urlChanged={plexEndpointChanged}
-                sectionTiers={(value("plex_section_tiers") as Record<string, string>) || {}}
-                onChangeSectionTiers={editSectionTiers}
-              />
-              {plexReady && <PlexImport disabled={dirty || action.busy} />}
-            </section>
-          )}
-          {tab === "网络代理" && (
-            <section className="panel settings-panel">
-              <header className="settings-head">
-                <div>
-                  <h2>代理配置</h2>
-                  <small>可继承容器环境变量，或指定独立的 HTTP(S) 代理地址。</small>
-                </div>
-              </header>
-              <div className="settings-fields">
-                <div className="settings-field">
-                  <label htmlFor="setting-proxy_mode">代理模式</label>
-                  <div className="settings-entry settings-select-wrap">
-                    <select
-                      id="setting-proxy_mode"
-                      aria-label="代理模式"
-                      value={value("proxy_mode")}
-                      onChange={(e) => edit("proxy_mode", e.target.value)}
-                    >
-                      <option value="inherit">继承部署配置</option>
-                      <option value="custom">自定义代理</option>
-                      <option value="off">关闭代理</option>
-                    </select>
-                    {value("proxy_mode") === "inherit" && (
-                      <p className="muted settings-inline-hint">
-                        {saved.proxy_inherited_address || "当前部署未指定代理地址"}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                {value("proxy_mode") === "custom" &&
-                  field({
-                    name: "proxy_url",
-                    label: "HTTP(S) 代理地址",
-                    secret: true,
-                    hint: "http://主机:端口",
-                  })}
-                {value("proxy_mode") !== "off" && (
-                  <div className="settings-field settings-field-top">
-                    <span className="settings-field-label" id="proxy-scopes-label">
-                      使用代理的服务
-                    </span>
-                    <fieldset className="proxy-scopes" aria-labelledby="proxy-scopes-label">
-                      <legend className="sr-only">使用代理的服务</legend>
-                      {Object.entries({
-                        bangumi: "Bangumi",
-                        tmdb: "TMDB",
-                        tvdb: "TheTVDB",
-                        nyaa: "Nyaa",
-                        dmhy: "动漫花园",
-                        mikan: "Mikan（蜜柑计划）",
-                        anibt: "AniBT",
-                        animegarden: "AnimeGarden",
-                        rss: "自定义 RSS",
-                        subtitles: "在线字幕（VCB、喵萌奶茶屋）",
-                      }).map(([k, label]) => (
-                        <label key={k}>
-                          <input
-                            type="checkbox"
-                            checked={value("proxy_services").includes(k)}
-                            onChange={(e) =>
-                              edit(
-                                "proxy_services",
-                                e.target.checked
-                                  ? [...value("proxy_services"), k]
-                                  : value("proxy_services").filter(
-                                      (s: string) => s !== k,
-                                    ),
-                              )
-                            }
-                          />
-                          {label}
-                        </label>
-                      ))}
-                    </fieldset>
-                  </div>
-                )}
-              </div>
-              <SiteCheck draft={draft} disabled={action.busy} />
-            </section>
-          )}
-          {tab === "新番追更" && (
-            <section className="panel settings-panel">
-              <header className="settings-head">
-                <div>
-                  <h2>新番 RSS 追更</h2>
-                  <small>配置 Mikan 镜像域名、全局过滤词、qBittorrent 追番分类与同组 v2 洗集开关。</small>
-                </div>
-              </header>
-              <div className="settings-fields">
-                <div className="settings-field">
-                  <label htmlFor="setting-mikan_base_url">Mikan 镜像域名</label>
-                  <div className="settings-entry">
-                    <select
-                      id="setting-mikan_base_url"
-                      aria-label="Mikan 镜像域名"
-                      value={value("mikan_base_url") || "https://mikanani.me"}
-                      onChange={(e) => edit("mikan_base_url", e.target.value)}
-                    >
-                      <option value="https://mikanani.me">https://mikanani.me（主站）</option>
-                      <option value="https://mikanime.tv">https://mikanime.tv（官方镜像）</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="settings-field">
-                  <label htmlFor="setting-rss_global_exclude">全局排除正则</label>
-                  <div className="settings-entry">
-                    <input
-                      id="setting-rss_global_exclude"
-                      aria-label="全局排除正则"
-                      value={value("rss_global_exclude")}
-                      onChange={(e) => edit("rss_global_exclude", e.target.value)}
-                      placeholder="720p|合集|BIG5|招募"
-                    />
-                  </div>
-                </div>
-                <div className="settings-field">
-                  <label htmlFor="setting-rss_default_category">qBittorrent 追番分类</label>
-                  <div className="settings-entry">
-                    <input
-                      id="setting-rss_default_category"
-                      aria-label="qBittorrent 追番分类"
-                      value={value("rss_default_category")}
-                      onChange={(e) => edit("rss_default_category", e.target.value)}
-                      placeholder="留空不指定分类，例如 anime-rss"
-                    />
-                  </div>
-                </div>
-                <div className="settings-field settings-field-check">
-                  <label className="settings-check-row" htmlFor="setting-rss_v2_enabled">
-                    <input
-                      id="setting-rss_v2_enabled"
-                      type="checkbox"
-                      checked={boolValue("rss_v2_enabled")}
-                      onChange={(e) => edit("rss_v2_enabled", e.target.checked)}
-                    />
-                    <span>
-                      <strong>开启受限版同后缀 v2 洗集</strong>
-                      <small>仅在订阅同时勾选允许时，自动用同字幕组、同 WEB 档次、同扩展名的 v2/v3 修订集原子替换旧集。</small>
-                    </span>
-                  </label>
-                </div>
-              </div>
-              {test("mikan", "Mikan 连接")}
-            </section>
-          )}
-          {tab === "连接" && (
-            <>
-              <section className="panel settings-panel settings-default">
-                <label className="settings-choice" htmlFor="setting-default_provider">
-                  <span className="settings-choice-copy">
-                    <strong>新片单默认元数据源</strong>
-                    <small>新建片单时优先读取此来源的季集表</small>
-                  </span>
-                  <select
-                    id="setting-default_provider"
-                    value={value("default_provider")}
-                    onChange={(e) => edit("default_provider", e.target.value)}
-                  >
-                    <option value="tmdb">TMDB</option>
-                    <option value="tvdb">TheTVDB</option>
-                  </select>
-                </label>
-                <label className="settings-choice" htmlFor="setting-title_logo">
-                  <span className="settings-choice-copy">
-                    <strong>标题 Logo</strong>
-                    <small>
-                      从 TMDB / TheTVDB 刮削作品的标题艺术字，代替纯文字标题；单部作品可在详情页的「标题样式」里另选或上传
-                    </small>
-                  </span>
-                  <select
-                    id="setting-title_logo"
-                    value={value("title_logo")}
-                    onChange={(e) => edit("title_logo", e.target.value)}
-                  >
-                    <option value="zh">中文优先</option>
-                    <option value="ja">日文原版优先</option>
-                    <option value="en">英文优先</option>
-                    <option value="off">不使用 Logo</option>
-                  </select>
-                </label>
-              </section>
-              <div className="settings-grid">
-                {connections.map((c) => {
-                  const ready = c.needs.every(
-                    (name) => saved.configured?.[name] || savedFields[name],
-                  );
-                  return (
-                    <section className="panel settings-panel" key={c.title}>
-                      <header className="settings-head">
-                        <div>
-                          <h2>{c.title}</h2>
-                          <small>{c.about}</small>
-                        </div>
-                        <Pill tone={ready ? "ok" : "muted"}>
-                          {ready ? "已配置" : "未配置"}
-                        </Pill>
-                      </header>
-                      <div className="settings-fields">{c.fields.map(field)}</div>
-                      {c.test && test(c.test, c.title)}
-                    </section>
-                  );
-                })}
-                {saved.mode === "live" && <OpenListSettings />}
-              </div>
-              <section className="panel settings-panel settings-bangumi" ref={bangumiPanel}>
-                <header className="settings-head">
-                  <div>
-                    <h2>Bangumi 账号</h2>
-                    <small>
-                      海报墙和首页标出你在 Bangumi 上「在看」「想看」「看过」的动画；可选把 Plex 里看完的集标为看过。
-                    </small>
-                  </div>
-                  <Pill tone={saved.configured?.bangumi_token ? "ok" : "muted"}>
-                    {saved.configured?.bangumi_token ? "已连接" : "未配置"}
-                  </Pill>
-                </header>
-                <div className="settings-fields">
-                  {field({
-                    name: "bangumi_token",
-                    label: "Bangumi 个人令牌",
-                    secret: true,
-                    hint: "登录 Bangumi 后在个人令牌页面生成",
-                  })}
-                  <div className="settings-field">
-                    <span className="settings-field-label" aria-hidden="true" />
-                    <div className="settings-entry">
-                      <p className="muted settings-inline-hint">
-                        在{" "}
-                        <a href="https://next.bgm.tv/demo/access-token" target="_blank" rel="noreferrer">
-                          Bangumi 个人令牌页面
-                        </a>{" "}
-                        创建令牌后粘贴到这里。令牌只保存在本机，设置页不会回显。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="settings-field settings-field-check">
-                    <label className="settings-check-row" htmlFor="setting-bangumi_sync_watched">
-                      <input
-                        id="setting-bangumi_sync_watched"
-                        type="checkbox"
-                        checked={boolValue("bangumi_sync_watched")}
-                        onChange={(e) => edit("bangumi_sync_watched", e.target.checked)}
-                      />
-                      <span>
-                        <strong>Plex 看完一集，在 Bangumi 标为看过</strong>
-                        <small>
-                          只处理你在 Bangumi 上「在看」「想看」「搁置」的条目，只会标看过、不会取消；想看或搁置的条目会先改成在看，全部看完时整部标为看过。会出现在你的 Bangumi 时间线上。
-                        </small>
-                      </span>
-                    </label>
-                  </div>
-                </div>
-                {test("bangumi", "Bangumi 连接")}
-                <BangumiStatus revision={bangumiRevision} dirty={dirty} disabled={action.busy} />
-              </section>
-            </>
-          )}
-          {tab === "片源偏好" && (
-            <>
-            <section className="panel settings-panel">
-              <header className="settings-head">
-                <div>
-                  <h2>发行包排序</h2>
-                  <small>优先覆盖所选集数，再比较片源偏好、做种数和发布时间。</small>
-                </div>
-              </header>
-              <div className="settings-fields">
-                <div className="settings-field">
-                  <label htmlFor="setting-release_type">优先片源</label>
-                  <div className="settings-entry">
-                    <select
-                      id="setting-release_type"
-                      value={value("release_type")}
-                      onChange={(e) => edit("release_type", e.target.value)}
-                    >
-                      <option value="bdrip">BDRip</option>
-                      <option value="remux">BD Remux</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="settings-field">
-                  <label htmlFor="setting-release_resolution">优先分辨率</label>
-                  <div className="settings-entry">
-                    <select
-                      id="setting-release_resolution"
-                      value={value("release_resolution")}
-                      onChange={(e) => edit("release_resolution", e.target.value)}
-                    >
-                      <option value="">无偏好</option>
-                      {["2160p", "1080p", "720p", "480p"].map((v) => (
-                        <option key={v}>{v}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <div className="settings-field">
-                  <label htmlFor="setting-release_group">优先发行组</label>
-                  <div className="settings-entry">
-                    <input
-                      id="setting-release_group"
-                      list="bd-release-groups"
-                      value={value("release_group")}
-                      onChange={(e) => edit("release_group", e.target.value)}
-                      placeholder="选择压制组或输入其他组名"
-                    />
-                    <datalist id="bd-release-groups">
-                      {(saved.supported_release_groups ?? []).map((name: string) => (
-                        <option key={name} value={name} />
-                      ))}
-                    </datalist>
-                  </div>
-                </div>
-              </div>
-            </section>
-            <section className="panel settings-panel">
-              <header className="settings-head">
-                <div>
-                  <h2>自动洗版</h2>
-                  <small>
-                    后台每天给已入库的片单搜一次 Nyaa 和动漫花园，找到更好的 BD 整季包就自动下载。新版本入库后才删除旧文件；还在追更的番等完结后再洗。
-                  </small>
-                </div>
-                <Pill
-                  tone={
-                    saved.upgrade_web !== "off" || saved.upgrade_bd ? "ok" : "muted"
-                  }
-                >
-                  {saved.upgrade_web !== "off" || saved.upgrade_bd ? "已开启" : "未开启"}
-                </Pill>
-              </header>
-              <div className="settings-fields">
-                <div className="settings-field">
-                  <label htmlFor="setting-upgrade_web">WEB 换成 BD</label>
-                  <div className="settings-entry">
-                    <select
-                      id="setting-upgrade_web"
-                      value={value("upgrade_web") || "off"}
-                      onChange={(e) => edit("upgrade_web", e.target.value)}
-                    >
-                      <option value="off">不换</option>
-                      <option value="any">扫到 BD 就换（任意压制组）</option>
-                      <option value="groups">只换成指定压制组的 BD</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="settings-field settings-field-check">
-                  <label className="settings-check-row" htmlFor="setting-upgrade_bd">
-                    <input
-                      id="setting-upgrade_bd"
-                      type="checkbox"
-                      checked={boolValue("upgrade_bd")}
-                      onChange={(e) => edit("upgrade_bd", e.target.checked)}
-                    />
-                    <span>
-                      <strong>BD 换成指定压制组</strong>
-                      <small>
-                        已入库的 BD 不是指定压制组、或者排在名单靠后时，扫到排名更靠前的组就换过去。
-                      </small>
-                    </span>
-                  </label>
-                </div>
-                <div className="settings-field settings-field-top">
-                  <label htmlFor="setting-upgrade_groups">指定压制组</label>
-                  <div className="upgrade-groups">
-                    <div className="settings-entry">
-                      <input
-                        id="setting-upgrade_groups"
-                        aria-label="指定压制组"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={value("upgrade_groups")}
-                        onChange={(e) => edit("upgrade_groups", e.target.value)}
-                        placeholder="例如 VCB-Studio, Moozzi2（逗号分隔，越靠前越优先）"
-                      />
-                    </div>
-                    <div className="upgrade-group-picks" aria-label="常见压制组">
-                      {(saved.supported_release_groups ?? [])
-                        .filter(
-                          (name: string) =>
-                            !String(value("upgrade_groups"))
-                              .split(/[,，、;；]/)
-                              .some((g) => g.trim().toLowerCase() === name.toLowerCase()),
-                        )
-                        .slice(0, 10)
-                        .map((name: string) => (
-                          <button
-                            type="button"
-                            key={name}
-                            className="textbtn"
-                            onClick={() =>
-                              edit(
-                                "upgrade_groups",
-                                [String(value("upgrade_groups")).trim().replace(/[,，、;；]\s*$/, ""), name]
-                                  .filter(Boolean)
-                                  .join(", "),
-                              )
-                            }
-                          >
-                            + {name}
-                          </button>
-                        ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <UpgradeOverview
-                enabled={saved.upgrade_web !== "off" || Boolean(saved.upgrade_bd)}
-                dirty={dirty}
-              />
-            </section>
-            </>
-          )}
-          {tab === "目录与入库" && (
-            <>
-              <section className="panel settings-panel">
-                <header className="settings-head">
-                  <div>
-                    <h2>下载与媒体库</h2>
-                    <small>填写容器内的绝对路径。使用群晖共享文件夹时，请在 Container Manager 中读写挂载下载目录和媒体库，并给片库账号删除下载文件的权限。</small>
-                  </div>
-                </header>
-                <div className="settings-fields">
-                  {roots.map((r) => (
-                    <div key={r.name} className="settings-root">
-                      {field(r)}
-                      {test(r.name, "目录")}
-                    </div>
-                  ))}
-                </div>
-                <div className="settings-note">
-                  <h3>入库后的清理</h3>
-                  <ul>
-                    <li>RSS 追番订阅的单集下载完成后整理到追番目录；已有片单的季度沿用原来的目录。</li>
-                    <li>入库并校验后，片库会移除自己管理的下载任务，删除对应的源文件。共用同一发行包的片单全部入库后再清理。</li>
-                    <li>包内的扫图、OST 和说明文件会一起删除。</li>
-                    <li>字体先收集到字体目录，相同的字体只存一份。</li>
-                    <li>有无法识别用途的文件时，整包保留不删。</li>
-                  </ul>
-                </div>
-              </section>
-              <NamingSettings
-                folderFormat={value("tv_folder_format")}
-                template={value("tv_episode_template")}
-                defaultTemplate={saved.default_episode_template ?? ""}
-                movieFolderFormat={value("movie_folder_format")}
-                movieTemplate={value("movie_file_template")}
-                defaultMovieTemplate={saved.default_movie_template ?? ""}
-                onChange={(key, v) =>
-                  v === savedFields[key] ? discardField(key) : edit(key, v)
-                }
-              />
-              <section className="panel settings-panel">
-                <header className="settings-head">
-                  <div>
-                    <h2>下载器路径映射</h2>
-                    <small>
-                      qBittorrent 和应用使用不同挂载路径时，填写同一目录在两端的位置。
-                    </small>
-                  </div>
-                </header>
-                {mappings.length > 0 && (
-                  <div className="settings-fields">
-                    {mappings.map((row, i) => (
-                      <div className="inline mapping-row" key={i}>
-                        <label>
-                          下载器路径
-                          <input
-                            value={row.remote}
-                            onChange={(e) => changeRow(i, { remote: e.target.value })}
-                            placeholder="/downloads"
-                          />
-                        </label>
-                        <label>
-                          应用路径
-                          <input
-                            value={row.local}
-                            onChange={(e) => changeRow(i, { local: e.target.value })}
-                            placeholder="/data/downloads"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          className="quiet"
-                          onClick={() =>
-                            edit(
-                              "path_mappings",
-                              mappings.filter((_, n) => n !== i),
-                            )
-                          }
-                        >
-                          移除
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className="settings-test">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      edit("path_mappings", [...mappings, { remote: "", local: "" }])
-                    }
-                  >
-                    添加目录映射
-                  </button>
-                </div>
-              </section>
-            </>
+          {View ? (
+            <View form={form} />
+          ) : (
+            <div id="settings-panel-password" data-panel="password">
+              <AccountSettings enabled={accountEnabled} />
+            </div>
           )}
         </div>
       </div>
+      <dialog
+        ref={drawer}
+        className="settings-drawer"
+        aria-label="设置分区"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) drawer.current?.close();
+        }}
+      >
+        <div className="settings-drawer-body">
+          <div className="settings-drawer-head">
+            <strong>设置分区</strong>
+            <button
+              type="button"
+              className="quiet"
+              aria-label="关闭"
+              onClick={() => drawer.current?.close()}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+          <SectionNav
+            label="设置分区"
+            current={section}
+            dirty={dirtySections}
+            alerts={alertSections}
+            onPick={pick}
+          />
+        </div>
+      </dialog>
       {dirty ? (
         <>
           <div className="dock-spacer settings-spacer" />
           <div className="dock settings-dock" role="group" aria-label="未保存的更改">
-            <span>
-              {action.message ? (
+            {showChanges && (
+              <ChangeList
+                keys={Object.keys(draft)}
+                onPick={(key) => {
+                  setShowChanges(false);
+                  reveal({ ...FIELDS[key], field: key });
+                }}
+              />
+            )}
+            <div className="settings-dock-text">
+              {failure ? (
                 <span className="probe-failed" role="alert">
-                  {action.message}
+                  {failure.message}
                 </span>
               ) : (
-                "有未保存的更改"
+                <span>
+                  <b>{count} 项更改未保存</b>
+                  <small>{changedSections.join("、")}</small>
+                </span>
               )}
-            </span>
-            <button
-              type="button"
-              className="quiet"
-              disabled={action.busy}
-              onClick={() => {
-                stopTest();
-                setDraft({});
-                setRevealed({});
-                setResult("更改已撤销");
-                action.clear();
-              }}
-            >
-              撤销更改
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={action.busy}
-              onClick={() => action.run(save)}
-            >
-              {action.busy ? "保存中…" : "保存设置"}
-            </button>
+            </div>
+            <div className="settings-dock-actions">
+              {failure?.spot && (
+                <button type="button" className="quiet" onClick={() => reveal(failure.spot!)}>
+                  定位出错项
+                </button>
+              )}
+              <button
+                type="button"
+                className="quiet"
+                aria-expanded={showChanges}
+                aria-controls="settings-changes"
+                onClick={() => setShowChanges((v) => !v)}
+              >
+                查看更改
+              </button>
+              <button type="button" className="quiet" disabled={saving} onClick={undo}>
+                撤销更改
+              </button>
+              <button type="button" className="primary" disabled={saving} onClick={() => void save()}>
+                {saving ? "保存中…" : "保存设置"}
+              </button>
+            </div>
           </div>
         </>
       ) : (
         result && (
           <div
-            className={
-              "toast notice notice-" +
-              (result.includes("请重新填写") ? "warn" : "ok")
-            }
+            className={"toast notice notice-" + (result.includes("请重新填写") ? "warn" : "ok")}
             role="status"
           >
-            <Icon
-              name={result.includes("请重新填写") ? "alert" : "check"}
-              size={16}
-            />
+            <Icon name={result.includes("请重新填写") ? "alert" : "check"} size={16} />
             <span>{result}</span>
             {result.includes("请重新填写") && (
               <button
@@ -1252,10 +836,16 @@ function SettingsForm({
   );
 }
 
-export default function Settings({ accountEnabled }: { accountEnabled: boolean }) {
+export default function Settings({
+  accountEnabled,
+  search = "",
+}: {
+  accountEnabled: boolean;
+  search?: string;
+}) {
   const { data, error } = useLoad<SettingsView>("/settings");
   return data ? (
-    <SettingsForm initial={data} accountEnabled={accountEnabled} />
+    <SettingsForm initial={data} accountEnabled={accountEnabled} search={search} />
   ) : (
     <div className="settings-page settings-layout">
       <aside className="settings-side">

@@ -4,20 +4,27 @@ import json
 from urllib import error, parse, request
 
 from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
+from ..settings_ui import settings_path
 from .torrents import TransferError
 
 
-def base_url(value):
-    parts = parse.urlsplit(str(value or "").rstrip("/"))
+def base_url(value, field="qb_url"):
+    try:
+        parts = parse.urlsplit(str(value or "").rstrip("/"))
+    except ValueError:
+        parts = None
     if (
-        parts.scheme not in ("http", "https")
+        parts is None
+        or parts.scheme not in ("http", "https")
         or not parts.hostname
         or parts.username
         or parts.password
         or parts.query
         or parts.fragment
     ):
-        raise TransferError("CONFIG_REQUIRED", "请在设置中配置有效服务地址")
+        raise TransferError(
+            "CONFIG_REQUIRED", f"请在{settings_path(field)}配置有效服务地址", field=field
+        )
     return parts.geturl()
 
 
@@ -61,8 +68,10 @@ class Http:
         timeout=10,
         rate_limit=True,
         sibling_hosts=frozenset(),
+        field=None,
     ):
         self.direct = bool(direct)
+        self.field = field
         self.rate_limit = bool(rate_limit)
         self.timeout = timeout
         handlers = [
@@ -84,6 +93,15 @@ class Http:
         if self.rate_limit:
             DOMAIN_LIMITER.acquire(url)
 
+    def _service_error(self, code, message, status):
+        """只有使用用户填写的服务地址时，才引导检查对应的连接设置。"""
+        field = self.field
+        if field:
+            if code == "AUTH_REQUIRED":
+                field = "prowlarr_key" if field == "prowlarr_url" else "qb_api_key"
+            message += f"。请核对{settings_path(field)}中的连接信息"
+        return TransferError(code, message, status, field=field)
+
     def send(self, url, data=None, headers=None):
         self._acquire_limit(url)
         hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
@@ -96,7 +114,7 @@ class Http:
                 return result
         except error.HTTPError as exc:
             if exc.code in (401, 403):
-                raise TransferError(
+                raise self._service_error(
                     "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502
                 ) from None
             if exc.code == 429:
@@ -112,10 +130,10 @@ class Http:
             ) from None
         except (OSError, error.URLError, http.client.HTTPException) as exc:
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise TransferError(
+                raise self._service_error(
                     "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503
                 ) from None
-            raise TransferError(
+            raise self._service_error(
                 "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503
             ) from None
 

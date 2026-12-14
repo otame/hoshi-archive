@@ -22,16 +22,18 @@ from ..bd_structure import (
     work_names,
 )
 from ..release_seasons import named_part, part_offset
+from ..settings_ui import settings_metadata
 
 
 class MediaError(ValueError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, field=None, target=None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.metadata = settings_metadata(field, target=target)
 
     def issue(self, **context):
-        return {"code": self.code, "message": self.message, **context}
+        return {"code": self.code, "message": self.message, **self.metadata, **context}
 
 
 # The subtitle page asks for an archive password when it sees one of these codes.

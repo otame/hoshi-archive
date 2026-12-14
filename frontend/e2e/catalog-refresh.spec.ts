@@ -1,17 +1,23 @@
 import { expect, test } from "./fixtures";
 
-test("自动更新计划可保存，点击立即更新会发布并保留结果", async ({ page }) => {
+test("自动更新计划随底部保存栏保存，点击立即更新会发布并保留结果", async ({ page }) => {
   await page.goto("/#/settings");
-  await page.getByRole("button", { name: "海报墙更新" }).click();
+  await page.getByRole("button", { name: "海报墙与收藏" }).click();
   const days = page.getByRole("spinbutton", { name: "更新间隔（天）" });
   await expect(days).toHaveValue("7");
   await days.fill("3");
-  await page.getByRole("button", { name: "保存间隔" }).click();
   const run = page.getByRole("button", { name: "立即更新", exact: true });
+  // 间隔还没保存时先不更新，免得按旧计划跑完又排到旧的下次时间。
+  await expect(run).toBeDisabled();
+  const saved = page.waitForRequest(
+    (r) => r.url().endsWith("/api/catalog-refresh") && r.method() === "PUT",
+  );
+  await page.getByRole("button", { name: "保存设置" }).click();
+  expect((await saved).postDataJSON()).toEqual({ days: 3 });
+  await expect(page.getByText("设置已保存")).toBeVisible();
   await run.click();
   await expect(page.getByText(/上次更新完成于/)).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "海报墙更新" }).click();
   await expect(days).toHaveValue("3");
   await expect(page.getByText(/上次更新完成于/)).toBeVisible();
 });

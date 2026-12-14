@@ -96,7 +96,7 @@ test("加密 RAR 字幕包可输入密码解压，输错后可重输", async ({ 
 
 test("片源偏好对同覆盖范围的发行包生效", async ({ page, request }) => {
   await page.goto("/#/settings");
-  await page.getByRole("button", { name: "片源偏好" }).click();
+  await page.getByRole("button", { name: "片源偏好与洗版" }).click();
   await expect(page.locator("#bd-release-groups option")).toHaveCount(20);
   await expect(page.locator('#bd-release-groups option[value="Moozzi2"]')).toHaveCount(1);
   await page.getByRole("combobox", { name: "优先片源" }).selectOption("remux");

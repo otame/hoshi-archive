@@ -21,11 +21,13 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
 from .catalog.common import CatalogError, read_url
 from .schemas import responses as rs
 from .schemas.base import returns
+from .schemas.errors import SettingsError
+from .settings_ui import settings_metadata, settings_path
 from .sqlite_schema import migrate_schema
 
 log = logging.getLogger(__name__)
@@ -33,6 +35,7 @@ router = APIRouter()
 
 API = "https://api.bgm.tv"
 TOKEN_PAGE = "https://next.bgm.tv/demo/access-token"
+_TOKEN_REQUIRED = f"请先在{settings_path('bangumi_token')}填写 Bangumi 个人令牌"
 # Bangumi asks API clients to name the developer, the app and its homepage.
 USER_AGENT = "otame/hoshi-archive (https://github.com/otame/hoshi-archive)"
 
@@ -100,7 +103,7 @@ def _set_meta(conn, **values):
 def _call(config, method, path, *, params=None, data=None):
     token = str(config.get("bangumi_token") or "").strip()
     if not token:
-        raise BangumiError("请先在设置中填写 Bangumi 个人令牌", 409)
+        raise BangumiError(_TOKEN_REQUIRED, 409)
     url = API + path
     if params:
         url += "?" + urlencode(params)
@@ -116,7 +119,7 @@ def _call(config, method, path, *, params=None, data=None):
     except CatalogError as exc:
         if exc.status == 401:
             raise BangumiError(
-                "Bangumi 令牌无效或已过期，请重新生成后填写", 401
+                f"Bangumi 令牌无效或已过期，请重新生成后在{settings_path('bangumi_token')}填写", 401
             ) from None
         if exc.status == 403:
             raise BangumiError("Bangumi 令牌没有修改收藏的权限", 403) from None
@@ -140,7 +143,7 @@ def test_connection(config):
     try:
         user = me(config)
     except BangumiError as exc:
-        return {"ok": False, "message": str(exc)}
+        return {"ok": False, "message": str(exc), **settings_metadata("bangumi_token")}
     name = user.get("nickname") or user["username"]
     return {"ok": True, "message": f"已连接 Bangumi 账号 {name}（@{user['username']}）"}
 
@@ -645,7 +648,7 @@ def sync_now(request: Request):
     worker = getattr(request.app.state, "bangumi", None)
     config = lib.config()
     if not str(config.get("bangumi_token") or "").strip():
-        raise HTTPException(409, "请先填写 Bangumi 个人令牌")
+        raise SettingsError(_TOKEN_REQUIRED, "bangumi_token", status_code=409)
     if worker is not None and worker.thread is not None:
         worker.request()
         return {**status(lib.folder, config, worker), "syncing": True}

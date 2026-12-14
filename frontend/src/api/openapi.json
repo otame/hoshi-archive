@@ -295,6 +295,57 @@
             ],
             "description": "给用户看的中文说明；部分下载接口在这里给出 code 和 message",
             "title": "Detail"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "主出错字段",
+            "title": "Field"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "相关字段，主字段排在首位",
+            "title": "Fields"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "出错列表项的下标，从 0 开始",
+            "title": "Index"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "设置页的分区和面板"
           }
         },
         "required": [
@@ -2343,6 +2394,46 @@
             "title": "Code",
             "type": "string"
           },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "主出错字段",
+            "title": "Field"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "相关字段，主字段排在首位",
+            "title": "Fields"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "出错列表项的下标，从 0 开始",
+            "title": "Index"
+          },
           "key": {
             "anyOf": [
               {
@@ -2370,6 +2461,17 @@
             ],
             "description": "涉及的下载文件相对路径",
             "title": "Relative"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "设置页的分区和面板"
           }
         },
         "required": [
@@ -3074,6 +3176,16 @@
             ],
             "title": "Message"
           },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "anyOf": [
               {
@@ -3336,7 +3448,7 @@
       },
       "PlexStatus": {
         "additionalProperties": true,
-        "description": "Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。\n\n未连接 Plex（unconfigured）时只有 state 和 message。",
+        "description": "Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。\n\n未连接 Plex（unconfigured）时给出连接设置入口。",
         "properties": {
           "counts": {
             "anyOf": [
@@ -3347,6 +3459,46 @@
                 "type": "null"
               }
             ]
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "主出错字段",
+            "title": "Field"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "相关字段，主字段排在首位",
+            "title": "Fields"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "出错列表项的下标，从 0 开始",
+            "title": "Index"
           },
           "message": {
             "title": "Message",
@@ -3365,6 +3517,17 @@
               }
             ],
             "title": "Sections"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "设置页的分区和面板"
           },
           "state": {
             "enum": [
@@ -3712,10 +3875,50 @@
             "title": "Code",
             "type": "string"
           },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "主出错字段",
+            "title": "Field"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "相关字段，主字段排在首位",
+            "title": "Fields"
+          },
           "id": {
             "description": "问题 ID",
             "title": "Id",
             "type": "string"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "出错列表项的下标，从 0 开始",
+            "title": "Index"
           },
           "key": {
             "anyOf": [
@@ -3744,6 +3947,17 @@
             ],
             "description": "涉及的下载文件相对路径",
             "title": "Relative"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "设置页的分区和面板"
           }
         },
         "required": [
@@ -4980,6 +5194,31 @@
           }
         },
         "title": "SettingsPatch",
+        "type": "object"
+      },
+      "SettingsTarget": {
+        "additionalProperties": true,
+        "properties": {
+          "panel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Panel"
+          },
+          "section": {
+            "title": "Section",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section"
+        ],
+        "title": "SettingsTarget",
         "type": "object"
       },
       "SettingsView": {

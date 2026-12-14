@@ -23,12 +23,12 @@ UA = "HoshiArchive/1.0"
 _LOCK = threading.Lock()
 
 
-def fail(message, code="CLOUD115", status=409):
-    raise TransferError(code, message, status)
+def fail(message, code="CLOUD115", status=409, *, field=None):
+    raise TransferError(code, message, status, field=field)
 
 
 def retry():
-    fail("OpenList 或 115 暂时不可用，请检查连接及请求限制", "CLOUD_RETRY", 502)
+    fail("OpenList 或 115 暂时不可用，请检查连接及请求限制", "CLOUD_RETRY", 502, field="url")
 
 
 def read(root):
@@ -42,7 +42,7 @@ def read(root):
     except FileNotFoundError:
         return {}
     except (ValueError, AttributeError, OSError):
-        fail("无法读取 OpenList 连接配置，请检查状态目录")
+        fail("无法读取 OpenList 连接配置，请检查状态目录", field="url")
 
 
 def _save(root, config):
@@ -63,15 +63,16 @@ def public(config):
 
 
 def _configuration(body, saved):
-    if any(not isinstance(body.get(k, ""), str) for k in ("url", "folder", "token")):
-        fail("请填写 OpenList 地址、目录和令牌")
+    for key in ("url", "folder", "token"):
+        if not isinstance(body.get(key, ""), str):
+            fail("请填写 OpenList 地址、目录和令牌", status=422, field=key)
     url = body.get("url", "").strip()
     folder = body.get("folder", "").strip()
     if folder != "/":
         folder = folder.rstrip("/")
     token = body.get("token", "").strip()
     try:
-        url = base_url(url)
+        url = base_url(url, "url")
         parts = urlsplit(url)
         if (
             parts.port == 0
@@ -81,17 +82,17 @@ def _configuration(body, saved):
         ):
             raise ValueError
     except (ValueError, TransferError):
-        fail("请填写有效的 OpenList 服务地址，不含账号、密码或查询参数")
+        fail("请填写有效的 OpenList 服务地址，不含账号、密码或查询参数", field="url")
     if (
         not folder.startswith("/")
         or re.search(r"[\\\x00-\x1f]", folder)
         or (folder != "/" and any(p in ("", ".", "..") for p in folder[1:].split("/")))
     ):
-        fail("请填写以 / 开头的 OpenList 目录路径")
+        fail("请填写以 / 开头的 OpenList 目录路径", field="folder")
     if not token and saved.get("url") == url:
         token = saved["token"]
     if not re.fullmatch(r"[!-~]+", token):
-        fail("请填写 OpenList 令牌，更换服务地址后需重新输入")
+        fail("请填写 OpenList 令牌，更换服务地址后需重新输入", field="token")
     config = {"url": url, "token": token, "folder": folder}
     if all(saved.get(k) == v for k, v in config.items()):
         return saved
@@ -105,7 +106,7 @@ def configure(root, body, *, save):
     if save:
         with _LOCK:
             if read(root) != previous:
-                fail("OpenList 配置已更新，请刷新后重试")
+                fail("OpenList 配置已更新，请刷新后重试", field="url")
             _save(root, config)
     return public(config)
 
@@ -173,24 +174,24 @@ class Client:
         if code == 200:
             return reply.get("data")
         if code in (401, 403):
-            fail("OpenList 拒绝访问，请核对令牌、目录写入和离线下载权限")
+            fail("OpenList 拒绝访问，请核对令牌、目录写入和离线下载权限", field="token")
         if code == 404 and route == TASK + "info":
             return None
         if code in (429, 502, 503, 504):
             retry()
         # Never relay upstream errors: they can contain private paths, URLs or tokens.
-        fail(f"OpenList 请求失败（{route}），请检查挂载、权限和服务版本")
+        fail(f"OpenList 请求失败（{route}），请检查挂载、权限和服务版本", field="url")
 
     def test(self):
         data = self._call("fs/get", json={"path": self.folder})
         if not data["is_dir"] or data.get("provider") != TOOL:
-            fail(f"请选择 OpenList 中已存在的 {TOOL} 目录")
+            fail(f"请选择 OpenList 中已存在的 {TOOL} 目录", field="folder")
         next(self.entries(self.folder), None)
         tools = self._call(
             "public/offline_download_tools", method="GET", params={"path": self.folder}
         )
         if TOOL not in (tools or []):
-            fail(f"请在 OpenList 离线下载设置中把 115 临时目录设为 {TOOL} 挂载下的目录")
+            fail(f"请在 OpenList 离线下载设置中把 115 临时目录设为 {TOOL} 挂载下的目录", field="folder")
         self._call(TASK + "undone", method="GET")
 
     def prepare(self, job):

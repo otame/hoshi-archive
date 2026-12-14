@@ -129,15 +129,18 @@ def test_settings_endpoint_normalization_and_font_root_validation(tmp_path):
     res2 = settings.validated(with_url, {"qb_url": "http://qb/api/"})
     assert res2["qb_api_key"] == base["qb_api_key"]
     # Moving tv_root onto existing font_root fails even if font_root is not in patch.
-    with pytest.raises(settings.HTTPException) as exc:
+    with pytest.raises(settings.SettingsError) as exc:
         settings.validated(base, {"tv_root": str(fr)})
     assert exc.value.status_code == 422
+    assert exc.value.metadata["field"] == "tv_root"
+    assert "font_root" in exc.value.metadata["fields"]
     # path_mappings[*].local overlapping tv_root is rejected.
-    with pytest.raises(settings.HTTPException) as exc2:
+    with pytest.raises(settings.SettingsError) as exc2:
         settings.validated(
             base, {"path_mappings": [{"remote": "/downloads", "local": str(tv)}]}
         )
     assert exc2.value.status_code == 422
+    assert exc2.value.metadata["index"] == 0
 
 
 def test_directory_probe_create_false_does_not_create_draft(tmp_path):

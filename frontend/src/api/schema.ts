@@ -1497,6 +1497,23 @@ export interface components {
              * @description 给用户看的中文说明；部分下载接口在这里给出 code 和 message
              */
             detail: string | components["schemas"]["CodedDetail"];
+            /**
+             * Field
+             * @description 主出错字段
+             */
+            field?: string | null;
+            /**
+             * Fields
+             * @description 相关字段，主字段排在首位
+             */
+            fields?: string[] | null;
+            /**
+             * Index
+             * @description 出错列表项的下标，从 0 开始
+             */
+            index?: number | null;
+            /** @description 设置页的分区和面板 */
+            settings?: components["schemas"]["SettingsTarget"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -2352,6 +2369,21 @@ export interface components {
             /** Code */
             code: string;
             /**
+             * Field
+             * @description 主出错字段
+             */
+            field?: string | null;
+            /**
+             * Fields
+             * @description 相关字段，主字段排在首位
+             */
+            fields?: string[] | null;
+            /**
+             * Index
+             * @description 出错列表项的下标，从 0 开始
+             */
+            index?: number | null;
+            /**
              * Key
              * @description 涉及的集号
              */
@@ -2363,6 +2395,8 @@ export interface components {
              * @description 涉及的下载文件相对路径
              */
             relative?: string | null;
+            /** @description 设置页的分区和面板 */
+            settings?: components["schemas"]["SettingsTarget"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -2673,6 +2707,7 @@ export interface components {
         PlexImportPlex: {
             /** Message */
             message?: string | null;
+            settings?: components["schemas"]["SettingsTarget"] | null;
             /**
              * State
              * @description Plex 同步状态，ready 时才有清单
@@ -2807,14 +2842,31 @@ export interface components {
          * PlexStatus
          * @description Plex 媒体库的同步状态（GET /api/plex/status，也嵌在海报墙响应里）。
          *
-         *     未连接 Plex（unconfigured）时只有 state 和 message。
+         *     未连接 Plex（unconfigured）时给出连接设置入口。
          */
         PlexStatus: {
             counts?: components["schemas"]["PlexCounts"] | null;
+            /**
+             * Field
+             * @description 主出错字段
+             */
+            field?: string | null;
+            /**
+             * Fields
+             * @description 相关字段，主字段排在首位
+             */
+            fields?: string[] | null;
+            /**
+             * Index
+             * @description 出错列表项的下标，从 0 开始
+             */
+            index?: number | null;
             /** Message */
             message: string;
             /** Sections */
             sections?: components["schemas"]["PlexSection"][] | null;
+            /** @description 设置页的分区和面板 */
+            settings?: components["schemas"]["SettingsTarget"] | null;
             /**
              * State
              * @enum {string}
@@ -2943,10 +2995,25 @@ export interface components {
             /** Code */
             code: string;
             /**
+             * Field
+             * @description 主出错字段
+             */
+            field?: string | null;
+            /**
+             * Fields
+             * @description 相关字段，主字段排在首位
+             */
+            fields?: string[] | null;
+            /**
              * Id
              * @description 问题 ID
              */
             id: string;
+            /**
+             * Index
+             * @description 出错列表项的下标，从 0 开始
+             */
+            index?: number | null;
             /**
              * Key
              * @description 涉及的集号
@@ -2959,6 +3026,8 @@ export interface components {
              * @description 涉及的下载文件相对路径
              */
             relative?: string | null;
+            /** @description 设置页的分区和面板 */
+            settings?: components["schemas"]["SettingsTarget"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -3299,6 +3368,15 @@ export interface components {
             upgrade_groups?: string | null;
             /** Upgrade Web */
             upgrade_web?: ("off" | "any" | "groups") | null;
+        };
+        /** SettingsTarget */
+        SettingsTarget: {
+            /** Panel */
+            panel?: string | null;
+            /** Section */
+            section: string;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * SettingsView

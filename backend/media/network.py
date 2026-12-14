@@ -19,6 +19,7 @@ from bs4 import BeautifulSoup
 from ..bd_structure import titles_of
 from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..settings import proxy_address
+from ..settings_ui import settings_path
 from .core import MediaError, stamp, token
 from .season_subtitles import pack_script, title_matches, title_terms
 from .subtitles import (
@@ -88,15 +89,19 @@ def _read(url, hosts, limit, allowed_types=None):
         except requests.Timeout:
             raise MediaError(
                 "SUBTITLE_TIMEOUT",
-                "字幕站点响应超时，可重试或在设置中为在线字幕启用代理",
+                f"字幕站点响应超时，可重试或在{settings_path('proxy_services')}为在线字幕启用代理",
+                field="proxy_services",
             ) from None
         except requests.exceptions.SSLError:
             raise MediaError(
-                "SUBTITLE_TLS", "字幕站点的 HTTPS 证书校验失败，请检查系统时间与代理"
+                "SUBTITLE_TLS", f"字幕站点的 HTTPS 证书校验失败，请检查系统时间与{settings_path('proxy_url')}",
+                field="proxy_url",
             ) from None
         except requests.ConnectionError:
             raise MediaError(
-                "SUBTITLE_CONNECTION", "无法连接字幕站点，请检查网络与在线字幕代理设置"
+                "SUBTITLE_CONNECTION",
+                f"无法连接字幕站点，请检查网络与{settings_path('proxy_services')}中的在线字幕代理",
+                field="proxy_services",
             ) from None
         except requests.RequestException:
             raise MediaError(
@@ -169,7 +174,7 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
                 raise MediaError("SUBTITLE_REQUEST_PENDING", "已提交请求，结果待核对")
             if row["state"] == "failed" and now < row["updated"]:
                 issue = json.loads(row["result"])
-                raise MediaError(issue["code"], issue["message"])
+                raise MediaError(issue["code"], issue["message"], field=issue.get("field"))
         db.execute(
             "INSERT OR REPLACE INTO requests VALUES(?,?,'pending','{}',?)",
             (ident, key, now),
@@ -773,7 +778,8 @@ def _os_json(
         response = _run(requests.request)
     if response.status_code in (401, 403):
         raise MediaError(
-            "SUBTITLE_AUTH", "OpenSubtitles 授权失效，请检查账号和应用密钥"
+            "SUBTITLE_AUTH", f"OpenSubtitles 授权失效，请在{settings_path('opensubtitles_key')}检查账号和应用密钥",
+            field="opensubtitles_key",
         )
     if response.status_code in (406, 429):
         wait = response.headers.get("Retry-After", "3600")
@@ -893,7 +899,10 @@ OS_TOKEN_SECONDS = 12 * 3600
 def _os_session_info(config, rejected=None):
     """Sign in once and reuse the token and VIP base URL."""
     if not config.get("opensubtitles_username"):
-        raise MediaError("SUBTITLE_AUTH", "下载字幕需要 OpenSubtitles 用户授权")
+        raise MediaError(
+            "SUBTITLE_AUTH", f"下载字幕需要用户授权，请在{settings_path('opensubtitles_username')}填写账号",
+            field="opensubtitles_username",
+        )
     fields = ("opensubtitles_key", "opensubtitles_username", "opensubtitles_password")
     account = token([config.get(f, "") for f in fields])
     with _os_login:
@@ -919,7 +928,10 @@ def _os_session_info(config, rejected=None):
         )
         value = login.get("token")
         if not value:
-            raise MediaError("SUBTITLE_AUTH", "OpenSubtitles 登录失败，请检查账号")
+            raise MediaError(
+                "SUBTITLE_AUTH", f"OpenSubtitles 登录失败，请在{settings_path('opensubtitles_username')}检查账号",
+                field="opensubtitles_username",
+            )
         base_url = _os_base_url(login.get("base_url"))
         _os_tokens[account] = (value, base_url, time.time() + OS_TOKEN_SECONDS)
         return value, base_url
@@ -1084,7 +1096,10 @@ def search_online(data_dir, config, collection, assets, decisions=None):
                 result["items"].extend(part["items"])
                 continue
             if not config.get("opensubtitles_key"):
-                raise MediaError("SUBTITLE_AUTH", "尚未配置 OpenSubtitles 应用密钥")
+                raise MediaError(
+                    "SUBTITLE_AUTH", f"请在{settings_path('opensubtitles_key')}填写 OpenSubtitles 应用密钥",
+                    field="opensubtitles_key",
+                )
             search_id = "search:" + token(
                 [
                     row["source"],

@@ -15,7 +15,8 @@ from .clock import AdjustableClock
 from .db import release_connections
 from .library import Library
 from .schemas.base import ERRORS
-from .schemas.errors import validation_error
+from .schemas.errors import SettingsError, settings_error, validation_error
+from .settings_ui import settings_metadata
 
 
 class FrontendFiles(StaticFiles):
@@ -114,20 +115,21 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
 
     # 请求校验失败（422）：detail 是一句指明字段的中文，不是 FastAPI 默认的英文错误列表。
     app.add_exception_handler(RequestValidationError, validation_error)
+    app.add_exception_handler(SettingsError, settings_error)
 
     @app.exception_handler(catalog.CatalogError)
     async def catalog_error(_, exc):
-        return JSONResponse({"detail": str(exc)}, exc.status)
+        return JSONResponse({"detail": str(exc), **settings_metadata(exc.field)}, exc.status)
 
     @app.exception_handler(transfers.TransferError)
     async def transfer_error(_, exc):
-        return JSONResponse({"detail": exc.message, "code": exc.code}, exc.status)
+        return JSONResponse(
+            {"detail": exc.message, "code": exc.code, **settings_metadata(exc.field)}, exc.status
+        )
 
     @app.exception_handler(media.MediaError)
     async def media_error(_, exc):
-        return JSONResponse(
-            {"detail": getattr(exc, "message", str(exc)), "code": exc.code}, 409
-        )
+        return JSONResponse({"detail": exc.message, "code": exc.code, **exc.metadata}, 409)
 
     # 注册顺序就是匹配顺序：同一方法下路径能重叠的接口（例如 GET /api/collections/scopes
     # 和 GET /api/collections/{cid}）要保持先后不变。

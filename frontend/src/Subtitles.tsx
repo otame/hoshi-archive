@@ -367,6 +367,10 @@ function RemoteEpisodes({
   return (
     <details>
       <summary>OpenSubtitles 已发现的单集字幕</summary>
+      <p className="muted">
+        下载需要 OpenSubtitles 账号，在{" "}
+        <a href="#/settings?section=download&panel=opensubtitles">设置 → 下载与字幕</a> 里填写。
+      </p>
       {rows.map((row: Data) => (
         <div key={row.key}>
           <b>{row.key}</b>

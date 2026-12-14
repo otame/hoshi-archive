@@ -334,7 +334,7 @@ export default function Tracking() {
               <button
                 type="button"
                 className="quiet"
-                onClick={() => go("/settings?section=tracking")}
+                onClick={() => go("/settings?section=tracking&panel=mikan")}
               >
                 追更设置
                 <Icon name="right" size={14} />

@@ -5,6 +5,8 @@ from fastapi import APIRouter, HTTPException, Request
 from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
+from ..schemas.errors import SettingsError
+from ..settings_ui import settings_path
 from . import rules
 
 router = APIRouter()
@@ -50,12 +52,19 @@ def overview(request: Request):
     }
 
 
-@router.post("/upgrade/scan", status_code=202)
-def scan_all(request: Request):
+def _enabled_scanner(request):
     scanner = _scanner(request)
     if not rules.enabled(scanner.config()):
-        raise HTTPException(409, "请先在「设置 → 片源偏好」开启自动洗版")
-    scanner.request()
+        raise SettingsError(
+            f"请先在{settings_path('upgrade_web')}开启自动洗版",
+            "upgrade_web", "upgrade_bd", status_code=409,
+        )
+    return scanner
+
+
+@router.post("/upgrade/scan", status_code=202)
+def scan_all(request: Request):
+    _enabled_scanner(request).request()
     return {"queued": True}
 
 
@@ -75,8 +84,6 @@ def configure(cid: str, request: Request, payload: rq.UpgradeToggle):
     responses={202: {"model": rs.UpgradeWatch, "description": "已安排复查"}},
 )
 def check_now(cid: str, request: Request):
-    scanner = _scanner(request)
-    if not rules.enabled(scanner.config()):
-        raise HTTPException(409, "请先在「设置 → 片源偏好」开启自动洗版")
+    scanner = _enabled_scanner(request)
     scanner.request(cid)
     return scanner.describe(request.app.state.library.collection(cid))

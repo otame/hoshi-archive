@@ -63,7 +63,15 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
     await expect(page.getByText(/上次同步.*1 部作品.*2 集剧集/)).toBeVisible();
 
     const panel = page.getByRole("group", { name: "从 Plex 认领" });
-    await panel.getByRole("button", { name: "查看可以认领的作品" }).click();
+    const view = panel.getByRole("button", { name: "查看可以认领的作品" });
+    // 只有影响认领的字段没保存时才禁用：改 Plex 网页地址不影响，改 Plex 侧追番目录要先保存。
+    await page.getByLabel("Plex 网页地址（可选）").fill("http://nas:32400");
+    await expect(view).toBeEnabled();
+    await page.getByLabel("Plex 侧追番目录（可选）").fill("/media/tracking");
+    await expect(view).toBeDisabled();
+    await expect(panel).toContainText("先保存「Plex 侧追番目录」的更改");
+    await page.getByRole("button", { name: "撤销更改" }).click();
+    await view.click();
     await expect(panel.getByText("已选 1 / 1")).toBeVisible();
     await panel.getByRole("button", { name: "展开" }).click();
     await expect(panel.getByRole("checkbox", { name: "星轨档案 · 第 2 季" })).toBeChecked();

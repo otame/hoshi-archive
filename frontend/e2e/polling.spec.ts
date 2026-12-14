@@ -71,7 +71,7 @@ test("海报墙更新进度在后台停止追问，切回前台立刻续上", as
   });
   const seen = watchRequests(page, "/api/catalog-refresh");
   await page.goto("/#/settings");
-  await page.getByRole("button", { name: "海报墙更新" }).click();
+  await page.getByRole("button", { name: "海报墙与收藏" }).click();
   await expect(page.getByText(/正在更新 2026 年/)).toBeVisible();
   const opened = seen.length;
   await expect.poll(() => seen.length).toBeGreaterThanOrEqual(opened + 2);

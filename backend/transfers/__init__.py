@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 
 from .. import release_seasons
 from ..schemas import requests as rq
+from ..schemas.errors import SettingsError
 from . import cloud_jobs, openlist, search, service, work_search
 from .service import poll_assets, test_connection
 from .store import public_transfer
@@ -21,6 +22,9 @@ def call(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
     except TransferError as exc:
+        # 设置错误与全局处理器一致；其他下载错误沿用旧客户端读取的 detail.code。
+        if exc.field:
+            raise SettingsError(exc.message, exc.field, status_code=exc.status, code=exc.code) from None
         raise HTTPException(
             exc.status, detail={"code": exc.code, "message": exc.message}
         ) from None
@@ -50,11 +54,11 @@ def _openlist_connection(request, payload=None, *, save=False):
     try:
         if payload is None:
             return call(openlist.disconnect, state.data_dir)
-        return call(openlist.configure, state.data_dir, payload.raw(), save=save)
+        return call(openlist.configure, state.data_dir, payload.model_dump(), save=save)
     except OSError:
         raise HTTPException(500, "无法保存 OpenList 连接，请检查状态目录权限") from None
     except (KeyError, TypeError, ValueError, AttributeError):
-        raise HTTPException(502, "OpenList 返回的数据不完整，请核对地址和版本") from None
+        raise SettingsError("OpenList 返回的数据不完整，请核对地址和版本", "url", status_code=502) from None
 
 
 @router.post("/openlist/test")

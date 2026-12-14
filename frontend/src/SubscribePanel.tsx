@@ -667,8 +667,13 @@ export default function SubscribePanel({
                 checked={allowV2Replace}
                 onChange={(e) => setAllowV2Replace(e.target.checked)}
               />
-              允许同组同后缀 v2 洗集（需全局开启）
+              允许自动替换修订集（v2/v3）
             </label>
+            <small className="muted">
+              需要先在{" "}
+              <a href="#/settings?section=tracking&panel=revisions">设置 → 新番追更</a>{" "}
+              打开总开关；只替换同字幕组、同 WEB 档次、同扩展名的修订集。
+            </small>
           </fieldset>
         </div>
       </details>

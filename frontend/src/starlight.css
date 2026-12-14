@@ -545,12 +545,13 @@ progress::-webkit-progress-value {
 .cat-all { --cat: light-dark(#54667d, #b9b6ad); }
 .cat-system, .set-account { --cat: light-dark(#61738b, #a3a09a); }
 .cat-tracking, .set-tracking { --cat: light-dark(#0f8a7c, #4fd0c0); }
-.cat-download, .set-connections { --cat: light-dark(#275fc4, #8fb8ff); }
+.cat-download, .set-download { --cat: light-dark(#275fc4, #8fb8ff); }
+.set-metadata { --cat: light-dark(#2f7ad6, #9cc8ff); }
 .set-proxy { --cat: light-dark(#1c84b8, #6cc7f0); }
 .cat-subtitle, .set-release { --cat: light-dark(#8a48c8, #c79bf5); }
-.cat-library, .set-paths { --cat: light-dark(#19734e, #58cf8c); }
-.set-catalog { --cat: light-dark(#4f4cc9, #a3a2ff); }
-.set-media { --cat: light-dark(#a3680f, #ecc16e); }
+.cat-library, .set-library { --cat: light-dark(#19734e, #58cf8c); }
+.set-bangumi { --cat: light-dark(#4f4cc9, #a3a2ff); }
+.set-plex { --cat: light-dark(#a3680f, #ecc16e); }
 .cat-attention, .needs-attention { --cat: light-dark(#a35200, #f2a64e); }
 
 .activity-badge,

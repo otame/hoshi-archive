@@ -3,9 +3,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from fastapi import HTTPException
-
 from .release_groups import GROUP_NAMES
+from .schemas.errors import SettingsError
 
 SECRET_FIELDS = {
     "tmdb_token",
@@ -366,7 +365,8 @@ def library_naming_examples(config):
     try:
         return preview_naming(config["tv_folder_format"], config["tv_episode_template"])
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        field = "tv_folder_format" if exc.code == "NAMING_FOLDER" else "tv_episode_template"
+        raise SettingsError(exc.message, field) from None
 
 
 def movie_naming_examples(config):
@@ -379,7 +379,8 @@ def movie_naming_examples(config):
             config["movie_folder_format"], config["movie_file_template"]
         )
     except MediaError as exc:
-        raise HTTPException(422, exc.message) from None
+        field = "movie_folder_format" if exc.code == "NAMING_FOLDER" else "movie_file_template"
+        raise SettingsError(exc.message, field) from None
 
 
 def _reject_unknown_fields(config, patch):
@@ -388,28 +389,31 @@ def _reject_unknown_fields(config, patch):
         # The probe executable is chosen by the deployment (FFPROBE_PATH): a web session
         # must not be able to point the application at an arbitrary program.
         if key not in config or key in {"mode", "ffprobe"}:
-            raise HTTPException(422, "未知或只读设置字段")
+            raise SettingsError("未知或只读设置字段", key, unknown=True)
 
 
-def _check_choices_and_types(value):
+def _check_choices_and_types(value, patch):
     """元数据源和标题 Logo 语言是否可选，文本字段是否为文本、开关字段是否为布尔值。"""
     if value["default_provider"] not in ("tmdb", "tvdb"):
-        raise HTTPException(422, "元数据源无效")
+        raise SettingsError("元数据源无效", "default_provider")
     if value["title_logo"] not in ("zh", "ja", "en", "off"):
-        raise HTTPException(422, "标题 Logo 语言无效")
+        raise SettingsError("标题 Logo 语言无效", "title_logo")
     for key, item in value.items():
+        # 旧版保存的 Plex 侧路径可能不符合现行规则，无关修改不应被它拦下。
+        if key == "plex_tracking_root" and key not in patch:
+            continue
         if key not in NON_STRING_FIELDS and not isinstance(item, str):
-            raise HTTPException(422, f"{key} 需要文本")
+            raise SettingsError(f"{key} 需要文本", key)
     for key in BOOL_FIELDS:
         if not isinstance(value[key], bool):
-            raise HTTPException(422, f"{key} 需要布尔开关")
+            raise SettingsError(f"{key} 需要布尔开关", key)
 
 
 def _mikan_base_url(raw):
     """去掉首尾空白和末尾斜杠，只允许官方 HTTPS 域名。"""
     url = raw.strip().rstrip("/")
     if url not in MIKAN_ALLOWED_BASES:
-        raise HTTPException(422, "Mikan 镜像地址仅允许官方 HTTPS 域名（mikanani.me / mikanime.tv）")
+        raise SettingsError("Mikan 镜像地址仅允许官方 HTTPS 域名（mikanani.me / mikanime.tv）", "mikan_base_url")
     return url
 
 
@@ -419,28 +423,27 @@ def _check_global_exclude(pattern):
         try:
             validate_safe_regex(pattern, max_len=500)
         except ValueError as exc:
-            raise HTTPException(422, f"全局排除正则无效：{exc}") from None
+            raise SettingsError(f"全局排除正则无效：{exc}", "rss_global_exclude") from None
 
 
 def _rss_default_category(raw):
     """去掉首尾空白后的追番默认分类，限长且不能含控制字符。"""
     category = raw.strip()
     if len(category) > 64 or any(ord(ch) < 32 or ord(ch) == 127 for ch in category):
-        raise HTTPException(422, "追番默认分类长度不能超过 64 字符且不能含控制字符")
+        raise SettingsError("追番默认分类长度不能超过 64 字符且不能含控制字符", "rss_default_category")
     return category
 
 
 def _proxy_services(mode, services):
     """校验代理模式和走代理的服务，返回去重后的服务列表。"""
-    if (
-        mode not in {"inherit", "custom", "off"}
-        or not isinstance(services, list)
-        or not all(
-            isinstance(service, str) and service in PROXY_SERVICES
-            for service in services
-        )
-    ):
-        raise HTTPException(422, "请选择有效的代理模式和服务")
+    message = "请选择有效的代理模式和服务"
+    if mode not in {"inherit", "custom", "off"}:
+        raise SettingsError(message, "proxy_mode")
+    if not isinstance(services, list):
+        raise SettingsError(message, "proxy_services")
+    for index, service in enumerate(services):
+        if not isinstance(service, str) or service not in PROXY_SERVICES:
+            raise SettingsError(message, "proxy_services", index=index)
     return list(dict.fromkeys(services))
 
 
@@ -448,45 +451,46 @@ def _check_proxy_url(mode, address):
     """填了代理地址或选了自定义代理时，地址须是只含主机、端口和认证信息的 HTTP(S) 地址。"""
     if address or mode == "custom":
         if not display_address(address) or any(ch.isspace() for ch in address):
-            raise HTTPException(422, "请输入完整的 HTTP 或 HTTPS 代理地址")
+            related = ("proxy_mode",) if not address else ()
+            raise SettingsError("请输入完整的 HTTP 或 HTTPS 代理地址", "proxy_url", *related)
         endpoint = urlsplit(address)
         if endpoint.query or endpoint.fragment or endpoint.path not in {"", "/"}:
-            raise HTTPException(
-                422, "代理地址可包含端口和认证信息，请移除路径、查询和片段"
-            )
+            raise SettingsError("代理地址可包含端口和认证信息，请移除路径、查询和片段", "proxy_url")
 
 
 def _qb_api_key(raw):
     """去掉首尾空白后的 qBittorrent API Key，须是 WebUI 生成的格式。"""
     key = raw.strip()
     if not re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key):
-        raise HTTPException(422, "请输入 qBittorrent WebUI 生成的 32 位 API Key")
+        raise SettingsError("请输入 qBittorrent WebUI 生成的 32 位 API Key", "qb_api_key")
     return key
 
 
 def _check_release_preferences(release_type, resolution):
     """片源类型和分辨率偏好须在可选范围内。"""
-    if release_type not in {"bdrip", "remux"} or resolution not in {
-        "",
-        "2160p",
-        "1080p",
-        "720p",
-        "480p",
-    }:
-        raise HTTPException(422, "片源类型或分辨率偏好无效")
+    message = "片源类型或分辨率偏好无效"
+    if release_type not in {"bdrip", "remux"}:
+        raise SettingsError(message, "release_type")
+    if resolution not in {"", "2160p", "1080p", "720p", "480p"}:
+        raise SettingsError(message, "release_resolution")
 
 
 def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups):
     """校验自动洗版方式和指定压制组，返回规范化后的压制组文本。"""
     if upgrade_web not in UPGRADE_WEB_MODES:
-        raise HTTPException(422, "WEB 洗版方式无效")
+        raise SettingsError("WEB 洗版方式无效", "upgrade_web")
     from .upgrade.rules import parse_groups
 
     wanted_groups = parse_groups(raw_groups)
     if len(wanted_groups) > 20 or any(len(name) > 64 for name in wanted_groups):
-        raise HTTPException(422, "指定压制组最多 20 个，每个组名不超过 64 字")
+        raise SettingsError("指定压制组最多 20 个，每个组名不超过 64 字", "upgrade_groups")
     if not wanted_groups and (upgrade_web == "groups" or upgrade_bd):
-        raise HTTPException(422, "请先填写洗版要换成的指定压制组")
+        related = []
+        if upgrade_web == "groups":
+            related.append("upgrade_web")
+        if upgrade_bd:
+            related.append("upgrade_bd")
+        raise SettingsError("请先填写洗版要换成的指定压制组", "upgrade_groups", *related)
     return ", ".join(wanted_groups)
 
 
@@ -495,12 +499,10 @@ def _check_service_url(name, address):
     if not address:
         return
     if not display_address(address) or any(c.isspace() for c in address):
-        raise HTTPException(422, f"{name} 需要完整的 HTTP(S) 地址")
+        raise SettingsError(f"{name} 需要完整的 HTTP(S) 地址", name)
     url = urlsplit(address)
     if url.username or url.password or url.query or url.fragment:
-        raise HTTPException(
-            422, f"{name} 需要独立的 HTTP(S) 地址，凭据填写在对应字段"
-        )
+        raise SettingsError(f"{name} 需要独立的 HTTP(S) 地址，凭据填写在对应字段", name)
 
 
 def _credentials_to_clear(config, patch, value):
@@ -532,7 +534,7 @@ def _bangumi_token(raw):
     """去掉首尾空白后的 Bangumi 个人令牌，限长 256 且只能含可见 ASCII 字符。"""
     token = raw.strip()
     if len(token) > 256 or any(not 33 <= ord(ch) <= 126 for ch in token):
-        raise HTTPException(422, "Bangumi 个人令牌格式无效")
+        raise SettingsError("Bangumi 个人令牌格式无效", "bangumi_token")
     return token
 
 
@@ -540,23 +542,23 @@ def _plex_token(raw):
     """去掉首尾空白后的 Plex 访问令牌，只能含可见 ASCII 字符。"""
     token = raw.strip()
     if any(not 33 <= ord(ch) <= 126 for ch in token):
-        raise HTTPException(422, "Plex 访问令牌格式无效")
+        raise SettingsError("Plex 访问令牌格式无效", "plex_token")
     return token
 
 
 def _plex_section_tiers(raw_section_tiers):
     """校验 Plex 媒体库片源规则，只保留明确指定为 bd / web 的媒体库。"""
     if not isinstance(raw_section_tiers, dict):
-        raise HTTPException(422, "Plex 媒体库片源规则需要是键值对映射")
+        raise SettingsError("Plex 媒体库片源规则需要是键值对映射", "plex_section_tiers")
     clean_section_tiers = {}
     for sec_key, sec_tier in raw_section_tiers.items():
         if not isinstance(sec_key, str) or not sec_key.strip().isdecimal():
-            raise HTTPException(422, "Plex 媒体库标识无效")
+            raise SettingsError("Plex 媒体库标识无效", "plex_section_tiers")
         if not isinstance(sec_tier, str):
-            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+            raise SettingsError("Plex 媒体库片源仅支持 auto、bd 或 web", "plex_section_tiers")
         normalized_tier = sec_tier.strip().lower()
         if normalized_tier not in {"auto", "bd", "web"}:
-            raise HTTPException(422, "Plex 媒体库片源仅支持 auto、bd 或 web")
+            raise SettingsError("Plex 媒体库片源仅支持 auto、bd 或 web", "plex_section_tiers")
         if normalized_tier in {"bd", "web"}:
             clean_section_tiers[sec_key.strip()] = normalized_tier
     return clean_section_tiers
@@ -567,7 +569,7 @@ def _plex_tracking_root(raw):
     ptr = raw.strip()
     if ptr:
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in ptr):
-            raise HTTPException(422, "Plex 侧追番目录不能包含控制字符")
+            raise SettingsError("Plex 侧追番目录不能包含控制字符", "plex_tracking_root")
         is_posix_abs = (
             ptr.startswith("/")
             and not ptr.startswith("//")
@@ -581,79 +583,96 @@ def _plex_tracking_root(raw):
             re.match(r"^(?:\\\\|//)[^/\\]+[/\\][^/\\]+", ptr)
         )
         if not (is_posix_abs or is_win_abs or is_unc_abs):
-            raise HTTPException(422, "Plex 侧追番目录须为具体的绝对目录")
+            raise SettingsError("Plex 侧追番目录须为具体的绝对目录", "plex_tracking_root")
     return ptr
 
 
-def _absolute_dir(raw, message):
-    """解析成绝对目录；相对路径或根目录都用同一句 message 报错。"""
+def _absolute_dir(raw, field, message, *, index=None):
+    """相对路径、无法解析的路径和根目录均不接受。"""
     raw_path = Path(raw)
-    if not raw_path.is_absolute():
-        raise HTTPException(422, message)
-    path = raw_path.resolve()
+    # Windows 上单独的 / 没有盘符，解析后也是根目录，应提示不能选根目录。
+    if not raw_path.is_absolute() and raw_path != Path("/"):
+        raise SettingsError(message, field, index=index)
+    try:
+        path = raw_path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        raise SettingsError(message, field, index=index) from None
     if path == Path(path.anchor):
-        raise HTTPException(422, message)
+        if field == "path_mappings":
+            message = "目录映射的本地路径不能为根目录"
+        raise SettingsError(message, field, index=index)
     return path
 
 
-def _overlaps(path, others):
-    """path 与 others 中任一目录互相包含（含相同）。"""
-    return any(path.is_relative_to(other) or other.is_relative_to(path) for other in others)
+def _overlaps(path, other):
+    return path.is_relative_to(other) or other.is_relative_to(path)
 
 
-def _library_roots(value):
+def _check_independent(field, path, others, patch, message, *, fields=None):
+    """优先定位到本次修改的冲突目录，其余参与校验的目录也列入 fields。"""
+    for name, other in others.items():
+        if other is not None and _overlaps(path, other):
+            primary = name if name in patch and field not in patch else field
+            related = fields or (field, *others)
+            raise SettingsError(message, primary, *(key for key in related if key != primary))
+
+
+def _library_roots(value, patch):
     """下载、剧集、电影三个目录，须为具体的绝对目录且彼此不包含。"""
-    roots = [
-        _absolute_dir(value[name], "下载与媒体库目录须为具体的绝对目录")
+    roots = {
+        name: _absolute_dir(value[name], name, "下载与媒体库目录须为具体的绝对目录")
         for name in ("download_root", "tv_root", "movie_root")
-    ]
-    for index, path in enumerate(roots):
-        if _overlaps(path, roots[index + 1 :]):
-            raise HTTPException(422, "剧集、电影、下载目录需彼此独立")
+    }
+    remaining = roots.copy()
+    for name, path in roots.items():
+        remaining.pop(name)
+        _check_independent(name, path, remaining, patch, "剧集、电影、下载目录需彼此独立", fields=roots)
     return roots
 
 
-def _tracking_dir(tracking_root, roots):
+def _tracking_dir(tracking_root, roots, patch):
     """追番目录，留空时为 None；须独立于三个目录，但可以就是剧集库目录。"""
     if not tracking_root:
         return None
-    tracking = _absolute_dir(tracking_root, "追番目录须为具体的绝对目录")
-    # Pointing it at the Plex TV library itself simply means "no separate folder".
-    if tracking != roots[1] and _overlaps(tracking, roots):
-        raise HTTPException(
-            422, "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同"
+    tracking = _absolute_dir(tracking_root, "tracking_root", "追番目录须为具体的绝对目录")
+    if tracking != roots["tv_root"]:
+        _check_independent(
+            "tracking_root", tracking, roots, patch,
+            "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同",
         )
     return tracking
 
 
-def _font_dir(font_root, roots, tracking):
+def _font_dir(font_root, library_dirs, download_root, patch):
     """字体目录，须独立于剧集库、电影库、追番目录和下载目录。"""
-    fonts = _absolute_dir(font_root, "字体目录须为具体的绝对目录")
-    if _overlaps(fonts, [*roots[1:], *([tracking] if tracking else [])]):
-        raise HTTPException(422, "字体目录需独立于剧集库、电影库和追番目录")
-    if _overlaps(fonts, [roots[0]]):
-        raise HTTPException(422, "字体目录不能与下载目录互相包含")
+    fonts = _absolute_dir(font_root, "font_root", "字体目录须为具体的绝对目录")
+    _check_independent(
+        "font_root", fonts, library_dirs, patch, "字体目录需独立于剧集库、电影库和追番目录"
+    )
+    _check_independent(
+        "font_root", fonts, {"download_root": download_root}, patch, "字体目录不能与下载目录互相包含"
+    )
     return fonts
 
 
 def _check_path_mappings(mappings, library_dirs):
     """目录映射的本地路径须为绝对目录，且不能是根目录或与媒体库、字体目录重叠。"""
+    message = "目录映射需要 remote 和本地绝对目录 local"
     if not isinstance(mappings, list):
-        raise HTTPException(422, "目录映射需要 remote 和本地绝对目录 local")
-    for m in mappings:
+        raise SettingsError(message, "path_mappings")
+    for index, m in enumerate(mappings):
         if (
             not isinstance(m, dict)
             or not isinstance(m.get("remote"), str)
             or not m["remote"]
             or not isinstance(m.get("local"), str)
-            or not Path(m["local"]).is_absolute()
         ):
-            raise HTTPException(422, "目录映射需要 remote 和本地绝对目录 local")
-        local = Path(m["local"]).resolve()
-        if local == Path(local.anchor):
-            raise HTTPException(422, "目录映射的本地路径不能为根目录")
-        if _overlaps(local, library_dirs):
-            raise HTTPException(422, "目录映射的本地路径不能与媒体库或字体目录重叠")
+            raise SettingsError(message, "path_mappings", index=index)
+        local = _absolute_dir(m["local"], "path_mappings", message, index=index)
+        if any(_overlaps(local, path) for path in library_dirs if path is not None):
+            raise SettingsError(
+                "目录映射的本地路径不能与媒体库或字体目录重叠", "path_mappings", index=index
+            )
 
 
 def validated(config, patch):
@@ -663,7 +682,7 @@ def validated(config, patch):
     """
     _reject_unknown_fields(config, patch)
     value = {**config, **patch}
-    _check_choices_and_types(value)
+    _check_choices_and_types(value, patch)
     value["mikan_base_url"] = _mikan_base_url(value["mikan_base_url"])
     _check_global_exclude(value["rss_global_exclude"])
     value["rss_default_category"] = _rss_default_category(value["rss_default_category"])
@@ -691,17 +710,19 @@ def validated(config, patch):
     if "plex_token" in patch:
         value["plex_token"] = _plex_token(value["plex_token"])
     value["plex_section_tiers"] = _plex_section_tiers(value["plex_section_tiers"])
-    value["plex_tracking_root"] = _plex_tracking_root(value["plex_tracking_root"])
-    roots = _library_roots(value)
+    if "plex_tracking_root" in patch:
+        value["plex_tracking_root"] = _plex_tracking_root(value["plex_tracking_root"])
+    roots = _library_roots(value, patch)
     value["tracking_root"] = value["tracking_root"].strip()
-    tracking = _tracking_dir(value["tracking_root"], roots)
-    fonts = None
+    tracking = _tracking_dir(value["tracking_root"], roots, patch)
+    library_dirs = {
+        "tv_root": roots["tv_root"],
+        "movie_root": roots["movie_root"],
+        "tracking_root": tracking,
+    }
     if "font_root" in patch or value.get("font_root"):
-        fonts = _font_dir(value["font_root"], roots, tracking)
-    library_dirs = [
-        *roots[1:],
-        *([tracking] if tracking is not None else []),
-        *([fonts] if fonts is not None else []),
-    ]
-    _check_path_mappings(value["path_mappings"], library_dirs)
+        library_dirs["font_root"] = _font_dir(
+            value["font_root"], library_dirs, roots["download_root"], patch
+        )
+    _check_path_mappings(value["path_mappings"], library_dirs.values())
     return value

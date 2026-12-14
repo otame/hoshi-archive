@@ -254,4 +254,7 @@ def test_existing_season_collection_keeps_its_folder(tmp_path):
     # Without a separate folder the directory test explains where tracked shows go.
     client.put("/api/settings", json={"tracking_root": ""})
     probe = client.post("/api/settings/test", json={"service": "tracking_root", "draft": {}})
-    assert probe.json() == {"ok": True, "message": "未单独设置，追番将入库到 Plex 剧集库目录"}
+    assert probe.json() == {
+        "ok": True,
+        "message": "未单独设置追番目录，将使用「设置 → 目录与入库」中的剧集库目录",
+    }

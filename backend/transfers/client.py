@@ -4,21 +4,24 @@ import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlencode
 
+from ..settings_ui import settings_path
 from .torrents import TransferError
 from .transport import Http, base_url, json_data
 
 
 class QBittorrent:
     def __init__(self, config):
-        self.base = base_url(config.get("qb_url")) + "/api/v2/"
-        self.http = Http(direct=True, rate_limit=False)
+        self.base = base_url(config.get("qb_url"), "qb_url") + "/api/v2/"
+        self.http = Http(direct=True, rate_limit=False, field="qb_url")
         self.headers = {"Referer": self.base.removesuffix("api/v2/")}
         username, password = config.get("qb_username"), config.get("qb_password")
         key = (config.get("qb_api_key") or "").strip()
         if key:
             if not re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key):
                 raise TransferError(
-                    "INVALID_KEY", "请输入 WebUI 生成的 qbt_ 开头的 32 位 API Key", 422
+                    "INVALID_KEY",
+                    f"请在{settings_path('qb_api_key')}输入 WebUI 生成的 qbt_ 开头的 32 位 API Key",
+                    422, field="qb_api_key",
                 )
             self.headers["Authorization"] = "Bearer " + key
         elif username or password:
@@ -30,14 +33,18 @@ class QBittorrent:
                 self.headers,
             )
             if raw.strip().lower() == b"fails.":
-                raise TransferError("AUTH_REQUIRED", "qBittorrent 账号或密码无效", 502)
+                raise TransferError(
+                    "AUTH_REQUIRED", f"qBittorrent 账号或密码无效，请检查{settings_path('qb_username')}",
+                    502, field="qb_username",
+                )
             if raw.strip() != b"Ok.":
                 # Recent 5.x releases report login via HTTP status. Verify that the
                 # resulting session can read the version before accepting it.
                 self.version()
         elif "qb_api_key" in config:
             raise TransferError(
-                "CONFIG_REQUIRED", "请填写 qBittorrent WebUI 的 API Key", 409
+                "CONFIG_REQUIRED", f"请在{settings_path('qb_api_key')}填写 qBittorrent WebUI 的 API Key",
+                409, field="qb_api_key",
             )
 
     def version(self):
@@ -222,7 +229,10 @@ def map_path(remote, config, *, lexical=False):
             continue
         matches.append((len(prefix.parts), prefix, dest))
     if not matches:
-        raise TransferError("PATH_UNMAPPED", f"没有配置下载器路径 {remote} 的本地映射")
+        raise TransferError(
+            "PATH_UNMAPPED", f"请在{settings_path('path_mappings')}配置下载器路径 {remote} 的本地映射",
+            field="path_mappings",
+        )
     _, prefix, dest = max(matches, key=lambda m: m[0])
     dest = dest.resolve()
     local = dest.joinpath(*path.relative_to(prefix).parts)

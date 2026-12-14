@@ -4,6 +4,7 @@ import os
 import time
 from pathlib import Path, PurePosixPath
 
+from ..settings_ui import settings_path
 from . import controls
 from .client import QBittorrent, map_path, pure_path
 from .cloud_jobs import local_path, stamp, update
@@ -208,7 +209,7 @@ def finish(root, cfg, row, job):
     from .service import client_key
 
     if row["client"] != client_key(cfg):
-        fail("请先恢复原 qB 连接")
+        fail(f"请先在{settings_path('qb_url')}恢复原 qB 连接", field="qb_url")
     qb = QBittorrent(cfg)
     task, _ = _remote(qb, row)
     tid, h = row["id"], task["hash"]

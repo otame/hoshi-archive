@@ -345,6 +345,9 @@ export default function Releases({
                   <b>{sourceNames[s.source]}</b>
                   <span>
                     {s.message}
+                    {s.status === "config_required" && s.source === "u2" && (
+                      <a href="#/settings?section=download&panel=prowlarr"> 前往设置</a>
+                    )}
                     {s.queries?.length > 0 && (
                       <small>搜索词　{s.queries.join(" / ")}</small>
                     )}
