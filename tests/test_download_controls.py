@@ -1,9 +1,12 @@
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.media import ledger
+from backend.media.subtitles import database as operations_db
 from backend.transfers import controls, service
 from backend.transfers.torrents import TransferError
 
@@ -32,9 +35,9 @@ class DownloadClient:
             )
         )
 
-    def control(self, cmd, ident):
+    def control(self, cmd, ident, delete_files=False):
         row = next(x for x in self.rows if x["hash"] == ident)
-        self.calls.append((cmd, ident))
+        self.calls.append((cmd, ident, "files") if delete_files else (cmd, ident))
         if cmd == "delete":
             self.rows.remove(row)
         else:
@@ -201,3 +204,88 @@ def test_deleting_unsubmitted_download_needs_no_downloader(tmp_path):
         assert api.post(url + "/resume").json()["state"] == "active"
         assert api.delete(url).json()["state"] == "deleted"
         assert not api.get("/api/collections").json()["items"]
+
+
+def _transfers(api, cid):
+    return api.get(f"/api/collections/{cid}/transfers").json()["items"]
+
+
+def test_removing_a_wrong_download_deletes_its_task_and_files(setup):
+    api, lib, qb, make = setup
+    cid = make(1)
+    [transfer] = _transfers(api, cid)
+    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert gone.status_code == 200, gone.text
+    assert gone.json()["message"] == "已删除 qB 里的任务和下载的文件"
+    assert qb.calls == [("delete", HASH, "files")] and not qb.rows
+    assert _transfers(api, cid) == []
+    assert api.get(f"/api/collections/{cid}").json()["state"] == "active"
+    logged = lib.store.one(
+        "SELECT detail FROM audit WHERE collection_id=? AND action='transfer_removed'", (cid,)
+    )
+    assert logged and logged["detail"].startswith("Season One：")
+    again = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert again.status_code == 404
+
+
+def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
+    api, lib, qb, make = setup
+    a, b = make(1), make(2)
+    [transfer] = _transfers(api, a)
+    first = api.delete(f"/api/collections/{a}/transfers/{transfer['id']}")
+    assert "其他片单还在用" in first.json()["message"]
+    assert not qb.calls and len(qb.rows) == 1
+    assert _transfers(api, a) == [] and [t["id"] for t in _transfers(api, b)] == [transfer["id"]]
+    last = api.delete(f"/api/collections/{b}/transfers/{transfer['id']}")
+    assert last.status_code == 200 and qb.calls == [("delete", HASH, "files")]
+
+
+def test_removal_leaves_tasks_star_track_did_not_add(setup):
+    api, lib, qb, make = setup
+    cid = make(1)
+    qb.rows[0]["tags"] = ""
+    [transfer] = _transfers(api, cid)
+    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert "不是星轨添加的" in gone.json()["message"]
+    assert not qb.calls and len(qb.rows) == 1 and _transfers(api, cid) == []
+
+
+def test_a_download_already_gone_from_qb_can_still_be_removed(setup):
+    api, lib, qb, make = setup
+    cid = make(1)
+    qb.rows.clear()
+    service.poll_assets(lib.folder, lib.config(), lib.collection(cid))
+    [transfer] = _transfers(api, cid)
+    assert transfer["status"] == "uncertain"
+    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert gone.json()["message"] == "qB 里已经没有这个任务" and not qb.calls
+    assert _transfers(api, cid) == []
+
+
+def test_a_download_with_files_in_the_library_is_not_removed(setup):
+    api, lib, qb, make = setup
+    cid = make(1)
+    [transfer] = _transfers(api, cid)
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(
+            db, cid, "S01E01", source="/dl/e1.mkv", dest="/tv/e1.mkv",
+            tier="bdrip", transfer_id=transfer["id"],
+        )
+    kept = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert kept.status_code == 409 and "已经有文件入库" in kept.json()["detail"]["message"]
+    assert not qb.calls and len(qb.rows) == 1 and len(_transfers(api, cid)) == 1
+
+
+def test_a_download_qb_has_not_listed_yet_waits(setup):
+    api, lib, qb, make = setup
+    cid = make(1)
+    qb.rows.clear()
+    [transfer] = _transfers(api, cid)
+    with controls.db(lib.folder, "live") as con:
+        con.execute(
+            "UPDATE transfers SET status='submitting', submitted=? WHERE id=?",
+            (time.time(), transfer["id"]),
+        )
+    wait = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert wait.status_code == 409 and wait.json()["detail"]["code"] == "SUBMIT_PENDING"
+    assert len(_transfers(api, cid)) == 1

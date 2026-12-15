@@ -78,6 +78,44 @@ const stateTones: Record<string, Tone | "muted"> = {
   pack_incomplete: "warn",
   rejected: "error",
 };
+// 115 正在把文件交回 qB 的这几步不能打断。
+const cloudLocked = ["installing", "checking", "restoring"];
+
+/** 移除下错的下载：删掉 qB 里的任务和已经下载的文件，片单里不再列出它。 */
+function RemoveTransfer({
+  path,
+  disabled,
+  onRemoved,
+}: {
+  path: string;
+  disabled: boolean;
+  onRemoved: (message: string) => void;
+}) {
+  const action = useAction();
+  return (
+    <details>
+      <summary>移除这个下载</summary>
+      <p className="muted">
+        从 qB 删除这个任务和已经下载的文件，片单里不再列出它。删掉的文件不能恢复；片库里已有的文件不受影响。
+      </p>
+      <Notice tone="error">{action.message}</Notice>
+      <button
+        type="button"
+        className="danger"
+        disabled={disabled || action.busy}
+        onClick={() =>
+          action.run(async () => {
+            const done = await api(path, "DELETE");
+            onRemoved(done.message);
+          })
+        }
+      >
+        删除任务和已下载的文件
+      </button>
+    </details>
+  );
+}
+
 // 只覆盖这一季其中一段的包：元数据站并进同一季的续作（发行包叫它第几季），或分割放送的后半。
 function partLabel(part: { first: number; last: number; label?: number | null }) {
   const range = `第 ${part.first}–${part.last} 集`;
@@ -130,6 +168,8 @@ export default function Releases({
   const pollFailures = useRef(0);
   const [bind, setBind] = useState<Record<string, string>>({});
   const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
+  // 刚移除的下载：片单报告要等后台重新整理才不再列出它，先在这里藏起来。
+  const [removed, setRemoved] = useState<string[]>([]);
   const action = useAction();
   const disabled =
     collection.cancelled ||
@@ -154,6 +194,7 @@ export default function Releases({
     setReceipt("");
     setQuery("");
     setLocalTransfers([]);
+    setRemoved([]);
     setRefreshError("");
     pollFailures.current = 0;
     let active = true;
@@ -268,6 +309,18 @@ export default function Releases({
     if (fresh.cloud || known?.cloud)
       transfers.set(fresh.id, { ...known, ...fresh, status, cloud: fresh.cloud });
   }
+  for (const id of removed) transfers.delete(id);
+  // 已经有文件入库的下载不给移除：入库后的源文件由清理流程处理。
+  const published = new Set(
+    (collection.report?.rows || [])
+      .filter((r: Data) => r.published && r.transfer_id)
+      .map((r: Data) => r.transfer_id),
+  );
+  const removable = (t: Data) =>
+    !selection &&
+    !["retiring", "retired"].includes(t.status) &&
+    !published.has(t.id) &&
+    !cloudLocked.includes(t.cloud?.phase);
   const detail = chosen?.origins.find((o: Data) => o.id === origin)?.detail_url;
 
   return (
@@ -674,6 +727,17 @@ export default function Releases({
                     )}
                   </div>
                 </details>
+              )}
+              {removable(t) && (
+                <RemoveTransfer
+                  path={prefix + "/transfers/" + t.id}
+                  disabled={!!disabled}
+                  onRemoved={(message) => {
+                    setRemoved((ids) => [...ids, t.id]);
+                    setReceipt("已移除下载 · " + t.title + "：" + message);
+                    onChange?.();
+                  }}
+                />
               )}
             </div>
           ))}
