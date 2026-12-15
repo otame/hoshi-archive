@@ -619,6 +619,10 @@ def episode_evidence(
                 scopes.append({sequel})
     if season is not None:
         scopes.append({season})
+    if season == 0:
+        # A season's pack names its specials "S00E15": the pack's "S01" says which
+        # season the pack is for, not which season these files belong to.
+        scopes = [{0}]
     if scopes:
         common = set.intersection(*scopes)
         if len(common) != 1:

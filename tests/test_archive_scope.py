@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from test_bd_structure import YABAI_RELEASE, yabai_order, yabai_pack
+from test_bd_structure import YABAI_RELEASE, order, yabai_order, yabai_pack
 from test_manifest_coverage import KEYS, REF, FakeDownloader, torrent
 from test_media import MOVIE, SRT
 from test_pack_review import pack
@@ -118,6 +118,52 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     assert sorted(v.name for v in extras) == sorted(expected)
     assert all(video.with_suffix(".zh.srt").is_file() for video in extras)
     assert not list((tmp_path / "TV").rglob("Subtitles/*.srt"))
+
+
+def test_specials_named_s00_in_a_season_pack_are_not_held_for_review(tmp_path):
+    # As in [7³ACG] Sousou no Frieren S01 | 29-38+SPx11: the specials sit beside the
+    # episodes in the season's folder, named S00E15 and so on.
+    release = "[Group] Demon Lord 2099 S01 | 13-14+SPx2 BDrip 1080p"
+    folder = "[BDrip] Demon Lord 2099 S01 [Group]"
+    names = {
+        f"S0{season}E{n}": f"{folder}/Demon Lord 2099 2024 S0{season}E{n}-[1080p][BDRIP].mkv"
+        for season, n in ((1, 13), (1, 14), (0, 15), (0, 16))
+    }
+    c = order(episodes=range(13, 15))
+    c["id"] = "dl2099"
+    c["work"].update(provider="tmdb", source_id="900003", year=2024)
+    assert source_keys(names["S00E15"], c, release=release) == (["S00E15"], "explicit")
+    assert source_keys(names["S01E13"], c, release=release) == (["S01E13"], "explicit")
+    # Only a special leaves the pack's season; another season's number still conflicts.
+    other = names["S01E13"].replace("S01E13", "S02E01")
+    assert source_keys(other, c, release=release) == ([], "MAPPING_CONFLICT")
+
+    downloads = tmp_path / "downloads"
+    config = {"mode": "demo", "download_root": str(downloads), "tv_root": str(tmp_path / "TV")}
+    assets = []
+    for relative in names.values():
+        path = downloads / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for file, data in ((path, MOVIE.read_bytes()), (path.with_suffix(".chs.srt"), SRT)):
+            file.write_bytes(data)
+            assets.append(
+                {
+                    "relative": file.relative_to(downloads).as_posix(),
+                    "path": str(file),
+                    "transfer_id": "pack",
+                    "release": release,
+                }
+            )
+    plan = build_plan(tmp_path, config, c, assets)
+    assert not plan["issues"], plan["issues"]
+    assert not apply_plan(tmp_path, config, c, plan)["issues"]
+    done = build_plan(tmp_path, config, c, assets)
+    assert not done["issues"] and done["progress"]["published"] == 2
+    assert sorted(v.parent.name for v in (tmp_path / "TV").rglob("*.mkv")) == ["S01", "S01"]
+    # The specials are offered for the collection instead.
+    manifests = {"pack_manifests": {("pack", release): list(names.values())}}
+    found = archive_scope.discover({**c, "decisions": {}}, manifests)
+    assert [(f["season"], f["keys"]) for f in found] == [(0, ["S00E15"]), (0, ["S00E16"])]
 
 
 def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
