@@ -9,7 +9,11 @@
   标题必须写明集号：「[S1 Fin]」在发行组那里说的是前半段，重新发布也还是那些集。
   发行组把这一段叫作第二季时（见 ``release_seasons.parts``），写「S2」「第二季」的包
   正好就是这一段，可以用。
+- 片单的集分两段播出（中间隔了几个月，见 ``release_seasons.parts``）时，标题必须写明
+  集号：只写「S01」「[Fin]」的包常常只有前一段。
 - 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
+- 电影的别名里常有不带副标题的系列名（「ACCA13区監察課」之于「ACCA13区監察課 Regards」），
+  只写系列名的是 TV 版的包，不算这部电影的名字。
 - 标题写的集数比这一季多的不要；只有 OVA / SP 的包不要。
 - 发布时片单里最后一集还没播出的不要：它不可能含有片单要的全部集。标题没写集数时，
   这是认出「分两段播出的季只出了前一段」「同名系列的 TV 版」的线索。
@@ -158,9 +162,46 @@ def _words(name):
     return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", str(name)))
 
 
+# 电影名后面跟着这些词时，前面那一截还是这部电影的叫法（「X The Movie」写成「X」）。
+_MOVIE_WORDS = frozenset({"the", "movie", "gekijouban", "gekijoban", "eiga", "劇場版", "剧场版"})
+
+
+def _movie_words(name):
+    text = _MOVIE_LEAD.sub("", unicodedata.normalize("NFKC", name).strip())
+    return [word.casefold() for word in _words(text)]
+
+
+def _movie_names(work):
+    """电影的名字，去掉别名里只是系列名的那些。
+
+    别名正好是这部电影另一个名字开头的一截、后面还有副标题（「ACCA13区監察課」之于
+    「ACCA13区監察課 Regards」）时，它是系列名，TV 版的整季包也这样写。片名本身
+    （title / original_title / english_title）照常保留。
+    """
+    names = [n for n in work_names(work) if isinstance(n, str) and n]
+    own = {work.get(key) for key in ("title", "original_title", "english_title")}
+    spelled = [_movie_words(n) for n in names]
+
+    def series(name, words):
+        return (
+            name not in own
+            and bool(words)
+            and any(
+                len(other) > len(words)
+                and other[: len(words)] == words
+                and not set(other[len(words) :]) <= _MOVIE_WORDS
+                for other in spelled
+            )
+        )
+
+    return [n for n, words in zip(names, spelled) if not series(n, words)]
+
+
 def _name_patterns(work):
     patterns = []
-    for name in work_names(work or {}):
+    work = work or {}
+    names = _movie_names(work) if work.get("kind") == "movie" else work_names(work)
+    for name in names:
         if not isinstance(name, str):
             continue
         words = _words(name)
@@ -342,7 +383,15 @@ def _season_problem(title, name, collection, season, season_size):
         return "标题没有写明是第几季"
     if cause in _NO_EPISODES and _first_episode(collection) > 1:
         return "标题没写集数，分不清是不是这一段"
+    if cause in _NO_EPISODES and _split_parts(collection, season) > 1:
+        # 隔了几个月才播后一段：「S01」「[Fin]」常常是前一段出 BD 时的包，重新发布也一样。
+        return "片单分两段播出，标题没写集数，分不清两段是不是都有"
     return None
+
+
+def _split_parts(collection, season):
+    """片单在这一季里跨了几段（``release_seasons.parts`` 切出的、隔了几个月播出的几段）。"""
+    return sum(1 for part in collection.get("parts") or () if part.get("season") == season)
 
 
 def reject_reason(

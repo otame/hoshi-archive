@@ -278,6 +278,31 @@ def test_movies_reject_series_packs_of_the_same_name():
     )
 
 
+def test_a_movie_alias_that_is_only_the_series_name_does_not_match():
+    # 元数据站给电影记了不带副标题的系列名做别名；只写系列名的整季包是 TV 版。
+    movie = {
+        "kind": "movie",
+        "title": "星轨档案 余晖",
+        "original_title": "星軌アーカイブ Regards",
+        "english_title": "Orbit Archive: Regards",
+        "aliases": ["星軌アーカイブ", "Orbit Archive"],
+        "year": 2025,
+    }
+    scope = {"work": movie, "policy": {"season_pack": False}, "targets": [{"key": "movie"}]}
+    series = _item("[VCB-Studio] Orbit Archive / 星軌アーカイブ 10-bit 1080p HEVC BDRip [Fin]")
+    assert rules.reject_reason(series, scope) == "标题和作品名对不上"
+    for title in (
+        "[VCB-Studio] Orbit Archive Regards / 星軌アーカイブ Regards 10-bit 1080p HEVC BDRip",
+        "[Group] 星軌アーカイブ Regards [BDRip 1080p]",
+    ):
+        assert rules.reject_reason(_item(title), scope) is None, title
+    # 别名后面只多了「The Movie」时，它还是这部电影的叫法。
+    plain = {**movie, "original_title": "Orbit Archive The Movie", "english_title": None,
+             "title": "星轨档案 剧场版", "aliases": ["Orbit Archive"]}
+    scope = {**scope, "work": plain}
+    assert rules.reject_reason(_item("[Group] Orbit Archive [BDRip 1080p]"), scope) is None
+
+
 def _aired(work, episodes):
     """片单只选了这几集，``episodes`` 是 ``{集号: 播出日期}``。"""
     return {
@@ -316,6 +341,36 @@ def test_a_later_part_of_a_season_needs_episode_numbers_in_the_title():
     from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
     plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]", published="2024-09-01T00:00:00+00:00")
     assert rules.reject_reason(plain, from_start, season_size=28) is None
+
+
+def test_a_season_aired_in_two_parts_needs_episode_numbers_in_the_title():
+    # 片单 1–25 集，第 12、13 集之间隔了三个多月。只写「S01」「[Fin]」的包常常是前一段
+    # 出 BD 时的，只有 1–12 集；发布时间晚于播出也一样（重新发布）。
+    days = {ep: (date(2026, 1, 11) + timedelta(weeks=ep - 1)).isoformat() for ep in range(1, 13)}
+    days |= {ep: (date(2026, 7, 5) + timedelta(weeks=ep - 13)).isoformat() for ep in range(13, 26)}
+    first = {"season": 1, "index": 1, "first": 1, "last": 12, "label": None}
+    second = {"season": 1, "index": 2, "first": 13, "last": 25, "label": 2}
+    whole = {**_aired(CARAVAN, days), "parts": [first, second]}
+    split = "片单分两段播出，标题没写集数，分不清两段是不是都有"
+    for title in (
+        "Hoshikuzu.no.Ryodan.S01.1080p.BluRay.Opus.2.0.x265-Group",
+        "[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p] [S1 Fin]",
+        "[Group] Hoshikuzu no Ryodan [BDRip 1080p]",
+    ):
+        item = _item(title, published="2026-12-01T00:00:00+00:00")
+        assert rules.reject_reason(item, whole, season_size=25) == split, title
+    numbered = _item(
+        "[Group] Hoshikuzu no Ryodan S01 [01-25] [BDRip 1080p]",
+        published="2026-12-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(numbered, whole, season_size=25) is None
+    # 只选了前一段的片单，「S01」的包照常可用。
+    early = {**_aired(CARAVAN, {ep: days[ep] for ep in range(1, 13)}), "parts": [first]}
+    plain = _item(
+        "Hoshikuzu.no.Ryodan.S01.1080p.BluRay.Opus.2.0.x265-Group",
+        published="2026-06-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(plain, early, season_size=25) is None
 
 
 # release_seasons.parts 给这一季切出的后一段：发行组把它叫作第二季。
@@ -398,7 +453,8 @@ def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
         == early
     )
 
-    # 电影的别名正好是同名 TV 动画的名字：TV 版的 BD 包早在电影上映前就发布了。
+    # 电影的别名正好是同名 TV 动画的名字：只写系列名的 TV 版 BD 包认不成这部电影，
+    # 写了电影名、却在上映前发布的包按发布时间挡掉。
     movie = {
         "kind": "movie",
         "title": "星轨档案 Regards",
@@ -412,15 +468,17 @@ def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
         "targets": [{"key": "movie", "date": "2020-02-14"}],
     }
     series = "[VCB-Studio] Hoshi Kiroku / 星轨档案 10-bit 1080p HEVC BDRip [Fin]"
-    assert rules.reject_reason(_item(series), scope) is None  # 只凭标题分不出来
+    assert rules.reject_reason(_item(series), scope) == "标题和作品名对不上"
+    named = "[Group] 星轨档案 Regards [BDRip 1080p]"
+    assert rules.reject_reason(_item(named), scope) is None
     assert (
-        rules.reject_reason(_item(series, published="2019-07-09T05:17:39+00:00"), scope)
+        rules.reject_reason(_item(named, published="2019-07-09T05:17:39+00:00"), scope)
         == early
     )
     # 片单里没有日期时，退到作品的首播日。
     undated = {**scope, "targets": [{"key": "movie"}]}
     assert (
-        rules.reject_reason(_item(series, published="2019-07-09T05:17:39+00:00"), undated)
+        rules.reject_reason(_item(named, published="2019-07-09T05:17:39+00:00"), undated)
         == early
     )
 
