@@ -825,6 +825,31 @@ def test_a_stuck_upgrade_download_waits_for_the_user_instead_of_doubling(
     assert not any(r.get("submitted") for r in scan.run_once(limit=5))
 
 
+def test_a_removed_upgrade_download_is_settled_and_its_pack_not_picked_again(
+    tmp_path, monkeypatch
+):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch)
+    hit = scan.run_once()[0]
+    assert hit["submitted"]
+
+    # 用户在片单里把下错的包移除了：不再算「洗版下载进行中」。
+    gone = client.delete(
+        f"/api/collections/{hit['target_collection']}/transfers/{hit['transfer_id']}"
+    )
+    assert gone.status_code == 200, gone.text
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert not info["busy"] and "已经移除" in info["text"]
+    assert client.get("/api/upgrade").json()["downloading"] == 0
+
+    # 下次检查照样搜，但不会再挑这个包。
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    again = scan.run_once(limit=5)
+    assert [r["searched"] for r in again] == [True]
+    assert not any(r.get("submitted") for r in again)
+
+
 def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     app, client, clock = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner

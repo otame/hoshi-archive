@@ -1,7 +1,7 @@
 """User-requested controls for linked downloads and qBittorrent byte counters."""
 
 from collections import Counter
-from time import sleep
+from time import sleep, time
 
 from ..settings_ui import settings_path
 from .client import QBittorrent, lookup, torrent_identity
@@ -225,28 +225,91 @@ def apply(library, cid, state):
                     notes["个任务在下载器中已不存在"] += 1
         if state == "deleting":
             with db(root, mode) as con:
-                con.execute(
-                    "DELETE FROM links WHERE collection=? AND transfer_id=?",
-                    (cid, ident),
-                )
-                con.execute(
-                    "DELETE FROM intents WHERE collection=? AND transfer_id=?",
-                    (cid, ident),
-                )
-                con.execute(
-                    "DELETE FROM season_pack_links WHERE collection=? AND transfer_id=?",
-                    (cid, ident),
-                )
-                if not others:
-                    for table in (
-                        "identities",
-                        "transfer_stats",
-                        "controlled_stops",
-                        "season_metadata_holds",
-                        "cloud_jobs",
-                    ):
-                        con.execute(
-                            f"DELETE FROM {table} WHERE transfer_id=?", (ident,)
-                        )
-                    con.execute("DELETE FROM transfers WHERE id=?", (ident,))
+                _forget(con, cid, ident, shared=bool(others))
     return "。".join(f"{count} {message}" for message, count in notes.items())
+
+
+def _forget(con, cid, ident, *, shared):
+    """把下载从片单 cid 上摘下来；没有别的片单在用时，连这条下载记录一起删掉。"""
+    for table in ("links", "intents", "season_pack_links"):
+        con.execute(
+            f"DELETE FROM {table} WHERE collection=? AND transfer_id=?", (cid, ident)
+        )
+    if shared:
+        return
+    for table in (
+        "identities",
+        "transfer_stats",
+        "controlled_stops",
+        "season_metadata_holds",
+        "cloud_jobs",
+    ):
+        con.execute(f"DELETE FROM {table} WHERE transfer_id=?", (ident,))
+    con.execute("DELETE FROM transfers WHERE id=?", (ident,))
+
+
+def remove(library, cid, tid):
+    """从片单里移除一个下载：删掉 qB 里的任务和它下载的文件，再删掉这条下载记录。
+
+    用来丢掉下错的包。已经有文件从它入库的不在这里移除，入库后的源文件由清理流程处理。
+    还有别的片单在用时只从这张片单摘下来，qB 里的任务和文件都不动；不是星轨添加的同一个
+    种子也不动。返回 ``(下载的标题, 给人看的结果)``。调用方要拿着片库的锁。
+    """
+    from ..media.ledger import active_versions
+    from .cloud_jobs import DIRECT, LOCKED
+    from .service import SUBMIT_GRACE, client_key, list_transfers
+
+    config = library.config()
+    root, mode = library.folder, config["mode"]
+    row = next((r for r in list_transfers(root, config, cid) if r["id"] == tid), None)
+    if row is None:
+        raise TransferError("NOT_FOUND", "这张片单里没有这个下载", 404)
+    if row.get("cloud_phase") in LOCKED:
+        raise TransferError("CLOUD_BUSY", "正在交接文件或等待 qB 校验，请稍后重试", 409)
+    if row["status"] == "retiring":
+        raise TransferError("CLEANUP_PENDING", "片库正在清理这个下载的源文件，请稍后重试", 409)
+    if row["status"] == "retired" or any(
+        str(version.get("transfer_id") or "") == tid
+        for version in active_versions(root, cid).values()
+    ):
+        raise TransferError(
+            "PUBLISHED", "这个下载已经有文件入库，入库后的源文件会按做种设置清理", 409
+        )
+    with db(root, mode) as con:
+        shared = con.execute(
+            "SELECT 1 FROM links WHERE transfer_id=? AND collection<>?", (tid, cid)
+        ).fetchone()
+    if shared:
+        note = "其他片单还在用这个下载，只从这张片单移除，qB 里的任务和文件没有动"
+    elif row["client"] == DIRECT:
+        note = "这个下载没有经过 qB，已下载的文件留在原处"
+    elif mode != "live" or row["status"] in {"queued", "rejected"}:
+        note = "这个下载还没有交给 qB"
+    elif row["client"] != client_key(config):
+        note = "下载器连接已经换过，原来 qB 里的任务和文件没有删除"
+    else:
+        qb = QBittorrent(config)
+        torrents = qb.torrents()
+        remote = owned_remote(row, torrents)
+        if remote:
+            # 种子是星轨添加的（带着这个下载的标签），它下载的文件只属于这个任务。入库是
+            # 硬链接或复制，不会挪走下载里的文件，所以连文件一起删不会碰到片库。
+            qb.control("delete", remote["hash"], delete_files=True)
+            for delay in (0, 0.1, 0.2, 0.4, 0.6):
+                if delay:
+                    sleep(delay)
+                if not owned_remote(row, qb.torrents()):
+                    break
+            else:
+                raise TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409)
+            note = "已删除 qB 里的任务和下载的文件"
+        elif row["status"] == "submitting" and row["submitted"] > time() - SUBMIT_GRACE:
+            # qB 先答应添加、过一会儿才列出来：这时删记录会在 qB 里留下没人管的任务。
+            raise TransferError("SUBMIT_PENDING", "下载刚交给 qB，稍等一会儿再移除", 409)
+        elif lookup(torrents, load(row["hashes"]), row["tag"]):
+            note = "qB 里的同一个种子不是星轨添加的，没有删除"
+        else:
+            note = "qB 里已经没有这个任务"
+    with db(root, mode) as con:
+        _forget(con, cid, tid, shared=bool(shared))
+    return row["title"] or "", note

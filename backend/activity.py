@@ -28,6 +28,7 @@ LABELS = {
     "issue": "片单待处理",
     "retry": "重新检查片单",
     "reconcile": "核对下载器任务",
+    "transfer_removed": "移除下载",
     "worker_error": "处理失败",
     "waive": "放行字幕要求",
     "hard_sub": "确认硬字幕",
@@ -69,7 +70,7 @@ CATEGORIES = {
     },
     "download": {
         "created", "scope", "cancelled", "paused", "active", "deleted",
-        "transfer", "retry", "reconcile", "issue", "upgrade_hit",
+        "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
     },
     "subtitle": {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",
