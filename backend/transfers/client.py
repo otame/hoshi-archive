@@ -76,14 +76,15 @@ class QBittorrent:
             )
         return rows
 
-    def control(self, command, ident):
+    def control(self, command, ident, *, delete_files=False):
+        """delete 默认只删任务、留下文件；delete_files 只给移除下错的下载用。"""
         if command not in {"stop", "start", "delete", "recheck"} or not re.fullmatch(
             r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", ident
         ):
             raise TransferError("INVALID_ACTION", "下载器操作或任务标识无效")
         fields = {"hashes": ident}
         if command == "delete":
-            fields["deleteFiles"] = "false"
+            fields["deleteFiles"] = "true" if delete_files else "false"
         self.http.send(
             self.base + "torrents/" + command,
             urlencode(fields).encode(),

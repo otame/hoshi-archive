@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from .. import release_seasons
 from ..schemas import requests as rq
 from ..schemas.errors import SettingsError
-from . import cloud_jobs, openlist, search, service, work_search
+from . import cloud_jobs, controls, openlist, search, service, work_search
 from .service import poll_assets, test_connection
 from .store import public_transfer
 from .torrents import TransferError
@@ -224,6 +224,20 @@ def manual_reconcile(
         else:
             request.app.state.wake_collection(cid)
         return {"ok": True}
+
+
+@router.delete("/collections/{cid}/transfers/{tid}")
+def remove_transfer(cid: str, tid: str, request: Request):
+    """移除下错的下载：删掉 qB 里的任务和下载的文件，片单里不再有这个下载。"""
+    with transfer_guard(request):
+        request.app.state.collection(cid)
+        title, message = call(
+            controls.remove, request.app.state.library, cid, tid
+        )
+        request.app.state.library.wake(
+            cid, audit=("transfer_removed", f"{title}：{message}" if title else message)
+        )
+    return {"ok": True, "message": message}
 
 
 @router.post("/collections/{cid}/transfers/{tid}/confirm-season")

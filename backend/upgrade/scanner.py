@@ -296,11 +296,13 @@ class UpgradeScanner(BackgroundService):
             row = transfers.get(mine)
             got = cover.get(mine, set()) & wanted_keys
             title = watch["release_title"] or "BD 版"
-            if row is None or row["status"] in _FAILED:
+            if row is None:
+                # 在片单里移除了，或者片单删掉了：这个包不会再自动挑（记在 tried 里）。
+                result["settled"] = ("error", "上次洗版的下载已经移除，没有换上新版本")
+            elif row["status"] in _FAILED:
                 result["settled"] = (
                     "error",
-                    "上次洗版的下载没有成功："
-                    + ((row or {}).get("message") or "任务已不存在"),
+                    "上次洗版的下载没有成功：" + (row.get("message") or "下载器拒绝了任务"),
                 )
             elif got >= wanted_keys:
                 result["settled"] = ("done", "已换成 " + title)

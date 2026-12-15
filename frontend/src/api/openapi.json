@@ -10778,6 +10778,53 @@
         "summary": "Create Transfer"
       }
     },
+    "/api/collections/{cid}/transfers/{tid}": {
+      "delete": {
+        "description": "移除下错的下载：删掉 qB 里的任务和下载的文件，片单里不再有这个下载。",
+        "operationId": "remove_transfer_api_collections__cid__transfers__tid__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Remove Transfer"
+      }
+    },
     "/api/collections/{cid}/transfers/{tid}/confirm-season": {
       "post": {
         "operationId": "confirm_season_manifest_api_collections__cid__transfers__tid__confirm_season_post",
