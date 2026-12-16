@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -254,6 +255,76 @@ def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path)
 
         log = client.get("/api/activity").json()["items"]
         assert any(e["label"] == "从 Plex 认领" for e in log)
+
+
+def test_plex_on_another_machine_reports_its_own_paths_for_the_same_files(tmp_path):
+    """Plex 装在 Mac 上、经 SMB 读 NAS：报告的是 /Volumes/video/...，本机是另一条路径。
+    不用设置，认领时自己对出两边的路径；macOS 报告的分解形式（NFD）假名也认得。"""
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library = app.state.library
+    share = tv.parent
+    assert movies.parent == share
+    folder = movies / "星轨档案 剧场版 (2025)"
+    kana = folder / "ほしぎろく げきじょうばん.mkv"
+    assert unicodedata.normalize("NFD", kana.name) != kana.name
+    (folder / "Hoshi Kiroku Movie.mkv").rename(kana)
+    outside = _video(share / "Movie" / "别处的电影 (2020)" / "Elsewhere.mkv", "outside")
+
+    def remote(path):
+        return "/Volumes/video/" + Path(path).relative_to(share).as_posix()
+
+    sections[0]["shows"].append(_show("2", "已经删掉", "900004"))
+    sections[0]["episodes"].append(
+        _episode("2", 1, 1, "/Volumes/video/TV Shows/Gone (2020)/S01/Gone - S01E01.mkv")
+    )
+    sections[1]["movies"][0]["Media"][0]["Part"][0]["file"] = str(kana)
+    sections.append(
+        {
+            "key": "3",
+            "type": "movie",
+            "title": "Other",
+            "locations": [str(share / "Movie")],
+            "movies": [
+                {
+                    "ratingKey": "60",
+                    "title": "别处的电影",
+                    "year": 2020,
+                    "Guid": [{"id": "tmdb://900003"}],
+                    "Media": [{"Part": [{"exists": 1, "file": str(outside)}]}],
+                }
+            ],
+        }
+    )
+    for section in sections:
+        section["locations"] = [remote(loc) for loc in section["locations"]]
+        for row in section.get("episodes", []) + section.get("movies", []):
+            for part in (p for media in row["Media"] for p in media["Part"]):
+                if not part["file"].startswith("/Volumes/"):
+                    part["file"] = unicodedata.normalize("NFD", remote(part["file"]))
+
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        units = _units(client)
+        season, film = units["1:tmdb:tv:900001:1"], units["2:tmdb:movie:900002:movie"]
+        assert (season["status"], season["root"]) == ("ready", str(tv))
+        assert (film["status"], film["root"]) == ("ready", str(movies))
+        gone = units["1:tmdb:tv:900004:1"]
+        assert gone["status"] == "blocked" and "找不到" in gone["reason"]
+        # 本机看得到、但不在星轨媒体库目录里的文件，照实说明。
+        elsewhere = units["3:tmdb:movie:900003:movie"]
+        assert elsewhere["status"] == "blocked" and "媒体库目录" in elsewhere["reason"]
+
+        before = _tree(tv, movies, share / "Movie")
+        job = _adopt(client, [season["id"], film["id"]])
+        assert (job["imported"], job["episodes"], job["skipped"]) == (2, 13, [])
+        # 台账里记的是本机路径，文件名是磁盘上的写法。
+        shows = {c["work"]["kind"]: c["id"] for c in client.get("/api/collections").json()["items"]}
+        versions = ledger.active_versions(library.folder, shows["tv"])
+        assert versions["S01E03"]["dest"] == str(tv / SHOW / "S01" / "Hoshi Kiroku - S01E03.mkv")
+        [movie] = ledger.active_versions(library.folder, shows["movie"]).values()
+        assert movie["dest"] == str(kana)
+        after = _tree(tv, movies, share / "Movie")
+        assert {path: after[path] for path in before} == before
 
 
 def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
