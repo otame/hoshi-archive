@@ -9,7 +9,7 @@
 - 同一集在 Plex 里有多个版本，或者季目录里还有别的文件也是这一集——登记成 BD 之后，
   入库流程会把另一个当成旧版本清掉；
 - 这几集在片库里已经有文件（包括另一个媒体库里的同一集），或者同一个目录下已经有这一季的片单；
-- 文件不在本应用的媒体库目录里，或者本机看不到 Plex 报告的路径；
+- 文件不在本应用的媒体库目录里，或者本机看不到 Plex 报告的文件；
 - 分段电影（pt1、pt2）、一个文件包含多集、特别篇（S00）、没有 TMDB / TVDB 编号的条目；
 - 文件还在旧版的「Season 01」目录里——入库前的命名整理会把登记过的文件搬进「S01」。
 
@@ -17,6 +17,11 @@
 （``S02E13``，或者重新从 ``S02E01`` 数起）。这时和认发行包一样（``release_seasons``），
 按放送日期把 TMDB 的那一季切成几段，Plex 的第 N 季对应第 N 段；集号对得上才认领，
 片单只管这一段的集。
+
+Plex 常常装在另一台机器上，经 SMB / NFS 读同一批文件，报告的路径（``/Volumes/video/...``）
+和本机看到的（``/volume1/video/...``）不一样。两边的对照不用设置，也不按目录名去猜：
+每个 Plex 媒体库抽几个文件，在本机的媒体库目录和它们的上一级下面找结尾相同、真实存在的
+文件，对上的那一段前缀就是对照（见 ``_mounts``）。认领时每个文件仍要在本机找得到才算。
 """
 
 import json
@@ -24,7 +29,9 @@ import logging
 import re
 import threading
 import time
-from pathlib import Path
+import unicodedata
+from collections import Counter
+from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -63,6 +70,8 @@ _STACKED = re.compile(r"[ ._-](?:pt|part|cd|dis[ck])[ ._-]?\d{1,2}$", re.IGNOREC
 # 旧版布局的季目录：命名整理（layout_migration）会搬动里面登记过的文件。
 _LEGACY_SEASON = re.compile(r"Season \d+", re.IGNORECASE)
 _TIER_LABELS = {"bd": "bdrip", "web": "web"}
+# 对照 Plex 和本机路径时，每个 Plex 媒体库抽几部作品的文件。
+_SAMPLES = 5
 
 
 def _provider_ids(work):
@@ -89,15 +98,86 @@ def _roots(config):
     return sorted(found, key=lambda r: len(str(Path(r[0]).resolve())), reverse=True)
 
 
-def _local(config, plex_file):
-    """Plex 报告的文件路径在本机上的位置。"""
+def _existing(path):
+    """本机真有这个文件（不是符号链接）时返回它。
+
+    macOS 上的 Plex 可能报告分解形式（NFD）的文件名，NAS 上存的多半是组合形式（NFC），
+    「が」「パ」这样的假名两种写法字节不同，所以两种写法都试一下。
+    """
+    raw = str(path)
+    for text in dict.fromkeys(
+        (raw, unicodedata.normalize("NFC", raw), unicodedata.normalize("NFD", raw))
+    ):
+        candidate = Path(text)
+        try:
+            if candidate.is_file() and not candidate.is_symlink():
+                return candidate
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _align(plex_file, bases):
+    """在本机目录 ``bases`` 下找和 Plex 文件结尾相同的文件，返回 ``(Plex 前缀, 本机目录)``。
+
+    结尾越长越可信，从最长的试起；最短也要带上文件所在的目录。同样长的结尾在几个目录下
+    都有时，只认目录名和 Plex 那一侧相同的那个；还分不出来就不认。
+    """
+    parts = PurePosixPath(plex_file).parts
+    for cut in range(1, len(parts) - 1):
+        tail = parts[cut:]
+        hits = [base for base in bases if _existing(base.joinpath(*tail))]
+        if not hits:
+            continue
+        if len(hits) > 1:
+            hits = [base for base in hits if base.name == parts[cut - 1]]
+        return (str(PurePosixPath(*parts[:cut])), str(hits[0])) if len(hits) == 1 else None
+    return None
+
+
+def _mounts(config, units):
+    """Plex 的路径前缀在本机上对应的目录：``[(Plex 前缀, 本机目录)]``，前缀长的排前面。
+
+    每个 Plex 媒体库最多抽 ``_SAMPLES`` 部作品，各拿一个文件，在本机的媒体库目录和它们的
+    上一级下找同样结尾的文件。Plex 和本应用看到的路径一样时为空。
+    """
+    bases = []
+    for root, _, _ in _roots(config):
+        for base in (Path(root), Path(root).parent):
+            if base.parent != base and base not in bases:
+                bases.append(base)
+    picked, votes = Counter(), Counter()
+    for unit in units:
+        plex_file = next((f for slot in unit["slots"].values() for f in slot["files"]), "")
+        if not plex_file or picked[unit["section_key"]] >= _SAMPLES:
+            continue
+        picked[unit["section_key"]] += 1
+        if _existing(plex_file) is None:
+            found = _align(plex_file, bases)
+            if found:
+                votes[found] += 1
+    return sorted(votes, key=lambda pair: (-len(pair[0]), -votes[pair]))
+
+
+def _local(config, plex_file, mounts=()):
+    """Plex 报告的文件在本机上的位置；哪里都找不到时返回最可能的那个路径。"""
+    candidates = []
     tracking_plex = str(config.get("plex_tracking_root") or "").strip()
     tracking_local = str(config.get("tracking_root") or config.get("tv_root") or "").strip()
     if tracking_plex and tracking_local:
         rel = plex._relative_parts(plex_file, tracking_plex)
         if rel is not None:
-            return Path(tracking_local).joinpath(*rel)
-    return Path(plex_file)
+            candidates.append(Path(tracking_local).joinpath(*rel))
+    candidates.append(Path(plex_file))
+    for plex_prefix, local in mounts:
+        rel = plex._relative_parts(plex_file, plex_prefix)
+        if rel:
+            candidates.append(Path(local).joinpath(*rel))
+    for candidate in candidates:
+        found = _existing(candidate)
+        if found is not None:
+            return found
+    return candidates[0]
 
 
 def _home(roots, kind, path):
@@ -260,7 +340,7 @@ def _remap(season, keys, available):
     return cour, candidates[0]
 
 
-def _assess(unit, config, roots, existing):
+def _assess(unit, config, roots, existing, mounts=()):
     """这个单位现在能不能认领。能认领时带上本机路径、媒体库目录和片单类型。"""
     result = {**unit, "status": "blocked", "reason": "", "root": "", "collection_kind": ""}
     slots = unit["slots"]
@@ -285,9 +365,9 @@ def _assess(unit, config, roots, existing):
         return result
     paths, homes = {}, set()
     for key, slot in slots.items():
-        path = _local(config, slot["files"][0])
+        path = _local(config, slot["files"][0], mounts)
         if path.is_symlink() or not path.is_file():
-            result["reason"] = "本机找不到 Plex 里的文件，星轨和 Plex 看到的路径不一样"
+            result["reason"] = "星轨在本机找不到 Plex 里的文件：这个目录没有挂载进星轨，或者文件已经移走"
             return result
         # Plex 用折叠大小写的 Windows 路径去重。认领时恢复磁盘上的实际拼写，
         # 否则发行组、同名字幕和后续替换用的文件名会与原件不同。
@@ -398,19 +478,21 @@ class PlexImporter:
         return status, _plex_units(config, works)
 
     def scan(self, config=None):
+        """``(Plex 状态, 认领单位, Plex 与本机的路径对照)``。"""
         config = config or self.config()
         status, found = self._plex(config)
         roots = _roots(config)
         existing = _collections(self.library)
-        units = [_assess(u, config, roots, existing) for u in found]
+        mounts = _mounts(config, found)
+        units = [_assess(u, config, roots, existing, mounts) for u in found]
         units.sort(
             key=lambda u: (u["section_title"], u["title"], u["season"] or 0, u["id"])
         )
-        return status, units
+        return status, units, mounts
 
     def overview(self):
         config = self.config()
-        status, units = self.scan(config)
+        status, units, _ = self.scan(config)
         summary = {k: status.get(k) for k in ("state", "message", "syncing", "updated")}
         if "settings" in status:
             summary["settings"] = status["settings"]
@@ -433,7 +515,7 @@ class PlexImporter:
         if hold_upgrade not in (None, True, False):
             raise HTTPException(422, "hold_upgrade 需要布尔值")
         config = self.config()
-        status, units = self.scan(config)
+        status, units, mounts = self.scan(config)
         if status.get("state") != "ready":
             message = status.get("message") or "Plex 媒体库还没有同步好"
             if status.get("state") in {"unconfigured", "error"}:
@@ -459,7 +541,7 @@ class PlexImporter:
             }
             self.thread = threading.Thread(
                 target=self._run,
-                args=(chosen, bool(hold_upgrade)),
+                args=(chosen, bool(hold_upgrade), mounts),
                 daemon=True,
                 name="plex-import",
             )
@@ -482,13 +564,13 @@ class PlexImporter:
                 self.job["imported"] += 1
                 self.job["episodes"] += episodes
 
-    def _run(self, chosen, hold_upgrade=False):
+    def _run(self, chosen, hold_upgrade=False, mounts=()):
         # BD 先认领：同一季在两个库里各有一份时，留下 BD 那一份。
         chosen = sorted(chosen, key=lambda u: u["tier"] != "bd")
         try:
             for unit in chosen:
                 try:
-                    episodes = self._adopt_unit(unit, hold_upgrade)
+                    episodes = self._adopt_unit(unit, hold_upgrade, mounts)
                     self._note(unit, episodes=episodes)
                 except (MediaError, CatalogError, HTTPException) as exc:
                     reason = (
@@ -517,12 +599,12 @@ class PlexImporter:
                 )
             self.library.changed.set()
 
-    def _adopt_unit(self, found, hold_upgrade=False):
+    def _adopt_unit(self, found, hold_upgrade=False, mounts=()):
         """认领一个单位，返回登记的集数。不能认领时抛出说明原因的异常。"""
         library = self.library
         config = self.config()
         # 每个单位都重新判断一遍：前面认领的片单、这期间手动建的片单都要算进去。
-        unit = _assess(found, config, _roots(config), _collections(library))
+        unit = _assess(found, config, _roots(config), _collections(library), mounts)
         if unit["status"] != "ready":
             raise MediaError("ADOPT_BLOCKED", unit["reason"])
         provider, kind, source_id = unit["provider"], unit["kind"], unit["source_id"]
