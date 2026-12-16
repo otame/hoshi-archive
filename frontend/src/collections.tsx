@@ -1202,13 +1202,13 @@ export function Collections() {
   }, []);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
   const groups = useWorkGroups(items);
-  // 还没就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，这部作品就算没就绪。
+  // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，这部作品就算未就绪。
   const ready = (g: WorkGroup) => g.members.every(isSettled);
   const pending = groups.filter((g) => !ready(g));
   const shelves: { name: string; groups: WorkGroup[] }[] =
     pending.length && pending.length < groups.length
       ? [
-          { name: "还没就绪", groups: pending },
+          { name: "未就绪", groups: pending },
           { name: "已就绪", groups: groups.filter(ready) },
         ]
       : [{ name: "", groups }];

@@ -20,6 +20,22 @@ BUSY_TIMEOUT = 20
 UNTIL_WOKEN = 1e15
 # How often a complete collection with no downloads is looked at again.
 SETTLED_REFRESH = 6 * 3600
+# A pass that changes nothing waits twice as long as the one before, up to these (see `_pace`).
+QUIET_REFRESH = 1800
+QUIET_DOWNLOAD = 60  # While a download is on its way: its progress comes from these passes.
+# Transfer states that change only when the user or this app acts (or, while retiring,
+# when seeding ends). Any other state is a download on its way.
+_SETTLED_TRANSFERS = {
+    "ready",
+    "retiring",
+    "retired",
+    "conflict",
+    "rejected",
+    "blocked",
+    "demo_manual",
+    "pack_review",
+    "pack_incomplete",
+}
 
 
 def waits_for_rss(report, needs_search=False):
@@ -103,6 +119,10 @@ class Library(BackgroundService):
         self.maintained = 0.0
         # 见 listed()：片单 id → (这一行的原始内容, 解析结果)。
         self._parsed = {}
+        # 见 _fill_from_plex()：片单 id → (看过的 Plex 快照, 缺的集, 上次说明的原因)。
+        self._plex_filled = {}
+        # 见 _pace()：片单 id → 上一次没有变化的处理之后等了几秒。
+        self._quiet = {}
 
     def now(self):
         return self.clock.now()
@@ -897,6 +917,68 @@ class Library(BackgroundService):
             done = report["complete"]
         return report, done
 
+    def _fill_from_plex(self, c, batch, report):
+        """Register in place the episodes Plex already has and this order has no file for
+        (see `plex_import.fill`). Returns whether any were registered."""
+        try:
+            return self._plex_fill(c, batch, report)
+        except Exception:  # A hint from Plex must never undo a finished publish.
+            log.exception("未能登记 Plex 里已有的集")
+            return False
+
+    def _plex_fill(self, c, batch, report):
+        from . import plex
+        from .media import MediaError
+        from .plex_import import _span, fill
+
+        cid = c["id"]
+        missing = sorted(
+            row["key"]
+            for row in report["rows"]
+            if not (row.get("published") or row.get("downloaded") or row.get("covering_transfers"))
+        )
+        # A download still running may bring these episodes itself; a preview order
+        # writes nothing until the user confirms.
+        if (
+            not missing
+            or c["policy"].get("preview")
+            or any(
+                t.get("status") not in {"ready", "retiring", "retired"}
+                for t in batch.get("transfers") or ()
+            )
+        ):
+            self._plex_filled.pop(cid, None)
+            return False
+        config = self.config()
+        if not config.get("plex_url"):
+            return False
+        status, _ = plex.snapshot(self.folder, config, activity=self.record_activity)
+        if status.get("state") != "ready":
+            return False
+        # Each Plex snapshot is read once per set of missing episodes: an order whose
+        # last episodes never come is planned again every few seconds.
+        seen = (status.get("updated"), tuple(missing))
+        last = self._plex_filled.get(cid)
+        if last and last[:2] == seen:
+            return False
+        with self.guard:
+            if not self.runnable(cid):
+                return False
+            try:
+                added, reason = fill(self, c, missing)
+            except MediaError as exc:
+                added, reason = [], exc.message
+        told = last[2] if last else ""
+        self._plex_filled[cid] = (*seen, reason)
+        if added:
+            detail = f"Plex 里已有 {_span(added)}，原样登记进片单，文件保持原样"
+            if reason:
+                detail += f"；{reason}"
+            self.record_activity("adopted", detail, cid)
+        elif reason and reason != told:
+            self.record_activity("adopted", f"Plex 里已有的集没有登记：{reason}", cid)
+        return bool(added)
+
     def _ask_plex_to_scan(self, c, config, plan, result):
         """Hand the work folders this publish wrote to or deleted from to Plex."""
         try:
@@ -1017,7 +1099,7 @@ class Library(BackgroundService):
             needs_search = needs_search and (
                 config["mode"] == "demo" or bool(config.get("opensubtitles_key"))
             )
-            if needs_search:
+            if needs_search and dump(report) != dump(previous_report):
                 # Publish playable episodes and expose progress before contacting subtitle providers.
                 with self.store.tx() as run:
                     run(
@@ -1070,7 +1152,11 @@ class Library(BackgroundService):
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
                 report, done = self._publish_ready(c, config, batch, plan, issues)
-            if c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
+            filled = self._fill_from_plex(c, batch, report)
+            next_run = None
+            if filled:
+                next_run = self.now()  # Plan again at once with the episodes just registered.
+            elif c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
                 # Counting finished downloads and unaired episodes, the rules below
                 # took a mid-season subscription for a running download and checked
                 # it every 5 seconds until the season ended.
@@ -1092,14 +1178,34 @@ class Library(BackgroundService):
                     delay = 60
                 else:
                     delay = 5 if config["mode"] == "live" else 2
-                next_run = self.now() + delay
             next_lifecycle = c.get("lifecycle", "collecting")
             if c.get("kind", "archive") == "archive" and next_lifecycle in {
                 "collecting",
                 "archived",
             }:
                 next_lifecycle = "archived" if done else "collecting"
+            quiet = (
+                not filled
+                and next_lifecycle == c.get("lifecycle")
+                and dump(report) == dump(previous_report)
+            )
+            if next_run is None:
+                moving = any(
+                    t.get("status") not in _SETTLED_TRANSFERS for t in batch.get("transfers") or ()
+                )
+                next_run = self.now() + self._pace(cid, delay, quiet, moving)
+            else:
+                self._quiet.pop(cid, None)
             with self.store.tx() as run:
+                if quiet:
+                    # Nothing to show: leave the report, and the time it last changed, alone.
+                    run(
+                        """UPDATE collections SET failure=NULL,
+                           next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
+                           lease_until=0 WHERE id=? AND lease=?""",
+                        (next_run, cid, token),
+                    )
+                    return
                 updated = run(
                     """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,
                        next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
@@ -1116,16 +1222,43 @@ class Library(BackgroundService):
                 if updated.rowcount:
                     log_changes(self.log, run, cid, previous_report, report)
 
+    def _pace(self, cid, delay, quiet, moving):
+        """Seconds until the next pass of an order. A pass that changed nothing waits twice as
+        long as the one before, up to half an hour; a running download is still looked at
+        every minute, since its progress comes from these passes. Any change, or the user
+        waking the order, starts again from `delay`.
+
+        An order that is not complete and has nothing on its way (the last episodes of a
+        season pack nobody is downloading, a season pack waiting to be confirmed) used to be
+        planned again every five seconds: the downloader asked, every file looked at and the
+        whole report written back, around the clock, with nothing ever changing.
+        """
+        cap = QUIET_DOWNLOAD if moving else QUIET_REFRESH
+        if not quiet or delay >= cap:
+            self._quiet.pop(cid, None)
+            return delay
+        delay = min(cap, max(delay, 2 * self._quiet.get(cid, 0)))
+        self._quiet[cid] = delay
+        return delay
+
     def _claim(self, token):
         now = self.now()
         with self.store.tx() as run:
-            return run(
-                """UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=(
-                SELECT id FROM collections WHERE ((NOT cancelled AND state='active')
+            due = run(
+                """SELECT id,next_run FROM collections WHERE ((NOT cancelled AND state='active')
                 OR state IN ('pausing','resuming','deleting')) AND next_run<=? AND lease_until<?
-                ORDER BY next_run LIMIT 1) RETURNING id""",
-                (token, now + 120, now, now),
-            ).scalar()
+                ORDER BY next_run LIMIT 1""",
+                (now, now),
+            ).first()
+            if due is None:
+                return None
+            run(
+                "UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=?",
+                (token, now + 120, due[0]),
+            )
+        if due[1] <= 0:
+            self._quiet.pop(due[0], None)  # Woken (see `wake`): start again from the shortest wait.
+        return due[0]
 
     def _work_once(self):
         """Process one due order. Returns whether there was anything to do."""

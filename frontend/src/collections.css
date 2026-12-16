@@ -1194,7 +1194,7 @@ html[data-theme="dark"] .selection-bar {
   background: rgba(12, 16, 26, 0.62);
   border-radius: 5px;
 }
-/* 还没就绪的：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步。 */
+/* 未就绪的：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步。 */
 .lib-flag {
   position: absolute;
   inset: auto 0 0;
