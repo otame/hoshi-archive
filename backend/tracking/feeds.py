@@ -25,6 +25,8 @@ from ..settings import MIKAN_ALLOWED_BASES, mask_feed_url, proxy_address
 from ..transfers.sources import (
     _xml_preview_text,
     digest,
+    dmhy_keyword,
+    enclosure_length,
     local,
     size_bytes,
     timestamp,
@@ -465,6 +467,8 @@ def _feed_http(feed_type: str, config: dict) -> Http:
 
 def keyword_feed_url(feed_type: str, keyword: str) -> str:
     spec = KEYWORD_FEEDS[feed_type]
+    if feed_type == "dmhy":
+        keyword = dmhy_keyword(keyword)
     query = {**spec.get("extra", {}), spec["param"]: keyword}
     return f"{spec['url']}?{urlencode(query)}"
 
@@ -832,6 +836,9 @@ def parse_tracking_feed(
             elif name == "torrent":
                 for subchild in child:
                     torrent_meta[local(subchild.tag)] = (subchild.text or "").strip()
+            elif name == "comments" and child.tag.startswith("{"):
+                # <nyaa:comments> is a comment count, not the RSS <comments> post link.
+                continue
             else:
                 tags[name] = (child.text or "").strip()
 
@@ -860,12 +867,15 @@ def parse_tracking_feed(
         download_url = _safe_tracking_link(download_raw, feed_type, base_url, detail=False)
         if not download_url:
             continue
+        # Nyaa's <link> is the .torrent itself; its post page is in <guid>.
+        link = tags.get("link", "")
+        guid_link = tags.get("guid", "")
         detail_raw = (
             torrent_meta.get("link")
             or tags.get("comments")
-            or tags.get("link")
-            or tags.get("guid")
-            or ""
+            or (link if link != download_raw else "")
+            or (guid_link if guid_link.lower().startswith(("https://", "http://")) else "")
+            or link
         )
         detail_url = _safe_tracking_link(detail_raw, feed_type, base_url, detail=True)
         infohash = (
@@ -891,7 +901,7 @@ def parse_tracking_feed(
         raw_size = (
             torrent_meta.get("contentlength")
             or tags.get("size")
-            or enclosure_len
+            or enclosure_length(enclosure_len)
         )
         parsed_size = None
         if raw_size is not None and str(raw_size).strip():
