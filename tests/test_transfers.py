@@ -114,6 +114,108 @@ def test_feed_types_mirror_dedup_and_history():
     assert has_more and items[0]["type"] == "remux"
 
 
+NYAA_RSS = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel><item>
+<title>[Moozzi2] Mashle (BD 1920x1080 x265-10Bit Flac)</title>
+<link>https://nyaa.si/download/1831630.torrent</link>
+<guid isPermaLink="true">https://nyaa.si/view/1831630</guid>
+<nyaa:infoHash>{"c" * 40}</nyaa:infoHash><nyaa:size>18.5 GiB</nyaa:size>
+<nyaa:comments>2</nyaa:comments></item></channel></rss>""".encode()
+
+
+def test_nyaa_comment_count_is_not_taken_for_the_post_link():
+    item = sources.parse_feed(NYAA_RSS, "nyaa", {})[0]
+    assert item["origins"][0]["detail_url"] == "https://nyaa.si/view/1831630"
+    # The RSS and the search-page origin of one post merge into one 查看来源帖 entry.
+    page = f"""<table class="torrent-list"><tr><td></td><td><a href="/view/1831630">{item["title"]}</a></td>
+    <td><a href="magnet:?xt=urn:btih:{"c" * 40}">magnet</a></td></tr></table>"""
+    history, _ = sources.parse_history(page.encode(), "nyaa", {})
+    assert len(sources.merge_items([item, *history])[0]["origins"]) == 1
+
+
+URUSEI = "[异域-11番小队][福星小子 Urusei Yatsura][1-218][BDRIP][X264_AAC][960x720]"
+URUSEI_B32 = "5YSNKNG2CNK5BFEKHKLEUKAUKJ4T3C6Z"  # btih ee24d534…
+# Trimmed from the live dmhy search page (2026-12-16): sizes in "GB", seeds "-" or a count.
+DMHY_LIST = f"""<table class="tablesorter" id="topic_list"><thead><tr><th>張貼日期</th><th>大小</th></tr></thead><tbody>
+<tr class=""><td width="98">
+2016/08/02 21:12<span style="display: none;">2016/08/02 21:12</span></td>
+<td><a class="sort-31" href="/topics/list/sort_id/31"><b>季度全集</b></a></td>
+<td class="title"><span class="tag"><a href="/topics/list/team_id/366">异域-11番小队</a></span>
+<a href="/topics/view/438883_-11_Urusei_Yatsura_1-218_BDRIP_X264_AAC_960x720.html" target="_blank">
+[<span class="keyword">异域</span>-11番小队][<span class="keyword">福星小子</span> Urusei Yatsura][1-218][BDRIP][X264_AAC][960x720]</a>
+<span style="color: gray;">約24條評論</span></td>
+<td><a class="download-arrow arrow-magnet" href="magnet:?xt=urn:btih:{URUSEI_B32}&dn=">&nbsp;</a></td>
+<td nowrap="nowrap" align="center">30.0GB</td>
+<td nowrap="nowrap" align="center"><span class="btl_1">-</span></td>
+<td><span class="bts_1">-</span></td><td>-</td><td><a href="/topics/list/user_id/225253">u</a></td></tr>
+<tr class=""><td>今天 11:07<span style="display: none;">2026/12/16 11:07</span></td><td>cat</td>
+<td class="title"><a href="/topics/view/700001_x.html">[Orbit] Test [01-12][BDRip 1080p]</a></td>
+<td><a href="magnet:?xt=urn:btih:{"e" * 40}">&nbsp;</a></td>
+<td>870.5MB</td><td><span class="btl_1">8</span></td><td>15</td><td>16</td><td>u</td></tr>
+</tbody></table><a href="/topics/list/page/2?keyword=x">下一頁</a>""".encode()
+
+
+def test_dmhy_list_page_sizes_are_binary_and_seeds_dash_is_unknown():
+    items, has_more = sources.parse_history(DMHY_LIST, "dmhy", {})
+    assert has_more and [i["title"] for i in items] == [URUSEI, "[Orbit] Test [01-12][BDRip 1080p]"]
+    urusei, orbit = items
+    assert urusei["size_bytes"] == 30 * 1024**3 and urusei["seeders"] is None
+    assert orbit["size_bytes"] == int(870.5 * 1024**2) and orbit["seeders"] == 8
+    # dmhy lists Beijing time; its RSS gives +0800 for the same post.
+    assert urusei["published"] == "2016-08-02T21:12:00+08:00"
+    assert orbit["published"] == "2026-12-16T11:07:00+08:00"
+
+
+def test_dmhy_rss_placeholder_length_never_hides_the_nyaa_size():
+    dmhy = f"""<rss><channel><item><title><![CDATA[{URUSEI}]]></title>
+    <link>http://share.dmhy.org/topics/view/438883_x.html</link>
+    <enclosure url="magnet:?xt=urn:btih:{URUSEI_B32}&amp;dn=" length="1" type="application/x-bittorrent" />
+    </item></channel></rss>""".encode()
+    nyaa = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item><title>{URUSEI}</title>
+    <link>https://nyaa.si/download/836382.torrent</link><guid>https://nyaa.si/view/836382</guid>
+    <nyaa:infoHash>ee24d534da1355d0948a3a964a281452793d8bd9</nyaa:infoHash>
+    <nyaa:size>30.0 GiB</nyaa:size><nyaa:seeders>0</nyaa:seeders></item></channel></rss>""".encode()
+    from_dmhy = sources.parse_feed(dmhy, "dmhy", {})
+    assert from_dmhy[0]["size_bytes"] is None
+    # Search results are merged in source order, so dmhy's copy comes first.
+    merged = sources.merge_items(from_dmhy + sources.parse_feed(nyaa, "nyaa", {}))
+    assert len(merged) == 1
+    assert merged[0]["size_bytes"] == 30 * 1024**3 and merged[0]["seeders"] == 0
+
+
+def test_dmhy_search_reads_list_pages_from_the_first_page(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, "source_http", lambda source, config: None)
+
+    def page(http, source, config, url, params):
+        asked.append((url, params))
+        return DMHY_LIST
+
+    monkeypatch.setattr(sources, "public_page", page)
+    first, more = sources.query_source("dmhy", "福星小子", {}, 0)
+    sources.query_source("dmhy", "福星小子", {}, 1)
+    assert more and first[0]["size_bytes"] == 30 * 1024**3
+    assert [u for u, _ in asked] == [
+        "https://share.dmhy.org/topics/list/page/1",
+        "https://share.dmhy.org/topics/list/page/2",
+    ]
+    assert asked[0][1] == {"keyword": "福星小子"}
+
+
+def test_dmhy_keywords_drop_the_hyphen_that_ends_a_word(monkeypatch):
+    # dmhy answered HTTP 400 to every search for the title 「物理魔法使-马修-」 (2026-12-16).
+    assert sources.dmhy_keyword("物理魔法使-马修- S01") == "物理魔法使-马修 S01"
+    assert sources.dmhy_keyword("物理魔法使-马修-") == "物理魔法使-马修"
+    assert sources.dmhy_keyword("Re-Zero S01- -WEB") == "Re-Zero S01 -WEB"
+    asked = []
+    monkeypatch.setattr(sources, "source_http", lambda source, config: None)
+    monkeypatch.setattr(
+        sources, "public_page", lambda *a: asked.append(a[4]) or DMHY_LIST
+    )
+    sources.query_source("dmhy", "物理魔法使-马修- BDRip", {}, 0)
+    assert asked == [{"keyword": "物理魔法使-马修 BDRip"}]
+    assert sources.query_source("dmhy", " - ", {}, 0) == ([], False) and len(asked) == 1
+
+
 def test_demo_gui_and_persistent_replay(tmp_path):
     config = {"mode": "demo"}
     app = FastAPI()

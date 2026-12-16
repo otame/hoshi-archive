@@ -31,7 +31,8 @@ def integer(value):
         return None
 
 
-def size_bytes(value):
+def size_bytes(value, *, binary=False):
+    """Parse "1.5 GiB"; binary=True reads a bare "GB" as GiB too, as dmhy writes it."""
     if value is None:
         return None
     match = re.fullmatch(r"\s*([\d.]+)\s*([kmgt]?)(i?)(?:b)?\s*", str(value), re.I)
@@ -40,11 +41,22 @@ def size_bytes(value):
     try:
         return int(
             float(match[1])
-            * (1024 if match[3] else 1000)
+            * (1024 if match[3] or binary else 1000)
             ** ("kmgt".find(match[2].lower()) + 1 if match[2] else 0)
         )
     except (ValueError, OverflowError):
         return None
+
+
+def enclosure_length(value):
+    """An RSS enclosure length, or None for the 0/1 placeholders.
+
+    dmhy writes length="1" on every item and AnimeGarden length="0"; neither is a size.
+    """
+    text = str(value or "").strip()
+    if not text or text.isdecimal() and int(text) <= 1:
+        return None
+    return text
 
 
 def timestamp(text):
@@ -233,7 +245,10 @@ def parse_feed(body, source, config):
             ),
             "",
         )
-        details = tags.get("comments") or tags.get("guid") or tags.get("link")
+        # Only plain RSS tags carry the post link: Nyaa's <nyaa:comments> is a comment
+        # count, which used to turn into links like https://nyaa.si/2.
+        plain = {i.tag.lower(): (i.text or "").strip() for i in item if "}" not in i.tag}
+        details = plain.get("comments") or plain.get("guid") or plain.get("link")
         rec = make_item(
             source,
             tags.get("title", ""),
@@ -241,7 +256,8 @@ def parse_feed(body, source, config):
             download,
             tags.get("infohash") or attrs.get("infohash"),
             size_bytes(
-                tags.get("size") or (enc.get("length") if enc is not None else None)
+                tags.get("size")
+                or enclosure_length(enc.get("length") if enc is not None else None)
             ),
             integer(tags.get("seeders") or attrs.get("seeders")),
             timestamp(tags.get("pubdate")),
@@ -342,10 +358,10 @@ def _extract_date(text, source):
         if match:
             y, m, d, clock = match.groups()
             iso = f"{int(y):04d}-{int(m):02d}-{int(d):02d}"
-            if clock:
-                parts = clock.split(":")
-                iso += " " + ":".join(f"{int(p):02d}" for p in parts)
-            return timestamp(iso)
+            parts = clock.split(":") if clock else ["0", "0"]
+            iso += " " + ":".join(f"{int(p):02d}" for p in parts)
+            # dmhy lists Beijing time (its RSS says +0800 for the same posts).
+            return timestamp(iso + "+08:00")
     return timestamp(text)
 
 
@@ -371,7 +387,8 @@ def parse_history(body, source, config):
             link = max(details, key=lambda x: len(x["text"].strip()))
             size = next(
                 (
-                    size_bytes(x["text"])
+                    # dmhy's "30.0GB" is the same torrent Nyaa lists as 30.0 GiB.
+                    size_bytes(x["text"], binary=source == "dmhy")
                     for x in row
                     if re.fullmatch(r"\s*[\d.]+\s*[kmgt]i?b\s*", x["text"], re.I)
                 ),
@@ -432,6 +449,16 @@ def public_page(http, source, config, url, params):
         raise TransferError(exc.code, message, exc.status, field=field) from None
 
 
+def dmhy_keyword(query):
+    """Drop the "-" that ends a word, which dmhy cannot search for.
+
+    dmhy answers HTTP 400 to 「马修-」 and finds nothing for 「S01-」, so the title
+    「物理魔法使-马修-」 used to fail every search. A "-" inside or in front of a word
+    is left alone: dmhy reads 「物理魔法使-马修」 like 「物理魔法使 马修」.
+    """
+    return " ".join(re.sub(r"-+(?=\s|$)", " ", query).split())
+
+
 def query_source(source, query, config, page=0):
     http = source_http(source, config)
     if source == "u2":
@@ -460,20 +487,22 @@ def query_source(source, query, config, page=0):
             )
         items = parse_feed(body, source, config)
         return items, len(items) >= 100
-    if page == 0:
-        if source == "nyaa":
-            url, params = BASES[source] + "/", {"page": "rss", "q": query, "c": "1_0"}
-        else:
-            url, params = BASES[source] + "/topics/rss/rss.xml", {"keyword": query}
+    if source == "nyaa" and page == 0:
+        url, params = BASES[source] + "/", {"page": "rss", "q": query, "c": "1_0"}
         return parse_feed(
             public_page(http, source, config, url, params), source, config
         ), True
     if source == "nyaa":
         url, params = BASES[source] + "/", {"q": query, "c": "1_0", "p": page}
     else:
+        keyword = dmhy_keyword(query)
+        if not keyword:
+            return [], False
+        # dmhy's RSS has no seeders and only length="1" for the size, so every page,
+        # the first one included, comes from the list pages (numbered from 1).
         url, params = (
-            BASES[source] + "/topics/list/page/" + str(page),
-            {"keyword": query},
+            BASES[source] + "/topics/list/page/" + str(page + 1),
+            {"keyword": keyword},
         )
     return parse_history(public_page(http, source, config, url, params), source, config)
 
@@ -499,6 +528,8 @@ def merge_items(items):
         existing = {x["id"] for x in previous["origins"]}
         previous["origins"].extend(x for x in i["origins"] if x["id"] not in existing)
         previous["sources"] = sorted(set(previous["sources"] + i["sources"]))
+        if previous.get("size_bytes") is None:
+            previous["size_bytes"] = i.get("size_bytes")
         known = [
             x for x in (previous.get("seeders"), i.get("seeders")) if x is not None
         ]

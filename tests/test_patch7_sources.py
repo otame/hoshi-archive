@@ -87,6 +87,27 @@ def test_animegarden_feed_decodes_base32_magnet_hash():
     assert item["infohash"] == base64.b32decode(GARDEN_BTIH).hex()
     assert item["download_url"].startswith("magnet:?xt=urn:btih:" + GARDEN_BTIH)
     assert item["detail_url"] == "https://animes.garden/detail/dmhy/731690"
+    # AnimeGarden writes length="0" and dmhy length="1": placeholders, not sizes.
+    assert item["size_bytes"] is None
+
+
+def test_dmhy_feed_placeholder_length_is_not_a_size():
+    xml = f"""<rss><channel><item><title>{TITLE}</title>
+    <link>http://share.dmhy.org/topics/view/731690_x.html</link>
+    <enclosure url="magnet:?xt=urn:btih:{GARDEN_BTIH}" length="1" type="application/x-bittorrent" />
+    </item></channel></rss>""".encode()
+    assert feeds.parse_tracking_feed(xml, "dmhy", "https://share.dmhy.org/")[0]["size_bytes"] is None
+
+
+def test_nyaa_feed_detail_is_the_view_page_not_the_comment_count():
+    xml = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel><item>
+    <title>{TITLE}</title><link>https://nyaa.si/download/2191036.torrent</link>
+    <guid isPermaLink="true">https://nyaa.si/view/2191036</guid>
+    <nyaa:infoHash>{"d" * 40}</nyaa:infoHash><nyaa:comments>2</nyaa:comments>
+    </item></channel></rss>""".encode()
+    item = feeds.parse_tracking_feed(xml, "nyaa", "https://nyaa.si/?page=rss&q=x")[0]
+    assert item["download_url"] == "https://nyaa.si/download/2191036.torrent"
+    assert item["detail_url"] == "https://nyaa.si/view/2191036"
 
 
 def test_keyword_feed_urls_route_through_their_own_proxy_service():
@@ -99,6 +120,16 @@ def test_keyword_feed_urls_route_through_their_own_proxy_service():
     assert PROXY_HOSTS["anibt.net"] == "anibt"
     assert PROXY_HOSTS["api.animes.garden"] == "animegarden"
     assert {"anibt", "animegarden", "mikan"} <= set(defaults(Path("."), "demo")["proxy_services"])
+
+
+def test_dmhy_keyword_feed_drops_the_hyphen_dmhy_rejects():
+    from urllib.parse import parse_qs, urlsplit
+
+    url = feeds.keyword_feed_url("dmhy", "物理魔法使-马修-")
+    assert parse_qs(urlsplit(url).query) == {"keyword": ["物理魔法使-马修"]}
+    # Only dmhy rejects it; other sources get the keyword unchanged.
+    garden = feeds.keyword_feed_url("animegarden", "物理魔法使-马修-")
+    assert parse_qs(urlsplit(garden).query)["search"] == ["物理魔法使-马修-"]
 
 
 def test_normalize_feeds_accepts_new_sources_and_keeps_legacy_ones(tmp_path):
