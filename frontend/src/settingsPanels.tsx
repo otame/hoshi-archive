@@ -17,6 +17,8 @@ import {
 } from "./settingsModel";
 import type {
   PlexStatus as PlexState,
+  SeasonEndItem,
+  SeasonEndOverview,
   Settings as SettingsView,
   SiteTest,
   UpgradeOverview as UpgradeSummary,
@@ -1189,8 +1191,52 @@ function proxyRoute(form: Form, service: string) {
   return form.saved.proxy_inherited_address ? "走部署配置的代理" : "勾选了代理，但部署未指定代理地址";
 }
 
+function shortDate(epoch: number) {
+  const day = new Date(epoch * 1000);
+  const text = `${day.getMonth() + 1} 月 ${day.getDate()} 日`;
+  return day.getFullYear() === new Date().getFullYear() ? text : `${day.getFullYear()} 年 ${text}`;
+}
+
+function seasonEndText(item: SeasonEndItem) {
+  if (item.state === "unfinished") return `还差 ${item.missing} 集，不处理`;
+  if (item.state === "due" || !item.due) return "到时间了，正在等片单空闲";
+  return `${shortDate(item.due)}处理`;
+}
+
+// 季度完结处理的现状：每部追番什么时候处理。读的是已保存的设置。
+function SeasonEndPreview({ enabled }: { enabled: boolean }) {
+  const poll = usePollTick(15000);
+  const { data } = useLoad<SeasonEndOverview>("/tracking/season-end", poll);
+  if (!data) return null;
+  const ready = data.items.filter((i) => i.state !== "unfinished");
+  const note = !enabled
+    ? "未开启。开启并保存后，下完的追番按下面的时间处理。"
+    : ready.length
+      ? `${ready.length} 部已下完，到时间后处理`
+      : "目前没有下完的追番";
+  return (
+    <div className="upgrade-overview">
+      <p className="settings-card-note muted" role="status">
+        {note}
+      </p>
+      {data.items.length > 0 && (
+        <ul className="upgrade-list" aria-label="追番的完结处理时间">
+          {data.items.slice(0, 30).map((i) => (
+            <li key={i.collection_id}>
+              <a href={"#/collections/" + i.collection_id}>{i.title}</a>
+              <span>{seasonEndText(i)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function TrackingSection({ form }: { form: Form }) {
   const trackingRoot = String(form.value("tracking_root") || "").trim();
+  const tvRoot = String(form.value("tv_root") || "").trim();
+  const moves = Boolean(trackingRoot) && trackingRoot !== tvRoot;
   const qb = level(form.saved, ["qb_url", "qb_api_key"]);
   return (
     <>
@@ -1271,6 +1317,36 @@ export function TrackingSection({ form }: { form: Form }) {
             about="订阅里也勾选了允许时，同一字幕组、同一 WEB 档次、同扩展名的 v2/v3 修订集会原子替换旧集。"
           />
         </div>
+      </Card>
+
+      <Card
+        panel="season_end"
+        title="季度完结处理"
+        about="下完的追番自动取消订阅，并从追番目录移到剧集库目录。默认关闭，需要时再开。"
+      >
+        <div className="settings-fields">
+          <Check
+            form={form}
+            name="tracking_season_end"
+            title="自动处理下完的追番"
+            about={
+              moves
+                ? "取消订阅，文件移到剧集库目录。同一块盘上直接改名；跨盘先复制、校验，再删除原文件。"
+                : "没有单独设置追番目录，只取消订阅，文件不动。"
+            }
+          />
+        </div>
+        <div className="settings-note">
+          <ul>
+            <li>每部番算在它开播的那一季。这一季结束前就下完最后一集的，到下一季开始（1、4、7、10 月 1 日）时处理。</li>
+            <li>新一季开始后才下完最后一集的（跨季的半年番、延期），下完 7 天后处理。</li>
+            <li>还没下完的不处理，继续订阅。</li>
+          </ul>
+        </div>
+        <SeasonEndPreview
+          key={String(Boolean(form.saved.tracking_season_end))}
+          enabled={Boolean(form.saved.tracking_season_end)}
+        />
       </Card>
     </>
   );

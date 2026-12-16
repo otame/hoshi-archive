@@ -44,6 +44,7 @@ _MASKED_QUERY_KEYS = frozenset(
 
 BOOL_FIELDS = {
     "rss_v2_enabled",
+    "tracking_season_end",
     "upgrade_bd",
     "plex_scan",
     "bangumi_sync_watched",
@@ -321,6 +322,8 @@ def defaults(folder: Path, mode: str):
         rss_global_exclude="720p|合集|BIG5|招募",
         rss_default_category="",
         rss_v2_enabled=False,
+        # 季度完结处理：下完的追番在新季度开始时（或下完 7 天后）取消订阅、移到剧集库目录。
+        tracking_season_end=False,
         # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
         # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
         # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。

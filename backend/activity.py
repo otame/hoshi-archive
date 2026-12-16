@@ -54,6 +54,7 @@ LABELS = {
     "tracking_hit": "RSS 命中新集",
     "tracking_v2": "洗集修订更新",
     "tracking_completed": "追番完结停订",
+    "tracking_season_end": "季度完结处理",
     "tracking_error": "订阅拉取异常",
     "upgrade_hit": "洗版命中新版本",
     "bangumi_sync": "Bangumi 收藏同步",
@@ -65,7 +66,7 @@ LABELS = {
 CATEGORIES = {
     "tracking": {
         "tracking_created", "tracking_updated", "tracking_deleted", "tracking_hit",
-        "tracking_v2", "tracking_completed", "tracking_error",
+        "tracking_v2", "tracking_completed", "tracking_season_end", "tracking_error",
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {

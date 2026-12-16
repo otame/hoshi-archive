@@ -53,6 +53,7 @@ class SettingsView(Shape):
     rss_global_exclude: str
     rss_default_category: str
     rss_v2_enabled: bool
+    tracking_season_end: bool
     upgrade_web: Literal["off", "any", "groups"]
     upgrade_bd: bool
     upgrade_groups: str
@@ -685,6 +686,27 @@ class TrackingDashboard(Shape):
     )
     collections_total: int = Field(description="片库里一共有多少张片单")
     nav_badges: NavBadges
+
+
+class SeasonEndItem(Shape):
+    collection_id: str
+    title: str
+    poster: str | None = None
+    state: Literal["due", "waiting", "unfinished"] = Field(
+        description="due 到时间了（马上处理），waiting 已下完、等到 due 那天，unfinished 还没下完、不处理"
+    )
+    due: float | None = Field(description="处理的时刻（时间戳）；没下完时为空")
+    last: float | None = Field(description="最后一集入库的时刻")
+    total: int
+    missing: int = Field(description="还差几集")
+    moves: bool = Field(description="处理时会把文件从追番目录移到剧集库目录")
+
+
+class SeasonEndOverview(Shape):
+    enabled: bool
+    moves: bool = Field(description="设了单独的追番目录：处理时会移动文件")
+    next_quarter: str = Field(description="下一季开始的日期，YYYY-MM-DD")
+    items: list[SeasonEndItem]
 
 
 class CollectionSubscription(Shape):

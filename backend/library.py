@@ -20,6 +20,8 @@ BUSY_TIMEOUT = 20
 UNTIL_WOKEN = 1e15
 # How often a complete collection with no downloads is looked at again.
 SETTLED_REFRESH = 6 * 3600
+# How often finished subscriptions are checked for 季度完结处理 (see tracking.season_end).
+SEASON_END_INTERVAL = 600
 # A pass that changes nothing waits twice as long as the one before, up to these (see `_pace`).
 QUIET_REFRESH = 1800
 QUIET_DOWNLOAD = 60  # While a download is on its way: its progress comes from these passes.
@@ -117,6 +119,8 @@ class Library(BackgroundService):
         self.guard = threading.RLock()
         self.work = threading.RLock()
         self.maintained = 0.0
+        # 见 _season_end()：下一次检查追番季度完结处理的时刻（monotonic）。
+        self.season_checked = 0.0
         # 见 listed()：片单 id → (这一行的原始内容, 解析结果)。
         self._parsed = {}
         # 见 _fill_from_plex()：片单 id → (看过的 Plex 快照, 缺的集, 上次说明的原因)。
@@ -163,6 +167,7 @@ class Library(BackgroundService):
             )
             run("UPDATE collections SET next_run=0 WHERE cancelled=0")
             self.log(run, None, "settings", "已保存片库配置")
+        self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
         self.changed.set()
         return result
 
@@ -481,6 +486,106 @@ class Library(BackgroundService):
             "library_root"
         ]
         return config
+
+    def relocate(self, cid, new_root):
+        """Move a single-season collection's files into another library folder.
+
+        Used when a finished subscription leaves 追番目录 for the TV library. Raises
+        MediaError (codes in media.relocation.BUSY_CODES pass by themselves). Returns
+        what media.relocation.relocate did.
+        """
+        from .media import MediaError, relocation
+
+        with self.work:
+            c = self.collection(cid)
+            config = self.config()
+            if relocation.pending(self.folder, cid) is None:
+                new = Path(new_root).resolve()
+                owner = compute_owner_key(new, c["work"], c["order"], c["targets"])
+                if self.store.one(
+                    "SELECT 1 FROM collections WHERE owner_key=? AND id<>? AND state<>'deleted'",
+                    (owner, cid),
+                ):
+                    raise MediaError("RELOCATE_CONFLICT", f"{new} 里已有这一季的片单")
+            result = relocation.relocate(
+                self.folder,
+                config,
+                c,
+                new_root,
+                siblings=self._shares_folder(c),
+                demo=config["mode"] == "demo",
+            )
+            self._repoint(cid, result["new_root"])
+            relocation.clear(self.folder, cid)
+        return result
+
+    def _resume_relocation(self, c):
+        """Finish a move that a restart interrupted, before anything reads the files."""
+        from .media import relocation
+
+        if relocation.pending(self.folder, c["id"]) is None:
+            return False
+        config = self.config()
+        result = relocation.resume(self.folder, config, c, demo=config["mode"] == "demo")
+        self._repoint(c["id"], result["new_root"])
+        relocation.clear(self.folder, c["id"])
+        return True
+
+    def _shares_folder(self, c):
+        """Whether another collection of the same work uses the same library folder."""
+        work = c["work"]
+        ref = (work.get("provider"), work.get("kind"), str(work.get("source_id")))
+        root = Path(c["library_root"]).resolve()
+        roots = {}
+        for row in self.store.all(
+            "SELECT work, library_root FROM collections WHERE id<>? AND state<>'deleted'",
+            (c["id"],),
+        ):
+            other = _json_dict(row["work"])
+            if (other.get("provider"), other.get("kind"), str(other.get("source_id"))) != ref:
+                continue
+            raw = row["library_root"]
+            if raw not in roots:
+                roots[raw] = Path(raw).resolve()
+            if roots[raw] == root:
+                return True
+        return False
+
+    def _repoint(self, cid, new_root):
+        """Point the collection at `new_root`: its folder, owner key and identity."""
+        new = Path(new_root).resolve()
+        config = self.config()
+        # Keep the folder as the settings spell it: other code compares the text.
+        text = next(
+            (
+                config[name]
+                for name in ("tv_root", "tracking_root", "movie_root")
+                if config.get(name) and Path(config[name]).resolve() == new
+            ),
+            str(new),
+        )
+        with self.guard, self.store.tx() as run:
+            c = self.from_row(run("SELECT * FROM collections WHERE id=?", (cid,)).mappings().one())
+            if c["library_root"] == text:
+                return
+            owner = compute_owner_key(text, c["work"], c["order"], c["targets"])
+            if run(
+                "SELECT 1 FROM collections WHERE owner_key=? AND id<>? AND state<>'deleted'",
+                (owner, cid),
+            ).first():
+                owner = None
+            identity, _ = self._collection_identity(
+                c["work"], c["order"], c["targets"], c["policy"], text
+            )
+            if run("SELECT 1 FROM collections WHERE identity=? AND id<>?", (identity, cid)).first():
+                identity = run("SELECT identity FROM collections WHERE id=?", (cid,)).scalar()
+            run(
+                """UPDATE collections SET library_root=?, owner_key=?, identity=?, next_run=0,
+                   updated=? WHERE id=?""",
+                (text, owner, identity, self.utcnow(), cid),
+            )
+            run("DELETE FROM plans WHERE collection_id=?", (cid,))
+        self.changed.set()
 
     def _order_conflict(self, c):
         if c["work"]["kind"] != "tv":
@@ -1041,6 +1146,9 @@ class Library(BackgroundService):
                 if c["cancelled"] or c["state"] != "active":
                     return
             try:
+                if self._resume_relocation(c):
+                    # Finished an interrupted move to another library folder (see relocate).
+                    c = self.collection(cid)
                 preview_only = bool(c["policy"].get("preview"))
                 config = self._config_for(c)
                 # Check the volume first: on an unmounted library every published file
@@ -1298,8 +1406,23 @@ class Library(BackgroundService):
         prune(self.folder, self.store, self.default["mode"])
         self.maintained = self.clock.monotonic() + 24 * 3600
 
+    def _season_end(self):
+        """Hand one finished subscription to 季度完结处理 when it is due (at most every 10 minutes)."""
+        if self.clock.monotonic() < self.season_checked:
+            return False
+        from .tracking import season_end
+
+        try:
+            done = season_end.step(self)
+        except Exception as exc:
+            log.error("季度完结处理检查失败：%s", type(exc).__name__)
+            done = False
+        if not done:
+            self.season_checked = self.clock.monotonic() + SEASON_END_INTERVAL
+        return done
+
     def _step(self):
-        busy = self._work_once()
+        busy = self._work_once() or self._season_end()
         if not busy:
             self._maintain()
         return 0 if busy else 0.6
