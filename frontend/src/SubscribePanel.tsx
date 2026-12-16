@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, bytes, Data, Icon, Notice, Pill, Tone, useAction } from "./ui";
 import type {
   FeedSpec,
@@ -74,9 +74,12 @@ function releaseDay(stamp: string) {
   return day.startsWith(new Date().getFullYear() + "-") ? day.slice(5) : day;
 }
 
-function subgroupProgress(sg: Data) {
+// 一个字幕组的最近发布：选中时才去蜜柑读（每组约 3 秒），读完留着，再点回来不用重读。
+type ReleaseState = { data?: Data; error?: string };
+
+function subgroupProgress(sg: Data, detail?: Data) {
   return [
-    sg.latest_episode ? `更新至第 ${sg.latest_episode} 集` : "",
+    detail?.latest_episode ? `更新至第 ${detail.latest_episode} 集` : "",
     sg.updated_at ? releaseDay(sg.updated_at) : "",
   ]
     .filter(Boolean)
@@ -84,15 +87,51 @@ function subgroupProgress(sg: Data) {
 }
 
 // 选中字幕组后列出它在蜜柑上的最近发布，方便判断更新进度和发布格式再订阅。
-function MikanReleases({ group }: { group: Data }) {
+function MikanReleases({
+  name,
+  state,
+  onRetry,
+}: {
+  name: string;
+  state?: ReleaseState;
+  onRetry: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const group = state?.data;
+  if (!group) {
+    return (
+      <section
+        className="mikan-releases"
+        aria-label={`${name} 最近发布`}
+        aria-busy={!state?.error}
+      >
+        <header>
+          <div>
+            <strong>{name}</strong>
+          </div>
+        </header>
+        {state?.error ? (
+          <div className="mikan-release-more">
+            <span className="mikan-release-error" role="alert">
+              读取最近发布失败：{state.error}
+            </span>
+            <button type="button" className="textbtn" onClick={onRetry}>
+              重试
+            </button>
+          </div>
+        ) : (
+          <p className="muted">正在读取蜜柑上的最近发布…</p>
+        )}
+      </section>
+    );
+  }
   const releases: Data[] = group.releases || [];
   const shown = expanded ? releases : releases.slice(0, 5);
   return (
-    <section className="mikan-releases" aria-label={`${group.name} 最近发布`}>
+    <section className="mikan-releases" aria-label={`${name} 最近发布`}>
       <header>
         <div>
-          <strong>{group.name}</strong>
+          <strong>{name}</strong>
           <span>
             {group.latest_episode
               ? `更新至第 ${group.latest_episode} 集`
@@ -132,7 +171,7 @@ function MikanReleases({ group }: { group: Data }) {
             </button>
           )}
           {group.more && expanded && (
-            <small className="muted">蜜柑番剧页只列出最近 {releases.length} 条</small>
+            <small className="muted">只列出最近 {releases.length} 条，蜜柑上还有更早的发布</small>
           )}
         </div>
       )}
@@ -164,6 +203,9 @@ export default function SubscribePanel({
     firstFeed.bangumi_id || "",
   );
   const [subgroups, setSubgroups] = useState<Data[]>([]);
+  // 键是「番剧 ID:字幕组 ID」：换了番剧后，上一部晚到的回复不会算到同号字幕组头上。
+  const [releases, setReleases] = useState<Record<string, ReleaseState>>({});
+  const releaseJobs = useRef(new Set<string>());
   const [selectedSubgroup, setSelectedSubgroup] = useState<string>(
     firstFeed.subgroup_id || "",
   );
@@ -288,16 +330,43 @@ export default function SubscribePanel({
     setSelectedSubgroup("");
     setSubgroupName("");
     setFeedUrl("");
+    // 这一步只读番剧页侧栏的字幕组名单和最后更新日期；每组的发布记录等选中了再读。
     const res = await api(
       "/tracking/mikan/" + encodeURIComponent(bangumiId) + "/subgroups",
     );
     const list: Data[] = res.items || [];
     setSubgroups(list);
-    if (list.length > 0) {
-      setSelectedSubgroup(list[0].subgroup_id);
-      setSubgroupName(list[0].name);
-      setFeedUrl(list[0].rss_url);
-    }
+    // 默认选最近更新的那组（蜜柑按更新时间排在最前），和以前一样。
+    if (list.length > 0) pickSubgroup(bangumiId, list[0]);
+  }
+
+  function pickSubgroup(bangumiId: string, sg: Data) {
+    setSelectedSubgroup(sg.subgroup_id);
+    setSubgroupName(sg.name);
+    setFeedUrl(sg.rss_url);
+    setPreview(null);
+    loadReleases(bangumiId, sg.subgroup_id);
+  }
+
+  // 不占用搜索按钮：读发布记录的时候也能改选别的字幕组、试匹配或直接订阅。
+  // 读到了或正在读的不再重复请求；读失败的会从 releaseJobs 里拿掉，再点一次就重读。
+  function loadReleases(bangumiId: string, subgroupId: string) {
+    const key = bangumiId + ":" + subgroupId;
+    if (releaseJobs.current.has(key)) return;
+    releaseJobs.current.add(key);
+    setReleases((old) => ({ ...old, [key]: {} }));
+    api(
+      "/tracking/mikan/" +
+        encodeURIComponent(bangumiId) +
+        "/subgroups/" +
+        encodeURIComponent(subgroupId),
+    ).then(
+      (data) => setReleases((old) => ({ ...old, [key]: { data } })),
+      (e) => {
+        releaseJobs.current.delete(key);
+        setReleases((old) => ({ ...old, [key]: { error: (e as Error).message } }));
+      },
+    );
   }
 
   async function doPreview() {
@@ -475,31 +544,37 @@ export default function SubscribePanel({
               <div className="subscribe-pick mikan-subgroups" role="group" aria-label="选择字幕组">
                 <span className="subscribe-pick-label">字幕组</span>
                 <div className="mikan-subgroup-list">
-                  {subgroups.map((sg) => (
-                    <button
-                      key={sg.subgroup_id}
-                      type="button"
-                      className={
-                        "mikan-subgroup" +
-                        (selectedSubgroup === sg.subgroup_id ? " chosen" : "")
-                      }
-                      aria-pressed={selectedSubgroup === sg.subgroup_id}
-                      onClick={() => {
-                        setSelectedSubgroup(sg.subgroup_id);
-                        setSubgroupName(sg.name);
-                        setFeedUrl(sg.rss_url);
-                        setPreview(null);
-                      }}
-                    >
-                      <strong>{sg.name}</strong>
-                      {subgroupProgress(sg) && <small>{subgroupProgress(sg)}</small>}
-                    </button>
-                  ))}
+                  {subgroups.map((sg) => {
+                    const progress = subgroupProgress(
+                      sg,
+                      releases[selectedBangumi + ":" + sg.subgroup_id]?.data,
+                    );
+                    return (
+                      <button
+                        key={sg.subgroup_id}
+                        type="button"
+                        className={
+                          "mikan-subgroup" +
+                          (selectedSubgroup === sg.subgroup_id ? " chosen" : "")
+                        }
+                        aria-pressed={selectedSubgroup === sg.subgroup_id}
+                        onClick={() => pickSubgroup(selectedBangumi, sg)}
+                      >
+                        <strong>{sg.name}</strong>
+                        {progress && <small>{progress}</small>}
+                      </button>
+                    );
+                  })}
                 </div>
                 {subgroups
                   .filter((sg) => sg.subgroup_id === selectedSubgroup)
                   .map((sg) => (
-                    <MikanReleases key={sg.subgroup_id} group={sg} />
+                    <MikanReleases
+                      key={sg.subgroup_id}
+                      name={sg.name}
+                      state={releases[selectedBangumi + ":" + sg.subgroup_id]}
+                      onRetry={() => loadReleases(selectedBangumi, sg.subgroup_id)}
+                    />
                   ))}
               </div>
             )}

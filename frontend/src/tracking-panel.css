@@ -464,5 +464,9 @@ button.subscribe-remove {
   align-items: center;
   gap: 6px 12px;
 }
+.mikan-release-error {
+  font-size: 13px;
+  color: var(--danger);
+}
 
 } /* @layer pages */
