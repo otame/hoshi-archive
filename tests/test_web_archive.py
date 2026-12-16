@@ -1,16 +1,23 @@
 """整季 WEB 搜索、下载、入库、原片单洗版。"""
 
+import hashlib
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
+from test_manifest_coverage import torrent
+from test_release_seasons import season
 
+from backend import release_seasons
 from backend.app import create_app
+from backend.catalog import fixtures, matching
 from backend.clock import ManualClock
-from backend.media import ledger, retirement
+from backend.media import ledger, retirement, workflow
+from backend.media.core import season_continuations, source_keys
 from backend.schemas.responses import ReleaseSearch, WebAccepted
 from backend.tracking import feeds
-from backend.transfers import cloud_jobs, demo, search, service, sources, web
+from backend.transfers import cloud_jobs, demo, search, season_pack, service, sources, web
 from backend.transfers.torrents import TransferError
 
 KEYS = [f"S01E{ep:02d}" for ep in range(1, 13)]
@@ -19,6 +26,249 @@ SELECTION = {
     "keys": KEYS,
 }
 MIKAN = {"sources": ["mikan"], "bangumi_id": "9001", "subgroup_id": "382"}
+
+
+@pytest.fixture
+def split(monkeypatch):
+    episodes = [
+        {**e, "provider_episode_id": e["key"], "title": e["key"]}
+        for e in season(1, 1, 23, "2022-10-14") + season(1, 24, 23, "2024-01-12")
+    ]
+    monkeypatch.setattr(fixtures, "targets", lambda work, order="aired": episodes)
+    monkeypatch.setattr(release_seasons, "_failed", {})
+    scope = {
+        "work": {"title": "福星小子", "kind": "tv"},
+        "targets": episodes,
+        "policy": {"season_pack": True},
+    }
+    return {**scope, "parts": release_seasons.parts(scope, episodes)}
+
+
+@pytest.mark.parametrize(
+    "label,offset",
+    [
+        ("S2 [01-23 合集]", 0),
+        ("第二季 [全23话]", 23),
+        ("Part 2 [01-23]", 0),
+        ("[01-23 合集]", 23),
+        ("[全23话]", 23),
+        ("[24-46 合集]", 0),
+    ],
+)
+def test_web_part_uses_local_or_absolute_numbers(split, label, offset):
+    title = "福星小子 " + label
+    item = web.analyze({"title": title}, split, offset)
+    assert item["web_role"] == "pack" and item["pack_status"] == "season"
+    assert item["pack_part"] == {"first": 24, "last": 46, "label": 2}
+    scope = season_pack.web_scope(split, title, offset)
+    season_pack.require(title, scope)
+    for first in (1, 24):
+        paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
+        season_pack.require_manifest(paths, scope, release=title)
+        continued = season_continuations(paths, scope, title)
+        assert [
+            source_keys(p, scope, release=title, continuations=continued)[0] for p in paths
+        ] == [[f"S01E{n:02d}"] for n in range(24, 47)]
+        with pytest.raises(TransferError, match="未覆盖"):
+            season_pack.require_manifest(paths[:-1], scope, release=title)
+
+
+def test_split_cannot_fall_back_to_first_half_even_with_unknown_files(split):
+    title = "福星小子 [01-23 合集]"
+    scope = season_pack.web_scope(split, title, 23)
+    paths = [f"{n:02d}.mkv" for n in range(1, 25)] + ["未标集号.mkv"]
+    with pytest.raises(TransferError, match="未覆盖"):
+        season_pack.require_manifest(paths, scope, release=title, confirmed=True)
+    asset = {"release": title, "pack_part": scope["pack_part"]}
+    assert workflow._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
+
+
+@pytest.mark.parametrize("suffix", ["S02E01", "第二季 [01]", "S02E24"])
+def test_web_later_part_episode_offset_once(split, suffix):
+    title = "福星小子 " + suffix
+    for offset in (0, 23):
+        item = web.analyze({"title": title}, split, offset)
+        assert item["target_key"] == "S01E24" and item["web_role"] == "episode"
+        delta = item["fixed_offset"]
+        for path in ("福星小子 S02E01.mkv", "[01].mkv", "[24].mkv"):
+            season_pack.require_single_episode(
+                [path], split, "S01E24", episode_offset=delta, release=title
+            )
+            asset = {
+                "link_target_keys": ["S01E24"],
+                "parts": split["parts"],
+                "release": title,
+                "episode_offset": delta,
+            }
+            assert workflow._linked_episode_keys(asset, path, split, {})[0] == ["S01E24"]
+        for path in ("福星小子 S03E01.mkv", "[02].mkv", "[01.5].mkv"):
+            with pytest.raises(TransferError):
+                season_pack.require_single_episode(
+                    [path], split, "S01E24", episode_offset=delta, release=title
+                )
+    assert "web_role" not in web.analyze({"title": "福星小子 S03E01"}, split, 23)
+
+
+def _split_items(collection, source, query, page):
+    rows = []
+    for title in ("S1 [01-23 合集]", "第二季 [01-23 合集]", "[全23话]", "S02E01"):
+        title = f"星轨档案 {title} [1080p]"
+        h = hashlib.sha1(title.encode()).hexdigest()
+        row = sources.make_item(
+            source, title, "/Home/Episode/" + h, "magnet:?xt=urn:btih:" + h + "&dn=" + quote(title)
+        )
+        rows.append({**row, "_recipe": "web_archive"})
+    return rows, False
+
+
+@pytest.mark.parametrize("lower_first", [True, False])
+def test_split_draft_search_publish_both_parts_after_restart(
+    tmp_path, split, monkeypatch, lower_first
+):
+    monkeypatch.setattr(demo, "web_search", _split_items)
+    selection = {**SELECTION, "keys": [t["key"] for t in split["targets"]]}
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        res = client.post("/api/work-searches", json={**selection, "target": "web", **MIKAN})
+        assert res.status_code == 200, res.text
+        result = client.get("/api/searches/" + res.json()["id"]).json()
+        second = next(i for i in result["items"] if "第二季" in i["title"])
+        assert second["pack_part"]["first"] == 24
+        ambiguous = next(i for i in result["items"] if "全23话" in i["title"])
+        assert [p["first"] for p in ambiguous["pack_options"]] == [1, 24]
+        first = next(i for i in result["items"] if "S1 " in i["title"])
+        cid = submit(
+            client,
+            result,
+            [pick(ambiguous if lower_first else first)],
+            episode_offset=23 if lower_first else 0,
+        )["collection_id"]
+        if lower_first:
+            submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
+
+    def local_files(root, row, collection):
+        # 两个包在不同的种子目录，成员名完全相同，均不带季号。
+        folder = Path(root) / "downloads" / row["id"]
+        folder.mkdir(exist_ok=True, parents=True)
+        fixture = Path(demo.__file__).parents[1] / "media/fixtures/sample.mkv"
+        files = []
+        for n in range(1, 24):
+            path = folder / f"{n:02d}.mkv"
+            if not path.exists():
+                path.write_bytes(fixture.read_bytes())
+            files.append(
+                dict(
+                    path=str(path),
+                    relative=path.name,
+                    size=path.stat().st_size,
+                    index=n - 1,
+                    transfer_id=row["id"],
+                    release=row["title"],
+                )
+            )
+        return files
+
+    monkeypatch.setattr(demo, "materialize", local_files)
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        lib = client.app.state.library
+        (task,) = service.list_transfers(lib.folder, lib.config(), cid)
+        assert task["link_episode_offset"] == (23 if lower_first else 0)
+        pack = service._pack_scope(task, lib.collection(cid))
+        assert pack["pack_part"] == pack["parts"][int(lower_first)]
+        paths = [f"{n:02d}.mkv" for n in range(1, 24)]
+        season_pack.require_manifest(paths, pack, release=task["title"])
+        lib._work_once()
+        c = lib.collection(cid)
+        assert c["library_root"] == lib.config()["tv_root"]
+        expected = selection["keys"][23:] if lower_first else selection["keys"][:23]
+        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == expected
+        result = find(client, MIKAN, cid)
+        marker = "S1 " if lower_first else "第二季"
+        other = next(i for i in result["items"] if marker in i["title"])
+        assert submit(client, result, [pick(other)])["collection_id"] == cid
+        lib._work_once()
+        assert lib.collection(cid)["progress"]["published"] == 46
+
+
+def test_bd_draft_preserves_parts_through_download(app, split, monkeypatch):
+    def bd_items(collection, source, query, page):
+        title = "星轨档案 S2 [01-23] [BDRip 1080p]"
+        row = sources.make_item(
+            source, title, "/view/123", "magnet:?xt=urn:btih:" + "f" * 40 + "&dn=" + quote(title)
+        )
+        return [row], False
+
+    monkeypatch.setattr(demo, "search", bd_items)
+    client = TestClient(app)
+    result = client.post(
+        "/api/work-searches",
+        json={
+            **SELECTION,
+            "keys": [t["key"] for t in split["targets"]],
+            "sources": ["nyaa"],
+        },
+    ).json()
+    assert any("S2" in q for q in result["sources"][0]["queries"])
+    (item,) = result["items"]
+    assert item["pack_part"] == {"first": 24, "last": 46, "label": 2}
+    # 草稿一旦保存，重新打开和提交不依赖节目站当时是否能取回集表。
+    monkeypatch.setattr(fixtures, "targets", lambda *args: [])
+    endpoint = "/api/work-searches/" + result["id"] + "/download"
+    response = client.post(endpoint, json=pick(item))
+    assert response.status_code == 202, response.text
+    lib = app.state.library
+    (row,) = service.list_transfers(lib.folder, lib.config(), response.json()["collection_id"])
+    assert service._link_meta(row)["parts"] == split["parts"]
+
+
+def test_split_work_import_and_mapped_range(app, split, monkeypatch):
+    client = TestClient(app)
+    keys = [t["key"] for t in split["targets"]]
+    paths = [f"[{n:02d}].mkv" for n in range(1, 24)]
+    for label, options in [
+        ("S2 [01-23] [BDRip]", {}),
+        ("第二季 [01-23 合集]", {"subtitle_assumption": "detect"}),
+        ("[01-23 合集]", {"episode_offset": 23, "subtitle_assumption": "detect"}),
+    ]:
+        req = {**SELECTION, "keys": keys, **options, "torrent_base64": torrent(label, paths, False)}
+        res = client.post("/api/work-transfers", json=req)
+        assert res.status_code == 202, res.text
+    monkeypatch.setattr(matching, "season_mapping", lambda *args: keys[23:])
+    res = client.post(
+        "/api/work-transfers",
+        json={
+            **SELECTION,
+            "keys": keys[23:],
+            "subject_id": "100",
+            "subtitle_assumption": "detect",
+            "torrent_base64": torrent("[全23话]", paths, False),
+        },
+    )
+    assert res.status_code == 202, res.text
+    lib = app.state.library
+    (row,) = service.list_transfers(lib.folder, lib.config(), res.json()["collection_id"])
+    assert service._link_meta(row)["pack_part"]["first"] == 24
+    assert row["link_episode_offset"] == 23
+
+
+def test_split_loose_episode_saved_scope(app, split, monkeypatch):
+    monkeypatch.setattr(demo, "web_search", _split_items)
+    client = TestClient(app)
+    result = client.post(
+        "/api/work-searches",
+        json={
+            **SELECTION,
+            "keys": [t["key"] for t in split["targets"]],
+            "target": "web",
+            **MIKAN,
+        },
+    ).json()
+    ep = next(i for i in result["items"] if "S02E01" in i["title"])
+    assert ep["target_key"] == "S01E24"
+    cid = submit(client, result, [pick(ep)], episode_offset=23)["collection_id"]
+    lib = app.state.library
+    (task,) = service.list_transfers(lib.folder, lib.config(), cid)
+    assert task["link_episode_offset"] == 23
+    assert service._link_meta(task)["parts"] == split["parts"]
 
 
 @pytest.fixture

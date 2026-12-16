@@ -485,6 +485,207 @@ def test_boost_many_starts_each_boostable_download_once(setup, monkeypatch):
         cloud_jobs.boost_many(lib, [])
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_single_file_boost_with_sibling_and_rollback(setup, monkeypatch, valid):
+    lib, c, _, _ = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    tid = service.submit(
+        lib.folder,
+        lib.config(),
+        c,
+        {
+            **BODY,
+            "role": "episode",
+            "target_keys": ["S01E01"],
+            "tier": "web",
+        },
+    )["id"]
+    base = Path(lib.config()["download_root"])
+    base.mkdir(parents=True, exist_ok=True)
+    video = base / "Show S01E01.mkv"
+    sibling = base / "Show S01E02.mkv"
+    video.write_bytes(b"partial")
+    sibling.write_bytes(b"untouched")
+    task = dict(
+        hash=HASH,
+        state="stalledDL",
+        private=False,
+        progress=0.1,
+        tags="animebd-" + tid,
+        save_path=str(base),
+        content_path=str(video),
+    )
+
+    class QB:
+        def torrents(self):
+            return [
+                task,
+                dict(
+                    hash="c" * 40,
+                    state="downloading",
+                    content_path=str(sibling),
+                    save_path=str(base),
+                ),
+                dict(hash="d" * 40, state="metaDL", content_path=str(base), save_path=str(base)),
+            ]
+
+        def files(self, h):
+            assert h == HASH
+            return [dict(name=video.name, index=0, size=len(VIDEO), progress=task["progress"])]
+
+        def control(self, cmd, h):
+            assert h == HASH
+            if cmd == "stop":
+                task["state"] = "stoppedDL"
+            elif cmd == "recheck" and valid:
+                task.update(state="stoppedUP", progress=1)
+            elif cmd == "start":
+                task.update(state="downloading")
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda cfg: QB())
+    assert not poll(lib, c)["issues"]
+    cloud_jobs.action(lib, c["id"], tid, "boost")
+    assert step(lib, tid)["total"] == len(VIDEO)
+    assert step(lib, tid)["done"] == len(VIDEO)
+    assert step(lib, tid)["phase"] == "checking"
+    assert video.read_bytes() == VIDEO
+    if valid:
+        assert step(lib, tid)["phase"] == "ready"
+        assert poll(lib, c)["assets"][0]["link_target_keys"] == ["S01E01"]
+    else:
+        assert step(lib, tid)["phase"] == "restoring"
+        assert step(lib, tid)["phase"] == "failed"
+        assert video.read_bytes() == b"partial" and task["state"] == "downloading"
+    assert sibling.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize("source", ["manual", "mikan", "dmhy", "nyaa"])
+def test_public_episode_boost_only(setup, source):
+    lib, *_ = setup
+    args = (lib.folder, lib.config(), source)
+    assert (
+        cloud_jobs.check(*args, "public", [HASH, "b" * 64], "episode", True, kind="boost")[0]
+        == HASH
+    )
+    with pytest.raises(TransferError, match="直下"):
+        cloud_jobs.check(*args, "public", [HASH], "episode", True)
+    for scope, hashes in [
+        ("private", [HASH]),
+        ("public", ["b" * 64]),
+        ("public", [HASH, "c" * 40]),
+    ]:
+        with pytest.raises(TransferError):
+            cloud_jobs.check(*args, scope, hashes, "episode", True, kind="boost")
+
+
+def test_23_episode_boosts_share_save_path_and_keep_conflict_checks(tmp_path, monkeypatch):
+    app = create_app(tmp_path, "live", start_worker=False)
+    lib = app.state.library
+    base = tmp_path / "downloads"
+    base.mkdir(exist_ok=True)
+    lib.configure({"download_root": str(base), "qb_url": "http://localhost:18913"})
+    openlist._save(lib.folder, {**CONFIG, "id": "session"})
+    targets = [{"season": 1, "episode": ep, "key": f"S01E{ep}"} for ep in range(24, 47)]
+    c = lib.create(
+        {"kind": "tv", "title": "Show", "provider": "tmdb", "source_id": "5", "year": 2022},
+        "aired",
+        targets,
+        {"season_pack": True},
+    )
+    cid = c["id"]
+    ids, remotes, reads = [], [], []
+    for t in targets:
+        h = f"{t['episode']:040x}"
+        name = "Show " + t["key"] + ".mkv"
+        tid = service.submit(
+            lib.folder,
+            lib.config(),
+            c,
+            {
+                "magnet": "magnet:?xt=urn:btih:" + h + "&dn=" + name.replace(" ", "+"),
+                "role": "episode",
+                "target_keys": [t["key"]],
+                "tier": "web",
+            },
+        )["id"]
+        ids.append(tid)
+        remotes.append(
+            {
+                "state": "downloading",
+                "hash": h,
+                "tags": "animebd-" + tid,
+                "private": False,
+                "progress": 0.1,
+                "save_path": str(base),
+                "content_path": str(base / name),
+            }
+        )
+    other = {"hash": "d" * 40, "state": "metaDL", "content_path": "", "save_path": str(base)}
+    other_file = "Show S01E47.mkv"
+
+    class QB:
+        def torrents(self):
+            reads.append(True)
+            return remotes + [other]
+
+        def files(self, h):
+            name = other_file if h == other["hash"] else f"Show S01E{int(h, 16)}.mkv"
+            return [{"name": name, "size": 100, "index": 0, "progress": 0.1}]
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda cfg: QB())
+    assert not poll(lib, c)["issues"]
+    assert controls.summaries(lib.folder, "live")[cid]["accelerable"] == 23
+    row = service.list_transfers(lib.folder, lib.config(), cid)[0]
+    for conflicting in [remotes[0]["content_path"], str(base / "Show S01E24.mkv" / "child")]:
+        other["content_path"] = conflicting
+        with pytest.raises(TransferError, match="同一目录"):
+            acceleration.inspect(lib.folder, lib.config(), row)
+    other.update(state="downloading", content_path=str(base))
+    other_file = "Show S01E24.mkv"
+    with pytest.raises(TransferError, match="同一目录"):
+        acceleration.inspect(lib.folder, lib.config(), row)
+    other_file = "Show S01E47.mkv"
+    acceleration.inspect(lib.folder, lib.config(), row)
+    other.update(state="metaDL", content_path=str(base))
+    client = TestClient(app)
+    url = f"/api/collections/{cid}/transfers"
+    assert all(t["boostable"] for t in client.get(url).json()["items"])
+    assert client.post(url + "/boost", json={"ids": []}).status_code == 422
+    assert client.post(url + "/" + ids[0] + "/openlist", json={"action": "boost"}).is_success
+    reads.clear()
+    picked = client.post(url + "/boost", json={"ids": [*ids[1:21], ids[1], "missing"]}).json()
+    assert picked["boosted"] == 20 and len(picked["skipped"]) == 1
+    assert reads == [True]
+    other["content_path"] = ""
+    assert client.post("/api/cloud-boost", json={"ids": [cid]}).json()["boosted"] == 2
+    pending = controls.summaries(lib.folder, "live")[cid]
+    assert pending["cloud"]["count"] == 23 and pending["accelerable"] == 0
+
+    submitted = []
+
+    class Cloud:
+        def prepare(self, job):
+            assert job["folder"].endswith(job["transfer_id"])
+
+        def submit(self, job):
+            submitted.append(job["transfer_id"])
+            return {"id": job["transfer_id"], "state": 1, "progress": len(submitted)}
+
+    monkeypatch.setattr(openlist, "Client", lambda connection: Cloud())
+    worker = CloudWorker(lib)
+    for _ in ids:
+        worker._step()
+    assert len(submitted) == 23 and set(submitted) == set(ids)
+    summary = controls.summaries(lib.folder, "live")[cid]["cloud"]
+    assert summary["phase"] == "cloud" and summary["progress"] == pytest.approx(0.12)
+    for tid in ids:
+        cloud_jobs.update(lib.folder, tid, phase="sync", done=20, total=100)
+    summary = controls.summaries(lib.folder, "live")[cid]["cloud"]
+    assert (summary["done"], summary["total"], summary["count"]) == (460, 2300, 23)
+
+
 def test_qb_adds_without_incomplete_folder_and_can_release_it(monkeypatch):
     qb = QBittorrent({"qb_url": "http://localhost:18913"})
     sent = []

@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from ..media.ledger import classify_release_source
+from ..release_seasons import named_part, part_offset
 from . import season_pack
 from .sources import classify, digest, merge_items
 from .store import db, dumps, load
@@ -61,15 +62,43 @@ def analyze(item, collection, offset=0):
     title = item["title"]
     if item.get("type") in ("bdrip", "remux", "disc") or _is_bd(title):
         return {"skip_reason": "蓝光或原盘"}
-    status = season_pack.status(title, collection)
+    season = collection["targets"][0]["season"]
+    parts = collection.get("parts") or []
+    pointed, named = named_part(title, parts, season)
+    try:
+        scope = season_pack.web_scope(collection, title, offset)
+    except TransferError as exc:
+        return {"skip_reason": exc.message}
+    status = season_pack.status(title, scope)
+    part = scope.get("pack_part")
     if is_batch_title(title) or status == "season":
-        if status == "incompatible" or season_pack.title_part(title, collection):
+        if status == "incompatible" or (pointed and not named and parts):
             return {"skip_reason": "未覆盖所选季"}
-        return {"web_role": "pack", "pack_status": status, "type": "web"}
+        result = {"web_role": "pack", "pack_status": status, "type": "web"}
+        if part:
+            result["pack_part"] = {k: part.get(k) for k in ("first", "last", "label")}
+        return result
     decision = evaluate_item(item, {"episode_offset": offset}, collection)
     parsed = decision["parsed"]
     if decision["verdict"] in ("submit", "skipped_out_of_scope", "skipped_before_start"):
-        if parsed["season"] == collection["targets"][0]["season"]:
+        raw = parsed["raw_episode"]
+        if named or parsed["season"] != season:
+            part = named or next((p for p in parts if p.get("label") == parsed["season"]), None)
+            delta = part_offset([raw], part) if part else None
+            if delta is None:
+                return {"skip_reason": "季号或分段集号不符"}
+            key = next(
+                (t["key"] for t in collection["targets"] if t["episode"] == raw + delta), None
+            )
+            return {
+                "web_role": "episode",
+                "type": "web",
+                "raw_episode": raw,
+                "fixed_offset": delta,
+                "revision": parsed["revision"],
+                "target_key": key,
+            }
+        if not pointed:
             return {
                 "web_role": "episode",
                 "type": "web",
@@ -78,6 +107,23 @@ def analyze(item, collection, offset=0):
                 "target_key": parsed["target_key"] if decision["verdict"] == "submit" else None,
             }
     return {"skip_reason": "季号不符" if parsed["season"] is not None else decision["reason"]}
+
+
+def preview(item, collection):
+    """无季号的同长度分段，列出各个偏移能匹配到的范围供前端切换。"""
+    from ..tracking.rules import is_batch_title
+
+    result = analyze(item, collection)
+    if not collection.get("parts") or not is_batch_title(item["title"]):
+        return result
+    options = []
+    for part in collection["parts"]:
+        alt = analyze(item, collection, part["first"] - 1)
+        if alt.get("pack_part", {}).get("first") == part["first"]:
+            options.append(alt["pack_part"])
+    if len(options) > 1 or (options and "pack_part" not in result):
+        result["pack_options"] = options
+    return result
 
 
 def _options(body):
@@ -141,8 +187,9 @@ def _choices(root, config, sid, owner, body):
         if key is None:
             if len(picks) != 1 or match.get("web_role") != "pack":
                 invalid("请选择一个覆盖所选季的 WEB 整季包")
+            payload["episode_offset"] = offset
         else:
-            payload.update(_episode(owner, key, offset, downloader))
+            payload.update(_episode(owner, key, match.get("fixed_offset", offset), downloader))
             if key in chosen or match.get("target_key") != key:
                 invalid("单集重复或集号不符，请核对目标集和偏移")
             chosen.add(key)
@@ -159,13 +206,19 @@ def _submit(library, context, body, choices):
     assumption, _, _ = _options(body)
     draft = not context.get("id") or context["id"].startswith("draft-")
     if draft:
-        selected = work_search.with_policy({k: v for k, v in context.items() if k != "id"}, body)
+        selected = work_search.with_policy(
+            {k: v for k, v in context.items() if k not in ("id", "parts")}, body
+        )
     # 完成所有联网、种子及集号检查后再创建片单。慢速种子站不占用下载器锁。
     prepared = []
     hashes = set()
     for payload, resolved in choices:
         data = service.prepare(root, config, context, payload, resolved=resolved)
         torrent, _, _, title, _ = data
+        if payload["role"] == "pack":
+            context = season_pack.web_scope(context, title, payload["episode_offset"])
+            if part := context.get("pack_part"):
+                payload["episode_offset"] = part["first"] - 1
         if _is_bd(title) or _is_bd(torrent.name):
             invalid("蓝光或原盘请在 BD 收藏中下载")
         if not resolved and payload["role"] == "episode":
@@ -174,6 +227,8 @@ def _submit(library, context, body, choices):
             if is_batch_title(title):
                 invalid("单集导入不接受合集，请核对磁力或种子")
             parsed = analyze({"title": title}, context, payload["episode_offset"])
+            if "fixed_offset" in parsed:
+                payload["episode_offset"] = parsed["fixed_offset"]
             if (
                 parsed.get("raw_episode") is not None
                 and parsed["target_key"] != payload["target_keys"][0]
@@ -207,7 +262,13 @@ def _submit(library, context, body, choices):
                 conn.execute("BEGIN IMMEDIATE")
                 tasks = [
                     service.submit(
-                        root, config, collection, payload, prepared=data, episode_batch=conn
+                        root,
+                        config,
+                        collection,
+                        payload,
+                        search_scope=context,
+                        prepared=data,
+                        episode_batch=conn,
                     )
                     for payload, data in prepared
                 ]
@@ -238,6 +299,7 @@ def import_manual(library, context, body):
     payload.update(
         tier="web",
         role="pack",
+        episode_offset=offset,
         downloader=downloader,
         public_confirmed=body.get("public_confirmed") is True,
     )

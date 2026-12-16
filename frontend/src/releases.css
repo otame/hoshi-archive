@@ -1,5 +1,35 @@
 @layer pages {
 
+.transfer-selection {
+  background: var(--raised);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r);
+  padding: 12px 16px;
+  margin-block: 12px;
+}
+.transfer-selection .actions,
+.web-splits {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.transfer-selection p {
+  margin-bottom: 12px;
+}
+.web-splits button[aria-pressed="true"] {
+  background: var(--sel-bg);
+  color: var(--sel-ink);
+}
+.web-range {
+  color: var(--sel-ink);
+  font-size: 14px;
+}
+.transfer-head input[type="checkbox"] {
+  flex: none;
+  margin-top: 3px;
+}
+
 .release-switch,
 .web-submit,
 .web-submit label,
@@ -252,6 +282,7 @@
   gap: 14px;
 }
 .transfer-head b {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }

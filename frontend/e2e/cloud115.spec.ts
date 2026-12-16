@@ -57,7 +57,7 @@ test("OpenList 先测试再随底部保存栏保存，令牌不回显且不能�
   await expect(dock).toHaveCount(0);
 });
 
-test("选择 115 云下载提交；片源与下载只管进行中的 115 任务，不再有加速按钮", async ({ page, request }) => {
+test("选择 115 直下，任务列表里可单独加速公开任务或停止已有加速", async ({ page, request }) => {
   await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
   const collection = await (await request.post("/api/collections", {
     data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
@@ -70,12 +70,18 @@ test("选择 115 云下载提交；片源与下载只管进行中的 115 任务�
   });
   await page.route("**/api/collections/*/transfers", route => route.fulfill({
     json: { items: [
-      { id: "plain", title: "还没加速的 BDRip", source: "nyaa", status: "downloading", progress: 0.4 },
+      { id: "plain", title: "公开单集 S01E01", source: "mikan", status: "downloading", progress: 0.4, boostable: true },
       { id: "demo", title: "BDRip", source: "nyaa", status: "downloading", progress: 0.4,
         cloud: { kind: "boost", phase: "sync", progress: 1, total: 300, done: 100, message: "正在从 115 回传至本地" } },
     ] },
   }));
   let cancelled = false;
+  let boosted = false;
+  await page.route("**/api/collections/*/transfers/plain/openlist", route => {
+    expect(route.request().postDataJSON()).toEqual({ action: "boost" });
+    boosted = true;
+    return route.fulfill({ json: { ok: true } });
+  });
   await page.route("**/api/collections/*/transfers/demo/openlist", route => {
     expect(route.request().postDataJSON()).toEqual({ action: "cancel" });
     cancelled = true;
@@ -92,8 +98,8 @@ test("选择 115 云下载提交；片源与下载只管进行中的 115 任务�
   await page.getByRole("button", { name: "片源与下载" }).click({ timeout: 8000 });
   await expect(page.getByLabel("115 云下载进度")).toHaveAttribute("value", "1");
   await expect(page.getByLabel("115 本地回传进度")).toHaveAttribute("value", "100");
-  // 发起加速只在片单页右上角和片库多选里，这里一个都没有。
-  await expect(page.locator(".transfer").getByRole("button", { name: "115 加速" })).toHaveCount(0);
+  await page.locator(".transfer").getByRole("button", { name: "115 加速" }).click();
+  await expect.poll(() => boosted).toBe(true);
   await expect(page.locator(".cloud115-transfer")).toHaveCount(1);
   await page.getByRole("button", { name: "停止加速" }).click();
   await expect.poll(() => cancelled).toBe(true);

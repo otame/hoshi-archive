@@ -212,6 +212,30 @@ class ReportTransfer(Shape):
     progress: float | None = None
     verified_keys: list[str] | None = Field(None, description="核实过包含的集")
     target_keys: list[str] | None = Field(None, description="单集下载指定的目标集")
+    boostable: bool = Field(False, description="可发起 115 加速，实际执行时还会核对 qB 状态")
+
+
+class RemovalSkipped(Shape):
+    id: str
+    code: str
+    reason: str
+
+
+class TransferRemoval(Shape):
+    removed: list[str]
+    skipped: list[RemovalSkipped]
+    message: str
+
+
+class BoostSkipped(Shape):
+    collection: str
+    title: str | None
+    reason: str
+
+
+class TransferBoost(Shape):
+    boosted: int
+    skipped: list[BoostSkipped]
 
 
 class WebAccepted(Shape):
@@ -223,6 +247,12 @@ class ReleaseOrigin(Shape):
     id: str
     source: str
     detail_url: str
+
+
+class PackPart(Shape):
+    first: int
+    last: int
+    label: int | None = None
 
 
 class ReleaseItem(Shape):
@@ -238,6 +268,9 @@ class ReleaseItem(Shape):
     seeders: int | None = None
     published: str | None = None
     pack_status: str | None = None
+    pack_part: PackPart | None = None
+    pack_options: list[PackPart] | None = Field(None, description="本地编号的合集可按偏移选择的分段")
+    fixed_offset: int | None = Field(None, description="标题明确指向某段时已核实的集号偏移")
     web_role: Literal["pack", "episode"] | None = None
     raw_episode: int | None = None
     target_key: str | None = None

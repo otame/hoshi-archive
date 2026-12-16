@@ -174,3 +174,21 @@ def part_offset(numbers, part):
     if 1 <= min(numbers) and max(numbers) <= last - first + 1:
         return first - 1
     return None
+
+
+def episode_matches(evidence, season, episode, offset, parts):
+    """单集清单和入库共用同一换算。只接受已核实的续作季号。"""
+    if evidence.is_decimal_or_recap or len(evidence.numbers) != 1:
+        return False
+    raw = evidence.numbers[0]
+    if evidence.season in (None, season) and raw + offset == episode:
+        return True
+    for part in parts or ():
+        if part["season"] != season or not part["first"] <= episode <= part["last"]:
+            continue
+        if evidence.season not in (None, season, part.get("label")):
+            return False
+        # 标题与文件可以一个用累计号，一个从 01 重新数。
+        delta = part_offset([raw], part)
+        return delta is not None and raw + delta == episode and offset in (0, part["first"] - 1)
+    return False

@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlencode
@@ -67,14 +68,41 @@ class QBittorrent:
         return version
 
     def torrents(self):
+        return self._info("")
+
+    def _info(self, query):
         rows = json_data(
-            self.http.get(self.base + "torrents/info", headers=self.headers)
+            self.http.get(self.base + "torrents/info" + query, headers=self.headers)
         )
         if not isinstance(rows, list):
             raise TransferError(
                 "INVALID_RESPONSE", "qBittorrent 返回了异常任务清单", 502
             )
         return rows
+
+    def delete_many(self, hashes):
+        """按哈希批量删除，复核只查刚提交的任务，不反复读取整个下载器。"""
+        pending = set(hashes)
+        if not pending or not all(
+            isinstance(h, str) and re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", h)
+            for h in pending
+        ):
+            raise TransferError("INVALID_ACTION", "下载器任务标识无效")
+        self.http.send(
+            self.base + "torrents/delete",
+            urlencode({"hashes": "|".join(sorted(pending)), "deleteFiles": "true"}).encode(),
+            {**self.headers, "Content-Type": "application/x-www-form-urlencoded"},
+        )
+        for delay in (0, 0.1, 0.2, 0.4, 0.6):
+            if delay:
+                time.sleep(delay)
+            rows = self._info("?" + urlencode({"hashes": "|".join(sorted(pending))}))
+            if any(not isinstance(row, dict) or not row.get("hash") for row in rows):
+                raise TransferError("INVALID_RESPONSE", "qB 未返回有效的任务标识，请稍后再试", 502)
+            pending.intersection_update(row["hash"] for row in rows)
+            if not pending:
+                break
+        return pending
 
     def control(self, command, ident, *, delete_files=False):
         """delete 默认只删任务、留下文件；delete_files 只给移除下错的下载用。"""

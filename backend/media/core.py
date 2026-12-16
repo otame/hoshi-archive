@@ -302,6 +302,10 @@ def season_continuations(paths, collection, release=""):
     if len(reach) == 1 and set(blocks) == {None}:
         if merged := _release_range(blocks[None], reach, release):
             return merged
+        return _part_continuations(
+            blocks, next(iter(reach)), collection.get("parts") or (), release,
+            collection.get("pack_part"),
+        )
     if len(reach) == 1 and None in blocks:
         # "Title [01]" beside "Title S2 [01]": the unlabelled files open the season.
         blocks.setdefault(next(iter(reach)), blocks[None])
@@ -332,7 +336,8 @@ def season_continuations(paths, collection, release=""):
             last, label = max(numbers) + offset, label + 1
     if not continued and len(reach) == 1:
         return _part_continuations(
-            blocks, next(iter(reach)), collection.get("parts") or (), release
+            blocks, next(iter(reach)), collection.get("parts") or (), release,
+            collection.get("pack_part"),
         )
     return continued
 
@@ -360,7 +365,7 @@ def _release_range(block, reach, release):
     return {label: (season, 0) for label in labels if label != season}
 
 
-def _part_continuations(blocks, season, parts, release):
+def _part_continuations(blocks, season, parts, release, pinned=None):
     """A release that holds one later part of the selected season on its own
     (``release_seasons.parts``): a sequel the provider merged into the season, or the
     second half of a split season.
@@ -371,11 +376,15 @@ def _part_continuations(blocks, season, parts, release):
     any running numbers must agree.
     """
     seasons = {label for label in blocks if label is not None}
-    if not parts or len(seasons) != 1:
+    if not parts or len(seasons) > 1 or not blocks:
         return {}
-    (source,) = seasons
+    source = next(iter(seasons), None)
     pointed, chosen = named_part(release, parts, season)
-    if source == season:
+    if pinned:
+        if pointed and chosen != pinned:
+            return {}
+        pointed, chosen = True, pinned
+    if source in (None, season):
         part = chosen
     elif None in blocks:
         return {}
@@ -388,21 +397,21 @@ def _part_continuations(blocks, season, parts, release):
             ),
             None,
         )
-        if pointed and chosen is not part:
+        if pointed and chosen != part:
             return {}
     if not part:
         return {}
     offset = part_offset({n for e in blocks[source] for n in e.numbers}, part)
     # Files of the selected season that already use the part's own numbers need no entry.
-    if offset is None or (source == season and not offset):
+    if offset is None or (source in (None, season) and not offset and not pinned):
         return {}
     agree, _ = _running_drift(blocks[source], offset, 0)
-    return {source: (season, offset)} if agree else {}
+    return {source or season: (season, offset)} if agree else {}
 
 
 def transfer_continuations(assets, collection):
     """``season_continuations`` of each download's files, keyed by transfer ID."""
-    manifests, releases, parts = {}, {}, {}
+    manifests, releases, parts, pinned = {}, {}, {}, {}
     for asset in assets:
         transfer = asset.get("transfer_id")
         if not transfer:
@@ -415,13 +424,15 @@ def transfer_continuations(assets, collection):
         # The parts of the season this download was accepted for, saved with it.
         if asset.get("parts"):
             parts.setdefault(transfer, asset["parts"])
+        if asset.get("pack_part"):
+            pinned.setdefault(transfer, asset["pack_part"])
     return {
         transfer: continued
         for transfer, paths in manifests.items()
         if (
             continued := season_continuations(
                 paths,
-                {**collection, "parts": parts[transfer]}
+                {**collection, "parts": parts[transfer], "pack_part": pinned.get(transfer)}
                 if transfer in parts
                 else collection,
                 releases.get(transfer, ""),

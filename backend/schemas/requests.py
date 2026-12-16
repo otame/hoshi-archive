@@ -432,6 +432,10 @@ class CloudBoostMany(JsonBody):
     ids: SkipValidation[list[str] | None] = Field(None, description="要用 115 加速的片单 ID")
 
 
+class TransferBatch(JsonBody):
+    ids: SkipValidation[list[str]] = Field(default_factory=list, description="本片单中选中的下载任务 ID")
+
+
 class CloudDownloadAction(JsonBody):
     action: SkipValidation[Literal["boost", "retry", "fallback", "cancel"]]
 
