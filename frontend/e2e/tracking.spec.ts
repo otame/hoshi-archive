@@ -1,5 +1,57 @@
 import { expect, test, libraryAsList } from "./fixtures";
 
+// 放在全链路之前：这条只看不存，不影响后面那条开订阅。
+test("蜜柑字幕组分两步读：名单先出来，选中哪组才读哪组的发布，读失败可以重试", async ({
+  page,
+}) => {
+  await libraryAsList(page);
+  const asked: string[] = [];
+  let letFirstThrough = () => {};
+  const firstHeld = new Promise<void>((resolve) => (letFirstThrough = resolve));
+  let loliFails = true;
+  await page.route(/\/api\/tracking\/mikan\/\d+\/subgroups\/\d+$/, async (route) => {
+    const sid = route.request().url().split("/").pop()!;
+    asked.push(sid);
+    if (sid === "382") await firstHeld;
+    if (sid === "370" && loliFails) {
+      loliFails = false;
+      return route.fulfill({
+        status: 503,
+        json: { detail: "连接或读取来源超时", code: "UPSTREAM_TIMEOUT" },
+      });
+    }
+    return route.continue();
+  });
+  await page.goto("/#/work/tmdb/tv/900022");
+  await page.getByRole("button", { name: "搜索蜜柑" }).click();
+
+  // 名单不等任何一组的发布记录：三个字幕组带着最后更新日期先列出来，默认选中最近更新的那组。
+  const list = page.getByRole("group", { name: "选择字幕组" });
+  await expect(list.getByRole("button")).toHaveCount(3);
+  const miao = list.getByRole("button", { name: /^喵萌奶茶屋/ });
+  await expect(miao).toHaveAttribute("aria-pressed", "true");
+  await expect(miao).toContainText("10-16");
+  const miaoReleases = page.getByRole("region", { name: "喵萌奶茶屋 最近发布" });
+  await expect(miaoReleases).toContainText("正在读取蜜柑上的最近发布");
+  // 读发布记录时不占用搜索和订阅按钮。
+  await expect(page.getByRole("button", { name: "搜索蜜柑" })).toBeEnabled();
+  letFirstThrough();
+  await expect(miaoReleases).toContainText("更新至第 2 集");
+  await expect(miao).toContainText("更新至第 2 集");
+
+  // 另一组读失败：显示原因和重试，重试后读到。
+  await list.getByRole("button", { name: /^LoliHouse/ }).click();
+  const loli = page.getByRole("region", { name: "LoliHouse 最近发布" });
+  await expect(loli.getByRole("alert")).toContainText("连接或读取来源超时");
+  await loli.getByRole("button", { name: "重试" }).click();
+  await expect(loli).toContainText("[LoliHouse][潮汐电台]");
+
+  // 点回读过的那组直接显示，不再请求；没点过的 ANi 一次也没读。
+  await miao.click();
+  await expect(miaoReleases).toContainText("更新至第 2 集");
+  expect(asked).toEqual(["382", "370", "370"]);
+});
+
 test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送入库与完结停订", async ({
   page,
   request,

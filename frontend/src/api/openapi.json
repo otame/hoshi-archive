@@ -12803,6 +12803,52 @@
         "summary": "Mikan Subgroups"
       }
     },
+    "/api/tracking/mikan/{bangumi_id}/subgroups/{subgroup_id}": {
+      "get": {
+        "operationId": "mikan_subgroup_releases_api_tracking_mikan__bangumi_id__subgroups__subgroup_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bangumi_id",
+            "required": true,
+            "schema": {
+              "title": "Bangumi Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subgroup_id",
+            "required": true,
+            "schema": {
+              "title": "Subgroup Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Mikan Subgroup Releases"
+      }
+    },
     "/api/tracking/poll-all": {
       "post": {
         "operationId": "poll_all_subscriptions_api_tracking_poll_all_post",

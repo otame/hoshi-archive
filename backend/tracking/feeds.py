@@ -633,21 +633,118 @@ def _release_row(title: str, size: str, published: str) -> dict:
     }
 
 
-def _subgroup_entry(bid, sid, name, releases, *, more, config) -> dict:
-    """One Mikan subgroup with its newest releases, newest first as Mikan lists them."""
+MIKAN_RELEASES_SHOWN = 15
+_LEFTBAR_DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+
+
+def _mikan_id(value, what: str) -> str:
+    text = str(value or "").strip()
+    if not text.isdecimal():
+        raise TransferError("INVALID_INPUT", f"无效的 Mikan {what} ID", 422)
+    return text
+
+
+def _mikan_release_rows(table) -> list[dict]:
+    """The releases in a Mikan episode table, newest first as Mikan lists them."""
+    releases = []
+    for row in table.select("tbody tr") if table else []:
+        link = row.select_one("a.magnet-link-wrap")
+        if not link:
+            continue
+        size = published = ""
+        for cell in row.select("td"):
+            text = cell.get_text(" ", strip=True)
+            if not size and _SIZE_CELL.fullmatch(text):
+                size = text
+            elif not published and (when := _DATE_CELL.fullmatch(text)):
+                clock = f" {when[4]:0>5}" if when[4] else ""
+                published = f"{when[1]}-{when[2]:0>2}-{when[3]:0>2}{clock}"
+        releases.append(_release_row(link.get_text(" ", strip=True), size, published))
+    return releases
+
+
+def _subgroup_entry(bid, sid, name, updated_at, config) -> dict:
+    """One subgroup in the list a person picks from: its name, feed and last publish day."""
+    return {
+        "subgroup_id": sid,
+        "name": name or f"字幕组 #{sid}",
+        "rss_url": build_mikan_rss_url(bid, sid, config),
+        "updated_at": updated_at,
+    }
+
+
+def _subgroup_releases(bid, sid, releases, *, more, config) -> dict:
+    """One subgroup's newest releases, and the progress and format they show."""
     numbered = [r["episode"] for r in releases if r["episode"] is not None]
     latest = releases[0] if releases else {}
     return {
         "subgroup_id": sid,
-        "name": name,
         "rss_url": build_mikan_rss_url(bid, sid, config),
         "latest_title": latest.get("title", ""),
         "updated_at": latest.get("published", ""),
         "latest_episode": max(numbered) if numbered else None,
         "tags": release_tags(latest.get("title", "")),
-        "releases": releases[:15],
+        "releases": releases[:MIKAN_RELEASES_SHOWN],
         "more": more,
     }
+
+
+def _mikan_subgroup_list_read(page) -> bool:
+    """Whether the left bar of a Mikan bangumi page, which names every subgroup, is read.
+
+    Below it each subgroup gets a table of its releases, and Mikan renders those as it
+    sends them, about 3 s per group: 福星小子 (9 groups) took 26 s to list them all and
+    34 s to the end of the page, against 2.6 s for the left bar. A left bar without
+    subgroup names keeps the read going, so the fallbacks see the whole page.
+    """
+    start = page.find(b"leftbar-nav")
+    if start < 0:
+        return False
+    end = page.find(b"</ul>", start)
+    return end >= 0 and page.find(b"subgroup-name", start, end) >= 0
+
+
+def _leftbar_subgroups(doc):
+    """(id, name, last publish day) for each subgroup in the left bar, latest first."""
+    for link in doc.select(".leftbar-nav a.subgroup-name"):
+        sid = str(link.get("data-anchor") or "").lstrip("#")
+        item = link.find_parent("li")
+        day = item.select_one(".date") if item else None
+        # Mikan writes the day as month/day/year: 3/25/2023.
+        when = _LEFTBAR_DATE.search(day.get_text(" ", strip=True) if day else "")
+        yield sid, link.get_text(" ", strip=True), (
+            f"{when[3]}-{when[1]:0>2}-{when[2]:0>2}" if when else ""
+        )
+
+
+def _block_subgroups(doc, base):
+    """The same from the group headers above each release table, for a page without a left bar."""
+    for block in doc.select(".subgroup-text"):
+        rss_link = block.select_one("a.mikan-rss[href*='subgroupid='], a[href*='subgroupid=']")
+        if not rss_link:
+            continue
+        href = urljoin(base, rss_link.get("href", ""))
+        sid = parse_qs(urlsplit(href).query).get("subgroupid", [""])[0]
+        name_node = block.select_one("a[href*='/Home/PublishGroup/']")
+        # Groups without a publisher page (e.g. "生肉/不明字幕") carry their name as text.
+        name = (
+            name_node.get_text(" ", strip=True)
+            if name_node
+            else next(
+                (t.strip() for t in block.find_all(string=True, recursive=False) if t.strip()),
+                "",
+            )
+        )
+        releases = _mikan_release_rows(_mikan_group_table(block))
+        yield sid, name, releases[0]["published"][:10] if releases else ""
+
+
+def _rss_link_subgroups(doc, base):
+    """Last resort: any per-group RSS link on the page."""
+    for a in doc.select("a[href*='/RSS/Bangumi']"):
+        href = urljoin(base, a.get("href", ""))
+        sid = parse_qs(urlsplit(href).query).get("subgroupid", [""])[0]
+        yield sid, a.get_text(" ", strip=True), ""
 
 
 def _mikan_group_table(block):
@@ -663,100 +760,68 @@ def _mikan_group_table(block):
     return None
 
 
-def _same_group_expand(block):
-    """Whether Mikan shows a "显示更多" link for this group, i.e. the list is truncated."""
-    for sibling in block.find_next_siblings():
-        classes = sibling.get("class") or []
-        if "subgroup-text" in classes:
-            return False
-        if "js-expand-episode" in classes or sibling.select_one(".js-expand-episode"):
-            return True
-    return False
+def _demo_releases(bid: str, group: str) -> list[dict]:
+    title = next((t for i, t, _ in _DEMO_MIKAN_CATALOG if i == bid), "演示新番")
+    entries = sorted(_default_demo_entries(title, group, 1), key=lambda e: e["pub"], reverse=True)
+    return [
+        _release_row(
+            e["title"], f"{e['size'] / 1024**2:.1f} MB", e["pub"][:16].replace("T", " ")
+        )
+        for e in entries
+    ]
 
 
 def mikan_subgroups(bangumi_id: str, config: dict, *, mode: str = "demo") -> list[dict]:
-    bid = str(bangumi_id or "").strip()
-    if not bid.isdecimal():
-        raise TransferError("INVALID_INPUT", "无效的 Mikan 番剧 ID", 422)
-    base = mikan_base_url(config)
-    if mode == "demo":
-        title = next((t for i, t, _ in _DEMO_MIKAN_CATALOG if i == bid), "演示新番")
-        groups = []
-        for sid, name in _DEMO_SUBGROUPS:
-            entries = sorted(
-                _default_demo_entries(title, name, 1), key=lambda e: e["pub"], reverse=True
-            )
-            releases = [
-                _release_row(
-                    e["title"],
-                    f"{e['size'] / 1024**2:.1f} MB",
-                    e["pub"][:16].replace("T", " "),
-                )
-                for e in entries
-            ]
-            groups.append(
-                _subgroup_entry(bid, sid, name, releases, more=False, config=config)
-            )
-        return groups
+    """Every subgroup of a bangumi and the day it last published, without its releases.
 
-    html = _mikan_http(config).get(f"{base}/Home/Bangumi/{bid}")
+    Those come one group at a time from mikan_subgroup_releases, once a group is picked.
+    """
+    bid = _mikan_id(bangumi_id, "番剧")
+    if mode == "demo":
+        return [
+            _subgroup_entry(bid, sid, name, _demo_releases(bid, name)[0]["published"][:10], config)
+            for sid, name in _DEMO_SUBGROUPS
+        ]
+    base = mikan_base_url(config)
+    html = _mikan_http(config).get(
+        f"{base}/Home/Bangumi/{bid}", until=_mikan_subgroup_list_read
+    )
     doc = BeautifulSoup(html, "html.parser")
+    found = (
+        list(_leftbar_subgroups(doc))
+        or list(_block_subgroups(doc, base))
+        or list(_rss_link_subgroups(doc, base))
+    )
     groups = []
     seen = set()
-    for block in doc.select(".subgroup-text"):
-        rss_link = block.select_one("a.mikan-rss[href*='subgroupid='], a[href*='subgroupid=']")
-        if not rss_link:
-            continue
-        href = urljoin(base, rss_link.get("href", ""))
-        sid = parse_qs(urlsplit(href).query).get("subgroupid", [""])[0]
-        if not sid.isdecimal() or sid in seen:
-            continue
-        seen.add(sid)
-        name_node = block.select_one("a[href*='/Home/PublishGroup/']")
-        # Groups without a publisher page (e.g. "生肉/不明字幕") carry their name as text.
-        name = (
-            name_node.get_text(" ", strip=True)
-            if name_node
-            else next(
-                (t.strip() for t in block.find_all(string=True, recursive=False) if t.strip()),
-                "",
-            )
-        ) or f"字幕组 #{sid}"
-        table = _mikan_group_table(block)
-        releases = []
-        for row in table.select("tbody tr") if table else []:
-            link = row.select_one("a.magnet-link-wrap")
-            if not link:
-                continue
-            size = published = ""
-            for cell in row.select("td"):
-                text = cell.get_text(" ", strip=True)
-                if not size and _SIZE_CELL.fullmatch(text):
-                    size = text
-                elif not published and (when := _DATE_CELL.fullmatch(text)):
-                    clock = f" {when[4]:0>5}" if when[4] else ""
-                    published = f"{when[1]}-{when[2]:0>2}-{when[3]:0>2}{clock}"
-            releases.append(_release_row(link.get_text(" ", strip=True), size, published))
-        more = _same_group_expand(block)
-        groups.append(_subgroup_entry(bid, sid, name, releases, more=more, config=config))
-    if not groups:
-        # Fallback: extract any RSS links on the page.
-        for a in doc.select("a[href*='/RSS/Bangumi']"):
-            href = urljoin(base, a.get("href", ""))
-            sid = parse_qs(urlsplit(href).query).get("subgroupid", [""])[0]
-            if sid.isdecimal() and sid not in seen:
-                seen.add(sid)
-                groups.append(
-                    _subgroup_entry(
-                        bid,
-                        sid,
-                        a.get_text(" ", strip=True) or f"字幕组 #{sid}",
-                        [],
-                        more=False,
-                        config=config,
-                    )
-                )
+    for sid, name, day in found:
+        if sid.isdecimal() and sid not in seen:
+            seen.add(sid)
+            groups.append(_subgroup_entry(bid, sid, name, day, config))
     return groups
+
+
+def mikan_subgroup_releases(
+    bangumi_id: str, subgroup_id: str, config: dict, *, mode: str = "demo"
+) -> dict:
+    """The newest releases of one subgroup, from the table behind Mikan's 「显示更多」.
+
+    That endpoint renders just the one group, so it answers in about 3 s wherever the
+    group sits on the bangumi page. One row more than shown tells whether there are more.
+    """
+    bid = _mikan_id(bangumi_id, "番剧")
+    sid = _mikan_id(subgroup_id, "字幕组")
+    if mode == "demo":
+        name = dict(_DEMO_SUBGROUPS).get(sid, "演示字幕组")
+        return _subgroup_releases(bid, sid, _demo_releases(bid, name), more=False, config=config)
+    html = _mikan_http(config).get(
+        f"{mikan_base_url(config)}/Home/ExpandEpisodeTable",
+        params={"bangumiId": bid, "subtitleGroupId": sid, "take": MIKAN_RELEASES_SHOWN + 1},
+    )
+    releases = _mikan_release_rows(BeautifulSoup(html, "html.parser"))
+    return _subgroup_releases(
+        bid, sid, releases, more=len(releases) > MIKAN_RELEASES_SHOWN, config=config
+    )
 
 
 def test_mikan_connection(config: dict) -> dict:

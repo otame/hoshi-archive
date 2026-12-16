@@ -13,6 +13,7 @@ from backend.library import Library
 from backend.media.publish import library_root
 from backend.settings import library_root_for, validated
 from backend.tracking import feeds
+from backend.transfers.torrents import TransferError
 from backend.transfers.transport import Http
 from tests.test_phase1_tracking import (  # noqa: F401  (autouse fixture)
     SAMPLE_MKV,
@@ -91,47 +92,192 @@ MIKAN_PAGE = f"""<html><body><div class="central-container">
 # --- 2. 字幕组最近发布 -----------------------------------------------------------------
 
 
-def test_mikan_subgroups_list_recent_releases_per_group():
-    class Page:
-        def get(self, url, params=None):
-            assert url == "https://mikanani.me/Home/Bangumi/4098"
-            return MIKAN_PAGE
+class _Trickle:
+    """A response that hands a page out a little at a time, as Mikan does while rendering it."""
 
-    with mock.patch.object(feeds, "_mikan_http", lambda config: Page()):
-        groups = feeds.mikan_subgroups("4098", {"mikan_base_url": "https://mikanani.me"}, mode="live")
-    by_id = {g["subgroup_id"]: g for g in groups}
-    assert list(by_id) == ["370", "202", "357", "999"]
+    def __init__(self, page, step=256):
+        self.page, self.step, self.sent = page, step, 0
 
-    loli = by_id["370"]
-    assert loli["name"] == "LoliHouse"
-    assert loli["latest_episode"] == 23
-    assert loli["updated_at"] == "2026-11-28 02:31"
-    assert loli["tags"] == ["1080p", "简", "繁", "日", "内封"]
-    assert loli["more"] is False
-    assert loli["releases"] == [
+    def read1(self, n=-1):
+        chunk = self.page[self.sent : self.sent + min(n, self.step)]
+        self.sent += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _trickled(page, call):
+    """Run call() against a Mikan that trickles out page; return its result and the bytes read."""
+    response = _Trickle(page)
+    http = Http(direct=True, rate_limit=False)
+    http.opener = mock.Mock(open=lambda req, timeout=None: response)
+    with mock.patch.object(feeds, "_mikan_http", lambda config: http):
+        result = call()
+    return result, response.sent
+
+
+CONFIG = {"mikan_base_url": "https://mikanani.me"}
+LEFT_BAR = """<div class="leftbar-container"><div class="leftbar-nav">
+  <div class="header">字幕组列表</div>
+  <ul class="list-unstyled">
+    <li class="leftbar-item"><span><a class="subgroup-name subgroup-370" data-anchor="#370">LoliHouse</a></span>
+      <span class="date">
+        11/28/2026
+      </span></li>
+    <li class="leftbar-item"><span><a class="subgroup-name subgroup-202" data-anchor="#202">生肉/不明字幕</a></span>
+      <span class="date">11/27/2026</span></li>
+    <li class="leftbar-item"><span><a class="subgroup-name subgroup-357" data-anchor="#357">SweetSub</a></span>
+      <span class="date">9/5/2026</span></li>
+  </ul>
+</div></div>"""
+
+
+def _bangumi_page(left_bar):
+    return b"<html><body>" + left_bar.encode() + MIKAN_PAGE.removeprefix(b"<html><body>")
+
+
+def test_mikan_subgroups_come_from_the_left_bar_without_waiting_for_the_tables():
+    page = _bangumi_page(LEFT_BAR)
+    groups, sent = _trickled(page, lambda: feeds.mikan_subgroups("4098", CONFIG, mode="live"))
+    assert groups == [
         {
-            "title": "[SweetSub&LoliHouse] 冰之城墙 / Koori no Jouheki - 23 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
-            "size": "546.55 MB",
-            "published": "2026-11-28 02:31",
-            "episode": 23,
+            "subgroup_id": "370",
+            "name": "LoliHouse",
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=4098&subgroupid=370",
+            "updated_at": "2026-11-28",
         },
         {
-            "title": "[SweetSub&LoliHouse] 冰之城墙 / Koori no Jouheki - 22 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
-            "size": "456.84 MB",
-            "published": "2026-11-22 01:27",
-            "episode": 22,
+            "subgroup_id": "202",
+            "name": "生肉/不明字幕",
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=4098&subgroupid=202",
+            "updated_at": "2026-11-27",
+        },
+        {
+            "subgroup_id": "357",
+            "name": "SweetSub",
+            "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=4098&subgroupid=357",
+            "updated_at": "2026-09-05",
         },
     ]
-    # A group without a publisher page keeps its plain-text name; SxxEyy numbers count.
-    assert by_id["202"]["name"] == "生肉/不明字幕"
-    assert by_id["202"]["latest_episode"] == 9
-    assert by_id["202"]["tags"] == ["1080p", "日", "英"]
-    # Decimal recaps carry no episode; Mikan's "显示更多" marks a truncated list.
-    sweet = by_id["357"]
-    assert [r["episode"] for r in sweet["releases"]] == [23, None]
-    assert sweet["latest_episode"] == 23 and sweet["more"] is True
-    # A group whose table is missing must not borrow the previous group's releases.
-    assert by_id["999"]["releases"] == [] and by_id["999"]["latest_episode"] is None
+    # Mikan renders the release tables slowly (about 3 s a group); none of them is read.
+    bar_end = page.find(b"</ul>", page.find(b"leftbar-nav")) + len(b"</ul>")
+    assert bar_end <= sent < bar_end + 256
+
+
+@pytest.mark.parametrize(
+    "left_bar",
+    ["", '<div class="leftbar-nav"><ul class="list-unstyled"></ul></div>'],
+    ids=["no left bar", "left bar without names"],
+)
+def test_mikan_subgroups_without_names_in_a_left_bar_read_the_group_headers(left_bar):
+    page = _bangumi_page(left_bar)
+    groups, sent = _trickled(page, lambda: feeds.mikan_subgroups("4098", CONFIG, mode="live"))
+    assert sent == len(page)
+    assert [(g["subgroup_id"], g["name"], g["updated_at"]) for g in groups] == [
+        ("370", "LoliHouse", "2026-11-28"),
+        # A group without a publisher page keeps its plain-text name.
+        ("202", "生肉/不明字幕", "2026-11-27"),
+        ("357", "SweetSub", "2026-11-28"),
+        # A group whose table is missing must not borrow the previous group's date.
+        ("999", "空组", ""),
+    ]
+
+
+def _expand_table(rows):
+    """What Mikan's 「显示更多」 endpoint answers: one group's table, at most `take` rows."""
+    return f"""
+<div class="episode-table">
+  <table class="table table-striped tbl-border fadeIn">
+    <thead><tr><th></th><th>番组名</th><th>大小</th><th>更新时间</th><th>下载</th><th>播放</th></tr></thead>
+    <tbody>{"".join(rows)}</tbody>
+  </table>
+</div>""".encode()
+
+
+GROUP_ROWS = {
+    "370": [
+        _row("[SweetSub&amp;LoliHouse] 冰之城墙 / Koori no Jouheki - 23 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]", "546.55 MB", "2026/11/28 02:31", "c" * 40),
+        _row("[SweetSub&amp;LoliHouse] 冰之城墙 / Koori no Jouheki - 22 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]", "456.84 MB", "2026/11/22 01:27", "e" * 40),
+    ],
+    "202": [
+        _row("冰之城墙「氷の城壁」The Ramparts of Ice S02E09 1080p 日英双语-多国字幕", "909.4MB", "2026/11/27 00:00", "2" * 40),
+    ],
+    "357": [
+        _row("[SweetSub][冰之城墙][Koori no Jouheki][23][WebRip][1080P][AVC 8bit][简日双语]", "333.8MB", "2026/11/28 02:29", "d" * 40),
+        _row("[SweetSub][冰之城墙][Koori no Jouheki][22.5][WebRip][1080P][AVC 8bit][简日双语]", "120MB", "2026/11/25 02:29", "a" * 40),
+        *(
+            _row(f"[SweetSub][冰之城墙][Koori no Jouheki][{n:02d}][WebRip][1080P][AVC 8bit][简日双语]", "330MB", f"2026/{1 + n // 3:02d}/01 02:29", f"{n:040x}")
+            for n in range(22, 2, -1)
+        ),
+    ],
+    "999": [],
+}
+
+
+def _releases(sid):
+    asked = []
+
+    def get(url, params=None, until=None):
+        asked.append((url, params))
+        return _expand_table(GROUP_ROWS[params["subtitleGroupId"]][: params["take"]])
+
+    with mock.patch.object(feeds, "_mikan_http", lambda config: mock.Mock(get=get)):
+        result = feeds.mikan_subgroup_releases("4098", sid, CONFIG, mode="live")
+    assert asked == [
+        (
+            "https://mikanani.me/Home/ExpandEpisodeTable",
+            {"bangumiId": "4098", "subtitleGroupId": sid, "take": 16},
+        )
+    ]
+    return result
+
+
+def test_mikan_subgroup_releases_come_from_the_expand_table_one_group_at_a_time():
+    assert _releases("370") == {
+        "subgroup_id": "370",
+        "rss_url": "https://mikanani.me/RSS/Bangumi?bangumiId=4098&subgroupid=370",
+        "latest_title": "[SweetSub&LoliHouse] 冰之城墙 / Koori no Jouheki - 23 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+        "updated_at": "2026-11-28 02:31",
+        "latest_episode": 23,
+        "tags": ["1080p", "简", "繁", "日", "内封"],
+        "releases": [
+            {
+                "title": "[SweetSub&LoliHouse] 冰之城墙 / Koori no Jouheki - 23 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+                "size": "546.55 MB",
+                "published": "2026-11-28 02:31",
+                "episode": 23,
+            },
+            {
+                "title": "[SweetSub&LoliHouse] 冰之城墙 / Koori no Jouheki - 22 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]",
+                "size": "456.84 MB",
+                "published": "2026-11-22 01:27",
+                "episode": 22,
+            },
+        ],
+        "more": False,
+    }
+    # SxxEyy numbers count.
+    raw = _releases("202")
+    assert raw["latest_episode"] == 9 and raw["tags"] == ["1080p", "日", "英"]
+    # Decimal recaps carry no episode; the 16th row only says that Mikan has more.
+    sweet = _releases("357")
+    assert [r["episode"] for r in sweet["releases"]][:3] == [23, None, 22]
+    assert len(sweet["releases"]) == 15 and sweet["more"] is True
+    assert sweet["latest_episode"] == 23
+    empty = _releases("999")
+    assert empty["releases"] == [] and empty["latest_episode"] is None
+    assert empty["updated_at"] == "" and empty["more"] is False
+
+
+def test_mikan_subgroup_ids_must_be_numbers():
+    for bid, sid in (("4098", "37 0"), ("4098", ""), ("abc", "370")):
+        with pytest.raises(TransferError) as raised:
+            feeds.mikan_subgroup_releases(bid, sid, CONFIG, mode="live")
+        assert raised.value.code == "INVALID_INPUT"
 
 
 def _mikan_search_page(bangumi, rows):
@@ -159,31 +305,8 @@ def _mikan_search_page(bangumi, rows):
       </div></body></html>""".encode()
 
 
-class _Trickle:
-    """A response that hands a page out a little at a time, as Mikan does while rendering it."""
-
-    def __init__(self, page, step=256):
-        self.page, self.step, self.sent = page, step, 0
-
-    def read1(self, n=-1):
-        chunk = self.page[self.sent : self.sent + min(n, self.step)]
-        self.sent += len(chunk)
-        return chunk
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 def _search(page, query="福星"):
-    response = _Trickle(page)
-    http = Http(direct=True, rate_limit=False)
-    http.opener = mock.Mock(open=lambda req, timeout=None: response)
-    with mock.patch.object(feeds, "_mikan_http", lambda config: http):
-        items = feeds.search_mikan(query, {"mikan_base_url": "https://mikanani.me"}, mode="live")
-    return items, response.sent
+    return _trickled(page, lambda: feeds.search_mikan(query, CONFIG, mode="live"))
 
 
 def test_mikan_search_stops_reading_after_the_bangumi_list():
@@ -224,14 +347,24 @@ def test_release_tags(title, tags):
     assert feeds.release_tags(title) == tags
 
 
-def test_demo_subgroups_carry_releases(tmp_path):
-    groups = feeds.mikan_subgroups("9004", {"mikan_base_url": "https://mikanani.me"}, mode="demo")
-    assert groups and all(g["releases"] for g in groups)
-    first = groups[0]
-    assert first["latest_episode"] == 2
+def test_demo_subgroups_list_then_releases(tmp_path):
+    app, _ = _make_demo_app(tmp_path)
+    client = TestClient(app)
+    groups = client.get("/api/tracking/mikan/9004/subgroups").json()["items"]
+    assert [(g["subgroup_id"], g["name"]) for g in groups] == [
+        ("382", "喵萌奶茶屋"),
+        ("370", "LoliHouse"),
+        ("583", "ANi"),
+    ]
+    assert groups[0]["updated_at"] == "2026-10-16" and "releases" not in groups[0]
+
+    first = client.get("/api/tracking/mikan/9004/subgroups/382").json()
+    assert first["latest_episode"] == 2 and first["updated_at"] == "2026-10-16 12:00"
+    assert first["releases"][0]["title"].startswith("[喵萌奶茶屋][潮汐电台]")
     assert [r["published"] for r in first["releases"]] == sorted(
         (r["published"] for r in first["releases"]), reverse=True
     )
+    assert client.get("/api/tracking/mikan/9004/subgroups/x").status_code == 422
 
 
 # --- 3. 追番目录 -----------------------------------------------------------------------

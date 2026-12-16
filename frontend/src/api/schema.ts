@@ -1251,6 +1251,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracking/mikan/{bangumi_id}/subgroups/{subgroup_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Mikan Subgroup Releases */
+        get: operations["mikan_subgroup_releases_api_tracking_mikan__bangumi_id__subgroups__subgroup_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tracking/poll-all": {
         parameters: {
             query?: never;
@@ -7617,6 +7634,38 @@ export interface operations {
             header?: never;
             path: {
                 bangumi_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    mikan_subgroup_releases_api_tracking_mikan__bangumi_id__subgroups__subgroup_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bangumi_id: string;
+                subgroup_id: string;
             };
             cookie?: never;
         };

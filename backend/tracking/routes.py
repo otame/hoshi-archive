@@ -41,6 +41,15 @@ def mikan_subgroups(request: Request, bangumi_id: str):
     }
 
 
+@router.get("/tracking/mikan/{bangumi_id}/subgroups/{subgroup_id}")
+def mikan_subgroup_releases(request: Request, bangumi_id: str, subgroup_id: str):
+    library = request.app.state.library
+    config = library.config()
+    return feeds.mikan_subgroup_releases(
+        bangumi_id, subgroup_id, config, mode=config.get("mode", "demo")
+    )
+
+
 @router.post("/subscriptions/preview")
 def subscription_preview(request: Request, payload: rq.SubscriptionPreviewRequest):
     body = payload.raw()
