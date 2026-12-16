@@ -26,10 +26,10 @@ def check(root, config, source, scope, hashes, role, confirmed=False):
         config["mode"] != "live"
         or scope != "public"
         or role != "pack"
-        or source not in ("nyaa", "dmhy", "manual")
+        or source not in ("nyaa", "dmhy", "mikan", "manual")
         or (source == "manual" and not confirmed)
     ):
-        fail("115 仅支持已确认公开的整包资源，私种和追番单集请用 qB")
+        fail("115 仅支持已确认公开的整包资源，私种和单集请用 qB")
     v1 = [h for h in hashes if re.fullmatch("[0-9a-f]{40}", h)]
     if len(v1) != 1:
         fail("115 需要唯一的 BT v1 标识，纯 v2 种子请用 qB")

@@ -289,7 +289,9 @@ def _assess(unit, config, roots, existing):
         if path.is_symlink() or not path.is_file():
             result["reason"] = "本机找不到 Plex 里的文件，星轨和 Plex 看到的路径不一样"
             return result
-        paths[key] = path
+        # Plex 用折叠大小写的 Windows 路径去重。认领时恢复磁盘上的实际拼写，
+        # 否则发行组、同名字幕和后续替换用的文件名会与原件不同。
+        paths[key] = path.resolve() if path.drive else path
         homes.add(_home(roots, unit["kind"], path))
     if None in homes or len(homes) != 1:
         result["reason"] = f"文件不在星轨的媒体库目录里，请核对{settings_path('tv_root')}中的目录"

@@ -87,6 +87,9 @@ class CollectionCreate(_Selection):
     """新建片单。"""
 
 
+WebSubtitles = Literal["hardsub_zh_hans", "hardsub_zh_hant", "detect"]
+
+
 class WorkImport(_Selection):
     """在作品页直接提交磁力或原始种子。"""
 
@@ -94,6 +97,10 @@ class WorkImport(_Selection):
     public_confirmed: SkipValidation[bool] = False
     magnet: SkipValidation[str | None] = None
     torrent_base64: SkipValidation[str | None] = None
+    subtitle_assumption: SkipValidation[WebSubtitles | None] = None
+    role: SkipValidation[Literal["pack", "episode"]] = "pack"
+    target_keys: SkipValidation[list[str] | None] = None
+    episode_offset: SkipValidation[int] = 0
 
 
 class ArchiveExpansion(JsonBody):
@@ -335,14 +342,17 @@ class DemoTrackingAdvance(JsonBody):
 
 
 class SearchStart(JsonBody):
-    sources: SkipValidation[list[Literal["nyaa", "dmhy", "u2"]] | None] = Field(
-        None, description="要搜的片源，1–3 个；缺省为全部"
+    target: SkipValidation[Literal["bd", "web"]] = "bd"
+    bangumi_id: SkipValidation[str | None] = None
+    subgroup_id: SkipValidation[str | None] = None
+    sources: SkipValidation[list[Literal["nyaa", "dmhy", "u2", "mikan"]] | None] = Field(
+        None, description="BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组"
     )
     query: SkipValidation[str | None] = Field(None, description="自定义搜索词，不超过 200 字")
 
 
 class SearchMore(JsonBody):
-    source: SkipValidation[Literal["nyaa", "dmhy", "u2"] | None] = None
+    source: SkipValidation[Literal["nyaa", "dmhy", "u2", "mikan"] | None] = None
 
 
 class WorkSearchStart(SearchStart, _Selection):
@@ -359,6 +369,20 @@ class WorkSearchDownload(JsonBody):
     )
 
 
+class WebPick(Shape):
+    release_id: str
+    origin_id: str
+    target_key: str | None = Field(None, description="整包省略，单集填写目标集号")
+
+
+class WebDownload(JsonBody):
+    picks: SkipValidation[list[WebPick]] = Field(default_factory=list, description="一个整季包或多个单集")
+    episode_offset: SkipValidation[int] = 0
+    downloader: SkipValidation[Literal["qb", "115"]] = "qb"
+    subtitle_assumption: SkipValidation[WebSubtitles] = "hardsub_zh_hans"
+    policy: SkipValidation[DownloadPolicy | None] = None
+
+
 class TransferSubmit(JsonBody):
     """给片单添加下载任务：release_id（搜索结果）、magnet、torrent_base64 三选一。
 
@@ -369,6 +393,7 @@ class TransferSubmit(JsonBody):
     downloader: SkipValidation[Literal["qb", "115"]] = "qb"
     public_confirmed: SkipValidation[bool] = False
     role: SkipValidation[Literal["pack", "episode"]] = "pack"
+    subtitle_assumption: SkipValidation[WebSubtitles | None] = Field(None, description="手动导入 WEB 完结时指定")
     release_id: SkipValidation[str | None] = None
     origin_id: SkipValidation[str | None] = None
     magnet: SkipValidation[str | None] = None

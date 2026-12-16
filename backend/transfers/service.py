@@ -5,6 +5,7 @@ import json
 import math
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,7 +48,7 @@ def client_key(config):
     )
 
 
-def prepare(root, config, collection, body):
+def prepare(root, config, collection, body, *, resolved=None):
     role = _role(body)
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
     if len(forms) != 1:
@@ -64,7 +65,7 @@ def prepare(root, config, collection, body):
     episode_offset = int(raw_offset)
     recipe = ""
     if forms[0] == "release_id":
-        item, o = search.resolve_item(
+        item, o = resolved or search.resolve_item(
             root, config, collection["id"], body["release_id"], body.get("origin_id")
         )
         source, link = o["source"], o["_download"]
@@ -72,6 +73,10 @@ def prepare(root, config, collection, body):
             season_pack.require(item["title"], collection)
         if link.startswith("magnet:"):
             p = magnet_payload(link)
+        elif source in ("mikan", "dmhy"):
+            from ..tracking.feeds import fetch_torrent_bytes
+
+            p = torrent_payload(fetch_torrent_bytes(link, {"type": source}, config))
         else:
             headers = {"X-Api-Key": config["prowlarr_key"]} if source == "u2" else {}
             if source == "u2" and origin(link) != origin(
@@ -160,7 +165,7 @@ class _TransferOptions(NamedTuple):
     qb_category: str
 
 
-def submit(root, config, c, body, search_scope=None, prepared=None):
+def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_batch=None):
     if c.get("cancelled") or c.get("state", "active") != "active":
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
     role = _role(body)
@@ -173,7 +178,7 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
         context=search_scope or c,
         confirmed=body.get("confirm_season_pack") is True,
     )
-    with db(root, mode) as conn:
+    with (nullcontext(episode_batch) if episode_batch else db(root, mode)) as conn:
         known = _find_intent(conn, request.cid, request.key)
     replacing_retired = _replaces_retired(root, config, c, known, request.signature)
     if replacing_retired:
@@ -195,8 +200,9 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                                    body.get("public_confirmed") is True)
         if options.retention_mode != "retire_on_publish":
             raise TransferError("INVALID_INPUT", "保种任务请使用 qB")
-    with db(root, mode) as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with (nullcontext(episode_batch) if episode_batch else db(root, mode)) as conn:
+        if not episode_batch:
+            conn.execute("BEGIN IMMEDIATE")
         matches = _identity_matches(conn, client, p.hashes)
         if mode == "live":
             for h in p.hashes:
@@ -217,6 +223,13 @@ def submit(root, config, c, body, search_scope=None, prepared=None):
                 (request.cid, request.key),
             )
         if matches:
+            if episode_batch:
+                existing = conn.execute(
+                    "SELECT role,target_keys FROM links WHERE collection=? AND transfer_id=?",
+                    (request.cid, next(iter(matches))),
+                ).fetchone()
+                if existing and (existing["role"] != role or load(existing["target_keys"]) != options.target_keys):
+                    raise TransferError("DUPLICATE", "该种子已关联其他集，请核对集号", 409)
             ident = _reuse_transfer(conn, matches, options)
         else:
             ident = _create_transfer(

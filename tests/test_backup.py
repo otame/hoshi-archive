@@ -355,10 +355,11 @@ class _Identity:
 
     def __init__(self, monkeypatch, euid):
         self.calls = []
-        monkeypatch.setattr(backup.os, "geteuid", lambda: euid)
-        monkeypatch.setattr(backup.os, "setgroups", lambda g: self.calls.append(("groups", g)))
-        monkeypatch.setattr(backup.os, "setgid", lambda g: self.calls.append(("gid", g)))
-        monkeypatch.setattr(backup.os, "setuid", lambda u: self.calls.append(("uid", u)))
+        # Windows 上 os 没有这些 Unix 接口，测试也应完整模拟身份切换。
+        monkeypatch.setattr(backup.os, "geteuid", lambda: euid, raising=False)
+        monkeypatch.setattr(backup.os, "setgroups", lambda g: self.calls.append(("groups", g)), raising=False)
+        monkeypatch.setattr(backup.os, "setgid", lambda g: self.calls.append(("gid", g)), raising=False)
+        monkeypatch.setattr(backup.os, "setuid", lambda u: self.calls.append(("uid", u)), raising=False)
 
 
 def _owners(table):

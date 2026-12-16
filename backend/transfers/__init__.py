@@ -7,8 +7,10 @@ from fastapi import APIRouter, Body, HTTPException, Request
 
 from .. import release_seasons
 from ..schemas import requests as rq
+from ..schemas import responses as rs
+from ..schemas.base import returns
 from ..schemas.errors import SettingsError
-from . import cloud_jobs, controls, openlist, search, service, work_search
+from . import cloud_jobs, controls, openlist, search, service, web, work_search
 from .service import poll_assets, test_connection
 from .store import public_transfer
 from .torrents import TransferError
@@ -105,7 +107,7 @@ def owner_context(request, config, owner):
     return with_parts(request, request.app.state.collection(owner))
 
 
-@router.post("/collections/{cid}/searches")
+@router.post("/collections/{cid}/searches", responses=returns(rs.ReleaseSearch))
 def create_search(
     cid: str,
     request: Request,
@@ -119,7 +121,7 @@ def create_search(
     )
 
 
-@router.get("/searches/{sid}")
+@router.get("/searches/{sid}", responses=returns(rs.ReleaseSearch))
 def show_search(sid: str, request: Request):
     root, config = context(request)
     owner = call(work_search.owner_id, root, config, sid)
@@ -132,7 +134,7 @@ def show_search(sid: str, request: Request):
     )
 
 
-@router.post("/searches/{sid}/more")
+@router.post("/searches/{sid}/more", responses=returns(rs.ReleaseSearch))
 def more_results(
     sid: str,
     request: Request,
@@ -151,7 +153,7 @@ def more_results(
     )
 
 
-@router.post("/work-searches")
+@router.post("/work-searches", responses=returns(rs.ReleaseSearch))
 def search_before_download(request: Request, payload: rq.WorkSearchStart):
     return call(work_search.start, request.app.state.library, payload.raw())
 
@@ -160,6 +162,14 @@ def search_before_download(request: Request, payload: rq.WorkSearchStart):
 def import_from_work(request: Request, payload: rq.WorkImport):
     with transfer_guard(request):
         return call(work_search.import_pack, request.app.state.library, payload.raw())
+
+
+@router.post("/searches/{sid}/web-download", status_code=202, responses={202: {"model": rs.WebAccepted}})
+def download_web(sid: str, request: Request, payload: rq.WebDownload):
+    root, config = context(request)
+    owner = call(work_search.owner_id, root, config, sid)
+    scope = owner_context(request, config, owner)
+    return call(web.download, request.app.state.library, sid, scope, payload.raw())
 
 
 @router.post("/work-searches/{sid}/download", status_code=202)
@@ -177,6 +187,9 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
     payload = {**body.raw()}
     if request.headers.get("idempotency-key"):
         payload["idempotency_key"] = request.headers["idempotency-key"]
+    if "subtitle_assumption" in payload:
+        collection = with_parts(request, request.app.state.collection(cid))
+        return call(web.import_manual, request.app.state.library, collection, payload)["transfer"]
     # 分段要读作品的集表，可能联网：先在锁外读一次，锁里再读时已有缓存。
     with_parts(request, request.app.state.collection(cid))
     with transfer_guard(request):

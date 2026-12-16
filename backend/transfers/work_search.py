@@ -1,10 +1,10 @@
-"""Search a selected season before committing a tracking collection or download."""
+"""Search a selected season before committing an archive collection or download."""
 
 import time
 import uuid
 
 from ..selection import resolve
-from . import search, season_pack, service
+from . import search, season_pack, service, web
 from .sources import digest
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -35,7 +35,13 @@ def start(library, body):
     config = {**library.config(), "data_dir": library.folder}
     owner = "draft-" + uuid.uuid4().hex
     context = {**selected, "id": owner}
+    existing = library.find_equivalent(**selected) if body.get("target") == "web" else None
+    if existing:
+        web.require_archive(existing, config)
     result = search.start(library.folder, config, context, body)
+    if existing:
+        result["occupied_keys"] = sorted(web.occupied(library, existing))
+        result["subtitle_assumption"] = existing["decisions"].get("web_subtitle_assumption")
     with db(library.folder, config["mode"]) as conn:
         conn.execute(
             "INSERT INTO work_search_scopes VALUES(?,?,?)",
@@ -47,6 +53,8 @@ def start(library, body):
 def import_pack(library, body):
     """Validate a local torrent or magnet before creating the archive."""
     selected = resolve(library, body, archive=True)
+    if "subtitle_assumption" in body:
+        return web.import_manual(library, selected, body)
     config = library.config()
     payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
     if body.get("downloader") == "115":
@@ -59,17 +67,7 @@ def import_pack(library, body):
     return {"collection_id": collection["id"], "transfer": transfer}
 
 
-def download(library, sid, body):
-    config = library.config()
-    root = library.folder
-    release, origin = body.get("release_id"), body.get("origin_id")
-    if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (release, origin)):
-        raise TransferError("INVALID_INPUT", "请选择发行包及下载来源")
-    owner = owner_id(root, config, sid)
-    if not owner.startswith("draft-"):
-        raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
-    selected = search_owner(library, config, owner)
-    scope_id = selected.pop("id")
+def with_policy(selected, body):
     if "policy" in body and body["policy"] is not None:
         options = body["policy"]
         if not isinstance(options, dict) or any(
@@ -84,6 +82,20 @@ def download(library, sid, body):
                 "season_pack": selected["work"]["kind"] == "tv",
             },
         }
+    return selected
+
+
+def download(library, sid, body):
+    config = library.config()
+    root = library.folder
+    release, origin = body.get("release_id"), body.get("origin_id")
+    if not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (release, origin)):
+        raise TransferError("INVALID_INPUT", "请选择发行包及下载来源")
+    owner = owner_id(root, config, sid)
+    if not owner.startswith("draft-"):
+        raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
+    selected = with_policy(search_owner(library, config, owner), body)
+    scope_id = selected.pop("id")
     if selected["work"]["kind"] == "tv" and not selected["policy"].get("season_pack"):
         # Earlier drafts, unlike existing orders, have not yet been confirmed for download.
         selected = resolve(

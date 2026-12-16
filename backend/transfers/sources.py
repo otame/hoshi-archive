@@ -91,6 +91,8 @@ def classify(title):
         r"\d{3,4}[pi]|\d{3,4}x\d{3,4}|\b(?:AV1|HEVC|[xh]\.?26[45]|Hi10P)\b", title, re.I
     ):
         return "bdrip"
+    if not blu_ray and re.search(r"(?:简|簡|繁|中日|双语|雙語).{0,8}(?:内嵌|內嵌|硬字幕|内封|內封)", title):
+        return "web"
     return "unknown"
 
 
@@ -113,6 +115,19 @@ def safe_link(source, url, config, *, detail=False):
             return ""
     if not detail and url.startswith("magnet:?"):
         return url
+    if source == "mikan":
+        from ..tracking.feeds import mikan_base_url, validate_mikan_url
+
+        try:
+            link = validate_mikan_url(urljoin(mikan_base_url(config), url), config)
+            path = urlsplit(link).path
+            if detail and path.startswith("/Home/Episode/"):
+                return urlsplit(link)._replace(query="", fragment="").geturl()
+            if not detail and path.startswith("/Download/") and path.endswith(".torrent"):
+                return link
+        except ValueError:
+            pass
+        return ""
     url = urljoin(BASES[source], url)
     p = urlsplit(url)
     allowed = (
@@ -197,6 +212,26 @@ def make_item(
         ],
         "sources": [source],
     }
+
+
+def mikan_items(bid, sid, config):
+    from ..tracking.feeds import mikan_season_rows
+
+    items = []
+    for row in mikan_season_rows(bid, sid, config):
+        for link in (row["magnet"], row["torrent"]):
+            if not link:
+                continue
+            item = make_item(
+                "mikan", row["title"], row["detail"], link,
+                size=size_bytes(row["size"], binary=True),
+                published=timestamp(row["published"] + "+08:00") if row["published"] else None,
+                config=config,
+            )
+            if item:
+                items.append(item)
+                break
+    return items
 
 
 def _xml_preview_text(body):

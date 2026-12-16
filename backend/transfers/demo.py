@@ -124,6 +124,44 @@ def search(collection, source, query, page):
     return rows, page == 0
 
 
+def web_search(collection, source, query, page):
+    """同一字幕组的整包、单集和修订版。第二个蜜柑组只有散集。"""
+    from ..tracking.feeds import _DEMO_SUBGROUPS
+
+    if page:
+        return [], False
+    title = collection["work"]["title"]
+    if source == "mikan":
+        group = dict(_DEMO_SUBGROUPS).get(query.split(":")[1], "演示字幕组")
+    else:
+        if not search(collection, source, query, 0)[0]:
+            return [], False
+        group = "喵萌奶茶屋"
+    targets = collection["targets"]
+    season = targets[0]["season"]
+    numbers = sorted(t["episode"] for t in targets)
+    rows = []
+
+    def add(name, label, recipe, size):
+        release = f"[{name}] {title} S{season:02d} [{label}] [1080p][简体内嵌]"
+        ident = hashlib.sha1(release.encode()).hexdigest()
+        detail = {"mikan": "/Home/Episode/", "dmhy": "/topics/view/", "nyaa": "/view/"}[source]
+        item = make_item(
+            source, release, detail + ident, "magnet:?xt=urn:btih:" + ident + "&dn=" + quote(release),
+            size=size, seeds=12, published=release_date(collection),
+        )
+        rows.append({**item, "_recipe": recipe, "_season": season})
+
+    if group != "LoliHouse" and len(numbers) > 1:
+        add(group, _span(numbers) + " 合集", "web_archive", len(numbers) * 480 * 1024**2)
+    for ep in range(1, len(numbers) + 1):
+        add(group, f"{ep:02d}", f"rss_ep:{season}:{ep}:1", 480 * 1024**2)
+    add(group, "01v2", f"rss_ep:{season}:1:2", 481 * 1024**2)
+    if source != "mikan":
+        add("ANi", "01", f"rss_ep:{season}:1:1", 350 * 1024**2)
+    return rows, False
+
+
 def _write_mkv_variant(fixture: Path, dest: Path, revision: int) -> None:
     """Create a valid Matroska copy whose bytes differ deterministically per revision."""
     raw = fixture.read_bytes()
@@ -215,7 +253,12 @@ def materialize(data_dir, row, collection):
             (n, f"[Orbit] {release_name} - S{season:02d}E{n:02d} [BD 1080p]")
             for n in numbers
         ]
-        if len(seasons) > 1:
+        if kind in ("web_archive", "web") and len(seasons) == 1:
+            entries = [
+                (t["episode"], f"[WEB-DL] {release_name} - {t['key']} [1080p]")
+                for t in collection["targets"]
+            ]
+        elif len(seasons) > 1:
             entries = [
                 (target["episode"], f"[Orbit] {release_name} - {target['key']} [BD 1080p]")
                 for target in collection["targets"] if target["season"] in seasons
@@ -223,6 +266,8 @@ def materialize(data_dir, row, collection):
 
     for number, stem in entries:
         write_once(folder / (stem + ".mkv"), lambda p: shutil.copyfile(fixture, p))
+        if kind == "web_archive":
+            continue
         ext = ".chs.ass"
         first, last = "星图已经展开。", "我们在下一站会合。"
         supplement_fixture = str(collection["work"].get("source_id")) in {

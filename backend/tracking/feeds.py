@@ -644,7 +644,7 @@ def _mikan_id(value, what: str) -> str:
     return text
 
 
-def _mikan_release_rows(table) -> list[dict]:
+def _mikan_release_rows(table, *, downloads=False) -> list[dict]:
     """The releases in a Mikan episode table, newest first as Mikan lists them."""
     releases = []
     for row in table.select("tbody tr") if table else []:
@@ -659,8 +659,28 @@ def _mikan_release_rows(table) -> list[dict]:
             elif not published and (when := _DATE_CELL.fullmatch(text)):
                 clock = f" {when[4]:0>5}" if when[4] else ""
                 published = f"{when[1]}-{when[2]:0>2}-{when[3]:0>2}{clock}"
-        releases.append(_release_row(link.get_text(" ", strip=True), size, published))
+        entry = _release_row(link.get_text(" ", strip=True), size, published)
+        if downloads:
+            magnet = row.select_one("[data-magnet], a[href^='magnet:']")
+            torrent = row.select_one("a[href*='/Download/']")
+            entry.update(
+                detail=link.get("href", ""),
+                magnet=(magnet.get("data-magnet") or magnet.get("href", "")) if magnet else "",
+                torrent=torrent["href"] if torrent else "",
+            )
+        releases.append(entry)
     return releases
+
+
+def mikan_season_rows(bangumi_id, subgroup_id, config):
+    """整季下载读完整表，追更面板仍只取最近的发布。"""
+    bid = _mikan_id(bangumi_id, "番剧")
+    sid = _mikan_id(subgroup_id, "字幕组")
+    html = _mikan_http(config).get(
+        f"{mikan_base_url(config)}/Home/ExpandEpisodeTable",
+        params={"bangumiId": bid, "subtitleGroupId": sid, "take": 5000},
+    )
+    return _mikan_release_rows(BeautifulSoup(html, "html.parser"), downloads=True)
 
 
 def _subgroup_entry(bid, sid, name, updated_at, config) -> dict:

@@ -17,6 +17,7 @@ import {
   useLoad,
 } from "./ui";
 import { Cloud115Transfer } from "./Cloud115";
+import { WebMatches, WebSearch, WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
 import "./releases.css";
 import { pollTimeout, usePollTick } from "./polling";
 import type {
@@ -25,6 +26,9 @@ import type {
   SeasonManifestConfirm,
   TransferReconcile,
   TransferSubmit,
+  WebAccepted,
+  WebDownload,
+  WebPick,
   WorkSearchDownload,
 } from "./api/types";
 
@@ -34,6 +38,7 @@ const searchSources: SearchSource[] = ["nyaa", "dmhy", "u2"];
 const sourceNames: Record<string, string> = {
   nyaa: "Nyaa",
   dmhy: "动漫花园",
+  mikan: "蜜柑",
   u2: "U2",
   manual: "手动导入",
 };
@@ -134,13 +139,29 @@ export default function Releases({
   collection,
   onChange,
   selection,
+  initialWeb = false,
+  multi = false,
 }: {
   collection: Data;
   onChange?: () => void;
   selection?: Data;
+  initialWeb?: boolean;
+  multi?: boolean;
 }) {
   const cid = collection.id,
     prefix = "/collections/" + cid;
+  const targets: WebTarget[] = collection.targets || [];
+  const canWeb = collection.work.kind === "tv" && collection.kind !== "tracking" && !multi &&
+    !!targets[0]?.season && targets.every(t => t.season === targets[0].season);
+  const [targetWeb, setTargetWeb] = useState(initialWeb);
+  const web = canWeb && targetWeb;
+  const [assumption, setAssumption] = useState<Assumption>(
+    collection.decisions?.web_subtitle_assumption || "hardsub_zh_hans",
+  );
+  const [offset, setOffset] = useState(() => targets.length ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0);
+  const [manualKey, setManualKey] = useState("");
+  const restoreSearch = useRef(true);
+  const [draftOccupied, setDraftOccupied] = useState<string[]>([]);
   const [sources, setSources] = useState<SearchSource[]>(
     selection ? ["nyaa", "dmhy"] : ["nyaa", "dmhy", "u2"],
   );
@@ -152,6 +173,8 @@ export default function Releases({
   const confirmation = useRef<HTMLElement>(null);
   const chosenButton = useRef<HTMLButtonElement | null>(null);
   const [origin, setOrigin] = useState("");
+  const webPack = web || (canWeb && chosen?.web_role === "pack" &&
+    chosen.origins.some((o: Data) => o.id === origin && o.source !== "u2"));
   const [useCloud, setUseCloud] = useState(false);
   const [manualCloud, setManualCloud] = useState(false);
   const connected = !!useLoad("/openlist").data?.connected;
@@ -204,12 +227,12 @@ export default function Releases({
     const previous = safeSessionGet("release-search:" + cid);
     if (previous)
       api("/searches/" + previous)
-        .then((r) => active && setResult(r))
+        .then((r) => active && restoreSearch.current && setResult(r))
         .catch(() => safeSessionRemove("release-search:" + cid));
     return () => {
       active = false;
     };
-  }, [cid, prefix]);
+  }, [cid, prefix, selection]);
 
   useEffect(() => {
     if (!result || result.status !== "searching") return;
@@ -247,25 +270,70 @@ export default function Releases({
     };
   }, [result, pollAttempt]);
 
-  async function find() {
+  function clearSearch() {
+    restoreSearch.current = false;
+    action.clear();
     setReceipt("");
     setChosen(null);
+    setResult(null);
     setRefreshError("");
     pollFailures.current = 0;
+  }
+
+  async function find(search: SearchStart = { sources, query }) {
+    clearSearch();
     // 从作品页进来时 selection 是选好的作品和集（同新建片单），再加上搜索条件。
-    const search: SearchStart = { sources, query };
     const r = await api(
       selection ? "/work-searches" : prefix + "/searches",
       "POST",
       { ...selection, ...search },
     );
-    if (!selection) safeSessionSet("release-search:" + cid, r.id);
+    if (!selection && search.target !== "web") safeSessionSet("release-search:" + cid, r.id);
+    if (selection && search.target === "web") {
+      setDraftOccupied(r.occupied_keys || []);
+      if (r.subtitle_assumption) setAssumption(r.subtitle_assumption);
+    }
     setResult(r);
+  }
+
+  async function submitWeb(picks: WebPick[]) {
+    const payload: WebDownload = {
+      picks, episode_offset: offset, subtitle_assumption: assumption,
+      downloader: !picks[0].target_key && connected && useCloud ? "115" : "qb",
+      policy: selection?.policy,
+    };
+    if (!result) throw new Error("请先搜索 WEB 片源");
+    const accepted = await api<WebAccepted>("/searches/" + result.id + "/web-download", "POST", payload);
+    if (selection) {
+      go("/collections/" + accepted.collection_id);
+      return;
+    }
+    setChosen(null);
+    const added = new Set(accepted.transfers.map(t => t.id));
+    setLocalTransfers(old => [...old.filter(t => !added.has(t.id)), ...accepted.transfers]);
+    setReceipt(picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
+    onChange?.();
+  }
+
+  function choose(item: Data, button: HTMLButtonElement) {
+    chosenButton.current = button;
+    setChosen(item);
+    setOrigin(item.origins[0].id);
+    setUseCloud(false);
+    setReceipt("");
+    action.clear();
   }
   // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
   async function submit(payload: TransferSubmit & WorkSearchDownload) {
+    if (webPack && payload.release_id && payload.origin_id)
+      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }]);
+    if (web) {
+      payload = { ...payload, subtitle_assumption: assumption, ...(manualKey ? {
+        role: "episode", target_keys: [manualKey], episode_offset: offset,
+      } : {}) };
+    }
     // 选「115 云下载（仅公开种子）」本身就是确认公开。
-    if (connected && manualCloud && (payload.magnet || payload.torrent_base64))
+    if (connected && manualCloud && payload.role !== "episode" && (payload.magnet || payload.torrent_base64))
       payload = { ...payload, downloader: "115", public_confirmed: true };
     if (selection && (payload.magnet || payload.torrent_base64)) {
       const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
@@ -310,6 +378,12 @@ export default function Releases({
       transfers.set(fresh.id, { ...known, ...fresh, status, cloud: fresh.cloud });
   }
   for (const id of removed) transfers.delete(id);
+  const occupied = new Set<string>((collection.report?.rows || []).filter((row: Data) => row.published).map((row: Data) => row.key));
+  for (const key of draftOccupied) occupied.add(key);
+  for (const task of transfers.values()) {
+    if (!["rejected", "retired"].includes(task.status))
+      for (const key of task.target_keys || []) occupied.add(key);
+  }
   // 已经有文件入库的下载不给移除：入库后的源文件由清理流程处理。
   const published = new Set(
     (collection.report?.rows || [])
@@ -326,7 +400,34 @@ export default function Releases({
   return (
     <>
       <section className="panel releases">
-        <h2>{selection ? "搜索片源" : "搜索发行包"}</h2>
+        <div className="sectionline">
+          <h2>{selection ? "搜索片源" : "搜索发行包"}</h2>
+          {canWeb && (
+            <div className="release-switch" role="group" aria-label="下载目标">
+              {[false, true].map(value => (
+                <button key={String(value)} aria-pressed={web === value} disabled={action.busy}
+                  onClick={() => {
+                    if (value === web) return;
+                    clearSearch();
+                    setTargetWeb(value);
+                    setManualKey("");
+                    setMagnet("");
+                    setTorrent(null);
+                    if (torrentInput.current) torrentInput.current.value = "";
+                    setManualCloud(false);
+                    setFilter("bd");
+                  }}>{value ? "WEB 完结" : "BD 收藏"}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        {web ? (
+          <>
+            <p className="muted">整季包或散装单集直接入剧集库，不添加订阅。开启自动洗版后可原位换成 BD。</p>
+            <WebSearch title={collection.work.title} disabled={!!disabled} reset={clearSearch}
+              find={options => action.run(() => find(options))} />
+          </>
+        ) : (
         <form
           className="release-search"
           onSubmit={(e) => {
@@ -369,6 +470,7 @@ export default function Releases({
             搜索片源
           </button>
         </form>
+        )}
         <Notice
           tone={
             (!chosen && action.message) || refreshError ? "error" : "ok"
@@ -429,6 +531,16 @@ export default function Releases({
                 </li>
               ))}
             </ul>
+            {web ? (
+              result.items.length > 0 ? (
+                <WebMatches key={result.id} items={result.items} targets={targets} occupied={occupied}
+                  disabled={!!disabled} assumption={assumption} change={setAssumption}
+                  choose={choose} chosen={chosen?.id} clear={() => setChosen(null)}
+                  submit={picks => action.run(() => submitWeb(picks))}
+                  offset={offset} setOffset={setOffset} />
+              ) : result.status === "done" && <Empty>没有可下载的发布，请换个字幕组或搜索词。</Empty>
+            ) : (
+            <>
             <div className="sectionline release-tools">
               <h3>
                 发行包 <span>{candidates.length}</span>
@@ -476,7 +588,12 @@ export default function Releases({
                 </label>
               </div>
             </div>
-            {candidates.length === 0 && (
+            {candidates.length === 0 && filter === "bd" && result.items.some((r: Data) => r.type === "web") ? (
+              <div className="inline">
+                暂无符合条件的 BD，找到了 WEB 发行包。
+                <button onClick={() => setFilter("web")}>查看 WEB 发行包</button>
+              </div>
+            ) : candidates.length === 0 && (
               <Empty>
                 {result.status === "searching"
                   ? "正在搜索所选来源…"
@@ -549,19 +666,14 @@ export default function Releases({
                 <button
                   disabled={disabled}
                   aria-pressed={chosen?.id === r.id}
-                  onClick={(event) => {
-                    chosenButton.current = event.currentTarget;
-                    setChosen(r);
-                    setOrigin(r.origins[0].id);
-                    setUseCloud(false);
-                    setReceipt("");
-                    action.clear();
-                  }}
+                  onClick={event => choose(r, event.currentTarget)}
                 >
                   选择发行包
                 </button>
               </article>
             ))}
+            </>
+            )}
           </>
         )}
       </section>
@@ -569,14 +681,25 @@ export default function Releases({
         <section className="panel">
           <details>
             <summary>手动导入磁力或种子</summary>
-            {connected && <label className="inline import-row">
+            {web && <div className="inline import-row">
+              <label>导入范围
+                <select value={manualKey} onChange={e => { setManualKey(e.target.value); setManualCloud(false); }}>
+                  <option value="">整季包</option>
+                  {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
+                </select>
+              </label>
+              {manualKey && <label>单集偏移<input type="number" min={-999} max={999} value={offset}
+                onChange={e => setOffset(Number(e.target.value))} /></label>}
+              <WebSubtitles value={assumption} change={setAssumption} />
+            </div>}
+            {connected && !manualKey && <label className="inline import-row">
               下载方式
               <select value={manualCloud ? "115" : "qb"} onChange={e => setManualCloud(e.target.value === "115")}>
                 <option value="qb">qBittorrent</option>
                 <option value="115">115 云下载（仅公开种子）</option>
               </select>
             </label>}
-            {selection && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
+            {selection && !web && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
             <div className="inline import-row">
               <label>
                 磁力链接
@@ -758,6 +881,7 @@ export default function Releases({
               <Notice tone="error">{action.message}</Notice>
             </div>
             <div className="release-dock-actions">
+              {webPack && <WebSubtitles value={assumption} change={setAssumption} />}
               <label>
                 下载来源
                 <select

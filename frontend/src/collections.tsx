@@ -1314,7 +1314,7 @@ export function Collections() {
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
       {data && !all.length && (
         <Empty>
-          片库还是空的。在首页挑一部作品，订阅追更或下载 BD 后就能在这里查看进度。
+          片库还是空的。在首页挑一部作品，订阅追更或整季下载后就能在这里查看进度。
           <button className="primary" onClick={() => go("/wall")}>
             去首页挑片
           </button>
@@ -2171,7 +2171,7 @@ export function Collection({ id }: { id: string }) {
       {tab === "tracking" && hasTrackingTab && (
         <TrackingTab collection={c} onChange={change} />
       )}
-      {tab === "releases" && <Releases collection={c} onChange={change} />}
+      {tab === "releases" && <Releases key={c.id} collection={c} onChange={change} />}
       {tab === "subs" && <Subtitles collection={c} onChange={change} />}
       {tab === "targets" && (
         <section className="panel">

@@ -979,7 +979,7 @@ class _ExtrasPlanner:
         name = (
             clean_segment(src.stem)
             + "-"
-            + token(str(Path(rel).with_suffix("")))[:8]
+            + token(Path(rel).with_suffix("").as_posix())[:8]
             + raw.suffix.lower()
         )
         dst = previous.get(src) or self.loose_destination(folder, name, src)
@@ -1802,14 +1802,11 @@ def _plan_subtitles(ctx, row, ep, media):
     )
     assumption = (
         ctx.collection.get("subtitle_assumption")
+        or ctx.decisions.get("web_subtitle_assumption")
         or ctx.sub_meta.get("subtitle_assumption")
-        or "hardsub_zh_hans"
+        or ("hardsub_zh_hans" if ctx.collection.get("kind") == "tracking" else "detect")
     )
-    implicit_web_sub = (
-        ctx.collection.get("kind") == "tracking"
-        and row["tier"] == "web"
-        and assumption != "detect"
-    )
+    implicit_web_sub = row["tier"] == "web" and assumption != "detect"
     row["subtitle_satisfied"] = bool(chosen or hard_confirmed or implicit_web_sub)
     if implicit_web_sub and not chosen and not hard_confirmed:
         row["subtitle_assumed"] = assumption

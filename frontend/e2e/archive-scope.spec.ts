@@ -8,7 +8,7 @@ test("BD 多季合集只提交一次，按季展示进度，追番保持单季",
   await expect(picker).toContainText("共 14 集");
   await page.getByRole("button", { name: /^订阅追更/ }).click();
   await expect(page.getByLabel("下载季", { exact: true })).toHaveValue("1");
-  await page.getByRole("button", { name: /^BD 整季/ }).click();
+  await page.getByRole("button", { name: /^整季下载/ }).click();
   await expect(picker).toContainText("共 14 集");
   await picker.getByRole("button", { name: "全选" }).click();
   await expect(picker).toContainText("共 16 集");
@@ -26,7 +26,7 @@ test("BD 多季合集只提交一次，按季展示进度，追番保持单季",
 test("手机上导入种子后提示特别篇，原片单直接追加", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/work/tvdb/tv/810001");
-  await page.getByRole("button", { name: /^BD 整季/ }).click();
+  await page.getByRole("button", { name: /^整季下载/ }).click();
   const names = [...Array.from({ length: 12 }, (_, i) =>
     "S01E" + String(i + 1).padStart(2, "0") + ".mkv"), "SP01.mkv", "Twi-Yaba.mkv", "NCOP.mkv"];
   const files = names.map((name) => "d6:lengthi1e4:pathl" + name.length + ":" + name + "ee").join("");
