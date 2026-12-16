@@ -103,6 +103,8 @@ class Library(BackgroundService):
         self.maintained = 0.0
         # 见 listed()：片单 id → (这一行的原始内容, 解析结果)。
         self._parsed = {}
+        # 见 _fill_from_plex()：片单 id → (看过的 Plex 快照, 缺的集, 上次说明的原因)。
+        self._plex_filled = {}
 
     def now(self):
         return self.clock.now()
@@ -897,6 +899,68 @@ class Library(BackgroundService):
             done = report["complete"]
         return report, done
 
+    def _fill_from_plex(self, c, batch, report):
+        """Register in place the episodes Plex already has and this order has no file for
+        (see `plex_import.fill`). Returns whether any were registered."""
+        try:
+            return self._plex_fill(c, batch, report)
+        except Exception:  # A hint from Plex must never undo a finished publish.
+            log.exception("未能登记 Plex 里已有的集")
+            return False
+
+    def _plex_fill(self, c, batch, report):
+        from . import plex
+        from .media import MediaError
+        from .plex_import import _span, fill
+
+        cid = c["id"]
+        missing = sorted(
+            row["key"]
+            for row in report["rows"]
+            if not (row.get("published") or row.get("downloaded") or row.get("covering_transfers"))
+        )
+        # A download still running may bring these episodes itself; a preview order
+        # writes nothing until the user confirms.
+        if (
+            not missing
+            or c["policy"].get("preview")
+            or any(
+                t.get("status") not in {"ready", "retiring", "retired"}
+                for t in batch.get("transfers") or ()
+            )
+        ):
+            self._plex_filled.pop(cid, None)
+            return False
+        config = self.config()
+        if not config.get("plex_url"):
+            return False
+        status, _ = plex.snapshot(self.folder, config, activity=self.record_activity)
+        if status.get("state") != "ready":
+            return False
+        # Each Plex snapshot is read once per set of missing episodes: an order whose
+        # last episodes never come is planned again every few seconds.
+        seen = (status.get("updated"), tuple(missing))
+        last = self._plex_filled.get(cid)
+        if last and last[:2] == seen:
+            return False
+        with self.guard:
+            if not self.runnable(cid):
+                return False
+            try:
+                added, reason = fill(self, c, missing)
+            except MediaError as exc:
+                added, reason = [], exc.message
+        told = last[2] if last else ""
+        self._plex_filled[cid] = (*seen, reason)
+        if added:
+            detail = f"Plex 里已有 {_span(added)}，原样登记进片单，文件保持原样"
+            if reason:
+                detail += f"；{reason}"
+            self.record_activity("adopted", detail, cid)
+        elif reason and reason != told:
+            self.record_activity("adopted", f"Plex 里已有的集没有登记：{reason}", cid)
+        return bool(added)
+
     def _ask_plex_to_scan(self, c, config, plan, result):
         """Hand the work folders this publish wrote to or deleted from to Plex."""
         try:
@@ -1070,7 +1134,10 @@ class Library(BackgroundService):
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
                 report, done = self._publish_ready(c, config, batch, plan, issues)
-            if c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
+            filled = self._fill_from_plex(c, batch, report)
+            if filled:
+                next_run = self.now()  # Plan again at once with the episodes just registered.
+            elif c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
                 # Counting finished downloads and unaired episodes, the rules below
                 # took a mid-season subscription for a running download and checked
                 # it every 5 seconds until the season ended.

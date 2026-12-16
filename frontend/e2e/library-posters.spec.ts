@@ -71,7 +71,7 @@ const shelf = [
   }),
 ];
 
-test("片库默认是海报墙：还没就绪的排在前面说明卡在哪，可以切到列表并记住", async ({ page }) => {
+test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可以切到列表并记住", async ({ page }) => {
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({ json: { items: shelf } });
@@ -80,8 +80,8 @@ test("片库默认是海报墙：还没就绪的排在前面说明卡在哪，�
   await expect(page.getByText("3 部作品", { exact: true })).toBeVisible();
   await expect(page.locator(".download-card")).toHaveCount(0);
 
-  // 还没就绪的单独一栏排在前面，海报上写着卡在哪一步和下载进度。
-  const pending = page.getByRole("region", { name: "还没就绪" });
+  // 未就绪的单独一栏排在前面，海报上写着卡在哪一步和下载进度。
+  const pending = page.getByRole("region", { name: "未就绪" });
   const loading = pending.getByRole("link", { name: /下到三分之一/ });
   await expect(pending.getByRole("link")).toHaveCount(1);
   await expect(loading).toHaveAttribute("href", "#/collections/loading");
@@ -190,8 +190,8 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await expect(page.getByText("2 部作品", { exact: true })).toBeVisible();
   await expect(page.locator(".lib-card")).toHaveCount(2);
 
-  // 有一季没就绪，这部作品就排在「还没就绪」里；海报说的是那一季，点进去也是那一季。
-  const pending = page.getByRole("region", { name: "还没就绪" });
+  // 有一季没就绪，这部作品就排在「未就绪」里；海报说的是那一季，点进去也是那一季。
+  const pending = page.getByRole("region", { name: "未就绪" });
   const series = pending.getByRole("link", { name: /分了三季的剧/ });
   await expect(series).toHaveAttribute("href", "#/collections/s3");
   await expect(series.locator(".lib-flag")).toHaveText("S3 · 下载中33%");
@@ -486,7 +486,7 @@ test("海报上的状态：下载完了不再画进度，就绪但有事要处�
   });
   await page.goto("/#/collections");
 
-  const pending = page.getByRole("region", { name: "还没就绪" });
+  const pending = page.getByRole("region", { name: "未就绪" });
   const subs = pending.getByRole("link", { name: /下完了在等字幕/ });
   await expect(subs.locator(".lib-flag")).toHaveText("缺字幕 12 集");
   await expect(subs.locator(".lib-bar")).toHaveCount(0);

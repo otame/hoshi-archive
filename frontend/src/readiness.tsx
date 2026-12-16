@@ -40,7 +40,7 @@ export function episodeLabel(key: string): string {
   return key === "movie" ? "电影" : key;
 }
 
-/** 还没就绪的集各卡在哪一步，离就绪最近的在前；全部就绪时为空。 */
+/** 未就绪的集各卡在哪一步，离就绪最近的在前；全部就绪时为空。 */
 export function pendingStages(c: Data): { stage: Stage; text: string }[] {
   const stages: Record<string, number> = c.readiness?.stages || {};
   const movie = c.work?.kind === "movie";

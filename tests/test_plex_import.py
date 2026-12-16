@@ -696,3 +696,68 @@ def test_a_cour_is_only_matched_when_the_numbering_is_unambiguous():
     # 元数据里本来就有两季的作品不在此列。
     two = rows + [{"key": "S02E01", "season": 2, "episode": 1, "date": "2026-01-01"}]
     assert _remap(3, ["S03E01"], two) is None
+
+
+def _history(client, cid):
+    return [e["message"] for e in client.get(f"/api/collections/{cid}").json()["history"]]
+
+
+def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
+    """整季下载只下了后半季，前半季 Plex 里早就有、却没认领过：片单把这几集原样登记进来，
+    片库不再把它们算作未下载。Plex 那一份就是磁盘上的文件，一个都不动。"""
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    library = app.state.library
+    season = tv / SHOW / "S01"
+    # Plex 里只有前 6 集；第 4 集另有一份 Plex 不知道的文件，登记后会被当成旧版本清掉。
+    for n in range(7, 13):
+        (season / f"Hoshi Kiroku - S01E{n:02d}.mkv").unlink()
+    sections[0]["episodes"] = [
+        e for e in sections[0]["episodes"] if not (e["parentIndex"] == 1 and e["index"] > 6)
+    ]
+    stray = _video(season / "Another Release - S01E04.mkv", "stray")
+    keys = [f"S01E{n:02d}" for n in range(1, 13)]
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"})
+        created = client.post(
+            "/api/collections",
+            json={
+                "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+                "keys": keys,
+            },
+        )
+        assert created.status_code == 200, created.text
+        cid = created.json()["id"]
+        # 还在下载时先不登记：这几集也许就在下载的包里。
+        running = {"transfers": [{"status": "ready"}, {"status": "downloading"}]}
+        missing = {"rows": [{"key": k} for k in keys]}
+        assert library._fill_from_plex(library.collection(cid), running, missing) is False
+        assert ledger.active_versions(library.folder, cid) == {}
+        before = _tree(tv, movies)
+        _drain(library, rounds=6)
+        assert _tree(tv, movies) == before
+
+        detail = client.get(f"/api/collections/{cid}").json()
+        rows = {r["key"]: r for r in detail["report"]["rows"]}
+        here = ["S01E01", "S01E02", "S01E03", "S01E05", "S01E06"]
+        assert [k for k in keys if rows[k]["published"]] == here
+        assert rows["S01E03"]["destination"] == str(season / "Hoshi Kiroku - S01E03.mkv")
+        versions = ledger.active_versions(library.folder, cid)
+        assert sorted(versions) == here and {v["tier"] for v in versions.values()} == {"bdrip"}
+        # 片库：登记过的几集不再是「未下载」，只差字幕（外挂字幕没标语言）。
+        assert detail["readiness"]["stages"] == {"waiting": 7, "subtitle": 5}
+        history = _history(client, cid)
+        assert any(
+            m.startswith("Plex 里已有 S01E01–S01E06（5 集），原样登记进片单")
+            and "S01E04：季目录里同一集还有别的文件：Another Release - S01E04.mkv" in m
+            for m in history
+        ), history
+
+        # 原因只说一次；Plex 再同步也不会重复登记。
+        stray.unlink()
+        client.post("/api/plex/sync")
+        settled(client)
+        library.wake(cid)
+        _drain(library, rounds=6)
+        versions = ledger.active_versions(library.folder, cid)
+        assert sorted(versions) == keys[:6]
+        assert sum("原样登记进片单" in m for m in _history(client, cid)) == 2

@@ -29,6 +29,7 @@ import logging
 import re
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -36,7 +37,11 @@ from fastapi import APIRouter, HTTPException, Request
 from . import plex
 from .catalog.common import CatalogError
 from .catalog.metadata import get_episodes, get_work
-from .catalog.plex_matches import _resolve_slot_observations, _work_slot_observations
+from .catalog.plex_matches import (
+    _build_or_get_index,
+    _resolve_slot_observations,
+    _work_slot_observations,
+)
 from .media.adoption import adopt
 from .media.core import MediaError, episode_key
 from .media.ledger import classify_source_text, summarize_tier
@@ -44,6 +49,7 @@ from .media.library_roots import ensure_root
 from .media.publish import _path_key
 from .media.replace import _outside_videos, _season_directories
 from .media.subtitles import database
+from .readiness import _identities
 from .release_groups import credited_groups
 from .release_seasons import stretches
 from .schemas import requests as rq
@@ -211,6 +217,7 @@ def _collections(library):
         )
         found.setdefault(ref, []).append(
             {
+                "id": str(row["id"]),
                 "root": str(row["library_root"] or ""),
                 "targets": {t.get("key") for t in targets if isinstance(t, dict)},
                 "published": published.get(str(row["id"]), set()),
@@ -368,12 +375,12 @@ def _entry_tier(slot_tier, path, roots):
 
 
 def _duplicates(data_dir, collection, root, season, paths):
-    """季目录里不在认领之列、文件名却指向同一集的视频。登记为 BD 后它们会被当成旧版本清掉。"""
+    """季目录里不在认领之列、文件名却指向同一集的视频：``{集: [文件名]}``。
+    登记为 BD 后它们会被当成旧版本清掉。"""
     if season is None:
-        return []  # 电影入库时不清理同目录的其他文件。
+        return {}  # 电影入库时不清理同目录的其他文件。
     adopted = {_path_key(path) for path in paths.values()}
-    keys = set(paths)
-    listings, seen, extra = {}, set(), []
+    listings, seen, extra = {}, set(), {}
     with database(data_dir) as db:
         for path in paths.values():
             for folder in _season_directories(path, season, Path(root).resolve()):
@@ -381,9 +388,155 @@ def _duplicates(data_dir, collection, root, season, paths):
                     continue
                 seen.add(_path_key(folder))
                 for video, covered in _outside_videos(db, folder, collection, listings).items():
-                    if _path_key(video) not in adopted and keys.intersection(covered):
-                        extra.append(video.name)
-    return sorted(extra)
+                    if _path_key(video) not in adopted:
+                        for key in set(paths).intersection(covered):
+                            extra.setdefault(key, []).append(video.name)
+    return {key: sorted(names) for key, names in extra.items()}
+
+
+def _named(names):
+    names = sorted(set(names))
+    return "、".join(names[:3]) + ("…" if len(names) > 3 else "")
+
+
+def _span(keys):
+    """「S01E01–S01E23（23 集）」：日志里说清是哪几集，中间缺的集由集数看得出来。"""
+    keys = sorted(keys)
+    return keys[0] if len(keys) == 1 else f"{keys[0]}–{keys[-1]}（{len(keys)} 集）"
+
+
+def fill(library, collection, keys):
+    """片单里这几集还没有文件、Plex 里已经有时，把 Plex 的文件原样登记进这张片单。
+
+    整季下载时常有这种情况：Plex 里早就有前半季（不是本应用下的，也没认领过），这次只下了
+    后半季。不登记的话，前半季在片单里一直算「未下载」：片库把作品排在「未就绪」里，片单
+    收不了尾，下载的源文件也一直等着清理。
+
+    和认领一样只写台账，不移动、不改名、不删除文件，所以规矩也一样：文件要在本机找得到、
+    在片单的媒体库目录里，一集只有一个文件，季目录里没有同一集的别的文件，也没有别的片单
+    已经登记它。特别篇（S00）不登记。Plex 的集号直接对片单的集号。
+
+    返回 ``(登记的集, 没登记的原因)``。别的目录里的文件（比如追番目录里的 WEB）、别的片单
+    管着的集不算原因：那本来就不归这张片单。
+    """
+    config = {**library.config(), "data_dir": library.folder}
+    status, works = plex.snapshot(
+        library.folder, config, with_works=True, activity=library.record_activity
+    )
+    if not keys or status.get("state") != "ready":
+        return [], ""
+    work = collection.get("work") or {}
+    kind = "movie" if work.get("kind") == "movie" else "tv"
+    by_id = _build_or_get_index(status, works)[0]
+    found = {}
+    for identity in sorted(_identities(work)):
+        for item in by_id.get((kind, identity), ()):
+            found[id(item)] = item
+    if not found:
+        return [], ""
+    targets = {t.get("key"): t for t in collection.get("targets") or () if isinstance(t, dict)}
+    section_tiers = config.get("plex_section_tiers") or {}
+    observed = {}
+    for key in keys:
+        target = targets.get(key) or {}
+        if kind == "movie":
+            slot = "movie"
+        else:
+            season, episode = target.get("season"), target.get("episode")
+            if not isinstance(season, int) or not isinstance(episode, int) or season < 1:
+                continue
+            slot = (season, episode)
+        files = []
+        for item in found.values():
+            obs = [o for o in _work_slot_observations(item, slot, section_tiers) if o["canon_file"]]
+            files.extend(_resolve_slot_observations(obs)[2] if obs else ())
+        if files:
+            observed[key] = files
+    if not observed:
+        return [], ""
+
+    root = Path(collection["library_root"]).resolve()
+    ref = (str(work.get("provider") or ""), kind, str(work.get("source_id") or ""))
+    others = {
+        ref: [
+            other
+            for other in _collections(library).get(ref, ())
+            if other["id"] != str(collection["id"])
+        ]
+    }
+    # 别的片单已经有文件、或者同一目录下别的片单要管的集；这张片单自己登记过的集
+    # （文件后来不见了的也算）交给入库流程，不在这里重新登记。
+    owned = _taken(others, ref, str(root))
+    cid = str(collection["id"])
+    with database(library.folder) as db:
+        owned |= {
+            r["target"]
+            for r in db.execute(
+                "SELECT target FROM published WHERE collection=? UNION "
+                "SELECT target FROM episode_versions WHERE collection=? AND state='installed'",
+                (cid, cid),
+            )
+        }
+    held = {name for other in others[ref] for name in other["files"]}
+    mounts = plex.library_mounts(config, works)
+    paths, tiers, problems = {}, {}, {}
+    def problem(message, key):
+        problems.setdefault(message, []).append(key)
+
+    for key, files in sorted(observed.items()):
+        if key in owned:
+            continue
+        local, seen = {}, False
+        for plex_file, tier, _ in files:
+            path = _local(config, plex_file, mounts)
+            if path.is_symlink() or not path.is_file():
+                continue
+            seen = True
+            path = path.resolve() if path.drive else path
+            if not path.resolve().is_relative_to(root) or str(path) in held:
+                continue
+            local.setdefault(_path_key(path), (path, tier))
+        if not seen:
+            problem("星轨在本机找不到 Plex 里的文件：这个目录没有挂载进星轨，或者文件已经移走", key)
+        elif kind == "movie" and any(_STACKED.search(p.stem) for p, _ in local.values()):
+            problem("分段电影（pt1、pt2）暂不支持登记", key)
+        elif len(local) > 1:
+            problem("同一集在 Plex 里有多个版本，先在 Plex 里留下一个", key)
+        elif local:
+            [(path, tier)] = local.values()
+            if kind == "tv" and any(
+                _LEGACY_SEASON.fullmatch(part) for part in path.parts[-3:-1]
+            ):
+                problem("文件在旧版的「Season 01」目录里，登记后会被命名整理改名", key)
+            else:
+                paths[key], tiers[key] = path, tier
+    shared = Counter(_path_key(path) for path in paths.values())
+    for key in [k for k, path in paths.items() if shared[_path_key(path)] > 1]:
+        problem("有的文件一个包含多集", key)
+        del paths[key]
+    if kind == "tv":
+        for season in sorted({targets[key]["season"] for key in paths}):
+            batch = {k: p for k, p in paths.items() if targets[k]["season"] == season}
+            # 登记之后，入库流程会把这些文件当成旧版本清掉。
+            for key, names in _duplicates(library.folder, collection, root, season, batch).items():
+                problem("季目录里同一集还有别的文件：" + _named(names), key)
+                del paths[key]
+    reason = "；".join(
+        f"{_span(blocked)}：{message}" for message, blocked in problems.items()
+    )
+    if not paths:
+        return [], reason
+    source_roots = [r for r, _, _ in _roots(config)]
+    entries = [
+        {
+            "key": key,
+            "path": path,
+            "tier": _entry_tier(tiers[key], path, source_roots),
+            "release_group": next(iter(credited_groups(path.name)), ""),
+        }
+        for key, path in sorted(paths.items())
+    ]
+    return sorted(adopt(library.folder, config, collection, entries)), reason
 
 
 class PlexImporter:
@@ -577,7 +730,7 @@ class PlexImporter:
         if extra:
             raise MediaError(
                 "ADOPT_DUPLICATE",
-                "季目录里同一集还有别的文件：" + "、".join(extra[:3]) + ("…" if len(extra) > 3 else ""),
+                "季目录里同一集还有别的文件：" + _named(n for names in extra.values() for n in names),
             )
         ensure_root(library.folder, root, demo=config.get("mode") == "demo", register=True)
         source_roots = [r for r, _, _ in _roots(config)]
