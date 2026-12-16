@@ -14,7 +14,7 @@ from ..bd_structure import (
     seasons_in,
 )
 from ..media.core import VIDEO_SUFFIXES, classify, episode_key, season_continuations, source_keys
-from ..release_seasons import named_part
+from ..release_seasons import episode_matches, named_part
 from .torrents import TransferError
 
 _range = re.compile(
@@ -67,7 +67,7 @@ def title_evidence(title, collection):
     if not (collection.get("policy") or {}).get("season_pack"):
         return None, ""
     verdict = _whole_evidence(title, collection)
-    if verdict[0] == "incompatible":
+    if verdict[0] == "incompatible" or (verdict[0] == "review" and collection.get("pack_part")):
         part = _part_evidence(title, collection)
         if part:
             return part[:2]
@@ -79,10 +79,55 @@ def title_part(title, collection):
     about the whole season (or about nothing that was selected)."""
     if not (collection.get("policy") or {}).get("season_pack"):
         return None
+    if collection.get("pack_part"):
+        return collection["pack_part"]
     if _whole_evidence(title, collection)[0] != "incompatible":
         return None
     part = _part_evidence(title, collection)
     return part[2] if part else None
+
+
+def web_scope(collection, title, offset=0):
+    """固定这一个 WEB 合集的分段。偏移只能选中一段完整、已知的播出范围。"""
+    if not (collection.get("policy") or {}).get("season_pack") or _combined(collection):
+        return collection
+    targets = collection["targets"]
+    season = targets[0]["season"]
+    wanted = {t["episode"] for t in targets}
+    parts = collection.get("parts") or []
+    first, last = min(wanted), max(wanted)
+    if (
+        collection.get("link_source") and first > 1
+        and wanted == set(range(first, last + 1))
+        and not any(p["first"] == first and p["last"] == last for p in parts)
+    ):
+        # Bangumi 已核实的分割放送，即使元数据没有日期，也能按该范围重新编号。
+        parts = [*parts, dict(season=season, first=first, last=last, label=None, index=0)]
+        collection = {**collection, "parts": parts}
+    if not parts:
+        return collection
+    pointed, part = named_part(title, parts, season)
+    if not pointed:
+        name, advertised, spans = _labels(title)
+        count = _count.search(name)
+        length = None
+        if len(spans) == 1 and spans[0][0] == 1 and spans[0][1] > 1:
+            length = spans[0][1]
+        elif count and not spans and not _single.search(_count.sub(" ", name)):
+            length = number(count[1] or count[2])
+        if length and not advertised:
+            start = offset + 1 if offset else first
+            part = next(
+                (p for p in parts if p["first"] == start and p["last"] == start + length - 1),
+                None,
+            )
+            if offset and not part and length < len(wanted):
+                raise TransferError("NOT_SEASON_PACK", "集号偏移与分段范围不符，请核对发行包", 422)
+        if not part:
+            part = title_part(title, collection)
+    if not part:
+        return collection
+    return {**collection, "pack_part": part}
 
 
 def _labels(title):
@@ -126,12 +171,16 @@ def _part_evidence(title, collection):
     )
     parts = collection.get("parts") or []
     pointed, chosen = named_part(title, parts, season)
+    if pinned := collection.get("pack_part"):
+        if pointed and pinned != chosen:
+            return None
+        pointed, chosen = True, pinned
     for part in parts:
         first, last = part["first"], part["last"]
         if part.get("season") != season or not set(range(first, last + 1)) <= wanted:
             continue
         # A title that names a part is about that part and no other.
-        if pointed and part is not chosen:
+        if pointed and part != chosen:
             continue
         named = pointed
         if spans:
@@ -341,6 +390,15 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
                 relative.update(evidence.numbers)
         else:
             unknown = True
+    pinned = collection.get("pack_part")
+    if pinned:
+        span = set(range(pinned["first"], pinned["last"] + 1))
+        # 已经明确指向别段的集号不能因另有一个文件无法识别而降级为可确认。
+        if not span <= wanted or covered - span:
+            return "incompatible"
+        if covered == span:
+            return "season"
+        return "review" if unknown else "incompatible"
     if wanted <= covered:
         return "season"
     # A pack of one later season (or one cour) covers its own part of the selection.
@@ -442,7 +500,7 @@ def require_single_episode(
             )
         actual_season = ev.season if ev.season is not None else want_season
         mapped_ep = int(ev.numbers[0]) + offset
-        if actual_season != want_season or mapped_ep != want_ep:
+        if not episode_matches(ev, want_season, want_ep, offset, collection.get("parts")):
             raise TransferError(
                 "NOT_SINGLE_EPISODE",
                 f"单集视频解析为 S{actual_season:02d}E{mapped_ep:02d}，与目标 {target_key} 不符",
@@ -452,12 +510,7 @@ def require_single_episode(
 
     # Unnumbered single video file: require the torrent release title to prove target_key.
     rel_ev = episode_evidence(release, "", default_season=want_season, work=work)
-    if (
-        not rel_ev.is_decimal_or_recap
-        and len(rel_ev.numbers) == 1
-        and (rel_ev.season if rel_ev.season is not None else want_season) == want_season
-        and int(rel_ev.numbers[0]) + offset == want_ep
-    ):
+    if episode_matches(rel_ev, want_season, want_ep, offset, collection.get("parts")):
         return videos[0]
     raise TransferError(
         "NOT_SINGLE_EPISODE",

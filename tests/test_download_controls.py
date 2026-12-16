@@ -43,6 +43,11 @@ class DownloadClient:
         else:
             row["state"] = {"start": "downloading", "stop": "stoppedDL"}[cmd]
 
+    def delete_many(self, hashes):
+        for h in hashes:
+            self.control("delete", h, delete_files=True)
+        return set()
+
 
 HASH = "a" * 40
 
@@ -289,3 +294,87 @@ def test_a_download_qb_has_not_listed_yet_waits(setup):
     wait = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
     assert wait.status_code == 409 and wait.json()["detail"]["code"] == "SUBMIT_PENDING"
     assert len(_transfers(api, cid)) == 1
+
+
+def test_batch_remove_one_snapshot_and_partial_protection(setup, monkeypatch):
+    api, lib, qb, make = setup
+    cid, other = make(1), make(2)
+    shared = _transfers(api, cid)[0]["id"]
+    c = lib.collection(cid)
+    tasks = {}
+    for ep in range(24, 47):
+        h = f"{ep:040x}"
+        tid = service.submit(
+            lib.folder,
+            lib.config(),
+            c,
+            {
+                "magnet": f"magnet:?xt=urn:btih:{h}&dn=Show+S01E{ep}",
+                "role": "episode",
+                "target_keys": [f"S01E{ep}"],
+                "tier": "web",
+            },
+        )["id"]
+        tasks[ep] = tid
+        if ep != 25:
+            qb.rows.append(dict(hash=h, tags="" if ep == 24 else "animebd-" + tid))
+    with controls.db(lib.folder, "live") as con:
+        con.execute("UPDATE transfers SET status='downloading'")
+        con.execute(
+            "UPDATE transfers SET status='submitting',submitted=? WHERE id=?",
+            (time.time(), tasks[25]),
+        )
+        con.execute("UPDATE transfers SET status='retiring' WHERE id=?", (tasks[26],))
+        con.execute("UPDATE transfers SET status='retired' WHERE id=?", (tasks[27],))
+        con.execute(
+            """INSERT INTO cloud_jobs(transfer_id,kind,btih,account,folder,root,phase)
+            VALUES(?,'boost','h','a','f','r','checking')""",
+            (tasks[28],),
+        )
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(
+            db, cid, "S01E29", source="/dl/e29", dest="/tv/e29", tier="web", transfer_id=tasks[29]
+        )
+    reads = []
+    monkeypatch.setattr(qb, "torrents", lambda: reads.append(True) or list(qb.rows))
+    url = f"/api/collections/{cid}/transfers/remove"
+    assert api.post(url, json={"ids": []}).status_code == 422
+    assert api.post(url, json={"ids": [1]}).status_code == 422
+    response = api.post(url, json={"ids": [shared, *tasks.values(), tasks[30], "missing"]})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert reads == [True]
+    assert set(result["removed"]) == {shared, tasks[24], *(tasks[n] for n in range(30, 47))}
+    assert {s["code"] for s in result["skipped"]} == {
+        "CLOUD_BUSY",
+        "CLEANUP_PENDING",
+        "PUBLISHED",
+        "SUBMIT_PENDING",
+        "NOT_FOUND",
+    }
+    assert "跳过 6 个" in result["message"]
+    assert {r["id"] for r in _transfers(api, cid)} == {tasks[n] for n in range(25, 30)}
+    assert _transfers(api, other)[0]["id"] == shared
+    assert {r["hash"] for r in qb.rows} >= {HASH, f"{24:040x}"}
+    assert qb.calls == [("delete", f"{n:040x}", "files") for n in range(30, 47)]
+    assert lib.store.one(
+        "SELECT detail FROM audit WHERE collection_id=? AND action='transfers_removed'", (cid,)
+    )
+
+
+def test_batch_delete_confirms_only_selected_hashes(monkeypatch):
+    qb = controls.QBittorrent({"qb_url": "http://localhost:18510"})
+    other = "b" * 40
+    sent, checks = [], []
+    monkeypatch.setattr(qb.http, "send", lambda url, data, headers: sent.append((url, data)))
+    monkeypatch.setattr(
+        qb,
+        "_info",
+        lambda query: checks.append(query) or ([{"hash": other}] if len(checks) == 1 else []),
+    )
+    assert not qb.delete_many([HASH, other])
+    assert len(sent) == 1 and sent[0][0].endswith("/torrents/delete")
+    assert b"deleteFiles=true" in sent[0][1]
+    assert checks == [f"?hashes={HASH}%7C{other}", f"?hashes={other}"]
+    with pytest.raises(TransferError):
+        qb.delete_many(["all"])

@@ -39,7 +39,7 @@ def summaries(root, mode, cid=None):
     for key, items in groups.items():
         found[key] = {
             **summary(items),
-            # Public packs qB is still downloading that a 115 boost can start on.
+            # Public packs and episodes currently downloading in qB.
             "accelerable": sum(1 for row in items if boostable(row)),
         }
         cloud = cloud_summary(items)
@@ -68,13 +68,14 @@ def cloud_summary(rows):
         if r["cloud_phase"] in CLOUD_STAGES
         else len(CLOUD_STAGES),
     )
+    active = [r for r in live if r["cloud_phase"] != "failed"] or live
     return {
         "kind": row["cloud_kind"],
         "phase": row["cloud_phase"],
         "message": row["cloud_message"],
-        "progress": row["cloud_progress"],
-        "done": row["cloud_done"],
-        "total": row["cloud_total"],
+        "progress": sum(r["cloud_progress"] for r in active) / len(active),
+        "done": sum(r["cloud_done"] for r in active),
+        "total": sum(r["cloud_total"] for r in active),
         "count": len(live),
     }
 
@@ -248,61 +249,36 @@ def _forget(con, cid, ident, *, shared):
     con.execute("DELETE FROM transfers WHERE id=?", (ident,))
 
 
-def remove(library, cid, tid):
-    """从片单里移除一个下载：删掉 qB 里的任务和它下载的文件，再删掉这条下载记录。
-
-    用来丢掉下错的包。已经有文件从它入库的不在这里移除，入库后的源文件由清理流程处理。
-    还有别的片单在用时只从这张片单摘下来，qB 里的任务和文件都不动；不是星轨添加的同一个
-    种子也不动。返回 ``(下载的标题, 给人看的结果)``。调用方要拿着片库的锁。
-    """
-    from ..media.ledger import active_versions
+def _removal(row, config, published, shared, snapshot):
+    """单条和批量共用保护条件。仅返回确属本片单的 qB 哈希。"""
     from .cloud_jobs import DIRECT, LOCKED
-    from .service import SUBMIT_GRACE, client_key, list_transfers
+    from .service import SUBMIT_GRACE, client_key
 
-    config = library.config()
-    root, mode = library.folder, config["mode"]
-    row = next((r for r in list_transfers(root, config, cid) if r["id"] == tid), None)
     if row is None:
         raise TransferError("NOT_FOUND", "这张片单里没有这个下载", 404)
     if row.get("cloud_phase") in LOCKED:
         raise TransferError("CLOUD_BUSY", "正在交接文件或等待 qB 校验，请稍后重试", 409)
     if row["status"] == "retiring":
         raise TransferError("CLEANUP_PENDING", "片库正在清理这个下载的源文件，请稍后重试", 409)
-    if row["status"] == "retired" or any(
-        str(version.get("transfer_id") or "") == tid
-        for version in active_versions(root, cid).values()
-    ):
+    if row["status"] == "retired" or row["id"] in published:
         raise TransferError(
             "PUBLISHED", "这个下载已经有文件入库，入库后的源文件会按做种设置清理", 409
         )
-    with db(root, mode) as con:
-        shared = con.execute(
-            "SELECT 1 FROM links WHERE transfer_id=? AND collection<>?", (tid, cid)
-        ).fetchone()
     if shared:
         note = "其他片单还在用这个下载，只从这张片单移除，qB 里的任务和文件没有动"
     elif row["client"] == DIRECT:
         note = "这个下载没有经过 qB，已下载的文件留在原处"
-    elif mode != "live" or row["status"] in {"queued", "rejected"}:
+    elif config["mode"] != "live" or row["status"] in {"queued", "rejected"}:
         note = "这个下载还没有交给 qB"
     elif row["client"] != client_key(config):
         note = "下载器连接已经换过，原来 qB 里的任务和文件没有删除"
     else:
-        qb = QBittorrent(config)
-        torrents = qb.torrents()
+        torrents = snapshot()
         remote = owned_remote(row, torrents)
         if remote:
             # 种子是星轨添加的（带着这个下载的标签），它下载的文件只属于这个任务。入库是
             # 硬链接或复制，不会挪走下载里的文件，所以连文件一起删不会碰到片库。
-            qb.control("delete", remote["hash"], delete_files=True)
-            for delay in (0, 0.1, 0.2, 0.4, 0.6):
-                if delay:
-                    sleep(delay)
-                if not owned_remote(row, qb.torrents()):
-                    break
-            else:
-                raise TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409)
-            note = "已删除 qB 里的任务和下载的文件"
+            return remote["hash"], "已删除 qB 里的任务和下载的文件"
         elif row["status"] == "submitting" and row["submitted"] > time() - SUBMIT_GRACE:
             # qB 先答应添加、过一会儿才列出来：这时删记录会在 qB 里留下没人管的任务。
             raise TransferError("SUBMIT_PENDING", "下载刚交给 qB，稍等一会儿再移除", 409)
@@ -310,6 +286,96 @@ def remove(library, cid, tid):
             note = "qB 里的同一个种子不是星轨添加的，没有删除"
         else:
             note = "qB 里已经没有这个任务"
+    return None, note
+
+
+def task_ids(tids):
+    if not isinstance(tids, list) or not tids or not all(isinstance(t, str) and t for t in tids):
+        raise TransferError("INVALID_INPUT", "请先选择下载任务", 422)
+    return list(dict.fromkeys(tids))
+
+
+def _remove(library, cid, tids, *, single=False):
+    """调用方持有片库锁。先核实归属和保护条件，再删除，确认后才摘掉记录。"""
+    from ..media.ledger import active_versions
+    from .service import list_transfers
+
+    config = library.config()
+    root, mode = library.folder, config["mode"]
+    rows = {r["id"]: r for r in list_transfers(root, config, cid)}
+    published = {v.get("transfer_id") for v in active_versions(root, cid).values()}
     with db(root, mode) as con:
-        _forget(con, cid, tid, shared=bool(shared))
-    return row["title"] or "", note
+        shared = {r[0] for r in con.execute(
+            """SELECT a.transfer_id FROM links a JOIN links b ON a.transfer_id=b.transfer_id
+               WHERE a.collection=? AND b.collection<>?""", (cid, cid)
+        )}
+    qb = torrents = error = None
+
+    def snapshot():
+        nonlocal qb, torrents, error
+        if error:
+            raise error
+        if torrents is None:
+            try:
+                qb = QBittorrent(config)
+                torrents = qb.torrents()
+            except TransferError as exc:
+                error = exc
+                raise
+        return torrents
+
+    notes, remote, skipped = {}, {}, []
+
+    def skip(tid, exc):
+        if single:
+            raise exc
+        skipped.append({"id": tid, "code": exc.code, "reason": exc.message})
+        notes.pop(tid, None)
+
+    for tid in tids:
+        try:
+            h, notes[tid] = _removal(rows.get(tid), config, published, tid in shared, snapshot)
+            if h:
+                remote[tid] = h
+        except TransferError as exc:
+            skip(tid, exc)
+
+    if remote:
+        try:
+            if single:
+                tid, h = next(iter(remote.items()))
+                qb.control("delete", h, delete_files=True)
+                for delay in (0, 0.1, 0.2, 0.4, 0.6):
+                    if delay:
+                        sleep(delay)
+                    if not owned_remote(rows[tid], qb.torrents()):
+                        break
+                else:
+                    raise TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409)
+            else:
+                pending = qb.delete_many(remote.values())
+                for tid, h in remote.items():
+                    if h in pending:
+                        skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
+        except TransferError as exc:
+            for tid in remote:
+                skip(tid, exc)
+    with db(root, mode) as con:
+        for tid in notes:
+            _forget(con, cid, tid, shared=tid in shared)
+    if single:
+        return rows[tids[0]]["title"] or "", notes[tids[0]]
+    summary = [f"已移除 {len(notes)} 个下载，跳过 {len(skipped)} 个"]
+    summary.extend(f"{note}（{n} 个）" for note, n in Counter(notes.values()).items())
+    summary.extend(f"{reason}（{n} 个）" for reason, n in Counter(s["reason"] for s in skipped).items())
+    message = "。".join(summary)
+    library.wake(cid, audit=("transfers_removed", message))
+    return {"removed": list(notes), "skipped": skipped, "message": message}
+
+
+def remove(library, cid, tid):
+    return _remove(library, cid, [tid], single=True)
+
+
+def remove_many(library, cid, tids):
+    return _remove(library, cid, task_ids(tids))

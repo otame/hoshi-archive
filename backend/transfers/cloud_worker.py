@@ -35,7 +35,7 @@ class CloudWorker(BackgroundService):
                 JOIN links l ON j.transfer_id=l.transfer_id JOIN transfers t ON t.id=j.transfer_id
                 WHERE j.phase NOT IN ('failed','ready','cancelled','review') AND j.due<=?
                 AND t.status NOT IN ('retired','retiring','ready')
-                ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due""",
+                ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due, j.rowid""",
                 (time.time(),),
             ).fetchall()
         for found in rows:
@@ -196,7 +196,8 @@ class CloudWorker(BackgroundService):
             cloud_progress=1,
             total=total,
             manifest=dumps(files),
-            due=0,
+            # 同批单集先逐个提交，回传排在已经到期的任务后面。
+            due=now,
         )
         if job["kind"] == "direct":
             controls.record_size(self.root, "live", job["transfer_id"], 0, total)

@@ -721,6 +721,37 @@
         "title": "BangumiStatus",
         "type": "object"
       },
+      "BoostSkipped": {
+        "additionalProperties": true,
+        "properties": {
+          "collection": {
+            "title": "Collection",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "collection",
+          "title",
+          "reason"
+        ],
+        "title": "BoostSkipped",
+        "type": "object"
+      },
       "CatalogRefreshStatus": {
         "additionalProperties": true,
         "properties": {
@@ -2851,6 +2882,36 @@
         "title": "PackConfirm",
         "type": "object"
       },
+      "PackPart": {
+        "additionalProperties": true,
+        "properties": {
+          "first": {
+            "title": "First",
+            "type": "integer"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last": {
+            "title": "Last",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first",
+          "last"
+        ],
+        "title": "PackPart",
+        "type": "object"
+      },
       "ParsedFeedTitle": {
         "additionalProperties": true,
         "description": "从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。",
@@ -3700,6 +3761,18 @@
       "ReleaseItem": {
         "additionalProperties": true,
         "properties": {
+          "fixed_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "标题明确指向某段时已核实的集号偏移",
+            "title": "Fixed Offset"
+          },
           "group": {
             "anyOf": [
               {
@@ -3728,6 +3801,31 @@
             },
             "title": "Origins",
             "type": "array"
+          },
+          "pack_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PackPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本地编号的合集可按偏移选择的分段",
+            "title": "Pack Options"
+          },
+          "pack_part": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pack_status": {
             "anyOf": [
@@ -4004,6 +4102,30 @@
           "has_more"
         ],
         "title": "ReleaseSource",
+        "type": "object"
+      },
+      "RemovalSkipped": {
+        "additionalProperties": true,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "reason"
+        ],
+        "title": "RemovalSkipped",
         "type": "object"
       },
       "ReplacedVersion": {
@@ -4665,6 +4787,12 @@
         "additionalProperties": true,
         "description": "片单里的一个下载任务（检查时的快照）。",
         "properties": {
+          "boostable": {
+            "default": false,
+            "description": "可发起 115 加速，实际执行时还会核对 qB 状态",
+            "title": "Boostable",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -7766,6 +7894,43 @@
         "title": "TrackingSummary",
         "type": "object"
       },
+      "TransferBatch": {
+        "additionalProperties": true,
+        "properties": {
+          "ids": {
+            "description": "本片单中选中的下载任务 ID",
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "title": "TransferBatch",
+        "type": "object"
+      },
+      "TransferBoost": {
+        "additionalProperties": true,
+        "properties": {
+          "boosted": {
+            "title": "Boosted",
+            "type": "integer"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/BoostSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "boosted",
+          "skipped"
+        ],
+        "title": "TransferBoost",
+        "type": "object"
+      },
       "TransferReconcile": {
         "additionalProperties": true,
         "properties": {
@@ -7795,6 +7960,36 @@
           }
         },
         "title": "TransferReconcile",
+        "type": "object"
+      },
+      "TransferRemoval": {
+        "additionalProperties": true,
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/RemovalSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "removed",
+          "skipped",
+          "message"
+        ],
+        "title": "TransferRemoval",
         "type": "object"
       },
       "TransferSubmit": {
@@ -10021,7 +10216,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/TransferBoost"
+                }
               }
             },
             "description": "Successful Response"
@@ -11331,6 +11528,104 @@
           }
         },
         "summary": "Create Transfer"
+      }
+    },
+    "/api/collections/{cid}/transfers/boost": {
+      "post": {
+        "operationId": "boost_transfers_api_collections__cid__transfers_boost_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferBoost"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Boost Transfers"
+      }
+    },
+    "/api/collections/{cid}/transfers/remove": {
+      "post": {
+        "operationId": "remove_transfers_api_collections__cid__transfers_remove_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferRemoval"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Remove Transfers"
       }
     },
     "/api/collections/{cid}/transfers/{tid}": {

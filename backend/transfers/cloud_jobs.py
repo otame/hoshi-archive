@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from ..settings_ui import settings_path
 from . import openlist
 from .openlist import fail
-from .store import boostable, db, load
+from .store import PUBLIC_SOURCES, boostable, db, load, v1_hash
 from .torrents import TransferError
 
 DIRECT = "115-cloud"
@@ -21,22 +21,25 @@ def destination(config):
     return str(p.resolve())
 
 
-def check(root, config, source, scope, hashes, role, confirmed=False):
+def check(root, config, source, scope, hashes, role, confirmed=False, *, kind="direct"):
+    if kind == "direct" and role != "pack":
+        fail("115 直下仅支持整包，公开单集可在 qB 开始下载后选择 115 加速")
     if (
         config["mode"] != "live"
         or scope != "public"
-        or role != "pack"
-        or source not in ("nyaa", "dmhy", "mikan", "manual")
+        or kind not in ("direct", "boost")
+        or role not in ("pack", "episode")
+        or source not in PUBLIC_SOURCES
         or (source == "manual" and not confirmed)
     ):
-        fail("115 仅支持已确认公开的整包资源，私种和单集请用 qB")
-    v1 = [h for h in hashes if re.fullmatch("[0-9a-f]{40}", h)]
-    if len(v1) != 1:
+        fail("115 仅支持已确认公开的资源，私种请用 qB")
+    v1 = v1_hash(hashes)
+    if not v1:
         fail("115 需要唯一的 BT v1 标识，纯 v2 种子请用 qB")
     account = openlist.read(root)
     if not account:
         fail(f"请先在{settings_path('folder')}配置 115 Cloud 目录", field="folder")
-    return v1[0], account["id"], account["folder"], destination(config)
+    return v1, account["id"], account["folder"], destination(config)
 
 
 def create(conn, tid, kind, checked):
@@ -65,13 +68,14 @@ def job_for(root, tid):
     return dict(row) if row else None
 
 
-def action(library, cid, tid, command):
+def action(library, cid, tid, command, *, row=None, batch=None):
     from . import acceleration, service
 
     root, cfg = library.folder, library.config()
     if cfg["mode"] != "live" or not library.runnable(cid):
         fail("仅可操作真实模式的活动片单")
-    row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
+    if row is None:
+        row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
     if not row or row["status"] in ("retiring", "retired", "ready"):
         fail("下载任务已完成或不存在")
     job = job_for(root, tid)
@@ -103,13 +107,16 @@ def action(library, cid, tid, command):
         if job and job["phase"] not in ("failed", "cancelled"):
             fail("115 任务已在处理")
         kind = job["kind"] if job else "boost"
+        if kind == "boost" and not boostable(row):
+            fail("请在 qB 开始下载公开种子后再加速")
         checked = check(
-            root, cfg, row["source"], row["scope"], load(row["hashes"]), row["link_role"], True
+            root, cfg, row["source"], row["scope"], load(row["hashes"]), row["link_role"], True,
+            kind=kind,
         )
         if kind == "boost":
             try:
-                if not acceleration.release(root, cfg, row):
-                    acceleration.inspect(root, cfg, row)
+                if not acceleration.release(root, cfg, row, batch=batch):
+                    acceleration.inspect(root, cfg, row, batch=batch)
             except TransferError as exc:
                 if exc.code != "CLOUD_WAIT":  # The worker waits until qB has moved the files.
                     raise
@@ -125,10 +132,11 @@ def action(library, cid, tid, command):
                 )
     else:
         fail("当前任务不支持该操作")
-    library.wake(cid)
+    if batch is None:
+        library.wake(cid)
 
 
-def boost_many(library, ids):
+def boost_many(library, ids, tids=None):
     """Start a 115 boost for every boostable download of the given collections."""
     from . import service
 
@@ -136,15 +144,28 @@ def boost_many(library, ids):
         fail("请选择要加速的片单")
     cfg = library.config()
     boosted, skipped = 0, []
+    pending = set(tids) if tids is not None else None
+    batch = {}
     for cid in dict.fromkeys(ids):
+        before = boosted
         for row in service.list_transfers(library.folder, cfg, cid):
+            if pending is not None:
+                if row["id"] not in pending:
+                    continue
+                pending.remove(row["id"])
             if not boostable(row):
+                if pending is not None:
+                    skipped.append({"collection": cid, "title": row["title"], "reason": "当前任务不可加速"})
                 continue
             try:
-                action(library, cid, row["id"], "boost")
+                action(library, cid, row["id"], "boost", row=row, batch=batch)
                 boosted += 1
             except TransferError as exc:
                 skipped.append({"collection": cid, "title": row["title"], "reason": exc.message})
+        if boosted > before:
+            library.wake(cid)
+    for _ in pending or ():
+        skipped.append({"collection": ids[0], "title": "", "reason": "片单中没有此下载"})
     return {"boosted": boosted, "skipped": skipped}
 
 

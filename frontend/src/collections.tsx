@@ -258,7 +258,7 @@ function hasSources(c: CollectionBase): boolean {
   return (c.download_progress?.finished || 0) > 0 && c.state !== "deleting";
 }
 
-// qB 还在下载、可以交给 115 加速的公开整包。还要连上 OpenList 才能用。
+// qB 正在下载的公开整包和单集，连接 OpenList 后可加速。
 function canBoost(c: CollectionBase): boolean {
   return (c.download_progress?.accelerable || 0) > 0 && c.state !== "deleting";
 }
@@ -485,7 +485,7 @@ function DownloadActions({
   const deleting = c.state === "deleting";
   const resume =
     c.cancelled || c.state === "paused" || c.state === "resuming";
-  // 有 qB 还在下载的公开整包时才去问 OpenList 连没连上。
+  // 有可加速的 qB 任务时才去问 OpenList 连没连上。
   const boostable = canBoost(c) && c.state === "active" && !c.cancelled;
   const connected = !!useLoad(boostable ? "/openlist" : "").data?.connected;
   async function control(name: string) {

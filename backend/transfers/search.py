@@ -288,7 +288,7 @@ def get(root, config, ident, collection=None):
     targets = (collection or {}).get("targets", [])
     if is_web and collection:
         for item in found:
-            item.update(web.analyze(item, collection))
+            item.update(web.preview(item, collection))
     elif (collection or {}).get("policy", {}).get("season_pack"):
         for item in found:
             item["pack_status"] = season_pack.status(item["title"], collection)
@@ -300,7 +300,7 @@ def get(root, config, ident, collection=None):
                     "last": part["last"],
                     "label": part.get("label"),
                 }
-            elif item["type"] == "web" and item["pack_status"] == "season":
+            if item["type"] == "web" and item["pack_status"] == "season":
                 item["web_role"] = "pack"
         found = [item for item in found if item["pack_status"] != "incompatible"]
 

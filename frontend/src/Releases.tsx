@@ -17,13 +17,16 @@ import {
   useLoad,
 } from "./ui";
 import { Cloud115Transfer } from "./Cloud115";
-import { WebMatches, WebSearch, WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
+import { partLabel, WebMatches, WebSearch, WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
 import "./releases.css";
 import { pollTimeout, usePollTick } from "./polling";
 import type {
   SearchMore,
   SearchStart,
   SeasonManifestConfirm,
+  TransferBatch,
+  TransferBoost,
+  TransferRemoval,
   TransferReconcile,
   TransferSubmit,
   WebAccepted,
@@ -121,12 +124,6 @@ function RemoveTransfer({
   );
 }
 
-// 只覆盖这一季其中一段的包：元数据站并进同一季的续作（发行包叫它第几季），或分割放送的后半。
-function partLabel(part: { first: number; last: number; label?: number | null }) {
-  const range = `第 ${part.first}–${part.last} 集`;
-  return part.label ? `第 ${part.label} 季 → ${range}` : `只含${range}`;
-}
-
 // An empty choice keeps the order in which the server recommends the packs.
 const orders: Record<string, (a: Data, b: Data) => number> = {
   seeders: (a, b) => (b.seeders ?? -1) - (a.seeders ?? -1),
@@ -193,6 +190,11 @@ export default function Releases({
   const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
   // 刚移除的下载：片单报告要等后台重新整理才不再列出它，先在这里藏起来。
   const [removed, setRemoved] = useState<string[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState(new Set<string>());
+  const [confirmIds, setConfirmIds] = useState<string[]>([]);
+  const [batchNote, setBatchNote] = useState("");
+  const batch = useAction();
   const action = useAction();
   const disabled =
     collection.cancelled ||
@@ -328,8 +330,8 @@ export default function Releases({
     if (webPack && payload.release_id && payload.origin_id)
       return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }]);
     if (web) {
-      payload = { ...payload, subtitle_assumption: assumption, ...(manualKey ? {
-        role: "episode", target_keys: [manualKey], episode_offset: offset,
+      payload = { ...payload, subtitle_assumption: assumption, episode_offset: offset, ...(manualKey ? {
+        role: "episode", target_keys: [manualKey],
       } : {}) };
     }
     // 选「115 云下载（仅公开种子）」本身就是确认公开。
@@ -374,7 +376,7 @@ export default function Releases({
     const known = transfers.get(fresh.id);
     const status = ["pack_review", "pack_incomplete"].includes(known?.status) && fresh.cloud?.phase === "review"
       ? known?.status : fresh.status;
-    if (fresh.cloud || known?.cloud)
+    if (fresh.cloud || known?.cloud || fresh.boostable || known?.boostable)
       transfers.set(fresh.id, { ...known, ...fresh, status, cloud: fresh.cloud });
   }
   for (const id of removed) transfers.delete(id);
@@ -396,6 +398,38 @@ export default function Releases({
     !published.has(t.id) &&
     !cloudLocked.includes(t.cloud?.phase);
   const detail = chosen?.origins.find((o: Data) => o.id === origin)?.detail_url;
+  const tasks = [...transfers.values()];
+  const selectable = tasks.filter(removable);
+  const selected = selectable.filter(t => picked.has(t.id));
+  const allPicked = !!selectable.length && selected.length === selectable.length;
+  const toBoost = selected.filter(t => t.boostable).map(t => t.id);
+  const busy = !!disabled || batch.busy;
+
+  function selectMode(value: boolean) {
+    setPicking(value);
+    setPicked(new Set());
+    setConfirmIds([]);
+    batch.clear();
+  }
+
+  function finishBatch(note: string) {
+    setBatchNote(note);
+    selectMode(false);
+    refreshCloud(n => n + 1);
+    onChange?.();
+  }
+
+  async function boostSelected() {
+    const result = await api<TransferBoost>(prefix + "/transfers/boost", "POST", { ids: toBoost } satisfies TransferBatch);
+    const skipped = result.skipped.length ? `，跳过 ${result.skipped.length} 个，${result.skipped[0].reason}` : "";
+    finishBatch(`已发起 115 加速 ${result.boosted} 个${skipped}`);
+  }
+
+  async function removeSelected() {
+    const result = await api<TransferRemoval>(prefix + "/transfers/remove", "POST", { ids: confirmIds } satisfies TransferBatch);
+    setRemoved(old => [...old, ...result.removed]);
+    finishBatch(result.message);
+  }
 
   return (
     <>
@@ -688,8 +722,8 @@ export default function Releases({
                   {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
                 </select>
               </label>
-              {manualKey && <label>单集偏移<input type="number" min={-999} max={999} value={offset}
-                onChange={e => setOffset(Number(e.target.value))} /></label>}
+              <label>{manualKey ? "单集偏移" : "合集偏移"}<input type="number" min={-999} max={999} value={offset}
+                onChange={e => { setChosen(null); setOffset(Number(e.target.value)); }} /></label>
               <WebSubtitles value={assumption} change={setAssumption} />
             </div>}
             {connected && !manualKey && <label className="inline import-row">
@@ -757,12 +791,43 @@ export default function Releases({
           </details>
         </section>
       )}
-      {transfers.size > 0 && (
-        <section className="panel">
-          <h2>下载器任务</h2>
-          {[...transfers.values()].map((t) => (
+      {(transfers.size > 0 || batchNote) && (
+        <section className="panel" aria-label="下载器任务">
+          <div className="sectionline">
+            <h2>下载器任务</h2>
+            {(!!selectable.length || picking) && <button type="button" aria-pressed={picking} disabled={busy}
+              onClick={() => { selectMode(!picking); setBatchNote(""); }}>{picking ? "退出多选" : "多选"}</button>}
+          </div>
+          <Notice tone="info">{batchNote}</Notice>
+          <Notice tone="error">{batch.message}</Notice>
+          {picking && <div className="transfer-selection">
+            {confirmIds.length ? <>
+              <p>确认移除这 {confirmIds.length} 个下载？将删除星轨独占的 qB 任务和已下载的文件，无法恢复。共享任务只从本片单移除，不影响媒体库成品。</p>
+              <div className="actions">
+                <button disabled={batch.busy} onClick={() => setConfirmIds([])}>取消</button>
+                <button className="danger" disabled={busy} onClick={() => batch.run(removeSelected)}>确认移除 {confirmIds.length} 个下载</button>
+              </div>
+            </> : <div className="actions">
+              <span className="selection-count">已选 {selected.length} 个任务</span>
+              <button disabled={busy || !selectable.length} onClick={() => setPicked(
+                allPicked ? new Set() : new Set(selectable.map(t => t.id))
+              )}>{allPicked ? "取消全选" : "全选"}</button>
+              {connected && !!toBoost.length && <button disabled={busy}
+                onClick={() => batch.run(boostSelected)}>115 加速所选（{toBoost.length} 个）</button>}
+              <button className="danger" disabled={busy || !selected.length}
+                onClick={() => setConfirmIds(selected.map(t => t.id))}>批量移除所选（{selected.length} 个）</button>
+            </div>}
+          </div>}
+          {tasks.map((t) => (
             <div key={t.id} className="pathrow transfer">
               <div className="transfer-head">
+                {picking && removable(t) && <input type="checkbox" aria-label={"选择下载 " + t.title}
+                  checked={picked.has(t.id)} disabled={busy || !!confirmIds.length}
+                  onChange={() => {
+                    const next = new Set(picked);
+                    if (next.has(t.id)) next.delete(t.id); else next.add(t.id);
+                    setPicked(next);
+                  }} />}
                 <b>{t.title}</b>
                 <Pill tone={stateTones[t.status] || "info"}>
                   {states[t.status] || t.status}
@@ -776,7 +841,7 @@ export default function Releases({
                 </span>
               </div>}
               {(t.cloud?.kind !== "direct" || t.cloud?.message !== t.message) && t.message && <small>{t.message}</small>}
-              <Cloud115Transfer task={t} disabled={!!disabled} connected={connected}
+              <Cloud115Transfer task={t} disabled={busy || picking} connected={connected}
                 onAction={command => action.run(async () => {
                   await api(prefix + "/transfers/" + t.id + "/openlist", "POST", { action: command });
                   refreshCloud(n => n + 1);
@@ -851,7 +916,7 @@ export default function Releases({
                   </div>
                 </details>
               )}
-              {removable(t) && (
+              {!picking && removable(t) && (
                 <RemoveTransfer
                   path={prefix + "/transfers/" + t.id}
                   disabled={!!disabled}
@@ -877,6 +942,7 @@ export default function Releases({
           >
             <div className="release-dock-copy">
               <h3>确认整包下载 · {bytes(chosen.size_bytes)}</h3>
+              {chosen.pack_part && <b className="web-range">{partLabel(chosen.pack_part)}</b>}
               <p title={chosen.title}>{chosen.title}</p>
               <Notice tone="error">{action.message}</Notice>
             </div>

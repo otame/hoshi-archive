@@ -15,8 +15,9 @@ from .torrents import TransferError
 MOVING = "qB 正在把已下载的部分移出未完成目录，完成后自动继续"
 
 
-def _remote(qb, row):
-    torrents = qb.torrents()
+def _remote(qb, row, torrents=None):
+    if torrents is None:
+        torrents = qb.torrents()
     task = controls.owned_remote(row, torrents)
     if (
         not task
@@ -31,7 +32,7 @@ def _separate(task):
     return bool(task.get("download_path")) and task["download_path"] != task["save_path"]
 
 
-def _eligible(root, cfg, row, stopped):
+def _eligible(root, cfg, row, stopped, batch=None):
     from .service import _exclusive, client_key
 
     tid = row["id"]
@@ -40,11 +41,17 @@ def _eligible(root, cfg, row, stopped):
             "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (tid,)
         ).fetchone()
         if held or not _exclusive(con, tid):
-            fail("请先完成整季核对，多个片单共用的任务暂不支持加速")
+            fail("请先完成文件清单核对，多个片单共用的任务暂不支持加速")
     if row["client"] != client_key(cfg) or row["scope"] != "public":
         fail("请核对下载器和种子来源")
-    qb = QBittorrent(cfg)
-    task, torrents = _remote(qb, row)
+    # 仅批量发起时共用快照。回传、停机后的交接和校验都重新读取。
+    if batch is None:
+        batch = {}
+    if "qb" not in batch:
+        qb = QBittorrent(cfg)
+        batch.update(qb=qb, torrents=qb.torrents())
+    qb = batch["qb"]
+    task, torrents = _remote(qb, row, batch["torrents"])
     if task["state"] == "moving":
         raise TransferError("CLOUD_WAIT", MOVING, 503)
     allowed = ("stoppedDL", "pausedDL") if stopped else ("downloading", "stalledDL", "forcedDL")
@@ -53,20 +60,37 @@ def _eligible(root, cfg, row, stopped):
     return qb, task, torrents
 
 
-def release(root, cfg, row):
+def release(root, cfg, row, *, batch=None):
     """Before a boost, move a torrent out of qB's separate incomplete folder.
 
     After the forced recheck qB would move completed files out of that folder, and the
     handover could no longer be verified or rolled back. Returns True if a move started."""
-    qb, task, _ = _eligible(root, cfg, row, False)
+    qb, task, _ = _eligible(root, cfg, row, False, batch)
     if not _separate(task):
         return False
     qb.release_download_path(task["hash"], automatic=bool(task.get("auto_tmm")))
     return True
 
 
-def inspect(root, cfg, row, *, stopped=False):
-    qb, task, torrents = _eligible(root, cfg, row, stopped)
+def _other_paths(qb, other):
+    """保存目录可以共享。没有独立内容路径时按真实的文件清单逐项核对。"""
+    location, save = other.get("content_path"), other.get("save_path")
+    if location and (not save or pure_path(location) != pure_path(save)):
+        yield pure_path(location)
+        return
+    if not save:
+        fail("无法排除其他 qB 任务占用同一目录")
+    if other.get("state") in ("metaDL", "forcedMetaDL"):
+        return
+    for item in qb.files(other["hash"]):
+        name = PurePosixPath(item["name"].replace("\\", "/"))
+        if not name.parts or name.is_absolute() or ".." in name.parts or ":" in str(name):
+            fail("其他 qB 任务的文件路径无效")
+        yield pure_path(save).joinpath(*name.parts)
+
+
+def inspect(root, cfg, row, *, stopped=False, batch=None):
+    qb, task, torrents = _eligible(root, cfg, row, stopped, batch)
     if _separate(task):
         fail("qB 任务仍在独立的未完成目录，可点「重试 115」再次移出")
     if not pure_path(task["content_path"]).is_relative_to(pure_path(task["save_path"])):
@@ -81,25 +105,35 @@ def inspect(root, cfg, row, *, stopped=False):
         or content.is_relative_to(base / ".hoshi115")
     ):
         fail("qB 下载包超出本地下载目录")
+    own = pure_path(task["content_path"])
     for other in torrents:
         if other["hash"] == task["hash"]:
             continue
-        location = other.get("content_path") or other.get("save_path")
-        if not location:
-            fail("无法排除其他 qB 任务占用同一目录")
-        remote = pure_path(location)
-        own = pure_path(task["content_path"])
-        if remote.is_relative_to(own) or own.is_relative_to(remote):
+        # 未确定内容名时也不能把保存位置设在本任务之内。
+        if other.get("save_path") and pure_path(other["save_path"]).is_relative_to(own):
             fail("其他 qB 任务也在使用同一目录")
-        try:
-            local = map_path(remote, cfg)
-        except TransferError as exc:
-            if exc.code != "PATH_UNMAPPED":
-                raise
-        else:
-            if local.is_relative_to(content) or content.is_relative_to(local):
-                fail("其他 qB 任务映射到相同本地目录")
+        for remote in _other_paths(qb, other):
+            if remote.is_relative_to(own) or own.is_relative_to(remote):
+                fail("其他 qB 任务也在使用同一目录")
+            try:
+                local = map_path(remote, cfg)
+            except TransferError as exc:
+                if exc.code != "PATH_UNMAPPED":
+                    raise
+            else:
+                if local.is_relative_to(content) or content.is_relative_to(local):
+                    fail("其他 qB 任务映射到相同本地目录")
     files = qb.files(task["hash"])
+    if row.get("link_role") == "episode":
+        from . import season_pack, service
+
+        meta = service._link_meta(row)
+        if len(meta["link_target_keys"]) != 1:
+            fail("请先核对单集目标")
+        season_pack.require_single_episode(
+            service._selected_names(files), meta, meta["link_target_keys"][0],
+            episode_offset=meta["episode_offset"], release=row["title"],
+        )
     selected, seen = {}, set()
     for item in files:
         name = item["name"].replace("\\", "/")

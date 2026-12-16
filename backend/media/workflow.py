@@ -18,6 +18,7 @@ from ..bd_structure import (
     titles_of,
 )
 from ..release_groups import credited_groups, preferred_name
+from ..release_seasons import episode_matches
 from . import rar
 from .core import (
     VIDEO_SUFFIXES,
@@ -480,16 +481,6 @@ def _links_one_episode(asset):
     )
 
 
-def _lands_on(evidence, season, episode, offset):
-    """Whether one plain episode number, moved by ``offset``, is this episode."""
-    return (
-        not evidence.is_decimal_or_recap
-        and len(evidence.numbers) == 1
-        and (evidence.season if evidence.season is not None else season) == season
-        and int(evidence.numbers[0]) + offset == episode
-    )
-
-
 def _linked_episode_keys(asset, rel, collection, continued):
     """Keys of a file linked to one episode. The link holds only when the file's own
     number (or, lacking one, its release's) plus the link offset is that episode."""
@@ -512,7 +503,8 @@ def _linked_episode_keys(asset, rel, collection, continued):
         work=collection["work"],
         use_release_season=False,
     )
-    if _lands_on(ev, want_season, want_ep, ep_offset):
+    parts = asset.get("parts") or collection.get("parts")
+    if episode_matches(ev, want_season, want_ep, ep_offset, parts):
         return [episode_key(want_season, want_ep)], reason
     if ev.is_decimal_or_recap or ev.numbers:
         return [], "MAPPING_CONFLICT"
@@ -522,7 +514,7 @@ def _linked_episode_keys(asset, rel, collection, continued):
         default_season=want_season,
         work=collection["work"],
     )
-    if _lands_on(rel_ev, want_season, want_ep, ep_offset):
+    if episode_matches(rel_ev, want_season, want_ep, ep_offset, parts):
         return [episode_key(want_season, want_ep)], reason
     return [], "MAPPING_REQUIRED"
 
@@ -533,6 +525,15 @@ def _inferred_keys(asset, rel, collection, continued, include_specials):
     keys, reason = source_keys(
         rel, collection, release=asset.get("release", ""), continuations=continued
     )
+    if keys and (part := asset.get("pack_part")):
+        # 分段包的自动对应不能越界，尤其不能把下半包的本地集号当成上半季。
+        if any(
+            not (match := re.fullmatch(r"S(\d+)E(\d+)", key))
+            or int(match[1]) != part["season"]
+            or not part["first"] <= int(match[2]) <= part["last"]
+            for key in keys
+        ):
+            return [], "MAPPING_CONFLICT"
     if keys and (
         collection.get("order") == "dvd"
         and asset.get("order") != "dvd"

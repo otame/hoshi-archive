@@ -78,7 +78,7 @@ def disconnect_openlist(request: Request):
     return _openlist_connection(request)
 
 
-@router.post("/cloud-boost", status_code=202)
+@router.post("/cloud-boost", status_code=202, responses={202: {"model": rs.TransferBoost}})
 def cloud_boost_many(request: Request, payload: rq.CloudBoostMany):
     if request.app.state.mode != "live":
         raise HTTPException(409, "演示模式不连接 OpenList")
@@ -103,7 +103,8 @@ def with_parts(request, collection):
 
 def owner_context(request, config, owner):
     if owner.startswith("draft-"):
-        return work_search.search_owner(request.app.state.library, config, owner)
+        # search_owner 读取草稿保存的分段，并为旧草稿补全。
+        return call(work_search.search_owner, request.app.state.library, config, owner)
     return with_parts(request, request.app.state.collection(owner))
 
 
@@ -237,6 +238,25 @@ def manual_reconcile(
         else:
             request.app.state.wake_collection(cid)
         return {"ok": True}
+
+
+@router.post("/collections/{cid}/transfers/remove", responses=returns(rs.TransferRemoval))
+def remove_transfers(cid: str, request: Request, payload: rq.TransferBatch):
+    with transfer_guard(request):
+        request.app.state.collection(cid)
+        return call(controls.remove_many, request.app.state.library, cid, payload.raw().get("ids"))
+
+
+@router.post("/collections/{cid}/transfers/boost", status_code=202, responses={202: {"model": rs.TransferBoost}})
+def boost_transfers(cid: str, request: Request, payload: rq.TransferBatch):
+    if request.app.state.mode != "live":
+        raise HTTPException(409, "演示模式不连接 OpenList")
+    with transfer_guard(request):
+        request.app.state.collection(cid)
+        tids = call(controls.task_ids, payload.raw().get("ids"))
+        result = call(cloud_jobs.boost_many, request.app.state.library, [cid], tids)
+        request.app.state.cloud_worker.wake_event.set()
+        return result
 
 
 @router.delete("/collections/{cid}/transfers/{tid}")

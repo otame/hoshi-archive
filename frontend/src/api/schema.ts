@@ -574,6 +574,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/transfers/boost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Boost Transfers */
+        post: operations["boost_transfers_api_collections__cid__transfers_boost_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/transfers/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remove Transfers */
+        post: operations["remove_transfers_api_collections__cid__transfers_remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/transfers/{tid}": {
         parameters: {
             query?: never;
@@ -1764,6 +1798,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** BoostSkipped */
+        BoostSkipped: {
+            /** Collection */
+            collection: string;
+            /** Reason */
+            reason: string;
+            /** Title */
+            title: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** CatalogRefreshStatus */
         CatalogRefreshStatus: {
             /** Completed */
@@ -2641,6 +2686,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** PackPart */
+        PackPart: {
+            /** First */
+            first: number;
+            /** Label */
+            label?: number | null;
+            /** Last */
+            last: number;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * ParsedFeedTitle
          * @description 从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。
@@ -3010,6 +3066,11 @@ export interface components {
         };
         /** ReleaseItem */
         ReleaseItem: {
+            /**
+             * Fixed Offset
+             * @description 标题明确指向某段时已核实的集号偏移
+             */
+            fixed_offset?: number | null;
             /** Group */
             group?: string | null;
             /** Groups */
@@ -3018,6 +3079,12 @@ export interface components {
             id: string;
             /** Origins */
             origins: components["schemas"]["ReleaseOrigin"][];
+            /**
+             * Pack Options
+             * @description 本地编号的合集可按偏移选择的分段
+             */
+            pack_options?: components["schemas"]["PackPart"][] | null;
+            pack_part?: components["schemas"]["PackPart"] | null;
             /** Pack Status */
             pack_status?: string | null;
             /** Published */
@@ -3097,6 +3164,17 @@ export interface components {
             source: string;
             /** Status */
             status: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RemovalSkipped */
+        RemovalSkipped: {
+            /** Code */
+            code: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
         } & {
             [key: string]: unknown;
         };
@@ -3312,6 +3390,12 @@ export interface components {
          * @description 片单里的一个下载任务（检查时的快照）。
          */
         ReportTransfer: {
+            /**
+             * Boostable
+             * @description 可发起 115 加速，实际执行时还会核对 qB 状态
+             * @default false
+             */
+            boostable?: boolean;
             /** Id */
             id: string;
             /** Message */
@@ -4384,6 +4468,25 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** TransferBatch */
+        TransferBatch: {
+            /**
+             * Ids
+             * @description 本片单中选中的下载任务 ID
+             */
+            ids?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferBoost */
+        TransferBoost: {
+            /** Boosted */
+            boosted: number;
+            /** Skipped */
+            skipped: components["schemas"]["BoostSkipped"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** TransferReconcile */
         TransferReconcile: {
             /**
@@ -4396,6 +4499,17 @@ export interface components {
              * @description 下载器里对应任务的 hash
              */
             remote_hash?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferRemoval */
+        TransferRemoval: {
+            /** Message */
+            message: string;
+            /** Removed */
+            removed: string[];
+            /** Skipped */
+            skipped: components["schemas"]["RemovalSkipped"][];
         } & {
             [key: string]: unknown;
         };
@@ -5477,7 +5591,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TransferBoost"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -6418,6 +6532,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    boost_transfers_api_collections__cid__transfers_boost_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferBoost"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_transfers_api_collections__cid__transfers_remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferBatch"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferRemoval"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

@@ -70,6 +70,8 @@ def prepare(root, config, collection, body, *, resolved=None):
         )
         source, link = o["source"], o["_download"]
         if not is_episode:
+            if body.get("tier") == "web":
+                collection = season_pack.web_scope(collection, item["title"], episode_offset)
             season_pack.require(item["title"], collection)
         if link.startswith("magnet:"):
             p = magnet_payload(link)
@@ -120,6 +122,8 @@ def prepare(root, config, collection, body, *, resolved=None):
             )
     else:
         if source == "manual":
+            if body.get("tier") == "web":
+                collection = season_pack.web_scope(collection, title, episode_offset)
             season_pack.require(title, collection)
         elif season_pack.status(p.name, collection) == "incompatible":
             raise TransferError(
@@ -537,7 +541,7 @@ def _link_transfer(conn, request, ident, client, hashes, options):
             options.episode_offset,
         ),
     )
-    if request.wants_pack_link():
+    if request.wants_pack_link() or (request.role == "episode" and request.context.get("parts")):
         _save_pack_link(conn, request.cid, ident, request.context, request.confirmed)
     if request.key:
         conn.execute(
@@ -559,6 +563,13 @@ def _save_pack_link(conn, cid, tid, collection, confirmed):
     # 下载完对集时用的就是提交时认定的那几段，不随元数据站之后的改动变化。
     if collection.get("parts"):
         scope["parts"] = collection["parts"]
+    if collection.get("pack_part"):
+        scope["pack_part"] = collection["pack_part"]
+        saved = conn.execute(
+            "SELECT selection FROM season_pack_links WHERE collection=? AND transfer_id=?", (cid, tid)
+        ).fetchone()
+        if saved and load(saved["selection"]).get("pack_part") != scope["pack_part"]:
+            raise TransferError("DUPLICATE", "这个种子已关联其他分段，请先核对原任务", 409)
     conn.execute(
         """INSERT INTO season_pack_links VALUES(?,?,?,?)
            ON CONFLICT(collection,transfer_id) DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)""",
@@ -686,11 +697,14 @@ def _link_meta(row):
         "tier": row.get("tier") or "unknown",
     }
     try:
-        parts = load(row.get("pack_selection") or "{}").get("parts")
+        scope = load(row.get("pack_selection") or "{}")
+        parts = scope.get("parts")
     except (ValueError, TypeError, AttributeError):
         parts = None
     if parts:
         meta["parts"] = parts
+        if scope.get("pack_part"):
+            meta["pack_part"] = scope["pack_part"]
     return meta
 
 
@@ -746,7 +760,7 @@ def _poll_one(root, config, row, qb, torrents, collection=None):
     if is_episode and checkable and len(meta["link_target_keys"]) == 1:
         files = qb.files(remote.hash)
         if files:
-            issue = _episode_issue(root, mode, row, qb, remote, files, collection, meta)
+            issue = _episode_issue(root, mode, row, qb, remote, files, pack, meta)
             if issue:
                 return [], issue
     if check_pack and checkable:

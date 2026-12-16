@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from ..db import add_column_if_missing, transaction, transfer_path
@@ -133,15 +134,23 @@ def load(s):
     return json.loads(s)
 
 
+PUBLIC_SOURCES = ("nyaa", "dmhy", "mikan", "manual")
+
+
+def v1_hash(hashes):
+    matches = [h for h in hashes if re.fullmatch("[0-9a-f]{40}", h)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def accelerable(row):
-    """qB is still downloading this public pack, so 115 can boost it. Needs the cloud_jobs join."""
+    """Public pack or episode still downloading in qB. Needs the cloud_jobs join."""
     return (
         row["scope"] == "public"
-        and row["source"] in ("nyaa", "dmhy", "mikan", "manual")
-        and row["link_role"] == "pack"
+        and row["source"] in PUBLIC_SOURCES
+        and row["link_role"] in ("pack", "episode")
         and row["status"] == "downloading"
         and row["cloud_kind"] != "direct"
-        and any(len(h) == 40 for h in load(row["hashes"]))
+        and v1_hash(load(row["hashes"])) is not None
     )
 
 
@@ -160,6 +169,7 @@ def public_transfer(row):
     if "link_role" in row.keys() and row["link_role"] == "episode":
         data["target_keys"] = load(row["link_target_keys"] or "[]")
     if "cloud_kind" in row.keys():
+        data["boostable"] = boostable(row)
         if row["cloud_kind"]:
             data["cloud"] = {
                 k: row["cloud_" + k] for k in ("kind", "phase", "message", "progress", "done", "total")

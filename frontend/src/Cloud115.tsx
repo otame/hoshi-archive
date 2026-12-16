@@ -7,7 +7,8 @@ export function Cloud115Transfer({ task, disabled, connected, onAction }: {
 }) {
   const job = task.cloud;
   if (["retired", "retiring", "ready"].includes(task.status)) return null;
-  // 只管已有的 115 任务；发起加速在片单页右上角和片库多选里。
+  if (!job && connected && task.boostable)
+    return <div className="inline"><button disabled={disabled} onClick={() => onAction("boost")}>115 加速</button></div>;
   if (!job) return null;
   const locked = ["installing", "checking", "restoring"].includes(job.phase);
   const failed = job.phase === "failed" || job.phase === "cancelled";

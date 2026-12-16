@@ -1,10 +1,15 @@
 import { useState } from "react";
-import type { ReleaseItem, SearchStart, WebDownload, WebPick } from "./api/types";
+import type { PackPart, ReleaseItem, SearchStart, WebDownload, WebPick } from "./api/types";
 import { api, bytes, Empty, Icon, Notice, useAction } from "./ui";
 import "./tracking-panel.css";
 
 export type Assumption = NonNullable<WebDownload["subtitle_assumption"]>;
 export type WebTarget = { key: string; episode: number; season: number };
+
+export function partLabel(part: PackPart) {
+  const range = `第 ${part.first}–${part.last} 集`;
+  return part.label ? `第 ${part.label} 季 → ${range}` : `只含${range}`;
+}
 
 export function WebSubtitles({ value, change }: { value: Assumption; change: (v: Assumption) => void }) {
   return (
@@ -173,13 +178,20 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
     item.title.toLowerCase().includes(include.trim().toLowerCase()) &&
     (!exclude.trim() || !item.title.toLowerCase().includes(exclude.trim().toLowerCase())),
   );
-  const packs = available.filter(item => item.web_role === "pack");
-  const skipped = available.filter(item => !item.web_role);
+  const matches = available.map((item): ReleaseItem => {
+    if (!item.pack_options?.length) return item;
+    const part = item.pack_options.find(p => p.first === offset + 1);
+    return part ? { ...item, web_role: "pack", pack_part: part }
+      : { ...item, web_role: null, skip_reason: "集号偏移与分段不符" };
+  });
+  const packs = matches.filter(item => item.web_role === "pack");
+  const skipped = matches.filter(item => !item.web_role);
+  const options = [...new Set(available.flatMap(item => item.pack_options?.map(p => p.first - 1) || []))];
   const episodes = new Map<number, ReleaseItem[]>();
   const numbers = new Set(targets.map(t => t.episode));
   for (const item of available) {
     if (item.web_role !== "episode" || item.raw_episode == null) continue;
-    const number = item.raw_episode + offset;
+    const number = item.raw_episode + (item.fixed_offset ?? offset);
     if (!numbers.has(number)) {
       skipped.push({ ...item, skip_reason: "偏移后超出目标范围" });
       continue;
@@ -226,7 +238,12 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
         <label>集号偏移<input type="number" min={-999} max={999} value={offset}
           onChange={e => { reset(); setOffset(Number(e.target.value)); }} /></label>
       </div>
-      {offset !== 0 && <small>发布集号 {offset > 0 ? "+" : "−"} {Math.abs(offset)} = 片库集号。若发布已按全季编号，请改为 0。</small>}
+      {options.length > 0 && <div className="inline web-splits">
+        <small>合集从 01 重新编号时，选择对应的起始集</small>
+        {options.map(delta => <button key={delta} aria-pressed={offset === delta}
+          onClick={() => { reset(); setOffset(delta); }}>从第 {delta + 1} 集开始</button>)}
+      </div>}
+      {offset !== 0 && <small>发布集号 {offset > 0 ? "+" : "−"} {Math.abs(offset)} = 片库集号。标题已指明分段时自动换算，不重复叠加。</small>}
       <div className="sectionline release-tools">
         <h3>WEB 整季包 <span>{packs.length}</span></h3>
         <a className="link" href="#web-episodes" onClick={e => {
@@ -239,6 +256,7 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
         <article className={"pathrow release" + (chosen === item.id ? " is-chosen" : "")} key={item.id}>
           <div className="release-main">
             <strong>{item.title}</strong>
+            {item.pack_part && <b className="web-range">{partLabel(item.pack_part)}</b>}
             {sourceInfo(item)}
             {item.pack_status === "review" && <small>下载时将核对文件清单</small>}
           </div>
