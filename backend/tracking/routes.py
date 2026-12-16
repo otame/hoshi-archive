@@ -8,7 +8,7 @@ from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
 from ..transfers.torrents import TransferError
-from . import feeds, rules, service
+from . import feeds, rules, season_end, service
 
 router = APIRouter()
 
@@ -16,6 +16,12 @@ router = APIRouter()
 @router.get("/tracking/dashboard", responses=returns(rs.TrackingDashboard))
 def tracking_dashboard(request: Request):
     return service.dashboard(request.app.state.library, request.app.state.mode)
+
+
+@router.get("/tracking/season-end", responses=returns(rs.SeasonEndOverview))
+def tracking_season_end(request: Request):
+    """设置页用：季度完结处理开没开，每部追番什么时候处理。"""
+    return season_end.overview(request.app.state.library)
 
 
 @router.get("/tracking/badges", responses=returns(rs.NavBadges))

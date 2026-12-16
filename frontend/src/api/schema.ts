@@ -1336,6 +1336,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tracking/season-end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tracking Season End
+         * @description 设置页用：季度完结处理开没开，每部追番什么时候处理。
+         */
+        get: operations["tracking_season_end_api_tracking_season_end_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/upgrade": {
         parameters: {
             query?: never;
@@ -3514,6 +3534,64 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SeasonEndItem */
+        SeasonEndItem: {
+            /** Collection Id */
+            collection_id: string;
+            /**
+             * Due
+             * @description 处理的时刻（时间戳）；没下完时为空
+             */
+            due: number | null;
+            /**
+             * Last
+             * @description 最后一集入库的时刻
+             */
+            last: number | null;
+            /**
+             * Missing
+             * @description 还差几集
+             */
+            missing: number;
+            /**
+             * Moves
+             * @description 处理时会把文件从追番目录移到剧集库目录
+             */
+            moves: boolean;
+            /** Poster */
+            poster?: string | null;
+            /**
+             * State
+             * @description due 到时间了（马上处理），waiting 已下完、等到 due 那天，unfinished 还没下完、不处理
+             * @enum {string}
+             */
+            state: "due" | "waiting" | "unfinished";
+            /** Title */
+            title: string;
+            /** Total */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonEndOverview */
+        SeasonEndOverview: {
+            /** Enabled */
+            enabled: boolean;
+            /** Items */
+            items: components["schemas"]["SeasonEndItem"][];
+            /**
+             * Moves
+             * @description 设了单独的追番目录：处理时会移动文件
+             */
+            moves: boolean;
+            /**
+             * Next Quarter
+             * @description 下一季开始的日期，YYYY-MM-DD
+             */
+            next_quarter: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** SeasonManifestConfirm */
         SeasonManifestConfirm: {
             /**
@@ -3626,6 +3704,11 @@ export interface components {
             tmdb_token?: string | null;
             /** Tracking Root */
             tracking_root?: string | null;
+            /**
+             * Tracking Season End
+             * @description 季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录
+             */
+            tracking_season_end?: boolean | null;
             /** Tv Episode Template */
             tv_episode_template?: string | null;
             /** Tv Folder Format */
@@ -3767,6 +3850,8 @@ export interface components {
             title_logo: "zh" | "ja" | "en" | "off";
             /** Tracking Root */
             tracking_root: string;
+            /** Tracking Season End */
+            tracking_season_end: boolean;
             /** Tv Episode Template */
             tv_episode_template: string;
             /** Tv Folder Format */
@@ -8132,6 +8217,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    tracking_season_end_api_tracking_season_end_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonEndOverview"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

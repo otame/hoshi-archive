@@ -5108,6 +5108,124 @@
         "title": "SearchStart",
         "type": "object"
       },
+      "SeasonEndItem": {
+        "additionalProperties": true,
+        "properties": {
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "处理的时刻（时间戳）；没下完时为空",
+            "title": "Due"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最后一集入库的时刻",
+            "title": "Last"
+          },
+          "missing": {
+            "description": "还差几集",
+            "title": "Missing",
+            "type": "integer"
+          },
+          "moves": {
+            "description": "处理时会把文件从追番目录移到剧集库目录",
+            "title": "Moves",
+            "type": "boolean"
+          },
+          "poster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster"
+          },
+          "state": {
+            "description": "due 到时间了（马上处理），waiting 已下完、等到 due 那天，unfinished 还没下完、不处理",
+            "enum": [
+              "due",
+              "waiting",
+              "unfinished"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection_id",
+          "title",
+          "state",
+          "due",
+          "last",
+          "total",
+          "missing",
+          "moves"
+        ],
+        "title": "SeasonEndItem",
+        "type": "object"
+      },
+      "SeasonEndOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SeasonEndItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "moves": {
+            "description": "设了单独的追番目录：处理时会移动文件",
+            "title": "Moves",
+            "type": "boolean"
+          },
+          "next_quarter": {
+            "description": "下一季开始的日期，YYYY-MM-DD",
+            "title": "Next Quarter",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "moves",
+          "next_quarter",
+          "items"
+        ],
+        "title": "SeasonEndOverview",
+        "type": "object"
+      },
       "SeasonManifestConfirm": {
         "additionalProperties": true,
         "properties": {
@@ -5610,6 +5728,18 @@
             ],
             "title": "Tracking Root"
           },
+          "tracking_season_end": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录",
+            "title": "Tracking Season End"
+          },
           "tv_episode_template": {
             "anyOf": [
               {
@@ -5939,6 +6069,10 @@
             "title": "Tracking Root",
             "type": "string"
           },
+          "tracking_season_end": {
+            "title": "Tracking Season End",
+            "type": "boolean"
+          },
           "tv_episode_template": {
             "title": "Tv Episode Template",
             "type": "string"
@@ -6007,6 +6141,7 @@
           "rss_global_exclude",
           "rss_default_category",
           "rss_v2_enabled",
+          "tracking_season_end",
           "upgrade_web",
           "upgrade_bd",
           "upgrade_groups",
@@ -13776,6 +13911,35 @@
           }
         },
         "summary": "Poll All Subscriptions"
+      }
+    },
+    "/api/tracking/season-end": {
+      "get": {
+        "description": "设置页用：季度完结处理开没开，每部追番什么时候处理。",
+        "operationId": "tracking_season_end_api_tracking_season_end_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeasonEndOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Tracking Season End"
       }
     },
     "/api/upgrade": {

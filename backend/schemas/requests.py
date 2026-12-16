@@ -244,6 +244,9 @@ class SettingsPatch(JsonBody):
     rss_global_exclude: SkipValidation[str | None] = None
     rss_default_category: SkipValidation[str | None] = None
     rss_v2_enabled: SkipValidation[bool | None] = None
+    tracking_season_end: SkipValidation[bool | None] = Field(
+        None, description="季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录"
+    )
     upgrade_web: SkipValidation[Literal["off", "any", "groups"] | None] = None
     upgrade_bd: SkipValidation[bool | None] = None
     upgrade_groups: SkipValidation[str | None] = Field(

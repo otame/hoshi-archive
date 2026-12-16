@@ -694,7 +694,14 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     }
 
 
-def delete_subscription(library, collection_id: str) -> dict:
+def delete_subscription(
+    library,
+    collection_id: str,
+    *,
+    action: str = "tracking_deleted",
+    detail: str = "已手动取消追番订阅",
+) -> dict:
+    """取消订阅：删掉订阅规则和抓取记录，片单留着（播完的可以洗版）。"""
     stamp = library.utcnow()
     with library.guard, library.store.tx() as run:
         col_row = run(
@@ -721,7 +728,7 @@ def delete_subscription(library, collection_id: str) -> dict:
             "UPDATE collections SET lifecycle=?, target_mode='frozen', updated=? WHERE id=?",
             (next_lifecycle, stamp, collection_id),
         )
-        library.log(run, collection_id, "tracking_deleted", "已手动取消追番订阅", now=stamp)
+        library.log(run, collection_id, action, detail, now=stamp)
     return {"deleted": True, "collection_id": collection_id}
 
 

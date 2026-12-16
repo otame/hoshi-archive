@@ -96,6 +96,8 @@ export type Shelf = Model<"Shelf">;
 
 // ---- 自动洗版 ----
 export type UpgradeOverview = Model<"UpgradeOverview">;
+export type SeasonEndOverview = Model<"SeasonEndOverview">;
+export type SeasonEndItem = Model<"SeasonEndItem">;
 export type UpgradeItem = Model<"UpgradeItem">;
 
 // ---- 请求体 ----

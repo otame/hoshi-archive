@@ -125,6 +125,7 @@ DOCUMENTED = [
         ["schedule", "recent_arrivals"],
     ),
     ("get", "/api/tracking/badges", rs.NavBadges, "/api/tracking/badges", []),
+    ("get", "/api/tracking/season-end", rs.SeasonEndOverview, "/api/tracking/season-end", ["items"]),
     (
         "get",
         "/api/collections/{cid}/subscription",

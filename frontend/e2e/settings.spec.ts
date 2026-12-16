@@ -204,6 +204,26 @@ test("海报墙与收藏：公共目录、个人账号、观看进度回写三�
   await expect(page.getByRole("button", { name: "保存间隔" })).toHaveCount(0);
 });
 
+test("新番追更：季度完结处理默认关闭，打开保存后列出各部追番什么时候处理", async ({ page, request }) => {
+  try {
+    await page.goto("/#/settings?section=tracking&panel=season_end");
+    const card = page.locator("#settings-panel-season_end");
+    await expect(card).toBeInViewport();
+    const toggle = card.getByRole("checkbox", { name: /自动处理下完的追番/ });
+    await expect(toggle).not.toBeChecked();
+    await expect(card).toContainText("1、4、7、10 月 1 日");
+    await expect(card.getByRole("status")).toContainText("未开启");
+    await toggle.check();
+    await expect(dock(page)).toContainText("1 项更改未保存");
+    await dock(page).getByRole("button", { name: "保存设置" }).click();
+    await expect(page.getByText("设置已保存")).toBeVisible();
+    await expect(card.getByRole("status")).not.toContainText("未开启");
+    await expect(card.getByRole("status")).toContainText(/目前没有下完的追番|部已下完/);
+  } finally {
+    await request.put("/api/settings", { data: { tracking_season_end: false } });
+  }
+});
+
 test("执行类按钮只在相关字段未保存时禁用，并写明原因", async ({ page }) => {
   await page.goto("/#/settings?section=bangumi");
   const run = page.getByRole("button", { name: "立即更新", exact: true });
