@@ -21,7 +21,7 @@
 Plex 常常装在另一台机器上，经 SMB / NFS 读同一批文件，报告的路径（``/Volumes/video/...``）
 和本机看到的（``/volume1/video/...``）不一样。两边的对照不用设置，也不按目录名去猜：
 每个 Plex 媒体库抽几个文件，在本机的媒体库目录和它们的上一级下面找结尾相同、真实存在的
-文件，对上的那一段前缀就是对照（见 ``_mounts``）。认领时每个文件仍要在本机找得到才算。
+文件，对上的那一段前缀就是对照（见 ``plex.library_mounts``）。认领时每个文件仍要在本机找得到才算。
 """
 
 import json
@@ -29,9 +29,7 @@ import logging
 import re
 import threading
 import time
-import unicodedata
-from collections import Counter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -70,8 +68,6 @@ _STACKED = re.compile(r"[ ._-](?:pt|part|cd|dis[ck])[ ._-]?\d{1,2}$", re.IGNOREC
 # 旧版布局的季目录：命名整理（layout_migration）会搬动里面登记过的文件。
 _LEGACY_SEASON = re.compile(r"Season \d+", re.IGNORECASE)
 _TIER_LABELS = {"bd": "bdrip", "web": "web"}
-# 对照 Plex 和本机路径时，每个 Plex 媒体库抽几部作品的文件。
-_SAMPLES = 5
 
 
 def _provider_ids(work):
@@ -98,67 +94,6 @@ def _roots(config):
     return sorted(found, key=lambda r: len(str(Path(r[0]).resolve())), reverse=True)
 
 
-def _existing(path):
-    """本机真有这个文件（不是符号链接）时返回它。
-
-    macOS 上的 Plex 可能报告分解形式（NFD）的文件名，NAS 上存的多半是组合形式（NFC），
-    「が」「パ」这样的假名两种写法字节不同，所以两种写法都试一下。
-    """
-    raw = str(path)
-    for text in dict.fromkeys(
-        (raw, unicodedata.normalize("NFC", raw), unicodedata.normalize("NFD", raw))
-    ):
-        candidate = Path(text)
-        try:
-            if candidate.is_file() and not candidate.is_symlink():
-                return candidate
-        except (OSError, ValueError):
-            continue
-    return None
-
-
-def _align(plex_file, bases):
-    """在本机目录 ``bases`` 下找和 Plex 文件结尾相同的文件，返回 ``(Plex 前缀, 本机目录)``。
-
-    结尾越长越可信，从最长的试起；最短也要带上文件所在的目录。同样长的结尾在几个目录下
-    都有时，只认目录名和 Plex 那一侧相同的那个；还分不出来就不认。
-    """
-    parts = PurePosixPath(plex_file).parts
-    for cut in range(1, len(parts) - 1):
-        tail = parts[cut:]
-        hits = [base for base in bases if _existing(base.joinpath(*tail))]
-        if not hits:
-            continue
-        if len(hits) > 1:
-            hits = [base for base in hits if base.name == parts[cut - 1]]
-        return (str(PurePosixPath(*parts[:cut])), str(hits[0])) if len(hits) == 1 else None
-    return None
-
-
-def _mounts(config, units):
-    """Plex 的路径前缀在本机上对应的目录：``[(Plex 前缀, 本机目录)]``，前缀长的排前面。
-
-    每个 Plex 媒体库最多抽 ``_SAMPLES`` 部作品，各拿一个文件，在本机的媒体库目录和它们的
-    上一级下找同样结尾的文件。Plex 和本应用看到的路径一样时为空。
-    """
-    bases = []
-    for root, _, _ in _roots(config):
-        for base in (Path(root), Path(root).parent):
-            if base.parent != base and base not in bases:
-                bases.append(base)
-    picked, votes = Counter(), Counter()
-    for unit in units:
-        plex_file = next((f for slot in unit["slots"].values() for f in slot["files"]), "")
-        if not plex_file or picked[unit["section_key"]] >= _SAMPLES:
-            continue
-        picked[unit["section_key"]] += 1
-        if _existing(plex_file) is None:
-            found = _align(plex_file, bases)
-            if found:
-                votes[found] += 1
-    return sorted(votes, key=lambda pair: (-len(pair[0]), -votes[pair]))
-
-
 def _local(config, plex_file, mounts=()):
     """Plex 报告的文件在本机上的位置；哪里都找不到时返回最可能的那个路径。"""
     candidates = []
@@ -174,7 +109,7 @@ def _local(config, plex_file, mounts=()):
         if rel:
             candidates.append(Path(local).joinpath(*rel))
     for candidate in candidates:
-        found = _existing(candidate)
+        found = plex.local_file(candidate)
         if found is not None:
             return found
     return candidates[0]
@@ -474,16 +409,15 @@ class PlexImporter:
             activity=self.library.record_activity,
         )
         if status.get("state") != "ready":
-            return status, []
-        return status, _plex_units(config, works)
+            return status, [], []
+        return status, _plex_units(config, works), plex.library_mounts(config, works)
 
     def scan(self, config=None):
         """``(Plex 状态, 认领单位, Plex 与本机的路径对照)``。"""
         config = config or self.config()
-        status, found = self._plex(config)
+        status, found, mounts = self._plex(config)
         roots = _roots(config)
         existing = _collections(self.library)
-        mounts = _mounts(config, found)
         units = [_assess(u, config, roots, existing, mounts) for u in found]
         units.sort(
             key=lambda u: (u["section_title"], u["title"], u["season"] or 0, u["id"])
