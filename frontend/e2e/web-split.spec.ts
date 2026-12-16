@@ -10,11 +10,10 @@ async function splitCollection(page: Page, request: APIRequestContext) {
     key: "S01E" + String(i + 1).padStart(2, "0"), season: 1, episode: i + 1, title: "第 " + (i + 1) + " 集",
   }));
   const path = "/api/collections/" + c.id;
-  await page.route("**" + path, async route => {
-    const response = await route.fetch();
-    const state = await response.json();
-    await route.fulfill({ response, json: { ...state, targets } });
-  });
+  const state = await (await request.get(path)).json();
+  await page.route("**" + path, route =>
+    route.fulfill({ json: { ...state, targets } }),
+  );
   return { path, url: "/#/collections/" + c.id, id: c.id };
 }
 
@@ -115,16 +114,13 @@ test("手机上 23 个单集可全选、只加速公开任务并二次确认批�
 test("片库多选可为只有公开单集的片单发起加速", async ({ page, request }) => {
   const { id } = await splitCollection(page, request);
   await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
-  await page.route("**/api/collections", async route => {
-    const response = await route.fetch();
-    const data = await response.json();
-    data.items = data.items.filter((c: {id: string}) => c.id === id);
-    data.items[0].download_progress = {
-      count: 23, known: 23, finished: 0, completed_bytes: 23, total_bytes: 230,
-      fraction: 0.1, statuses: ["downloading"], accelerable: 23,
-    };
-    await route.fulfill({ response, json: data });
-  });
+  const listed = await (await request.get("/api/collections")).json();
+  listed.items = listed.items.filter((c: {id: string}) => c.id === id);
+  listed.items[0].download_progress = {
+    count: 23, known: 23, finished: 0, completed_bytes: 23, total_bytes: 230,
+    fraction: 0.1, statuses: ["downloading"], accelerable: 23,
+  };
+  await page.route("**/api/collections", route => route.fulfill({ json: listed }));
   let boosted: string[] = [];
   await page.route("**/api/cloud-boost", route => {
     boosted = route.request().postDataJSON().ids;
