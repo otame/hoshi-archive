@@ -7,6 +7,8 @@ from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
 from ..settings_ui import settings_path
 from .torrents import TransferError
 
+MAX_RESPONSE = 16 * 1024 * 1024
+
 
 def base_url(value, field="qb_url"):
     try:
@@ -84,10 +86,10 @@ class Http:
             handlers.append(request.ProxyHandler({}))
         self.opener = request.build_opener(*handlers)
 
-    def get(self, url, *, params=None, headers=None):
+    def get(self, url, *, params=None, headers=None, until=None):
         if params:
             url += ("&" if "?" in url else "?") + parse.urlencode(params)
-        return self.send(url, headers=headers)
+        return self.send(url, headers=headers, until=until)
 
     def _acquire_limit(self, url):
         if self.rate_limit:
@@ -102,14 +104,17 @@ class Http:
             message += f"。请核对{settings_path(field)}中的连接信息"
         return TransferError(code, message, status, field=field)
 
-    def send(self, url, data=None, headers=None):
+    def send(self, url, data=None, headers=None, until=None):
+        """`until(body)` ends the read early, once the part read so far is enough."""
         self._acquire_limit(url)
         hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
         req = request.Request(url, data=data, headers=hdr)
         try:
             with self.opener.open(req, timeout=self.timeout) as response:
-                result = response.read(16 * 1024 * 1024 + 1)
-                if len(result) > 16 * 1024 * 1024:
+                if until is not None:
+                    return _read_until(response, until)
+                result = response.read(MAX_RESPONSE + 1)
+                if len(result) > MAX_RESPONSE:
                     raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
                 return result
         except error.HTTPError as exc:
@@ -206,6 +211,24 @@ class Http:
             raise TransferError(
                 "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503
             ) from None
+
+
+def _read_until(response, done):
+    """Read piece by piece and stop as soon as done(body) holds.
+
+    Leaving early closes the connection, so the rest is never downloaded. That matters
+    for pages a server renders slowly as it sends them, with the useful part on top.
+    """
+    body = bytearray()
+    # read1 hands back what has arrived; read(n) would wait for all n bytes.
+    read = getattr(response, "read1", None) or response.read
+    while chunk := read(64 * 1024):
+        body += chunk
+        if len(body) > MAX_RESPONSE:
+            raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
+        if done(body):
+            break
+    return bytes(body)
 
 
 def json_data(raw):

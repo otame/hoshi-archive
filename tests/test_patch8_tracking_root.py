@@ -13,6 +13,7 @@ from backend.library import Library
 from backend.media.publish import library_root
 from backend.settings import library_root_for, validated
 from backend.tracking import feeds
+from backend.transfers.transport import Http
 from tests.test_phase1_tracking import (  # noqa: F401  (autouse fixture)
     SAMPLE_MKV,
     _ensure_probe_when_ffprobe_missing,
@@ -131,6 +132,82 @@ def test_mikan_subgroups_list_recent_releases_per_group():
     assert sweet["latest_episode"] == 23 and sweet["more"] is True
     # A group whose table is missing must not borrow the previous group's releases.
     assert by_id["999"]["releases"] == [] and by_id["999"]["latest_episode"] is None
+
+
+def _mikan_search_page(bangumi, rows):
+    """A Mikan search page: menus, the bangumi list, then a table of matching torrents."""
+    listing = "".join(
+        f"""
+        <li><a href="/Home/Bangumi/{bid}" target="_blank">
+          <span data-src="/images/Bangumi/202210/{bid}.jpg?width=400&amp;height=400" class="b-lazy"></span>
+          <div class="an-info"><div class="an-info-group">
+            <div class="an-text" title="{title}">{title}</div>
+          </div></div>
+        </a></li>"""
+        for bid, title in bangumi
+    )
+    torrents = "".join(
+        _row(f"[LoliHouse] 福星小子 2022 - {n:02d} [WebRip 1080p]", "512.3 MB", "2023/03/24 01:00", f"{n:040x}")
+        for n in range(rows)
+    )
+    return f"""<html><body>
+      <ul class="nav navbar-nav"><li><a href="/">首页</a></li></ul>
+      <div class="central-container">
+        {f'<ul class="list-inline an-ul" style="margin-top:20px;">{listing}</ul>' if bangumi else ""}
+        <div class="header2"><span class="header2-text">搜索结果</span></div>
+        <div class="episode-table"><table class="table"><tbody>{torrents}</tbody></table></div>
+      </div></body></html>""".encode()
+
+
+class _Trickle:
+    """A response that hands a page out a little at a time, as Mikan does while rendering it."""
+
+    def __init__(self, page, step=256):
+        self.page, self.step, self.sent = page, step, 0
+
+    def read1(self, n=-1):
+        chunk = self.page[self.sent : self.sent + min(n, self.step)]
+        self.sent += len(chunk)
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _search(page, query="福星"):
+    response = _Trickle(page)
+    http = Http(direct=True, rate_limit=False)
+    http.opener = mock.Mock(open=lambda req, timeout=None: response)
+    with mock.patch.object(feeds, "_mikan_http", lambda config: http):
+        items = feeds.search_mikan(query, {"mikan_base_url": "https://mikanani.me"}, mode="live")
+    return items, response.sent
+
+
+def test_mikan_search_stops_reading_after_the_bangumi_list():
+    # 「福星」 matched 2 bangumi and 410 torrents; Mikan took up to two minutes to send them.
+    page = _mikan_search_page([("2844", "福星小子"), ("3269", "福星小子 第二季")], rows=410)
+    items, sent = _search(page)
+    assert [(i["mikan_bangumi_id"], i["title"]) for i in items] == [
+        ("2844", "福星小子"),
+        ("3269", "福星小子 第二季"),
+    ]
+    assert items[0]["poster"] == "https://mikanani.me/images/Bangumi/202210/2844.jpg?width=400&height=400"
+    list_end = page.find(b"</ul>", page.find(b"an-ul")) + len(b"</ul>")
+    assert list_end <= sent < list_end + 256
+
+
+def test_mikan_search_without_bangumi_stops_at_the_torrent_table():
+    page = _mikan_search_page([], rows=200)
+    items, sent = _search(page, "LoliHouse")
+    assert items == []
+    assert sent < page.find(b"episode-table") + 256
+
+    # A page with neither part (nothing matched at all) is short and read to the end.
+    empty = b"<html><body><div class='central-container'></div></body></html>"
+    assert _search(empty, "zzqxyw") == ([], len(empty))
 
 
 @pytest.mark.parametrize(

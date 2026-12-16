@@ -512,6 +512,20 @@ def build_mikan_rss_url(bangumi_id: str, subgroup_id: str, config: dict) -> str:
     return f"{mikan_base_url(config)}/RSS/Bangumi?{urlencode(query)}"
 
 
+def _mikan_bangumi_list_read(page) -> bool:
+    """Whether the part of a Mikan search page read so far holds the whole bangumi list.
+
+    The page lists the matching bangumi first, then every matching torrent, and Mikan
+    renders that table as it sends it. For 「福星」 that was 410 rows, 1.8 MB and up to
+    two minutes, while the bangumi list was done after 15 KB and a second or two.
+    """
+    start = page.find(b"an-ul")
+    if start >= 0:
+        return page.find(b"</ul>", start) >= 0
+    # No bangumi matched: the torrent table comes next, and nothing above it is needed.
+    return b"episode-table" in page
+
+
 def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
     q = str(query or "").strip()
     if not q:
@@ -541,7 +555,9 @@ def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
             ]
         return hits
 
-    html = _mikan_http(config).get(f"{base}/Home/Search", params={"searchstr": q})
+    html = _mikan_http(config).get(
+        f"{base}/Home/Search", params={"searchstr": q}, until=_mikan_bangumi_list_read
+    )
     doc = BeautifulSoup(html, "html.parser")
     items = []
     seen = set()
