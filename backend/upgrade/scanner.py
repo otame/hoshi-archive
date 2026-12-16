@@ -173,12 +173,11 @@ class UpgradeScanner(BackgroundService):
     # ---- 判断（不联网） ----
 
     def _transfers(self, config, cids):
-        """这些片单名下的整季包任务。"""
+        """这些片单名下的整季包和单集任务。"""
         found = {}
         for cid in cids:
             for row in service.list_transfers(self.library.folder, config, cid):
-                if (row.get("link_role") or "pack") == "pack":
-                    found[row["id"]] = row
+                found[row["id"]] = row
         return found
 
     def _coverage(self, owners):
@@ -205,9 +204,17 @@ class UpgradeScanner(BackgroundService):
 
     @staticmethod
     def _pending(transfers, cover):
-        """有没有还没入库的整季包在下载或等人处理。"""
+        """单集下载完成到入库之间也要等，避免 BD 和 WEB 同时写入。"""
+        installed = set().union(*cover.values())
         return any(
-            row["status"] in _BUSY | _ATTENTION and not cover.get(tid)
+            not cover.get(tid) and (
+                row["status"] in _BUSY | _ATTENTION
+                or (
+                    row.get("link_role") == "episode"
+                    and row["status"] == "ready"
+                    and bool(set(load(row.get("link_target_keys") or "[]")) - installed)
+                )
+            )
             for tid, row in transfers.items()
         )
 
@@ -327,7 +334,7 @@ class UpgradeScanner(BackgroundService):
                 return result
         if self._pending(transfers, cover):
             result["busy"] = True
-            result["reason"] = "已有整季包在下载或等待处理"
+            result["reason"] = "已有下载任务在进行或等待处理"
             return result
 
         summary = collection_library_summaries(
@@ -479,7 +486,7 @@ class UpgradeScanner(BackgroundService):
             target = self.library.find_equivalent(**selection)
             owners = {cid, *([target["id"]] if target else [])}
             if self._pending(self._transfers(config, owners), self._coverage(owners)[1]):
-                raise _Stop("已有整季包在下载或等待处理")
+                raise _Stop("已有下载任务在进行或等待处理")
             if not target:
                 target = self.library.create(**selection)
             transfer = service.submit(

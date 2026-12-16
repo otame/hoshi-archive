@@ -194,7 +194,7 @@ class ReportRow(Shape):
     replaces: list[ReplacedVersion] | None = Field(None, description="入库时替换的旧版本")
     duration_seconds: float | str | None = Field(None, description="ffprobe 读出的时长")
     local_simplified: bool | None = Field(None, description="视频自带可信的简体中文字幕")
-    subtitle_assumed: str | None = Field(None, description="追番按订阅设定视为已有字幕")
+    subtitle_assumed: str | None = Field(None, description="WEB 片源按设定视为已有字幕")
     subtitle_assumption: str | None = None
     replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
     replaced_by: str | None = None
@@ -211,6 +211,57 @@ class ReportTransfer(Shape):
     tier: str | None = None
     progress: float | None = None
     verified_keys: list[str] | None = Field(None, description="核实过包含的集")
+    target_keys: list[str] | None = Field(None, description="单集下载指定的目标集")
+
+
+class WebAccepted(Shape):
+    collection_id: str
+    transfers: list[ReportTransfer]
+
+
+class ReleaseOrigin(Shape):
+    id: str
+    source: str
+    detail_url: str
+
+
+class ReleaseItem(Shape):
+    id: str
+    title: str
+    type: str
+    origins: list[ReleaseOrigin]
+    sources: list[str]
+    group: str | None = None
+    groups: list[str]
+    resolution: str | None = None
+    size_bytes: int | None = None
+    seeders: int | None = None
+    published: str | None = None
+    pack_status: str | None = None
+    web_role: Literal["pack", "episode"] | None = None
+    raw_episode: int | None = None
+    target_key: str | None = None
+    revision: int | None = None
+    skip_reason: str | None = None
+
+
+class ReleaseSource(Shape):
+    source: str
+    queries: list[str]
+    status: str
+    message: str
+    has_more: bool
+
+
+class ReleaseSearch(Shape):
+    id: str
+    target: Literal["bd", "web"]
+    collection_id: str
+    items: list[ReleaseItem]
+    sources: list[ReleaseSource]
+    status: str
+    occupied_keys: list[str] | None = Field(None, description="作品页搜索时，已有片单已下载或正在下载的集")
+    subtitle_assumption: str | None = None
 
 
 class ReportVideo(Shape):

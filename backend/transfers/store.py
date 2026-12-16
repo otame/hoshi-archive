@@ -137,7 +137,7 @@ def accelerable(row):
     """qB is still downloading this public pack, so 115 can boost it. Needs the cloud_jobs join."""
     return (
         row["scope"] == "public"
-        and row["source"] in ("nyaa", "dmhy", "manual")
+        and row["source"] in ("nyaa", "dmhy", "mikan", "manual")
         and row["link_role"] == "pack"
         and row["status"] == "downloading"
         and row["cloud_kind"] != "direct"
@@ -157,6 +157,8 @@ def public_transfer(row):
     }
     if "tier" in row.keys():
         data["tier"] = row["tier"] or "unknown"
+    if "link_role" in row.keys() and row["link_role"] == "episode":
+        data["target_keys"] = load(row["link_target_keys"] or "[]")
     if "cloud_kind" in row.keys():
         if row["cloud_kind"]:
             data["cloud"] = {

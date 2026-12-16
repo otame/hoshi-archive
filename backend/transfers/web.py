@@ -1,0 +1,253 @@
+"""一次性获取已完结的 WEB 季，复用整季片单、下载器和媒体检查。"""
+
+import re
+from pathlib import Path
+
+from ..media.ledger import classify_release_source
+from . import season_pack
+from .sources import classify, digest, merge_items
+from .store import db, dumps, load
+from .torrents import TransferError
+
+
+def invalid(message):
+    raise TransferError("INVALID_WEB", message, 422)
+
+
+def require_archive(collection, config):
+    if collection.get("kind", "archive") != "archive":
+        invalid("这季已有追更片单，不能将 WEB 完结下载添加到追更片单")
+    seasons = {t.get("season") for t in collection["targets"]}
+    if (
+        collection["work"]["kind"] != "tv"
+        or len(seasons) != 1
+        or not next(iter(seasons))
+        or (
+            collection.get("library_root")
+            and Path(collection["library_root"]).resolve() != Path(config["tv_root"]).resolve()
+        )
+    ):
+        invalid("WEB 完结仅支持剧集库中的单季收藏，请从作品页选择一季")
+
+
+def occupied(library, collection):
+    """已入库或在途的目标集及其种子。重试相同的下载仍走幂等逻辑。"""
+    from . import service
+
+    keys = {
+        row["key"]: set() for row in collection["report"].get("rows", []) if row.get("published")
+    }
+    for row in service.list_transfers(library.folder, library.config(), collection["id"]):
+        if row["link_role"] != "episode" or row["status"] == "rejected":
+            continue
+        for key in load(row["link_target_keys"] or "[]"):
+            if row["status"] != "retired" or key in keys:
+                keys.setdefault(key, set()).update(load(row["hashes"]))
+    return keys
+
+
+def _is_bd(title):
+    return (
+        classify(title) in ("bdrip", "disc", "remux")
+        or classify_release_source(title) in ("bd", "disc")
+        or re.search(r"(?i)(?<![a-z0-9])(?:BD|Blu[ .-]?Ray|Remux)(?![a-z])", title)
+    )
+
+
+def analyze(item, collection, offset=0):
+    """搜索时给出原始集号，提交时按相同规则重新核对偏移和目标。"""
+    from ..tracking.rules import evaluate_item, is_batch_title
+
+    title = item["title"]
+    if item.get("type") in ("bdrip", "remux", "disc") or _is_bd(title):
+        return {"skip_reason": "蓝光或原盘"}
+    status = season_pack.status(title, collection)
+    if is_batch_title(title) or status == "season":
+        if status == "incompatible" or season_pack.title_part(title, collection):
+            return {"skip_reason": "未覆盖所选季"}
+        return {"web_role": "pack", "pack_status": status, "type": "web"}
+    decision = evaluate_item(item, {"episode_offset": offset}, collection)
+    parsed = decision["parsed"]
+    if decision["verdict"] in ("submit", "skipped_out_of_scope", "skipped_before_start"):
+        if parsed["season"] == collection["targets"][0]["season"]:
+            return {
+                "web_role": "episode",
+                "type": "web",
+                "raw_episode": parsed["raw_episode"],
+                "revision": parsed["revision"],
+                "target_key": parsed["target_key"] if decision["verdict"] == "submit" else None,
+            }
+    return {"skip_reason": "季号不符" if parsed["season"] is not None else decision["reason"]}
+
+
+def _options(body):
+    assumption = body.get("subtitle_assumption", "hardsub_zh_hans")
+    if assumption not in ("hardsub_zh_hans", "hardsub_zh_hant", "detect"):
+        invalid("请选择简中硬字幕、繁中硬字幕或实际检测")
+    offset = body.get("episode_offset", 0)
+    if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) > 999:
+        invalid("集号偏移须为 -999 到 999 之间的整数")
+    downloader = body.get("downloader", "qb")
+    if downloader not in ("qb", "115"):
+        invalid("请选择有效的下载器")
+    return assumption, offset, downloader
+
+
+def _episode(collection, key, offset, downloader):
+    if not isinstance(key, str) or not any(t["key"] == key for t in collection["targets"]):
+        invalid("请指定所选季内的目标集")
+    if downloader != "qb":
+        invalid("散装单集请使用 qBittorrent")
+    return {"role": "episode", "target_keys": [key], "episode_offset": offset}
+
+
+def _choices(root, config, sid, owner, body):
+    """只接受这次搜索的公开来源，忽略浏览器提供的标题、链接和版本号。"""
+    picks = body.get("picks")
+    if not isinstance(picks, list) or not 1 <= len(picks) <= len(owner["targets"]):
+        invalid("请选择一个整季包或要下载的单集")
+    with db(root, config["mode"]) as conn:
+        rows = conn.execute(
+            "SELECT items FROM results WHERE search_id=? ORDER BY source", (sid,)
+        ).fetchall()
+    lookup = {
+        (item["id"], origin["id"]): (item, origin)
+        for item in merge_items([i for row in rows for i in load(row["items"])])
+        for origin in item["origins"]
+        if origin["source"] in ("mikan", "dmhy", "nyaa")
+    }
+    _, offset, downloader = _options(body)
+    chosen = set()
+    for pick in picks:
+        if not isinstance(pick, dict):
+            invalid("请选择有效的发布记录")
+        release, origin = pick.get("release_id"), pick.get("origin_id")
+        if (
+            not isinstance(release, str)
+            or not isinstance(origin, str)
+            or (release, origin) not in lookup
+        ):
+            invalid("片源不属于本次搜索，请重新选择")
+        item, source = lookup[release, origin]
+        match = analyze(item, owner, offset)
+        payload = {
+            "release_id": release,
+            "origin_id": origin,
+            "tier": "web",
+            "downloader": downloader,
+            "role": "pack",
+        }
+        key = pick.get("target_key")
+        if key is None:
+            if len(picks) != 1 or match.get("web_role") != "pack":
+                invalid("请选择一个覆盖所选季的 WEB 整季包")
+        else:
+            payload.update(_episode(owner, key, offset, downloader))
+            if key in chosen or match.get("target_key") != key:
+                invalid("单集重复或集号不符，请核对目标集和偏移")
+            chosen.add(key)
+            payload["revision"] = match["revision"]
+        payload["idempotency_key"] = f"web:{release}:{origin}:{key or 'pack'}:{downloader}"
+        yield payload, (item, source)
+
+
+def _submit(library, context, body, choices):
+    from . import service, work_search
+
+    root, config = library.folder, library.config()
+    require_archive(context, config)
+    assumption, _, _ = _options(body)
+    draft = not context.get("id") or context["id"].startswith("draft-")
+    if draft:
+        selected = work_search.with_policy({k: v for k, v in context.items() if k != "id"}, body)
+    # 完成所有联网、种子及集号检查后再创建片单。慢速种子站不占用下载器锁。
+    prepared = []
+    hashes = set()
+    for payload, resolved in choices:
+        data = service.prepare(root, config, context, payload, resolved=resolved)
+        torrent, _, _, title, _ = data
+        if _is_bd(title) or _is_bd(torrent.name):
+            invalid("蓝光或原盘请在 BD 收藏中下载")
+        if not resolved and payload["role"] == "episode":
+            from ..tracking.rules import is_batch_title
+
+            if is_batch_title(title):
+                invalid("单集导入不接受合集，请核对磁力或种子")
+            parsed = analyze({"title": title}, context, payload["episode_offset"])
+            if (
+                parsed.get("raw_episode") is not None
+                and parsed["target_key"] != payload["target_keys"][0]
+            ):
+                invalid("单集标题与目标集不符，请核对集号偏移")
+        if hashes.intersection(torrent.hashes):
+            invalid("同一个种子不能用于多个单集")
+        hashes.update(torrent.hashes)
+        prepared.append((payload, data))
+    if prepared[0][0]["downloader"] == "qb":
+        service.client_key(config)
+
+    with library.guard:
+        if draft:
+            collection = library.find_equivalent(**selected) or library.create(**selected)
+        else:
+            collection = library.collection(context["id"])
+            if collection["targets"] != context["targets"]:
+                invalid("片单范围已变化，请重新搜索")
+        require_archive(collection, library.config())
+        if prepared[0][0]["role"] == "episode":
+            existing = occupied(library, collection)
+            for payload, data in prepared:
+                key = payload["target_keys"][0]
+                if key in existing and existing[key].isdisjoint(data[0].hashes):
+                    raise TransferError(
+                        "DUPLICATE", f"{key} 已入库或已有下载任务，请重新选择缺集", 409
+                    )
+            # 同一批单集在一个下载库事务中登记。任何一集冲突都不会留下半批任务。
+            with db(root, config["mode"]) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                tasks = [
+                    service.submit(
+                        root, config, collection, payload, prepared=data, episode_batch=conn
+                    )
+                    for payload, data in prepared
+                ]
+                for task, (payload, _) in zip(tasks, prepared):
+                    task["target_keys"] = payload["target_keys"]
+        else:
+            payload, data = prepared[0]
+            tasks = [
+                service.submit(
+                    root, config, collection, payload, search_scope=context, prepared=data
+                )
+            ]
+        cid = collection["id"]
+        library.set_web_subtitles(cid, assumption)
+        library.wake(cid)
+    return {"collection_id": cid, "transfers": tasks}
+
+
+def download(library, sid, context, body):
+    require_archive(context, library.config())
+    choices = list(_choices(library.folder, library.config(), sid, context, body))
+    return _submit(library, context, body, choices)
+
+
+def import_manual(library, context, body):
+    _, offset, downloader = _options(body)
+    payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
+    payload.update(
+        tier="web",
+        role="pack",
+        downloader=downloader,
+        public_confirmed=body.get("public_confirmed") is True,
+    )
+    if body.get("role", "pack") == "episode":
+        keys = body.get("target_keys")
+        if not isinstance(keys, list) or len(keys) != 1:
+            invalid("单集下载请指定一个目标集")
+        payload.update(_episode(context, keys[0], offset, downloader))
+    elif body.get("role", "pack") != "pack":
+        invalid("请选择整季包或单集")
+    payload["idempotency_key"] = "web-import:" + digest(dumps(payload))
+    result = _submit(library, context, body, [(payload, None)])
+    return {"collection_id": result["collection_id"], "transfer": result["transfers"][0]}

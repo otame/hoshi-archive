@@ -1029,6 +1029,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/searches/{sid}/web-download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Download Web */
+        post: operations["download_web_api_searches__sid__web_download_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -2991,6 +3008,98 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ReleaseItem */
+        ReleaseItem: {
+            /** Group */
+            group?: string | null;
+            /** Groups */
+            groups: string[];
+            /** Id */
+            id: string;
+            /** Origins */
+            origins: components["schemas"]["ReleaseOrigin"][];
+            /** Pack Status */
+            pack_status?: string | null;
+            /** Published */
+            published?: string | null;
+            /** Raw Episode */
+            raw_episode?: number | null;
+            /** Resolution */
+            resolution?: string | null;
+            /** Revision */
+            revision?: number | null;
+            /** Seeders */
+            seeders?: number | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Skip Reason */
+            skip_reason?: string | null;
+            /** Sources */
+            sources: string[];
+            /** Target Key */
+            target_key?: string | null;
+            /** Title */
+            title: string;
+            /** Type */
+            type: string;
+            /** Web Role */
+            web_role?: ("pack" | "episode") | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReleaseOrigin */
+        ReleaseOrigin: {
+            /** Detail Url */
+            detail_url: string;
+            /** Id */
+            id: string;
+            /** Source */
+            source: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReleaseSearch */
+        ReleaseSearch: {
+            /** Collection Id */
+            collection_id: string;
+            /** Id */
+            id: string;
+            /** Items */
+            items: components["schemas"]["ReleaseItem"][];
+            /**
+             * Occupied Keys
+             * @description 作品页搜索时，已有片单已下载或正在下载的集
+             */
+            occupied_keys?: string[] | null;
+            /** Sources */
+            sources: components["schemas"]["ReleaseSource"][];
+            /** Status */
+            status: string;
+            /** Subtitle Assumption */
+            subtitle_assumption?: string | null;
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "bd" | "web";
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReleaseSource */
+        ReleaseSource: {
+            /** Has More */
+            has_more: boolean;
+            /** Message */
+            message: string;
+            /** Queries */
+            queries: string[];
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * ReplacedVersion
          * @description 入库时会被这一集替换掉的旧版本。
@@ -3176,7 +3285,7 @@ export interface components {
             subtitle?: components["schemas"]["SubtitleCandidate"] | null;
             /**
              * Subtitle Assumed
-             * @description 追番按订阅设定视为已有字幕
+             * @description WEB 片源按设定视为已有字幕
              */
             subtitle_assumed?: string | null;
             /** Subtitle Assumption */
@@ -3213,6 +3322,11 @@ export interface components {
             source?: string | null;
             /** Status */
             status: string;
+            /**
+             * Target Keys
+             * @description 单集下载指定的目标集
+             */
+            target_keys?: string[] | null;
             /** Tier */
             tier?: string | null;
             /** Title */
@@ -3287,12 +3401,14 @@ export interface components {
         /** SearchMore */
         SearchMore: {
             /** Source */
-            source?: ("nyaa" | "dmhy" | "u2") | null;
+            source?: ("nyaa" | "dmhy" | "u2" | "mikan") | null;
         } & {
             [key: string]: unknown;
         };
         /** SearchStart */
         SearchStart: {
+            /** Bangumi Id */
+            bangumi_id?: string | null;
             /**
              * Query
              * @description 自定义搜索词，不超过 200 字
@@ -3300,9 +3416,17 @@ export interface components {
             query?: string | null;
             /**
              * Sources
-             * @description 要搜的片源，1–3 个；缺省为全部
+             * @description BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组
              */
-            sources?: ("nyaa" | "dmhy" | "u2")[] | null;
+            sources?: ("nyaa" | "dmhy" | "u2" | "mikan")[] | null;
+            /** Subgroup Id */
+            subgroup_id?: string | null;
+            /**
+             * Target
+             * @default bd
+             * @enum {string}
+             */
+            target?: "bd" | "web";
         } & {
             [key: string]: unknown;
         };
@@ -4353,6 +4477,11 @@ export interface components {
              */
             seed_ratio?: number;
             /**
+             * Subtitle Assumption
+             * @description 手动导入 WEB 完结时指定
+             */
+            subtitle_assumption?: ("hardsub_zh_hans" | "hardsub_zh_hant" | "detect") | null;
+            /**
              * Target Keys
              * @description role=episode 时必须恰好一集
              */
@@ -4637,6 +4766,58 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** WebAccepted */
+        WebAccepted: {
+            /** Collection Id */
+            collection_id: string;
+            /** Transfers */
+            transfers: components["schemas"]["ReportTransfer"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** WebDownload */
+        WebDownload: {
+            /**
+             * Downloader
+             * @default qb
+             * @enum {string}
+             */
+            downloader?: "qb" | "115";
+            /**
+             * Episode Offset
+             * @default 0
+             */
+            episode_offset?: number;
+            /**
+             * Picks
+             * @description 一个整季包或多个单集
+             */
+            picks?: components["schemas"]["WebPick"][];
+            /** Policy */
+            policy?: components["schemas"]["DownloadPolicy"] | null;
+            /**
+             * Subtitle Assumption
+             * @default hardsub_zh_hans
+             * @enum {string}
+             */
+            subtitle_assumption?: "hardsub_zh_hans" | "hardsub_zh_hant" | "detect";
+        } & {
+            [key: string]: unknown;
+        };
+        /** WebPick */
+        WebPick: {
+            /** Origin Id */
+            origin_id: string;
+            /** Release Id */
+            release_id: string;
+            /**
+             * Target Key
+             * @description 整包省略，单集填写目标集号
+             */
+            target_key?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Work */
         Work: {
             /** Aliases */
@@ -4698,6 +4879,11 @@ export interface components {
              */
             downloader?: "qb" | "115";
             /**
+             * Episode Offset
+             * @default 0
+             */
+            episode_offset?: number;
+            /**
              * Keys
              * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
              */
@@ -4722,10 +4908,20 @@ export interface components {
              */
             public_confirmed?: boolean;
             /**
+             * Role
+             * @default pack
+             * @enum {string}
+             */
+            role?: "pack" | "episode";
+            /**
              * Subject Id
              * @description 从海报墙进来时的 Bangumi 条目 ID
              */
             subject_id?: number | string | null;
+            /** Subtitle Assumption */
+            subtitle_assumption?: ("hardsub_zh_hans" | "hardsub_zh_hant" | "detect") | null;
+            /** Target Keys */
+            target_keys?: string[] | null;
             /**
              * Targets
              * @description keys 的旧名
@@ -4796,6 +4992,8 @@ export interface components {
          * @description 下载前先搜片源：按作品选季（同 POST /api/collections），还没有片单。
          */
         WorkSearchStart: {
+            /** Bangumi Id */
+            bangumi_id?: string | null;
             /**
              * Keys
              * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
@@ -4820,14 +5018,22 @@ export interface components {
             query?: string | null;
             /**
              * Sources
-             * @description 要搜的片源，1–3 个；缺省为全部
+             * @description BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组
              */
-            sources?: ("nyaa" | "dmhy" | "u2")[] | null;
+            sources?: ("nyaa" | "dmhy" | "u2" | "mikan")[] | null;
+            /** Subgroup Id */
+            subgroup_id?: string | null;
             /**
              * Subject Id
              * @description 从海报墙进来时的 Bangumi 条目 ID
              */
             subject_id?: number | string | null;
+            /**
+             * Target
+             * @default bd
+             * @enum {string}
+             */
+            target?: "bd" | "web";
             /**
              * Targets
              * @description keys 的旧名
@@ -5745,13 +5951,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReleaseSearch"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -7162,13 +7368,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReleaseSearch"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -7197,13 +7403,48 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReleaseSearch"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_web_api_searches__sid__web_download_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebDownload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebAccepted"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -7791,13 +8032,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReleaseSearch"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

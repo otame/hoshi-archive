@@ -119,7 +119,13 @@ docker compose run --rm archive python -m backend.reset_password
 </details>
 
 <details>
-<summary><b>追番下载的 WEB 版怎样换成 BD？</b></summary>
+<summary><b>已经播完但还没有 BD，怎样一次下载整季？</b></summary>
+
+在作品页选「整季下载 → WEB 完结」，从蜜柑或动漫花园选整季包，也可以按集配齐后批量下载。成品直接进入剧集库，不添加订阅。缺集可回到片单补齐，详见[整季下载](docs/guide.md#整季下载)。
+</details>
+
+<details>
+<summary><b>WEB 版怎样换成 BD？</b></summary>
 
 追更只收 WEB。可在作品页手动下载 BD 整季，或开启[自动洗版](docs/guide.md#自动洗版)。新 BD 核对入库时会自动替换同集旧正片、外挂字幕及对应季的旧特典，旧追更订阅不再重复拉取这些集。
 </details>

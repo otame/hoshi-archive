@@ -340,6 +340,13 @@ class Library(BackgroundService):
                 self.log(run, cid, *audit)
         self.changed.set()
 
+    def set_web_subtitles(self, cid, assumption):
+        """整季 WEB 的字幕决定跟随片单，不参与片单去重或 BD 洗版匹配。"""
+        with self.guard, self.store.tx() as run:
+            decisions = _json_dict(run("SELECT decisions FROM collections WHERE id=?", (cid,)).scalar_one())
+            decisions["web_subtitle_assumption"] = assumption
+            run("UPDATE collections SET decisions=?,updated=? WHERE id=?", (dump(decisions), self.utcnow(), cid))
+
     def decide(self, cid, action, data):
         from .media.decisions import (
             MAX_SEQUENCE,

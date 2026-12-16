@@ -74,7 +74,7 @@ def library(tmp_path):
         )
         return {
             "path": str(path),
-            "relative": str(path.relative_to(downloads)),
+            "relative": path.relative_to(downloads).as_posix(),
             "release": "Orbit 星轨档案",
             "transfer_id": "torrent",
         }

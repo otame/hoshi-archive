@@ -1,5 +1,10 @@
 import { expect, test, libraryAsList } from "./fixtures";
 
+// 虚构条目「潮汐电台」的播出日期固定在 2026 年 10–11 月。
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-10-18T12:00:00+08:00"));
+});
+
 // 放在全链路之前：这条只看不存，不影响后面那条开订阅。
 test("蜜柑字幕组分两步读：名单先出来，选中哪组才读哪组的发布，读失败可以重试", async ({
   page,

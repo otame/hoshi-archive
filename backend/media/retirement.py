@@ -587,7 +587,8 @@ def _transfer_ready(collection, row, report, folder=None):
         return False
     if folder is not None and _transfer_superseded(folder, collection, row["id"]):
         return True
-    if collection.get("kind", "archive") != "tracking":
+    role = row.get("link_role") or ("episode" if collection.get("kind") == "tracking" else "pack")
+    if role != "episode":
         return bool(report["complete"])
     try:
         link_keys = load(row.get("link_target_keys") or "[]")

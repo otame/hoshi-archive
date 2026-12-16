@@ -504,9 +504,9 @@ function SeasonSourcePage({
   const query = new URLSearchParams(search);
   const subject = query.get("subject");
   const [chosen, setChosen] = useState<string | null>(null);
-  const [sourceMode, setSourceMode] = useState<"rss" | "bd" | null>(null);
+  const [sourceMode, setSourceMode] = useState<"rss" | "season" | null>(null);
   const [batch, setBatch] = useState<number[] | null>(null);
-  const multi = sourceMode === "bd" ? batch : null;
+  const multi = sourceMode === "season" ? batch : null;
   const [preview, setPreview] = useState(false),
     [strict, setStrict] = useState(false),
     [text, setText] = useState(false);
@@ -588,16 +588,10 @@ function SeasonSourcePage({
       ? Math.min(...regularSeasonEps.map((t) => Number(t.episode)))
       : 1;
   const suggestedOffset = minEp > 1 ? minEp - 1 : 0;
-  const recentCutoff = Date.now() - 120 * 86_400_000;
-  const isRecentOrAiring =
-    kind === "tv" &&
-    season.some((t) => {
-      if (!t.date) return false;
-      const ms = Date.parse(String(t.date));
-      return Number.isFinite(ms) && ms >= recentCutoff;
-    });
-  const effectiveSourceMode: "rss" | "bd" =
-    kind === "movie" ? "bd" : (sourceMode ?? (isRecentOrAiring ? "rss" : "bd"));
+  const lastAir = Math.max(...regularSeasonEps.map(t => Date.parse(t.date)).filter(Number.isFinite));
+  const daysSinceAir = Math.floor((Date.now() - lastAir) / 86_400_000);
+  const recommended = kind === "tv" && !multi && daysSinceAir <= 14 ? "rss" : "season";
+  const effectiveSourceMode = kind === "movie" ? "season" : sourceMode ?? recommended;
   const expectedSubjectKeys = verified.length ? verified : incoming;
   const scopeMismatch = Boolean(
     subject &&
@@ -734,7 +728,6 @@ function SeasonSourcePage({
         ? dates[0]
         : dates[0] + " – " + dates[dates.length - 1];
   const policyCount = [preview, strict, text].filter(Boolean).length;
-  const recommended: "rss" | "bd" = isRecentOrAiring ? "rss" : "bd";
   const methods = [
     {
       key: "rss" as const,
@@ -743,10 +736,10 @@ function SeasonSourcePage({
       note: "跟随播出，新一集发布后自动下载入库",
     },
     {
-      key: "bd" as const,
+      key: "season" as const,
       icon: "box" as const,
-      title: "BD 整季",
-      note: "搜索 BD 发行包，整季一次下载",
+      title: "整季下载",
+      note: "收藏 BD 或一次下载完结的 WEB 版",
     },
   ];
   return (
@@ -825,7 +818,7 @@ function SeasonSourcePage({
                       <button type="button" className="season-toggle" onClick={() => {
                         setBatch(picked && picked !== "mapped" ? [Number(picked)] : []);
                         setRemembered("");
-                        setSourceMode("bd");
+                        setSourceMode("season");
                       }}>多季合集</button>
                     )}
                     <span className="season-facts">
@@ -980,15 +973,18 @@ function SeasonSourcePage({
           onSaved={(cid) => go("/collections/" + cid)}
         />
       )}
-      {work && (effectiveSourceMode === "bd" || kind === "movie") && (
+      {work && effectiveSourceMode === "season" && (
         <Releases
           key={JSON.stringify({
             work_ref: selection.work_ref,
             order: selection.order,
             keys: selection.keys,
             subject_id: selection.subject_id,
+            multi: !!multi,
           })}
-          collection={{ work }}
+          collection={{ work, targets: season }}
+          initialWeb={!multi && daysSinceAir > 14 && daysSinceAir <= 274}
+          multi={!!multi}
           selection={selection}
         />
       )}

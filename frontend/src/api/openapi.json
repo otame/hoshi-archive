@@ -3697,6 +3697,315 @@
         "title": "Readiness",
         "type": "object"
       },
+      "ReleaseItem": {
+        "additionalProperties": true,
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseOrigin"
+            },
+            "title": "Origins",
+            "type": "array"
+          },
+          "pack_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Status"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "raw_episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Episode"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "seeders": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seeders"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "skip_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skip Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "target_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Key"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          },
+          "web_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pack",
+                  "episode"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Role"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "type",
+          "origins",
+          "sources",
+          "groups"
+        ],
+        "title": "ReleaseItem",
+        "type": "object"
+      },
+      "ReleaseOrigin": {
+        "additionalProperties": true,
+        "properties": {
+          "detail_url": {
+            "title": "Detail Url",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "detail_url"
+        ],
+        "title": "ReleaseOrigin",
+        "type": "object"
+      },
+      "ReleaseSearch": {
+        "additionalProperties": true,
+        "properties": {
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "occupied_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "作品页搜索时，已有片单已下载或正在下载的集",
+            "title": "Occupied Keys"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ReleaseSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "subtitle_assumption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Assumption"
+          },
+          "target": {
+            "enum": [
+              "bd",
+              "web"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "target",
+          "collection_id",
+          "items",
+          "sources",
+          "status"
+        ],
+        "title": "ReleaseSearch",
+        "type": "object"
+      },
+      "ReleaseSource": {
+        "additionalProperties": true,
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "queries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Queries",
+            "type": "array"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "queries",
+          "status",
+          "message",
+          "has_more"
+        ],
+        "title": "ReleaseSource",
+        "type": "object"
+      },
       "ReplacedVersion": {
         "additionalProperties": true,
         "description": "入库时会被这一集替换掉的旧版本。",
@@ -4254,7 +4563,7 @@
                 "type": "null"
               }
             ],
-            "description": "追番按订阅设定视为已有字幕",
+            "description": "WEB 片源按设定视为已有字幕",
             "title": "Subtitle Assumed"
           },
           "subtitle_assumption": {
@@ -4396,6 +4705,21 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "target_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "单集下载指定的目标集",
+            "title": "Target Keys"
           },
           "tier": {
             "anyOf": [
@@ -4570,7 +4894,8 @@
                 "enum": [
                   "nyaa",
                   "dmhy",
-                  "u2"
+                  "u2",
+                  "mikan"
                 ],
                 "type": "string"
               },
@@ -4587,6 +4912,17 @@
       "SearchStart": {
         "additionalProperties": true,
         "properties": {
+          "bangumi_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bangumi Id"
+          },
           "query": {
             "anyOf": [
               {
@@ -4606,7 +4942,8 @@
                   "enum": [
                     "nyaa",
                     "dmhy",
-                    "u2"
+                    "u2",
+                    "mikan"
                   ],
                   "type": "string"
                 },
@@ -4616,8 +4953,28 @@
                 "type": "null"
               }
             ],
-            "description": "要搜的片源，1–3 个；缺省为全部",
+            "description": "BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组",
             "title": "Sources"
+          },
+          "subgroup_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subgroup Id"
+          },
+          "target": {
+            "default": "bd",
+            "enum": [
+              "bd",
+              "web"
+            ],
+            "title": "Target",
+            "type": "string"
           }
         },
         "title": "SearchStart",
@@ -7600,6 +7957,23 @@
             "title": "Seed Ratio",
             "type": "number"
           },
+          "subtitle_assumption": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hardsub_zh_hans",
+                  "hardsub_zh_hant",
+                  "detect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动导入 WEB 完结时指定",
+            "title": "Subtitle Assumption"
+          },
           "target_keys": {
             "anyOf": [
               {
@@ -8458,6 +8832,109 @@
         "title": "WatchState",
         "type": "object"
       },
+      "WebAccepted": {
+        "additionalProperties": true,
+        "properties": {
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "transfers": {
+            "items": {
+              "$ref": "#/components/schemas/ReportTransfer"
+            },
+            "title": "Transfers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "collection_id",
+          "transfers"
+        ],
+        "title": "WebAccepted",
+        "type": "object"
+      },
+      "WebDownload": {
+        "additionalProperties": true,
+        "properties": {
+          "downloader": {
+            "default": "qb",
+            "enum": [
+              "qb",
+              "115"
+            ],
+            "title": "Downloader",
+            "type": "string"
+          },
+          "episode_offset": {
+            "default": 0,
+            "title": "Episode Offset",
+            "type": "integer"
+          },
+          "picks": {
+            "description": "一个整季包或多个单集",
+            "items": {
+              "$ref": "#/components/schemas/WebPick"
+            },
+            "title": "Picks",
+            "type": "array"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DownloadPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy"
+          },
+          "subtitle_assumption": {
+            "default": "hardsub_zh_hans",
+            "enum": [
+              "hardsub_zh_hans",
+              "hardsub_zh_hant",
+              "detect"
+            ],
+            "title": "Subtitle Assumption",
+            "type": "string"
+          }
+        },
+        "title": "WebDownload",
+        "type": "object"
+      },
+      "WebPick": {
+        "additionalProperties": true,
+        "properties": {
+          "origin_id": {
+            "title": "Origin Id",
+            "type": "string"
+          },
+          "release_id": {
+            "title": "Release Id",
+            "type": "string"
+          },
+          "target_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "整包省略，单集填写目标集号",
+            "title": "Target Key"
+          }
+        },
+        "required": [
+          "release_id",
+          "origin_id"
+        ],
+        "title": "WebPick",
+        "type": "object"
+      },
       "Work": {
         "additionalProperties": true,
         "properties": {
@@ -8650,6 +9127,11 @@
             "title": "Downloader",
             "type": "string"
           },
+          "episode_offset": {
+            "default": 0,
+            "title": "Episode Offset",
+            "type": "integer"
+          },
           "keys": {
             "anyOf": [
               {
@@ -8703,6 +9185,15 @@
             "title": "Public Confirmed",
             "type": "boolean"
           },
+          "role": {
+            "default": "pack",
+            "enum": [
+              "pack",
+              "episode"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
           "subject_id": {
             "anyOf": [
               {
@@ -8717,6 +9208,36 @@
             ],
             "description": "从海报墙进来时的 Bangumi 条目 ID",
             "title": "Subject Id"
+          },
+          "subtitle_assumption": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hardsub_zh_hans",
+                  "hardsub_zh_hant",
+                  "detect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Assumption"
+          },
+          "target_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Keys"
           },
           "targets": {
             "anyOf": [
@@ -8878,6 +9399,17 @@
         "additionalProperties": true,
         "description": "下载前先搜片源：按作品选季（同 POST /api/collections），还没有片单。",
         "properties": {
+          "bangumi_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bangumi Id"
+          },
           "keys": {
             "anyOf": [
               {
@@ -8934,7 +9466,8 @@
                   "enum": [
                     "nyaa",
                     "dmhy",
-                    "u2"
+                    "u2",
+                    "mikan"
                   ],
                   "type": "string"
                 },
@@ -8944,8 +9477,19 @@
                 "type": "null"
               }
             ],
-            "description": "要搜的片源，1–3 个；缺省为全部",
+            "description": "BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组",
             "title": "Sources"
+          },
+          "subgroup_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subgroup Id"
           },
           "subject_id": {
             "anyOf": [
@@ -8961,6 +9505,15 @@
             ],
             "description": "从海报墙进来时的 Bangumi 条目 ID",
             "title": "Subject Id"
+          },
+          "target": {
+            "default": "bd",
+            "enum": [
+              "bd",
+              "web"
+            ],
+            "title": "Target",
+            "type": "string"
           },
           "targets": {
             "anyOf": [
@@ -10068,10 +10621,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseSearch"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {
@@ -12262,10 +12817,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseSearch"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {
@@ -12308,7 +12865,58 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseSearch"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "More Results"
+      }
+    },
+    "/api/searches/{sid}/web-download": {
+      "post": {
+        "operationId": "download_web_api_searches__sid__web_download_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebDownload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAccepted"
+                }
               }
             },
             "description": "Successful Response"
@@ -12324,7 +12932,7 @@
             "description": "参数或请求体有误，detail 是中文说明"
           }
         },
-        "summary": "More Results"
+        "summary": "Download Web"
       }
     },
     "/api/settings": {
@@ -12947,10 +13555,12 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseSearch"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {

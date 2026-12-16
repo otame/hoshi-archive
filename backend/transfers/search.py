@@ -8,8 +8,8 @@ from datetime import datetime
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
-from . import demo, season_pack
-from .sources import SOURCES, merge_items, query_source
+from . import demo, season_pack, web
+from .sources import SOURCES, merge_items, mikan_items, query_source
 from .store import db, dumps, load
 from .torrents import TransferError
 
@@ -42,7 +42,7 @@ def later_seasons(collection):
     return tuple(labels[-2:])
 
 
-def source_terms(source, work, query="", season=None, later=()):
+def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
     """``later`` 是并进这一季的续作在发行包里的季号：各加一个带季号的关键词，
     不然只写「S2」「第二季」的续作包排不进前几页。"""
     if query and query.strip():
@@ -70,7 +70,7 @@ def source_terms(source, work, query="", season=None, later=()):
             f"{base} (S{n}|S{n:02d})" if n < 10 else f"{base} S{n}" for n in later
         ]
         return unique_terms(
-            [*focused, base + " BDRip", base, *titles], 5 + len(later)
+            [*focused, base + (" WebRip" if target == "web" else " BDRip"), base, *titles], 5 + len(later)
         )
     if source == "dmhy":
         focused = [f"{work['title']} S{season:02d}"] if season is not None else []
@@ -78,7 +78,7 @@ def source_terms(source, work, query="", season=None, later=()):
             f"{work['title']} 第{_CJK_ORDINALS[n]}季" for n in later if n <= 10
         ]
         return unique_terms(
-            [*focused, work["title"] + " BDRip", *names], 3 + len(later)
+            [*focused, work["title"] + (" 合集" if target == "web" else " BDRip"), *names], 3 + len(later)
         )
     focused = [f"{work['title']} S{season:02d}"] if season is not None else []
     focused += [f"{work['title']} S{n:02d}" for n in later]
@@ -98,6 +98,7 @@ def _fetch(
     source,
     queries,
     page,
+    target="bd",
     enrich=False,
     season=None,
     later=(),
@@ -112,7 +113,7 @@ def _fetch(
                 work["kind"],
                 work["source_id"],
             )
-            queries = source_terms(source, current, season=season, later=later)
+            queries = source_terms(source, current, season=season, later=later, target=target)
             with db(root, mode) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 saved = load(
@@ -138,7 +139,10 @@ def _fetch(
     for index, q in enumerate(queries):
         try:
             if mode == "demo":
-                items, has_more = demo.search(collection, source, q, page)
+                fixture = demo.web_search if target == "web" else demo.search
+                items, has_more = fixture(collection, source, q, page)
+            elif source == "mikan":
+                items, has_more = mikan_items(*q.split(":"), config), False
             else:
                 items, has_more = query_source(source, q, config, page)
             found.extend(items)
@@ -196,18 +200,26 @@ def _fetch(
 
 
 def start(root, config, collection, body):
-    enabled = body.get("sources", list(SOURCES))
+    target = body.get("target", "bd")
+    if target not in ("bd", "web"):
+        raise TransferError("INVALID_INPUT", "请选择 BD 收藏或 WEB 完结", 422)
+    if target == "web":
+        web.require_archive(collection, config)
+    enabled = body.get("sources", ["dmhy"] if target == "web" else list(SOURCES))
+    allowed = ("nyaa", "dmhy") if target == "web" else SOURCES
+    if target == "web" and enabled == ["mikan"]:
+        allowed = ("mikan",)
     if (
         not isinstance(enabled, list)
         or not enabled
         or len(enabled) > 3
-        or any(s not in SOURCES for s in enabled)
+        or any(s not in allowed for s in enabled)
     ):
-        raise TransferError("INVALID_SOURCES", "请选择有效片源")
+        raise TransferError("INVALID_SOURCES", "请选择有效片源", 422)
     enabled = list(dict.fromkeys(enabled))
     q = body.get("query")
     if q is not None and (not isinstance(q, str) or len(q) > 200):
-        raise TransferError("INVALID_QUERY", "搜索词须为不超过 200 字的文本")
+        raise TransferError("INVALID_QUERY", "搜索词须为不超过 200 字的文本", 422)
     work = collection["work"]
     seasons = {
         t.get("season")
@@ -216,7 +228,15 @@ def start(root, config, collection, body):
     }
     season = next(iter(seasons)) if len(seasons) == 1 else None
     later = later_seasons(collection)
-    queries = {s: source_terms(s, work, q, season, later) for s in enabled}
+    if enabled == ["mikan"]:
+        ids = [body.get("bangumi_id"), body.get("subgroup_id")]
+        if not all(isinstance(v, str) and re.fullmatch(r"[0-9]{1,16}", v) for v in ids):
+            raise TransferError("INVALID_INPUT", "请选择蜜柑番剧和字幕组", 422)
+        queries = {"mikan": [":".join(ids)]}
+    else:
+        queries = {s: source_terms(s, work, q, season, later, target=target) for s in enabled}
+    if target == "web":
+        queries["_target"] = target
     ident = uuid.uuid4().hex
     with db(root, config.get("mode")) as conn:
         conn.execute(
@@ -238,7 +258,7 @@ def start(root, config, collection, body):
             and config.get("mode") == "live"
         )
         args = (
-            root, config, collection, ident, s, queries[s], 0, enrich, season, later
+            root, config, collection, ident, s, queries[s], 0, target, enrich, season, later
         )
         if config.get("mode") == "demo":
             _fetch(*args)
@@ -261,10 +281,15 @@ def get(root, config, ident, collection=None):
         rows = conn.execute(
             "SELECT * FROM results WHERE search_id=? ORDER BY source", (ident,)
         ).fetchall()
+    plans = load(search["queries"])
+    is_web = isinstance(plans, dict) and plans.get("_target") == "web"
     found = merge_items([x for r in rows for x in load(r["items"])])
     priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "web": 4}
     targets = (collection or {}).get("targets", [])
-    if (collection or {}).get("policy", {}).get("season_pack"):
+    if is_web and collection:
+        for item in found:
+            item.update(web.analyze(item, collection))
+    elif (collection or {}).get("policy", {}).get("season_pack"):
         for item in found:
             item["pack_status"] = season_pack.status(item["title"], collection)
             # 只覆盖这一季其中一段的包（并进来的续作、分割放送的后半）：写明是哪几集。
@@ -275,6 +300,8 @@ def get(root, config, ident, collection=None):
                     "last": part["last"],
                     "label": part.get("label"),
                 }
+            elif item["type"] == "web" and item["pack_status"] == "season":
+                item["web_role"] = "pack"
         found = [item for item in found if item["pack_status"] != "incompatible"]
 
     def estimated_coverage(i):
@@ -303,7 +330,7 @@ def get(root, config, ident, collection=None):
 
     group = preferred_name(config.get("release_group", ""))
     resolution = config.get("release_resolution", "")
-    preferred = config.get("release_type", "bdrip")
+    preferred = "web" if is_web else config.get("release_type", "bdrip")
     for item in found:
         item["estimated_targets"] = estimated_coverage(item)
         item["preference_matches"] = [
@@ -323,6 +350,7 @@ def get(root, config, ident, collection=None):
             published = float("-inf")
         labels = i["preference_matches"]
         return (
+            ({"pack": 0, "episode": 1}.get(i.get("web_role"), 2) if is_web else 0),
             i.get("pack_status") == "review",
             -i["estimated_targets"],
             "片源类型" not in labels,
@@ -342,11 +370,10 @@ def get(root, config, ident, collection=None):
         i["origins"] = [
             {k: v for k, v in o.items() if not k.startswith("_")} for o in i["origins"]
         ]
-    plans = load(search["queries"])
     states = [
         {
             "source": r["source"],
-            "queries": saved_terms(plans, r["source"]),
+            "queries": [] if r["source"] == "mikan" else saved_terms(plans, r["source"]),
             "status": r["status"],
             "message": r["message"],
             "has_more": bool(r["has_more"]),
@@ -355,6 +382,7 @@ def get(root, config, ident, collection=None):
     ]
     return {
         "id": ident,
+        "target": "web" if is_web else "bd",
         "collection_id": search["collection"],
         "items": found,
         "sources": states,
@@ -378,14 +406,16 @@ def more(root, config, ident, source, collection):
                 (int(time.time()), ident, source),
             )
     if run:
+        plans = load(row["queries"])
         args = (
             root,
             config,
             collection,
             ident,
             source,
-            saved_terms(load(row["queries"]), source),
+            saved_terms(plans, source),
             row["page"] + 1,
+            plans.get("_target", "bd") if isinstance(plans, dict) else "bd",
         )
         if config.get("mode") == "demo":
             _fetch(*args)

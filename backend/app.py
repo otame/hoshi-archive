@@ -30,7 +30,7 @@ class FrontendFiles(StaticFiles):
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
         if response.status_code in (200, 304):
-            if path.startswith("assets/"):
+            if path.replace("\\", "/").startswith("assets/"):
                 response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
             elif path in ("", ".") or path.endswith(".html") or response.media_type == "text/html":
                 response.headers["Cache-Control"] = "no-cache"
