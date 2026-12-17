@@ -2,17 +2,111 @@
 
 import hashlib
 import json
+import logging
 import re
 import threading
+import time
 from collections import defaultdict
+from queue import Queue
 
 from .. import plex
 from ..media.ledger import normalize_source_tier, summarize_tier
-from . import fixtures, matching
-from .common import compact, db_at, fold, namespace
+from . import fixtures, matching, metadata
+from .common import CatalogError, compact, db_at, fold, namespace
+
+log = logging.getLogger(__name__)
 
 _index_lock = threading.Lock()
 _index_cache: dict[tuple[int, float], tuple[dict, dict, dict]] = {}
+
+# A show Plex numbers by TheTVDB is matched through each episode's own tmdb:// GUID, which
+# needs TMDB's episode list. A page only reads the cached list; a missing or day-old one is
+# fetched in the background and shows up on the next request.
+_EPISODES_STALE = 24 * 3600
+_WARM_RETRY = 600
+# The test suite turns this off: nothing may reach a metadata source behind a test's back.
+BACKGROUND = True
+_warm_lock = threading.Lock()
+_warm_queue: Queue = Queue()
+_warm_threads: list[threading.Thread] = []
+_warm_inflight: set[tuple[str, str]] = set()
+_warm_failed: dict[tuple[str, str], float] = {}
+
+
+def _warm_work():
+    while True:
+        config, job = _warm_queue.get()
+        try:
+            metadata.get_episodes(config, "tmdb", "tv", job[1], "aired")
+        except (CatalogError, KeyError, TypeError, ValueError):
+            with _warm_lock:
+                _warm_failed[job] = time.monotonic() + _WARM_RETRY
+        except Exception:  # A background lookup must never take its thread down.
+            log.exception("TMDB 集表预取失败")
+            with _warm_lock:
+                _warm_failed[job] = time.monotonic() + _WARM_RETRY
+        finally:
+            with _warm_lock:
+                _warm_inflight.discard(job)
+
+
+def _warm_tmdb_episodes(config, tmdb_ids):
+    """Fetch TMDB's episode lists for ``tmdb_ids`` in the background, once at a time each."""
+    if not BACKGROUND or not tmdb_ids or not isinstance(config, dict):
+        return
+    scope = str(config.get("data_dir") or "")
+    if not scope or not str(config.get("tmdb_token") or "").strip():
+        return
+    now = time.monotonic()
+    with _warm_lock:
+        for job in [job for job, until in _warm_failed.items() if until <= now]:
+            del _warm_failed[job]
+        for tmdb_id in sorted(tmdb_ids):
+            job = (scope, str(tmdb_id))
+            if job in _warm_inflight or _warm_failed.get(job, 0) > now:
+                continue
+            _warm_inflight.add(job)
+            _warm_queue.put((config, job))
+        _warm_threads[:] = [t for t in _warm_threads if t.is_alive()]
+        if _warm_inflight and not _warm_threads:
+            thread = threading.Thread(target=_warm_work, daemon=True, name="tmdb-episodes")
+            thread.start()
+            _warm_threads.append(thread)
+
+
+def _cached_tmdb_episodes(conn, cred_hash: str, tmdb_id: str) -> tuple[list | None, float]:
+    """TMDB's aired episode rows for a series as last cached, and when (zero network)."""
+    row = conn.execute(
+        "SELECT value, updated FROM metadata_cache WHERE namespace=? AND cache_key=?",
+        (cred_hash, compact(["episodes", "tmdb", "tv", str(tmdb_id), "aired"])),
+    ).fetchone()
+    if not row:
+        return None, 0.0
+    try:
+        episodes = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return None, 0.0
+    if not isinstance(episodes, list):
+        return None, 0.0
+    return episodes, float(row["updated"] or 0)
+
+
+def _guid_bridge(work, episodes, season: int, start, end) -> dict:
+    """``{TMDB slot: Plex slot}`` for the target's episodes, through each Plex episode's tmdb:// GUID.
+
+    Plex's own numbering is ignored: under TheTVDB ordering it can differ from TMDB's."""
+    positions = work.get("episode_ids") or {}
+    bridged = {}
+    for e in episodes:
+        if not isinstance(e, dict) or e.get("season") != season or e.get("episode") is None:
+            continue
+        number = int(e["episode"])
+        if start is not None and not (start <= number <= end):
+            continue
+        pos = positions.get(f"tmdb:{e.get('provider_episode_id')}")
+        if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+            bridged[(season, number)] = (int(pos[0]), int(pos[1]))
+    return bridged
 
 
 def _section_tier(work, section_tiers):
@@ -108,6 +202,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                     "sec_spec": _section_specificity(work, cfile),
                     "sec_key": sec_key,
                     "rating_key": str(work.get("rating_key") or ""),
+                    "plex_slot": slot,
                 }
             )
     if not obs:
@@ -122,6 +217,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                 "sec_spec": 0,
                 "sec_key": sec_key,
                 "rating_key": str(work.get("rating_key") or ""),
+                "plex_slot": slot,
             }
         )
     return obs
@@ -423,18 +519,8 @@ def _cached_tmdb_cour_range(
     year_day = str(card.get("date") or "")
     if not isinstance(ep_count, int) or ep_count <= 0 or len(year_day) != 10:
         return None
-    cache_key = compact(["episodes", "tmdb", "tv", str(tmdb_id), "aired"])
-    row = conn.execute(
-        "SELECT value FROM metadata_cache WHERE namespace=? AND cache_key=?",
-        (cred_hash, cache_key),
-    ).fetchone()
-    if not row:
-        return None
-    try:
-        episodes = json.loads(row["value"])
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(episodes, list):
+    episodes, _ = _cached_tmdb_episodes(conn, cred_hash, tmdb_id)
+    if episodes is None:
         return None
     season_eps = sorted(
         (
@@ -560,6 +646,18 @@ def annotate(root, config, cards, activity=None):
                                 int(t["episode"])
                             )
 
+        episode_lists: dict[str, list | None] = {}
+        to_warm: set[str] = set()
+
+        def tmdb_episodes(tmdb_id):
+            """TMDB's cached episode list for a series; a missing or stale one is fetched later."""
+            if tmdb_id not in episode_lists:
+                episodes, updated = _cached_tmdb_episodes(conn, cred_hash, tmdb_id)
+                if episodes is None or time.time() - updated > _EPISODES_STALE:
+                    to_warm.add(tmdb_id)
+                episode_lists[tmdb_id] = episodes
+            return episode_lists[tmdb_id]
+
         marked = []
         for card in cards:
             sid = card["subject_id"]
@@ -601,6 +699,50 @@ def annotate(root, config, cards, activity=None):
                         if work["kind"] != "movie" and not _plex_ordering_compatible(
                             work, "tmdb", "aired"
                         ):
+                            # Plex numbers this show by another ordering (TheTVDB), so its
+                            # episode numbers say nothing about TMDB's; each episode's own
+                            # tmdb:// GUID still does.
+                            episodes = (
+                                tmdb_episodes(str(target["id"]))
+                                if ns == "live" and season_val is not None
+                                else None
+                            )
+                            if episodes is None:
+                                continue
+                            s_num = int(season_val)
+                            eff_start, eff_end = start, end
+                            if eff_start is None:
+                                # A whole-season target: guard split cours by TMDB's own
+                                # episode list, not by Plex's differently numbered season.
+                                tmdb_map = {
+                                    str(s_num): {
+                                        int(e["episode"])
+                                        for e in episodes
+                                        if isinstance(e, dict)
+                                        and e.get("season") == s_num
+                                        and e.get("episode") is not None
+                                    }
+                                }
+                                eff_start, eff_end, allowed = _resolve_unbounded_season_range(
+                                    conn,
+                                    ns,
+                                    cred_hash,
+                                    str(target["id"]),
+                                    s_num,
+                                    work,
+                                    card,
+                                    tmdb_map,
+                                    peer_starts=peer_starts,
+                                )
+                                if not allowed:
+                                    continue
+                            begins(s_num, eff_start)
+                            for tmdb_slot, plex_slot in _guid_bridge(
+                                work, episodes, s_num, eff_start, eff_end
+                            ).items():
+                                slot_obs[tmdb_slot].extend(
+                                    _work_slot_observations(work, plex_slot, section_tiers)
+                                )
                             continue
                         s_map = season_sets.get(id(work))
                         eff_start, eff_end = start, end
@@ -692,7 +834,10 @@ def annotate(root, config, cards, activity=None):
             for slot, obs_list in slot_obs.items():
                 for seen_in in obs_list:
                     plex_key = plex_key or seen_in.get("rating_key") or ""
-                    state = (watch.get(seen_in.get("rating_key") or "") or {}).get(slot)
+                    # Plex keeps watch state under its own numbering, which can differ.
+                    state = (watch.get(seen_in.get("rating_key") or "") or {}).get(
+                        seen_in.get("plex_slot", slot)
+                    )
                     if state and state["watched"]:
                         watched += 1
                         watched_slots.append(slot)
@@ -714,4 +859,5 @@ def annotate(root, config, cards, activity=None):
                     "_plex_starts": starts,
                 }
             )
+    _warm_tmdb_episodes(config, to_warm)
     return status, marked
