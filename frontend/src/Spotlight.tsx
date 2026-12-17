@@ -402,7 +402,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
   return (
     <a className={"shelf-card is-" + style} {...link} title={item.title}>
       {style === "ranked" && (
-        <span className="shelf-rank" aria-hidden="true">
+        <span className={"shelf-rank" + (rank >= 10 ? " is-double" : "")} aria-hidden="true">
           {rank}
         </span>
       )}
