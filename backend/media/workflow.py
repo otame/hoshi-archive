@@ -115,6 +115,56 @@ def _text_candidate(name, path, signature, names=()):
     return inspect_text(name, Path(path).read_bytes(), names)
 
 
+def _track_language(title, tags):
+    """The title names the language first; a bare "Chinese" in it or in the old ISO
+    639-2 field ("chi") takes the script from an IETF tag ("zh-Hans") when one says it."""
+    found = [
+        language(value)
+        for value in (
+            title,
+            tags.get("language_ietf") or tags.get("language-ietf"),
+            tags.get("language"),
+        )
+        if value
+    ]
+    known = [lang for lang in found if lang != "und"]
+    if not known:
+        return "und"
+    if known[0] == "zh":
+        return next((lang for lang in known if lang.startswith("zh-")), "zh")
+    return known[0]
+
+
+def _with_track_languages(streams, path):
+    """Add each MKV subtitle track's LanguageBCP47, which ffprobe leaves out, to the
+    stream's tags. Streams and tracks are paired in order, and only when both list the
+    same subtitle tracks with the same old language code."""
+    if Path(path).suffix.lower() != ".mkv":
+        return streams
+    from .matroska import subtitle_languages
+
+    try:
+        tracks = subtitle_languages(str(path), tuple(stamp(path)))
+    except OSError:
+        return streams
+    subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
+    if not any(bcp47 for _, bcp47 in tracks) or len(tracks) != len(subtitles):
+        return streams
+    for stream, (legacy, _) in zip(subtitles, tracks):
+        reported = str((stream.get("tags") or {}).get("language") or "und")
+        if reported.casefold() != legacy.casefold():
+            return streams
+    extra = {id(s): bcp47 for s, (_, bcp47) in zip(subtitles, tracks) if bcp47}
+    return [
+        (
+            {**s, "tags": {"language_ietf": extra[id(s)], **(s.get("tags") or {})}}
+            if id(s) in extra
+            else s
+        )
+        for s in streams
+    ]
+
+
 def _embedded(streams, names=()):
     options = []
     for s in streams:
@@ -122,13 +172,7 @@ def _embedded(streams, names=()):
             continue
         tags = {k.lower(): str(v) for k, v in (s.get("tags") or {}).items()}
         title = tags.get("title", "")
-        lang = language(title)
-        if lang == "und":
-            lang = language(
-                tags.get("language_ietf")
-                or tags.get("language-ietf")
-                or tags.get("language", "")
-            )
+        lang = _track_language(title, tags)
         kind = (
             "partial"
             if (s.get("disposition") or {}).get("forced")
@@ -239,7 +283,7 @@ def _collect_candidates(
 ):
     work_titles = titles_of(collection["work"])
     options = [
-        *_embedded(media["streams"], work_titles),
+        *_embedded(_with_track_languages(media["streams"], path), work_titles),
         *_nearby(path, roots, indexed, published_db, work_titles),
     ]
     seen = {o["id"] for o in options}

@@ -874,6 +874,112 @@ def test_a09_embedded_coverage():
     assert inspect_text("known.chs.full.srt", SRT)["purpose"] == "dialogue"
 
 
+def test_a09_embedded_script_comes_from_the_ietf_tag():
+    from backend.media.workflow import _embedded
+
+    def lang(**tags):
+        [track] = _embedded([{"codec_type": "subtitle", "index": 2, "tags": tags}])
+        return track["language"], track["purpose"]
+
+    assert lang(language="chi", language_ietf="zh-Hant") == ("zh-Hant", "dialogue")
+    assert lang(language="chi") == ("zh", "unknown")
+    # A bare "Chinese" title takes the script from the tag; a named language stays.
+    assert lang(title="中文", language_ietf="zh-Hans") == ("zh-Hans", "dialogue")
+    assert lang(title="English", language_ietf="zh-Hans")[0] == "en"
+    assert lang(title="繁體", language_ietf="zh-Hans")[0] == "zh-Hant"
+    assert lang(language="und") == ("und", "unknown")
+
+
+def _ebml(data):
+    """(id, payload) of the EBML elements in `data`."""
+    pos = 0
+    while pos < len(data):
+        n = 9 - data[pos].bit_length()
+        element, pos = data[pos : pos + n], pos + n
+        m = 9 - data[pos].bit_length()
+        size = int.from_bytes(data[pos : pos + m], "big") ^ (1 << 7 * m)
+        pos += m
+        yield element, data[pos : pos + size]
+        pos += size
+
+
+def _element(element, payload):
+    return element + (len(payload) | 1 << 56).to_bytes(8, "big") + payload
+
+
+def _mkvmerge_subtitles(config, path, scripts):
+    """An MKV whose untitled SRT tracks say "chi" in the old Language field and the
+    script only in LanguageBCP47, as mkvmerge writes them (7³ACG's 地。 BDRip)."""
+    subs = []
+    for i, _ in enumerate(scripts):
+        sub = path.with_name(f"track{i}.srt")
+        sub.write_bytes(SRT)
+        subs.append(sub)
+    built = path.with_name("muxed.mkv")
+    subprocess.run(
+        [
+            media_executable("ffmpeg", config),
+            *("-nostdin", "-v", "error", "-y", "-i", str(MOVIE)),
+            *(arg for sub in subs for arg in ("-i", str(sub))),
+            *("-map", "0"),
+            *(arg for i in range(len(subs)) for arg in ("-map", str(i + 1))),
+            *("-c", "copy", "-c:s", "srt", "-metadata:s:s", "language=chi"),
+            str(built),
+        ],
+        check=True,
+    )
+    [(ebml_id, header), (segment_id, segment)] = _ebml(built.read_bytes())
+    tags, children = iter(scripts), []
+    for element, payload in _ebml(segment):
+        # Seek and cue positions would point past the longer track header.
+        if element in {b"\x11\x4d\x9b\x74", b"\xec", b"\x1c\x53\xbb\x6b"}:
+            continue
+        if element == b"\x16\x54\xae\x6b":
+            entries = []
+            for child, entry in _ebml(payload):
+                if child != b"\xae":
+                    continue  # CRC-32 of the old header
+                if (b"\x83", b"\x11") in _ebml(entry):
+                    entry += _element(b"\x22\xb5\x9d", next(tags).encode())
+                entries.append(_element(child, entry))
+            payload = b"".join(entries)
+        children.append(_element(element, payload))
+    path.write_bytes(
+        _element(ebml_id, header) + _element(segment_id, b"".join(children))
+    )
+    built.unlink()
+
+
+def test_a09_mkvmerge_script_tags_satisfy_untitled_embedded_tracks(library):
+    data, config, coll, video = library
+    episode = video(1)
+    _mkvmerge_subtitles(config, Path(episode["path"]), ["zh-Hans", "zh-Hant"])
+    streams = probe(episode["path"], config)["streams"]
+    assert [s["tags"].get("language") for s in streams[1:]] == ["chi", "chi"]
+    row = build_plan(data, config, coll, [episode])["rows"][0]
+    assert [(c["id"], c["language"], c["purpose"]) for c in row["candidates"]] == [
+        ("track:1", "zh-Hans", "dialogue"),
+        ("track:2", "zh-Hant", "dialogue"),
+    ]
+    assert row["subtitle_satisfied"] and row["subtitle"]["id"] == "track:1"
+    assert row["local_simplified"]
+    coll["policy"] = {"strict_simplified": True}
+    assert build_plan(data, config, coll, [episode])["rows"][0]["subtitle_satisfied"]
+
+
+def test_a09_track_header_that_does_not_line_up_is_ignored(library, monkeypatch):
+    from backend.media import matroska
+
+    data, config, coll, video = library
+    episode = video(1)
+    _mkvmerge_subtitles(config, Path(episode["path"]), ["zh-Hans", "zh-Hant"])
+    for tracks in [(("chi", "zh-Hans"),), (("eng", "zh-Hans"), ("chi", "zh-Hant"))]:
+        monkeypatch.setattr(matroska, "subtitle_languages", lambda p, s, t=tracks: t)
+        row = build_plan(data, config, coll, [episode])["rows"][0]
+        assert {c["language"] for c in row["candidates"]} == {"zh"}
+        assert not row["subtitle_satisfied"]
+
+
 def test_a09_hardsubs_bound_to_inspected_edition(library):
     data, cfg, c, video = library
     a = video(1)

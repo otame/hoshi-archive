@@ -54,3 +54,79 @@ def external_segments(path, signature):
         # ffprobe performs the primary container validity check.
         pass
     return tuple(dict.fromkeys(dependencies))
+
+
+_SEGMENT, _TRACKS, _TRACK_ENTRY, _CLUSTER = 0x18538067, 0x1654AE6B, 0xAE, 0x1F43B675
+_TRACK_TYPE, _LANGUAGE, _LANGUAGE_BCP47 = 0x83, 0x22B59C, 0x22B59D
+_SUBTITLE_TRACK = 0x11
+
+
+@lru_cache(maxsize=512)
+def subtitle_languages(path, signature):
+    """(Language, LanguageBCP47) of each subtitle track, in track order.
+
+    mkvmerge puts the script in LanguageBCP47 ("zh-Hans", "zh-Hant") and keeps only
+    "chi" in the old Language field. ffprobe (FFmpeg 5 to 7) reports just the old
+    field, so two untitled simplified and traditional tracks both read as Chinese.
+    Only the header up to the first cluster is read.
+    """
+    tracks = []
+    remaining = 4096
+
+    def text(stream, length):
+        if length > 64:
+            return ""
+        return stream.read(length).split(b"\0", 1)[0].decode("ascii", "replace")
+
+    def entry(stream, end):
+        nonlocal remaining
+        kind, legacy, bcp47 = None, "eng", ""  # Language defaults to English.
+        while stream.tell() < end and remaining > 0:
+            remaining -= 1
+            element = _vint(stream, True)
+            length = _vint(stream)
+            if length is None or stream.tell() + length > end:
+                raise ValueError
+            limit = stream.tell() + length
+            if element == _TRACK_TYPE and 0 < length <= 8:
+                kind = int.from_bytes(stream.read(length), "big")
+            elif element == _LANGUAGE:
+                legacy = text(stream, length)
+            elif element == _LANGUAGE_BCP47:
+                bcp47 = text(stream, length)
+            stream.seek(limit)
+        if kind == _SUBTITLE_TRACK:
+            tracks.append((legacy, bcp47))
+
+    def scan(stream, end, depth=0):
+        nonlocal remaining
+        while stream.tell() < end and remaining > 0:
+            remaining -= 1
+            element = _vint(stream, True)
+            if element == _CLUSTER:
+                return True
+            length = _vint(stream)
+            if length is None and element != _SEGMENT:
+                raise ValueError
+            limit = end if length is None else stream.tell() + length
+            if limit > end:
+                raise ValueError
+            if element == _TRACK_ENTRY and depth == 2:
+                entry(stream, limit)
+            elif element == _TRACKS and depth == 1:
+                scan(stream, limit, 2)
+                return True
+            elif element == _SEGMENT and depth == 0:
+                return scan(stream, limit, 1)
+            stream.seek(limit)
+        return False
+
+    try:
+        with open(path, "rb") as stream:
+            if stream.read(4) != bytes.fromhex("1a45dfa3"):
+                return ()
+            stream.seek(0)
+            scan(stream, signature[2])
+    except (ValueError, OSError):
+        return ()
+    return tuple(tracks)
