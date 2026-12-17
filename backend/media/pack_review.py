@@ -155,9 +155,12 @@ def make_draft(library, collection, name, result):
         if candidates:
             best_rank = min(map(rank, candidates))
             candidates = [item for item in candidates if rank(item) == best_rank]
+        # 只有用户确认过的字幕才默认保留。自动选上的内封或同目录字幕不拦预选：
+        # 用户特意读了这个包，就是想换成包里的字幕（石纪元每集都有内封简体时，
+        # 读了整季字幕包却一集都没预选）。
         selected = (
             candidates[0]["id"]
-            if not keep and len({i["sha256"] for i in candidates}) == 1
+            if not decisions.get(key) and len({i["sha256"] for i in candidates}) == 1
             else ""
         )
         rows.append(
