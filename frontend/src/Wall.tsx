@@ -19,6 +19,7 @@ import {
   yearNow,
 } from "./ui";
 import type { WallCard, WallPage } from "./api/types";
+import "./poster-badges.css";
 import "./wall.css";
 import { flushSync } from "react-dom";
 import { pollTimeout } from "./polling";
@@ -972,62 +973,69 @@ export function Wall() {
                       </span>
                     )}
                     {(() => {
+                      // 右上角从上往下：片源胶囊（BD / WEB / BD/WEB），再是片单状态。
                       const corner = archiveCornerBadge(subject);
-                      if (!corner) return null;
-                      return (
-                        <span
-                          className={"archive-badge archive-badge-" + corner.tone}
-                          title={"片单状态：" + corner.text}
-                        >
-                          {corner.text}
-                        </span>
-                      );
-                    })()}
-                    {subject.plex_downloaded ? (() => {
-                      const ribbon = libraryRibbonLabel(subject);
-                      const plexLabel =
-                        subject.type === "Movie"
-                          ? "Plex 已下载此电影"
-                          : "Plex 已下载本季度 " + subject.plex_count + " 集";
+                      const plex = Boolean(subject.plex_downloaded);
+                      const ribbon =
+                        plex || subject.in_library ? libraryRibbonLabel(subject) : null;
+                      const label = !ribbon
+                        ? ""
+                        : plex
+                          ? subject.type === "Movie"
+                            ? "Plex 已下载此电影"
+                            : "Plex 已下载本季度 " + subject.plex_count + " 集"
+                          : "本地片库";
                       const descId = "plex-src-" + subject.subject_id;
-                      return (
+                      // 片源还没认出来时不贴胶囊，入库这件事只留给读屏。
+                      const pill = !ribbon ? null : !ribbon.text ? (
+                        <span className="sr-only">{label + "：" + ribbon.detail}</span>
+                      ) : plex ? (
                         <>
                           <span
-                            className={"plex-check plex-check-" + ribbon.tone}
+                            className={"source-pill source-pill-" + ribbon.tone + " plex-check"}
                             role="img"
-                            aria-label={plexLabel}
+                            aria-label={label}
                             aria-describedby={descId}
-                            title={plexLabel + " · " + ribbon.detail}
+                            title={label + " · " + ribbon.detail}
                           >
-                            <Icon name="check" size={12} />
                             {ribbon.text}
                           </span>
                           <span id={descId} className="sr-only">
                             片源：{ribbon.detail}
                           </span>
-                          {subject.plex_watched ? (
-                            <span className="watch-chip">
-                              {subject.plex_watched >= (subject.plex_count || 0)
-                                ? "已看完"
-                                : `已看 ${subject.plex_watched} 集`}
-                            </span>
-                          ) : null}
                         </>
-                      );
-                    })() : subject.in_library ? (() => {
-                      const ribbon = libraryRibbonLabel(subject);
-                      return (
+                      ) : (
                         <span
-                          className={"library-check library-check-" + ribbon.tone}
+                          className={"source-pill source-pill-" + ribbon.tone + " library-check"}
                           role="img"
-                          aria-label={"本地片库：" + ribbon.detail}
-                          title={"本地片库：" + ribbon.detail}
+                          aria-label={label + "：" + ribbon.detail}
+                          title={label + "：" + ribbon.detail}
                         >
-                          <Icon name="check" size={12} />
                           {ribbon.text}
                         </span>
                       );
-                    })() : null}
+                      if (!pill && !corner) return null;
+                      return (
+                        <span className="poster-corner">
+                          {pill}
+                          {corner && (
+                            <span
+                              className={"archive-badge archive-badge-" + corner.tone}
+                              title={"片单状态：" + corner.text}
+                            >
+                              {corner.text}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
+                    {subject.plex_downloaded && subject.plex_watched ? (
+                      <span className="watch-chip">
+                        {subject.plex_watched >= (subject.plex_count || 0)
+                          ? "已看完"
+                          : `已看 ${subject.plex_watched} 集`}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="postertext">
                     <h3>{subject.title}</h3>

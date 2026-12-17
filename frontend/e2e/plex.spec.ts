@@ -36,7 +36,9 @@ test("连接 Plex 后按实际季度标记海报，并筛选已下载和未下�
     await page.getByRole("button", { name: "全年", exact: true }).click();
     await page.getByLabel("Plex 下载状态").selectOption("yes");
     await expect(page.locator(".wall-posters .poster h3")).toHaveText(["轨道来信", "星轨档案"]);
-    await expect(page.getByRole("img", {name: "Plex 已下载本季度 1 集"})).toHaveCount(2);
+    // 刚同步、还认不出片源的季不贴片源胶囊，只告诉读屏已经在 Plex 里。
+    await expect(page.locator(".wall-posters .sr-only", {hasText: "Plex 已下载本季度 1 集"})).toHaveCount(2);
+    await expect(page.locator(".plex-check")).toHaveCount(0);
     await page.getByLabel("Plex 下载状态").selectOption("no");
     await expect(page.locator(".wall-posters .poster h3")).toHaveText(["星路观察局"]);
     await expect(page.locator(".plex-check")).toHaveCount(0);
