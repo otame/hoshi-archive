@@ -99,6 +99,7 @@ def episodes(
     work = _call(get_work, config, provider, kind, source_id)
     items = _call(get_episodes, config, provider, kind, source_id, order)
     mapped, mapping_notice = [], ""
+    suggestion = None
     subject_library = None
     linked_subjects = []
     lib_obj = getattr(request.app.state, "library", None)
@@ -116,6 +117,10 @@ def episodes(
             )
         except CatalogError:
             mapping_notice = "暂时无法核实该番的独立播出季，可选择元数据来源的完整季。"
+        if not mapped:
+            suggestion = matching.suggest_download_season(
+                card or {}, items, local_today(getattr(lib_obj, "clock", None))
+            )
     if subject_id and card is not None:
         try:
             subject_library = discovery.subject_library_state(
@@ -145,6 +150,7 @@ def episodes(
         "orders": work["orders"],
         "items": items,
         "mapped_season_keys": mapped,
+        "suggested_season": suggestion,
         "mapping_notice": mapping_notice,
         "subject_library": subject_library,
         "linked_subjects": linked_subjects,

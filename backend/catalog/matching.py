@@ -5,8 +5,11 @@ import json
 import re
 import threading
 import time
+import unicodedata
 from collections import defaultdict
+from datetime import date
 
+from ..bd_structure import seasons_in
 from . import discovery, fixtures, metadata
 from .common import (
     CatalogError,
@@ -260,6 +263,60 @@ def fingerprint(items, keys):
             if e["key"] in keys
         )
     )
+
+
+def _air_date(value):
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def suggest_download_season(card, episodes, today):
+    """Read-only picker default. Never use a guess to verify or trim a season."""
+    counts = defaultdict(int)
+    starts = {}
+    for episode in episodes:
+        season = episode.get("season")
+        if not season or season < 1:
+            continue
+        counts[season] += 1
+        aired = _air_date(episode.get("date"))
+        if aired and (season not in starts or aired < starts[season]):
+            starts[season] = aired
+    if not counts:
+        return None
+    if len(counts) == 1:
+        return dict(season=next(iter(counts)), reason="single")
+
+    premiere = _air_date(card.get("date"))
+    titles = [card.get("title"), card.get("original_title")]
+    named = seasons_in(unicodedata.normalize("NFKC", " ".join(t for t in titles if t)))
+    count = card.get("episode_count")
+    # 两站首播日可能跨午夜或相差一个播出周。距离相同时再看季标和集数。
+    if premiere:
+        nearby = {
+            s: (abs((day - premiere).days), s not in named, counts[s] != count)
+            for s, day in starts.items()
+            if abs((day - premiere).days) <= 7
+        }
+        if nearby:
+            best = min(nearby.values())
+            winners = [s for s, rank in nearby.items() if rank == best]
+            if len(winners) == 1:
+                return dict(season=winners[0], reason="date")
+    if len(named) == 1 and named <= counts.keys():
+        return dict(season=next(iter(named)), reason="title")
+
+    aired = [s for s, day in starts.items() if day <= today]
+    if aired:
+        latest = max(aired, key=lambda s: (starts[s], s))
+        return dict(season=latest, reason="latest")
+    # 日期缺失时不能称为“已开播”，也不默认跳到已知的未来季。
+    undated = counts.keys() - starts.keys()
+    if undated:
+        return dict(season=min(undated), reason="undated")
+    return None
 
 
 def season_mapping(root, config, subject_id, provider, kind, source_id, order):
