@@ -728,8 +728,16 @@ main.workspace-content:has(> .spotlight) {
   font-weight: 800;
   line-height: 0.8;
   letter-spacing: -0.07em;
+  font-variant-numeric: tabular-nums;
   -webkit-text-stroke: 2px light-dark(transparent, rgba(243, 241, 234, 0.34));
   transition: color 0.3s, -webkit-text-stroke-color 0.3s;
+}
+/* 两位数（第 10 名）缩小一点、字距收紧，宽度和个位数接近；
+   负字距也会加在末位数字后面，右边距相应放松，免得「0」被海报盖住。 */
+.shelf-rank.is-double {
+  margin-right: -3px;
+  font-size: 108px;
+  letter-spacing: -0.14em;
 }
 .shelf-card.is-ranked:hover .shelf-rank {
   color: light-dark(var(--accent), transparent);
@@ -871,6 +879,10 @@ main.workspace-content:has(> .spotlight) {
   }
   .shelf-rank {
     font-size: 96px;
+  }
+  .shelf-rank.is-double {
+    margin-right: -2px;
+    font-size: 81px;
   }
   .spotlight + .wall-view,
   .shelves + .wall-view {
