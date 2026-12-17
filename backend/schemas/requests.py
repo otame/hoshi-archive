@@ -109,11 +109,14 @@ class WorkImport(_Selection):
 
 
 class ArchiveExpansion(JsonBody):
-    """复用片单的下载任务，追加完整季度或保留原范围。"""
+    """复用片单的下载任务，按集或整季追加，也可保留原范围。"""
 
     token: SkipValidation[str | None] = None
     seasons: SkipValidation[list[int] | None] = None
     mappings: SkipValidation[dict[str, str] | None] = None
+    review: SkipValidation[dict[str, str] | None] = Field(
+        None, description="待核对文件 ID 对应的目标集号、extra（附属视频）或 ignore（忽略）"
+    )
     dismiss: SkipValidation[bool] = False
 
 

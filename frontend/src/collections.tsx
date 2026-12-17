@@ -19,7 +19,7 @@ import {
   useLoad,
 } from "./ui";
 import Releases from "./Releases";
-import { ArchiveScope, SeasonProgress } from "./ArchiveScope";
+import { ArchiveScope, SeasonProgress, unresolvedPackFiles } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import Resequence from "./Resequence";
@@ -2058,6 +2058,11 @@ export function Collection({ id }: { id: string }) {
     rows = reportRows(c),
     disabled = c.cancelled || c.state !== "active" || action.busy;
   const hasTrackingTab = c.kind === "tracking" || Boolean(c.subscription);
+  const canExpand = c.work.kind === "tv" && !hasTrackingTab && !c.cancelled && c.state === "active" &&
+    report.transfers?.some((t) => !["retiring", "retired"].includes(t.status) && t.target_keys == null);
+  const unassigned = canExpand
+    ? unresolvedPackFiles(c).map((v) => v.asset_id)
+    : [];
   const localSimplified = rows.filter((r) => r.local_simplified);
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
@@ -2122,9 +2127,8 @@ export function Collection({ id }: { id: string }) {
         </div>
       </section>
       <SeasonProgress collection={c} rows={rows} />
-      {c.work.kind === "tv" && !hasTrackingTab && !c.cancelled && c.state === "active" &&
-        report.transfers?.some((t) => !["retiring", "retired"].includes(t.status)) && (
-          <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, report.transfers.map((t) => t.id)])}
+      {canExpand && (
+          <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, unassigned, report.transfers?.map((t) => t.id)])}
             collection={c} changed={() => { V(null); change(); }} />
         )}
       <NextStep collection={c} rows={rows} open={B} />
@@ -2188,8 +2192,13 @@ export function Collection({ id }: { id: string }) {
               选择片源 →
             </button>
           </div>
+          {unassigned.length > 0 && <button onClick={() =>
+            document.getElementById("archive-scope")?.scrollIntoView({ block: "center" })}>
+            核对 {unassigned.length} 个未匹配文件，可跨季指定特别篇 ↑
+          </button>}
           {report.issues
-            ?.filter((i) => !i.key)
+            ?.filter((i) => !i.key && !(i.asset_id && unassigned.includes(i.asset_id)
+              && (i.code === "MAPPING_REQUIRED" || i.code === "MAPPING_CONFLICT")))
             .map((i) => (
               <Notice key={i.id} tone="warn">
                 {i.message || i.code}

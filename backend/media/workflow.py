@@ -643,6 +643,9 @@ def _source_entries(
         manual_map = decisions.get("mappings") or {}
         asset_id = str(a.get("transfer_id", "")) + ":" + rel
         manual = asset_id in manual_map or rel in manual_map
+        if asset_id in decisions.get("extra_assets", ()) and manual_map.get(asset_id) == []:
+            extras.append({"relative": rel, "type": "extra", "transfer_id": a.get("transfer_id")})
+            continue
         if manual and category == "extra":
             category = "video"  # The user's own assignment outranks the file name.
         if category != "video":

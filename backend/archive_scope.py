@@ -1,7 +1,7 @@
 """Discover additional seasons in a BD download and expand the existing archive."""
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 
 from fastapi import HTTPException
@@ -11,17 +11,20 @@ from .bd_structure import (
     bonus_material,
     episode_evidence,
     episode_title_conflicts,
+    in_shorts_directory,
     in_specials_directory,
     mask_titles,
     titles_of,
 )
 from .media.core import (
+    AUDIO_SUFFIXES,
     classify,
     episode_key,
     season_continuations,
     special_by_title,
     token,
 )
+from .media.release_assets import SIDECARS, same_video_name
 
 _sp_reel = re.compile(
     r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
@@ -43,6 +46,7 @@ def discover(c, batch):
         return []
     work = c["work"]
     selected = {t["season"] for t in c["targets"]}
+    selected_keys = {t["key"] for t in c["targets"]}
     mappings = c["decisions"].get("mappings", {})
     manifests = batch.get("pack_manifests", {}).copy()
     ready = defaultdict(list)
@@ -65,9 +69,20 @@ def discover(c, batch):
             if asset_id in mappings or path in mappings or classify(path, 0, work) != "video":
                 continue
             ev = episode_evidence(path, release, work=work, use_release_season=False)
+            # A TV + SP root identifies the pack, not the numbering of its shorts.
+            # Quarantine these before regular-season title checks (including when
+            # only part of season zero has previously been added).
+            local = in_shorts_directory(path) or (
+                in_specials_directory(path) and ev.numbers and not ev.special
+            )
+            if local and not (ev.season == 0 and ev.reason == "explicit"):
+                found.append({"asset_id": asset_id, "relative": path, "season": 0, "keys": []})
+                continue
             if ev.reason in {"MAPPING_CONFLICT", "DECIMAL_OR_RECAP"}:
                 continue
             if ev.numbers and episode_title_conflicts(work, ev.title_prefix, release, path):
+                if ev.special or ev.season == 0:
+                    found.append({"asset_id": asset_id, "relative": path, "season": 0, "keys": []})
                 continue
             season = continued.get(ev.season, (ev.season, 0))[0]
             if ev.special or (season is None and bonus_material(path, None, work)):
@@ -87,6 +102,8 @@ def discover(c, batch):
                     mask_titles(PurePosixPath(path.replace("\\", "/")).stem, titles_of(work))
                 ):
                     continue
+                if in_specials_directory(path):
+                    season = 0
                 if season is None:
                     # Without any identified episode this could be one of the
                     # user's regular files awaiting manual mapping.
@@ -94,10 +111,10 @@ def discover(c, batch):
                         {"asset_id": asset_id, "relative": path, "season": 0, "keys": []}
                     )
                     continue
-            if season in selected:
-                continue
             clear = ev.season == season or (ev.special and ev.season is None)
             keys = [episode_key(season, n) for n in ev.numbers] if clear else []
+            if season in selected and (season != 0 or set(keys) <= selected_keys):
+                continue
             found.append({"asset_id": asset_id, "relative": path, "season": season, "keys": keys})
         if regular_present and 0 not in selected:
             found.extend(unnumbered)
@@ -106,17 +123,45 @@ def discover(c, batch):
 
 def prepare(c, batch):
     candidates = discover(c, batch)
-    if not candidates:
+    if not eligible(c):
         return
-    if token(candidates) != c["decisions"].get("dismissed_scope"):
+    if candidates and token(candidates) != c["decisions"].get("dismissed_scope"):
         batch["scope_candidates"] = candidates
     # In particular, do not publish SP01 as an extra while a decision is pending.
     held = {item["asset_id"] for item in candidates}
-    batch["assets"] = [
-        a
-        for a in batch.get("assets", [])
-        if f"{a.get('transfer_id')}:{a.get('relative')}" not in held
-    ]
+    mappings = c["decisions"].get("mappings", {})
+    if not held and not mappings:
+        return
+    # Otherwise, same-name subtitles would be published as loose files in Other
+    # before we even know which episode they accompany.
+    pending = defaultdict(list)
+    assets = []
+    for a in batch.get("assets", []):
+        tid, rel = a.get("transfer_id"), a.get("relative", "")
+        asset = f"{tid}:{rel}"
+        ignored = (
+            mappings.get(asset, mappings.get(rel)) == []
+            and asset not in c["decisions"].get("extra_assets", ())
+        )
+        if asset in held or ignored:
+            video = PurePosixPath(rel.replace("\\", "/"))
+            pending[tid, video.parent].append(video)
+        if asset not in held:
+            assets.append(a)
+
+    def companion(a):
+        path = PurePosixPath(a.get("relative", "").replace("\\", "/"))
+        if path.suffix.lower() not in SIDECARS | AUDIO_SUFFIXES:
+            return False
+        parents = [path.parent]
+        if path.parent.name.casefold() in {"audio", "subs", "subtitles"}:
+            parents.append(path.parent.parent)
+        return any(
+            same_video_name(path.name, video)
+            for parent in parents for video in pending.get((a.get("transfer_id"), parent), ())
+        )
+
+    batch["assets"] = [a for a in assets if not companion(a)]
 
 
 def _active(library, c):
@@ -136,7 +181,32 @@ def _active(library, c):
 
 
 def _snapshot(c, active):
-    return token([active, c["targets"], c["report"].get("scope_candidates", [])])
+    report = c["report"]
+    return token([
+        active, c["targets"], report.get("scope_candidates", []),
+        report.get("videos", []), c["decisions"].get("mappings", {}),
+        _occupied(c),
+    ])
+
+
+def _occupied(c):
+    occupied = {
+        r["key"] for r in c["report"].get("rows", [])
+        if r.get("source") or r.get("published") or r.get("downloaded")
+    }
+    # A mapping may have been saved from the manifest before any file is ready.
+    for keys in c["decisions"].get("mappings", {}).values():
+        occupied.update([keys] if isinstance(keys, str) else keys)
+    return sorted(occupied)
+
+
+def _unassigned(c, active):
+    # Also handle old reports generated before short directories were recognised.
+    return [
+        {"asset_id": v["asset_id"], "relative": v["relative"], "season": 0, "keys": []}
+        for v in c["report"].get("videos", [])
+        if v.get("transfer_id") in active and not v.get("keys") and v.get("mapping") != "manual"
+    ]
 
 
 def options(library, cid):
@@ -150,27 +220,74 @@ def options(library, cid):
         str(work["source_id"]),
         c["order"],
     )
-    selected = {t["season"] for t in c["targets"]}
+    selected = {t["key"] for t in c["targets"]}
+    specials = [t for t in available if t["season"] == 0]
+    unassigned = _unassigned(c, active)
+    candidates = c["report"].get("scope_candidates", [])
+    suggestions = {}
+    if c["order"] == "aired":
+        for f in [*candidates, *unassigned]:
+            if f["season"] == 0 and not f["keys"]:
+                suggestions[f["asset_id"]] = special_by_title(f["relative"], specials, work)
+    # Several locally numbered shorts may share even their complete title.
+    counts = Counter(
+        key for f in [*candidates, *unassigned]
+        for key in f["keys"] or suggestions.get(f["asset_id"], [])
+    )
+    for f in unassigned:
+        f["keys"] = [k for k in suggestions.get(f["asset_id"], []) if counts[k] == 1]
     groups = defaultdict(list)
     for target in available:
-        if target["season"] not in selected:
+        if target["key"] not in selected:
             groups[target["season"]].append(target)
     items = []
     for season, targets in sorted(groups.items()):
         files = []
         known = {t["key"] for t in targets}
-        for candidate in c["report"].get("scope_candidates", []):
+        for candidate in candidates:
             if candidate["season"] != season:
                 continue
-            keys = candidate["keys"]
-            if not keys and season == 0 and c["order"] == "aired":
-                keys = special_by_title(candidate["relative"], targets, work)
+            keys = candidate["keys"] or suggestions.get(candidate["asset_id"], [])
+            if any(counts[k] > 1 for k in keys):
+                keys = []
             files.append({**candidate, "keys": keys if set(keys) <= known else []})
         covered = {key for f in files for key in f["keys"]}
         items.append(
             {"season": season, "targets": targets, "files": files, "covered": len(covered)}
         )
-    return {"items": items, "token": token([_snapshot(c, active), items])}
+    return {
+        "items": items,
+        "unassigned": unassigned,
+        "occupied": _occupied(c),
+        "token": token([_snapshot(c, active), items]),
+    }
+
+
+def _review(c, active, groups, review, targets):
+    # Only accept files shown in this snapshot and targets from this work/order.
+    known = {f["asset_id"] for f in [*c["report"].get("scope_candidates", []), *_unassigned(c, active)]}
+    available = {t["key"]: t for group in groups.values() for t in group["targets"]}
+    existing = {t["key"] for t in targets}
+    occupied = set(_occupied(c))
+    decisions = c["decisions"]
+    mappings = decisions.setdefault("mappings", {})
+    for asset, value in review.items():
+        if asset not in known or asset.partition(":")[0] not in active or asset in mappings:
+            raise HTTPException(422, "请选择当前下载任务中待核对的文件")
+        if value in {"extra", "ignore"}:
+            mappings[asset] = []
+            if value == "extra":
+                decisions.setdefault("extra_assets", []).append(asset)
+            continue
+        if value in occupied:
+            raise HTTPException(422, "目标集已有文件或重复指定，请重新核对")
+        if value not in existing:
+            target = available.get(value)
+            if not target:
+                raise HTTPException(422, "所选集号不在当前作品集序中")
+            targets.append(target)
+        mappings[asset] = [value]
+        occupied.add(value)
 
 
 def expand(library, cid, body):
@@ -179,15 +296,19 @@ def expand(library, cid, body):
 
     seasons = body.get("seasons", [])
     mappings = body.get("mappings", {})
+    review = body.get("review", {})
     dismiss = body.get("dismiss") is True
     if (
         not isinstance(seasons, list)
         or any(type(s) is not int for s in seasons)
         or not isinstance(mappings, dict)
-        or bool(seasons) == dismiss
+        or not isinstance(review, dict)
+        or any(not isinstance(v, str) for v in review.values())
+        or bool(seasons or review) == dismiss
+        or (review and mappings)
         or any(not isinstance(v, str) for v in mappings.values())
     ):
-        raise HTTPException(422, "请选择要追加的完整季度，或保留原范围")
+        raise HTTPException(422, "请选择要追加的季度、核对文件或保留原范围")
     # Resolve catalog metadata outside the worker locks. Only server-supplied
     # targets can be added, and existing snapshots and user decisions are kept.
     preview = options(library, cid)
@@ -224,6 +345,8 @@ def expand(library, cid, body):
                 decisions.setdefault("mappings", {}).update({k: [v] for k, v in mappings.items()})
             for item in selected:
                 targets.extend(item["targets"])
+            if review:
+                _review(c, active, groups, review, targets)
             targets.sort(key=lambda t: (t["season"], t["episode"]))
             decisions.pop("dismissed_scope", None)
 
@@ -266,7 +389,7 @@ def expand(library, cid, body):
                     identity,
                     c["owner_key"] if dismiss else owner,
                     dump(decisions),
-                    dump(c["link_source"] if dismiss else None),
+                    dump(c["link_source"] if len(targets) == len(c["targets"]) else None),
                     dump(report),
                     stamp,
                     cid,
@@ -278,6 +401,8 @@ def expand(library, cid, body):
                 "scope",
                 "保留原入库范围"
                 if dismiss
+                else f"核对 {len(review)} 个文件，新增 {len(targets) - len(c['targets'])} 集"
+                if review
                 else "追加入库 " + "、".join(f"S{s:02d}" for s in sorted(set(seasons))),
                 now=stamp,
             )

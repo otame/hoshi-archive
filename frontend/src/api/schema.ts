@@ -1679,7 +1679,7 @@ export interface components {
         };
         /**
          * ArchiveExpansion
-         * @description 复用片单的下载任务，追加完整季度或保留原范围。
+         * @description 复用片单的下载任务，按集或整季追加，也可保留原范围。
          */
         ArchiveExpansion: {
             /**
@@ -1689,6 +1689,13 @@ export interface components {
             dismiss?: boolean;
             /** Mappings */
             mappings?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Review
+             * @description 待核对文件 ID 对应的目标集号、extra（附属视频）或 ignore（忽略）
+             */
+            review?: {
                 [key: string]: string;
             } | null;
             /** Seasons */
@@ -1702,8 +1709,12 @@ export interface components {
         ArchiveOptions: {
             /** Items */
             items: components["schemas"]["ArchiveSeason"][];
+            /** Occupied */
+            occupied: string[];
             /** Token */
             token: string;
+            /** Unassigned */
+            unassigned: components["schemas"]["ScopeCandidate"][];
         } & {
             [key: string]: unknown;
         };

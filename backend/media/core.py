@@ -16,6 +16,7 @@ from ..bd_structure import (
     episode_evidence,
     episode_title_conflicts,
     fold_title,
+    in_specials_directory,
     mask_titles,
     seasons_in,
     titles_of,
@@ -461,8 +462,10 @@ def _default_season(seasons, evidence, relative, work):
 def special_by_title(relative, targets, work):
     """Accept only a unique, complete special title, never an arbitrary substring."""
     path = PurePosixPath(str(relative).replace("\\", "/"))
+    scoped = in_specials_directory(relative)
+    parts = (path.name,) if scoped else path.parts
     if bonus_material(str(path), 0, work) or any(
-        seasons_in(part) - {0} and 0 not in seasons_in(part) for part in path.parts
+        hints and 0 not in hints for hints in map(seasons_in, parts)
     ):
         return []
     stem = mask_titles(unicodedata.normalize("NFKC", path.stem), titles_of(work))
@@ -471,6 +474,15 @@ def special_by_title(relative, targets, work):
     # Don't turn another show's title followed by a shared tag into a match.
     plain = re.sub(r"(?i)(?:^|[\W_])(?:OVA|OAD|SP|special|S00)(?=$|[\W_])", " ", plain)
     names = {fold_title(plain)} if fold_title(plain) else {fold_title(v) for v in tags}
+    if scoped:
+        # Only propose a complete segment after a known short-series marker.
+        for value in [plain, *tags]:
+            match = re.search(
+                r"(?i)(?:\bbreak[ ._-]+time\b|小[剧劇][场場]|ミニアニメ|迷你[动動][画畫])"
+                r"[\W_]+(.+)$", value,
+            )
+            if match:
+                names.add(fold_title(match[1]))
     matches = []
     for target in targets:
         if target.get("season") != 0:
@@ -513,6 +525,16 @@ def source_keys(relative, collection, *, release="", continuations=None):
     evidence = episode_evidence(
         relative, release, work=work, use_release_season=not (continuations or separate)
     )
+    # A short's local [01] can restart many times under a single season root.
+    # Only explicit S00 numbering or a confirmed mapping can disambiguate it.
+    if (
+        in_specials_directory(relative)
+        and evidence.numbers
+        and not (evidence.season == 0 and evidence.reason == "explicit")
+        and not evidence.special
+        and not collection.get("specials_as_episodes")
+    ):
+        return [], "MAPPING_REQUIRED"
     if 0 in seasons and evidence.season is None and not evidence.numbers:
         if evidence.reason not in {"MAPPING_CONFLICT", "DECIMAL_OR_RECAP"}:
             special = special_by_title(relative, collection["targets"], work)

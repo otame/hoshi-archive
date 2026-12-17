@@ -1072,9 +1072,14 @@ html[data-theme="dark"] .selection-bar {
   gap: 10px;
 }
 .scope-group label { cursor: pointer; }
-.scope-file { margin: 8px 0; }
-.scope-file code { flex: 1 1 260px; overflow-wrap: anywhere; }
-.scope-file select { max-width: 100%; }
+.scope-files { max-height: 48vh; overflow: auto; }
+.scope-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+.scope-tools :is(select, input) { min-width: 0; max-width: 100%; }
+.scope-file { padding: 10px 0; border-bottom: 1px solid var(--glass-border); }
+.scope-file label { flex: 1 1 260px; min-width: 0; flex-wrap: nowrap; }
+.scope-file code { min-width: 0; overflow-wrap: anywhere; }
+.scope-file select { flex: 0 1 340px; min-width: 0; max-width: 100%; }
+.scope-file select[aria-invalid="true"] { border-color: #e78a47; }
 @media (max-width: 620px) {
   .season-progress > div { grid-template-columns: repeat(3, auto); gap: 4px 8px; }
   .season-progress progress { grid-column: 2 / -1; }

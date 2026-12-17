@@ -29,7 +29,7 @@ const venvPython = path.join(
   ".venv",
   process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
 );
-const python = existsSync(venvPython) ? venvPython : "python";
+const python = process.env.PYTHON || (existsSync(venvPython) ? venvPython : "python");
 const firstPort = Number(process.env.ANIMEBD_E2E_PORT || "18879");
 
 async function healthy(url: string) {
