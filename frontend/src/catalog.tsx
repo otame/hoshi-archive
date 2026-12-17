@@ -480,6 +480,14 @@ function span(keys: string[]) {
 }
 
 type WorkProps = { provider: string; kind: string; id: string; search: string };
+const seasonHints: Record<string, string> = {
+  single: "自动匹配 · 唯一正片季",
+  date: "按首播日期匹配",
+  title: "按标题季号匹配",
+  latest: "默认选择最新已开播季",
+  undated: "播出日期未知，可切换季",
+};
+
 export function WorkPage(props: WorkProps) {
   const params = new URLSearchParams(props.search);
   const [order, setOrder] = useState(params.get("order") || "aired");
@@ -533,24 +541,33 @@ function SeasonSourcePage({
   const verified: string[] = data?.mapped_season_keys || [];
   const equal = (a: string[], b: string[]) =>
     a.length === b.length && a.every((k) => b.includes(k));
-  const partial =
-    verified.length > 0 && !seasons.some((s) => equal(forSeason(s), verified));
-  const previous =
-    order === (query.get("order") || "aired")
-      ? seasons.find(
-          (s) => incoming.length > 0 && equal(forSeason(s), incoming),
-        )
-      : undefined;
-  const defaultChoice =
-    subject || query.has("keys")
-      ? previous !== undefined
-        ? String(previous)
-        : partial && equal(incoming, verified)
-          ? "mapped"
-          : ""
-      : seasons.length
-        ? String(seasons.find((s) => s > 0) ?? seasons[0])
-        : "";
+  const mappedSeason = verified.length
+    ? seasons.find((s) => equal(forSeason(s), verified))
+    : undefined;
+  const partial = verified.length > 0 && mappedSeason === undefined;
+  const sameOrder = order === (query.get("order") || "aired");
+  const previous = sameOrder && incoming.length
+    ? seasons.find((s) => equal(forSeason(s), incoming))
+    : undefined;
+  // 原集段已失效时不能静默扩大为整季。切换集序则按新集序重新匹配。
+  const staleScope =
+    subject && sameOrder && incoming.length > 0 &&
+    previous === undefined && !equal(incoming, verified);
+  const suggestion = data?.suggested_season;
+  let defaultChoice = "";
+  let seasonHint = "";
+  if (previous !== undefined) {
+    defaultChoice = String(previous);
+    if (subject) seasonHint = "已匹配海报条目";
+  } else if (subject && !staleScope && verified.length) {
+    defaultChoice = partial ? "mapped" : String(mappedSeason);
+    seasonHint = "已核实播出范围";
+  } else if (subject && !staleScope && suggestion && seasons.includes(suggestion.season)) {
+    defaultChoice = String(suggestion.season);
+    seasonHint = seasonHints[suggestion.reason];
+  } else if (!subject && !query.has("keys") && seasons.length) {
+    defaultChoice = String(seasons.find((s) => s > 0) ?? seasons[0]);
+  }
   const picked = chosen ?? defaultChoice;
   const keys =
     kind === "movie"
@@ -592,13 +609,13 @@ function SeasonSourcePage({
   const daysSinceAir = Math.floor((Date.now() - lastAir) / 86_400_000);
   const recommended = kind === "tv" && !multi && daysSinceAir <= 14 ? "rss" : "season";
   const effectiveSourceMode = kind === "movie" ? "season" : sourceMode ?? recommended;
-  const expectedSubjectKeys = verified.length ? verified : incoming;
+  const expectedSubjectKeys = verified.length ? verified : sameOrder ? incoming : [];
   const scopeMismatch = Boolean(
     subject &&
       kind === "tv" &&
       (expectedSubjectKeys.length > 0
         ? keys.length > 0 && !equal(keys, expectedSubjectKeys)
-        : chosen !== null && picked !== "" && picked !== "1"),
+        : chosen !== null && picked !== "" && picked !== (defaultChoice || "1")),
   );
   const subjectScopeLabel = [
     data?.subject_library?.subject_title || "",
@@ -823,9 +840,14 @@ function SeasonSourcePage({
                     )}
                     <span className="season-facts">
                       <span>
-                        {keys.length ? "整季 " + keys.length + " 集" : "请选择要搜索的整季"}
+                        {keys.length
+                          ? "整季 " + keys.length + " 集"
+                          : staleScope
+                            ? "原集段无法核实，请重新选季"
+                            : "请选择要搜索的整季"}
                       </span>
                       {airRange && <span>{airRange}</span>}
+                      {chosen === null && seasonHint && <span>{seasonHint}</span>}
                     </span>
                   </>
                 )}

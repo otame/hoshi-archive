@@ -98,11 +98,8 @@ def test_archive_filters_failed_art_and_review_boundaries(tmp_path, monkeypatch)
                 ).to_be_visible()
                 assert page.request.get(base + "/api/collections").json()["items"] == []
                 page.goto(base + "/#/subjects/3301")
-                expect(
-                    page.get_by_role("button", name="搜索片源", exact=True)
-                ).to_be_disabled()
-                expect(page.get_by_label("下载季", exact=True)).to_have_value("")
-                page.get_by_label("下载季", exact=True).select_option("1")
+                expect(page.get_by_label("下载季", exact=True)).to_have_value("1")
+                expect(page.get_by_text("按首播日期匹配", exact=True)).to_be_visible()
                 expect(
                     page.get_by_role("button", name="搜索片源", exact=True)
                 ).to_be_enabled()

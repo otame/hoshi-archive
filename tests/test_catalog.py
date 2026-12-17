@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import date
 
 import pytest
 from fastapi import FastAPI
@@ -55,6 +56,50 @@ def test_dual_metadata_and_same_name(client):
         == "S01E04"
     )
     assert client.get("/api/works/tmdb/tv/900001/episodes?order=dvd").status_code == 422
+
+
+def test_download_season_suggestion_is_separate_from_verified_scope(client):
+    path = "/api/works/tmdb/tv/900001/episodes"
+    assert client.get(path).json()["suggested_season"] is None
+    suggested = client.get(path, params={"subject_id": 3301}).json()
+    assert suggested["mapped_season_keys"] == []
+    assert suggested["suggested_season"] == {"season": 1, "reason": "date"}
+    split = client.get(path, params={"subject_id": 3304}).json()
+    assert split["mapped_season_keys"] == [f"S01E{i:02}" for i in range(7, 13)]
+    assert split["suggested_season"] is None
+
+
+def test_download_season_ignores_specials_and_future_fallback():
+    today = date(2025, 4, 1)
+    rows = [
+        {"season": 0, "date": "2025-04-01"},
+        {"season": 1, "date": "2022-01-08"},
+        {"season": 1, "date": "2022-01-01"},
+        {"season": 2, "date": "2025-04-01"},
+        {"season": 3, "date": "2025-04-02"},
+    ]
+    suggest = matching.suggest_download_season
+    assert suggest({}, rows[:1], today) is None
+    assert suggest({}, rows[:3], today) == {"season": 1, "reason": "single"}
+    assert suggest({}, rows, today) == {"season": 2, "reason": "latest"}
+    assert suggest({"date": "2021-12-31"}, rows, today)["season"] == 1
+    for title in ("第一季", "第１期", "S01", "1st Season"):
+        assert suggest({"original_title": title}, rows, today) == {
+            "season": 1, "reason": "title"
+        }
+    assert suggest({"title": "Part 1"}, rows, today)["season"] == 2
+
+
+def test_download_season_ties_and_missing_dates():
+    today = date(2025, 4, 1)
+    rows = [{"season": s, "date": "2024-04-01"} for s in (1, 1, 2)]
+    card = {"date": "2024-04-01", "episode_count": 2}
+    assert matching.suggest_download_season(card, rows, today)["season"] == 1
+    assert matching.suggest_download_season({}, rows, date(2023, 1, 1)) is None
+    rows = [{"season": 1, "date": ""}, {"season": 2, "date": "invalid"}]
+    assert matching.suggest_download_season({}, rows, today) == {
+        "season": 1, "reason": "undated"
+    }
 
 
 def test_tvdb_auth_paging_real_schema(monkeypatch):
