@@ -356,6 +356,8 @@ class ArchiveSeason(Shape):
 class ArchiveOptions(Shape):
     token: str
     items: list[ArchiveSeason]
+    unassigned: list[ScopeCandidate]
+    occupied: list[str]
 
 
 class CollectionReport(Shape):

@@ -416,7 +416,7 @@
       },
       "ArchiveExpansion": {
         "additionalProperties": true,
-        "description": "复用片单的下载任务，追加完整季度或保留原范围。",
+        "description": "复用片单的下载任务，按集或整季追加，也可保留原范围。",
         "properties": {
           "dismiss": {
             "default": false,
@@ -436,6 +436,21 @@
               }
             ],
             "title": "Mappings"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "待核对文件 ID 对应的目标集号、extra（附属视频）或 ignore（忽略）",
+            "title": "Review"
           },
           "seasons": {
             "anyOf": [
@@ -476,14 +491,30 @@
             "title": "Items",
             "type": "array"
           },
+          "occupied": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Occupied",
+            "type": "array"
+          },
           "token": {
             "title": "Token",
             "type": "string"
+          },
+          "unassigned": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeCandidate"
+            },
+            "title": "Unassigned",
+            "type": "array"
           }
         },
         "required": [
           "token",
-          "items"
+          "items",
+          "unassigned",
+          "occupied"
         ],
         "title": "ArchiveOptions",
         "type": "object"

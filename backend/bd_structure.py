@@ -132,16 +132,30 @@ def _episode_title(tail):
     return _title_word.sub("", body) + tail[len(body) :]
 
 
+_shorts_dir = re.compile(
+    r"迷你[动動][画畫]|小[剧劇][场場]|ミニアニメ|ミニ劇場|"
+    r"(?:mini|short)[ ._-]*anime|OVA|OAD|特[别別]篇",
+    re.I,
+)
+
+
+def in_shorts_directory(label):
+    path = PurePosixPath(unicodedata.normalize("NFKC", str(label)).replace("\\", "/"))
+    return any(_shorts_dir.fullmatch(p.strip("[]()【】 ")) for p in path.parts[:-1])
+
+
 def in_specials_directory(label):
     """Only a dedicated directory counts, not a release title advertising 'TV + SP'."""
     path = PurePosixPath(unicodedata.normalize("NFKC", str(label)).replace("\\", "/"))
-    return any(
+    return in_shorts_directory(label) or any(
         part.strip("[]()【】 ").casefold() in {"sp", "sps", "special", "specials"}
         for part in path.parts[:-1]
     )
 
 
 def bonus_material(label, season, work=None):
+    if season != 0 and in_shorts_directory(label):
+        return True
     names = titles_of(work)
     primary = tuple(
         (work or {}).get(k)

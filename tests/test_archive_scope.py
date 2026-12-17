@@ -11,10 +11,140 @@ from test_pack_review import pack
 from backend import archive_scope, selection
 from backend.app import create_app
 from backend.media import apply_plan, build_plan
-from backend.media.core import season_continuations, source_keys
+from backend.media.core import season_continuations, source_keys, special_by_title
 from backend.media.retirement import _transfer_ready
 from backend.transfers import season_pack, service
 from backend.transfers.store import db
+
+
+@pytest.mark.parametrize("directory", ["迷你动画", "小劇場", "小剧场", "ミニアニメ", "Short Anime", "SP"])
+def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers(directory):
+    c = {**order(4, range(1, 20)), "decisions": {}}
+    c["work"] = {"kind": "tv", "title": "Re：从零开始的异世界生活"}
+    release = "[DBD-Raws][Re：从零开始的异世界生活 第四季][01-19TV全集+SP]"
+    root = f"{release}/{directory}"
+    paths = [
+        f"{root}/[DBD-Raws][Re Zero Kara Hajimeru Break Time {title}][01][1080P].mkv"
+        for title in ("Cheers for Me", "Golden Lion & The Sword Saint")
+    ]
+    files = [f"{release}/S04E01.mkv", *paths, f"{root}/NCOP.mkv", f"{root}/PV01.mkv"]
+    batch = {"pack_manifests": {("tid", release): files}}
+    found = archive_scope.discover(c, batch)
+    assert [(f["relative"], f["season"], f["keys"]) for f in found] == [
+        (path, 0, []) for path in paths
+    ]
+    assert source_keys(files[0], c)[0] == ["S04E01"]
+    assert not source_keys(paths[0], c)[0]
+    special = {"key": "S00E84", "season": 0, "episode": 84, "title": "Cheers for Me"}
+    assert special_by_title(paths[0], [special], c["work"]) == ["S00E84"]
+    assert not special_by_title(paths[0], [special, {**special, "episode": 85}], c["work"])
+    c["targets"].append(special)
+    c["decisions"]["mappings"] = {found[0]["asset_id"]: ["S00E84"]}
+    assert archive_scope.discover(c, batch) == found[1:]
+
+
+def test_partial_special_review_reuses_pack_and_keeps_sidecars(tmp_path, monkeypatch):
+    from backend.transfers import demo
+
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        library = api.app.state.library
+        cid = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()["id"]
+        url = f"/api/collections/{cid}"
+        task = api.post(url + "/transfers", json={
+            "magnet": "magnet:?xt=urn:btih:" + "d" * 40 + "&dn=Show+Complete",
+            "demo_recipe": "full:1",
+        }).json()
+        original = demo.materialize
+
+        def mixed(root, row, col):
+            files = original(root, row, col)
+            folder = Path(files[0]["path"]).parent
+            for name in ("Alpha", "Beta", "Gamma"):
+                path = folder / "Show S01" / "迷你动画" / f"Break Time {name} [01].mkv"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                for p, data in ((path, MOVIE.read_bytes()), (path.with_suffix(".chs.srt"), SRT)):
+                    if not p.exists():
+                        p.write_bytes(data)
+                    files.append({
+                        "relative": p.relative_to(folder).as_posix(), "path": str(p),
+                        "transfer_id": row["id"], "release": row["title"], "size": len(data),
+                        "index": len(files),
+                    })
+            return files
+
+        monkeypatch.setattr(demo, "materialize", mixed)
+        assert library._work_once()
+        report = library.collection(cid)["report"]
+        assert report["progress"]["published"] == 12
+        assert len(report["scope_candidates"]) == 3
+        assert not _transfer_ready(library.collection(cid), task, report)
+        assert not any("Break Time" in i["relative"] for i in report["extras"])
+        url += "/archive-scope"
+        a, b, d = [f["asset_id"] for f in report["scope_candidates"]]
+        preview = api.get(url).json()
+        body = {"token": preview["token"]}
+        for invalid in ({a: "S01E01"}, {a: "S00E99"}, {a: "S00E02", b: "S00E02"}, {"fake": "extra"}):
+            assert api.post(url, json={**body, "review": invalid}).status_code == 422
+        request = {**body, "review": {a: "S00E02"}}
+        assert api.post(url, json=request).is_success
+        assert api.post(url, json=request).status_code == 409
+        assert library._work_once()
+        c = library.collection(cid)
+        assert [t["key"] for t in c["targets"]] == ["S00E02", *KEYS]
+        report = c["report"]
+        assert report["progress"]["published"] == 13, report["issues"]
+        assert not _transfer_ready(c, task, report)
+        assert [f["asset_id"] for f in report["scope_candidates"]] == [b, d]
+        assert Path(report["rows"][0]["destination"]).parent.name == "S00"
+        preview = api.get(url).json()
+        assert [t["key"] for g in preview["items"] if g["season"] == 0 for t in g["targets"]] == ["S00E01"]
+        assert api.post(url, json={
+            "token": preview["token"], "review": {b: "extra", d: "ignore"},
+        }).is_success
+        assert library._work_once()
+        report = library.collection(cid)["report"]
+        assert report["complete"], report["issues"]
+        assert report["progress"]["total"] == 13
+        assert not report.get("scope_candidates")
+        assert any("Beta" in x["relative"] and x.get("published") for x in report["extras"])
+        assert not any("Gamma" in x["relative"] for x in report["extras"])
+
+
+def test_old_unassigned_conflict_can_be_reviewed_without_scope_hint(tmp_path, monkeypatch):
+    from backend.transfers import demo
+
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        library = api.app.state.library
+        cid = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()["id"]
+        url = f"/api/collections/{cid}"
+        api.post(url + "/transfers", json={
+            "magnet": "magnet:?xt=urn:btih:" + "f" * 40 + "&dn=Show+Complete",
+            "demo_recipe": "full:1",
+        }).raise_for_status()
+        original = demo.materialize
+
+        def conflict(root, row, col):
+            files = original(root, row, col)
+            for item in files:
+                if item["relative"] == "NCOP01.mkv":
+                    item["relative"] = "[Group][Unknown Short][01].mkv"
+            return files
+
+        monkeypatch.setattr(demo, "materialize", conflict)
+        assert library._work_once()
+        report = library.collection(cid)["report"]
+        assert not report.get("scope_candidates")
+        issue = next(i for i in report["issues"] if i["code"] == "MAPPING_CONFLICT")
+        preview = api.get(url + "/archive-scope").json()
+        assert [v["asset_id"] for v in preview["unassigned"]] == [issue["asset_id"]]
+        api.post(url + "/archive-scope", json={
+            "token": preview["token"], "review": {issue["asset_id"]: "S00E01"},
+        }).raise_for_status()
+        assert library._work_once()
+        c = library.collection(cid)
+        assert c["progress"]["total"] == 13
+        assert c["report"]["rows"][0]["key"] == "S00E01"
+        assert c["report"]["rows"][0]["downloaded"]
 
 
 def test_regular_and_named_special_use_independent_evidence():

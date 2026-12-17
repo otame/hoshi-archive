@@ -45,6 +45,17 @@ def association(label, videos, collection, *, release="", continuations=None):
     """
     continuations = continuations or {}
     rel = PurePosixPath(label.replace("\\", "/"))
+    # A confirmed S00 mapping or extra can sit under a regular season's folder.
+    # A same-directory sidecar follows that exact video, never its local number.
+    neighbors = {
+        (path, key) for path, key, name in videos
+        if (key is None or key.startswith("S00"))
+        and (video := PurePosixPath(name.replace("\\", "/"))).parent == rel.parent
+        and same_video_name(rel.name, video)
+    }
+    if neighbors:
+        paths = {path for path, _ in neighbors}
+        return next(iter(paths)) if len(paths) == 1 else None
     season_hints = [hints for part in rel.parts if (hints := seasons_in(part))]
     seasons = set.intersection(*season_hints) if season_hints else set()
     if season_hints and not seasons:
