@@ -451,8 +451,6 @@ html:root:root:root .search-bar {
 }
 
 /* 角标：收成一枚小印章 */
-.wall-posters .plex-check,
-.wall-posters .library-check,
 .result-cover .library-check,
 .wall-posters .archive-badge {
   height: 22px;
@@ -462,8 +460,6 @@ html:root:root:root .search-bar {
   border-width: 0.5px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
-.wall-posters .plex-check-unknown,
-.wall-posters .library-check-unknown,
 .result-cover .library-check-unknown {
   width: 22px;
   padding: 0;

@@ -597,12 +597,22 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
     page.locator(".poster", { hasText: "混合片源片" }).locator(".plex-check"),
   ).toHaveText("BD/WEB");
 
-  // 极少数未区分片源条目仅显示极简对勾图标，不出现「已入库」「未知」文字
-  const unkCheck = page
-    .locator(".poster", { hasText: "未知片源已入库片" })
-    .locator(".library-check");
-  await expect(unkCheck).toHaveText("");
-  await expect(unkCheck).toHaveAttribute("title", /已入库 · 待确认片源/);
+  // 片源胶囊在海报右上角、不带对勾；同一角上的片单状态排在它下面。
+  const webPill = webCard.locator(".library-check");
+  await expect(webPill).toHaveClass(/source-pill-web/);
+  await expect(webPill.locator(".icon, svg")).toHaveCount(0);
+  const art = (await webCard.locator(".posterart").boundingBox())!;
+  const pill = (await webPill.boundingBox())!;
+  const status = (await webCard.locator(".archive-badge").boundingBox())!;
+  expect(art.x + art.width - (pill.x + pill.width)).toBeLessThan(12);
+  expect(pill.y - art.y).toBeLessThan(12);
+  expect(status.y).toBeGreaterThanOrEqual(pill.y + pill.height);
+  expect(Math.abs(status.x + status.width - (pill.x + pill.width))).toBeLessThan(1);
+
+  // 片源没认出来的不贴胶囊，入库这件事只告诉读屏。
+  const unknown = page.locator(".poster", { hasText: "未知片源已入库片" });
+  await expect(unknown.locator(".library-check")).toHaveCount(0);
+  await expect(unknown.locator(".sr-only")).toHaveText(/本地片库：已入库 · 待确认片源/);
 
   await expect(
     page.locator(".poster", { hasText: "未入库新番" }).locator(".plex-check, .library-check"),

@@ -89,23 +89,31 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   await expect(loading).toContainText("2026 · 12 集");
   await expect(loading.locator(".ready-badge")).toHaveCount(0);
 
-  // 已就绪的不贴状态，片名后面跟一个 Plex 配色的就绪标记，另外只说片源和看到哪了。
+  // 已就绪的不贴状态，片名后面也不再跟就绪标记，海报上只说片源和看到哪了；「Plex 就绪」只念给读屏。
   const ready = page.getByRole("region", { name: "已就绪" });
   await expect(ready.getByRole("link")).toHaveCount(2);
   const seen = ready.getByRole("link", { name: /^看完的整季/ });
   await expect(seen.locator(".lib-flag")).toHaveCount(0);
-  await expect(seen.locator(".lib-name .ready-badge.is-plex")).toBeVisible();
+  await expect(seen.locator(".ready-badge")).toHaveCount(0);
   await expect(seen).toHaveAccessibleName(/Plex 就绪/);
   await expect(seen).not.toContainText("就绪");
-  // 片名再长，标记也不会被省略号吃掉：它紧跟在片名那一行后面。
-  const badge = (await seen.locator(".ready-badge").boundingBox())!;
-  const name = (await seen.locator(".lib-title").boundingBox())!;
-  expect(badge.x).toBeGreaterThanOrEqual(name.x + name.width);
-  expect(badge.x - (name.x + name.width)).toBeLessThan(8);
-  expect(Math.abs(badge.y + badge.height / 2 - (name.y + name.height / 2))).toBeLessThan(4);
   await expect(seen.locator(".lib-tier")).toHaveText("BD");
-  await expect(seen.locator(".lib-watch")).toHaveText("已看完");
-  await expect(ready.getByRole("link", { name: /看到一半的整季/ })).toContainText("已看 5 集");
+  // 和首页同一枚片源胶囊，放在海报右上角，不带对勾。
+  await expect(seen.locator(".lib-tier")).toHaveClass(/source-pill source-pill-bd/);
+  await expect(seen.locator(".lib-tier svg")).toHaveCount(0);
+  const art = (await seen.locator(".lib-art").boundingBox())!;
+  const tier = (await seen.locator(".lib-tier").boundingBox())!;
+  expect(art.x + art.width - (tier.x + tier.width)).toBeLessThan(12);
+  expect(tier.y - art.y).toBeLessThan(12);
+  // 看到哪了和首页一样，是海报右下角的一枚小标。
+  const watched = seen.locator(".lib-watch");
+  await expect(watched).toHaveText("已看完");
+  await expect(watched).toHaveClass(/watch-chip/);
+  const chip = (await watched.boundingBox())!;
+  expect(art.x + art.width - (chip.x + chip.width)).toBeLessThan(12);
+  expect(art.y + art.height - (chip.y + chip.height)).toBeLessThan(12);
+  const half = ready.getByRole("link", { name: /看到一半的整季/ });
+  await expect(half.locator(".lib-watch")).toHaveText("已看 5 集");
 
   // 筛选照常收窄；只剩一类时不再分栏。
   await page.getByRole("group", { name: "按观看进度筛选" }).getByRole("button", { name: /^在看/ }).click();
@@ -199,6 +207,10 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await expect(series.locator(".lib-facts")).toHaveText("2026 · 3 季 · 36 集");
   await expect(series.locator(".lib-tier")).toHaveText("BD/WEB");
   await expect(series.locator(".lib-watch")).toHaveText("已看 17 集");
+  // 底部压着状态条时，看到哪了挪到状态那行字上面，不叠在一起。
+  const flagBox = (await series.locator(".lib-flag > span").boundingBox())!;
+  const seriesChip = (await series.locator(".lib-watch").boundingBox())!;
+  expect(seriesChip.y + seriesChip.height).toBeLessThanOrEqual(flagBox.y);
   await expect(series.locator(".ready-badge")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
 
@@ -210,7 +222,7 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await expect(seen).toHaveAttribute("href", "#/collections/s1");
   await expect(seen.locator(".lib-facts")).toHaveText("2026 · 12 集");
   await expect(seen.locator(".lib-flag")).toHaveCount(0);
-  await expect(seen.locator(".ready-badge.is-plex")).toBeVisible();
+  await expect(seen.locator(".lib-watch")).toHaveText("已看完");
   await watch.getByRole("button", { name: /^全部/ }).click();
 
   // 多选：点一张海报，这部作品里能清理的片单一起选上。
@@ -497,7 +509,7 @@ test("海报上的状态：下载完了不再画进度，就绪但有事要处�
   const ready = page.getByRole("region", { name: "已就绪" });
   await expect(ready.getByRole("link")).toHaveCount(1);
   const fault = ready.getByRole("link", { name: /就绪但清理失败/ });
-  await expect(fault.locator(".ready-badge.is-plex")).toBeVisible();
+  await expect(fault.locator(".ready-badge")).toHaveCount(0);
   await expect(fault.locator(".lib-flag.is-warn")).toHaveText("待处理");
 
   await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();

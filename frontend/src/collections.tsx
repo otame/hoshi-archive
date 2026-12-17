@@ -41,6 +41,7 @@ import type {
   SourceCleanupRun,
   UpgradeToggle,
 } from "./api/types";
+import "./poster-badges.css";
 import "./collections.css";
 
 const stages = [
@@ -880,25 +881,34 @@ function tierOf(members: CollectionBase[]): SourceTier | null {
 }
 
 // 几季合在一起看到哪了：都看完、都没看照直说，否则说一共看了多少集。
-function watchOf(members: CollectionBase[]): { text: string; state: string } | null {
+// text 给读屏念，可以带下一集；chip 是海报右下角那枚小标，和首页一样只说「已看完」「已看 N 集」，
+// 一集都没看完的不贴。
+function watchOf(
+  members: CollectionBase[],
+): { text: string; state: string; chip: string } | null {
   const movie = members[0].work.kind === "movie";
+  const chipOf = (state: string, watched: number) =>
+    state === "watched" ? "已看完" : watched > 0 && !movie ? `已看 ${watched} 集` : "";
   if (members.length === 1) {
     const r = members[0].readiness;
     const text = watchText(r, movie);
-    return text ? { text, state: r?.watch?.state || "" } : null;
+    const state = r?.watch?.state || "";
+    return text ? { text, state, chip: chipOf(state, r?.watch?.watched || 0) } : null;
   }
   const seen = members.flatMap((c) => (c.readiness?.watch ? [c.readiness.watch] : []));
   if (!seen.length) return null;
   if (seen.length === members.length && seen.every((w) => w.state === "watched")) {
-    return { text: "已看完", state: "watched" };
+    return { text: "已看完", state: "watched", chip: "已看完" };
   }
-  if (seen.every((w) => w.state === "unwatched")) return { text: "还没看", state: "unwatched" };
+  if (seen.every((w) => w.state === "unwatched")) {
+    return { text: "还没看", state: "unwatched", chip: "" };
+  }
   const watched = seen.reduce((sum, w) => sum + (w.watched || 0), 0);
-  return { text: `已看 ${watched} 集`, state: "watching" };
+  return { text: `已看 ${watched} 集`, state: "watching", chip: chipOf("watching", watched) };
 }
 
-// 海报墙上的一张：一部作品。海报、片名、年份和季数集数、看到哪了。每一季都就绪的在片名后面
-// 跟一个就绪标记；还有没就绪的，在海报底部说明是哪一季卡在哪一步，正在下载的再画一条进度。
+// 海报墙上的一张：一部作品。海报、片名、年份和季数集数，右上角片源、右下角看到哪了。
+// 还有没就绪的，在海报底部说明是哪一季卡在哪一步，正在下载的再画一条进度。
 const PosterCard = React.memo(function PosterCard({
   group,
   selecting,
@@ -948,7 +958,9 @@ const PosterCard = React.memo(function PosterCard({
     <>
       <span className="lib-art">
         <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
-        {tier && tierMarks[tier] && <span className="lib-tier">{tierMarks[tier]}</span>}
+        {tier && tierMarks[tier] && (
+          <span className={"source-pill source-pill-" + tier + " lib-tier"}>{tierMarks[tier]}</span>
+        )}
         {flag && (
           <span className={"lib-flag is-" + (settled ? "warn" : statusTone(c))}>
             <span>{flag}</span>
@@ -960,18 +972,12 @@ const PosterCard = React.memo(function PosterCard({
             <i style={{ width: percent + "%" }} />
           </span>
         )}
+        {watch?.chip && <span className="watch-chip lib-watch">{watch.chip}</span>}
       </span>
       <strong className="lib-name">
         <span className="lib-title">{work.title}</span>
-        {/* 整张卡片的说明里已经写了「Plex 就绪」，这里不再单独朗读。 */}
-        {settled && <ReadyBadge plex={viaPlex(c)} quiet />}
       </strong>
       <small className="lib-facts">{facts}</small>
-      {watch && (
-        <small className={"lib-watch" + (watch.state ? " is-" + watch.state : "")}>
-          {watch.text}
-        </small>
-      )}
     </>
   );
   const state = settled ? settledLabel(c) : [season, status].filter(Boolean).join(" ");

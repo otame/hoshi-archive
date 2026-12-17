@@ -1155,7 +1155,7 @@ html[data-theme="dark"] .selection-bar {
   transform: translateY(-3px);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
 }
-/* 片名最多两行；就绪标记不参与省略，始终贴在第一行后面。 */
+/* 片名最多两行。 */
 .lib-name {
   display: flex;
   align-items: flex-start;
@@ -1172,11 +1172,7 @@ html[data-theme="dark"] .selection-bar {
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-.lib-name .ready-badge {
-  margin-top: 0.12em;
-}
-.lib-facts,
-.lib-watch {
+.lib-facts {
   overflow: hidden;
   margin-top: 2px;
   font-size: 12.5px;
@@ -1184,20 +1180,23 @@ html[data-theme="dark"] .selection-bar {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lib-watch.is-watched {
-  color: var(--ok);
+/* 看到哪了：和首页一样放在海报右下角，样子在 poster-badges.css。
+   底部压着未就绪的状态条时，挪到那行字上面的渐暗里。 */
+.lib-watch {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
 }
-/* 片源：海报右上角一枚小标，不抢海报本身。 */
+.lib-flag ~ .lib-watch {
+  bottom: 34px;
+}
+/* 片源胶囊的样子在 poster-badges.css，和首页同一枚；这里只管放在右上角。 */
 .lib-tier {
   position: absolute;
-  top: 7px;
-  right: 7px;
-  padding: 1px 6px;
-  font: 600 10.5px/1.5 var(--font-num);
-  letter-spacing: 0.04em;
-  color: #fff;
-  background: rgba(12, 16, 26, 0.62);
-  border-radius: 5px;
+  top: 8px;
+  right: 8px;
+  max-width: calc(100% - 16px);
 }
 /* 未就绪的：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步。 */
 .lib-flag {
