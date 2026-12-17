@@ -127,6 +127,10 @@ def test_simulated_release_packs_cover_the_chosen_season(monkeypatch):
     later, _ = demo.search(order, "nyaa", "kill la kill", 1)
     assert ["[23-24]" in row["title"] for row in later] == [True, False]
     assert demo.search(order, "nyaa", "星轨档案", 0) == ([], False)
+    # 合并的搜索词（"A"|"B"、A|B BDRip）按其中任一个名字匹配。
+    assert demo.search(order, "nyaa", '("星轨档案"|"kill la kill") BDRip', 0)[0] == first
+    assert demo.search(order, "dmhy", "星轨档案|斩服少女 BDRip", 0)[0]
+    assert demo.search(order, "nyaa", '"星轨档案"|"无名"', 0) == ([], False)
     # The fictional records keep the dozen their scenarios are written around.
     monkeypatch.setattr(fixtures, "PACK", "fixtures")
     assert "[01-12]" in demo.search(order, "nyaa", "斩服少女", 0)[0][0]["title"]

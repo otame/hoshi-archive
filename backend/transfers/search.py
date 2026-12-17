@@ -9,17 +9,31 @@ from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
 from . import demo, season_pack, web
-from .sources import SOURCES, merge_items, mikan_items, query_source
+from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
 from .torrents import TransferError
 
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="bd-search")
 
+TERM_LIMIT = 195
+# dmhy 的关键词超过 60 个字符就回 HTTP 400（2026-12-17 实测，61 个字符即报错）。
+DMHY_LIMIT = 60
+# 罗马字和英文片名里不算数的小词：核心词不能以它们结尾，也不计入字母数。
+_PARTICLES = frozenset(
+    "a an and e ga he in mo na ni no o of on the to wa wo ya".split()
+)
+# 核心词至少要有这么多字母（不算小词）。「Boku no」「Isekai」这种开头太常见，
+# 加上 BDRip 也会搜出一堆别的番。
+_CORE_LETTERS = 7
+# dmhy 的「|」只连它两边各一个词，所以能并进同一个搜索词的名字里不能有空格；
+# 引号和括号在 dmhy 上时灵时不灵（会回 400 或空结果），也不用。
+_DMHY_WORD = re.compile(r'[^\s|"()]+')
+
 
 def unique_terms(values, limit=4):
     terms = {}
     for value in values:
-        if isinstance(value, str) and (term := " ".join(value.split())[:195]):
+        if isinstance(value, str) and (term := " ".join(value.split())[:TERM_LIMIT]):
             terms.setdefault(term.casefold(), term)
     return list(terms.values())[:limit]
 
@@ -31,6 +45,117 @@ def latin_title(title):
     return len(letters) >= 2 and all(
         "LATIN" in unicodedata.name(c, "") for c in letters
     )
+
+
+def _script(title, *names):
+    return any(
+        any(name in unicodedata.name(c, "") for name in names) for c in title
+    )
+
+
+def _chinese(title):
+    """有汉字、没有假名和谚文：多半是中文译名（全汉字的日文原名也算，无妨）。"""
+    return (
+        isinstance(title, str)
+        and _script(title, "CJK UNIFIED")
+        and not _script(title, "HIRAGANA", "KATAKANA", "HANGUL")
+    )
+
+
+def _words(title):
+    """不分大小写的词，连同每个词在原名里结束的位置。"""
+    return [(m.group().casefold(), m.end()) for m in re.finditer(r"[^\W_]+", title)]
+
+
+def _contains(words, part):
+    n = len(part)
+    return any(words[i : i + n] == part for i in range(len(words) - n + 1))
+
+
+def _distinct(names):
+    """去掉被别的名字包含的写法：搜「Frieren」已经能搜到所有含「Sousou no Frieren」的标题。"""
+    rows = []
+    for name in names:
+        words = [w for w, _ in _words(name)]
+        if words and all(words != w for _, w in rows):
+            rows.append((name, words))
+    kept = []
+    for name, words in sorted(rows, key=lambda row: len(row[1])):
+        if not any(_contains(words, other) for _, other in kept):
+            kept.append((name, words))
+    return [name for name, words in rows if (name, words) in kept]
+
+
+def title_cores(titles, *, partial):
+    """同一片名几种写法共有的开头，比如「Dosanko Gal wa Namaramenkoi」
+    「Dosanko Gyaru wa Namara Menkoi」等几种写法都以「Dosanko」开头。
+    发行组不管照哪种写法起名，用它都搜得到。
+
+    ``partial``：Nyaa 按词的开头匹配，「Namara」也搜得到「Namaramenkoi」。
+    分歧处最短的那个词若是其他写法同一位置的词的开头，就把它也算进核心词。
+    dmhy 只认整词，所以不这样算。
+    """
+    groups = {}
+    for title in titles:
+        words = _words(title)
+        if words:
+            key = tuple(w for w, _ in words)
+            groups.setdefault(key[0], {}).setdefault(key, (title, words))
+    cores = []
+    for spellings in groups.values():
+        rows = list(spellings.values())
+        if len(rows) < 2:
+            continue
+        k = 0
+        while all(len(w) > k for _, w in rows) and len({w[k][0] for _, w in rows}) == 1:
+            k += 1
+        title, words = rows[0]
+        if partial and all(len(w) > k for _, w in rows):
+            shortest = min(rows, key=lambda row: len(row[1][k][0]))
+            if all(w[k][0].startswith(shortest[1][k][0]) for _, w in rows):
+                (title, words), k = shortest, k + 1
+        while k and words[k - 1][0] in _PARTICLES:
+            k -= 1
+        letters = sum(len(w) for w, _ in words[:k] if w not in _PARTICLES)
+        if letters >= _CORE_LETTERS:
+            cores.append(title[: words[k - 1][1]].strip())
+    return cores
+
+
+def nyaa_plain(term):
+    """Nyaa 把词前面的「-」当成排除：「Re:ZERO -Starting Life」会排除所有含 Starting 的结果。"""
+    return " ".join(re.sub(r"(?<!\S)-+", "", term).split())
+
+
+def nyaa_any(names, suffix=""):
+    """几种写法合成一个搜索词：「"A"|"B"」。每个写法都要加引号，
+    带引号和不带引号的写法混在一组里时，Nyaa 的结果会少一大截。"""
+    names = _distinct(names)
+    quoted = []
+    for name in names:
+        alt = '"' + " ".join(name.replace('"', " ").split()) + '"'
+        body = "|".join([*quoted, alt])
+        if len(f"({body}){suffix}" if suffix else body) > TERM_LIMIT:
+            break
+        quoted.append(alt)
+    if len(quoted) < 2:
+        return nyaa_plain(names[0]) + suffix if names else None
+    body = "|".join(quoted)
+    return f"({body}){suffix}" if suffix else body
+
+
+def dmhy_words(names, suffix=""):
+    """dmhy 上能并成「A|B 后缀」的名字：没有空格，合起来不超过 60 个字符。"""
+    alts = []
+    for name in names:
+        alt = dmhy_keyword(name) if isinstance(name, str) else ""
+        if (
+            _DMHY_WORD.fullmatch(alt)
+            and alt.casefold() not in {a.casefold() for a in alts}
+            and len("|".join([*alts, alt]) + suffix) <= DMHY_LIMIT
+        ):
+            alts.append(alt)
+    return alts
 
 
 _CJK_ORDINALS = "零一二三四五六七八九十"
@@ -47,38 +172,63 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
     不然只写「S2」「第二季」的续作包排不进前几页。"""
     if query and query.strip():
         return [query.strip()]
-    names = [work["title"], work.get("original_title"), *work.get("aliases", [])]
+    original = work.get("original_title")
+    names = [work["title"], original, *work.get("aliases", [])]
+    titles = unique_terms(
+        filter(
+            latin_title,
+            [work.get("english_title"), *work.get("romanized_titles", []), *names],
+        ),
+        limit=None,
+    )
+    # 日文原名：不少字幕组发到 Nyaa 的标题里带着它，只搜原名往往正好是那几个包。
+    native = original if isinstance(original, str) and not latin_title(original) else None
     if source == "nyaa":
-        titles = unique_terms(
-            filter(
-                latin_title,
-                [
-                    work.get("english_title"),
-                    *work.get("romanized_titles", []),
-                    *names,
-                ],
-            )
-        )
         if not titles:
-            return []
+            return unique_terms([native and nyaa_plain(native)])
         primary = titles[0]
         short = re.split(r"[:：]", primary, maxsplit=1)[0].strip()
-        base = short if len(short) >= 4 else primary
+        base = nyaa_plain(short if len(short) >= 4 else primary)
         focused = [f"{base} S{season:02d}"] if season is not None else []
         # Nyaa 把「S2」和「S02」当成两个词，各有一批发布组在用：一次都搜。
         focused += [
             f"{base} (S{n}|S{n:02d})" if n < 10 else f"{base} S{n}" for n in later
         ]
+        cores = title_cores(titles, partial=True)
+        suffix = " WebRip" if target == "web" else " BDRip"
         return unique_terms(
-            [*focused, base + (" WebRip" if target == "web" else " BDRip"), base, *titles], 5 + len(later)
+            [
+                *focused,
+                nyaa_any([base, *cores], suffix),
+                nyaa_any([base, *titles]),
+                native and nyaa_plain(native),
+            ],
+            4 + len(later),
         )
     if source == "dmhy":
-        focused = [f"{work['title']} S{season:02d}"] if season is not None else []
-        focused += [
-            f"{work['title']} 第{_CJK_ORDINALS[n]}季" for n in later if n <= 10
-        ]
+        title = work["title"]
+        focused = [f"{title} S{season:02d}"] if season is not None else []
+        focused += [f"{title} 第{_CJK_ORDINALS[n]}季" for n in later if n <= 10]
+        suffix = " 合集" if target == "web" else " BDRip"
+        # 字幕组的中文译名常常各不相同（「北海道辣妹贼拉可爱」「北海道辣妹金古锥」），
+        # 标题里一般还跟着罗马字名，所以把罗马字的核心词也并进去。
+        cores = title_cores(titles, partial=False)
+        merged = [title, *cores, *filter(_chinese, work.get("aliases", []))]
+        bd = dmhy_words(merged, suffix)
+        plain = dmhy_words([*merged, native])
+        if dmhy_keyword(title) not in bd:
+            # 片名本身有空格或太长，没法和别的名字并在一起：照旧单独搜片名。
+            bd, plain = [], []
+        # 并不进去的核心词（有空格，或超了长度）单独搜。
+        alone = [f"{c}{suffix}" for c in cores if dmhy_keyword(c) not in bd]
         return unique_terms(
-            [*focused, work["title"] + (" 合集" if target == "web" else " BDRip"), *names], 3 + len(later)
+            [
+                *focused,
+                "|".join(bd) + suffix if bd else title + suffix,
+                *alone,
+                "|".join(plain) if plain else title,
+            ],
+            3 + len(later) + len(alone),
         )
     focused = [f"{work['title']} S{season:02d}"] if season is not None else []
     focused += [f"{work['title']} S{n:02d}" for n in later]
