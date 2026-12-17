@@ -1615,6 +1615,9 @@ function TrackingTab({
                   setPollMsg(
                     `本次检查完成：新提交 ${res.submitted || 0} 集` +
                       (res.submitted_v2 ? `，v2 洗集 ${res.submitted_v2} 集` : "") +
+                      (res.submitted_primary
+                        ? `，换成主字幕组 ${res.submitted_primary} 集`
+                        : "") +
                       `，跳过 ${res.skipped || 0} 条`,
                   );
                   window.dispatchEvent(new Event("hoshi:tracking-changed"));

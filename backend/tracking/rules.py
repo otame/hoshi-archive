@@ -1,12 +1,13 @@
 """Pure, side-effect-free RSS evaluation, per-round deduplication, and live preview rule engine."""
 
+import hashlib
 import re
 import unicodedata
 
 from ..bd_structure import bonus_material, episode_evidence, has_recap_marker
 from ..media.core import episode_key
 from ..media.ledger import classify_release_source, tier_rank
-from ..release_groups import credited_groups, preferred_name
+from ..release_groups import credited_groups, preferred_name, same_group
 from ..settings import validate_safe_regex
 
 _BATCH_RANGE = re.compile(
@@ -28,6 +29,25 @@ _FIN_MARKER = re.compile(
     r"[\[【][^\]】]{0,16}(?:\s|^|\d)(?:fin|end|完)\s*[\]】]|(?<![a-z0-9])(?:fin|end)(?![a-z0-9])",
     re.IGNORECASE,
 )
+
+# 真的交给下载器的判定。submit_primary：主字幕组的版本来替换已入库的其他字幕组版本。
+SUBMIT_VERDICTS = ("submit", "submit_v2", "submit_primary")
+SUBMIT_VERDICTS_SQL = "(" + ",".join(f"'{v}'" for v in SUBMIT_VERDICTS) + ")"
+
+# 其他字幕组的下载交给下载器这么久还没下完就算卡住：主字幕组发布了就不再等它。
+STUCK_SECONDS = 3600
+
+
+def feed_key(feed: dict) -> str:
+    """一个订阅源的身份，记在它下过的条目上：之后换了主字幕组，凭它认出哪些集不是
+    现在的主字幕组下的。地址只记摘要，不把密钥写进记录。"""
+    ftype = str(feed.get("type") or "")
+    if ftype == "mikan" and feed.get("bangumi_id"):
+        return f"mikan:{feed['bangumi_id']}:{feed.get('subgroup_id') or ''}"
+    if feed.get("keyword"):
+        return f"{ftype}:{feed['keyword']}"
+    url = str(feed.get("url") or "")
+    return f"{ftype}:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
 
 
 def is_batch_title(title: str) -> bool:
@@ -88,12 +108,18 @@ def evaluate_item(
     global_exclude: str = "",
     allow_global_v2: bool = False,
 ) -> dict:
-    """Pure decision function for one RSS item against subscription rules and library state."""
+    """Pure decision function for one RSS item against subscription rules and library state.
+
+    ``item["backup"]`` marks an item from a backup subgroup's feed: it is downloaded only
+    while the primary subgroup has not released that episode, and a later primary release
+    replaces it. ``installed_versions`` / ``in_flight`` entries carry ``backup`` the same way.
+    """
     title = str(item.get("title") or "").strip()
     rules = sub.get("rules") or {}
     item_group = _primary_group(item)
     item_groups = list(item.get("groups") or ([item_group] if item_group else []))
-    parsed = {
+    item_backup = bool(item.get("backup"))
+    parsed: dict = {
         "season": None,
         "raw_episode": None,
         "mapped_episode": None,
@@ -102,6 +128,10 @@ def evaluate_item(
         "group": item_group,
         "is_fin": is_fin_title(title),
     }
+    if item_backup:
+        parsed["backup"] = True
+    if item.get("feed_key"):
+        parsed["feed_key"] = item["feed_key"]
 
     def result(verdict: str, reason: str) -> dict:
         return {"verdict": verdict, "reason": reason, "parsed": parsed}
@@ -135,8 +165,9 @@ def evaluate_item(
     ):
         return result("skipped_regex", f"分辨率不符（要求 {want_res}）")
 
+    # 「限定字幕组」只管主订阅源；备用字幕组的源本来就是另一个组。
     want_group = str(rules.get("release_group") or "").strip()
-    if want_group:
+    if want_group and not item_backup:
         wanted_norm = preferred_name(want_group)
         norm_groups = {preferred_name(g) for g in item_groups if g}
         if wanted_norm not in norm_groups and want_group.casefold() not in title.casefold():
@@ -210,17 +241,35 @@ def evaluate_item(
         inst_group = str(installed.get("release_group") or "").strip()
         if tier_rank(inst_tier) >= tier_rank("bdrip"):
             return result("skipped_already_bd", f"{target_key} 已入库 BD 版本，绝不降级")
-        if revision <= inst_rev:
-            return result(
-                "skipped_lower_rev",
-                f"{target_key} 已入库 v{inst_rev}，跳过同版或更低版本 v{revision}",
-            )
         same_group = bool(
             item_group
             and inst_group
             and preferred_name(item_group) == preferred_name(inst_group)
         )
+        # backup：已入库的不是现在的主字幕组下的（备用字幕组，或换下来的旧主字幕组）。
+        # 同一个组的发布不算换组，按修订版的规则走。
         if (
+            not item_backup
+            and installed.get("backup")
+            and inst_tier == "web"
+            and not _shares_group(item_group, inst_group)
+        ):
+            if flight and not flight.get("backup"):
+                return result(
+                    "skipped_in_flight", f"{target_key} 主字幕组的版本已在下载队列中"
+                )
+            verdict = "submit_primary"
+            reason = f"主字幕组发布了 {target_key}，替换已入库的其他字幕组版本"
+        elif item_backup and not same_group:
+            return result(
+                "skipped_backup", f"{target_key} 已入库，备用字幕组的发布不再下载"
+            )
+        elif revision <= inst_rev:
+            return result(
+                "skipped_lower_rev",
+                f"{target_key} 已入库 v{inst_rev}，跳过同版或更低版本 v{revision}",
+            )
+        elif (
             allow_global_v2
             and bool(sub.get("allow_v2_replace"))
             and inst_tier == "web"
@@ -243,10 +292,30 @@ def evaluate_item(
         flight_rev = max(1, int(flight.get("revision") or 1))
         if tier_rank(flight_tier) >= tier_rank("bdrip"):
             return result("skipped_already_bd", f"{target_key} 已有 BD 任务在途，跳过 WEB 追更")
-        return result(
-            "skipped_in_flight",
-            f"{target_key} v{flight_rev} 正在下载或待入库，跳过重复/在途候选（待入库后再评估修订）",
-        )
+        if (
+            not item_backup
+            and flight.get("backup")
+            and not _shares_group(item_group, str(flight.get("release_group") or ""))
+        ):
+            hours = STUCK_SECONDS // 3600
+            if not flight.get("stuck"):
+                # 正常在下的先下完入库再换；两个都下完再挑会留下一个清不掉的下载。
+                return result(
+                    "deferred_primary",
+                    f"{target_key} 其他字幕组的版本还在下载，入库后再换成主字幕组的版本"
+                    f"（超过 {hours} 小时没下完就直接下主字幕组的）",
+                )
+            # 卡住了：直接下主字幕组的，轮询收尾时删掉卡住的那个下载。
+            verdict = "submit"
+            reason = (
+                f"{target_key} 其他字幕组的下载超过 {hours} 小时没下完，"
+                "改下主字幕组的版本，卡住的下载会删掉"
+            )
+        else:
+            return result(
+                "skipped_in_flight",
+                f"{target_key} v{flight_rev} 正在下载或待入库，跳过重复/在途候选（待入库后再评估修订）",
+            )
 
     # 8. Infohash deduplication
     ih = str(item.get("infohash") or "").strip().lower()
@@ -254,6 +323,13 @@ def evaluate_item(
         return result("skipped_duplicate", "该种子哈希已在订阅记录中处理过")
 
     return result(verdict, reason)
+
+
+def _shares_group(a: str, b: str) -> bool:
+    """两个发布署名有同一个组；读不出组名时当作同组，不凭空换组。"""
+    if not a.strip() or not b.strip():
+        return True
+    return same_group(a, b)
 
 
 def _preferred_groups(sub: dict, installed: dict, in_flight: dict) -> set[str]:
@@ -305,7 +381,7 @@ def evaluate_batch(
     # Group winning candidates by target_key to prevent duplicate submissions in the same round.
     winners_by_key: dict[str, list[int]] = {}
     for idx, dec in enumerate(decisions):
-        if dec["verdict"] in ("submit", "submit_v2"):
+        if dec["verdict"] in SUBMIT_VERDICTS:
             tkey = dec["parsed"].get("target_key")
             if tkey:
                 winners_by_key.setdefault(tkey, []).append(idx)
@@ -320,16 +396,27 @@ def evaluate_batch(
         def _rank(idx: int):
             p = decisions[idx]["parsed"]
             grp = preferred_name(str(p.get("group") or ""))
+            primary = 0 if p.get("backup") else 1
             exact_match = 1 if (grp and grp in {inst_group, flight_group} - {""}) else 0  # noqa: B023 — _rank 只在本轮的 max() 里调用
             pref_match = 1 if (grp and grp in pref_groups) else 0
             rev = int(p.get("revision") or 1)
-            # Highest exact/preferred group match, then highest revision, then earliest index.
-            return (exact_match, pref_match, rev, -idx)
+            # The primary subgroup first, then exact/preferred group match, then highest
+            # revision, then earliest index (backup feeds come after the primary one).
+            return (primary, exact_match, pref_match, rev, -idx)
 
         best_idx = max(indices, key=_rank)
-        best_rev = int(decisions[best_idx]["parsed"].get("revision") or 1)
+        best = decisions[best_idx]["parsed"]
+        best_rev = int(best.get("revision") or 1)
         for idx in indices:
-            if idx != best_idx:
+            if idx == best_idx:
+                continue
+            if decisions[idx]["parsed"].get("backup") and not best.get("backup"):
+                decisions[idx] = {
+                    **decisions[idx],
+                    "verdict": "skipped_backup",
+                    "reason": f"主字幕组也发布了 {tkey}，不用备用字幕组的版本",
+                }
+            else:
                 decisions[idx] = {
                     **decisions[idx],
                     "verdict": "skipped_duplicate",
@@ -339,7 +426,7 @@ def evaluate_batch(
     # Final same-round infohash deduplication across distinct winners.
     round_hashes: set[str] = set()
     for idx, dec in enumerate(decisions):
-        if dec["verdict"] not in ("submit", "submit_v2"):
+        if dec["verdict"] not in SUBMIT_VERDICTS:
             continue
         ih = str(items[idx].get("infohash") or "").strip().lower()
         if ih:
@@ -355,8 +442,30 @@ def evaluate_batch(
     return decisions
 
 
-def preview_feed(
-    feed_spec: dict,
+def without_backup_copies(collected: list[tuple[dict, dict]]) -> list[tuple[dict, dict]]:
+    """同一条发布（合作发布）同时出现在主订阅源和备用字幕组的源里时，只留主订阅源那条。
+
+    ``collected`` 是 ``(订阅源, 条目)``，条目带 ``backup``。
+    """
+    primary = {item.get("guid") for _, item in collected if not item.get("backup")}
+    return [
+        (feed, item)
+        for feed, item in collected
+        if not (item.get("backup") and item.get("guid") in primary)
+    ]
+
+
+def _feed_label(feed_spec: dict) -> str:
+    return str(
+        feed_spec.get("subgroup_name")
+        or feed_spec.get("keyword")
+        or feed_spec.get("type")
+        or ""
+    )
+
+
+def preview_feeds(
+    feed_specs: list[dict],
     rules_draft: dict,
     collection: dict,
     config: dict,
@@ -367,20 +476,53 @@ def preview_feed(
     data_dir=None,
     resolver=None,
 ) -> dict:
-    """Fetch a feed and simulate rule decisions with zero database or transfer side effects."""
+    """Fetch the feeds (the primary one, then backups) and simulate rule decisions on all
+    of their items together, with zero database or transfer side effects.
+
+    A feed that cannot be read is listed in ``feed_errors``; when none can be read the
+    first error is raised.
+    """
+    from ..transfers.torrents import TransferError
     from .feeds import fetch_feed
 
-    fetched = fetch_feed(
-        feed_spec,
-        config,
-        mode=mode,
-        data_dir=data_dir,
-        work=collection.get("work"),
-        collection=collection,
-        resolver=resolver,
-    )
+    items: list[dict] = []
+    statuses: list[int] = []
+    feed_errors: list[dict] = []
+    first_error: Exception | None = None
+    for feed_spec in feed_specs:
+        try:
+            fetched = fetch_feed(
+                feed_spec,
+                config,
+                mode=mode,
+                data_dir=data_dir,
+                work=collection.get("work"),
+                collection=collection,
+                resolver=resolver,
+            )
+        except (TransferError, ValueError, OSError) as exc:
+            if first_error is None:
+                first_error = exc
+            feed_errors.append(
+                {
+                    "feed": _feed_label(feed_spec),
+                    "message": str(getattr(exc, "message", "") or exc),
+                }
+            )
+            continue
+        statuses.append(fetched["status"])
+        tags = {
+            "backup": bool(feed_spec.get("backup")),
+            "feed_key": feed_key(feed_spec),
+            "feed": _feed_label(feed_spec),
+        }
+        for item in fetched["items"]:
+            items.append({**item, **tags})
+    if first_error is not None and not statuses:
+        raise first_error
+    items = [item for _, item in without_backup_copies([({}, i) for i in items])]
     sub_draft = {
-        "feeds": [feed_spec],
+        "feeds": list(feed_specs),
         "rules": rules_draft.get("rules") or {},
         "episode_offset": int(rules_draft.get("episode_offset") or 0),
         "start_episode": int(rules_draft.get("start_episode") or 1),
@@ -389,7 +531,6 @@ def preview_feed(
     }
     global_exclude = str(config.get("rss_global_exclude") or "")
     allow_global_v2 = bool(config.get("rss_v2_enabled", False))
-    items = fetched["items"]
     decisions = evaluate_batch(
         items,
         sub_draft,
@@ -411,18 +552,21 @@ def preview_feed(
                 "size_bytes": item.get("size_bytes"),
                 "group": item.get("group") or "",
                 "infohash": ih,
+                "backup": item["backup"],
+                "feed": item["feed"],
                 **decision,
             }
         )
-    would_submit = sum(1 for r in evaluated if r["verdict"] == "submit")
-    would_submit_v2 = sum(1 for r in evaluated if r["verdict"] == "submit_v2")
+    counts = {v: sum(1 for r in evaluated if r["verdict"] == v) for v in SUBMIT_VERDICTS}
     return {
-        "feed_status": fetched["status"],
+        "feed_status": statuses[0] if statuses else 0,
         "items": evaluated,
+        "feed_errors": feed_errors,
         "summary": {
             "total": len(evaluated),
-            "would_submit": would_submit,
-            "would_submit_v2": would_submit_v2,
-            "skipped": len(evaluated) - would_submit - would_submit_v2,
+            "would_submit": counts["submit"],
+            "would_submit_v2": counts["submit_v2"],
+            "would_submit_primary": counts["submit_primary"],
+            "skipped": len(evaluated) - sum(counts.values()),
         },
     }

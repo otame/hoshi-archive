@@ -630,8 +630,10 @@ class Library(BackgroundService):
         return bool(row) and row["state"] == "active" and not row["cancelled"]
 
     def _with_subscription_meta(self, c):
+        from .tracking.service import transfer_roles
+
         row = self.store.one(
-            "SELECT subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
+            "SELECT id, subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
             (c["id"],),
         )
         if not row:
@@ -640,6 +642,8 @@ class Library(BackgroundService):
             **c,
             "subtitle_assumption": row["subtitle_assumption"] or "hardsub_zh_hans",
             "allow_v2_replace": bool(row["allow_v2_replace"]),
+            # 追番下过的每个下载是不是备用字幕组的：主字幕组的版本下好后替换备用版。
+            "transfer_roles": transfer_roles(self, row["id"]),
         }
 
     def compute(self, c):
@@ -834,10 +838,28 @@ class Library(BackgroundService):
             return result
 
     def _note_replaced(self, c, result):
-        """Log BD replacements and refresh the collections that lost episodes."""
+        """Log BD replacements and refresh the collections that lost episodes.
+
+        A WEB release replacing a WEB one is the primary subgroup taking the place of
+        another subgroup's episode (a backup one, or the primary before it changed),
+        logged on its own."""
         done = result.get("replaced") or []
         if not done:
             return
+        swapped = [
+            r for r in done if r["key"] != "extras" and r.get("tier") == "web"
+        ]
+        if swapped:
+            files = sum(len(r["removed"]) for r in swapped)
+            self.record_activity(
+                "group_swapped",
+                f"{len(swapped)} 集换成了主字幕组的版本"
+                + (f"，删除 {files} 个其他字幕组的旧文件" if files else ""),
+                c["id"],
+            )
+            done = [r for r in done if r not in swapped]
+            if not done:
+                return
         episodes = [r for r in done if r["key"] != "extras"]
         files = sum(len(r["removed"]) for r in done)
         tiers = sorted({t for r in episodes for t in r.get("from", ())})

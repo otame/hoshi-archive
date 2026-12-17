@@ -599,7 +599,9 @@ def test_finished_replacement_reports_removed_files_and_queues_old_extras(lib, m
     assert result["published"] == [KEY] and not result["issues"]
     assert len(result["replaced"]) == 1
     entry = result["replaced"][0]
-    assert list(entry) == ["key", "removed", "from", "collections"]
+    # tier：新版本的片源档次，WEB 换 WEB（主字幕组替换备用字幕组）单独记一条日志。
+    assert list(entry) == ["key", "removed", "from", "tier", "collections"]
+    assert entry["tier"] == "bdrip"
     assert entry["key"] == KEY
     assert entry["from"] == ["web"]
     assert entry["collections"] == [web["id"]]

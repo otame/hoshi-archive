@@ -17,7 +17,7 @@ from ..bd_structure import (
     seasons_in,
     titles_of,
 )
-from ..release_groups import credited_groups, preferred_name
+from ..release_groups import credited_groups, preferred_name, same_group
 from ..release_seasons import episode_matches
 from . import rar
 from .core import (
@@ -1382,6 +1382,8 @@ class _PlanContext:
     indexed: dict
     audio_index: dict
     ordering_issue: object
+    # Downloads of this collection's subscription: transfer id -> from a backup subgroup.
+    transfer_roles: dict = field(default_factory=dict)
     listings: dict = field(default_factory=dict)
     siblings: object = None
 
@@ -1423,6 +1425,8 @@ class _Episode:
     # The tier that decides whether this file clears older versions as a BD.
     effective_tier: str
     version_id: str
+    # The primary subgroup's release takes the place of a backup subgroup's one.
+    group_swap: bool = False
     dest: Path = None
     replaces: list = field(default_factory=list)
     doomed: set = field(default_factory=set)
@@ -1512,6 +1516,60 @@ def _contending_options(ctx, options, installed, previous):
     return options, False
 
 
+def _option_transfer(option):
+    return str((option.get("asset") or {}).get("transfer_id") or "")
+
+
+def _primary_replacement(ctx, options, installed):
+    """The primary subgroup's WEB download for an episode whose installed version is not
+    from the current primary subgroup (a backup one, or the primary before it changed;
+    both downloaded by this collection's subscription), or None. A download of the
+    installed version's own group is a revision, not a replacement.
+    """
+    roles = ctx.transfer_roles
+    old_tid = str((installed or {}).get("transfer_id") or "")
+    if (
+        not roles
+        or not roles.get(old_tid)
+        or str(installed.get("tier") or "").lower() != "web"
+    ):
+        return None
+    picks = [
+        o
+        for o in options
+        if o.get("reason") != "previous"
+        and _option_transfer(o) not in ("", old_tid)
+        and roles.get(_option_transfer(o)) is False
+        and str(o["path"]) != str(installed.get("source") or "")
+        and not is_bd(_option_tier(o, ctx.roots))
+        and _other_group(_option_group(o), installed.get("release_group"))
+    ]
+    return max(picks, key=_option_revision) if picks else None
+
+
+def _other_group(candidate, installed_group):
+    """Both groups known and not sharing a member."""
+    candidate, installed_group = str(candidate or ""), str(installed_group or "")
+    return bool(
+        candidate.strip()
+        and installed_group.strip()
+        and not same_group(candidate, installed_group)
+    )
+
+
+def _prefer_primary(ctx, options):
+    """Of an episode's unpublished downloads, the primary subgroup's one wins over the
+    backup subgroups' ones instead of asking which to keep."""
+    roles = ctx.transfer_roles
+    if len(options) < 2 or not roles:
+        return options
+    primary = [o for o in options if roles.get(_option_transfer(o)) is False]
+    backup = [o for o in options if roles.get(_option_transfer(o)) is True]
+    if len(primary) == 1 and len(primary) + len(backup) == len(options):
+        return primary
+    return options
+
+
 def _library_fallback(root, key, previous):
     # Persist completed state when a user subsequently retires a torrent.
     dest = confined(previous["dest"], [root])
@@ -1550,7 +1608,7 @@ def _adopt_candidate_version(ctx, row, ep):
     row["waived"] = is_waived(ctx.decisions, ep.key, version_id=ep.version_id)
 
 
-def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap):
+def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap, group_swap=False):
     """Resolve the tier, revision and group of the one file chosen for a target and
     record them, with its source, on the row."""
     installed_tier, installed_rev, installed_group = _installed_identity(installed)
@@ -1583,6 +1641,7 @@ def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap):
         previous=previous,
         retired=retired,
         v2_swap=v2_swap,
+        group_swap=group_swap,
         item_rev=item_rev,
         item_group=item_group,
         effective_tier=effective_installed_tier if retired else asset_tier,
@@ -1643,6 +1702,42 @@ def _plan_replacement(ctx, row, ep):
     ep.replaces = ctx.replaced_by(ep.key, ep.path, ep.dest)
     if not ep.retired and any(r["own"] for r in ep.replaces):
         _adopt_candidate_version(ctx, row, ep)
+    ep.doomed = {p for r in ep.replaces for p in r["files"]}
+    ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
+
+
+def _plan_group_swap(ctx, row, ep):
+    """The primary subgroup's release replaces another subgroup's installed episode:
+    only that version of this collection goes, with its subtitles. A file changed by
+    hand stays, and so does that version."""
+    old_id = str(ep.installed.get("id") or "")
+    ep.replaces = [
+        r
+        for r in plan_episode(
+            ctx.data_dir,
+            ctx.collection,
+            ep.key,
+            ep.path,
+            ep.dest,
+            {ctx.cid},
+            ctx.listings,
+        )
+        if r["own"] and r["version"] == old_id
+    ]
+    old_dest = Path(str(ep.installed.get("dest") or ""))
+    if (
+        not ep.replaces
+        and str(old_dest) not in ("", ".")
+        and old_dest.is_file()
+        # The same bytes already on the same path: only the ledger changes.
+        and not (old_dest == ep.dest and same_content(ep.path, old_dest))
+    ):
+        raise MediaError(
+            "GROUP_SWAP_BLOCKED",
+            "其他字幕组的版本在媒体库里被改动过，没有自动换成主字幕组的版本",
+        )
+    _adopt_candidate_version(ctx, row, ep)
+    row["replacing_backup"] = True
     ep.doomed = {p for r in ep.replaces for p in r["files"]}
     ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
 
@@ -1942,6 +2037,8 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     # BD already in place counts on its recorded tier / source evidence.
     if is_bd(ep.effective_tier):
         _plan_replacement(ctx, row, ep)
+    elif ep.group_swap:
+        _plan_group_swap(ctx, row, ep)
     mux = _publishes_as_mux(ctx, ep, audio)
     prior_video = _prior_video(ep) if mux else None
     need_v2_swap, media = False, None
@@ -1980,7 +2077,14 @@ def _plan_target(ctx, key, target, options, files, swaps):
         }
     )
     previous = ctx.prior.get(key)
-    options, v2_swap = _contending_options(ctx, options, installed, previous)
+    primary = _primary_replacement(ctx, options, installed) if previous else None
+    if primary is not None:
+        options, v2_swap, group_swap = [primary], False, True
+    else:
+        options, v2_swap = _contending_options(ctx, options, installed, previous)
+        group_swap = False
+        if not previous:
+            options = _prefer_primary(ctx, options)
     if previous and not options:
         options = _library_fallback(ctx.root, key, previous)
     if not options:
@@ -1988,7 +2092,9 @@ def _plan_target(ctx, key, target, options, files, swaps):
     if len(options) > 1:
         _mark_mapping_conflict(row, key, options)
         return row
-    ep = _chosen_episode(ctx, row, key, options[0], installed, previous, v2_swap)
+    ep = _chosen_episode(
+        ctx, row, key, options[0], installed, previous, v2_swap, group_swap
+    )
     try:
         _plan_chosen_episode(ctx, row, ep, files, swaps)
     except (MediaError, OSError) as exc:
@@ -2223,6 +2329,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         indexed=indexed,
         audio_index=audio_index,
         ordering_issue=_ordering_issue(data_dir, root, collection),
+        transfer_roles=dict(collection.get("transfer_roles") or {}),
     )
     rows, files, swaps = [], [], []
     for key, target in targets.items():

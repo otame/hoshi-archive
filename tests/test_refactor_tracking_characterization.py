@@ -180,10 +180,14 @@ def test_unforced_poll_of_inactive_subscription_is_a_no_op(env, monkeypatch, sql
         "polled": False,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "status": expected_status,
     }
-    assert list(out) == ["collection_id", "polled", "submitted", "submitted_v2", "skipped", "status"]
+    assert list(out) == [
+        "collection_id", "polled", "submitted", "submitted_v2", "submitted_primary",
+        "skipped", "status",
+    ]
     assert script.calls == []
     assert _sub_row(library, cid) == before
     assert _feed_items(library) == []
@@ -223,14 +227,15 @@ def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "not_modified": 0,
         "status": "error",
         "error": err,
     }
     assert list(out) == [
-        "collection_id", "polled", "submitted", "submitted_v2", "skipped",
-        "not_modified", "status", "error",
+        "collection_id", "polled", "submitted", "submitted_v2", "submitted_primary",
+        "skipped", "not_modified", "status", "error",
     ]
     row = _sub_row(library, cid)
     assert row["status"] == "error"
@@ -269,6 +274,7 @@ def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "not_modified": 2,
         "completed": False,
@@ -357,7 +363,10 @@ def test_submitted_items_update_round_bookkeeping(env, monkeypatch):
     out = app.state.rss_poller.poll_subscription(cid, force=True)
 
     assert (out["submitted"], out["submitted_v2"], out["skipped"]) == (1, 1, 0)
-    assert captured["items"] == items
+    # 每条都标着来自哪个订阅源、是不是备用字幕组的源。
+    assert captured["items"] == [
+        {**item, "backup": False, "feed_key": "mikan:9004:382"} for item in items
+    ]
     assert captured["installed_versions"] == {}
     assert captured["global_exclude"] == library.config().get("rss_global_exclude")
     assert captured["allow_global_v2"] is False
@@ -368,6 +377,7 @@ def test_submitted_items_update_round_bookkeeping(env, monkeypatch):
             "revision": 2,
             "release_group": "G",
             "status": "downloading",
+            "backup": False,
         }
     }
     assert captured["seen_hashes"] == {"abcdef"}
@@ -405,6 +415,7 @@ def test_poll_partial_feed_failure_with_not_modified_feed(env, monkeypatch):
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "not_modified": 1,
         "completed": False,
@@ -477,6 +488,7 @@ def test_poll_submit_errors_mark_items_and_report_partial_error(env, monkeypatch
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 3,
         "not_modified": 0,
         "completed": False,
@@ -563,6 +575,7 @@ def test_poll_success_side_effect_order_and_records(env, monkeypatch):
         "polled": True,
         "submitted": 2,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 3,
         "not_modified": 0,
         "completed": False,
@@ -648,6 +661,7 @@ def test_unexpected_error_mid_fetch_persists_only_feeds_handled_so_far(env, monk
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "not_modified": 0,
         "status": "error",
@@ -702,6 +716,7 @@ def test_unexpected_error_after_submissions_overrides_success(env, monkeypatch):
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "not_modified": 0,
         "status": "error",

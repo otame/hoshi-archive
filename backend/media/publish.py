@@ -819,6 +819,7 @@ def _finish_replacement(run, key, job, extras, result):
                 "key": key,
                 "removed": removed,
                 "from": sorted({g["tier"] for g in groups}),
+                "tier": str(job["plan"].get("tier") or ""),
                 "collections": sorted(
                     {g["collection"] for g in groups if g["collection"]}
                 ),

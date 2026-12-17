@@ -51,6 +51,11 @@ class FeedSpec(Shape):
     keyword: str | None = Field(None, description="关键词订阅的搜索词，1–200 字符")
     etag: str | None = Field(None, description="已保存订阅源的缓存标记，原样发回")
     last_modified: str | None = Field(None, description="已保存订阅源的缓存标记，原样发回")
+    backup: bool | None = Field(
+        None,
+        description="备用字幕组：主字幕组还没发布某集时先下这个源的，主字幕组发布后再换成主字幕组的版本。"
+        "至少要有一个不是备用的源",
+    )
 
 
 class TrackingRules(Shape):
@@ -316,8 +321,8 @@ class SubscriptionUpsert(_SubscriptionFields, _Selection):
 
 
 class SubscriptionPreviewRequest(_SubscriptionFields, _Selection):
-    """订阅预览：用 feed（或 feeds 的第一个）试拉一次，不保存。给 collection_id 时按已有
-    片单预览，否则按作品选季。"""
+    """订阅预览：试拉一次，不保存。给了 feeds（主订阅源加备用字幕组）就一起拉、一起判定，
+    否则只拉 feed。给 collection_id 时按已有片单预览，否则按作品选季。"""
 
     feed: SkipValidation[FeedSpec | None] = None
     collection_id: SkipValidation[str | None] = None

@@ -487,6 +487,9 @@ class FeedEntry(Shape):
     subgroup_name: str | None = None
     etag: str | None = None
     last_modified: str | None = None
+    backup: bool | None = Field(
+        None, description="备用字幕组的源：主字幕组没更新时才下，主字幕组出了再换掉"
+    )
     has_secret: bool = Field(description="地址里带密钥；url 里的密钥已隐去")
 
 
@@ -501,6 +504,10 @@ class ParsedFeedTitle(Shape):
     group: str | None = Field(None, description="字幕组")
     is_fin: bool | None = Field(None, description="标题标着完结")
     source_kind: str | None = Field(None, description="按标题判断的片源类型")
+    backup: bool | None = Field(None, description="来自备用字幕组的源")
+    feed_key: str | None = Field(
+        None, description="来自哪个订阅源；换了主字幕组后凭它认出哪些集要换成新主字幕组的"
+    )
 
 
 class FeedItem(Shape):
@@ -619,7 +626,10 @@ class TrackingCard(Shape):
     lifecycle: str
     status: str
     enabled: bool
-    subgroup: str
+    subgroup: str = Field(description="主字幕组（主订阅源的字幕组名、关键词或类型）")
+    backup_groups: list[str] = Field(
+        default_factory=list, description="备用字幕组：主字幕组没更新时先下它们的"
+    )
     published: int
     total: int
     latest_key: str

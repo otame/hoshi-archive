@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import date
@@ -13,6 +14,7 @@ from ..catalog.common import namespace
 from ..clock import local_time
 from ..library import dump
 from ..media.ledger import active_versions, library_versions, tier_rank
+from ..release_groups import group_members, preferred_name
 from ..settings import (
     feed_url_has_secret,
     library_root_for,
@@ -30,6 +32,7 @@ from .feeds import (
     validate_custom_rss_url,
     validate_mikan_url,
 )
+from .rules import STUCK_SECONDS, SUBMIT_VERDICTS_SQL, feed_key
 
 SUBTITLE_ASSUMPTIONS = frozenset({"hardsub_zh_hans", "hardsub_zh_hant", "detect"})
 RESOLUTIONS = frozenset({"", "2160p", "1080p", "720p"})
@@ -168,8 +171,52 @@ def _normalize_feeds(raw_feeds, config: dict, *, mode: str = "demo") -> list[dic
             except TransferError as exc:
                 raise HTTPException(exc.status, exc.message) from None
             entry["url"] = url
+        backup = raw.get("backup", False)
+        if not isinstance(backup, bool):
+            raise HTTPException(422, "backup 需要布尔值")
+        if backup:
+            entry["backup"] = True
         normalized.append(entry)
+    normalized = _dedupe_feeds(normalized)
+    if all(f.get("backup") for f in normalized):
+        raise HTTPException(422, "请选一个主字幕组：备用字幕组只在主字幕组还没更新时补位")
     return normalized
+
+
+def _feed_identity(feed: dict) -> tuple:
+    return (feed["type"], feed.get("url") or "", feed.get("keyword") or "")
+
+
+def _dedupe_feeds(feeds: list[dict]) -> list[dict]:
+    """同一个源只留一份；既是主订阅源又被选成备用时按主订阅源算。"""
+    kept: dict[tuple, dict] = {}
+    for feed in feeds:
+        identity = _feed_identity(feed)
+        if identity not in kept:
+            kept[identity] = feed
+        elif not feed.get("backup"):
+            kept[identity].pop("backup", None)
+    return list(kept.values())
+
+
+def primary_feed_label(feeds: list[dict]) -> str:
+    """订阅卡片上显示的字幕组：第一个主订阅源的字幕组名、关键词或类型。"""
+    return next(
+        (
+            f.get("subgroup_name") or f.get("keyword") or f.get("type") or ""
+            for f in feeds or []
+            if isinstance(f, dict) and not f.get("backup")
+        ),
+        "",
+    )
+
+
+def backup_groups(feeds: list[dict]) -> list[str]:
+    return [
+        str(f.get("subgroup_name") or f.get("keyword") or f.get("type") or "")
+        for f in feeds or []
+        if isinstance(f, dict) and f.get("backup")
+    ]
 
 
 def _normalize_rules(raw_rules) -> dict:
@@ -291,24 +338,150 @@ def get_subscription(
     return sub
 
 
-def collect_in_flight(library, sub_id: str | None, collection_id: str) -> dict[str, dict]:
-    """Build per-target_key map of active (non-terminal) transfers to prevent duplicate submits."""
+def _submitted_items(library, sub_id: str | None) -> list[tuple[str, dict]]:
+    """本订阅交给下载器的条目：(下载任务 ID, 解析结果)。"""
+    if not sub_id:
+        return []
+    rows = library.store.all(
+        f"""SELECT parsed, transfer_id FROM feed_items
+            WHERE subscription_id=? AND verdict IN {SUBMIT_VERDICTS_SQL}
+              AND transfer_id IS NOT NULL""",
+        (sub_id,),
+    )
+    found = []
+    for row in rows:
+        try:
+            parsed = json.loads(row["parsed"] or "{}")
+        except (ValueError, TypeError):
+            parsed = {}
+        found.append((str(row["transfer_id"] or ""), parsed if isinstance(parsed, dict) else {}))
+    return found
+
+
+def primary_groups(feeds: list[dict], rules: dict | None) -> frozenset[str] | None:
+    """现在的主字幕组（规范化后的组名）。有不限字幕组的主订阅源（关键词、自定义 RSS、
+    不分字幕组的蜜柑源，又没设「限定字幕组」）时为 None：说不出哪个组算主字幕组。"""
+    restricted = preferred_name(str((rules or {}).get("release_group") or "").strip())
+    names: set[str] = {restricted} if restricted else set()
+    for feed in feeds or []:
+        if not isinstance(feed, dict) or feed.get("backup"):
+            continue
+        name = preferred_name(str(feed.get("subgroup_name") or "").strip())
+        if name:
+            names.add(name)
+        elif not restricted:
+            return None
+    return frozenset(names) or None
+
+
+class _Roles:
+    """按订阅现在的设置判断它下过的每个下载是不是主字幕组的。"""
+
+    def __init__(self, feeds: list[dict], rules: dict | None):
+        self.primary_feeds = frozenset(
+            feed_key(f) for f in feeds or [] if isinstance(f, dict) and not f.get("backup")
+        )
+        self.names = primary_groups(feeds, rules)
+
+    def replaceable(self, parsed: dict) -> bool:
+        """不是现在的主字幕组下的：主字幕组发布同一集时可以换掉它。
+
+        记着来源的按来源判断：来自现在的主订阅源就是主字幕组的，否则（备用字幕组、
+        换下来的旧主字幕组）可以换。主订阅源不限字幕组时说不出谁是主字幕组，只换备用
+        字幕组的。这个功能之前下的没记来源，按组名对照现在的主字幕组。
+        """
+        members = group_members(parsed.get("group"))
+        source = parsed.get("feed_key")
+        if source:
+            if source in self.primary_feeds:
+                return False
+            if self.names is None:
+                return bool(parsed.get("backup"))
+            return not (members & self.names)
+        if self.names is None or not members:
+            return bool(parsed.get("backup"))
+        return not (members & self.names)
+
+
+def _roles_for(library, sub_id: str | None, feeds=None, rules=None) -> _Roles:
+    if (feeds is None or rules is None) and sub_id:
+        row = library.store.one("SELECT feeds, rules FROM subscriptions WHERE id=?", (sub_id,))
+        if row:
+            feeds = json.loads(row["feeds"] or "[]") if feeds is None else feeds
+            rules = json.loads(row["rules"] or "{}") if rules is None else rules
+    return _Roles(feeds or [], rules or {})
+
+
+def transfer_roles(library, sub_id: str | None, *, feeds=None, rules=None) -> dict[str, bool]:
+    """本订阅下过的每个下载能不能被主字幕组换掉（下载任务 ID → 不是现在的主字幕组的）。
+
+    不给 feeds/rules 时按已保存的订阅设置判断；试匹配预览传入尚未保存的草稿。
+    """
+    roles = _roles_for(library, sub_id, feeds, rules)
+    return {
+        tid: roles.replaceable(parsed) for tid, parsed in _submitted_items(library, sub_id)
+    }
+
+
+def marked_versions(
+    library, sub_id: str | None, installed: dict, *, feeds=None, rules=None
+) -> dict:
+    """已入库版本加上 backup 标记：不是现在的主字幕组下的，主字幕组发布后要换掉。"""
+    roles = transfer_roles(library, sub_id, feeds=feeds, rules=rules)
+    return {
+        key: {**version, "backup": roles.get(str(version.get("transfer_id") or ""), False)}
+        for key, version in (installed or {}).items()
+    }
+
+
+def link_keys(transfer: dict) -> list[str]:
+    """下载任务关联的目标集（片单链接里存的是 JSON 文本）。"""
+    raw = transfer.get("link_target_keys")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except ValueError:
+            return []
+    return [str(k) for k in raw or [] if k]
+
+
+def _stuck(transfer: dict) -> bool:
+    """交给下载器超过 STUCK_SECONDS 还没下完。"""
+    submitted = float(transfer.get("submitted") or 0)
+    return bool(
+        submitted > 0
+        and transfer.get("status") != "ready"
+        and float(transfer.get("progress") or 0) < 1
+        and time.time() - submitted >= STUCK_SECONDS
+    )
+
+
+def collect_in_flight(
+    library, sub_id: str | None, collection_id: str, *, feeds=None, rules=None
+) -> dict[str, dict]:
+    """Build per-target_key map of active (non-terminal) transfers to prevent duplicate submits.
+
+    ``backup`` marks a download not from the current primary subgroup, and ``stuck`` one
+    handed to the downloader over STUCK_SECONDS ago and still unfinished. When such a
+    download and the primary one's are both active for an episode, the primary one is
+    listed.
+    """
     config = library.config()
     transfers = transfer_service.list_transfers(library.folder, config, collection_id)
+    submitted = _submitted_items(library, sub_id)
+    judge = _roles_for(library, sub_id, feeds, rules)
+    roles = {tid: judge.replaceable(parsed) for tid, parsed in submitted}
     active_by_tid: dict[str, dict] = {}
     in_flight: dict[str, dict] = {}
+
+    def _rank(entry: dict):
+        return (tier_rank(entry["tier"]), not entry["backup"], entry["revision"])
 
     def _record(tkey: str, entry: dict):
         if not tkey:
             return
         prev = in_flight.get(tkey)
-        if prev is None or (
-            tier_rank(entry["tier"]),
-            entry["revision"],
-        ) >= (
-            tier_rank(prev["tier"]),
-            prev["revision"],
-        ):
+        if prev is None or _rank(entry) >= _rank(prev):
             in_flight[tkey] = entry
 
     for t in transfers:
@@ -322,45 +495,37 @@ def collect_in_flight(library, sub_id: str | None, collection_id: str) -> dict[s
             "revision": max(1, int(t.get("revision") or 1)),
             "release_group": str(t.get("release_group") or ""),
             "status": str(t.get("status") or ""),
+            "backup": roles.get(tid, False),
+            "stuck": _stuck(t),
         }
-        for key in t.get("link_target_keys") or []:
-            _record(str(key), entry)
+        for key in link_keys(t):
+            _record(key, entry)
 
-    if sub_id and active_by_tid:
-        rows = library.store.all(
-            """SELECT parsed, transfer_id FROM feed_items
-               WHERE subscription_id=? AND verdict IN ('submit','submit_v2')
-                 AND transfer_id IS NOT NULL""",
-            (sub_id,),
+    for tid, parsed in submitted:
+        t = active_by_tid.get(tid)
+        if not t:
+            continue
+        tkey = str(parsed.get("target_key") or "")
+        if not tkey:
+            continue
+        _record(
+            tkey,
+            {
+                "transfer_id": tid,
+                "tier": str(t.get("tier") or "web").lower(),
+                "revision": max(
+                    1,
+                    int(t.get("revision") or 1),
+                    int(parsed.get("revision") or 1),
+                ),
+                "release_group": str(
+                    t.get("release_group") or parsed.get("group") or ""
+                ),
+                "status": str(t.get("status") or ""),
+                "backup": roles.get(tid, False),
+                "stuck": _stuck(t),
+            },
         )
-        for row in rows:
-            tid = str(row["transfer_id"] or "")
-            t = active_by_tid.get(tid)
-            if not t:
-                continue
-            try:
-                parsed = json.loads(row["parsed"] or "{}")
-            except (ValueError, TypeError):
-                parsed = {}
-            tkey = str(parsed.get("target_key") or "")
-            if not tkey:
-                continue
-            _record(
-                tkey,
-                {
-                    "transfer_id": tid,
-                    "tier": str(t.get("tier") or "web").lower(),
-                    "revision": max(
-                        1,
-                        int(t.get("revision") or 1),
-                        int(parsed.get("revision") or 1),
-                    ),
-                    "release_group": str(
-                        t.get("release_group") or parsed.get("group") or ""
-                    ),
-                    "status": str(t.get("status") or ""),
-                },
-            )
     return in_flight
 
 
@@ -634,14 +799,20 @@ def _tracking_lifecycle(collection: dict, enabled: bool) -> tuple[str, str]:
 
 
 def _feed_summary_detail(feeds: list[dict]) -> str:
-    """审计里描述订阅源的文案（字幕组名、关键词、掩码后的地址或类型）。"""
-    feed_summary = ", ".join(
-        f.get("subgroup_name")
-        or f.get("keyword")
-        or mask_feed_url(f.get("url", ""))
-        or f["type"]
-        for f in feeds
-    )
+    """审计里描述订阅源的文案（字幕组名、关键词、掩码后的地址或类型），备用字幕组另列。"""
+
+    def label(f: dict) -> str:
+        return (
+            f.get("subgroup_name")
+            or f.get("keyword")
+            or mask_feed_url(f.get("url", ""))
+            or f["type"]
+        )
+
+    feed_summary = ", ".join(label(f) for f in feeds if not f.get("backup"))
+    backups = "、".join(label(f) for f in feeds if f.get("backup"))
+    if backups:
+        feed_summary += f"；备用字幕组：{backups}"
     return f"订阅源：{feed_summary}" if feed_summary else "已保存追番订阅规则"
 
 
@@ -856,7 +1027,7 @@ def evaluate_completion(library, sub: dict, collection: dict) -> dict:
         return {"completed": False, "reason": ""}
 
     item_rows = library.store.all(
-        "SELECT verdict, parsed, seen_at FROM feed_items WHERE subscription_id=? AND verdict IN ('submit','submit_v2')",
+        f"SELECT verdict, parsed, seen_at FROM feed_items WHERE subscription_id=? AND verdict IN {SUBMIT_VERDICTS_SQL}",
         (sub["id"],),
     )
     submitted_seen = [float(r["seen_at"] or 0) for r in item_rows if r["seen_at"]]
@@ -1020,13 +1191,7 @@ def dashboard(library, mode=None) -> dict:
             continue
         rows = (c.get("report") or {}).get("rows") or []
         published_keys = [r["key"] for r in rows if r.get("published")]
-        subgroup = next(
-            (
-                f.get("subgroup_name") or f.get("keyword") or f["type"]
-                for f in sub["feeds"]
-            ),
-            "",
-        )
+        subgroup = primary_feed_label(sub["feeds"])
         card = {
             "collection_id": cid,
             "title": c["work"]["title"],
@@ -1036,6 +1201,7 @@ def dashboard(library, mode=None) -> dict:
             "status": sub["status"],
             "enabled": sub["enabled"],
             "subgroup": subgroup,
+            "backup_groups": backup_groups(sub["feeds"]),
             "published": len(published_keys),
             "total": len(c.get("targets") or []),
             "latest_key": published_keys[-1] if published_keys else "",
@@ -1070,10 +1236,10 @@ def dashboard(library, mode=None) -> dict:
 
     cutoff = now - 7 * 86400
     arrival_rows = library.store.all(
-        """SELECT f.*, s.collection_id
+        f"""SELECT f.*, s.collection_id
            FROM feed_items f
            JOIN subscriptions s ON s.id = f.subscription_id
-           WHERE f.verdict IN ('submit', 'submit_v2') AND f.seen_at >= ?
+           WHERE f.verdict IN {SUBMIT_VERDICTS_SQL} AND f.seen_at >= ?
            ORDER BY f.seen_at DESC
            LIMIT 30""",
         (cutoff,),

@@ -53,6 +53,9 @@ type SubscribePanelProps = {
 const verdictLabels: Record<string, { label: string; tone: Tone | "muted" }> = {
   submit: { label: "命中下载", tone: "ok" },
   submit_v2: { label: "v2 洗集", tone: "info" },
+  submit_primary: { label: "主组洗版", tone: "info" },
+  deferred_primary: { label: "等备用入库", tone: "info" },
+  skipped_backup: { label: "备用不需要", tone: "muted" },
   skipped_regex: { label: "正则跳过", tone: "muted" },
   skipped_batch: { label: "跳过合集", tone: "muted" },
   skipped_bd_source: { label: "跳过 BD 源", tone: "muted" },
@@ -86,18 +89,72 @@ function subgroupProgress(sg: Data, detail?: Data) {
     .join(" · ");
 }
 
+type SubgroupRole = "primary" | "backup" | null;
+
+// 一个字幕组：点卡片设为主字幕组；右上角勾「备用」，主字幕组还没更新时先下它的。
+function SubgroupCard({
+  sg,
+  progress,
+  role,
+  onPrimary,
+  onBackup,
+}: {
+  sg: Data;
+  progress: string;
+  role: SubgroupRole;
+  onPrimary: () => void;
+  onBackup: (on: boolean) => void;
+}) {
+  return (
+    <div className={"mikan-subgroup-card" + (role ? " is-" + role : "")}>
+      <button
+        type="button"
+        className={"mikan-subgroup" + (role === "primary" ? " chosen" : "")}
+        aria-pressed={role === "primary"}
+        onClick={onPrimary}
+      >
+        <strong>{sg.name}</strong>
+        {progress && <small>{progress}</small>}
+      </button>
+      {role === "primary" ? (
+        <span className="mikan-role">主字幕组</span>
+      ) : (
+        <label
+          className="mikan-role mikan-backup-toggle"
+          title="主字幕组还没更新时先下这一组的；主字幕组出了就换掉它，没下完超过 1 小时的直接删掉改下主字幕组的"
+        >
+          <input
+            type="checkbox"
+            checked={role === "backup"}
+            aria-label={sg.name + " 设为备用字幕组"}
+            onChange={(e) => onBackup(e.target.checked)}
+          />
+          <span aria-hidden="true">{role === "backup" ? "✓ 备用" : "+ 备用"}</span>
+        </label>
+      )}
+    </div>
+  );
+}
+
 // 选中字幕组后列出它在蜜柑上的最近发布，方便判断更新进度和发布格式再订阅。
 function MikanReleases({
   name,
+  role,
   state,
   onRetry,
 }: {
   name: string;
+  role?: SubgroupRole;
   state?: ReleaseState;
   onRetry: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const group = state?.data;
+  const roleTag = role && (
+    <span className={"mikan-releases-role is-" + role}>
+      {role === "primary" ? "主字幕组" : "备用字幕组"}
+    </span>
+  );
   if (!group) {
     return (
       <section
@@ -108,6 +165,7 @@ function MikanReleases({
         <header>
           <div>
             <strong>{name}</strong>
+            {roleTag}
           </div>
         </header>
         {state?.error ? (
@@ -132,6 +190,7 @@ function MikanReleases({
       <header>
         <div>
           <strong>{name}</strong>
+          {roleTag}
           <span>
             {group.latest_episode
               ? `更新至第 ${group.latest_episode} 集`
@@ -193,7 +252,10 @@ export default function SubscribePanel({
   onSaved,
   onDeleted,
 }: SubscribePanelProps) {
-  const firstFeed = initial?.feeds?.[0] || {};
+  // 已存的源：第一个主订阅源在这里编辑，蜜柑的备用字幕组在字幕组卡片上勾选，其余原样保留。
+  const storedFeeds: Data[] = Array.isArray(initial?.feeds) ? initial.feeds : [];
+  const firstFeed: Data = storedFeeds.find((f) => !f.backup) || storedFeeds[0] || {};
+  const storedBackups = storedFeeds.filter((f) => f.backup && f.type === "mikan");
   const [feedType, setFeedType] = useState<FeedType>(
     (firstFeed.type as FeedType) || "mikan",
   );
@@ -212,6 +274,12 @@ export default function SubscribePanel({
   const [subgroupName, setSubgroupName] = useState<string>(
     firstFeed.subgroup_name || "",
   );
+  // 备用字幕组（同一部番的其他蜜柑字幕组），按勾选先后排。
+  const [backups, setBackups] = useState<FeedSpec[]>(
+    storedBackups.map((f) => ({ ...f, backup: true }) as FeedSpec),
+  );
+  // 下面列出哪一组的最近发布：最近点过或勾过的那组，没有就是主字幕组。
+  const [focused, setFocused] = useState<string>("");
   const [feedUrl, setFeedUrl] = useState<string>(firstFeed.url || "");
   const [keyword, setKeyword] = useState<string>(
     firstFeed.keyword || work?.title || "",
@@ -290,7 +358,17 @@ export default function SubscribePanel({
   }
 
   const extraFeeds: FeedSpec[] =
-    mode === "edit" && Array.isArray(initial?.feeds) ? initial.feeds.slice(1) : [];
+    mode === "edit"
+      ? (storedFeeds.filter(
+          (f) => f !== firstFeed && !storedBackups.includes(f),
+        ) as FeedSpec[])
+      : [];
+  // 备用字幕组跟着蜜柑主订阅源走；换成关键词或自定义 RSS 时不发。
+  const activeBackups = feedType === "mikan" ? backups : [];
+
+  function allFeeds(): FeedSpec[] {
+    return [buildFeedSpec(), ...activeBackups];
+  }
 
   const hasStoredSecret = Boolean(firstFeed.has_secret);
   const keepingStoredSecret =
@@ -308,11 +386,7 @@ export default function SubscribePanel({
     if (!q) return;
     setStatusMsg("");
     setPreview(null);
-    setSelectedBangumi("");
     setSubgroups([]);
-    setSelectedSubgroup("");
-    setSubgroupName("");
-    setFeedUrl("");
     const res = await api("/tracking/mikan/search?q=" + encodeURIComponent(q));
     const hits: Data[] = res.items || [];
     setMikanResults(hits);
@@ -322,30 +396,70 @@ export default function SubscribePanel({
   }
 
   async function loadSubgroups(bangumiId: string) {
+    // 还是已选的那部番（例如修改订阅时重新搜索）：保留已选的主字幕组和备用字幕组。
+    // 换了番剧就全部清空，上一部的字幕组不会混进新选的番剧。
+    const sameBangumi = bangumiId === selectedBangumi;
+    const keepPrimary = sameBangumi ? selectedSubgroup : "";
     setSelectedBangumi(bangumiId);
     setPreview(null);
-    // Reset subgroup/feedUrl before loading new bangumi so stale feeds from a previous
-    // selection can never leak into a newly picked bangumi.
     setSubgroups([]);
-    setSelectedSubgroup("");
-    setSubgroupName("");
-    setFeedUrl("");
+    setFocused("");
+    if (!sameBangumi) {
+      setSelectedSubgroup("");
+      setSubgroupName("");
+      setFeedUrl("");
+      setBackups([]);
+    }
     // 这一步只读番剧页侧栏的字幕组名单和最后更新日期；每组的发布记录等选中了再读。
     const res = await api(
       "/tracking/mikan/" + encodeURIComponent(bangumiId) + "/subgroups",
     );
     const list: Data[] = res.items || [];
     setSubgroups(list);
-    // 默认选最近更新的那组（蜜柑按更新时间排在最前），和以前一样。
-    if (list.length > 0) pickSubgroup(bangumiId, list[0]);
+    const kept = keepPrimary && list.find((sg) => sg.subgroup_id === keepPrimary);
+    if (kept) {
+      loadReleases(bangumiId, kept.subgroup_id);
+    } else if (list.length > 0) {
+      // 默认选最近更新的那组（蜜柑按更新时间排在最前），和以前一样。
+      pickSubgroup(bangumiId, list[0]);
+    }
   }
 
   function pickSubgroup(bangumiId: string, sg: Data) {
     setSelectedSubgroup(sg.subgroup_id);
     setSubgroupName(sg.name);
     setFeedUrl(sg.rss_url);
+    // 原来是备用的设成主字幕组后就不再算备用；原来的主字幕组不自动变成备用。
+    setBackups((old) => old.filter((f) => f.subgroup_id !== sg.subgroup_id));
+    setFocused(sg.subgroup_id);
     setPreview(null);
     loadReleases(bangumiId, sg.subgroup_id);
+  }
+
+  function toggleBackup(bangumiId: string, sg: Data, on: boolean) {
+    setBackups((old) => {
+      const rest = old.filter((f) => f.subgroup_id !== sg.subgroup_id);
+      if (!on) return rest;
+      return [
+        ...rest,
+        {
+          type: "mikan",
+          bangumi_id: bangumiId,
+          subgroup_id: sg.subgroup_id,
+          subgroup_name: sg.name,
+          url: sg.rss_url,
+          backup: true,
+        },
+      ];
+    });
+    setFocused(on ? sg.subgroup_id : selectedSubgroup);
+    setPreview(null);
+    if (on) loadReleases(bangumiId, sg.subgroup_id);
+  }
+
+  function roleOf(subgroupId: string): SubgroupRole {
+    if (subgroupId === selectedSubgroup) return "primary";
+    return backups.some((f) => f.subgroup_id === subgroupId) ? "backup" : null;
   }
 
   // 不占用搜索按钮：读发布记录的时候也能改选别的字幕组、试匹配或直接订阅。
@@ -372,7 +486,8 @@ export default function SubscribePanel({
   async function doPreview() {
     setStatusMsg("");
     const payload: SubscriptionPreviewRequest = {
-      feed: buildFeedSpec(),
+      // 主字幕组和备用字幕组一起试拉，看得出哪集下哪组的。
+      feeds: allFeeds(),
       rules: buildRules(),
       episode_offset: episodeOffset,
       start_episode: startEpisode,
@@ -391,7 +506,7 @@ export default function SubscribePanel({
   async function doSave() {
     setStatusMsg("");
     const payload: SubscriptionUpsert = {
-      feeds: [buildFeedSpec(), ...extraFeeds],
+      feeds: [...allFeeds(), ...extraFeeds],
       rules: buildRules(),
       episode_offset: episodeOffset,
       start_episode: startEpisode,
@@ -447,6 +562,13 @@ export default function SubscribePanel({
       : "";
   const sourceLabel =
     sourceTabs.find(([k]) => k === feedType)?.[1] || legacyTabs[feedType] || "";
+  const backupNames = activeBackups.map((f) => f.subgroup_name || "").filter(Boolean);
+  const switchedPrimary =
+    mode === "edit" &&
+    feedType === "mikan" &&
+    firstFeed.type === "mikan" &&
+    Boolean(firstFeed.subgroup_id && selectedSubgroup) &&
+    selectedSubgroup !== firstFeed.subgroup_id;
 
   return (
     <section
@@ -542,40 +664,58 @@ export default function SubscribePanel({
             )}
             {subgroups.length > 0 && (
               <div className="subscribe-pick mikan-subgroups" role="group" aria-label="选择字幕组">
-                <span className="subscribe-pick-label">字幕组</span>
+                <div className="subscribe-pick-head">
+                  <span className="subscribe-pick-label">字幕组</span>
+                  <small className="muted">
+                    点卡片选主字幕组；勾上「备用」的组在主字幕组还没更新时先下，主字幕组出了再自动换成主字幕组的版本。
+                  </small>
+                </div>
                 <div className="mikan-subgroup-list">
-                  {subgroups.map((sg) => {
-                    const progress = subgroupProgress(
-                      sg,
-                      releases[selectedBangumi + ":" + sg.subgroup_id]?.data,
-                    );
-                    return (
-                      <button
-                        key={sg.subgroup_id}
-                        type="button"
-                        className={
-                          "mikan-subgroup" +
-                          (selectedSubgroup === sg.subgroup_id ? " chosen" : "")
-                        }
-                        aria-pressed={selectedSubgroup === sg.subgroup_id}
-                        onClick={() => pickSubgroup(selectedBangumi, sg)}
-                      >
-                        <strong>{sg.name}</strong>
-                        {progress && <small>{progress}</small>}
-                      </button>
-                    );
-                  })}
+                  {subgroups.map((sg) => (
+                    <SubgroupCard
+                      key={sg.subgroup_id}
+                      sg={sg}
+                      progress={subgroupProgress(
+                        sg,
+                        releases[selectedBangumi + ":" + sg.subgroup_id]?.data,
+                      )}
+                      role={roleOf(sg.subgroup_id)}
+                      onPrimary={() => pickSubgroup(selectedBangumi, sg)}
+                      onBackup={(on) => toggleBackup(selectedBangumi, sg, on)}
+                    />
+                  ))}
                 </div>
                 {subgroups
-                  .filter((sg) => sg.subgroup_id === selectedSubgroup)
+                  .filter((sg) => sg.subgroup_id === (focused || selectedSubgroup))
                   .map((sg) => (
                     <MikanReleases
                       key={sg.subgroup_id}
                       name={sg.name}
+                      role={backups.length > 0 ? roleOf(sg.subgroup_id) : null}
                       state={releases[selectedBangumi + ":" + sg.subgroup_id]}
                       onRetry={() => loadReleases(selectedBangumi, sg.subgroup_id)}
                     />
                   ))}
+              </div>
+            )}
+            {subgroups.length === 0 && mode === "edit" && selectedBangumi && (
+              <div className="subscribe-current-groups">
+                <span>
+                  <small>主字幕组</small>
+                  <b>{subgroupName || "蜜柑订阅"}</b>
+                </span>
+                <span>
+                  <small>备用字幕组</small>
+                  <b>{backups.map((f) => f.subgroup_name).join("、") || "无"}</b>
+                </span>
+                <button
+                  type="button"
+                  className="textbtn"
+                  disabled={busy}
+                  onClick={() => searchAction.run(() => loadSubgroups(selectedBangumi))}
+                >
+                  {searchAction.busy ? "读取中…" : "调整字幕组"}
+                </button>
               </div>
             )}
           </>
@@ -618,6 +758,18 @@ export default function SubscribePanel({
               仅允许公网 HTTPS（443 端口）地址，不能是内网、回环地址或带账号密码的地址。
             </small>
           </label>
+        )}
+
+        {switchedPrimary && (
+          <p className="muted subscribe-extra-feeds">
+            换了主字幕组：保存后，之前从其他字幕组下的集会在 {subgroupName} 发布同一集时换成它的版本。
+          </p>
+        )}
+
+        {feedType !== "mikan" && backups.length > 0 && (
+          <p className="muted subscribe-extra-feeds">
+            备用字幕组只配合蜜柑订阅源使用，用这个来源保存后不再保留备用字幕组。
+          </p>
         )}
 
         {extraFeeds.length > 0 && (
@@ -670,7 +822,7 @@ export default function SubscribePanel({
                 <input
                   value={releaseGroup}
                   onChange={(e) => setReleaseGroup(e.target.value)}
-                  placeholder="留空接受源内所有字幕组"
+                  placeholder="留空接受主订阅源内所有字幕组"
                 />
               </label>
             </div>
@@ -763,6 +915,12 @@ export default function SubscribePanel({
                 <small>{sourceLabel}</small>
                 <b>{chosenFeed}</b>
               </span>
+              {backupNames.length > 0 && (
+                <span className="subscribe-chosen-backups">
+                  <small>备用</small>
+                  <b title={backupNames.join("、")}>{backupNames.join("、")}</b>
+                </span>
+              )}
               {chosenHint && <code title={chosenHint}>{chosenHint}</code>}
             </>
           ) : (
@@ -844,17 +1002,30 @@ export default function SubscribePanel({
               {(preview.summary?.would_submit_v2 || 0) > 0 && (
                 <Pill tone="info">v2 洗集 {preview.summary.would_submit_v2}</Pill>
               )}
+              {(preview.summary?.would_submit_primary || 0) > 0 && (
+                <Pill tone="info">主组洗版 {preview.summary.would_submit_primary}</Pill>
+              )}
               <Pill tone="muted">跳过 {preview.summary?.skipped || 0}</Pill>
             </div>
           </div>
+          {(preview.feed_errors || []).map((e: Data) => (
+            <p key={e.feed} className="subscribe-preview-feed-error" role="alert">
+              {e.feed} 的订阅源读取失败：{e.message}
+            </p>
+          ))}
           {preview.items?.length ? (
             <ul className="subscribe-preview-list">
-              {preview.items.map((item: Data) => {
+              {preview.items.map((item: Data, i: number) => {
                 const badge = verdictBadge(item.verdict);
                 return (
-                  <li key={item.guid} className={"preview-item is-" + badge.tone}>
+                  <li key={i + ":" + item.guid} className={"preview-item is-" + badge.tone}>
                     <div className="preview-item-main">
                       <Pill tone={badge.tone}>{badge.label}</Pill>
+                      {item.backup && (
+                        <span className="preview-backup" title={item.feed}>
+                          备用 · {item.feed}
+                        </span>
+                      )}
                       {item.parsed?.target_key && (
                         <code className="preview-key">
                           {item.parsed.target_key}

@@ -2043,6 +2043,18 @@
       "FeedEntry": {
         "additionalProperties": true,
         "properties": {
+          "backup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "备用字幕组的源：主字幕组没更新时才下，主字幕组出了再换掉",
+            "title": "Backup"
+          },
           "bangumi_id": {
             "anyOf": [
               {
@@ -2240,6 +2252,18 @@
         "additionalProperties": true,
         "description": "一个订阅源。mikan 用 bangumi_id/subgroup_id 或 url；anibt、animegarden（以及旧订阅的\ndmhy、nyaa）用 keyword；custom_rss 用 url。",
         "properties": {
+          "backup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "备用字幕组：主字幕组还没发布某集时先下这个源的，主字幕组发布后再换成主字幕组的版本。至少要有一个不是备用的源",
+            "title": "Backup"
+          },
           "bangumi_id": {
             "anyOf": [
               {
@@ -2916,6 +2940,30 @@
         "additionalProperties": true,
         "description": "从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。",
         "properties": {
+          "backup": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来自备用字幕组的源",
+            "title": "Backup"
+          },
+          "feed_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来自哪个订阅源；换了主字幕组后凭它认出哪些集要换成新主字幕组的",
+            "title": "Feed Key"
+          },
           "group": {
             "anyOf": [
               {
@@ -6947,7 +6995,7 @@
       },
       "SubscriptionPreviewRequest": {
         "additionalProperties": true,
-        "description": "订阅预览：用 feed（或 feeds 的第一个）试拉一次，不保存。给 collection_id 时按已有\n片单预览，否则按作品选季。",
+        "description": "订阅预览：试拉一次，不保存。给了 feeds（主订阅源加备用字幕组）就一起拉、一起判定，\n否则只拉 feed。给 collection_id 时按已有片单预览，否则按作品选季。",
         "properties": {
           "allow_v2_replace": {
             "anyOf": [
@@ -7748,6 +7796,14 @@
       "TrackingCard": {
         "additionalProperties": true,
         "properties": {
+          "backup_groups": {
+            "description": "备用字幕组：主字幕组没更新时先下它们的",
+            "items": {
+              "type": "string"
+            },
+            "title": "Backup Groups",
+            "type": "array"
+          },
           "collection_id": {
             "title": "Collection Id",
             "type": "string"
@@ -7800,6 +7856,7 @@
             "type": "string"
           },
           "subgroup": {
+            "description": "主字幕组（主订阅源的字幕组名、关键词或类型）",
             "title": "Subgroup",
             "type": "string"
           },
