@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import zipfile
 from pathlib import Path
 
@@ -233,3 +234,41 @@ def test_legacy_json_upload_still_previews(tmp_path):
     broken = {**legacy_pack([]), "content_base64": "not base64!"}
     refused = client.post(base + "/preview", json=broken)
     assert refused.status_code == 422 and refused.json()["detail"] == "字幕包编码无效"
+
+
+def test_auto_satisfied_episodes_still_preselect_pack_matches(tmp_path):
+    """每集都已有自动选中的内封简体时，读整季包仍要预选；用户确认过的才保留。"""
+    client, lib, c, base = client_and_order(tmp_path)
+    embedded = {"id": "track:2", "label": "chs[iQIYI]", "source": "embedded"}
+    report = {
+        **lib.collection(c["id"])["report"],
+        "rows": [
+            {
+                "key": f"S01E{i:02d}",
+                "downloaded": True,
+                "subtitle_satisfied": True,
+                "local_simplified": True,
+                "subtitle": embedded,
+            }
+            for i in range(1, 13)
+        ],
+    }
+    with lib.store.tx() as run:
+        run(
+            "UPDATE collections SET report=? WHERE id=?",
+            (json.dumps(report, ensure_ascii=False), c["id"]),
+        )
+    upload = pack(
+        [f"Show S01E{i:02d} {s}.srt" for i in range(1, 13) for s in ("SC", "TC")]
+    )
+    draft = client.post(base + "/preview", files=upload).json()
+    labels = {i["id"]: i["label"] for i in draft["items"]}
+    assert all(r["keep"] and r["existing"] == "chs[iQIYI]" for r in draft["rows"])
+    assert [labels.get(r["selected"]) for r in draft["rows"]] == [
+        f"Show S01E{i:02d} SC.srt" for i in range(1, 13)
+    ]
+    choices = {"S01E01": draft["rows"][0]["selected"]}
+    body = {"id": draft["id"], "choices": choices, "overrides": []}
+    assert client.post(base + "/confirm", json=body).json() == {"confirmed": 1}
+    again = client.post(base + "/preview", files=upload).json()["rows"]
+    assert not again[0]["selected"] and all(r["selected"] for r in again[1:])
