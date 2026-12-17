@@ -2373,6 +2373,11 @@ export interface components {
         };
         /** FeedEntry */
         FeedEntry: {
+            /**
+             * Backup
+             * @description 备用字幕组的源：主字幕组没更新时才下，主字幕组出了再换掉
+             */
+            backup?: boolean | null;
             /** Bangumi Id */
             bangumi_id?: string | null;
             /** Etag */
@@ -2436,6 +2441,11 @@ export interface components {
          *     dmhy、nyaa）用 keyword；custom_rss 用 url。
          */
         FeedSpec: {
+            /**
+             * Backup
+             * @description 备用字幕组：主字幕组还没发布某集时先下这个源的，主字幕组发布后再换成主字幕组的版本。至少要有一个不是备用的源
+             */
+            backup?: boolean | null;
             /** Bangumi Id */
             bangumi_id?: string | null;
             /**
@@ -2722,6 +2732,16 @@ export interface components {
          * @description 从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。
          */
         ParsedFeedTitle: {
+            /**
+             * Backup
+             * @description 来自备用字幕组的源
+             */
+            backup?: boolean | null;
+            /**
+             * Feed Key
+             * @description 来自哪个订阅源；换了主字幕组后凭它认出哪些集要换成新主字幕组的
+             */
+            feed_key?: string | null;
             /**
              * Group
              * @description 字幕组
@@ -4131,8 +4151,8 @@ export interface components {
         };
         /**
          * SubscriptionPreviewRequest
-         * @description 订阅预览：用 feed（或 feeds 的第一个）试拉一次，不保存。给 collection_id 时按已有
-         *     片单预览，否则按作品选季。
+         * @description 订阅预览：试拉一次，不保存。给了 feeds（主订阅源加备用字幕组）就一起拉、一起判定，
+         *     否则只拉 feed。给 collection_id 时按已有片单预览，否则按作品选季。
          */
         SubscriptionPreviewRequest: {
             /** Allow V2 Replace */
@@ -4424,6 +4444,11 @@ export interface components {
         };
         /** TrackingCard */
         TrackingCard: {
+            /**
+             * Backup Groups
+             * @description 备用字幕组：主字幕组没更新时先下它们的
+             */
+            backup_groups?: string[];
             /** Collection Id */
             collection_id: string;
             /** Enabled */
@@ -4446,7 +4471,10 @@ export interface components {
             published: number;
             /** Status */
             status: string;
-            /** Subgroup */
+            /**
+             * Subgroup
+             * @description 主字幕组（主订阅源的字幕组名、关键词或类型）
+             */
             subgroup: string;
             /** Title */
             title: string;

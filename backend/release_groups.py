@@ -52,6 +52,18 @@ def preferred_name(value):
     return canonical_name(value).casefold()
 
 
+def group_members(value):
+    """The groups of a credit, a joint one such as 喵萌奶茶屋&LoliHouse split apart,
+    each normalized as by preferred_name."""
+    parts = _joint.split(unicodedata.normalize("NFKC", str(value or "")).strip())
+    return {preferred_name(p) for p in parts if p.strip()}
+
+
+def same_group(a, b):
+    """Whether two credits share a group (a joint release counts for each member)."""
+    return bool(group_members(a) & group_members(b))
+
+
 def credited_groups(title):
     title = unicodedata.normalize("NFKC", title.strip())
     names = []

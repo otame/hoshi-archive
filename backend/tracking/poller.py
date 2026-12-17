@@ -13,6 +13,7 @@ from ..clock import local_time
 from ..library import dump
 from ..media.ledger import classify_release_source, library_versions
 from ..settings import mask_feed_url
+from ..transfers import controls as transfer_controls
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
 from . import feeds as feed_mod
@@ -93,15 +94,22 @@ class _SubmitTally:
     last_item_at: float
     submitted: int = 0
     submitted_v2: int = 0
+    submitted_primary: int = 0
     skipped: int = 0
     errors: list[str] = field(default_factory=list)
 
     def count_submit(self, verdict: str, now: float) -> None:
         if verdict == "submit_v2":
             self.submitted_v2 += 1
+        elif verdict == "submit_primary":
+            self.submitted_primary += 1
         else:
             self.submitted += 1
         self.last_item_at = max(self.last_item_at, now)
+
+    @property
+    def total_submitted(self) -> int:
+        return self.submitted + self.submitted_v2 + self.submitted_primary
 
 
 def _skips_unforced_poll(sub: dict, collection: dict) -> bool:
@@ -120,6 +128,7 @@ def _not_polled_result(collection_id: str, status: str) -> dict:
         "polled": False,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": 0,
         "status": status,
     }
@@ -133,6 +142,7 @@ def _failed_poll_result(
         "polled": True,
         "submitted": 0,
         "submitted_v2": 0,
+        "submitted_primary": 0,
         "skipped": skipped,
         "not_modified": not_modified,
         "status": status,
@@ -166,7 +176,19 @@ def _note_submission(inputs: _RuleInputs, item: dict, decision: dict, transfer: 
             "revision": int(decision["parsed"].get("revision") or 1),
             "release_group": str(decision["parsed"].get("group") or ""),
             "status": str(transfer.get("status") or "queued"),
+            "backup": bool(decision["parsed"].get("backup")),
         }
+
+
+def _refetch_deferred(collected: list[tuple[dict, dict]], decisions: list[dict]) -> None:
+    """主字幕组的发布在等备用版入库：清掉它所在源的缓存标记，下一轮完整重读再判定。
+
+    不清的话源没更新时只会拿到 304，这一集要等到下周出新集才会再看一眼。
+    """
+    for (feed_copy, _), decision in zip(collected, decisions, strict=False):
+        if decision["verdict"] == "deferred_primary":
+            feed_copy["etag"] = ""
+            feed_copy["last_modified"] = ""
 
 
 class RssPoller(BackgroundService):
@@ -325,15 +347,16 @@ class RssPoller(BackgroundService):
                 allow_global_v2=inputs.allow_global_v2,
             )
             tally = self._act_on_decisions(poll, fetched.collected, decisions, inputs)
+            _refetch_deferred(fetched.collected, decisions)
+            try:
+                self._drop_replaced_downloads(poll, inputs)
+            except Exception:
+                # 只是清理：出错不影响这一轮的结果，下一轮再试。
+                log.exception("清理订阅 %s 被主字幕组取代的下载时出错", collection_id)
             errors = fetched.errors + tally.errors
 
             # All feeds failed (zero feeds succeeded and nothing submitted).
-            if (
-                errors
-                and fetched.succeeded == 0
-                and tally.submitted == 0
-                and tally.submitted_v2 == 0
-            ):
+            if errors and fetched.succeeded == 0 and tally.total_submitted == 0:
                 err_msg = errors[0]
                 next_status, _ = self._record_sub_error(
                     collection_id, sub, updated_feeds, err_msg, now, stamp
@@ -364,11 +387,20 @@ class RssPoller(BackgroundService):
     def _load_rule_inputs(self, poll: _PollRound) -> _RuleInputs:
         """读取已入库版本、在途任务和本订阅已提交过的哈希。"""
         sub_id = poll.sub["id"]
-        installed = library_versions(self.library.folder, poll.collection_id)
-        in_flight = tracking_service.collect_in_flight(self.library, sub_id, poll.collection_id)
+        config = {"feeds": poll.sub["feeds"], "rules": poll.sub.get("rules") or {}}
+        installed = tracking_service.marked_versions(
+            self.library,
+            sub_id,
+            library_versions(self.library.folder, poll.collection_id),
+            **config,
+        )
+        in_flight = tracking_service.collect_in_flight(
+            self.library, sub_id, poll.collection_id, **config
+        )
         seen_rows = self.library.store.all(
-            """SELECT infohash FROM feed_items
-               WHERE subscription_id=? AND verdict IN ('submit','submit_v2') AND infohash<>''""",
+            f"""SELECT infohash FROM feed_items
+                WHERE subscription_id=? AND verdict IN {rule_mod.SUBMIT_VERDICTS_SQL}
+                  AND infohash<>''""",
             (sub_id,),
         )
         return _RuleInputs(
@@ -415,8 +447,13 @@ class RssPoller(BackgroundService):
                 result.not_modified += 1
                 continue
 
+            tags = {
+                "backup": bool(feed_spec.get("backup")),
+                "feed_key": rule_mod.feed_key(feed_spec),
+            }
             for item in fetched["items"]:
-                result.collected.append((feed_copy, item))
+                result.collected.append((feed_copy, {**item, **tags}))
+        result.collected = rule_mod.without_backup_copies(result.collected)
         return result
 
     def _act_on_decisions(
@@ -432,7 +469,7 @@ class RssPoller(BackgroundService):
             verdict = decision["verdict"]
             reason = decision["reason"]
             transfer_id = None
-            if verdict in ("submit", "submit_v2"):
+            if verdict in rule_mod.SUBMIT_VERDICTS:
                 try:
                     transfer = self._submit_episode(
                         poll.collection, poll.sub, feed_copy, item, decision, poll.config
@@ -450,10 +487,70 @@ class RssPoller(BackgroundService):
             self._record_feed_item(poll, item, decision, verdict, reason, transfer_id)
         return tally
 
+    def _drop_replaced_downloads(self, poll: _PollRound, inputs: _RuleInputs) -> None:
+        """同一集主字幕组的版本已在下载或已入库时，删掉其他字幕组还没入库的下载。
+
+        卡住的备用下载在主字幕组发布后靠这一步删掉；下载器正忙、这一轮删不掉的，
+        下一轮再试。已入库的不删，主字幕组的版本下好后由入库流程替换。
+        """
+        roles = tracking_service.transfer_roles(
+            self.library,
+            poll.sub["id"],
+            feeds=poll.sub["feeds"],
+            rules=poll.sub.get("rules") or {},
+        )
+        if not any(roles.values()):
+            return
+        published = {str(v.get("transfer_id") or "") for v in inputs.installed.values()}
+        covered = {k for k, v in inputs.installed.items() if not v.get("backup")} | {
+            k for k, v in inputs.in_flight.items() if not v.get("backup")
+        }
+        for transfer in transfer_service.list_transfers(
+            self.library.folder, poll.config, poll.collection_id
+        ):
+            tid = str(transfer["id"])
+            keys = tracking_service.link_keys(transfer)
+            if (
+                not roles.get(tid)
+                or tid in published
+                or transfer.get("status") in {"retiring", "retired"}
+                or not keys
+                or not set(keys) <= covered
+            ):
+                continue
+            try:
+                with self.library.guard:
+                    title, note = transfer_controls.remove(
+                        self.library, poll.collection_id, tid
+                    )
+            except TransferError as exc:
+                log.info("删除被主字幕组取代的下载 %s 暂未成功：%s", tid, exc.message)
+                continue
+            with self.library.store.tx() as run:
+                run(
+                    "UPDATE feed_items SET reason=? WHERE subscription_id=? AND transfer_id=?",
+                    (
+                        "主字幕组的版本已在下载或已入库，这个没下完的下载已删除",
+                        poll.sub["id"],
+                        tid,
+                    ),
+                )
+            self.library.wake(
+                poll.collection_id,
+                audit=(
+                    "transfer_removed",
+                    f"{'、'.join(keys)} 改下主字幕组的版本，删掉了没下完的其他字幕组下载："
+                    f"{title}（{note}）",
+                ),
+            )
+
     def _announce_hit(self, collection_id: str, verdict: str, decision: dict, item: dict) -> None:
         """记一条追番命中动态，并唤醒片库 worker 处理新任务。"""
         tkey = decision["parsed"].get("target_key") or ""
-        action_name = "tracking_v2" if verdict == "submit_v2" else "tracking_hit"
+        action_name = {
+            "submit_v2": "tracking_v2",
+            "submit_primary": "tracking_primary",
+        }.get(verdict, "tracking_hit")
         self.library.record_activity(action_name, f"{tkey} · {item['title']}", collection_id)
         self.library.wake(collection_id)
 
@@ -467,9 +564,13 @@ class RssPoller(BackgroundService):
         transfer_id: str | None,
     ) -> None:
         """写入或更新一条 feed_items；已成功提交过的条目保留原判定、原因和时间。"""
+        submitted = (
+            f"feed_items.verdict IN {rule_mod.SUBMIT_VERDICTS_SQL}"
+            " AND feed_items.transfer_id IS NOT NULL"
+        )
         with self.library.store.tx() as run:
             run(
-                """INSERT INTO feed_items(
+                f"""INSERT INTO feed_items(
                        subscription_id, guid, infohash, title, download_url,
                        detail_url, size_bytes, published_at, parsed, verdict,
                        reason, transfer_id, seen_at
@@ -483,18 +584,18 @@ class RssPoller(BackgroundService):
                        published_at=excluded.published_at,
                        parsed=excluded.parsed,
                        verdict=CASE
-                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           WHEN {submitted}
                            THEN feed_items.verdict
                            ELSE excluded.verdict
                        END,
                        reason=CASE
-                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           WHEN {submitted}
                            THEN feed_items.reason
                            ELSE excluded.reason
                        END,
                        transfer_id=COALESCE(feed_items.transfer_id, excluded.transfer_id),
                        seen_at=CASE
-                           WHEN feed_items.verdict IN ('submit','submit_v2') AND feed_items.transfer_id IS NOT NULL
+                           WHEN {submitted}
                            THEN feed_items.seen_at
                            ELSE excluded.seen_at
                        END""",
@@ -548,6 +649,7 @@ class RssPoller(BackgroundService):
             "polled": True,
             "submitted": tally.submitted,
             "submitted_v2": tally.submitted_v2,
+            "submitted_primary": tally.submitted_primary,
             "skipped": tally.skipped,
             "not_modified": fetched.not_modified,
             "completed": completion["completed"],

@@ -45,6 +45,7 @@ LABELS = {
     "plex_scan_error": "Plex 扫描请求失败",
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
+    "group_swapped": "换成主字幕组版本",
     "adopted": "从 Plex 认领",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
@@ -53,6 +54,7 @@ LABELS = {
     "tracking_deleted": "删除追番订阅",
     "tracking_hit": "RSS 命中新集",
     "tracking_v2": "洗集修订更新",
+    "tracking_primary": "主字幕组洗版",
     "tracking_completed": "追番完结停订",
     "tracking_season_end": "季度完结处理",
     "tracking_error": "订阅拉取异常",
@@ -66,7 +68,8 @@ LABELS = {
 CATEGORIES = {
     "tracking": {
         "tracking_created", "tracking_updated", "tracking_deleted", "tracking_hit",
-        "tracking_v2", "tracking_completed", "tracking_season_end", "tracking_error",
+        "tracking_v2", "tracking_primary", "tracking_completed", "tracking_season_end",
+        "tracking_error",
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
@@ -81,7 +84,7 @@ CATEGORIES = {
     "library": {
         "progress", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
-        "source_override", "replaced", "adopted",
+        "source_override", "replaced", "group_swapped", "adopted",
     },
 }
 

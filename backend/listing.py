@@ -37,7 +37,7 @@ def _subscriptions(library):
             (
                 f.get("subgroup_name") or f.get("keyword") or f.get("type")
                 for f in feeds
-                if isinstance(f, dict)
+                if isinstance(f, dict) and not f.get("backup")
             ),
             "",
         )

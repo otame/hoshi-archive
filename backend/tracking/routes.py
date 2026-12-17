@@ -62,31 +62,29 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
     library = request.app.state.library
     config = library.config()
     mode = config.get("mode", "demo")
-    feed_spec = body.get("feed")
-    if not isinstance(feed_spec, dict):
-        feed_list = body.get("feeds")
-        if isinstance(feed_list, list) and feed_list and isinstance(feed_list[0], dict):
-            feed_spec = feed_list[0]
-        else:
-            raise HTTPException(422, "预览需要提供至少一个订阅源")
+    # 给了 feeds（主订阅源加备用字幕组）就一起预览；只给 feed 时只看这一个源。
+    feed_specs = body.get("feeds")
+    if not (isinstance(feed_specs, list) and feed_specs):
+        feed_specs = [body.get("feed")] if isinstance(body.get("feed"), dict) else []
+    if not feed_specs:
+        raise HTTPException(422, "预览需要提供至少一个订阅源")
 
     cid = body.get("collection_id")
     installed = {}
     in_flight = {}
     existing_feeds = []
+    sub_id = None
     if cid:
         collection = library.collection(str(cid))
         if len({t.get("season") for t in collection["targets"]}) > 1:
             raise HTTPException(422, "RSS 追番请单独选择一季")
-        installed = library_versions(library.folder, str(cid))
         existing_sub = service.get_subscription(
             library, str(cid), include_items=False, include_secrets=True
         )
+        sub_id = existing_sub["id"] if existing_sub else None
         if existing_sub:
             existing_feeds = list(existing_sub["feeds"])
-            in_flight = service.collect_in_flight(library, existing_sub["id"], str(cid))
-        else:
-            in_flight = service.collect_in_flight(library, None, str(cid))
+        installed = library_versions(library.folder, str(cid))
     elif body.get("work_ref") or body.get("work"):
         resolved = selection.resolve(library, body)
         collection = {
@@ -100,9 +98,14 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
         raise HTTPException(422, "预览需要提供 collection_id 或作品选季参数")
 
     # Normalize & validate feed spec without mutating any state (preserving stored secret if masked).
-    merged_feed = service._merge_preserved_feed_secrets([feed_spec], existing_feeds)
-    validated_feeds = service._normalize_feeds(merged_feed, config, mode=mode)
+    merged_feeds = service._merge_preserved_feed_secrets(feed_specs, existing_feeds)
+    validated_feeds = service._normalize_feeds(merged_feeds, config, mode=mode)
     validated_rules = service._normalize_rules(body.get("rules"))
+    if cid:
+        # 按草稿里的主字幕组判断哪些已下的集会被换掉（例如刚换了主字幕组还没保存）。
+        drafted = {"feeds": validated_feeds, "rules": validated_rules}
+        installed = service.marked_versions(library, sub_id, installed, **drafted)
+        in_flight = service.collect_in_flight(library, sub_id, str(cid), **drafted)
     draft = {
         "rules": validated_rules,
         "episode_offset": service._int_field(body, "episode_offset", 0, -200, 2000),
@@ -110,8 +113,8 @@ def subscription_preview(request: Request, payload: rq.SubscriptionPreviewReques
         "skip_specials": bool(body.get("skip_specials", True)),
         "allow_v2_replace": bool(body.get("allow_v2_replace", False)),
     }
-    return rules.preview_feed(
-        validated_feeds[0],
+    return rules.preview_feeds(
+        validated_feeds,
         draft,
         collection,
         config,

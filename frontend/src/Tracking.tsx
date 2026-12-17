@@ -53,7 +53,12 @@ function ScheduleCard({
       <div className="tracking-card-body">
         <strong>{item.title}</strong>
         <div className="tracking-card-meta">
-          {item.subgroup && <Pill tone="muted">{item.subgroup}</Pill>}
+          {item.subgroup && (
+            <Pill tone="muted">
+              {item.subgroup}
+              {item.backup_groups?.length ? ` +${item.backup_groups.length} 备用` : ""}
+            </Pill>
+          )}
           <span>
             {ready
               ? `${ready.label} ${ready.done} / ${ready.total} 集`

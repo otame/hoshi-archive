@@ -156,6 +156,114 @@
   background: var(--press);
 }
 
+/* 订阅时的字幕组卡片：整张卡点了设为主字幕组，右上角的小标签勾备用字幕组 */
+.subscribe-pick-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.subscribe-pick-head small {
+  font-size: 12.5px;
+}
+.mikan-subgroup-card {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.mikan-subgroup-card > .mikan-subgroup {
+  width: 100%;
+  padding-right: 80px;
+}
+.mikan-role {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* 主字幕组的标签只是说明，点到它也算点卡片 */
+.mikan-subgroup-card.is-primary > .mikan-role {
+  pointer-events: none;
+  color: var(--sel-ink);
+  background: color-mix(in srgb, var(--sel-ink) 22%, transparent);
+}
+.mikan-backup-toggle {
+  cursor: pointer;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  transition: background 0.15s, color 0.15s;
+}
+.mikan-backup-toggle:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 13%, transparent);
+}
+/* 看不见的复选框盖满整个小标签：点标签任何地方都是点它 */
+.mikan-backup-toggle input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.mikan-backup-toggle span {
+  pointer-events: none;
+}
+.mikan-backup-toggle:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.mikan-subgroup-card.is-backup > .mikan-subgroup {
+  box-shadow: inset 0 0 0 1.5px var(--accent-rim);
+}
+.mikan-subgroup-card.is-backup > .mikan-backup-toggle {
+  color: var(--accent);
+  background: var(--accent-soft-solid);
+}
+.mikan-releases-role {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft-solid);
+}
+.mikan-releases header .mikan-releases-role {
+  font-size: 12px;
+  color: var(--accent);
+}
+
+/* 修改订阅时还没读字幕组名单：先列出已选的主字幕组和备用字幕组 */
+.subscribe-current-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+  font-size: 14px;
+}
+.subscribe-current-groups > span {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.subscribe-current-groups small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.subscribe-current-groups b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 /* 过滤与集号规则：默认收起，标题旁一行字写着当前生效的规则 */
 .subscribe-advanced {
   padding-top: 16px;
@@ -358,6 +466,24 @@ button.subscribe-remove {
 
 .preview-key {
   font-weight: 600;
+}
+
+.preview-backup {
+  max-width: 14em;
+  padding: 1px 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--accent);
+  background: var(--accent-soft-solid);
+}
+
+.subscribe-preview-feed-error {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--danger);
 }
 
 .preview-title {
