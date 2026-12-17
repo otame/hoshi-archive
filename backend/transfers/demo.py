@@ -61,10 +61,22 @@ def release_date(collection):
     return max(_RELEASED, f"{after.isoformat()}T10:00:00+00:00")
 
 
+def _alternatives(query):
+    """把合并的搜索词拆回各个名字：Nyaa 的「("A"|"B") BDRip」，dmhy 的「A|B BDRip」。"""
+    quoted = re.findall(r'"([^"]+)"', query)
+    head = query.split()[0] if query.split() else ""
+    return quoted or (head.split("|") if "|" in head else [query])
+
+
 def search(collection, source, query, page):
     work = collection["work"]
     aliases = [work["title"], work.get("original_title", ""), *work.get("aliases", [])]
-    if not any(query.casefold() in str(a).casefold() for a in aliases if a):
+    if not any(
+        part and part.casefold() in str(a).casefold()
+        for part in _alternatives(query)
+        for a in aliases
+        if a
+    ):
         return [], False
     if source == "u2":
         raise TransferError(

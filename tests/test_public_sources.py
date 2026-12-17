@@ -64,10 +64,106 @@ def test_second_season_search_uses_scope_and_keeps_plain_title_fallback():
     series = work()
     for source, name in [("nyaa", "Frieren"), ("dmhy", "葬送的芙莉莲")]:
         terms = search.source_terms(source, series, season=2)
-        assert terms[0] == name + " S02" and name in terms
+        assert terms[0] == name + " S02"
+        assert any(name in t.split("|") for t in terms)
         assert search.source_terms(source, series, "my specific query", 2) == [
             "my specific query"
         ]
+
+
+# 2026-12-17 线上 TVDB 给「北海道辣妹贼拉可爱」的数据。7³ACG 的包在 Nyaa 叫
+# 「Dosanko Gal wa Namara Menkoi」，在 dmhy 叫「北海道辣妹金古锥/Dosanko Gal wa Namara Menkoi」。
+DOSANKO = {
+    "title": "北海道辣妹贼拉可爱",
+    "original_title": "道産子ギャルはなまらめんこい",
+    "english_title": "Hokkaido Gals Are Super Adorable!",
+    "romanized_titles": [],
+    "aliases": [
+        "Dosanko Gal wa Namaramenkoi",
+        "Dosanko Gyaru wa Namaramenkoi",
+        "Dosanko Gal wa Namara Menkoi",
+        "Dosanko Gyaru wa Namara Menkoi",
+        "Hokkaido Gals Are Super Adorable!",
+    ],
+}
+
+
+def test_every_spelling_is_searched_even_when_there_are_many():
+    nyaa = search.source_terms("nyaa", DOSANKO, season=1)
+    assert nyaa == [
+        "Hokkaido Gals Are Super Adorable! S01",
+        # 几种写法共有的开头：哪种写法起名的 BD 包都搜得到。
+        '("Hokkaido Gals Are Super Adorable!"|"Dosanko") BDRip',
+        # 第 5 种写法以前被搜索词个数上限截掉了，现在并成一个搜索词。
+        '"Hokkaido Gals Are Super Adorable!"|"Dosanko Gal wa Namaramenkoi"'
+        '|"Dosanko Gyaru wa Namaramenkoi"|"Dosanko Gal wa Namara Menkoi"'
+        '|"Dosanko Gyaru wa Namara Menkoi"',
+        "道産子ギャルはなまらめんこい",
+    ]
+    # dmhy 上的中文译名各不相同，罗马字核心词并进去；「|」两边只放没有空格的名字。
+    assert search.source_terms("dmhy", DOSANKO, season=1) == [
+        "北海道辣妹贼拉可爱 S01",
+        "北海道辣妹贼拉可爱|Dosanko BDRip",
+        "北海道辣妹贼拉可爱|Dosanko|道産子ギャルはなまらめんこい",
+    ]
+    web = search.source_terms("dmhy", DOSANKO, target="web")
+    assert web[0] == "北海道辣妹贼拉可爱|Dosanko 合集"
+
+
+def test_title_cores_need_several_spellings_and_a_distinctive_start():
+    cores = search.title_cores
+    # Nyaa 按词的开头匹配，「Oji」也搜得到「Ojisan」；dmhy 只认整词，剩下的「Isekai」太常见。
+    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=True) == ["Isekai Oji"]
+    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=False) == []
+    # 不以 no、wa 这类小词结尾，也不只剩「Kimi」这种常见的开头。
+    assert cores(["Kimi no Na wa", "Kimi no Nawa"], partial=True) == []
+    assert cores(
+        ["Boku no Kokoro no Yabai Yatsu", "Boku no Kokoro no Yabaiyatsu"], partial=False
+    ) == ["Boku no Kokoro"]
+    # 只有一种写法时没有核心词；原名里的标点照旧保留。
+    assert cores(["Sousou no Frieren"], partial=True) == []
+    assert cores(
+        ["Tensei shitara Slime Datta Ken", "Tensei Shitara Suraimu Datta Ken"], partial=True
+    ) == ["Tensei shitara"]
+
+
+def test_nyaa_terms_never_exclude_words_of_the_title():
+    # Nyaa 把「-Starting」读成「不要 Starting」，这个片名以前一条结果也搜不到。
+    zero = {"title": "Re:从零开始的异世界生活", "english_title": "Re:ZERO -Starting Life in Another World-"}
+    assert search.source_terms("nyaa", zero) == [
+        "Re:ZERO Starting Life in Another World- BDRip",
+        "Re:ZERO Starting Life in Another World-",
+    ]
+    # 引号里的「-」是普通字符；片名里的引号去掉，免得把合并的搜索词拆坏。
+    quoted = {"title": "示例", "english_title": "Other Name", "aliases": ['Say "Hello" -World']}
+    assert search.source_terms("nyaa", quoted)[1] == '"Other Name"|"Say Hello -World"'
+
+
+def test_nyaa_searches_the_japanese_title_when_there_is_no_latin_one():
+    only = {"title": "葬送的芙莉莲", "original_title": "葬送のフリーレン", "aliases": []}
+    assert search.source_terms("nyaa", only, season=1) == ["葬送のフリーレン"]
+    assert search.source_terms("nyaa", {"title": "葬送的芙莉莲"}) == []
+
+
+def test_merged_terms_stay_within_each_site_limit():
+    many = {
+        "title": "很长的中文片名第一部分",
+        "english_title": "A Rather Long English Title Number " + "X" * 20,
+        "aliases": [f"Alternative Spelling Number {i} " + "Y" * 20 for i in range(9)]
+        + [f"中文别名{i}号很长很长" for i in range(9)]
+        + ["有 空格 的别名", "日本語の別名です"],
+    }
+    nyaa = search.source_terms("nyaa", many)
+    assert all(len(t) <= search.TERM_LIMIT for t in nyaa)
+    assert nyaa[1].count('"') % 2 == 0 and nyaa[1].count("|") >= 2
+    dmhy = search.source_terms("dmhy", many)
+    assert all(len(t) <= search.DMHY_LIMIT for t in dmhy)
+    # 有空格、带假名的别名都不并进 dmhy 的搜索词。
+    assert dmhy[0].startswith("很长的中文片名第一部分|中文别名0号很长很长|")
+    assert "空格" not in str(dmhy) and "別名" not in str(dmhy)
+    # 片名本身有空格时照旧单独搜片名，不和别的名字用「|」并在一起。
+    spaced = {"title": "间谍过家家 代号：白", "aliases": ["间谍过家家剧场版"]}
+    assert search.source_terms("dmhy", spaced) == ["间谍过家家 代号：白 BDRip", "间谍过家家 代号：白"]
 
 
 def test_tvdb_expanded_translation_is_usable_for_nyaa():
@@ -86,7 +182,7 @@ def test_tvdb_expanded_translation_is_usable_for_nyaa():
         },
     )
     assert row["title"] == "葬送的芙莉莲"
-    assert search.source_terms("nyaa", row) == ["Frieren BDRip", "Frieren"]
+    assert search.source_terms("nyaa", row) == ["Frieren BDRip", "Frieren", "葬送のフリーレン"]
 
 
 def test_search_uses_english_nyaa_terms_and_chinese_dmhy_terms_including_legacy_work(
@@ -114,12 +210,8 @@ def test_search_uses_english_nyaa_terms_and_chinese_dmhy_terms_including_legacy_
         search.start(tmp_path, cfg, collection, {"sources": list(attempted)}),
     )
     terms = {row["source"]: row["queries"] for row in out["sources"]}
-    assert terms["nyaa"] == [
-        "Frieren BDRip",
-        "Frieren",
-        "Frieren: Beyond Journey's End",
-        "Sousou no Frieren",
-    ]
+    # 「Frieren」已经包含另外两种写法能搜到的结果，不必再分开搜。
+    assert terms["nyaa"] == ["Frieren BDRip", "Frieren", "葬送のフリーレン"]
     assert terms["dmhy"][0] == "葬送的芙莉莲 BDRip"
     assert all(attempted[k] == [(0, t) for t in v] for k, v in terms.items())
     finish(tmp_path, cfg, search.more(tmp_path, cfg, out["id"], "nyaa", collection))
