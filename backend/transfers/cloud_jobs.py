@@ -1,6 +1,8 @@
 """Persistent 115 jobs. A direct job owns a local download, a boost belongs to qB."""
 
+import logging
 import re
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from ..settings_ui import settings_path
@@ -12,6 +14,7 @@ from .torrents import TransferError
 DIRECT = "115-cloud"
 LOCKED = ("installing", "checking", "restoring")
 FINISHED = ("failed", "cancelled", "ready")
+log = logging.getLogger(__name__)
 
 
 def destination(config):
@@ -188,6 +191,56 @@ def local_path(job, name):
     if path.resolve() != path or path.is_symlink():
         fail("115 下载路径发生变化，已停止写入")
     return path
+
+
+def cleanup_finished(root, config, tid):
+    """Caller holds the library guard. Only the cloud worker cleans boost files,
+    between streams. Direct downloads are unlinked exclusively by retirement.
+    """
+    from ..media.cleanup import _unlink_recorded
+    from ..media.core import MediaError
+
+    with db(root, "live") as con:
+        job = con.execute(
+            """SELECT j.* FROM cloud_jobs j JOIN transfers t ON j.transfer_id=t.id
+               WHERE j.transfer_id=? AND (
+                 (j.kind='direct' AND t.status='retired') OR
+                 (j.kind='boost' AND (j.phase='ready' OR t.status IN ('ready','retired')))
+               )""", (tid,),
+        ).fetchone()
+    if not job or job["phase"] in LOCKED or job["journal"] != "[]":
+        return
+    try:
+        if job["root"] != destination(config):
+            return
+        files = local_path(job, "files")
+        task = files.parent
+        if not task.is_dir():
+            return
+        folders = {files, local_path(job, "parts"), local_path(job, "backup")}
+        if job["kind"] == "boost":
+            # qB can finish individual members while 115 is streaming. Only the
+            # still missing ones were moved out of staging at handover.
+            for item in load(job["manifest"]):
+                path = local_path(job, "files/" + item["target"])
+                folders.update(p for p in path.parents if p.is_relative_to(files))
+                if item.get("stamp") and path.is_file() and stamp(path) == item["stamp"]:
+                    _unlink_recorded(task, path, item["stamp"])
+                sha1 = item.get("sha1", "")
+                if not item.get("stamp") and re.fullmatch("[a-f0-9]{40}", sha1):
+                    part = local_path(job, "parts/" + sha1 + ".part")
+                    if part.is_file() and part.stat().st_nlink == 1:
+                        sig = stamp(part)
+                        if sig[2] <= item["size"]:
+                            _unlink_recorded(task, part, sig)
+        # rmdir leaves backups, unrecognised files and manually kept sources intact.
+        for path in sorted(folders, key=lambda p: len(p.parts), reverse=True):
+            with suppress(OSError):
+                path.rmdir()
+        with suppress(OSError):
+            task.rmdir()
+    except (OSError, TransferError, MediaError, KeyError, ValueError, TypeError, RuntimeError, AttributeError):
+        log.warning("115 暂存清理未完成，已保留剩余文件：%s", tid)
 
 
 def direct_files(job, config):

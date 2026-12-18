@@ -283,6 +283,15 @@ def test_done_means_everything_expected_is_in_the_library():
     assert readiness.describe(collection({1: {}}, cancelled=True))["done"] is False
 
 
+def test_plex_can_play_every_episode_before_pack_review_is_done():
+    c = collection({1: DONE, 2: DONE})
+    c["report"]["scope_candidates"] = [{"asset_id": "pack:extra.mkv"}]
+    state = readiness.describe(c, by_id=PLEX)
+    assert state["stages"] == {"ready": 2} and not state["done"]
+    c["report"]["scope_candidates"] = []
+    assert readiness.describe(c, by_id=PLEX)["done"]
+
+
 def test_a_connected_plex_must_list_an_episode_before_it_counts_as_ready():
     rows = {1: DONE, 2: DONE, 3: DONE}
     watch = {

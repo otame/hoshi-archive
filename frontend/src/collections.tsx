@@ -24,7 +24,7 @@ import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import Resequence from "./Resequence";
 import { DetailPlaceholder, useReveal, useWorkArt, warmCollection, WorkBanner } from "./artwork";
-import { ReadyBadge, ReadyMeter, watchText } from "./readiness";
+import { ReadyBadge, ReadyMeter, scopePending, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CloudBoostMany,
@@ -108,6 +108,8 @@ function lacksSubtitles(c: CollectionBase): number {
 function downloadStatus(c: CollectionBase) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
+  const pending = scopePending(c);
+  if (pending) return `${pending} 个视频待核对`;
   // 连着 Plex 时，整理完的作品只需要回答一件事：Plex 里看得到了吗。
   const r = c.readiness;
   if (r?.done && r.plex !== "off") {
@@ -154,7 +156,7 @@ function statusTone(c: CollectionBase): Tone | "muted" {
   if ((c.cancelled || controlNames[c.state]) && !controlFailed) {
     return "muted";
   }
-  if (lacksSubtitles(c)) return "warn";
+  if (scopePending(c) || lacksSubtitles(c)) return "warn";
   if (c.lifecycle === "archived" || (c.kind !== "tracking" && c.report?.complete)) {
     return "ok";
   }
@@ -694,7 +696,7 @@ function savedView(): LibraryView {
 // 停止跟踪时还缺着集的不算：done 只说「不会再有东西来了」，不说每一集都在。
 function isSettled(c: CollectionBase): boolean {
   const r = c.readiness;
-  return !!r?.done && r.ready >= r.total && !controlNames[c.state];
+  return !!r?.done && r.ready >= r.total && !controlNames[c.state] && !scopePending(c);
 }
 
 // 就绪标记的样子和意思。没连 Plex 时，能确认的只到「文件和字幕都已放进媒体库」，
@@ -865,6 +867,7 @@ function useWorkGroups(items: CollectionBase[]): WorkGroup[] {
 function leadOf(members: CollectionBase[]): CollectionBase {
   const open = members.filter((c) => !isSettled(c));
   return (
+    open.find(scopePending) ||
     open.find((c) => statusTone(c) === "warn") ||
     open.find((c) => statusTone(c) === "info") ||
     open[0] ||
@@ -936,7 +939,7 @@ const PosterCard = React.memo(function PosterCard({
   const mark = several ? scopeMark(scopeOf(c)) : "";
   const season = several ? scopeName(scopeOf(c)) : "";
   // 正在用 115 下载或加速时，角标和进度条说的是 115 这一路走到哪了。
-  const cloud = settled ? null : cloudView(c);
+  const cloud = settled || scopePending(c) ? null : cloudView(c);
   const boosting = cloud && !cloud.failed ? cloud : null;
   const status = boosting ? boosting.label : downloadStatus(c);
   // 就绪的不贴状态，除非还挂着一件要人来看的事。
@@ -1095,6 +1098,27 @@ function CollectionCard({
 
 const none: CollectionList["items"] = [];
 
+function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShown(false), 10000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!shown) return null;
+  const first = orders[0];
+  const count = orders.reduce((sum, c) => sum + scopePending(c), 0);
+  return (
+    <div className="toast notice notice-warn scope-reminder" role="alert">
+      <Icon name="alert" size={16} />
+      <span>{orders.length} 张片单有 {count} 个视频待核对</span>
+      <a href={"#/collections/" + first.id}>去核对</a>
+      <button type="button" className="quiet toast-close" aria-label="关闭核对提醒" onClick={() => setShown(false)}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  );
+}
+
 export function Collections() {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
@@ -1115,6 +1139,7 @@ export function Collections() {
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
   const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
   const all = useSameItems(data?.items || none);
+  const reviews = all.filter(scopePending);
   const [view, setView] = useState<LibraryView>(savedView);
   function show(next: LibraryView) {
     setView(next);
@@ -1318,6 +1343,9 @@ export function Collections() {
         </div>
       )}
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
+      {!selecting && reviews.length > 0 && (
+        <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} />
+      )}
       {data && !all.length && (
         <Empty>
           片库还是空的。在首页挑一部作品，订阅追更或整季下载后就能在这里查看进度。

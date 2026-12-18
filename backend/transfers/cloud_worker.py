@@ -3,6 +3,7 @@
 import hashlib
 import os
 import time
+from pathlib import Path
 
 import requests
 
@@ -27,8 +28,28 @@ class CloudWorker(BackgroundService):
         super().__init__()
         self.library = library
         self.root = library.folder
+        self._next_cleanup = 0
+
+    def _cleanup(self):
+        # Include previously completed jobs and boosts that qB overtook. This
+        # worker is the only writer of .part files, so no stream is open here.
+        self._next_cleanup = time.monotonic() + 600
+        try:
+            staging = Path(destination(self.library.config())) / ".hoshi115"
+            if staging.resolve() != staging or not staging.is_dir():
+                return
+            tids = [p.name for p in staging.iterdir()]
+        except (OSError, RuntimeError, TransferError):
+            return
+        for tid in tids:
+            if self.stopped.is_set():
+                return
+            with self.library.guard:
+                cloud_jobs.cleanup_finished(self.root, self.library.config(), tid)
 
     def _step(self):
+        if time.monotonic() >= self._next_cleanup:
+            self._cleanup()
         with db(self.root, "live") as con:
             rows = con.execute(
                 """SELECT j.transfer_id, l.collection FROM cloud_jobs j

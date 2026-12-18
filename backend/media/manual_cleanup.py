@@ -530,6 +530,8 @@ def run(library, raw_ids, expected):
             job["deleted"] = deleted
             job["kept_now"] = job["kept"] + job["kept_fonts"] + kept
             _retire(library.folder, mode, job, deleted)
+            if mode == "live" and job["row"].get("cloud_kind") == "direct":
+                cloud_jobs.cleanup_finished(library.folder, config, job["tid"])
         items = _note(library, config, ids, jobs)
     for cid in ids:
         if library.runnable(cid):

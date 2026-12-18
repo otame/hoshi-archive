@@ -2,6 +2,25 @@
 
 @layer pages {
 
+.scope-reminder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.scope-reminder > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scope-reminder > a {
+  white-space: nowrap;
+  text-decoration: underline;
+}
+.scope-reminder .toast-close {
+  min-height: 28px;
+  padding: 0 6px;
+}
+
 .collections-find:not([type="checkbox"]):not([type="file"]) {
   width: min(260px, 100%);
 }
