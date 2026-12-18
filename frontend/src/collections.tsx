@@ -2076,6 +2076,49 @@ function SeasonSwitch({
   );
 }
 
+function replacedText(s: CollectionSibling): string {
+  return `已换成 BD ${s.replaced ?? 0}/${s.episodes} 集`;
+}
+
+function HistoryList({ entries }: { entries?: CollectionDetail["history"] }) {
+  return (
+    <ol className="history">
+      {entries?.map((v, i) => (
+        <li key={i}>
+          <time dateTime={v.time}>
+            {new Date(v.time).toLocaleString("zh-CN", { hour12: false })}
+          </time>
+          <div>
+            <b>{v.label}</b>
+            {v.message && <p>{v.message}</p>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** BD 片单页「记录」里的追更记录：并进来的追更片单当时的订阅、下载和入库记录，
+ *  打开「记录」时才去读。要看它的逐集状态、追更规则，点开追更片单本身。 */
+function TrackingRecord({ sibling }: { sibling: CollectionSibling }) {
+  const { data } = useLoad<CollectionDetail>("/collections/" + sibling.id);
+  return (
+    <section className="panel" aria-label="追更记录">
+      <div className="sectionline">
+        <h2>追更记录</h2>
+        <a className="textbtn" href={"#/collections/" + sibling.id + "?record=1"}>
+          打开追更片单 →
+        </a>
+      </div>
+      <p className="muted">
+        这一季先追更收了 {sibling.episodes} 集 WEB 版，收 BD 以后并到这一页，
+        {replacedText(sibling)}。
+      </p>
+      <HistoryList entries={data?.history} />
+    </section>
+  );
+}
+
 // opening：从地址 ?tab= 带进来的标签页，比如订阅页点海报进来时是 tracking（追更规则）。
 export function Collection({
   id,
@@ -2098,11 +2141,14 @@ export function Collection({
   // keep：在片库或首页片架的卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
   const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
   // 并进 BD 收藏片单的追更片单只是记录：从订阅页、日志、首页这些地方点进来，直接换成 BD 那一页。
-  // replace：按后退回到原来的页面，不会又被带回这里。
+  // replace：按后退回到原来的页面，不会又被带回这里。地址里带的标签页照旧带过去。
   const host = record ? null : c?.siblings?.find((s) => s.id === id)?.merged_into;
   useEffect(() => {
-    if (host) location.replace("#/collections/" + host);
-  }, [host]);
+    if (host)
+      location.replace(
+        "#/collections/" + host + (opening ? "?tab=" + encodeURIComponent(opening) : ""),
+      );
+  }, [host, opening]);
   const action = useAction(),
     change = () => T((v) => v + 1);
   const issueAction = async (payload: IssueDecision) => {
@@ -2164,16 +2210,15 @@ export function Collection({
   // 并进这张 BD 片单的追更片单（同一季先追更收的 WEB 版），和正在看的这张若就是被并进去的那张。
   const absorbed = (c.siblings || []).filter((s) => s.merged_into === c.id);
   const recordOf = (c.siblings || []).find((s) => s.id === c.id && s.merged_into);
+  // BD 还没换到、在库里仍是追更 WEB 版的集：逐集状态里照样标出来，这几集现在就能看。
+  const onWeb = new Set(absorbed.flatMap((s) => s.on_web || []));
   const notes: string[] = [
     // BD 还没收齐时，没换掉的集在媒体库里仍是追更的 WEB 版，照样能看。
     ...(isSettled(c)
       ? []
       : absorbed
           .filter((s) => (s.replaced ?? 0) < s.episodes)
-          .map(
-            (s) =>
-              `追更时收的 WEB 版已换成 BD ${s.replaced ?? 0}/${s.episodes} 集，其余的等 BD 入库后换掉`,
-          )),
+          .map((s) => `追更时收的 WEB 版${replacedText(s)}，其余的等 BD 入库后换掉`)),
     localSimplified.length > 0 &&
       `源文件自带简中字幕 · ${localSimplified.length}/${rows.length} 集` +
         (localSimplified.every((r) => r.subtitle_satisfied)
@@ -2354,6 +2399,7 @@ export function Collection({
                     <b className="ep-key">{r.key === "movie" ? "电影" : r.key}</b>
                     <span className="ep-title">{r.title}</span>
                     <span className="ep-states">
+                      {!r.published && onWeb.has(r.key) && <Pill tone="info">库里是追更 WEB 版</Pill>}
                       {tierBadge(r) && (
                         <Pill tone={r.tier === "bdrip" || r.tier === "remux" ? "ok" : "info"}>
                           {tierBadge(r)}
@@ -2726,36 +2772,10 @@ export function Collection({
               </button>
             </div>
           )}
-          <ol className="history">
-            {c.history?.map((v, i) => (
-              <li key={i}>
-                <time dateTime={v.time}>
-                  {new Date(v.time).toLocaleString("zh-CN", { hour12: false })}
-                </time>
-                <div>
-                  <b>{v.label}</b>
-                  {v.message && <p>{v.message}</p>}
-                </div>
-              </li>
-            ))}
-          </ol>
+          <HistoryList entries={c.history} />
         </section>
       )}
-      {tab === "history" &&
-        absorbed.map((s) => (
-          <section className="panel" key={s.id} aria-label="追更记录">
-            <div className="sectionline">
-              <h2>追更记录</h2>
-              <a className="textbtn" href={"#/collections/" + s.id + "?record=1"}>
-                打开追更片单 →
-              </a>
-            </div>
-            <p className="muted">
-              这一季先追更收了 {s.episodes} 集 WEB 版，收 BD 以后并到这一页，已换成 BD{" "}
-              {s.replaced ?? 0}/{s.episodes} 集。当时的订阅、下载和入库记录留在追更片单里。
-            </p>
-          </section>
-        ))}
+      {tab === "history" && absorbed.map((s) => <TrackingRecord key={s.id} sibling={s} />)}
       {c.progress.published > 0 && (
         <div className="footnote">
           文件已入库，待 Plex 扫描

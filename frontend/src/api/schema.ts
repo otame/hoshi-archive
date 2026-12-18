@@ -2159,9 +2159,14 @@ export interface components {
             last_episode?: number | null;
             /**
              * Merged Into
-             * @description 追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，订阅也停了。界面把两张当成一页，不再单列这一张
+             * @description 追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，订阅也停了（暂停不算停）。界面把两张当成一页，不再单列这一张
              */
             merged_into?: string | null;
+            /**
+             * On Web
+             * @description 并进去的追更片单里，在库里还是 WEB 版的集号（BD 还没换到）；没并进去时为空
+             */
+            on_web?: string[] | null;
             /**
              * Order
              * @description 集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）
@@ -2232,7 +2237,7 @@ export interface components {
             link_source?: number | string | null;
             /**
              * Merged Into
-             * @description 追更片单已经并进的收藏片单（见 CollectionSibling.merged_into）。片库页给的是全部片单，算得准；订阅页只给它提到的几张，那里不算
+             * @description 追更片单已经并进的收藏片单（见 CollectionSibling.merged_into）。只在同一批返回的片单之间找：片库页给全部片单；订阅页只给它提到的几张，那张收藏片单不在其中时为空
              */
             merged_into?: string | null;
             /**

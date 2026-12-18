@@ -53,18 +53,33 @@ def _subscriptions(library):
 
 
 def following(subscriptions):
-    """还在追更的片单编号：订阅开着、没停。和 RSS 轮询、自动洗版用的是同一个条件。
+    """订阅还在的片单编号：开着、出错了或只是暂停（paused）都算。完结停订（completed）
+    和取消订阅（删掉订阅那一行）才算停了。
 
-    `subscriptions` 是 subscriptions 表的行，或 _subscriptions() 的值，要有
-    collection_id（或作为键）、enabled 和 status。
+    `subscriptions` 是带 collection_id、status 的行。
     """
-    if isinstance(subscriptions, dict):
-        subscriptions = [{**s, "collection_id": cid} for cid, s in subscriptions.items()]
     return {
         s["collection_id"]
         for s in subscriptions
-        if s["enabled"] and s["status"] in ("active", "error")
+        if s["status"] in ("active", "error", "paused")
     }
+
+
+def merged_in(library, cols):
+    """merged_into()，订阅情况现查。给手里只有片单、没读过订阅的地方用（首页片架）。"""
+    rows = library.store.all("SELECT collection_id, status FROM subscriptions")
+    return merged_into(cols, following(rows))
+
+
+def _combined_tier(own, absorbed):
+    """BD 片单和并进来的追更片单合起来的片源：两边不一样就是 BD/WEB 混合。
+
+    追更片单被 BD 换掉的集不再算它的（见 ledger），所以全换完以后只剩 BD 片单自己的。
+    """
+    known = {t for t in (own, absorbed) if t and t != "unknown"}
+    if len(known) > 1:
+        return "mixed"
+    return known.pop() if known else own or absorbed
 
 
 def _target_keys(col):
@@ -81,7 +96,8 @@ def merged_into(cols, followed):
     收藏片单按同一种集序把追更片单的每一集都列为目标集（不必等 BD 下完）、订阅已经停了、
     收藏片单没被停止或删除，追更片单就并进它。符合的有几张时，并进最新建的那张。
 
-    只在给出的这批片单之间找：片库页给的是全部片单。`followed` 见 following()。
+    只在给出的这批片单之间找：片库页给的是全部片单，订阅页只给它提到的那几张。
+    `followed` 见 following()。
     """
     works = {}
     for col in cols:
@@ -98,7 +114,8 @@ def merged_into(cols, followed):
                 for c in members
                 if c.get("kind") == "archive"
                 and not c.get("cancelled")
-                and c.get("state") in ("active", "paused")
+                # 暂停、继续的过渡状态（pausing / resuming）照样算：只是暂停，片单还在。
+                and c.get("state") not in ("deleting", "deleted")
             ),
             key=lambda c: c.get("created") or "",
             reverse=True,
@@ -130,7 +147,9 @@ def entries(library, mode, cols):
     sizes = controls.summaries(library.folder, mode)
     empty = controls.summary([])
     tiers = collection_source_tiers(library.folder, cols, roots=known_media_roots(cfg))
-    merged = merged_into(cols, following(subs))
+    merged = merged_into(
+        cols, following({"collection_id": cid, **s} for cid, s in subs.items())
+    )
     items = [
         {
             **col,
@@ -141,6 +160,12 @@ def entries(library, mode, cols):
         }
         for col in cols
     ]
+    # 片库只列 BD 那张：它的片源标签要算上还没换掉的追更 WEB 版。
+    by_id = {item["id"]: item for item in items}
+    for web, host in merged.items():
+        by_id[host]["source_tier"] = _combined_tier(
+            by_id[host]["source_tier"], by_id[web]["source_tier"]
+        )
     readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
     for item in items:
         report = item.get("report") or {}
@@ -206,7 +231,7 @@ def siblings(library, col):
     marks = ",".join("?" for _ in found)
     followed = following(
         library.store.all(
-            f"SELECT collection_id,enabled,status FROM subscriptions WHERE collection_id IN ({marks})",
+            f"SELECT collection_id,status FROM subscriptions WHERE collection_id IN ({marks})",
             tuple(item["id"] for item in found),
         )
     )
@@ -214,8 +239,11 @@ def siblings(library, col):
     for item in found:
         item["merged_into"] = merged.get(item["id"])
         item["episodes"] = len(item["targets"])
-        # 并进去的追更片单，有几集已经被 BD 换掉：BD 那一页据此说还剩几集是 WEB。
-        item["replaced"] = _replaced(library, item["id"]) if item["merged_into"] else None
+        # 并进去的追更片单：几集已经换成 BD、哪几集在库里还是 WEB 版。BD 那一页据此
+        # 在逐集状态里标出还能看的 WEB 版。
+        item["replaced"], item["on_web"] = (
+            _web_record(library, item["id"]) if item["merged_into"] else (None, None)
+        )
 
     def position(item):
         # 正片季在前，只有特别篇的排最后；同一季里先播的在前，再按建片单的先后。
@@ -231,11 +259,15 @@ def siblings(library, col):
     return [{k: v for k, v in item.items() if k not in hidden} for item in found]
 
 
-def _replaced(library, cid):
+def _web_record(library, cid):
+    """追更片单的 (换成 BD 的集数, 还是 WEB 版、在库里的集号)。"""
     row = library.store.one("SELECT report FROM collections WHERE id=?", (cid,))
     try:
         report = json.loads(row["report"] or "{}") if row else {}
     except ValueError:
         report = {}
     rows = report.get("rows") if isinstance(report, dict) else None
-    return sum(1 for r in rows or () if isinstance(r, dict) and r.get("replaced"))
+    rows = [r for r in rows or () if isinstance(r, dict)]
+    replaced = sum(1 for r in rows if r.get("replaced"))
+    on_web = sorted(r["key"] for r in rows if r.get("published") and not r.get("replaced"))
+    return replaced, on_web

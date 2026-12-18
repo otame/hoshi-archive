@@ -45,10 +45,15 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
     await page.goForward();
     await expect(page).toHaveURL(new RegExp(`#/collections/${bd}$`));
 
-    // 追更时的记录在「记录」里，点开看的就是追更片单本身。
-    await page.getByRole("button", { name: "记录", exact: true }).click();
+    // 追更时的记录在「记录」里：订阅页那种带着标签页的链接，换过去以后还是那个标签页。
+    await page.goto("/#/collections/" + web + "?tab=history");
+    await expect(page).toHaveURL(new RegExp(`#/collections/${bd}\\?tab=history$`));
+    await expect(page.getByRole("button", { name: "记录", pressed: true })).toBeVisible();
     const record = page.getByRole("region", { name: "追更记录" });
     await expect(record).toContainText("这一季先追更收了 6 集 WEB 版");
+    // 追更片单自己的记录直接列在这里。
+    await expect(record.locator("ol.history li").first()).toBeVisible();
+    // 点开看的就是追更片单本身。
     await record.getByRole("link", { name: "打开追更片单 →" }).click();
     await expect(page).toHaveURL(new RegExp(`#/collections/${web}\\?record=1$`));
     await expect(page.getByText("这里留着追更时的记录")).toBeVisible();

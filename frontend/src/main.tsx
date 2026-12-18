@@ -414,7 +414,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                   key={id}
                   id={id}
                   opening={new URLSearchParams(search).get("tab")}
-                  record={new URLSearchParams(search).get("record") === "1"}
+                  record={new URLSearchParams(search).has("record")}
                 />
               ) : (
                 <Collections />
