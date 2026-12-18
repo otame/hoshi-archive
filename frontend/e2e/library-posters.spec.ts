@@ -101,7 +101,7 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   // 和首页同一枚片源胶囊，放在海报右上角，不带对勾。
   await expect(seen.locator(".lib-tier")).toHaveClass(/source-pill source-pill-bd/);
   await expect(seen.locator(".lib-tier svg")).toHaveCount(0);
-  const art = (await seen.locator(".lib-art").boundingBox())!;
+  const art = (await seen.locator(".poster-tile-art").boundingBox())!;
   const tier = (await seen.locator(".lib-tier").boundingBox())!;
   expect(art.x + art.width - (tier.x + tier.width)).toBeLessThan(12);
   expect(tier.y - art.y).toBeLessThan(12);
@@ -204,7 +204,7 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await expect(series).toHaveAttribute("href", "#/collections/s3");
   await expect(series.locator(".poster-flag")).toHaveText("S3 · 下载中33%");
   await expect(series).toHaveAccessibleName(/第 3 季 下载中 33%/);
-  await expect(series.locator(".lib-facts")).toHaveText("2026 · 3 季 · 36 集");
+  await expect(series.locator(".poster-tile-sub")).toHaveText("2026 · 3 季 · 36 集");
   await expect(series.locator(".lib-tier")).toHaveText("BD/WEB");
   await expect(series.locator(".lib-watch")).toHaveText("已看 17 集");
   // 底部压着状态条时，看到哪了挪到状态那行字上面，不叠在一起。
@@ -220,7 +220,7 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await watch.getByRole("button", { name: /^已看完/ }).click();
   const seen = page.getByRole("link", { name: /分了三季的剧/ });
   await expect(seen).toHaveAttribute("href", "#/collections/s1");
-  await expect(seen.locator(".lib-facts")).toHaveText("2026 · 12 集");
+  await expect(seen.locator(".poster-tile-sub")).toHaveText("2026 · 12 集");
   await expect(seen.locator(".poster-flag")).toHaveCount(0);
   await expect(seen.locator(".lib-watch")).toHaveText("已看完");
   await watch.getByRole("button", { name: /^全部/ }).click();
@@ -260,7 +260,7 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
     const card = page.locator("a.lib-card");
     await expect(card).toHaveAttribute("href", "#/collections/" + first);
     await expect(card.locator(".poster-flag")).toHaveText("S1 · 等待选择片源");
-    await expect(card.locator(".lib-facts")).toContainText("2 季 · 14 集");
+    await expect(card.locator(".poster-tile-sub")).toContainText("2 季 · 14 集");
     await card.click();
 
     const seasons = page.getByRole("navigation", { name: "这部作品的片单" });
@@ -393,11 +393,11 @@ test("番剧、剧场版、特别篇可以分开看，选过的类型下次还�
   await kinds.getByRole("button", { name: /番剧/ }).click();
   await expect(page.locator(".lib-card")).toHaveCount(2);
   await expect(
-    page.getByRole("link", { name: /分了三季的剧/ }).locator(".lib-facts"),
+    page.getByRole("link", { name: /分了三季的剧/ }).locator(".poster-tile-sub"),
   ).toHaveText("2026 · 2 季 · 24 集");
   await kinds.getByRole("button", { name: /特别篇/ }).click();
   await expect(page.locator(".lib-card")).toHaveCount(1);
-  await expect(page.locator(".lib-card .lib-facts")).toHaveText("2026 · 特别篇 · 12 集");
+  await expect(page.locator(".lib-card .poster-tile-sub")).toHaveText("2026 · 特别篇 · 12 集");
 
   // 选过的类型记在浏览器里；列表里一张片单一行，数字也跟着按片单数。
   await page.reload();

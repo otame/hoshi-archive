@@ -1138,67 +1138,8 @@ html[data-theme="dark"] .selection-bar {
   grid-template-columns: repeat(auto-fill, minmax(min(150px, 42%), 1fr));
   gap: 28px 20px;
 }
-.lib-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  color: inherit;
-  text-decoration: none;
-  border-radius: 10px;
-}
-.lib-card:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-}
-.lib-art {
-  position: relative;
-  display: block;
-  overflow: hidden;
-  aspect-ratio: 2 / 3;
-  margin-bottom: 9px;
-  background: var(--raised);
-  border-radius: 10px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
-  transition:
-    transform 0.2s,
-    box-shadow 0.2s;
-}
-.lib-art img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.lib-card:hover .lib-art {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
-}
-/* 片名最多两行。 */
-.lib-name {
-  display: flex;
-  align-items: flex-start;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--ink);
-}
-.lib-title {
-  display: -webkit-box;
-  overflow: hidden;
-  min-width: 0;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-.lib-facts {
-  overflow: hidden;
-  margin-top: 2px;
-  font-size: 12.5px;
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* 卡片本身（海报、片名、年份和集数、底部状态条）的样子在 poster.css，和订阅页、首页片架同一套；
+   这里只管片库独有的两个角标和多选。 */
 /* 看到哪了：和首页一样放在海报右下角，样子在 poster.css。
    底部压着未就绪的状态条时，挪到那行字上面的渐暗里。 */
 .lib-watch {
@@ -1229,7 +1170,7 @@ html[data-theme="dark"] .selection-bar {
   margin: 0;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
-.lib-card.selecting:has(input:checked) .lib-art {
+.lib-card.selecting:has(input:checked) .poster-tile-art {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1237,20 +1178,12 @@ html[data-theme="dark"] .selection-bar {
   cursor: default;
   opacity: 0.45;
 }
-.lib-card.selecting:hover .lib-art {
+.lib-card.selecting:hover .poster-tile-art {
   transform: none;
 }
 @media (max-width: 620px) {
   .lib-posters {
     gap: 22px 14px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lib-art {
-    transition: none;
-  }
-  .lib-card:hover .lib-art {
-    transform: none;
   }
 }
 } /* @layer pages */

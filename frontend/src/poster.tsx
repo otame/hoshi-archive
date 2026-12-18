@@ -24,7 +24,7 @@ export function PosterTileBody({
 }) {
   return (
     <>
-      <span className="poster-tile-art">
+      <span className="poster-tile-art is-portrait">
         <Cover src={poster} fallback={fallback} alt="" />
         {overlay}
       </span>

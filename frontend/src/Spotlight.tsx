@@ -621,7 +621,7 @@ function Waiting() {
                 {Array.from({ length: style === "lockup" ? 5 : 9 }, (_, i) => (
                   <span key={i} className={"poster-tile shelf-card is-" + style}>
                     {style === "ranked" && <span className="shelf-rank">{i + 1}</span>}
-                    <span className={"poster-tile-art" + (style === "lockup" ? " lockup-art" : "")} />
+                    <span className={"poster-tile-art " + (style === "lockup" ? "lockup-art" : "is-portrait")} />
                     <strong className="poster-tile-name">
                       <i />
                     </strong>
