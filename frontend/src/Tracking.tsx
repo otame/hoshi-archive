@@ -12,7 +12,7 @@ import {
   useAction,
   useLoad,
 } from "./ui";
-import { readyCount, stageSummary, watchText } from "./readiness";
+import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CollectionSummary,
@@ -33,6 +33,11 @@ function formatShortTime(epoch: number) {
   });
 }
 
+// 本周追更里的一张：和首页「今日更新」同一个样子。海报和片名都是所订的那一季的
+// （后端从 Bangumi 当季条目里找，找不到时用作品的），片名下面是评分。
+// 还没全部就绪的，海报底部写「追更中 11/12」（缺字幕时圆点变橙，拉取出错时换成出错）；
+// 全部就绪的，片名后面跟就绪标记。再下面一行是字幕组，配了备用字幕组的多一个「备用」标签。
+// 各步骤明细、看到哪了、最新一集、最近检查时间和出错原文放在鼠标悬停的提示里。
 function ScheduleCard({
   item,
   collection,
@@ -44,39 +49,76 @@ function ScheduleCard({
 }) {
   const ready = collection ? readyCount(collection) : null;
   const stages = collection ? stageSummary(collection) : "";
-  const watch = collection ? watchText(collection.readiness) : "";
+  const r = collection?.readiness;
+  const plex = !!r?.plex && r.plex !== "off";
+  const settled = !!ready && ready.total > 0 && ready.done >= ready.total && !stages;
+  const done = ready ? ready.done : item.published;
+  const total = ready ? ready.total : item.total;
+  const count = total > 1 ? ` ${done}/${total}` : "";
+  const counts: Record<string, number> = r?.stages || {};
+  const flag = item.last_error
+    ? { text: "拉取出错", tone: "warn" }
+    : settled
+      ? null
+      : { text: "追更中" + count, tone: counts.subtitle ? "warn" : "info" };
+  const title = item.season_title || item.title;
+  const progress = ready
+    ? `${ready.label} ${ready.done} / ${ready.total} 集`
+    : `已收 ${item.published} / ${item.total} 集`;
+  const watch = collection ? watchText(r) : "";
+  const backups = (item.backup_groups || []).filter(Boolean);
+  const backupLabel = backups.length === 1 ? "备用 · " + backups[0] : `备用 ${backups.length} 组`;
+  const hint = [
+    title,
+    progress,
+    stages,
+    watch,
+    item.latest_key && "最新一集：" + item.latest_key,
+    item.subgroup && "字幕组：" + item.subgroup,
+    backups.length && "备用字幕组：" + backups.join("、"),
+    detail && "最近检查：" + formatShortTime(item.last_polled_at),
+    item.last_error && "出错：" + item.last_error,
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
-    <a className="tracking-card" href={"#/collections/" + item.collection_id}>
-      <div className="cover">
-        <Cover src={item.poster} alt="" />
-      </div>
-      <div className="tracking-card-body">
-        <strong>{item.title}</strong>
-        <div className="tracking-card-meta">
-          {item.subgroup && (
-            <Pill tone="muted">
-              {item.subgroup}
-              {item.backup_groups?.length ? ` +${item.backup_groups.length} 备用` : ""}
-            </Pill>
-          )}
-          <span>
-            {ready
-              ? `${ready.label} ${ready.done} / ${ready.total} 集`
-              : `已收 ${item.published} / ${item.total} 集`}
+    <a
+      className="tracking-card"
+      // 订阅页点海报是来调这部番怎么追的：直接打开片单的追更规则页。
+      href={"#/collections/" + item.collection_id + "?tab=tracking"}
+      title={hint}
+    >
+      <span className="tracking-art">
+        <Cover src={item.poster} fallback={item.poster_fallback} alt="" />
+        {flag && (
+          <span className={"tracking-flag is-" + flag.tone}>
+            <span>{flag.text}</span>
           </span>
-          {detail && item.latest_key && <code>{item.latest_key}</code>}
-        </div>
-        {stages && <small className="tracking-stages">{stages}</small>}
-        {watch && <small className="tracking-watch">{watch}</small>}
-        {item.last_error ? (
-          <small className="tracking-err">{item.last_error}</small>
-        ) : (
-          detail && (
-            <small className="muted">最近检查：{formatShortTime(item.last_polled_at)}</small>
-          )
         )}
-      </div>
-      <Icon name="right" size={16} />
+      </span>
+      <strong className="tracking-name">
+        <span className="tracking-title">{title}</span>
+        {settled && <ReadyBadge plex={plex} label={progress} />}
+      </strong>
+      <small className="tracking-score">
+        {item.score ? (
+          <>
+            <b aria-hidden="true">★</b> {item.score.toFixed(1)}
+          </>
+        ) : (
+          "暂无评分"
+        )}
+      </small>
+      {(item.subgroup || backups.length > 0) && (
+        <span className="tracking-groups">
+          {item.subgroup && <span className="tracking-group">{item.subgroup}</span>}
+          {backups.length > 0 && (
+            <span className="tracking-group is-backup" title={"备用字幕组：" + backups.join("、")}>
+              {backupLabel}
+            </span>
+          )}
+        </span>
+      )}
     </a>
   );
 }

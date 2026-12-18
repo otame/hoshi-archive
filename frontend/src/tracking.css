@@ -122,59 +122,174 @@
   padding: 6px 2px;
 }
 
+/* 本周追更：和首页「今日更新」片架上的卡片一样大，按列从左往右排。 */
 .tracking-cards {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, 164px);
+  gap: 22px 18px;
 }
 
 .tracking-card {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
-  text-decoration: none;
-  background: light-dark(transparent, var(--raised));
-  border-radius: 12px;
-  transition: background-color 0.2s;
-}
-
-.tracking-card:hover {
-  background: var(--hover);
-}
-
-.tracking-card .cover {
-  width: 48px;
-  border-radius: 6px;
-}
-
-.tracking-card-body {
-  display: grid;
-  gap: 4px;
+  align-content: start;
+  gap: 2px;
   min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
 }
 
-.tracking-card-body strong {
-  font-size: 15px;
-  color: var(--ink);
+.tracking-card:focus-visible {
+  outline: none;
+}
+
+.tracking-art {
+  position: relative;
+  display: block;
   overflow: hidden;
+  aspect-ratio: 2 / 3;
+  margin-bottom: 8px;
+  background: var(--raised);
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
+  transition:
+    transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.35s;
+}
+
+.tracking-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+  pointer-events: none;
+}
+
+.tracking-art img,
+.tracking-art .nocover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tracking-art .nocover {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.tracking-card:hover .tracking-art,
+.tracking-card:focus-visible .tracking-art {
+  box-shadow: var(--shadow-lift);
+  transform: translateY(-4px) scale(1.015);
+}
+
+.tracking-card:focus-visible .tracking-art {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 还有没到位的集：海报底部一层渐暗，白字前一个小圆点，和片库的 .lib-flag 一个样子。 */
+.tracking-flag {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 10px 10px;
+  font: 600 11.5px/1.3 var(--font-num);
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(
+    to top,
+    rgba(6, 10, 18, 0.84) 0%,
+    rgba(6, 10, 18, 0.46) 55%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.tracking-flag::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.tracking-flag.is-info::before {
+  background: #8db8ff;
+}
+
+.tracking-flag.is-warn::before {
+  background: #f2a64e;
+}
+
+.tracking-flag > span {
+  overflow: hidden;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tracking-card-meta {
+/* 片名放不下时省略，后面的就绪标记始终留着。 */
+.tracking-name {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  font-size: 13px;
-  color: var(--body);
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
-.tracking-err {
-  color: var(--warn);
+.tracking-title {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracking-score {
+  min-height: 1.4em;
+  color: var(--muted);
   font-size: 12.5px;
-  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.tracking-score b {
+  color: var(--star);
+  font-weight: 400;
+}
+
+/* 字幕组一行：主字幕组一枚，配了备用字幕组的再多一枚。 */
+.tracking-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.tracking-group {
+  overflow: hidden;
+  max-width: 100%;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--raised);
+  border-radius: 6px;
+}
+
+.tracking-group.is-backup {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .arrival-list {
@@ -195,7 +310,6 @@
   transition: background-color 0.2s;
 }
 
-.tracking-card + .tracking-card,
 .arrival-list li + li {
   box-shadow: 0 -1px light-dark(var(--line), transparent);
 }
@@ -303,6 +417,10 @@
   .tracking-decision-cta {
     grid-column: 1 / -1;
   }
+  .tracking-cards {
+    grid-template-columns: repeat(auto-fill, 124px);
+    gap: 18px 12px;
+  }
 }
 
 /* ---- 待处理的订阅 ---- */
@@ -311,14 +429,6 @@
 }
 .progress-section > .sectionline {
   margin-bottom: 12px;
-}
-.tracking-stages {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.tracking-watch {
-  font-size: 12.5px;
-  color: var(--body);
 }
 .tracking-arrivals > button.quiet {
   margin-top: 12px;

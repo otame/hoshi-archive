@@ -7,6 +7,8 @@ assembled from what the app already knows; artwork is added where a work is matc
 """
 
 import json
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import readiness
@@ -226,6 +228,71 @@ def _watching(root, config, collections, *, library=None, activity=None):
         owner = _owner(card, ref, seasons.get(card["subject_id"]), collections)
         items.append(_subject_item(card, ref, None, _card_status(card, owner)))
     return items
+
+
+_FACES_TTL = 60
+_faces_memo = {}
+_faces_lock = threading.Lock()
+
+
+def season_faces(root, config, wanted, *, library=None):
+    """订阅页每部追番的门面：和首页「今日更新」一样用 Bangumi 当季条目的片名、评分和海报。
+
+    ``wanted``：片单 ID → (provider, kind, source_id, 这张片单收的季)。返回片单 ID →
+    ``{title, score, poster, poster_fallback}``；放送表里找不到的只给作品海报（按海报语言），
+    片名和评分留空，由页面退回作品名。放送表只读已经缓存的（见 ``discovery.airing_now``）。
+    """
+    from . import discovery, posters
+
+    cards = discovery.airing_now(root, config, library=library)
+    memo_key = (
+        str(root),
+        namespace(config),
+        id(cards) if cards else 0,
+        config.get("poster_language"),
+        tuple(sorted((cid, ref[:3], tuple(sorted(ref[3]))) for cid, ref in wanted.items())),
+    )
+    now = time.monotonic()
+    with _faces_lock:
+        hit = _faces_memo.get(memo_key)
+        if hit and hit[0] > now:
+            return hit[1]
+    works, seasons = subject_works(root, config, cards) if cards else ({}, {})
+    by_work = {}
+    for card in cards:
+        ref = works.get(card["subject_id"])
+        if ref:
+            by_work.setdefault(tuple(ref), []).append(card)
+    items, owners = [], []
+    for cid, (provider, kind, source_id, wanted_seasons) in wanted.items():
+        found = by_work.get((provider, kind, str(source_id))) or []
+        # 映射里写明了季的，要和片单收的季对上；没写季的，只认唯一的一个。
+        sure = [c for c in found if seasons.get(c["subject_id"]) in wanted_seasons]
+        loose = [c for c in found if c["subject_id"] not in seasons]
+        pool = sure or (loose if len(loose) == 1 else [])
+        # 同一季分了几个 Bangumi 条目（分割放送）时，用最近开播的那个。
+        card = max(pool, key=lambda c: c.get("date") or "") if pool else None
+        if card:
+            items.append(dict(subject_id=card["subject_id"], poster=card.get("poster")))
+            owners.append((cid, card))
+        else:
+            work = dict(provider=provider, kind=kind, source_id=str(source_id))
+            items.append(dict(work=work, poster=None))
+            owners.append((cid, None))
+    posters.apply_cards(root, config, items)
+    faces = {}
+    for (cid, card), item in zip(owners, items):
+        faces[cid] = dict(
+            title=(card.get("title") or card.get("original_title") or "") if card else "",
+            score=card.get("score") if card else None,
+            poster=item.get("poster"),
+            poster_fallback=item.get("poster_fallback"),
+        )
+    with _faces_lock:
+        if len(_faces_memo) > 32:
+            _faces_memo.clear()
+        _faces_memo[memo_key] = (now + _FACES_TTL, faces)
+    return faces
 
 
 def build(root, config, *, library=None, activity=None):

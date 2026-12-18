@@ -7869,9 +7869,39 @@
             ],
             "title": "Poster"
           },
+          "poster_fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "poster 加载失败时退回的海报",
+            "title": "Poster Fallback"
+          },
           "published": {
             "title": "Published",
             "type": "integer"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "所订那一季的 Bangumi 评分",
+            "title": "Score"
+          },
+          "season_title": {
+            "default": "",
+            "description": "所订那一季在 Bangumi 上的名称；找不到时为空",
+            "title": "Season Title",
+            "type": "string"
           },
           "status": {
             "title": "Status",

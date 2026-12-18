@@ -1172,8 +1172,36 @@ def _is_active_tracking(c: dict | None, sub: dict | None) -> bool:
     )
 
 
-def dashboard(library, mode=None) -> dict:
-    """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary."""
+def _season_faces(cards, collections, faces):
+    """订阅卡片换成所订那一季的片名、评分和海报（见 ``catalog.spotlight.season_faces``）。"""
+    wanted = {}
+    for card in cards:
+        work = collections[card["collection_id"]]["work"]
+        if str(work.get("source_id") or "").isdigit():
+            seasons = {
+                t.get("season")
+                for t in collections[card["collection_id"]].get("targets") or []
+                if isinstance(t.get("season"), int)
+            }
+            wanted[card["collection_id"]] = (
+                work.get("provider"), work.get("kind"), str(work["source_id"]), frozenset(seasons),
+            )
+    found = faces(wanted) if wanted else {}
+    for card in cards:
+        face = found.get(card["collection_id"]) or {}
+        card["season_title"] = face.get("title") or ""
+        card["score"] = face.get("score")
+        poster = face.get("poster")
+        if poster and poster != card["poster"]:
+            card["poster_fallback"] = face.get("poster_fallback") or card["poster"]
+            card["poster"] = poster
+
+
+def dashboard(library, mode=None, faces=None) -> dict:
+    """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary.
+
+    ``faces``：给订阅卡片找所订那一季的片名、评分和海报；不给时卡片用作品的。
+    """
     now = library.clock.now()
     today_weekday = local_time(now).weekday()
     collections = {c["id"]: c for c in library.listed("updated")}
@@ -1267,6 +1295,11 @@ def dashboard(library, mode=None) -> dict:
                 "verdict": row["verdict"],
                 "seen_at": float(row["seen_at"] or 0),
             }
+        )
+
+    if faces is not None:
+        _season_faces(
+            [card for day in schedule for card in day["items"]] + unscheduled, collections, faces
         )
 
     config = library.config()

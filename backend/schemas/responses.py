@@ -633,6 +633,9 @@ class TrackingCard(Shape):
     backup_groups: list[str] = Field(
         default_factory=list, description="备用字幕组：主字幕组没更新时先下它们的"
     )
+    season_title: str = Field("", description="所订那一季在 Bangumi 上的名称；找不到时为空")
+    score: float | None = Field(None, description="所订那一季的 Bangumi 评分")
+    poster_fallback: str | None = Field(None, description="poster 加载失败时退回的海报")
     published: int
     total: int
     latest_key: str

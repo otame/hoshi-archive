@@ -1,8 +1,13 @@
 """REST endpoints for anime RSS tracking, Mikan search, live preview, and demo controls."""
 
+import logging
+import sqlite3
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from .. import selection
+from ..catalog import spotlight
+from ..catalog.common import CatalogError
 from ..media.ledger import library_versions
 from ..schemas import requests as rq
 from ..schemas import responses as rs
@@ -11,11 +16,24 @@ from ..transfers.torrents import TransferError
 from . import feeds, rules, season_end, service
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 @router.get("/tracking/dashboard", responses=returns(rs.TrackingDashboard))
 def tracking_dashboard(request: Request):
-    return service.dashboard(request.app.state.library, request.app.state.mode)
+    library = request.app.state.library
+    root = request.app.state.data_dir
+    config = {**request.app.state.config(), "data_dir": root}
+
+    # 订阅卡片和首页「今日更新」一样，用所订那一季的片名、评分和海报；查不到就用作品的。
+    def faces(wanted):
+        try:
+            return spotlight.season_faces(root, config, wanted, library=library)
+        except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
+            log.warning("订阅卡片读取当季条目失败", exc_info=True)
+            return {}
+
+    return service.dashboard(library, request.app.state.mode, faces=faces)
 
 
 @router.get("/tracking/season-end", responses=returns(rs.SeasonEndOverview))
