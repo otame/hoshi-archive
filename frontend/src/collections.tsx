@@ -1558,6 +1558,14 @@ function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
   return { label: "字幕待补", tone: r.downloaded ? "warn" : "muted" };
 }
 
+/** 库里还是追更 WEB 版的一集，BD 走到了哪一步：没下就是「BD 未下载」，下了就接着
+ *  这一行自己的状态（待入库、待替换旧版……）。 */
+function BdStep({ row }: { row: ReportRow }) {
+  if (!row.downloaded) return <Pill tone="muted">BD 未下载</Pill>;
+  const step = rowState(row);
+  return <Pill tone={step.tone}>BD {step.label}</Pill>;
+}
+
 function tierBadge(r: ReportRow): string {
   const tier = String(r.tier || "").toLowerCase();
   const rev = Number(r.revision || 1);
@@ -2210,8 +2218,11 @@ export function Collection({
   // 并进这张 BD 片单的追更片单（同一季先追更收的 WEB 版），和正在看的这张若就是被并进去的那张。
   const absorbed = (c.siblings || []).filter((s) => s.merged_into === c.id);
   const recordOf = (c.siblings || []).find((s) => s.id === c.id && s.merged_into);
-  // BD 还没换到、在库里仍是追更 WEB 版的集：逐集状态里照样标出来，这几集现在就能看。
-  const onWeb = new Set(absorbed.flatMap((s) => s.on_web || []));
+  // BD 还没换到、在库里仍是追更 WEB 版的集：逐集状态照 WEB 版本身的片源、字幕和
+  // 入库情况显示（这几集现在就能看），BD 走到哪一步另外标一个。
+  const webByKey = new Map(
+    absorbed.flatMap((s) => s.web_episodes || []).map((w) => [w.key, w] as const),
+  );
   const notes: string[] = [
     // BD 还没收齐时，没换掉的集在媒体库里仍是追更的 WEB 版，照样能看。
     ...(isSettled(c)
@@ -2383,8 +2394,9 @@ export function Collection({
           <div className="ep-list">
             {rows.map((r) => {
               const open = expand === r.key;
-              const sub = subtitleState(r);
-              const state = rowState(r);
+              const web = r.published ? undefined : webByKey.get(r.key);
+              const sub = subtitleState(web || r);
+              const state = rowState(web || r);
               const seen = (c.readiness?.episodes || []).find(
                 (e) => e.key === r.key,
               );
@@ -2399,17 +2411,23 @@ export function Collection({
                     <b className="ep-key">{r.key === "movie" ? "电影" : r.key}</b>
                     <span className="ep-title">{r.title}</span>
                     <span className="ep-states">
-                      {!r.published && onWeb.has(r.key) && <Pill tone="info">库里是追更 WEB 版</Pill>}
-                      {tierBadge(r) && (
-                        <Pill tone={r.tier === "bdrip" || r.tier === "remux" ? "ok" : "info"}>
-                          {tierBadge(r)}
-                        </Pill>
+                      {web ? (
+                        <Pill tone="info">追更 {tierBadge(web) || "WEB"}</Pill>
+                      ) : (
+                        <>
+                          {tierBadge(r) && (
+                            <Pill tone={r.tier === "bdrip" || r.tier === "remux" ? "ok" : "info"}>
+                              {tierBadge(r)}
+                            </Pill>
+                          )}
+                          <Pill tone={r.downloaded ? "ok" : "muted"}>
+                            {r.downloaded ? "已下载" : "未下载"}
+                          </Pill>
+                        </>
                       )}
-                      <Pill tone={r.downloaded ? "ok" : "muted"}>
-                        {r.downloaded ? "已下载" : "未下载"}
-                      </Pill>
                       <Pill tone={sub.tone}>{sub.label}</Pill>
                       <Pill tone={state.tone}>{state.label}</Pill>
+                      {web && <BdStep row={r} />}
                       {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}
                       {seen?.watched ? (
                         <Pill tone="muted">已看</Pill>
@@ -2440,6 +2458,14 @@ export function Collection({
                             <dt>媒体库</dt>
                             <dd>
                               <code>{r.destination}</code>
+                            </dd>
+                          </>
+                        )}
+                        {web?.destination && (
+                          <>
+                            <dt>追更 WEB 版</dt>
+                            <dd>
+                              <code>{web.destination}</code>
                             </dd>
                           </>
                         )}

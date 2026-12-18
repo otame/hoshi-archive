@@ -616,9 +616,10 @@ class CollectionSibling(Shape):
     replaced: int | None = Field(
         None, description="并进去的追更片单里，已经换成 BD 的有几集；没并进去时为空"
     )
-    on_web: list[str] | None = Field(
+    web_episodes: list[ReportRow] | None = Field(
         None,
-        description="并进去的追更片单里，在库里还是 WEB 版的集号（BD 还没换到）；没并进去时为空",
+        description="并进去的追更片单里，在库里还是 WEB 版的几集（BD 还没换到），只带片源、字幕和"
+        "入库位置；没并进去时为空",
     )
 
 
