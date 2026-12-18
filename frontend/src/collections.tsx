@@ -41,7 +41,7 @@ import type {
   SourceCleanupRun,
   UpgradeToggle,
 } from "./api/types";
-import "./poster-badges.css";
+import { PosterBar, PosterFlag } from "./poster";
 import "./collections.css";
 
 const stages = [
@@ -965,16 +965,11 @@ const PosterCard = React.memo(function PosterCard({
           <span className={"source-pill source-pill-" + tier + " lib-tier"}>{tierMarks[tier]}</span>
         )}
         {flag && (
-          <span className={"lib-flag is-" + (settled ? "warn" : statusTone(c))}>
-            <span>{flag}</span>
-            {percent !== null && <b>{percent}%</b>}
-          </span>
+          <PosterFlag tone={settled ? "warn" : statusTone(c)} percent={percent}>
+            {flag}
+          </PosterFlag>
         )}
-        {percent !== null && (
-          <span className="lib-bar" aria-hidden="true">
-            <i style={{ width: percent + "%" }} />
-          </span>
-        )}
+        {percent !== null && <PosterBar percent={percent} />}
         {watch?.chip && <span className="watch-chip lib-watch">{watch.chip}</span>}
       </span>
       <strong className="lib-name">

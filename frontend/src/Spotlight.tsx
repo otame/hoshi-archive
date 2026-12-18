@@ -3,6 +3,7 @@ import { api, Icon } from "./ui";
 import { useLogoTone } from "./logoTone";
 import { warmCollection } from "./artwork";
 import { ReadyBadge, watchText } from "./readiness";
+import { PosterFlag } from "./poster";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
 
@@ -412,11 +413,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
         ) : (
           <span className="shelf-blank">暂无封面</span>
         )}
-        {place.tone === "progress" && (
-          <span className="shelf-flag is-progress">
-            <span>{place.text}</span>
-          </span>
-        )}
+        {place.tone === "progress" && <PosterFlag tone="info">{place.text}</PosterFlag>}
       </span>
       {name}
       <span className="shelf-sub">

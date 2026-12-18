@@ -14,6 +14,7 @@ import {
 } from "./ui";
 import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
+import { PosterFlag } from "./poster";
 import type {
   CollectionSummary,
   TrackingCard,
@@ -56,7 +57,7 @@ function ScheduleCard({
   const total = ready ? ready.total : item.total;
   const count = total > 1 ? ` ${done}/${total}` : "";
   const counts: Record<string, number> = r?.stages || {};
-  const flag = item.last_error
+  const flag: { text: string; tone: Tone } | null = item.last_error
     ? { text: "拉取出错", tone: "warn" }
     : settled
       ? null
@@ -90,11 +91,7 @@ function ScheduleCard({
     >
       <span className="tracking-art">
         <Cover src={item.poster} fallback={item.poster_fallback} alt="" />
-        {flag && (
-          <span className={"tracking-flag is-" + flag.tone}>
-            <span>{flag.text}</span>
-          </span>
-        )}
+        {flag && <PosterFlag tone={flag.tone}>{flag.text}</PosterFlag>}
       </span>
       <strong className="tracking-name">
         <span className="tracking-title">{title}</span>

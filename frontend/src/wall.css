@@ -256,7 +256,7 @@
   border-radius: 7px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-/* 搜索结果封面左下角的入库胶囊（首页和片库改用右上角的 poster-badges.css）：按片源区分 BD（深邃钴蓝）、WEB（清透青碧）、BD/WEB 混合（蓝琥珀双色），待确认仅保留极简对勾。 */
+/* 搜索结果封面左下角的入库胶囊（首页和片库改用右上角的 poster.css）：按片源区分 BD（深邃钴蓝）、WEB（清透青碧）、BD/WEB 混合（蓝琥珀双色），待确认仅保留极简对勾。 */
 .result-cover .library-check {
   position: absolute;
   z-index: 3;
@@ -827,7 +827,7 @@
   }
 }
 
-/* 来自 Plex 的观看进度：样子在 poster-badges.css，这里只管放在右下角。 */
+/* 来自 Plex 的观看进度：样子在 poster.css，这里只管放在右下角。 */
 .wall-posters .watch-chip {
   position: absolute;
   z-index: 3;

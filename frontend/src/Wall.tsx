@@ -19,7 +19,7 @@ import {
   yearNow,
 } from "./ui";
 import type { WallCard, WallPage } from "./api/types";
-import "./poster-badges.css";
+import "./poster.css";
 import "./wall.css";
 import { flushSync } from "react-dom";
 import { pollTimeout } from "./polling";

@@ -1545,40 +1545,5 @@ img.is-mixed-logo {
 .shelf-standing.is-progress {
   color: var(--accent);
 }
-/* 还在路上的作品：海报底部一层渐暗，白字前一个小圆点，和片库海报墙上的状态（.lib-flag）一个样子。 */
-.shelf-flag {
-  position: absolute;
-  z-index: 2;
-  inset: auto 0 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 28px 10px 10px;
-  font: 600 11.5px/1.3 var(--font-num);
-  letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.95);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  background: linear-gradient(
-    to top,
-    rgba(6, 10, 18, 0.84) 0%,
-    rgba(6, 10, 18, 0.46) 55%,
-    transparent 100%
-  );
-  pointer-events: none;
-}
-.shelf-flag::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #8db8ff;
-}
-.shelf-flag > span {
-  overflow: hidden;
-  min-width: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 } /* @layer pages */

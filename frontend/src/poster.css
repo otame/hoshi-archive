@@ -1,5 +1,68 @@
 @layer pages {
 
+/* ---- 海报底部的状态条：片库、订阅、首页片架共用 ----
+   还没就绪的作品：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步，颜色跟着 is-<tone>。
+   正在下载的右边再写百分比（<b>），底边画一条进度（.poster-bar）。 */
+.poster-flag {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 10px 10px;
+  font: 600 11.5px/1.3 var(--font-num);
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(
+    to top,
+    rgba(6, 10, 18, 0.84) 0%,
+    rgba(6, 10, 18, 0.46) 55%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+.poster-flag::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.7);
+}
+.poster-flag.is-info::before {
+  background: #8db8ff;
+}
+.poster-flag.is-warn::before,
+.poster-flag.is-error::before {
+  background: #f2a64e;
+}
+.poster-flag.is-ok::before {
+  background: #6fe3a8;
+}
+.poster-flag > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-flag > b {
+  flex: none;
+  margin-left: auto;
+  font-weight: 600;
+}
+.poster-bar {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.24);
+}
+.poster-bar i {
+  display: block;
+  height: 100%;
+  background: #8db8ff;
+}
+
 /* ---- 海报上的角标，首页和片库共用：右上角的片源胶囊，右下角的观看进度 ----
    片源胶囊：BD / WEB / BD/WEB。
    只说片源，不再带对勾；位置由各页自己摆。BD 深邃钴蓝，WEB 清透青碧，混合用蓝琥珀双色。 */
