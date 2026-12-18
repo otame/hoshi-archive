@@ -102,7 +102,7 @@ def siblings(library, col):
     """
     work = col["work"]
     rows = library.store.all(
-        "SELECT id,created,kind,targets FROM collections WHERE state<>'deleted' "
+        "SELECT id,created,kind,ordering,targets FROM collections WHERE state<>'deleted' "
         "AND json_extract(work,'$.provider')=? AND json_extract(work,'$.kind')=? "
         "AND CAST(json_extract(work,'$.source_id') AS TEXT)=?",
         (work["provider"], work["kind"], str(work["source_id"])),
@@ -119,6 +119,7 @@ def siblings(library, col):
             {
                 "id": row["id"],
                 "kind": row["kind"],
+                "order": row["ordering"] or "aired",
                 "created": row["created"],
                 **scope(targets if isinstance(targets, list) else []),
             }

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import secrets
@@ -1426,6 +1427,7 @@ def _sync(root, config, server, cfg_hash, activity):
             while len(_works_cache) > 8:
                 _works_cache.pop(next(iter(_works_cache)))
         note = f"已从 Plex 同步 {counts['sections']} 个媒体库、{counts['works']} 部作品和 {counts['episodes']} 集剧集"
+        _apply_group_orders(root, config, works, sections, activity)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, sqlite3.Error) as exc:
         failure = (
             str(exc) if isinstance(exc, PlexError) else "Plex 媒体库同步未完成，请重试"
@@ -1447,6 +1449,16 @@ def _sync(root, config, server, cfg_hash, activity):
     if again and not failure:
         # Something reached Plex while this pass was already reading it.
         snapshot(root, config, force=True, activity=activity)
+
+
+def _apply_group_orders(root, config, works, sections, activity):
+    """按 TMDB 剧集组排集的片单，Plex 里的剧也改成同一个剧集组（见 plex_orders）。"""
+    from . import plex_orders
+
+    try:
+        plex_orders.apply(root, config, works, sections, activity)
+    except Exception:  # 改集序只是顺手的事，出错不能让这次同步失败。
+        logging.getLogger(__name__).exception("调整 Plex 集序失败")
 
 
 def _server_id(config) -> str:

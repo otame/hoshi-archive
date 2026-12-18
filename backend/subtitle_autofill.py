@@ -38,6 +38,7 @@ from .media.core import MediaError, token
 from .media.ledger import classify_release_source
 from .media.season_subtitles import pack_script
 from .media.subtitles import database
+from .orders import follows_broadcast
 
 log = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ def unsupported(collection):
     work = collection.get("work") or {}
     if work.get("kind") != "tv":
         return "电影不自动找整季字幕包"
-    if collection.get("order", "aired") != "aired":
+    if not follows_broadcast(collection):
         return "不是按播出顺序整理的片单，不自动找整季字幕包"
     try:
         rules.target_season(collection)

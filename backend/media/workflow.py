@@ -17,6 +17,7 @@ from ..bd_structure import (
     seasons_in,
     titles_of,
 )
+from ..orders import follows_broadcast, group_of
 from ..release_groups import credited_groups, preferred_name, same_group
 from ..release_seasons import episode_matches
 from . import rar
@@ -307,7 +308,7 @@ def _collect_candidates(
             not bag_keys
             and number_hint is not None
             and collection["work"]["kind"] == "tv"
-            and collection["order"] == "aired"
+            and follows_broadcast(collection)
         ):
             seasons = {
                 t.get("season")
@@ -585,6 +586,9 @@ def _inferred_keys(asset, rel, collection, continued, include_specials):
             r"DVD[ ._-]*order", rel + " " + str(asset.get("release", "")), re.I
         )
     ):
+        keys, reason = [], "MAPPING_REQUIRED"
+    if keys and group_of(collection.get("order")) and not follows_broadcast(collection):
+        # 这个剧集组调换了集的先后：文件名里的集号是按哪种顺序数的说不准，和 DVD 集序一样要核对。
         keys, reason = [], "MAPPING_REQUIRED"
     if (
         keys

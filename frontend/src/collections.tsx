@@ -1708,12 +1708,26 @@ function TrackingTab({
   );
 }
 
+// 片单的集序：aired、dvd，或 TMDB 剧集组（"group:<剧集组 ID>"）。
+function orderName(order: string) {
+  return order.startsWith("group:") ? "剧集组" : order.toUpperCase();
+}
+
 function OrderDiff({ collection: c }: { collection: CollectionDetail }) {
   const [provider, P] = useState(c.work.provider),
     [id, I] = useState(String(c.work.source_id)),
     [order, O] = useState(c.order);
   const [difference, D] = useState<Data | null>(null),
     action = useAction();
+  // TMDB 剧集的剧集组也能当目标集序。
+  const groups: Data[] =
+    useLoad(
+      provider === "tmdb" && c.work.kind === "tv" && /^\d+$/.test(id)
+        ? "/works/tmdb/tv/" + id + "/episode-groups"
+        : "",
+      0,
+      true,
+    ).data?.items || [];
   return (
     <section className="panel">
       <h2>集序对照</h2>
@@ -1747,6 +1761,8 @@ function OrderDiff({ collection: c }: { collection: CollectionDetail }) {
             onChange={(e) => {
               I(e.target.value);
               D(null);
+              // 剧集组属于某一部剧，换了目标作品就回到播出集序。
+              if (order.startsWith("group:")) O("aired");
             }}
           />
         </label>
@@ -1763,6 +1779,15 @@ function OrderDiff({ collection: c }: { collection: CollectionDetail }) {
             {provider === "tvdb" && c.work.kind === "tv" && (
               <option value="dvd">DVD</option>
             )}
+            {groups.map((g) => (
+              <option key={g.id} value={"group:" + g.id}>
+                剧集组：{g.name || g.id}
+              </option>
+            ))}
+            {order.startsWith("group:") &&
+              !groups.some((g) => "group:" + g.id === order) && (
+                <option value={order}>剧集组：{order.slice(6)}</option>
+              )}
           </select>
         </label>
         <button
@@ -1966,8 +1991,15 @@ function siblingNames(siblings: CollectionSibling[]): Map<string, string> {
   return names;
 }
 
-/** 片单页的主视觉按哪一季取：同一部剧有几张片单、这一张又只收一季时是那一季，否则是整部作品（null）。 */
-function ownSeason(kind: string, siblings: CollectionSibling[], seasons: number[]): number | null {
+/** 片单页的主视觉按哪一季取：同一部剧有几张片单、这一张又只收一季时是那一季，否则是整部作品（null）。
+ *  剧集组的季号不是 TMDB 的季号，那一季的海报对不上，用整部作品的。 */
+function ownSeason(
+  kind: string,
+  siblings: CollectionSibling[],
+  seasons: number[],
+  order: string,
+): number | null {
+  if (order.startsWith("group:")) return null;
   return kind === "tv" && siblings.length > 1 && seasons.length === 1 ? seasons[0] : null;
 }
 
@@ -1997,7 +2029,7 @@ function SeasonSwitch({
                 provider: work.provider,
                 kind: work.kind,
                 source_id: work.source_id,
-                season: ownSeason(work.kind, siblings, s.seasons),
+                season: ownSeason(work.kind, siblings, s.seasons, s.order),
               }))}
         >
           {names.get(s.id)}
@@ -2026,7 +2058,7 @@ export function Collection({ id }: { id: string }) {
   };
   // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
   // 只有一张片单时和片库的海报保持一致，用整部作品的。
-  const season = c ? ownSeason(c.work.kind, c.siblings || [], scopeOf(c).seasons) : null;
+  const season = c ? ownSeason(c.work.kind, c.siblings || [], scopeOf(c).seasons, c.order) : null;
   const artRef = c?.work?.source_id
     ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id, season }
     : null;
@@ -2112,7 +2144,7 @@ export function Collection({ id }: { id: string }) {
                     " · " +
                     c.work.provider.toUpperCase() +
                     " " +
-                    c.order.toUpperCase()}
+                    orderName(c.order)}
                 </span>
               </div>
               {hasTrackingTab && <LifecycleBar lifecycle={c.lifecycle || "tracking"} />}

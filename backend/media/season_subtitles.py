@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import PurePosixPath
 
 from ..bd_structure import bonus_material, seasons_in
+from ..orders import follows_broadcast
 from .core import episode_identity_conflicts, infer_keys, source_keys
 
 
@@ -90,7 +91,7 @@ def match_season(collection, archive_name, context, items, allowed):
     seasons = {t.get("season") for t in targets}
     if work.get("kind") != "tv" or len(targets) < 2:
         return
-    if collection.get("order", "aired") != "aired":
+    if not follows_broadcast(collection):
         return
     post = context.get("attribution", "")
     names = title_terms(work)

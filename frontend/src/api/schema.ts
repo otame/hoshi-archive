@@ -1486,6 +1486,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/works/{provider}/{kind}/{source_id}/episode-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Work Episode Groups
+         * @description TMDB 剧集的剧集组（episode group）。每个都能当集序用：episodes 等接口的
+         *     order 写作 "group:<id>"。其他来源和电影没有剧集组，items 为空。
+         *
+         *     preferred_order：作品页没指定集序时默认用的——这部作品最近建的片单是按某个剧集组排的，
+         *     就是那个剧集组，否则是 aired。
+         */
+        get: operations["work_episode_groups_api_works__provider___kind___source_id__episode_groups_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/works/{provider}/{kind}/{source_id}/episodes": {
         parameters: {
             query?: never;
@@ -1958,11 +1982,10 @@ export interface components {
             keys?: string[] | null;
             /**
              * Order
-             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Policy
              * @description 下载偏好
@@ -2029,9 +2052,9 @@ export interface components {
             link_source?: number | string | null;
             /**
              * Order
-             * @enum {string}
+             * @description aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）
              */
-            order: "aired" | "dvd";
+            order: string;
             /** Owner Key */
             owner_key?: string | null;
             /** Policy */
@@ -2130,6 +2153,11 @@ export interface components {
              */
             last_episode?: number | null;
             /**
+             * Order
+             * @description 集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）
+             */
+            order: string;
+            /**
              * Seasons
              * @description 收的是哪几季，0 是特别篇；电影为空
              */
@@ -2189,9 +2217,9 @@ export interface components {
             link_source?: number | string | null;
             /**
              * Order
-             * @enum {string}
+             * @description aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）
              */
-            order: "aired" | "dvd";
+            order: string;
             /** Owner Key */
             owner_key?: string | null;
             /** Policy */
@@ -2226,10 +2254,10 @@ export interface components {
         CompareOrderRequest: {
             /**
              * Order
+             * @description aired、dvd（TheTVDB）或 "group:<剧集组 ID>"（TMDB 剧集组）
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Provider
              * @description 缺省为片单当前的元数据源
@@ -2953,6 +2981,11 @@ export interface components {
              * @enum {string}
              */
             kind: "tv" | "movie";
+            /**
+             * Order
+             * @description 认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 "group:<剧集组 ID>"
+             */
+            order: string;
             /**
              * Provider
              * @description tmdb 或 tvdb；Plex 条目没有编号时为空
@@ -4189,11 +4222,10 @@ export interface components {
             keys?: string[] | null;
             /**
              * Order
-             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Policy
              * @description 下载偏好
@@ -4273,11 +4305,10 @@ export interface components {
             keys?: string[] | null;
             /**
              * Order
-             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Policy
              * @description 下载偏好
@@ -5130,11 +5161,10 @@ export interface components {
             magnet?: string | null;
             /**
              * Order
-             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Policy
              * @description 下载偏好
@@ -5239,11 +5269,10 @@ export interface components {
             keys?: string[] | null;
             /**
              * Order
-             * @description 集序；dvd 只用于 TheTVDB 剧集
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
              * @default aired
-             * @enum {string}
              */
-            order?: "aired" | "dvd";
+            order?: string;
             /**
              * Policy
              * @description 下载偏好
@@ -8548,6 +8577,39 @@ export interface operations {
                 "application/json": components["schemas"]["ArtworkChoice"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    work_episode_groups_api_works__provider___kind___source_id__episode_groups_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+                kind: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

@@ -43,6 +43,8 @@ LABELS = {
     "plex_error": "Plex 同步失败",
     "plex_scan": "通知 Plex 扫描",
     "plex_scan_error": "Plex 扫描请求失败",
+    "plex_order": "调整 Plex 集序",
+    "plex_order_error": "Plex 集序未能调整",
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
     "group_swapped": "换成主字幕组版本",
@@ -84,6 +86,7 @@ CATEGORIES = {
     "library": {
         "progress", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
+        "plex_order", "plex_order_error",
         "source_override", "replaced", "group_swapped", "adopted",
     },
 }
@@ -95,6 +98,7 @@ ERRORS = {
     "worker_error",
     "plex_error",
     "plex_scan_error",
+    "plex_order_error",
     "catalog_error",
     "subtitle_error",
     "tracking_error",
@@ -105,6 +109,7 @@ ERRORS = {
 RECOVERED_BY = {
     "plex_error": ("plex_sync",),
     "plex_scan_error": ("plex_scan",),
+    "plex_order_error": ("plex_order",),
     "catalog_error": ("catalog_sync",),
     "bangumi_error": ("bangumi_sync",),
 }

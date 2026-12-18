@@ -12,9 +12,9 @@ from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
 from ..schemas.errors import SettingsError
-from . import artwork, discovery, matching, posters, spotlight, work_library
+from . import artwork, discovery, matching, metadata, posters, spotlight, work_library
 from .common import CatalogError
-from .metadata import get_episodes, get_work, search_page
+from .metadata import episode_groups, get_episodes, get_work, search_page
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -134,26 +134,80 @@ def episodes(
         except CatalogError:
             subject_library = None
     elif not subject_id:
-        linked_subjects = discovery.linked_subjects_for_work(
-            root,
-            config,
-            provider,
-            kind,
-            source_id,
-            order,
-            items=items,
-            activity=activity_fn,
-            library=lib_obj,
+        linked_subjects = _linked_subjects(
+            root, config, provider, kind, source_id, order, items, activity_fn, lib_obj
         )
+    group = metadata.group_of(order)
     return {
         "work": work,
         "orders": work["orders"],
+        # 剧集组集序：剧集组本身（名称、类型）和它给每一季起的名字。
+        "episode_group": _call(metadata.episode_group, config, source_id, group)["summary"]
+        if group
+        else None,
+        "season_names": _call(metadata.season_names, config, source_id, order),
         "items": items,
         "mapped_season_keys": mapped,
         "suggested_season": suggestion,
         "mapping_notice": mapping_notice,
         "subject_library": subject_library,
         "linked_subjects": linked_subjects,
+    }
+
+
+def _linked_subjects(root, config, provider, kind, source_id, order, items, activity, library):
+    """对应这部作品的海报条目。条目的范围按播出集序记：剧集组集序下按每集记着的播出集号
+    换成剧集组的集号，换不全的条目不列。"""
+    if not metadata.group_of(order):
+        return discovery.linked_subjects_for_work(
+            root, config, provider, kind, source_id, order,
+            items=items, activity=activity, library=library,
+        )
+    to_group = {i["aired_key"]: i["key"] for i in items if i.get("aired_key")}
+    found = discovery.linked_subjects_for_work(
+        root, config, provider, kind, source_id, "aired",
+        items=_call(get_episodes, config, provider, kind, source_id, "aired"),
+        activity=activity, library=library,
+    )
+    return [
+        {**linked, "keys": [to_group[k] for k in linked["keys"]]}
+        for linked in found
+        if linked["keys"] and all(k in to_group for k in linked["keys"])
+    ]
+
+
+def _preferred_order(library, provider, kind, source_id, groups):
+    """这部作品最近建的片单用的集序；是这部剧现有的剧集组时作品页默认就用它，否则是播出集序。"""
+    if library is None or not groups:
+        return "aired"
+    try:
+        row = library.store.one(
+            "SELECT ordering FROM collections WHERE state NOT IN ('deleting','deleted') "
+            "AND json_extract(work,'$.provider')=? AND json_extract(work,'$.kind')=? "
+            "AND CAST(json_extract(work,'$.source_id') AS TEXT)=? ORDER BY created DESC LIMIT 1",
+            (provider, kind, str(source_id)),
+        )
+    except Exception:  # 只是作品页默认选哪个集序，读不出来就照常用播出集序。
+        log.warning("读取作品片单的集序失败", exc_info=True)
+        return "aired"
+    ordering = str(row["ordering"]) if row else ""
+    known = {metadata.GROUP_ORDER + g["id"] for g in groups}
+    return ordering if ordering in known else "aired"
+
+
+@router.get("/works/{provider}/{kind}/{source_id}/episode-groups")
+def work_episode_groups(request: Request, provider: str, kind: str, source_id: str):
+    """TMDB 剧集的剧集组（episode group）。每个都能当集序用：episodes 等接口的
+    order 写作 "group:<id>"。其他来源和电影没有剧集组，items 为空。
+
+    preferred_order：作品页没指定集序时默认用的——这部作品最近建的片单是按某个剧集组排的，
+    就是那个剧集组，否则是 aired。"""
+    _, config = _state(request)
+    groups = _call(episode_groups, config, provider, kind, source_id)
+    library = getattr(request.app.state, "library", None)
+    return {
+        "items": groups,
+        "preferred_order": _preferred_order(library, provider, kind, source_id, groups),
     }
 
 

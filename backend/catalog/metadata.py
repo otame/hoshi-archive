@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
+from ..orders import GROUP_ORDER, group_of
 from ..settings_ui import settings_path
 from . import fixtures
 from .common import CatalogError, compact, db_at, http_json, namespace, numeric_id
@@ -18,12 +19,18 @@ _tmdb = "https://api.themoviedb.org/3"
 _tvdb = "https://api4.thetvdb.com/v4"
 
 
+def order_supported(provider, kind, order):
+    if order == "aired":
+        return True
+    if order == "dvd":
+        return provider == "tvdb" and kind == "tv"
+    return provider == "tmdb" and kind == "tv" and group_of(order) is not None
+
+
 def validate(provider, kind=None, order=None):
     if provider not in ("tmdb", "tvdb") or kind not in (None, "", "tv", "movie"):
         raise CatalogError("不支持的元数据来源或作品类型")
-    if order and order not in (
-        ["aired", "dvd"] if provider == "tvdb" and kind == "tv" else ["aired"]
-    ):
+    if order and not order_supported(provider, kind, order):
         raise CatalogError("当前来源或类型不支持该集序")
 
 
@@ -522,6 +529,8 @@ def _tmdb_season_rows(config, source_id, seasons):
 
 def get_episodes(config, provider, kind, source_id, order="aired"):
     validate(provider, kind, order)
+    if group := group_of(order):
+        return _group_episodes(config, source_id, group)
     work = get_work(config, provider, kind, source_id)
     if namespace(config) == "demo":
         return fixtures.targets(work, order)
@@ -580,3 +589,137 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
         return sorted(result, key=lambda r: (r["season"], r["episode"]))
 
     return memo(config, ["episodes", provider, kind, str(source_id), order], fetch)
+
+
+_GROUP_TYPES = {
+    1: "首播日期",
+    2: "绝对集序",
+    3: "DVD",
+    4: "数字发行",
+    5: "故事篇章",
+    6: "制作季",
+    7: "电视播出",
+}
+
+
+def _number(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _group_summary(raw):
+    kind = _number(raw.get("type"))
+    return dict(
+        id=str(raw["id"]),
+        name=str(raw.get("name") or ""),
+        type=kind,
+        type_label=_GROUP_TYPES.get(kind, ""),
+        description=str(raw.get("description") or ""),
+        group_count=_number(raw.get("group_count")),
+        episode_count=_number(raw.get("episode_count")),
+    )
+
+
+def episode_groups(config, provider, kind, source_id):
+    """The TMDB episode groups of a series; other sources and films have none."""
+    validate(provider, kind)
+    if provider != "tmdb" or kind != "tv":
+        return []
+    source_id = numeric_id(source_id)
+    if namespace(config) == "demo":
+        rows = fixtures.episode_groups(source_id)
+    else:
+        rows = memo(
+            config,
+            ["episode-groups-v1", "tmdb", str(source_id)],
+            lambda: tmdb(config, f"/tv/{source_id}/episode_groups").get("results") or [],
+        )
+    return [
+        _group_summary(g)
+        for g in rows
+        if isinstance(g, dict) and isinstance(g.get("id"), str) and group_of(GROUP_ORDER + g["id"])
+    ]
+
+
+def _group_layout(raw):
+    """What the episode list needs from a TMDB episode group: each of its seasons with
+    the TMDB episodes in it, as ``[episode id, order]``."""
+    seasons = [
+        dict(
+            name=str(piece.get("name") or ""),
+            order=_number(piece.get("order")),
+            episodes=[
+                [str(e["id"]), _number(e.get("order"))]
+                for e in piece.get("episodes") or []
+                if isinstance(e, dict) and e.get("id")
+            ],
+        )
+        for piece in raw.get("groups") or []
+        if isinstance(piece, dict)
+    ]
+    shows = {
+        str(e["show_id"])
+        for piece in raw.get("groups") or []
+        if isinstance(piece, dict)
+        for e in piece.get("episodes") or []
+        if isinstance(e, dict) and e.get("show_id")
+    }
+    return dict(summary=_group_summary(raw), seasons=seasons, shows=sorted(shows))
+
+
+def episode_group(config, source_id, group):
+    """One episode group of a series. Raises 404 when the group belongs to another series."""
+    source_id = numeric_id(source_id)
+    if namespace(config) == "demo":
+        raw = fixtures.episode_group(source_id, group)
+        layout = _group_layout(raw) if raw else None
+    else:
+        layout = memo(
+            config,
+            ["episode-group-v1", group],
+            lambda: _group_layout(tmdb(config, f"/tv/episode_group/{group}")),
+        )
+    if not layout or (layout["shows"] and layout["shows"] != [str(source_id)]):
+        raise CatalogError("这部剧没有所选的 TMDB 剧集组", 404)
+    return layout
+
+
+def season_names(config, source_id, order):
+    """Season titles of an episode-group order (the group's own names), by season number."""
+    group = group_of(order)
+    if not group:
+        return {}
+    return {
+        str(season["order"]): season["name"]
+        for season in episode_group(config, source_id, group)["seasons"]
+        if season["name"]
+    }
+
+
+def _group_episodes(config, source_id, group):
+    """The series numbered the way Plex numbers an episode group: each of the group's
+    seasons is season ``order``, its episodes ``order + 1`` (the same as Plex's TMDB
+    example provider). Titles and air dates come from the aired list."""
+    aired = {
+        e["provider_episode_id"]: e
+        for e in get_episodes(config, "tmdb", "tv", source_id, "aired")
+    }
+    result = []
+    for season in episode_group(config, source_id, group)["seasons"]:
+        for episode_id, order in season["episodes"]:
+            source = aired.get(episode_id)
+            if source is None:
+                # 剧集组比集表新：等集表更新后再出现，不凭空编一集。
+                continue
+            row = episode_row(
+                season["order"], order + 1, episode_id, source["title"], source["date"]
+            )
+            # 同一集在播出集序里的集号：按播出顺序数的集号（发行包、字幕包）靠它对回来。
+            result.append({**row, "aired_key": source["key"]})
+    if len({r["key"] for r in result}) != len(result):
+        raise CatalogError("所选剧集组包含重复季集号，请在 TMDB 复核", 409)
+    if not result:
+        raise CatalogError("所选剧集组里还没有这部剧的集", 404)
+    return sorted(result, key=lambda r: (r["season"], r["episode"]))

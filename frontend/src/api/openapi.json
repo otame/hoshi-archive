@@ -1011,11 +1011,7 @@
           },
           "order": {
             "default": "aired",
-            "description": "集序；dvd 只用于 TheTVDB 剧集",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
             "title": "Order",
             "type": "string"
           },
@@ -1164,10 +1160,7 @@
             "title": "Link Source"
           },
           "order": {
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "aired、dvd 或 \"group:<剧集组 ID>\"（TMDB 剧集组）",
             "title": "Order",
             "type": "string"
           },
@@ -1521,6 +1514,11 @@
             "description": "只收一季时，这一季里最晚的一集",
             "title": "Last Episode"
           },
+          "order": {
+            "description": "集序：aired、dvd 或 \"group:<剧集组 ID>\"（季号是这个剧集组的）",
+            "title": "Order",
+            "type": "string"
+          },
           "seasons": {
             "description": "收的是哪几季，0 是特别篇；电影为空",
             "items": {
@@ -1533,6 +1531,7 @@
         "required": [
           "id",
           "kind",
+          "order",
           "seasons"
         ],
         "title": "CollectionSibling",
@@ -1640,10 +1639,7 @@
             "title": "Link Source"
           },
           "order": {
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "aired、dvd 或 \"group:<剧集组 ID>\"（TMDB 剧集组）",
             "title": "Order",
             "type": "string"
           },
@@ -1756,10 +1752,7 @@
         "properties": {
           "order": {
             "default": "aired",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "aired、dvd（TheTVDB）或 \"group:<剧集组 ID>\"（TMDB 剧集组）",
             "title": "Order",
             "type": "string"
           },
@@ -3465,6 +3458,11 @@
             "title": "Kind",
             "type": "string"
           },
+          "order": {
+            "description": "认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 \"group:<剧集组 ID>\"",
+            "title": "Order",
+            "type": "string"
+          },
           "provider": {
             "description": "tmdb 或 tvdb；Plex 条目没有编号时为空",
             "title": "Provider",
@@ -3546,6 +3544,7 @@
           "title",
           "year",
           "season",
+          "order",
           "count",
           "tier",
           "status",
@@ -7105,11 +7104,7 @@
           },
           "order": {
             "default": "aired",
-            "description": "集序；dvd 只用于 TheTVDB 剧集",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
             "title": "Order",
             "type": "string"
           },
@@ -7323,11 +7318,7 @@
           },
           "order": {
             "default": "aired",
-            "description": "集序；dvd 只用于 TheTVDB 剧集",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
             "title": "Order",
             "type": "string"
           },
@@ -9578,11 +9569,7 @@
           },
           "order": {
             "default": "aired",
-            "description": "集序；dvd 只用于 TheTVDB 剧集",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
             "title": "Order",
             "type": "string"
           },
@@ -9845,11 +9832,7 @@
           },
           "order": {
             "default": "aired",
-            "description": "集序；dvd 只用于 TheTVDB 剧集",
-            "enum": [
-              "aired",
-              "dvd"
-            ],
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
             "title": "Order",
             "type": "string"
           },
@@ -14466,6 +14449,62 @@
           }
         },
         "summary": "Choose Artwork"
+      }
+    },
+    "/api/works/{provider}/{kind}/{source_id}/episode-groups": {
+      "get": {
+        "description": "TMDB 剧集的剧集组（episode group）。每个都能当集序用：episodes 等接口的\norder 写作 \"group:<id>\"。其他来源和电影没有剧集组，items 为空。\n\npreferred_order：作品页没指定集序时默认用的——这部作品最近建的片单是按某个剧集组排的，\n就是那个剧集组，否则是 aired。",
+        "operationId": "work_episode_groups_api_works__provider___kind___source_id__episode_groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "title": "Provider",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Work Episode Groups"
       }
     },
     "/api/works/{provider}/{kind}/{source_id}/episodes": {

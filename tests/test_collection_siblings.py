@@ -32,6 +32,7 @@ def test_a_collection_lists_every_collection_of_its_work_in_season_order(tmp_pat
         assert detail["siblings"][1] == {
             "id": late,
             "kind": "archive",
+            "order": "aired",
             "seasons": [1],
             "first_episode": 7,
             "last_episode": 12,
