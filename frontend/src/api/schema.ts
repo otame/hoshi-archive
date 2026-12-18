@@ -4509,8 +4509,24 @@ export interface components {
             original_title: string;
             /** Poster */
             poster?: string | null;
+            /**
+             * Poster Fallback
+             * @description poster 加载失败时退回的海报
+             */
+            poster_fallback?: string | null;
             /** Published */
             published: number;
+            /**
+             * Score
+             * @description 所订那一季的 Bangumi 评分
+             */
+            score?: number | null;
+            /**
+             * Season Title
+             * @description 所订那一季在 Bangumi 上的名称；找不到时为空
+             * @default
+             */
+            season_title?: string;
             /** Status */
             status: string;
             /**

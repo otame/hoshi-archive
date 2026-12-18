@@ -122,20 +122,20 @@
   padding: 6px 2px;
 }
 
-/* 本周追更：和首页片架、片库海报墙一样的竖版海报，按列铺开。 */
+/* 本周追更：和首页「今日更新」片架上的卡片一样大，按列从左往右排。 */
 .tracking-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, 164px);
   gap: 22px 18px;
 }
 
 .tracking-card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  align-content: start;
+  gap: 2px;
   min-width: 0;
   color: var(--ink);
   text-decoration: none;
-  border-radius: 10px;
 }
 
 .tracking-card:focus-visible {
@@ -147,7 +147,7 @@
   display: block;
   overflow: hidden;
   aspect-ratio: 2 / 3;
-  margin-bottom: 9px;
+  margin-bottom: 8px;
   background: var(--raised);
   border-radius: 10px;
   box-shadow: var(--card-shadow);
@@ -189,25 +189,6 @@
 .tracking-card:focus-visible .tracking-art {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-
-/* 角标的样子在 poster-badges.css，和首页、片库同一枚；这里只管摆放。 */
-.tracking-latest {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  max-width: calc(100% - 16px);
-}
-
-.tracking-watch {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  max-width: calc(100% - 16px);
-}
-
-.tracking-flag ~ .tracking-watch {
-  bottom: 34px;
 }
 
 /* 还有没到位的集：海报底部一层渐暗，白字前一个小圆点，和片库的 .lib-flag 一个样子。 */
@@ -272,14 +253,16 @@
   white-space: nowrap;
 }
 
-.tracking-facts {
-  overflow: hidden;
-  margin-top: 1px;
-  font-size: 12.5px;
+.tracking-score {
+  min-height: 1.4em;
   color: var(--muted);
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.tracking-score b {
+  color: var(--star);
+  font-weight: 400;
 }
 
 /* 字幕组一行：主字幕组一枚，配了备用字幕组的再多一枚。 */
@@ -435,7 +418,7 @@
     grid-column: 1 / -1;
   }
   .tracking-cards {
-    grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+    grid-template-columns: repeat(auto-fill, 124px);
     gap: 18px 12px;
   }
 }

@@ -131,8 +131,10 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     // 订阅页点海报直接打开这部番的追更规则。
     const following = week.locator('a[href="#/collections/' + cid + '?tab=tracking"]');
     await expect(following).toBeVisible();
-    await expect(following).toContainText(/已就绪 [2-9] \/ \d+ 集/);
-    await expect(following).toContainText(/追更中 \d+ 集/);
+    // 和首页「今日更新」一样：海报底部写追更到哪，片名下面是评分；明细在悬停提示里。
+    await expect(following).toContainText(/追更中 [2-9]\/\d+/);
+    await expect(following).toContainText(/★ \d\.\d|暂无评分/);
+    await expect(following).toHaveAttribute("title", /已就绪 [2-9] \/ \d+ 集/);
     await expect(page.getByRole("region", { name: "最近订阅" })).toContainText("已就绪");
     await following.click();
     await expect(page.getByRole("button", { name: "追更规则", pressed: true })).toBeVisible();

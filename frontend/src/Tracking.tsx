@@ -19,7 +19,6 @@ import type {
   TrackingCard,
   TrackingDashboard,
 } from "./api/types";
-import "./poster-badges.css";
 import "./tracking.css";
 
 function formatShortTime(epoch: number) {
@@ -34,10 +33,11 @@ function formatShortTime(epoch: number) {
   });
 }
 
-// 本周追更里的一张：和首页、片库一样是一张海报。
-// 海报上只放角标：右上角最新一集，底部说还有哪几集没到位（拉取出错时换成出错），右下角看到哪了。
-// 海报下面两行：片名（全部就绪时跟一个就绪标记）和就绪集数；再一行是字幕组，配了备用字幕组的多一个「备用」标签。
-// 最近检查时间和出错原文放在鼠标悬停的提示里，不占卡片。
+// 本周追更里的一张：和首页「今日更新」同一个样子。海报和片名都是所订的那一季的
+// （后端从 Bangumi 当季条目里找，找不到时用作品的），片名下面是评分。
+// 还没全部就绪的，海报底部写「追更中 11/12」（缺字幕时圆点变橙，拉取出错时换成出错）；
+// 全部就绪的，片名后面跟就绪标记。再下面一行是字幕组，配了备用字幕组的多一个「备用」标签。
+// 各步骤明细、看到哪了、最新一集、最近检查时间和出错原文放在鼠标悬停的提示里。
 function ScheduleCard({
   item,
   collection,
@@ -52,34 +52,28 @@ function ScheduleCard({
   const r = collection?.readiness;
   const plex = !!r?.plex && r.plex !== "off";
   const settled = !!ready && ready.total > 0 && ready.done >= ready.total && !stages;
-  const watched = r?.watch?.watched || 0;
-  const chip =
-    r?.watch?.state === "watched" ? "已看完" : watched > 0 ? `已看 ${watched} 集` : "";
-  const watch = collection ? watchText(r) : "";
-  // 圆点颜色：缺字幕要人看一眼，下载、整理、等 Plex 是在路上，只剩没出的集是安静的灰点。
+  const done = ready ? ready.done : item.published;
+  const total = ready ? ready.total : item.total;
+  const count = total > 1 ? ` ${done}/${total}` : "";
   const counts: Record<string, number> = r?.stages || {};
   const flag = item.last_error
     ? { text: "拉取出错", tone: "warn" }
-    : stages
-      ? {
-          text: stages,
-          tone: counts.subtitle
-            ? "warn"
-            : counts.plex || counts.organizing || counts.downloading
-              ? "info"
-              : "idle",
-        }
-      : null;
-  const count = ready
+    : settled
+      ? null
+      : { text: "追更中" + count, tone: counts.subtitle ? "warn" : "info" };
+  const title = item.season_title || item.title;
+  const progress = ready
     ? `${ready.label} ${ready.done} / ${ready.total} 集`
     : `已收 ${item.published} / ${item.total} 集`;
+  const watch = collection ? watchText(r) : "";
   const backups = (item.backup_groups || []).filter(Boolean);
   const backupLabel = backups.length === 1 ? "备用 · " + backups[0] : `备用 ${backups.length} 组`;
   const hint = [
-    item.title,
-    count,
+    title,
+    progress,
     stages,
     watch,
+    item.latest_key && "最新一集：" + item.latest_key,
     item.subgroup && "字幕组：" + item.subgroup,
     backups.length && "备用字幕组：" + backups.join("、"),
     detail && "最近检查：" + formatShortTime(item.last_polled_at),
@@ -95,24 +89,26 @@ function ScheduleCard({
       title={hint}
     >
       <span className="tracking-art">
-        <Cover src={item.poster} alt="" />
-        {item.latest_key && (
-          <span className="watch-chip tracking-latest" title="最新一集">
-            {item.latest_key}
-          </span>
-        )}
+        <Cover src={item.poster} fallback={item.poster_fallback} alt="" />
         {flag && (
           <span className={"tracking-flag is-" + flag.tone}>
             <span>{flag.text}</span>
           </span>
         )}
-        {chip && <span className="watch-chip tracking-watch">{chip}</span>}
       </span>
       <strong className="tracking-name">
-        <span className="tracking-title">{item.title}</span>
-        {settled && <ReadyBadge plex={plex} label={count} />}
+        <span className="tracking-title">{title}</span>
+        {settled && <ReadyBadge plex={plex} label={progress} />}
       </strong>
-      <small className="tracking-facts">{count}</small>
+      <small className="tracking-score">
+        {item.score ? (
+          <>
+            <b aria-hidden="true">★</b> {item.score.toFixed(1)}
+          </>
+        ) : (
+          "暂无评分"
+        )}
+      </small>
       {(item.subgroup || backups.length > 0) && (
         <span className="tracking-groups">
           {item.subgroup && <span className="tracking-group">{item.subgroup}</span>}

@@ -2034,6 +2034,41 @@ def _airing_source(root, config, ns, force, *, today=None):
     return _read_airing(root, config, ns, today)
 
 
+def airing_now(root, config, *, library=None):
+    """Shows on the broadcast calendar that are still airing, from what has been read already.
+
+    For pages that are polled (订阅): a calendar not read yet is fetched in the background
+    and this call returns nothing, instead of waiting on Bangumi.
+    """
+    ns = namespace(config)
+    today = _today(library)
+    key = (str(root), ns)
+    if ns != "demo":
+        with _airing_lock:
+            start = key not in _airing_cache and key not in _airing_refreshing
+            if start:
+                _airing_refreshing.add(key)
+            missing = key not in _airing_cache
+        if start:
+            threading.Thread(
+                target=_refresh_airing,
+                args=(root, dict(config), ns, today),
+                daemon=True,
+                name="airing-calendar",
+            ).start()
+        if missing:
+            return []
+    cards, _ = _airing_source(root, config, ns, False, today=today)
+    oldest = date.fromordinal(today.toordinal() - _AIRING_WINDOW_DAYS).isoformat()
+    newest = date.fromordinal(today.toordinal() + 14).isoformat()
+    return [
+        card
+        for card in cards
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", card.get("date") or "")
+        and oldest <= card["date"] <= newest
+    ]
+
+
 def _refresh_airing(root, config, ns, today):
     try:
         _read_airing(root, config, ns, today)
