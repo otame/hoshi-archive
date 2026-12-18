@@ -45,7 +45,6 @@ PANEL_FIELDS = {
     ("tracking", "filters"): ("rss_global_exclude", "rss_default_category"),
     ("tracking", "revisions"): ("rss_v2_enabled",),
     ("tracking", "season_end"): ("tracking_season_end",),
-    ("tracking", "open"): ("tracking_open",),
     ("release", "preferences"): ("release_type", "release_resolution", "release_group"),
     ("release", "upgrade"): ("upgrade_web", "upgrade_bd", "upgrade_groups"),
     ("release", "overview"): (),

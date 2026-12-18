@@ -324,8 +324,6 @@ def defaults(folder: Path, mode: str):
         rss_v2_enabled=False,
         # 季度完结处理：下完的追番在新季度开始时（或下完 7 天后）取消订阅、移到剧集库目录。
         tracking_season_end=False,
-        # 订阅页点海报去哪：collection 打开片单，rules 直接打开片单的追更规则。
-        tracking_open="collection",
         # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
         # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
         # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。
@@ -415,8 +413,6 @@ def _check_choices_and_types(value, patch):
         raise SettingsError("标题 Logo 语言无效", "title_logo")
     if value["poster_language"] not in ("zh", "ja", "en"):
         raise SettingsError("海报语言无效", "poster_language")
-    if value["tracking_open"] not in ("collection", "rules"):
-        raise SettingsError("订阅海报的打开方式无效", "tracking_open")
     for key, item in value.items():
         # 旧版保存的 Plex 侧路径可能不符合现行规则，无关修改不应被它拦下。
         if key == "plex_tracking_root" and key not in patch:

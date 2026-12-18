@@ -406,7 +406,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                 </>
               )
             ) : tab === "tracking" ? (
-              <Tracking openRules={settings?.tracking_open === "rules"} />
+              <Tracking />
             ) : tab === "collections" ? (
               id ? (
                 // key：在片单页里换季是换了一张片单，展开的面板、确认框这些都从头来。

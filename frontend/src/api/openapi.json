@@ -5795,22 +5795,6 @@
             ],
             "title": "Tmdb Token"
           },
-          "tracking_open": {
-            "anyOf": [
-              {
-                "enum": [
-                  "collection",
-                  "rules"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "订阅页点海报打开哪里：collection 片单，rules 片单的追更规则",
-            "title": "Tracking Open"
-          },
           "tracking_root": {
             "anyOf": [
               {
@@ -6159,14 +6143,6 @@
             "title": "Title Logo",
             "type": "string"
           },
-          "tracking_open": {
-            "enum": [
-              "collection",
-              "rules"
-            ],
-            "title": "Tracking Open",
-            "type": "string"
-          },
           "tracking_root": {
             "title": "Tracking Root",
             "type": "string"
@@ -6244,7 +6220,6 @@
           "rss_default_category",
           "rss_v2_enabled",
           "tracking_season_end",
-          "tracking_open",
           "upgrade_web",
           "upgrade_bd",
           "upgrade_groups",

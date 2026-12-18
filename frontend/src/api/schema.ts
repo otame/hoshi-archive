@@ -3766,11 +3766,6 @@ export interface components {
             title_logo?: ("zh" | "ja" | "en" | "off") | null;
             /** Tmdb Token */
             tmdb_token?: string | null;
-            /**
-             * Tracking Open
-             * @description 订阅页点海报打开哪里：collection 片单，rules 片单的追更规则
-             */
-            tracking_open?: ("collection" | "rules") | null;
             /** Tracking Root */
             tracking_root?: string | null;
             /**
@@ -3917,11 +3912,6 @@ export interface components {
              * @enum {string}
              */
             title_logo: "zh" | "ja" | "en" | "off";
-            /**
-             * Tracking Open
-             * @enum {string}
-             */
-            tracking_open: "collection" | "rules";
             /** Tracking Root */
             tracking_root: string;
             /** Tracking Season End */

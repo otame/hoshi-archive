@@ -42,13 +42,10 @@ function ScheduleCard({
   item,
   collection,
   detail,
-  openRules,
 }: {
   item: TrackingCard;
   collection?: CollectionSummary;
   detail: boolean;
-  // 设置里选了「点订阅海报打开追更规则」：直接进片单的追更规则页。
-  openRules: boolean;
 }) {
   const ready = collection ? readyCount(collection) : null;
   const stages = collection ? stageSummary(collection) : "";
@@ -93,7 +90,8 @@ function ScheduleCard({
   return (
     <a
       className="tracking-card"
-      href={"#/collections/" + item.collection_id + (openRules ? "?tab=tracking" : "")}
+      // 订阅页点海报是来调这部番怎么追的：直接打开片单的追更规则页。
+      href={"#/collections/" + item.collection_id + "?tab=tracking"}
       title={hint}
     >
       <span className="tracking-art">
@@ -138,7 +136,7 @@ const arrivalStages: Record<string, [Tone | "muted", string]> = {
   waiting: ["muted", "等待下载"],
 };
 
-export default function Tracking({ openRules = false }: { openRules?: boolean }) {
+export default function Tracking() {
   const [tick, setTick] = useState(0);
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [receipt, setReceipt] = useState("");
@@ -319,7 +317,6 @@ export default function Tracking({ openRules = false }: { openRules?: boolean })
                               item={item}
                               collection={byId.get(item.collection_id)}
                               detail
-                              openRules={openRules}
                             />
                           ))}
                         </div>
@@ -341,7 +338,6 @@ export default function Tracking({ openRules = false }: { openRules?: boolean })
                           item={item}
                           collection={byId.get(item.collection_id)}
                           detail={false}
-                          openRules={openRules}
                         />
                       ))}
                     </div>

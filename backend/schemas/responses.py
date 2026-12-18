@@ -54,7 +54,6 @@ class SettingsView(Shape):
     rss_default_category: str
     rss_v2_enabled: bool
     tracking_season_end: bool
-    tracking_open: Literal["collection", "rules"]
     upgrade_web: Literal["off", "any", "groups"]
     upgrade_bd: bool
     upgrade_groups: str

@@ -2039,7 +2039,7 @@ function SeasonSwitch({
   );
 }
 
-// opening：从地址 ?tab= 带进来的标签页，比如订阅页设成点海报直接看追更规则时是 tracking。
+// opening：从地址 ?tab= 带进来的标签页，比如订阅页点海报进来时是 tracking（追更规则）。
 export function Collection({ id, opening }: { id: string; opening?: string | null }) {
   const [tick, T] = useState(0),
     [chosenTab, B] = useState(opening || "targets"),

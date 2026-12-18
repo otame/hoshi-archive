@@ -85,7 +85,7 @@ test("一页选完主字幕组和备用字幕组：一起试匹配，保存后�
 
   // 订阅页的卡片写着主字幕组，配了备用字幕组的多一个「备用」标签。
   await page.goto("/#/tracking");
-  const card = page.locator('a[href="#/collections/' + cid + '"]').first();
+  const card = page.locator('a[href="#/collections/' + cid + '?tab=tracking"]').first();
   await expect(card.locator(".tracking-group").first()).toHaveText("LoliHouse");
   await expect(card.locator(".tracking-group.is-backup")).toHaveText("备用 · 喵萌奶茶屋");
 });
