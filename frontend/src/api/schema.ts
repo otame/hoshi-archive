@@ -3817,6 +3817,11 @@ export interface components {
              * @description 洗版要换成的压制组，逗号分隔，越靠前越优先
              */
             upgrade_groups?: string | null;
+            /**
+             * Upgrade Stall Hours
+             * @description 洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；0 不换
+             */
+            upgrade_stall_hours?: ("0" | "24" | "48" | "72" | "168") | null;
             /** Upgrade Web */
             upgrade_web?: ("off" | "any" | "groups") | null;
         };
@@ -3953,6 +3958,11 @@ export interface components {
             upgrade_bd: boolean;
             /** Upgrade Groups */
             upgrade_groups: string;
+            /**
+             * Upgrade Stall Hours
+             * @enum {string}
+             */
+            upgrade_stall_hours: "0" | "24" | "48" | "72" | "168";
             /**
              * Upgrade Web
              * @enum {string}

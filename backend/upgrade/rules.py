@@ -81,6 +81,11 @@ _NO_EPISODES = frozenset({"vague", "complete"})
 # 元数据站记的是首播地的日期，发布站记的多是 UTC：留两天误差。BD 总在播出几个月后才出，
 # 不会因为这两天误差放过一个不该要的包。
 _AIRING_SLACK = timedelta(days=2)
+# 做种数少于 FEW_SEEDERS 的包常常下不动：2026 年 12 月几个只有 0–4 个做种的整季包在下载器
+# 里停在 11–71 % 好几天，同一季别的组的包却有五六十个做种。同一档压制组里只要有做种数
+# 不少于 WELL_SEEDED 的候选，做种太少的就排到这一档最后，见 ``pick``。
+FEW_SEEDERS = 5
+WELL_SEEDED = 15
 
 
 def parse_groups(text):
@@ -462,25 +467,41 @@ def pick(
     require_year=False,
     season_size=None,
 ):
-    """可以自动下载的候选，最合适的排最前。"""
+    """可以自动下载的候选，最合适的排最前。
+
+    先按指定压制组的名次分档。同一档里，做种太少（少于 ``FEW_SEEDERS``）而这一档又有
+    做种充足（不少于 ``WELL_SEEDED``）的候选时，做种少的排到这一档最后；然后才比片源
+    类型、分辨率、标题能不能核对整季（``pack_status``）和做种数。
+
+    选的是「下沉」而不是按做种数整体排序：标题写清「S01 | 01-13」的包能核对整季，
+    比要人工核对的包更稳妥，做种数差不多时理应在前；只有差距大到一边几乎下不动时，
+    能下完才更要紧。也不是直接剔除：做种好的那几个都提交不了时，做种少的还能试。
+    压制组名次仍然排第一：指定组的包做种再少也先试，真的下不动时由扫描器按「卡住换下一个」
+    处理（见 ``scanner``）。
+    """
     config = config or {}
     order = group_keys(prefer or [])
     wanted_type = config.get("release_type", "bdrip")
     wanted_resolution = config.get("release_resolution", "")
 
-    def rank(item):
+    def group_rank(item):
         ranks = [
             order.index(key)
             for key in (preferred_name(g) for g in item.get("groups") or [])
             if key in order
         ]
+        return min(ranks) if ranks else len(order)
+
+    def rank(item):
         try:
             published = datetime.fromisoformat(item.get("published") or "").timestamp()
         except (ValueError, OSError, OverflowError):
             published = float("-inf")
         seeders = item.get("seeders")
+        tier = group_rank(item)
         return (
-            min(ranks) if ranks else len(order),
+            tier,
+            tier in healthy and seeders is not None and seeders < FEW_SEEDERS,
             item.get("type") != wanted_type,
             bool(wanted_resolution) and item.get("resolution") != wanted_resolution,
             item.get("pack_status") == "review",
@@ -503,4 +524,10 @@ def pick(
         )
         is None
     ]
+    # 哪几档压制组里有做种充足的候选。
+    healthy = {
+        group_rank(item)
+        for item in found
+        if (item.get("seeders") or 0) >= WELL_SEEDED
+    }
     return sorted(found, key=rank)

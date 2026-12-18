@@ -57,6 +57,7 @@ class SettingsView(Shape):
     upgrade_web: Literal["off", "any", "groups"]
     upgrade_bd: bool
     upgrade_groups: str
+    upgrade_stall_hours: Literal["0", "24", "48", "72", "168"]
     bangumi_sync_watched: bool
     ffprobe: str
     configured: dict[str, bool] = Field(description="各密钥字段是否已填写")

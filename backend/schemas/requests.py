@@ -263,6 +263,9 @@ class SettingsPatch(JsonBody):
     upgrade_groups: SkipValidation[str | None] = Field(
         None, description="洗版要换成的压制组，逗号分隔，越靠前越优先"
     )
+    upgrade_stall_hours: SkipValidation[Literal["0", "24", "48", "72", "168"] | None] = Field(
+        None, description="洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；0 不换"
+    )
     bangumi_token: SkipValidation[str | None] = Field(None, description="Bangumi 个人令牌")
     bangumi_sync_watched: SkipValidation[bool | None] = Field(
         None, description="把 Plex 里看过的集同步到 Bangumi"

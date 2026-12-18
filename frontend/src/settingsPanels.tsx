@@ -1518,7 +1518,17 @@ export function ReleaseSection({ form }: { form: Form }) {
             </div>
             <FieldError form={form} name="upgrade_groups" id="setting-upgrade_groups" />
           </div>
+          <Select form={form} name="upgrade_stall_hours" label="卡住多久换下一个" fallback="48">
+            <option value="24">24 小时</option>
+            <option value="48">48 小时</option>
+            <option value="72">72 小时</option>
+            <option value="168">一周</option>
+            <option value="0">不换，一直等</option>
+          </Select>
         </div>
+        <p className="settings-card-note muted">
+          洗版下载按这段时间（下载器里实际在下的时间，暂停和排队不算）的速度还要一周以上才能下完时，换成做种更多的发行包，删掉卡住的那个。只换自动洗版自己开始的下载。
+        </p>
         {draftEnabled && (
           <div className="settings-card-note">
             <Notice tone="warn">

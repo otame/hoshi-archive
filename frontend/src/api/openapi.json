@@ -5964,6 +5964,25 @@
             "description": "洗版要换成的压制组，逗号分隔，越靠前越优先",
             "title": "Upgrade Groups"
           },
+          "upgrade_stall_hours": {
+            "anyOf": [
+              {
+                "enum": [
+                  "0",
+                  "24",
+                  "48",
+                  "72",
+                  "168"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；0 不换",
+            "title": "Upgrade Stall Hours"
+          },
           "upgrade_web": {
             "anyOf": [
               {
@@ -6232,6 +6251,17 @@
             "title": "Upgrade Groups",
             "type": "string"
           },
+          "upgrade_stall_hours": {
+            "enum": [
+              "0",
+              "24",
+              "48",
+              "72",
+              "168"
+            ],
+            "title": "Upgrade Stall Hours",
+            "type": "string"
+          },
           "upgrade_web": {
             "enum": [
               "off",
@@ -6280,6 +6310,7 @@
           "upgrade_web",
           "upgrade_bd",
           "upgrade_groups",
+          "upgrade_stall_hours",
           "bangumi_sync_watched",
           "ffprobe",
           "configured",

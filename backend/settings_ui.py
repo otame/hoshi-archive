@@ -46,7 +46,7 @@ PANEL_FIELDS = {
     ("tracking", "revisions"): ("rss_v2_enabled",),
     ("tracking", "season_end"): ("tracking_season_end",),
     ("release", "preferences"): ("release_type", "release_resolution", "release_group"),
-    ("release", "upgrade"): ("upgrade_web", "upgrade_bd", "upgrade_groups"),
+    ("release", "upgrade"): ("upgrade_web", "upgrade_bd", "upgrade_groups", "upgrade_stall_hours"),
     ("release", "overview"): (),
     ("proxy", "proxy"): ("proxy_mode", "proxy_url"),
     ("proxy", "services"): ("proxy_services",),
