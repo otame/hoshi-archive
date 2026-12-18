@@ -3,6 +3,7 @@ import { api, apiForm, Back, fileForm, Icon, keptGet, Notice } from "./ui";
 import type { IconName } from "./icons";
 import type { ArtworkChoice, StoredArtwork } from "./api/types";
 import { logoTone, useLogoTone } from "./logoTone";
+import { SpotPicture, useBroken, useFadeIn } from "./spotArt";
 import "./spotlight.css";
 
 // 标题 Logo 与横幅：作品页顶部的主视觉，以及手动挑选 / 上传的「标题样式」面板。
@@ -197,14 +198,6 @@ export function useReveal(infoReady: boolean, artReady: boolean) {
     return () => window.clearTimeout(timer);
   }, [held, infoReady, ready]);
   return held || ready;
-}
-
-function useBroken() {
-  const [broken, setBroken] = useState<string[]>([]);
-  return {
-    ok: (url?: string | null): url is string => Boolean(url) && !broken.includes(url!),
-    fail: (url: string) => setBroken((list) => (list.includes(url) ? list : [...list, url])),
-  };
 }
 
 function LogoImage({ src }: { src: string }) {
@@ -746,7 +739,7 @@ export function WorkBanner({
 }) {
   const images = useBroken();
   const [open, setOpen] = useState(false);
-  const [, repaint] = useState(0);
+  const fade = useFadeIn(painted, images.fail);
   const logo = shown && images.ok(art?.logo) ? art!.logo : null;
   const tone = useLogoTone(logo);
   const wide = images.ok(art?.backdrop) ? art!.backdrop : null;
@@ -760,22 +753,6 @@ export function WorkBanner({
       ? art!.backdrop_full
       : null;
   const still = [poster, posterFallback].find((url) => images.ok(url)) || null;
-  const mark = (url: string) => {
-    if (painted.has(url)) return;
-    painted.add(url);
-    repaint((n) => n + 1);
-  };
-  const fade = (url: string, name: string) => ({
-    className: name + (painted.has(url) ? " is-loaded" : ""),
-    src: url,
-    alt: "",
-    decoding: "async" as const,
-    ref: (image: HTMLImageElement | null) => {
-      if (image?.complete && image.naturalWidth) mark(url);
-    },
-    onLoad: () => mark(url),
-    onError: () => images.fail(url),
-  });
   return (
     <section
       className={"work-spotlight" + (shown ? " is-shown" : "")}
@@ -783,17 +760,8 @@ export function WorkBanner({
       aria-busy={!shown}
     >
       <div className="work-spot-stage" aria-hidden="true">
-        {wide ? (
-          <>
-            <img {...fade(wide, "spot-wide")} />
-            {sharp && <img {...fade(sharp, "spot-wide is-sharp")} />}
-          </>
-        ) : shown && still ? (
-          <>
-            <img {...fade(still, "spot-haze")} />
-            <img {...fade(still, "spot-poster")} />
-          </>
-        ) : null}
+        {/* 海报要等资料到齐（shown）再画，免得先闪一下海报再换成横幅。 */}
+        <SpotPicture fade={fade} wide={wide} sharp={sharp} still={shown ? still : null} />
         <div className="spot-scrim" />
       </div>
       {back}

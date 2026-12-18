@@ -23,6 +23,7 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
   - 直接调用 API 注意：校验失败（422）时 `detail` 为中文说明；字幕、字幕包和自定义图片上传使用 `multipart/form-data`（`file` 字段），旧 base64 JSON 方式已弃用。
 - **前端轮询**：定时刷新统一使用 [`frontend/src/polling.ts`](../frontend/src/polling.ts)（切后台自动暂停），新增轮询不要直接使用 `setInterval`。
 - **CSS 级联层**：层序在 `frontend/src/style.css` 开头统一声明为 `base, pages, quiet, starlight, reduced-motion`。新页面样式放进 `@layer pages { … }`，避免使用 `!important`（跨层时前层优先级反而更高）。
+- **海报与主视觉**：竖版海报卡（片库、订阅、首页片架）用 [`frontend/src/poster.tsx`](../frontend/src/poster.tsx) 的 `PosterTileBody`，海报底部状态条用 `PosterFlag` / `PosterBar`，样式和片源胶囊、观看进度一起在 `poster.css`；外层链接或勾选框加 `poster-tile` 类，各页只写宽度、排布和自己独有的角标。首页精选和作品页的通栏主视觉共用 [`frontend/src/spotArt.tsx`](../frontend/src/spotArt.tsx)（`SpotPicture`、`useFadeIn`、`useBroken`）。首页海报墙的卡片样式只写在 `wall.css`，不要再在 quiet / starlight 层里覆盖。
 - **设置页模型**：分区、卡片、旧链接别名、字段位置（`FIELDS`）及执行按钮依赖（`ACTION_DEPENDS`）统一在 [`frontend/src/settingsModel.ts`](../frontend/src/settingsModel.ts) 维护。新增设置字段须登记到 `FIELDS`；`PUT /api/settings` 返回 422 时可在顶层或 `detail` 对象中附带 `field`、`fields`、`index` 与 `settings: {section, panel}`，前端 `ApiError` 据此自动切换分区并聚焦出错输入框。
 - **按需加载页面**：订阅、片库、日志、设置按需加载并在首屏空闲后预加载。新增导航入口页面时，在 `frontend/src/main.tsx` 的 `lazyRoutes` 中登记并用 `lazyModule(...).page(...)` 包装。
 

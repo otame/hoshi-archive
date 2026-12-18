@@ -4,6 +4,7 @@ import { useLogoTone } from "./logoTone";
 import { warmCollection } from "./artwork";
 import { ReadyBadge, watchText } from "./readiness";
 import { PosterFlag, PosterScore, PosterTileBody } from "./poster";
+import { SpotPicture, useBroken, useFadeIn } from "./spotArt";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
 
@@ -132,15 +133,6 @@ function useStillMotion() {
   return still;
 }
 
-// 加载失败的图片记下来，退回到下一种画法（横幅 → 海报 → 纯色；Logo → 文字）。
-function useBroken() {
-  const [broken, setBroken] = useState<string[]>([]);
-  return {
-    ok: (url?: string | null): url is string => Boolean(url) && !broken.includes(url!),
-    fail: (url: string) => setBroken((list) => (list.includes(url) ? list : [...list, url])),
-  };
-}
-
 function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
   const count = items.length;
   // 记住正在看的是哪一部而不是第几张：新结果到达、顺序变了，画面也不跳到别的作品。
@@ -161,12 +153,7 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
   const near = useRef(new Set<string>());
   near.current.add(item.key);
   if (count > 1) near.current.add(items[(current + 1) % count].key);
-  const [, repaint] = useState(0);
-  const mark = (url: string) => {
-    if (painted.has(url)) return;
-    painted.add(url);
-    repaint((n) => n + 1);
-  };
+  const fade = useFadeIn(painted, images.fail);
 
   useEffect(() => {
     if (!running) return;
@@ -231,36 +218,22 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           const active = position === current;
           const wide = images.ok(slide.backdrop) ? slide.backdrop : null;
           const poster = [slide.poster, slide.poster_fallback].find((url) => images.ok(url));
-          // 图片加载后再从当前主题的底色中淡入。
-          const fade = (url: string, name: string) => ({
-            className: name + (painted.has(url) ? " is-loaded" : ""),
-            alt: "",
-            decoding: "async" as const,
-            ref: (image: HTMLImageElement | null) => {
-              if (image?.complete && image.naturalWidth) mark(url);
-            },
-            onLoad: () => mark(url),
-          });
           return (
             <div key={slide.key} className={"spot-slide" + (active ? " is-active" : "")}>
-              {!near.current.has(slide.key) ? null : wide ? (
-                <img
-                  {...fade(wide, "spot-wide")}
-                  src={wide}
-                  srcSet={
-                    active && slide.backdrop_full && slide.backdrop_full !== wide
-                      ? `${wide} 1280w, ${slide.backdrop_full} 2560w`
-                      : undefined
-                  }
-                  sizes="100vw"
-                  onError={() => images.fail(wide)}
+              {near.current.has(slide.key) && (
+                <SpotPicture
+                  fade={fade}
+                  wide={wide}
+                  wideProps={{
+                    srcSet:
+                      active && slide.backdrop_full && slide.backdrop_full !== wide
+                        ? `${wide} 1280w, ${slide.backdrop_full} 2560w`
+                        : undefined,
+                    sizes: "100vw",
+                  }}
+                  still={poster}
                 />
-              ) : poster ? (
-                <>
-                  <img {...fade(poster, "spot-haze")} src={poster} onError={() => images.fail(poster)} />
-                  <img {...fade(poster, "spot-poster")} src={poster} />
-                </>
-              ) : null}
+              )}
             </div>
           );
         })}
