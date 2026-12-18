@@ -1,5 +1,93 @@
 @layer pages {
 
+/* ---- 竖版海报卡：片库、订阅、首页片架共用（组件 PosterTileBody） ----
+   2:3 海报 + 一行片名（后面可跟就绪标记，放不下时省略的是片名）+ 一行副信息。
+   外层的宽度、排布由各页自己定；这里只管卡片本身的样子。 */
+.poster-tile {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.poster-tile:focus-visible {
+  outline: none;
+}
+.poster-tile-art {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 2 / 3;
+  margin-bottom: 8px;
+  background: var(--raised);
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
+  transition:
+    transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.35s;
+}
+/* 一道极细的内描边，浅色封面不融进背景。 */
+.poster-tile-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+  pointer-events: none;
+}
+/* 只给海报图铺满；:where 不加权重，片架横版卡里各自摆放的图照旧。 */
+:where(.poster-tile-art) img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.poster-tile:hover .poster-tile-art,
+.poster-tile:focus-visible .poster-tile-art {
+  box-shadow: var(--shadow-lift);
+  transform: translateY(-4px) scale(1.015);
+}
+/* 焦点框画在图里面：片架两端贴着留白边界，画在外面会被裁掉一半。 */
+.poster-tile:focus-visible .poster-tile-art {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.poster-tile-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.poster-tile-title {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-tile-sub {
+  overflow: hidden;
+  min-height: 1.4em;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-tile-sub b {
+  color: var(--star);
+  font-weight: 400;
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster-tile:hover .poster-tile-art,
+  .poster-tile:focus-visible .poster-tile-art {
+    transform: none;
+  }
+}
+
 /* ---- 海报底部的状态条：片库、订阅、首页片架共用 ----
    还没就绪的作品：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步，颜色跟着 is-<tone>。
    正在下载的右边再写百分比（<b>），底边画一条进度（.poster-bar）。 */

@@ -394,11 +394,11 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       expect(
         await card.locator(".ready-badge.is-plex .ready-badge-disc").evaluate((e) => getComputedStyle(e).fill),
       ).toBe("rgb(229, 160, 13)");
-      await expect(card.locator(".shelf-name").getByRole("img")).toHaveAccessibleName(
+      await expect(card.locator(".poster-tile-name").getByRole("img")).toHaveAccessibleName(
         "Plex 就绪 12/12 · 已看完",
       );
       const badge = (await card.locator(".ready-badge").boundingBox())!;
-      const title = (await card.locator(".shelf-title").boundingBox())!;
+      const title = (await card.locator(".poster-tile-title").boundingBox())!;
       const whole = (await card.boundingBox())!;
       // 片名放不下时省略的是片名，标记仍在卡片里面。
       expect(badge.x).toBeGreaterThanOrEqual(title.x + title.width);
