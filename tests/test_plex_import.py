@@ -761,3 +761,33 @@ def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
         versions = ledger.active_versions(library.folder, cid)
         assert sorted(versions) == keys[:6]
         assert sum("原样登记进片单" in m for m in _history(client, cid)) == 2
+
+
+def test_a_show_plex_orders_by_a_tmdb_episode_group_is_adopted_in_that_group(tmp_path):
+    """Plex 里这部剧选了 TMDB 剧集组，季集号就是剧集组的：认领成同一个剧集组的片单。"""
+    app, client, _ = _app(tmp_path)
+    tv = Path(app.state.library.config()["tv_root"])
+    group = "6400000000000000000a0001"  # 演示数据里把第一季分成两部分的剧集组
+    episodes = [
+        _episode("1", season, n, _video(tv / SHOW / f"S{season:02d}" / f"Hoshi - S{season:02d}E{n:02d}.mkv", f"g{season}{n}"))
+        for season in (1, 2)
+        for n in range(1, 7)
+    ]
+    show = {**_show("1", "星轨档案", "900001"), "showOrdering": "tmdb_" + group}
+    sections = [
+        {"key": "1", "type": "show", "title": "Anime", "locations": [str(tv)],
+         "shows": [show], "episodes": episodes},
+    ]
+    with fake_plex(sections) as base:
+        _connect(client, base)
+        second = _units(client)["1:tmdb:tv:900001:2"]
+        assert (second["status"], second["order"], second["count"]) == ("ready", "group:" + group, 6)
+        job = _adopt(client, ["1:tmdb:tv:900001:2"])
+        assert (job["imported"], job["episodes"], job["skipped"]) == (1, 6, [])
+        (collection,) = client.get("/api/collections").json()["items"]
+        assert collection["order"] == "group:" + group
+        # 剧集组的第 2 季第 1 集就是播出集序的 S01E07。
+        assert [t["key"] for t in collection["targets"]] == [f"S02E{n:02d}" for n in range(1, 7)]
+        assert collection["targets"][0]["provider_episode_id"] == "900001-1-7"
+        versions = ledger.active_versions(app.state.library.folder, collection["id"])
+        assert versions["S02E01"]["dest"] == str(tv / SHOW / "S02" / "Hoshi - S02E01.mkv")

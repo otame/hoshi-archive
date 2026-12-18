@@ -25,6 +25,7 @@ from .media.core import (
     token,
 )
 from .media.release_assets import SIDECARS, same_video_name
+from .orders import follows_broadcast
 
 _sp_reel = re.compile(
     r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
@@ -225,7 +226,7 @@ def options(library, cid):
     unassigned = _unassigned(c, active)
     candidates = c["report"].get("scope_candidates", [])
     suggestions = {}
-    if c["order"] == "aired":
+    if follows_broadcast(c):
         for f in [*candidates, *unassigned]:
             if f["season"] == 0 and not f["keys"]:
                 suggestions[f["asset_id"]] = special_by_title(f["relative"], specials, work)

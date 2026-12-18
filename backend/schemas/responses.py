@@ -443,7 +443,7 @@ class _CollectionBase(Shape):
     targets: list[Target]
     policy: dict[str, bool]
     decisions: dict[str, Any]
-    order: Literal["aired", "dvd"]
+    order: str = Field(description='aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）')
     link_source: int | str | None = None
     cancelled: bool
     kind: str = Field(description="archive 收藏，tracking 追番")
@@ -597,6 +597,7 @@ class CollectionSibling(Shape):
 
     id: str
     kind: str = Field(description="archive 收藏，tracking 追番")
+    order: str = Field(description='集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）')
     seasons: list[int] = Field(description="收的是哪几季，0 是特别篇；电影为空")
     first_episode: int | None = Field(None, description="只收一季时，这一季里最早的一集")
     last_episode: int | None = Field(None, description="只收一季时，这一季里最晚的一集")
@@ -817,6 +818,9 @@ class PlexImportUnit(Shape):
     title: str = Field(description="Plex 里的标题")
     year: str
     season: int | None = Field(description="第几季；电影为 null")
+    order: str = Field(
+        description='认领成哪种集序：aired，或 Plex 里这部剧选的 TMDB 剧集组 "group:<剧集组 ID>"'
+    )
     count: int = Field(description="Plex 里这一季有几集；电影为 1")
     tier: SourceTier = Field(description="Plex 同步时判断的片源")
     status: Literal["ready", "exists", "blocked"] = Field(

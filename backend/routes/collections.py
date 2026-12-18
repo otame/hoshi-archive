@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from .. import catalog, listing, media, readiness
 from ..activity import description
-from ..catalog import posters
+from ..catalog import metadata, posters
 from ..catalog.common import CatalogError
 from ..schemas import requests as rq
 from ..schemas import responses as rs
@@ -188,7 +188,7 @@ def compare_order(request: Request, cid: str, payload: rq.CompareOrderRequest):
     if (
         provider not in ("tmdb", "tvdb")
         or not sid.isdecimal()
-        or order not in ("aired", "dvd")
+        or not metadata.order_supported(provider, old["kind"], order)
     ):
         raise HTTPException(422, "请先指定正确的目标库作品 ID 与集序")
     config = {**library.config(), "data_dir": library.folder}

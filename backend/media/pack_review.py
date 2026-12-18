@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from fastapi import HTTPException
 
 from ..bd_structure import titles_of
+from ..orders import follows_broadcast
 from ..transfers.season_pack import bonus_material, seasons_in
 from .core import PASSWORD_CODES, infer_keys, source_keys, token
 from .season_subtitles import numbered_member, pack_script
@@ -40,13 +41,13 @@ def _episode_hint(item, collection):
     if collection["work"]["kind"] == "movie":
         return "movie"
     if len({t.get("season") for t in collection["targets"]}) > 1:
-        if collection["order"] != "aired":
+        if not follows_broadcast(collection):
             return None
         keys, _ = source_keys(item["label"], collection)
         return keys[0] if len(keys) == 1 else None
     number = numbered_member(item["label"])
     matches = [t["key"] for t in collection["targets"] if t.get("episode") == number]
-    if len(matches) == 1 and collection["order"] == "aired":
+    if len(matches) == 1 and follows_broadcast(collection):
         return matches[0]
     return None
 

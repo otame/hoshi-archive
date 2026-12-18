@@ -321,6 +321,10 @@ def suggest_download_season(card, episodes, today):
 
 def season_mapping(root, config, subject_id, provider, kind, source_id, order):
     """Only a verified whole Bangumi cour can narrow a metadata provider's season."""
+    if metadata.group_of(order):
+        if provider != "tmdb" or kind != "tv":
+            return []
+        return _group_mapping(root, config, subject_id, source_id, order)
     subj = discovery.subject(root, config, subject_id)
     if not subj.get("type") or kind != "tv":
         return []
@@ -346,6 +350,27 @@ def season_mapping(root, config, subject_id, provider, kind, source_id, order):
     return (
         keys if len(keys) > 1 and len({key.split("E")[0] for key in keys}) == 1 else []
     )
+
+
+def _group_mapping(root, config, subject_id, source_id, order):
+    """The verified aired scope carried over to a TMDB episode group by episode ID. It
+    holds only when every episode is in the group, all in one of the group's seasons."""
+    aired = season_mapping(root, config, subject_id, "tmdb", "tv", source_id, "aired")
+    if not aired:
+        return []
+    ids = {
+        e["key"]: e["provider_episode_id"]
+        for e in metadata.get_episodes(config, "tmdb", "tv", source_id, "aired")
+    }
+    wanted = {ids[k] for k in aired if k in ids}
+    keys = sorted(
+        e["key"]
+        for e in metadata.get_episodes(config, "tmdb", "tv", source_id, order)
+        if e["provider_episode_id"] in wanted
+    )
+    if len(keys) != len(aired) or len({key.split("E")[0] for key in keys}) != 1:
+        return []
+    return keys
 
 
 def _source_signature(con, config, subject):

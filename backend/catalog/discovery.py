@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from ..clock import local_today
 from ..db import readonly_library
+from ..orders import aired_keys
 from ..settings import known_media_roots
 from . import archive as bundled
 from . import fixtures, metadata
@@ -1089,14 +1090,18 @@ def _collection_meta(row, work: dict) -> dict:
     """Decode one collection header into the identity and target facts used for matching."""
     targets = [t for t in _safe_json_list(row["targets"]) if isinstance(t, dict)]
     work_kind = "movie" if work.get("kind") == "movie" else "tv"
+    # 海报条目的范围和 Plex 的集都按播出集序数：剧集组片单的集换成它在播出集序里的集号再比。
+    aired = aired_keys(targets)
     target_slots = set()
     target_seasons = set()
     for t in targets:
-        if t.get("key"):
-            target_slots.add(_key_to_slot(t["key"]))
-        if t.get("season") not in (None, 0):
+        key = t.get("key")
+        if key:
+            target_slots.add(_key_to_slot(aired.get(key, key)))
+        season = _key_to_slot(aired[key])[0] if key in aired else t.get("season")
+        if season not in (None, 0):
             try:
-                target_seasons.add(int(t["season"]))
+                target_seasons.add(int(season))
             except (ValueError, TypeError):
                 pass
     if work_kind == "movie":
@@ -1123,8 +1128,9 @@ def _collection_meta(row, work: dict) -> dict:
             work_provider,
             work_kind,
             work_sid,
-            col_ordering,
+            "aired" if targets and len(aired) == len(targets) else col_ordering,
         ),
+        "aired_keys": aired,
         "target_count": len(targets),
         "target_slots": target_slots,
         "target_seasons": target_seasons,
@@ -1254,8 +1260,9 @@ def _scoped_collection_view(meta: dict, is_direct: bool, scope, summary: dict) -
     """Trim a collection's ledger summary to the card's verified episode scope when it applies."""
     from ..media.ledger import summarize_tier
 
-    ep_tiers = summary.get("episode_tiers") or {}
-    ep_dests = summary.get("episode_dests") or {}
+    aired = meta.get("aired_keys") or {}
+    ep_tiers = {aired.get(k, k): t for k, t in (summary.get("episode_tiers") or {}).items()}
+    ep_dests = {aired.get(k, k): d for k, d in (summary.get("episode_dests") or {}).items()}
     # Apply verified episode-scope trimming to both unbound collections AND direct-bound
     # collections on the same work+ordering (prevents whole-S01 / S02 bleed into Cour 1).
     trim_to_scope = bool(

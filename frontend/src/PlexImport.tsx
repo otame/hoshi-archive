@@ -186,6 +186,8 @@ export default function PlexImport({
                               ? [
                                   unit.kind === "movie" ? "电影" : `${unit.count} 集`,
                                   TIER_LABELS[unit.tier],
+                                  // Plex 里这部剧按 TMDB 剧集组排集：认领成同一个剧集组的片单。
+                                  unit.order?.startsWith("group:") ? "按 Plex 选的剧集组" : "",
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")

@@ -366,6 +366,13 @@ def _work_multi_spans(work):
 def _plex_ordering_compatible(work: dict, provider: str, ordering: str) -> bool:
     """Verify whether a Plex show's episode ordering allows safe episode-number fallback."""
     show_ord = str(work.get("show_ordering") or "").strip().lower()
+    group = metadata.group_of(ordering)
+    if group:
+        # TMDB 剧集组：Plex 这部剧选的必须正是这个剧集组，才能按集号对上。
+        return provider == "tmdb" and group in show_ord
+    if re.search(r"[0-9a-f]{24}", show_ord):
+        # Plex 这部剧选的是某个 TMDB 剧集组，集号不是播出集序的。
+        return False
     if ordering == "dvd":
         if "dvd" not in show_ord:
             return False

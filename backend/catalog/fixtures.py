@@ -70,6 +70,74 @@ def targets(work, order="aired"):
     return rows
 
 
+def _fixture_groups(source_id):
+    """TMDB-shaped episode groups of 星轨档案 (900001): one splits its first season in two
+    parts, the other runs both seasons as one."""
+    if _real() or str(source_id) != "900001":
+        return []
+
+    def piece(name, order, rows):
+        return {
+            "name": name,
+            "order": order,
+            "episodes": [
+                {
+                    "id": f"900001-{s}-{e}",
+                    "show_id": 900001,
+                    "season_number": s,
+                    "episode_number": e,
+                    "order": n,
+                }
+                for n, (s, e) in enumerate(rows)
+            ],
+        }
+
+    first = [(1, e) for e in range(1, 13)]
+    return [
+        {
+            "id": "6400000000000000000a0001",
+            "name": "分段放送",
+            "type": 7,
+            "description": "第一季按放送分为两部分。",
+            "groups": [
+                piece("特别篇", 0, [(0, 1), (0, 2)]),
+                piece("第一部分", 1, first[:6]),
+                piece("第二部分", 2, first[6:]),
+                piece("续篇", 3, [(2, 1), (2, 2)]),
+            ],
+        },
+        {
+            "id": "6400000000000000000a0002",
+            "name": "连续编排",
+            "type": 2,
+            "description": "",
+            "groups": [piece("全篇", 1, [*first, (2, 1), (2, 2)])],
+        },
+    ]
+
+
+def _with_counts(group):
+    return {
+        **group,
+        "group_count": len(group["groups"]),
+        "episode_count": sum(len(g["episodes"]) for g in group["groups"]),
+    }
+
+
+def episode_groups(source_id):
+    """What TMDB's /tv/{id}/episode_groups lists."""
+    return [
+        {k: v for k, v in _with_counts(g).items() if k != "groups"}
+        for g in _fixture_groups(source_id)
+    ]
+
+
+def episode_group(source_id, group_id):
+    """What TMDB's /tv/episode_group/{id} returns, or None for another series' group."""
+    found = [g for g in _fixture_groups(source_id) if g["id"] == group_id]
+    return _with_counts(found[0]) if found else None
+
+
 _SYNOPSES = {
     2: "海岬尽头的小电台只在涨潮时开播。暑假返乡的少女接过话筒，把小镇的心事一封封读进海风里。",
     3: "一趟只在黄昏发车的夜行列车，载着各怀去处的乘客，驶过那座望不见尽头的跨海大桥。",

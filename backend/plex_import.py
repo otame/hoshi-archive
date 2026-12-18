@@ -49,6 +49,7 @@ from .media.library_roots import ensure_root
 from .media.publish import _path_key
 from .media.replace import _outside_videos, _season_directories
 from .media.subtitles import database
+from .orders import GROUP_ORDER
 from .readiness import _identities
 from .release_groups import credited_groups
 from .release_seasons import stretches
@@ -138,6 +139,16 @@ def _unit_id(section, provider, kind, source_id, season):
     )
 
 
+def _plex_order(work, provider, kind):
+    """Plex 给这部剧选的集序在星轨里的写法：选的是 TMDB 剧集组时是那个剧集组，否则是播出集序。
+
+    Plex 没公开剧集组在设置里怎么写，只认里面带着的剧集组编号。"""
+    if provider != "tmdb" or kind != "tv":
+        return "aired"
+    found = re.search(r"[0-9a-f]{24}", str(work.get("show_ordering") or "").lower())
+    return GROUP_ORDER + found[0] if found else "aired"
+
+
 def _plex_units(config, works):
     """Plex 快照里能认领的单位：剧集的一季，或一部电影。同一个库里编号相同的条目合并。"""
     section_tiers = config.get("plex_section_tiers") or {}
@@ -158,6 +169,8 @@ def _plex_units(config, works):
             "source_id": source_id,
             "title": title,
             "year": str(work.get("year") or ""),
+            # Plex 按剧集组排的剧，季集号是剧集组的：认领成同一个剧集组的片单。
+            "order": _plex_order(work, provider, kind),
         }
         if kind == "movie":
             slots = {None: ["movie"]}
@@ -358,6 +371,7 @@ def _public(unit):
             "title",
             "year",
             "season",
+            "order",
             "count",
             "tier",
             "status",
@@ -696,7 +710,8 @@ class PlexImporter:
             raise MediaError("ADOPT_BLOCKED", unit["reason"])
         provider, kind, source_id = unit["provider"], unit["kind"], unit["source_id"]
         work = get_work(config, provider, kind, source_id)
-        available = get_episodes(config, provider, kind, source_id, "aired")
+        order = unit.get("order") or "aired"
+        available = get_episodes(config, provider, kind, source_id, order)
         if kind == "movie":
             targets = available
         else:
@@ -704,7 +719,7 @@ class PlexImporter:
         known = {t["key"] for t in targets}
         # 片单里的集 → Plex 里的集；一般就是同一个集号。
         origin = {key: key for key in unit["paths"] if key in known}
-        if not origin and kind == "tv":
+        if not origin and kind == "tv" and order == "aired":
             split = _remap(unit["season"], unit["paths"], available)
             if split:
                 targets, origin = split
@@ -722,7 +737,7 @@ class PlexImporter:
         draft = {
             "id": "",
             "work": work,
-            "order": "aired",
+            "order": order,
             "targets": targets,
             "library_root": root,
         }
@@ -744,12 +759,12 @@ class PlexImporter:
             for key, path in sorted(paths.items())
         ]
         with library.guard:
-            identity, _ = library._collection_identity(work, "aired", targets, policy, root)
+            identity, _ = library._collection_identity(work, order, targets, policy, root)
             if library.store.one("SELECT 1 FROM collections WHERE identity=?", (identity,)):
                 raise MediaError("ADOPT_TAKEN", "片库里已经有这张片单")
             collection = library.create(
                 work,
-                "aired",
+                order,
                 targets,
                 policy,
                 kind="tracking" if tracking else "archive",

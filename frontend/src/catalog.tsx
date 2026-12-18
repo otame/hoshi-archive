@@ -35,7 +35,7 @@ import "./work.css";
 export { Wall } from "./Wall";
 export { SearchBar, SearchResults } from "./Search";
 
-// 作品页要读的两份数据。条目页认出作品时按同样的地址预取，作品页接着用。
+// 作品页要读的几份数据。条目页认出作品时按同样的地址预取，作品页接着用。
 function workPaths(
   provider: string,
   kind: string,
@@ -50,6 +50,8 @@ function workPaths(
       "/episodes?" +
       params({ order, subject_id: subject }),
     scopes: "/collections/scopes?" + params({ provider, kind, source_id: id, order }),
+    // TMDB 剧集的剧集组，和这部作品惯用的集序（preferred_order）。
+    groups: provider === "tmdb" && kind === "tv" ? "/works/tmdb/tv/" + id + "/episode-groups" : "",
   };
 }
 
@@ -239,7 +241,8 @@ export function Subject({
       "?" +
       params({
         subject: id,
-        order: targetOrder,
+        // 播出集序不写进网址：作品页按这部作品惯用的集序打开（可能是某个剧集组）。
+        order: targetOrder === "aired" ? "" : targetOrder,
         keys: (["verified", "locked"].includes(m.status)
           ? m.keys || []
           : []
@@ -281,6 +284,7 @@ export function Subject({
     );
     prefetch(paths.episodes);
     prefetch(paths.scopes);
+    if (paths.groups) prefetch(paths.groups);
     prefetchArtwork(work);
     location.replace("#" + workPath(target));
   }, [target]);
@@ -488,15 +492,36 @@ const seasonHints: Record<string, string> = {
   undated: "播出日期未知，可切换季",
 };
 
+// 换集序前选中的集（TMDB/TVDB 单集编号）。各集序的集号不同，单集编号相同，
+// 换过去后按它在新集序里找对应的季。explicit：是用户自己选的，不是页面默认的。
+type Carry = { ids: string[]; explicit: boolean };
+
+const GROUP_ORDER = "group:";
+
+// 剧集组给季起的名字只是「Season 2」「Specials」这类时，不再重复写在季号后面。
+const plainSeasonName = /^(season\s*\d+|第\s*\d+\s*[季期]|specials?|特别篇|特別編)$/i;
+
 export function WorkPage(props: WorkProps) {
-  const params = new URLSearchParams(props.search);
-  const [order, setOrder] = useState(params.get("order") || "aired");
+  const asked = new URLSearchParams(props.search).get("order");
+  const { groups } = workPaths(props.provider, props.kind, props.id, "aired", null);
+  // 网址没写集序时，先看这部作品惯用哪个集序：之前的片单是按剧集组排的，就接着用那个剧集组。
+  const usual = useLoad(asked ? "" : groups, 0, true);
+  const [view, setView] = useState<{ order: string; carry: Carry | null } | null>(null);
+  const current =
+    view ??
+    (asked || !groups
+      ? { order: asked || "aired", carry: null }
+      : usual.data || usual.error
+        ? { order: usual.data?.preferred_order || "aired", carry: null }
+        : null);
+  if (!current) return <DetailPlaceholder />;
   return (
     <SeasonSourcePage
-      key={order}
+      key={current.order}
       {...props}
-      order={order}
-      setOrder={setOrder}
+      order={current.order}
+      carry={current.carry}
+      setOrder={(order, carry) => setView({ order, carry })}
     />
   );
 }
@@ -507,8 +532,13 @@ function SeasonSourcePage({
   id,
   search,
   order,
+  carry,
   setOrder,
-}: WorkProps & { order: string; setOrder: (o: string) => void }) {
+}: WorkProps & {
+  order: string;
+  carry: Carry | null;
+  setOrder: (o: string, carry: Carry) => void;
+}) {
   const query = new URLSearchParams(search);
   const subject = query.get("subject");
   const [chosen, setChosen] = useState<string | null>(null);
@@ -537,7 +567,46 @@ function SeasonSourcePage({
   );
   const forSeason = (season: number) =>
     items.filter((t) => (t.season ?? 0) === season).map((t) => t.key as string);
-  const incoming = (query.get("keys") || "").split(",").filter(Boolean);
+  // TMDB 剧集的剧集组：每个都能当集序用，在「更多」菜单里和播出集序并列。
+  const groupList = useLoad(paths.groups, 0, true);
+  const groups: Data[] = groupList.data?.items || [];
+  const groupOrder = order.startsWith(GROUP_ORDER);
+  const seasonNames: Record<string, string> = data?.season_names || {};
+  const seasonLabel = (s: number) => {
+    const base = s ? "第 " + s + " 季" : "特别篇";
+    const name = (seasonNames[String(s)] || "").trim();
+    return name && !plainSeasonName.test(name) ? base + "（" + name + "）" : base;
+  };
+  // 换集序前选的集在这个集序里落在哪一季：整季对上的优先，否则取包含最多的那季。
+  const carried = (() => {
+    if (!carry?.ids.length) return undefined;
+    const wanted = new Set(carry.ids);
+    let best: number | undefined;
+    let most = 0;
+    for (const s of seasons) {
+      const ids = items
+        .filter((t) => (t.season ?? 0) === s)
+        .map((t) => String(t.provider_episode_id));
+      const shared = ids.filter((i) => wanted.has(i)).length;
+      if (shared === wanted.size && shared === ids.length) return s;
+      if (shared > most) [best, most] = [s, shared];
+    }
+    return best;
+  })();
+  // 网址里的集号按网址的集序数（没写就是播出集序，比如海报条目的本番对应范围）。剧集组集序下
+  // 按每集记着的播出集号换成剧集组的集号；换不全就不用。
+  const urlOrder = query.get("order") || "aired";
+  const askedKeys = (query.get("keys") || "").split(",").filter(Boolean);
+  const fromAired = new Map<string, string>(
+    items.filter((t) => t.aired_key).map((t) => [t.aired_key as string, t.key as string]),
+  );
+  const translated =
+    groupOrder && urlOrder === "aired" ? askedKeys.map((k) => fromAired.get(k)) : [];
+  const sameOrder =
+    order === urlOrder ||
+    (askedKeys.length > 0 && translated.length === askedKeys.length && translated.every(Boolean));
+  const incoming: string[] =
+    order === urlOrder ? askedKeys : sameOrder ? (translated as string[]) : [];
   const verified: string[] = data?.mapped_season_keys || [];
   const equal = (a: string[], b: string[]) =>
     a.length === b.length && a.every((k) => b.includes(k));
@@ -545,7 +614,6 @@ function SeasonSourcePage({
     ? seasons.find((s) => equal(forSeason(s), verified))
     : undefined;
   const partial = verified.length > 0 && mappedSeason === undefined;
-  const sameOrder = order === (query.get("order") || "aired");
   const previous = sameOrder && incoming.length
     ? seasons.find((s) => equal(forSeason(s), incoming))
     : undefined;
@@ -556,7 +624,11 @@ function SeasonSourcePage({
   const suggestion = data?.suggested_season;
   let defaultChoice = "";
   let seasonHint = "";
-  if (previous !== undefined) {
+  // 换了集序：先跟着用户刚才自己选的集走，再按海报条目匹配；都没有时仍要选上一季。
+  if (carry?.explicit && carried !== undefined) {
+    defaultChoice = String(carried);
+    seasonHint = "按切换前所选的集对应";
+  } else if (previous !== undefined) {
     defaultChoice = String(previous);
     if (subject) seasonHint = "已匹配海报条目";
   } else if (subject && !staleScope && verified.length) {
@@ -565,7 +637,10 @@ function SeasonSourcePage({
   } else if (subject && !staleScope && suggestion && seasons.includes(suggestion.season)) {
     defaultChoice = String(suggestion.season);
     seasonHint = seasonHints[suggestion.reason];
-  } else if (!subject && !query.has("keys") && seasons.length) {
+  } else if (carry && carried !== undefined) {
+    defaultChoice = String(carried);
+    seasonHint = "按切换前所选的集对应";
+  } else if ((carry || (!subject && !query.has("keys"))) && seasons.length) {
     defaultChoice = String(seasons.find((s) => s > 0) ?? seasons[0]);
   }
   const picked = chosen ?? defaultChoice;
@@ -659,14 +734,27 @@ function SeasonSourcePage({
     provider.toUpperCase() + " " + id,
   ].filter(Boolean) as string[];
   const orders: string[] = data?.orders || ["aired"];
+  const switchOrder = (next: string) => {
+    if (next === order) return;
+    setOrder(next, {
+      ids: season.map((t) => String(t.provider_episode_id)),
+      explicit: chosen !== null || multi !== null,
+    });
+  };
+  // 本番对应范围按播出集序记：剧集组的集换成每集记着的播出集号。
+  const airedOf = new Map<string, string>(
+    items.filter((t) => t.aired_key).map((t) => [t.key as string, t.aired_key as string]),
+  );
+  const rememberKeys = groupOrder ? keys.map((k) => airedOf.get(k) || "") : keys;
+  const rememberable = rememberKeys.length > 0 && rememberKeys.every(Boolean);
   const rememberScope = () =>
     action.run(async () => {
       await api("/discovery/" + subject + "/matches", "PUT", {
         provider,
         kind,
         source_id: id,
-        order,
-        keys,
+        order: groupOrder ? "aired" : order,
+        keys: rememberKeys,
         action: "confirm",
       });
       setRemembered("已把所选整季记为这部动画的本番对应范围");
@@ -689,7 +777,7 @@ function SeasonSourcePage({
       {subject && kind === "tv" && !multi && (
         <MenuItem
           icon="calendar"
-          disabled={action.busy || !keys.length}
+          disabled={action.busy || !rememberable}
           hint="以后从海报墙进来时默认选中这一季"
           onClick={rememberScope}
         >
@@ -701,13 +789,36 @@ function SeasonSourcePage({
           <MenuLabel>
             集序
             <small>
-              Plex 里请选 {provider === "tmdb" ? "The Movie Database" : "TheTVDB"}（
-              {order.toUpperCase()}）
+              {groupOrder
+                ? `入库后会自动把 Plex 里这部剧的集序改成 TMDB 剧集组「${data?.episode_group?.name || "当前剧集组"}」（需 Plex Media Server 1.43.6 起）`
+                : `Plex 里请选 ${provider === "tmdb" ? "The Movie Database" : "TheTVDB"}（${order.toUpperCase()}）`}
             </small>
           </MenuLabel>
           {orders.map((o) => (
-            <MenuItem key={o} pressed={o === order} onClick={() => setOrder(o)}>
+            <MenuItem key={o} pressed={o === order} onClick={() => switchOrder(o)}>
               {o === "dvd" ? "DVD 集序" : "播出集序（Aired）"}
+            </MenuItem>
+          ))}
+          {groups.length > 0 && (
+            <MenuLabel>
+              TMDB 剧集组
+              <small>按剧集组分季，集号随所选剧集组</small>
+            </MenuLabel>
+          )}
+          {groups.map((g) => (
+            <MenuItem
+              key={g.id}
+              pressed={order === GROUP_ORDER + g.id}
+              hint={[
+                g.type_label,
+                g.group_count ? g.group_count + " 季" : "",
+                g.episode_count ? g.episode_count + " 集" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              onClick={() => switchOrder(GROUP_ORDER + g.id)}
+            >
+              {g.name || "未命名剧集组"}
             </MenuItem>
           ))}
         </>
@@ -795,7 +906,7 @@ function SeasonSourcePage({
                           <input type="checkbox" checked={multi.includes(s)}
                             onChange={(e) => setBatch(e.target.checked
                               ? [...multi, s] : multi.filter((n) => n !== s))} />
-                          {s ? "第 " + s + " 季" : "特别篇"}
+                          {seasonLabel(s)}
                           <small>{forSeason(s).length} 集</small>
                         </label>
                       ))}
@@ -825,8 +936,7 @@ function SeasonSourcePage({
                         )}
                         {seasons.map((s) => (
                           <option value={s} key={s}>
-                            {s ? "第 " + s + " 季" : "特别篇"} ·{" "}
-                            {forSeason(s).length} 集
+                            {seasonLabel(s)} · {forSeason(s).length} 集
                           </option>
                         ))}
                       </select>

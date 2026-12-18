@@ -71,8 +71,9 @@ class _Selection(JsonBody):
 
     work_ref: SkipValidation[WorkRef | None] = Field(None, description="作品；旧客户端用 work")
     work: SkipValidation[WorkRef | None] = Field(None, description="work_ref 的旧名")
-    order: SkipValidation[Literal["aired", "dvd"]] = Field(
-        "aired", description="集序；dvd 只用于 TheTVDB 剧集"
+    order: SkipValidation[str] = Field(
+        "aired",
+        description='集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组',
     )
     keys: SkipValidation[list[str] | None] = Field(
         None,
@@ -140,7 +141,9 @@ class CompareOrderRequest(JsonBody):
     source_id: SkipValidation[str | int | None] = Field(
         None, description="目标库作品 ID；同一元数据源时缺省为当前作品"
     )
-    order: SkipValidation[Literal["aired", "dvd"]] = "aired"
+    order: SkipValidation[str] = Field(
+        "aired", description='aired、dvd（TheTVDB）或 "group:<剧集组 ID>"（TMDB 剧集组）'
+    )
 
 
 class IssueDecision(JsonBody):

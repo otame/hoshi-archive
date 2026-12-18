@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 
 from . import catalog
-from .catalog import matching
+from .catalog import matching, metadata
 from .catalog.common import CatalogError
 
 
@@ -20,8 +20,7 @@ def resolve(library, body, *, archive=False):
         provider not in ("tmdb", "tvdb")
         or kind not in ("tv", "movie")
         or not sid.isdecimal()
-        or order not in ("aired", "dvd")
-        or (order == "dvd" and (provider != "tvdb" or kind != "tv"))
+        or not metadata.order_supported(provider, kind, order)
     ):
         raise HTTPException(422, "无效的作品来源、标识或集序")
     config = {**library.config(), "data_dir": library.folder}
