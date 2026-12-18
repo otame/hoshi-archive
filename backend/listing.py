@@ -52,6 +52,74 @@ def _subscriptions(library):
     return found
 
 
+def following(subscriptions):
+    """还在追更的片单编号：订阅开着、没停。和 RSS 轮询、自动洗版用的是同一个条件。
+
+    `subscriptions` 是 subscriptions 表的行，或 _subscriptions() 的值，要有
+    collection_id（或作为键）、enabled 和 status。
+    """
+    if isinstance(subscriptions, dict):
+        subscriptions = [{**s, "collection_id": cid} for cid, s in subscriptions.items()]
+    return {
+        s["collection_id"]
+        for s in subscriptions
+        if s["enabled"] and s["status"] in ("active", "error")
+    }
+
+
+def _target_keys(col):
+    return {
+        t["key"] for t in col.get("targets") or () if isinstance(t, dict) and t.get("key")
+    }
+
+
+def merged_into(cols, followed):
+    """追更片单并进了哪张收藏片单：{追更片单编号: 收藏片单编号}。
+
+    番播完以后收 BD，不管是在作品页下整季还是自动洗版，都会在追更片单旁边另建一张收藏片单，
+    BD 入库时把追更的 WEB 版换掉，追更片单就只剩记录了。界面上把这样的两张当成一页：
+    收藏片单按同一种集序把追更片单的每一集都列为目标集（不必等 BD 下完）、订阅已经停了、
+    收藏片单没被停止或删除，追更片单就并进它。符合的有几张时，并进最新建的那张。
+
+    只在给出的这批片单之间找：片库页给的是全部片单。`followed` 见 following()。
+    """
+    works = {}
+    for col in cols:
+        work = col.get("work") or {}
+        key = (work.get("provider"), work.get("kind"), str(work.get("source_id")))
+        works.setdefault(key, []).append(col)
+    found = {}
+    for members in works.values():
+        if len(members) < 2:
+            continue
+        hosts = sorted(
+            (
+                c
+                for c in members
+                if c.get("kind") == "archive"
+                and not c.get("cancelled")
+                and c.get("state") in ("active", "paused")
+            ),
+            key=lambda c: c.get("created") or "",
+            reverse=True,
+        )
+        for col in members:
+            if col.get("kind") != "tracking" or col["id"] in followed:
+                continue
+            keys = _target_keys(col)
+            host = keys and next(
+                (
+                    h
+                    for h in hosts
+                    if h.get("order") == col.get("order") and keys <= _target_keys(h)
+                ),
+                None,
+            )
+            if host:
+                found[col["id"]] = host["id"]
+    return found
+
+
 def entries(library, mode, cols):
     """`cols` 来自 library.listed() 或 from_row()；只读它们，不改。"""
     cols = list(cols)
@@ -62,12 +130,14 @@ def entries(library, mode, cols):
     sizes = controls.summaries(library.folder, mode)
     empty = controls.summary([])
     tiers = collection_source_tiers(library.folder, cols, roots=known_media_roots(cfg))
+    merged = merged_into(cols, following(subs))
     items = [
         {
             **col,
             "source_tier": tiers.get(col["id"]),
             "download_progress": sizes.get(col["id"], empty),
             "subscription": subs.get(col["id"]),
+            "merged_into": merged.get(col["id"]),
         }
         for col in cols
     ]
@@ -98,11 +168,14 @@ def siblings(library, col):
     """同一部作品的全部片单（含这一张），按季排好；只有这一张时为空。
 
     片单按季建，片库的海报墙把同一部作品的几季合成一张海报，片单页就靠这个在几季之间切换。
-    只读编号、类型和目标集这几列：片单页每隔几秒读一次，不为它把整个片库解析一遍。
+    已经并进收藏片单的追更片单（见 merged_into()）也在里面，带着并进了哪张：界面不把它
+    当成单独的一季。只读编号、类型、目标集这几列，只有并进去的追更片单再读一次 report 数
+    换掉了几集：片单页每隔几秒读一次，不为它把整个片库解析一遍。
     """
     work = col["work"]
     rows = library.store.all(
-        "SELECT id,created,kind,ordering,targets FROM collections WHERE state<>'deleted' "
+        "SELECT id,created,kind,ordering,targets,cancelled,state FROM collections "
+        "WHERE state<>'deleted' "
         "AND json_extract(work,'$.provider')=? AND json_extract(work,'$.kind')=? "
         "AND CAST(json_extract(work,'$.source_id') AS TEXT)=?",
         (work["provider"], work["kind"], str(work["source_id"])),
@@ -115,15 +188,34 @@ def siblings(library, col):
             targets = json.loads(row["targets"] or "[]")
         except ValueError:
             targets = []
+        if not isinstance(targets, list):
+            targets = []
         found.append(
             {
                 "id": row["id"],
                 "kind": row["kind"],
                 "order": row["ordering"] or "aired",
                 "created": row["created"],
-                **scope(targets if isinstance(targets, list) else []),
+                "work": work,
+                "targets": targets,
+                "cancelled": bool(row["cancelled"]),
+                "state": row["state"],
+                **scope(targets),
             }
         )
+    marks = ",".join("?" for _ in found)
+    followed = following(
+        library.store.all(
+            f"SELECT collection_id,enabled,status FROM subscriptions WHERE collection_id IN ({marks})",
+            tuple(item["id"] for item in found),
+        )
+    )
+    merged = merged_into(found, followed)
+    for item in found:
+        item["merged_into"] = merged.get(item["id"])
+        item["episodes"] = len(item["targets"])
+        # 并进去的追更片单，有几集已经被 BD 换掉：BD 那一页据此说还剩几集是 WEB。
+        item["replaced"] = _replaced(library, item["id"]) if item["merged_into"] else None
 
     def position(item):
         # 正片季在前，只有特别篇的排最后；同一季里先播的在前，再按建片单的先后。
@@ -135,4 +227,15 @@ def siblings(library, col):
         )
 
     found.sort(key=position)
-    return [{k: v for k, v in item.items() if k != "created"} for item in found]
+    hidden = ("created", "work", "targets", "cancelled", "state")
+    return [{k: v for k, v in item.items() if k not in hidden} for item in found]
+
+
+def _replaced(library, cid):
+    row = library.store.one("SELECT report FROM collections WHERE id=?", (cid,))
+    try:
+        report = json.loads(row["report"] or "{}") if row else {}
+    except ValueError:
+        report = {}
+    rows = report.get("rows") if isinstance(report, dict) else None
+    return sum(1 for r in rows or () if isinstance(r, dict) and r.get("replaced"))

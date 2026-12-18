@@ -1134,7 +1134,14 @@ export function Collections() {
   const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
   const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
-  const all = useSameItems(data?.items || none);
+  const listed = useSameItems(data?.items || none);
+  // 已经并进 BD 收藏片单的追更片单只是记录：片库里不单列，海报、列表、筛选和就绪都只算 BD 那张。
+  // 要看它，在 BD 片单页的「记录」里点开。
+  const all = useMemo(() => {
+    const ids = new Set(listed.map((c) => c.id));
+    const shown = listed.filter((c) => !c.merged_into || !ids.has(c.merged_into));
+    return shown.length === listed.length ? listed : shown;
+  }, [listed]);
   const reviews = all.filter(scopePending);
   const [view, setView] = useState<LibraryView>(savedView);
   function show(next: LibraryView) {
@@ -2015,6 +2022,12 @@ function siblingNames(siblings: CollectionSibling[]): Map<string, string> {
   return names;
 }
 
+/** 季切换里列出的片单。追更片单并进了 BD 收藏片单（merged_into）就不单列，
+ *  两张算一页；正在看的就是那张追更片单（从「记录」点进来）时照列，好知道自己在哪。 */
+function listedSiblings(siblings: CollectionSibling[], current: string): CollectionSibling[] {
+  return siblings.filter((s) => !s.merged_into || s.id === current);
+}
+
 /** 片单页的主视觉按哪一季取：同一部剧有几张片单、这一张又只收一季时是那一季，否则是整部作品（null）。
  *  剧集组的季号不是 TMDB 的季号，那一季的海报对不上，用整部作品的。 */
 function ownSeason(
@@ -2064,7 +2077,16 @@ function SeasonSwitch({
 }
 
 // opening：从地址 ?tab= 带进来的标签页，比如订阅页点海报进来时是 tracking（追更规则）。
-export function Collection({ id, opening }: { id: string; opening?: string | null }) {
+export function Collection({
+  id,
+  opening,
+  record = false,
+}: {
+  id: string;
+  opening?: string | null;
+  /** 从 BD 片单的「记录」点进来，要看的就是并进去的这张追更片单：不换成 BD 那一页。 */
+  record?: boolean;
+}) {
   const [tick, T] = useState(0),
     [chosenTab, B] = useState(opening || "targets"),
     [plan, V] = useState<Data | null>(null),
@@ -2075,6 +2097,12 @@ export function Collection({ id, opening }: { id: string; opening?: string | nul
   const poll = usePollTick(2500, { restartOn: id });
   // keep：在片库或首页片架的卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
   const { data: c, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
+  // 并进 BD 收藏片单的追更片单只是记录：从订阅页、日志、首页这些地方点进来，直接换成 BD 那一页。
+  // replace：按后退回到原来的页面，不会又被带回这里。
+  const host = record ? null : c?.siblings?.find((s) => s.id === id)?.merged_into;
+  useEffect(() => {
+    if (host) location.replace("#/collections/" + host);
+  }, [host]);
   const action = useAction(),
     change = () => T((v) => v + 1);
   const issueAction = async (payload: IssueDecision) => {
@@ -2083,14 +2111,15 @@ export function Collection({ id, opening }: { id: string; opening?: string | nul
   };
   // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
   // 只有一张片单时和片库的海报保持一致，用整部作品的。
-  const season = c ? ownSeason(c.work.kind, c.siblings || [], scopeOf(c).seasons, c.order) : null;
+  const siblings = listedSiblings(c?.siblings || [], id);
+  const season = c ? ownSeason(c.work.kind, siblings, scopeOf(c).seasons, c.order) : null;
   const artRef = c?.work?.source_id
     ? { provider: c.work.provider, kind: c.work.kind, source_id: c.work.source_id, season }
     : null;
   const art = useWorkArt(artRef);
   const shown = useReveal(Boolean(c), art.ready);
   if (!c && error) return <Notice tone="error">{error}</Notice>;
-  if (!c) return <DetailPlaceholder back={null} />;
+  if (!c || host) return <DetailPlaceholder back={null} />;
   // 这一季有自己的海报就用它；那张图坏了再退回整部作品的。
   const seasonPoster = art.art?.poster || null;
   const poster = seasonPoster || c.work.poster;
@@ -2132,7 +2161,19 @@ export function Collection({ id, opening }: { id: string; opening?: string | nul
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
   ).length;
+  // 并进这张 BD 片单的追更片单（同一季先追更收的 WEB 版），和正在看的这张若就是被并进去的那张。
+  const absorbed = (c.siblings || []).filter((s) => s.merged_into === c.id);
+  const recordOf = (c.siblings || []).find((s) => s.id === c.id && s.merged_into);
   const notes: string[] = [
+    // BD 还没收齐时，没换掉的集在媒体库里仍是追更的 WEB 版，照样能看。
+    ...(isSettled(c)
+      ? []
+      : absorbed
+          .filter((s) => (s.replaced ?? 0) < s.episodes)
+          .map(
+            (s) =>
+              `追更时收的 WEB 版已换成 BD ${s.replaced ?? 0}/${s.episodes} 集，其余的等 BD 入库后换掉`,
+          )),
     localSimplified.length > 0 &&
       `源文件自带简中字幕 · ${localSimplified.length}/${rows.length} 集` +
         (localSimplified.every((r) => r.subtitle_satisfied)
@@ -2144,7 +2185,13 @@ export function Collection({ id, opening }: { id: string; opening?: string | nul
   return (
     <>
       {banner}
-      <SeasonSwitch current={c.id} siblings={c.siblings || []} work={c.work} />
+      <SeasonSwitch current={c.id} siblings={siblings} work={c.work} />
+      {recordOf && (
+        <Notice>
+          这一季已经有 BD 收藏片单，平时打开的是 BD 那一页，这里留着追更时的记录。{" "}
+          <a href={"#/collections/" + recordOf.merged_into}>回到 BD 片单</a>
+        </Notice>
+      )}
       <section className="hero collection-hero">
         <div className="cover">
           <Cover src={poster} fallback={posterFallback} alt={c.work.title} />
@@ -2694,6 +2741,21 @@ export function Collection({ id, opening }: { id: string; opening?: string | nul
           </ol>
         </section>
       )}
+      {tab === "history" &&
+        absorbed.map((s) => (
+          <section className="panel" key={s.id} aria-label="追更记录">
+            <div className="sectionline">
+              <h2>追更记录</h2>
+              <a className="textbtn" href={"#/collections/" + s.id + "?record=1"}>
+                打开追更片单 →
+              </a>
+            </div>
+            <p className="muted">
+              这一季先追更收了 {s.episodes} 集 WEB 版，收 BD 以后并到这一页，已换成 BD{" "}
+              {s.replaced ?? 0}/{s.episodes} 集。当时的订阅、下载和入库记录留在追更片单里。
+            </p>
+          </section>
+        ))}
       {c.progress.published > 0 && (
         <div className="footnote">
           文件已入库，待 Plex 扫描

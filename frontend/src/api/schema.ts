@@ -2136,6 +2136,11 @@ export interface components {
          */
         CollectionSibling: {
             /**
+             * Episodes
+             * @description 收几集
+             */
+            episodes: number;
+            /**
              * First Episode
              * @description 只收一季时，这一季里最早的一集
              */
@@ -2153,10 +2158,20 @@ export interface components {
              */
             last_episode?: number | null;
             /**
+             * Merged Into
+             * @description 追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，订阅也停了。界面把两张当成一页，不再单列这一张
+             */
+            merged_into?: string | null;
+            /**
              * Order
              * @description 集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）
              */
             order: string;
+            /**
+             * Replaced
+             * @description 并进去的追更片单里，已经换成 BD 的有几集；没并进去时为空
+             */
+            replaced?: number | null;
             /**
              * Seasons
              * @description 收的是哪几季，0 是特别篇；电影为空
@@ -2215,6 +2230,11 @@ export interface components {
             lifecycle: string;
             /** Link Source */
             link_source?: number | string | null;
+            /**
+             * Merged Into
+             * @description 追更片单已经并进的收藏片单（见 CollectionSibling.merged_into）。片库页给的是全部片单，算得准；订阅页只给它提到的几张，那里不算
+             */
+            merged_into?: string | null;
             /**
              * Order
              * @description aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）

@@ -1150,8 +1150,12 @@ def nav_badges(library, collections=None) -> dict:
             decision_ids.add(cid)
 
     # 2. Collection faults (system/file/mapping/subtitle/storage errors)
+    # 已经并进 BD 收藏片单的追更片单只是记录，片库不再单列它，红点也不算它。
+    merged = listing.merged_into(collections.values(), listing.following(sub_rows))
     fault_ids: set[str] = {
-        cid for cid, c in collections.items() if _has_collection_fault(c)
+        cid
+        for cid, c in collections.items()
+        if cid not in merged and _has_collection_fault(c)
     }
 
     return {

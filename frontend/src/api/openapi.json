@@ -1481,6 +1481,11 @@
         "additionalProperties": true,
         "description": "同一部作品的一张片单：收的是哪几季。",
         "properties": {
+          "episodes": {
+            "description": "收几集",
+            "title": "Episodes",
+            "type": "integer"
+          },
           "first_episode": {
             "anyOf": [
               {
@@ -1514,10 +1519,34 @@
             "description": "只收一季时，这一季里最晚的一集",
             "title": "Last Episode"
           },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，订阅也停了。界面把两张当成一页，不再单列这一张",
+            "title": "Merged Into"
+          },
           "order": {
             "description": "集序：aired、dvd 或 \"group:<剧集组 ID>\"（季号是这个剧集组的）",
             "title": "Order",
             "type": "string"
+          },
+          "replaced": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "并进去的追更片单里，已经换成 BD 的有几集；没并进去时为空",
+            "title": "Replaced"
           },
           "seasons": {
             "description": "收的是哪几季，0 是特别篇；电影为空",
@@ -1532,7 +1561,8 @@
           "id",
           "kind",
           "order",
-          "seasons"
+          "seasons",
+          "episodes"
         ],
         "title": "CollectionSibling",
         "type": "object"
@@ -1637,6 +1667,18 @@
               }
             ],
             "title": "Link Source"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "追更片单已经并进的收藏片单（见 CollectionSibling.merged_into）。片库页给的是全部片单，算得准；订阅页只给它提到的几张，那里不算",
+            "title": "Merged Into"
           },
           "order": {
             "description": "aired、dvd 或 \"group:<剧集组 ID>\"（TMDB 剧集组）",
