@@ -5,7 +5,9 @@
 旧文件——新的没放进媒体库之前，旧的一直都在。
 
 洗版提交的下载卡住了（做种的人走了）就换下一个发行包，见 ``_stalled`` 和 ``_replace``。
-只换洗版自己提交、星轨添加到下载器的任务；手动开始的下载一律不动。
+标题说不清的包（VCB 的「[Fin]」「[S1-S2 Fin]」）按种子的文件清单核对：有种子文件时
+提交前就核对（``_submit``），只有磁力时等下载器拿到种子信息再核对（``_unverified``），
+对不上就换下一个。只换洗版自己提交、星轨添加到下载器的任务；手动开始的下载一律不动。
 
 和追更轮询一样是独立线程，不占用 ``Library.work``，只在提交下载时短暂持有
 ``Library.guard``。
@@ -25,7 +27,7 @@ from ..library import dump
 from ..media.ledger import active_versions, collection_library_summaries
 from ..release_groups import credited_groups, preferred_name
 from ..settings import known_media_roots
-from ..transfers import controls, search, service
+from ..transfers import controls, search, season_pack, service
 from ..transfers.client import QBittorrent
 from ..transfers.sources import digest
 from ..transfers.store import db as transfer_db
@@ -72,6 +74,12 @@ STALL_HOURS = 48
 STALL_FINISH = 7 * 24 * 3600
 # 卡住时下载器里的任务状态：在下载或者在等元数据。暂停了、在校验、出了错的不算。
 _STALLABLE = frozenset({"downloading", "metadata"})
+# 换掉洗版下载的两种原因：(记录里的动作, 一句话原因, 换上的新下载后面的说明)。卡住的只有
+# 搜到做种更多的包才换，换不了就接着下；文件清单对不上片单的包留着没用，换不了也删掉。
+_SWAPS = {
+    "stalled": ("upgrade_stalled", "下载很慢", "换掉了下不动的"),
+    "files": ("upgrade_mismatch", "文件清单对不上片单要的集", "换掉了文件清单对不上的"),
+}
 
 
 def stall_window(config):
@@ -276,9 +284,17 @@ class UpgradeScanner(BackgroundService):
         )
         return bool(row and row["enabled"] and row["status"] in ("active", "error"))
 
-    def _progress(self, config, row, got, wanted, title, note=""):
-        """上次洗版提交的下载还没换完：现在卡在哪一步。返回 (说明, 要不要人处理)。"""
+    def _progress(self, config, row, got, wanted, title, note="", checking=False):
+        """上次洗版提交的下载还没换完：现在卡在哪一步。返回 (说明, 要不要人处理)。
+
+        ``checking``：这个包要按文件清单核对，扫描器自己会核对，不用等人。
+        """
         if row["id"] in self._held(config, {row["id"]}):
+            if row["status"] == "metadata":
+                # 只有磁力的整季包先停在拿种子信息这一步，等核对文件清单；还不是要人处理的事。
+                return f"洗版下载在等种子信息：{title}", False
+            if checking:
+                return f"洗版下载在核对种子的文件清单，对不上片单的集就换下一个：{title}", False
             return f"洗版下载的发行包需要你核对文件：{title}", True
         if row["status"] in _ATTENTION:
             return "洗版下载需要你处理：" + (row.get("message") or title), True
@@ -297,7 +313,8 @@ class UpgradeScanner(BackgroundService):
         if mark.get("note"):
             return mark["note"]
         if mark.get("replaced"):
-            return f"换掉了下不动的 {mark['replaced']}"
+            swapped = _SWAPS.get(mark.get("swapped"), _SWAPS["stalled"])[2]
+            return f"{swapped} {mark['replaced']}"
         return ""
 
     def assess(self, collection, config=None, watch=None, ignore=None):
@@ -381,8 +398,10 @@ class UpgradeScanner(BackgroundService):
             else:
                 result["busy"] = True
                 result["transfer"] = None if got else row
+                mark = watch["progress_mark"]
+                checking = bool(mark.get("verify")) and mark.get("transfer") in (None, mine)
                 result["reason"], result["attention"] = self._progress(
-                    config, row, got, wanted_keys, title, self._note(watch)
+                    config, row, got, wanted_keys, title, self._note(watch), checking
                 )
                 return result
             if result["settled"][0] == "partial":
@@ -523,11 +542,13 @@ class UpgradeScanner(BackgroundService):
         """
         root = self.library.folder
         cid = collection["id"]
-        origin = next(
-            (o for o in item["origins"] if o.get("source") in SOURCES), None
-        )
-        if origin is None:
+        origins = [o for o in item["origins"] if o.get("source") in SOURCES]
+        if item.get("verify_files"):
+            # 要按文件核对的包先用种子文件：提交之前就看得到文件清单。
+            origins.sort(key=lambda o: str(o.get("_download") or "").startswith("magnet:"))
+        if not origins:
             raise TransferError("ORIGIN_MISSING", "没有可用的公开下载来源", 404)
+        origin = origins[0]
         payload = {
             "release_id": item["id"],
             "origin_id": origin["id"],
@@ -536,6 +557,13 @@ class UpgradeScanner(BackgroundService):
         }
         # 取种子文件要联网，放在锁外面做。
         prepared = service.prepare(root, config, context, payload)
+        torrent = prepared[0]
+        if item.get("verify_files") and torrent.raw:
+            if not rules.files_cover(torrent.video_paths, context, release=item["title"]):
+                raise TransferError("FILES_MISMATCH", "种子的文件清单对不上片单要的集", 422)
+            # 文件清单核对过了：替人确认整季，下载器拿到种子后不用再停下等人。
+            payload["confirm_season_pack"] = True
+            item["files_checked"] = True
         with self.library.guard:
             fresh = self.library.collection(cid)
             if fresh.get("cancelled") or fresh.get("state") != "active":
@@ -557,12 +585,7 @@ class UpgradeScanner(BackgroundService):
             if self._pending(transfers, self._coverage(owners)[1]):
                 raise _Stop("已有下载任务在进行或等待处理")
             if swap:
-                try:
-                    controls.remove(self.library, swap["target"], swap["id"])
-                except TransferError as exc:
-                    raise _Stop("删除卡住的下载时出错：" + exc.message) from exc
-                swap["removed"] = True
-                self.library.wake(swap["target"])
+                self._remove(swap)
             if not target:
                 target = self.library.create(**selection)
             transfer = service.submit(
@@ -570,6 +593,31 @@ class UpgradeScanner(BackgroundService):
             )
         self.library.wake(target["id"])
         return target, transfer
+
+    def _remove(self, bad):
+        """删掉要换掉的洗版下载。调用方持有 ``Library.guard``，并已核对过洗版状态。"""
+        try:
+            controls.remove(self.library, bad["target"], bad["id"])
+        except TransferError as exc:
+            raise _Stop("删除原来的下载时出错：" + exc.message) from exc
+        bad["removed"] = True
+        self.library.wake(bad["target"])
+
+    def _drop(self, cid, bad):
+        """只删掉要换掉的洗版下载，不提交新的（文件清单对不上、又没有别的包可换）。"""
+        with self.library.guard:
+            watch = self._watch(cid)
+            if watch["disabled"] or not rules.enabled(self.config()):
+                raise _Stop("自动洗版已关闭")
+            if watch["state"] != "submitted" or watch["transfer_id"] != bad["id"]:
+                raise _Stop("洗版状态已经变了")
+            self._remove(bad)
+
+    @staticmethod
+    def _mark(transfer, item, **extra):
+        """新提交的洗版下载的 ``progress_mark``：要不要等种子信息到了再核对文件清单。"""
+        verify = bool(item.get("verify_files")) and not item.get("files_checked")
+        return {"transfer": transfer["id"], **({"verify": True} if verify else {}), **extra}
 
     def _find(self, collection, config, want, skip):
         """搜一次，返回 ``(selection, context, items, unreachable, candidates)``。
@@ -600,6 +648,7 @@ class UpgradeScanner(BackgroundService):
             skip=skip,
             require_year=require_year,
             season_size=self._season_size(collection, config),
+            files=True,
         )
         return selection, context, items, unreachable, candidates
 
@@ -620,9 +669,13 @@ class UpgradeScanner(BackgroundService):
                 cid, state=status, message=message, transfer_id=None, progress_mark={}
             )
         if state.get("busy") and watch["state"] == "submitted":
-            stalled = self._stalled(cid, config, watch, state)
-            if stalled:
-                return self._replace(collection, config, watch, stalled, now)
+            bad = self._unverified(cid, config, watch, state)
+            if not bad:
+                # 核对通过时去掉了 ``verify``：重新读，免得计时又把它写回去。
+                watch = self._watch(cid)
+                bad = self._stalled(cid, config, watch, state)
+            if bad:
+                return self._replace(collection, config, watch, bad, now)
         want = state["want"]
         if not want:
             # 不改上一次的结果说明，只把下次查看的时间往后推。
@@ -680,7 +733,7 @@ class UpgradeScanner(BackgroundService):
                 transfer_id=transfer["id"],
                 target_collection=target["id"],
                 release_title=item["title"],
-                progress_mark={"transfer": transfer["id"]},
+                progress_mark=self._mark(transfer, item),
                 last_checked_at=now,
                 next_check_at=now + CHECK_INTERVAL,
             )
@@ -712,13 +765,21 @@ class UpgradeScanner(BackgroundService):
         )
         return {"collection_id": cid, "searched": True, "submitted": False}
 
-    # ---- 卡住的洗版下载 ----
+    # ---- 换掉洗版下载：卡住了，或者文件清单对不上 ----
 
     def _torrent(self, config, row):
         """洗版下载在 qB 里的任务。只认星轨添加的（带着这个下载的标签）；没有时返回 ``None``。"""
         if config.get("mode") != "live" or row["client"] != service.client_key(config):
             return None
         return controls.owned_remote(row, QBittorrent(config).torrents())
+
+    def _files(self, config, found):
+        """qB 里这个任务会下载的文件（优先级 0、不下载的不算）。"""
+        return [
+            str(f.get("name", "")).replace("\\", "/")
+            for f in QBittorrent(config).files(found["hash"])
+            if f.get("priority", 1)
+        ]
 
     def _shared(self, config, tid):
         """这个下载是不是还挂在别的片单上（别人也在用，不能删）。"""
@@ -727,6 +788,66 @@ class UpgradeScanner(BackgroundService):
                 "SELECT COUNT(*) FROM links WHERE transfer_id=?", (tid,)
             ).fetchone()[0]
         return count != 1
+
+    def _mine(self, config, watch, row):
+        """``row`` 是洗版自己提交、只挂在这张片单上、还在 qB 里的下载。"""
+        return (
+            row is not None
+            and row["id"] == watch["transfer_id"]
+            and not row.get("cloud_kind")
+            and not self._shared(config, row["id"])
+        )
+
+    def _bad(self, kind, cid, watch, row, how, mark):
+        return {
+            "kind": kind,
+            "id": row["id"],
+            "target": watch["target_collection"] or cid,
+            "hashes": load(row["hashes"] or "[]"),
+            "title": watch["release_title"] or row["title"] or "上次的发行包",
+            "how": how,
+            "mark": mark,
+            "removed": False,
+        }
+
+    def _unverified(self, cid, config, watch, state):
+        """标题说不清、只有磁力的洗版下载：种子信息到了就核对文件清单。
+
+        对得上片单要的每一集：替人确认整季，接着下。对不上：返回要换掉的下载。
+        种子信息还没到、或者下载器连不上时返回 ``None``，下次再看。
+        """
+        mark = watch["progress_mark"]
+        row = state.get("transfer")
+        if (
+            not mark.get("verify")
+            or mark.get("transfer") not in (None, watch["transfer_id"])
+            or not self._mine(config, watch, row)
+        ):
+            return None
+        try:
+            found = self._torrent(config, row)
+            names = self._files(config, found) if found else []
+        except TransferError:
+            return None
+        videos = [name for name in names if season_pack.is_video(name)]
+        if not videos:
+            return None
+        target = self.library.collection(watch["target_collection"] or cid)
+        scope = service._pack_scope(row, target)
+        title = watch["release_title"] or row["title"] or ""
+        checked = {k: v for k, v in mark.items() if k != "verify"}
+        if rules.files_cover(videos, scope, release=title):
+            try:
+                service.confirm_manifest(self.library.folder, config, target, row["id"])
+            except TransferError:
+                pass  # 片单停了之类：确认不了也不要紧，文件清单对得上时下载器本来就会接着下
+            self._save(cid, progress_mark=checked)
+            self.library.wake(target["id"])
+            return None
+        wanted = {t["episode"] for t in scope.get("targets") or []}
+        got = len(wanted & season_pack.covered_episodes(videos, scope, release=title))
+        how = f"的文件清单只对得上片单 {got}/{len(wanted)} 集"
+        return self._bad("files", cid, watch, row, how, mark)
 
     def _stalled(self, cid, config, watch, state):
         """上次洗版提交的下载是不是卡住了。卡住时返回要换掉的下载，没卡住返回 ``None``。
@@ -739,12 +860,9 @@ class UpgradeScanner(BackgroundService):
         row = state.get("transfer")
         if (
             not window
-            or row is None
-            or row["id"] != watch["transfer_id"]
             or state["attention"]
+            or not self._mine(config, watch, row)
             or row["status"] not in _STALLABLE
-            or row.get("cloud_kind")
-            or self._shared(config, row["id"])
         ):
             return None
         try:
@@ -770,7 +888,7 @@ class UpgradeScanner(BackgroundService):
             "transfer": row["id"],
             "completed": completed,
             "active": float(active),
-            **({"replaced": mark["replaced"]} if mark.get("replaced") else {}),
+            **{key: mark[key] for key in ("replaced", "swapped", "verify") if mark.get(key)},
         }
         restart = (
             mark.get("transfer") not in (None, row["id"])
@@ -797,25 +915,22 @@ class UpgradeScanner(BackgroundService):
         else:
             before, after = mark["completed"] / total, completed / total
             how = f"下载器里下了 {hours} 小时只从 {before:.1%} 到 {after:.1%}"
-        return {
-            "id": row["id"],
-            "target": watch["target_collection"] or cid,
-            "hashes": load(row["hashes"] or "[]"),
-            "title": watch["release_title"] or row["title"] or "上次的发行包",
-            "how": how,
-            "mark": here,
-            "removed": False,
-        }
+        return self._bad("stalled", cid, watch, row, how, here)
 
-    def _replace(self, collection, config, watch, stalled, now):
-        """洗版下载卡住了：搜到做种更多的发行包就删掉卡住的、换成新的；搜不到就接着下。"""
+    def _replace(self, collection, config, watch, bad, now):
+        """换掉洗版下载 ``bad``（见 ``_SWAPS``）：搜下一个发行包，删掉旧的、提交新的。
+
+        卡住的只有搜到做种更多的包才换，换不了就接着下；文件清单对不上的包留着没用，
+        搜不到别的也删掉。
+        """
         cid = collection["id"]
-        old = stalled["title"]
+        old, kind = bad["title"], bad["kind"]
+        action, why, _ = _SWAPS[kind]
         result = {"collection_id": cid, "searched": False, "submitted": False}
 
         def wait(note, delay=IDLE_INTERVAL, restart=True):
-            """先不换，接着下卡住的这个。``restart``：从现在起重新计时，过一个窗口再看。"""
-            mark = stalled["mark"] if restart else watch["progress_mark"]
+            """先不换。``restart``：卡住的从现在起重新计时，过一个窗口再看。"""
+            mark = bad["mark"] if restart else watch["progress_mark"]
             self._save(
                 cid,
                 progress_mark={**mark, "note": note},
@@ -824,36 +939,37 @@ class UpgradeScanner(BackgroundService):
             )
             return {**result, "reason": note}
 
-        state = self.assess(collection, config, watch, ignore=stalled["id"])
+        state = self.assess(collection, config, watch, ignore=bad["id"])
         want = state["want"]
         if not want:
-            return wait("下载很慢，现在换不了：" + state["reason"])
+            return wait(f"{why}，现在换不了：" + state["reason"])
         label = _RULE_LABELS[want["rule"]]
-        mine = {digest("p:" + h) for h in stalled["hashes"]}
+        mine = {digest("p:" + h) for h in bad["hashes"]}
         try:
             selection, context, items, _, candidates = self._find(
                 collection, config, want, {*watch["tried"], *state.get("known", ()), *mine}
             )
         except _Unsearchable as exc:
             result["searched"] = exc.searched
-            return wait("下载很慢，想换一个但" + exc.message, ERROR_INTERVAL, restart=False)
+            return wait(f"{why}，想换一个但{exc.message}", ERROR_INTERVAL, restart=False)
         result["searched"] = True
-        # 换过去的包要比卡住的这个做种多，而且自己不能也是做种太少的。
-        seeded = max((i.get("seeders") or 0 for i in items if i["id"] in mine), default=0)
-        floor = max(rules.FEW_SEEDERS, seeded + 1)
-        better = [i for i in candidates if (i.get("seeders") or 0) >= floor]
-        if not better:
-            return wait("下载很慢，但没有找到做种更多的发行包，先接着下")
+        if kind == "stalled":
+            # 换过去的包要比卡住的这个做种多，而且自己不能也是做种太少的。
+            seeded = max((i.get("seeders") or 0 for i in items if i["id"] in mine), default=0)
+            floor = max(rules.FEW_SEEDERS, seeded + 1)
+            candidates = [i for i in candidates if (i.get("seeders") or 0) >= floor]
+            if not candidates:
+                return wait("下载很慢，但没有找到做种更多的发行包，先接着下")
         tried = list(watch["tried"])
         failure = ""
-        for item in better[:MAX_TRIES]:
+        for item in candidates[:MAX_TRIES]:
             try:
                 target, transfer = self._submit(
-                    collection, selection, context, item, config, replace=stalled
+                    collection, selection, context, item, config, replace=bad
                 )
             except _Stop as exc:
-                if not stalled["removed"]:
-                    return wait(f"下载很慢，想换一个但{exc}", restart=False)
+                if not bad["removed"]:
+                    return wait(f"{why}，想换一个但{exc}", restart=False)
                 failure = str(exc)
                 break
             except TransferError as exc:
@@ -864,42 +980,48 @@ class UpgradeScanner(BackgroundService):
             self._save(
                 cid,
                 state="submitted",
-                message=f"{label}：{old} 下载卡住，已换成这个发行包",
+                message=f"{label}：{old} {why}，已换成这个发行包",
                 tried=tried,
                 transfer_id=transfer["id"],
                 target_collection=target["id"],
                 release_title=item["title"],
-                progress_mark={"transfer": transfer["id"], "replaced": old},
+                progress_mark=self._mark(transfer, item, replaced=old, swapped=kind),
                 last_checked_at=now,
                 next_check_at=now + CHECK_INTERVAL,
             )
             self.library.record_activity(
-                "upgrade_stalled",
-                f"{old} {stalled['how']}，已删除 · 换成 {item['title']}",
-                cid,
+                action, f"{old} {bad['how']}，已删除 · 换成 {item['title']}", cid
             )
             return {
                 **result,
                 "submitted": True,
-                "replaced": stalled["id"],
+                "replaced": bad["id"],
                 "transfer_id": transfer["id"],
                 "target_collection": target["id"],
                 "title": item["title"],
             }
-        if not stalled["removed"]:
+        if not bad["removed"] and kind == "files":
+            try:
+                self._drop(cid, bad)
+            except _Stop as exc:
+                return wait(f"{why}，{exc}", restart=False)
+        if not bad["removed"]:
             return wait(f"下载很慢，想换一个但找到的发行包没能提交下载：{failure}")
-        message = f"{old} {stalled['how']}，已删除；找到的发行包没能提交下载：{failure}"
+        if failure:
+            status, message = "error", f"{old} {bad['how']}，已删除；找到的发行包没能提交下载：{failure}"
+        else:
+            status, message = "idle", f"{old} {bad['how']}，已删除；{label}：还没有找到其他合适的发行包"
         self._save(
             cid,
-            state="error",
+            state=status,
             message=message,
             tried=tried,
             transfer_id=None,
             progress_mark={},
             last_checked_at=now,
-            next_check_at=now + ERROR_INTERVAL,
+            next_check_at=now + (ERROR_INTERVAL if failure else CHECK_INTERVAL),
         )
-        self.library.record_activity("upgrade_stalled", message, cid)
+        self.library.record_activity(action, message, cid)
         return result
 
     def _active_count(self, config, exclude=None):

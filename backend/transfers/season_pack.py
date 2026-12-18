@@ -342,13 +342,21 @@ def needs_specials(paths, collection, *, release="", transfer_id=None):
     )
 
 
-def _manifest_status(paths, collection, release, specials=False, transfer_id=None):
-    if not (collection.get("policy") or {}).get("season_pack"):
-        return None
+def covered_episodes(paths, collection, *, release=""):
+    """这些文件里的正片对得上所选这一季的哪几集（和入库时同一套对集方法）。
+
+    只看文件本身，不像 ``manifest_status`` 那样把「盖住了其中一段」也算整季。
+    跨季片单返回空集。
+    """
+    if _combined(collection) or not collection.get("targets"):
+        return set()
+    return _coverage(list(paths), collection, release)[0]
+
+
+def _coverage(paths, collection, release, specials=False, transfer_id=None):
+    """``(集号, 从 01 数起的集号, 有没有认不出集号的正片)``：文件对上了所选季的哪几集。"""
     mappings = (collection.get("decisions") or {}).get("mappings") or {}
-    targets = collection["targets"]
-    season = targets[0]["season"]
-    wanted = {t["episode"] for t in targets}
+    season = collection["targets"][0]["season"]
     covered, relative = set(), set()
     unknown = False
     # "S2 [01]-[12]" after "S1 [01]-[12]" can be the second half of one long season.
@@ -390,6 +398,18 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
                 relative.update(evidence.numbers)
         else:
             unknown = True
+    return covered, relative, unknown
+
+
+def _manifest_status(paths, collection, release, specials=False, transfer_id=None):
+    if not (collection.get("policy") or {}).get("season_pack"):
+        return None
+    targets = collection["targets"]
+    season = targets[0]["season"]
+    wanted = {t["episode"] for t in targets}
+    covered, relative, unknown = _coverage(
+        paths, collection, release, specials=specials, transfer_id=transfer_id
+    )
     pinned = collection.get("pack_part")
     if pinned:
         span = set(range(pinned["first"], pinned["last"] + 1))
