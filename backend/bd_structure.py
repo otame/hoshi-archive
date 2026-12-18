@@ -165,6 +165,16 @@ def bonus_material(label, season, work=None):
     # Release roots and archive names often advertise the *contents*: "TV + SP".
     # Only a member's own designation or a dedicated child folder identifies it as a bonus.
     parts = PurePosixPath(str(label).replace("\\", "/")).parts
+    # A BD gallery can itself be an MKV. Keep it as a playable bonus, including
+    # when looking for possible S00 episodes. A title containing "Images" alone
+    # isn't sufficient evidence.
+    if (
+        len(parts) >= 2
+        and parts[-2].casefold() in {"图集", "圖集", "gallery", "images"}
+        and re.search(r"\[(?:images|gallery|图集|圖集)\]", parts[-1], re.I)
+        and not _scoped.search(parts[-1])
+    ):
+        return True
     for index, part in enumerate(parts):
         if re.search(r"[+&]|附带|附帶|\b(?:with|and)\b", part, re.IGNORECASE):
             # Ignore only the trailing inclusion label, retain e.g. "Extras/TV + SP".

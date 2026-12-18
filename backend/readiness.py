@@ -61,9 +61,10 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
             for item in by_id.get(("movie" if movie else "tv", identity), ()):
                 found[id(item)] = item
     found = list(found.values())
+    report = collection.get("report") or {}
     rows = {
         row["key"]: row
-        for row in (collection.get("report") or {}).get("rows") or []
+        for row in report.get("rows") or []
         if isinstance(row, dict) and row.get("key")
     }
     transfers = collection.get("download_progress") or {}
@@ -116,7 +117,10 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
     settled = stages["ready"] + stages["plex"]
     # Once tracking is stopped, episodes that never arrived are no longer expected.
     expected = len(episodes) - (stages["waiting"] if collection.get("cancelled") else 0)
-    done = bool(settled) and settled >= expected and not _tracking(collection)
+    # A pack may still need review even when Plex has every selected episode.
+    # Preserve the per-episode counts: these files aren't confirmed targets yet.
+    reviewing = report.get("scope_candidates") and not collection.get("cancelled")
+    done = bool(settled) and settled >= expected and not _tracking(collection) and not reviewing
 
     viewing = None
     playable = [episode for episode in episodes if episode["in_plex"]]

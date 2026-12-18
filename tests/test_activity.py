@@ -99,6 +99,10 @@ def test_identical_worker_reports_do_not_repeat_activity():
     assert [r[0] for r in recorded] == ["transfer", "issue", "progress"]
     log_changes(log, None, "test", report, report)
     assert len(recorded) == 3
+    pending = {**report, "scope_candidates": [{"asset_id": "pack:a"}]}
+    log_changes(log, None, "test", report, pending)
+    log_changes(log, None, "test", pending, pending)
+    assert [action for action, _ in recorded[3:]] == ["scope_review"]
 
 
 def _attention(client):

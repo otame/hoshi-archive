@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import archive_scope
 from backend.app import create_app
 from backend.library import Library
 from backend.transfers import acceleration, cloud_jobs, controls, openlist, service
@@ -201,6 +202,61 @@ def poll(lib, c):
     return service.poll_assets(lib.folder, lib.config(), c)
 
 
+def test_direct_saved_part_applies_before_local_files_arrive(setup):
+    lib, c, *_ = setup
+    part = {"season": 1, "index": 2, "label": 2, "first": 26, "last": 50}
+    c = {**c, "targets": [
+        {"season": 1, "episode": n, "key": f"S01E{n}"} for n in range(26, 51)
+    ]}
+    tid = service.submit(
+        lib.folder, lib.config(), c,
+        {**BODY, "downloader": "115", "title": "Show S2 [01-25]"},
+        search_scope={**c, "parts": [part]},
+    )["id"]
+    entries = [{"name": f"Show S2 [{n:02d}].mkv"} for n in range(1, 26)]
+    cloud_jobs.update(lib.folder, tid, phase="review", manifest=json.dumps(entries))
+    batch = poll(lib, c)
+    assert batch["pack_manifests"] and not batch["assets"] and not batch["issues"]
+    assert not archive_scope.discover(c, batch)
+
+
+@pytest.mark.parametrize("gallery_video", [True, False])
+def test_direct_gallery_and_unconfirmed_video(setup, tmp_path, gallery_video):
+    lib, c, _, _ = setup
+    tid = direct(lib, c)
+    assert step(lib, tid)["phase"] == "review"
+    poll(lib, c)
+    for _ in FILES:
+        job = step(lib, tid)
+    folder = "图集" if gallery_video else "未分类"
+    name = f"Show/{folder}/[DBD-Raws][Show][Images][1080P][BDRip].mkv"
+    gallery = cloud_jobs.local_path(job, "files/" + name)
+    gallery.parent.mkdir()
+    gallery.write_bytes(VIDEO)
+    manifest = json.loads(job["manifest"])
+    manifest.append({
+        "name": name, "size": len(VIDEO), "stamp": cloud_jobs.stamp(gallery),
+        "sha1": hashlib.sha1(VIDEO).hexdigest(),
+    })
+    cloud_jobs.update(lib.folder, tid, manifest=json.dumps(manifest))
+    assert step(lib, tid)["phase"] == "ready"
+    with lib.store.tx() as run:
+        run("UPDATE collections SET lease='test' WHERE id=?", (c["id"],))
+    lib.refresh(c["id"], "test")
+    report = lib.collection(c["id"])["report"]
+    if not gallery_video:
+        assert len(report["scope_candidates"]) == 1
+        assert "1 个视频待核对" in report["source_cleanup"]["message"]
+        CloudWorker(lib)._cleanup()
+        assert gallery.exists()
+        assert cloud_jobs.local_path(job, "files/Show/Show S01E01.mkv").exists()
+        return
+    assert not report.get("scope_candidates")
+    assert report["source_cleanup"]["status"] == "completed", report
+    assert next((tmp_path / "tv").rglob("Other/*.mkv")).read_bytes() == VIDEO
+    assert not (tmp_path / "downloads" / ".hoshi115" / tid).exists()
+
+
 def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, monkeypatch):
     lib, c, task, _ = setup
     tid = direct(lib, c)
@@ -241,6 +297,52 @@ def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, mo
     assert report["transfers"][0]["status"] == "retired"
     assert next((tmp_path / "tv").rglob("*.mkv")).read_bytes() == VIDEO
     assert [f.name for f in directory.iterdir()] == ["unrelated"]
+    assert not part.parent.exists()
+
+
+def test_worker_reclaims_only_completed_boost_staging(setup):
+    lib, c, *_ = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    tid = service.submit(lib.folder, lib.config(), c, BODY)["id"]
+    base = Path(lib.config()["download_root"])
+    with db(lib.folder, "live") as con:
+        cloud_jobs.create(con, tid, "boost", (HASH, "session", "/115", str(base)))
+        con.execute("UPDATE transfers SET status='downloading' WHERE id=?", (tid,))
+    job = cloud_jobs.job_for(lib.folder, tid)
+    staged = cloud_jobs.local_path(job, "files/Show/01.mkv")
+    changed = staged.with_name("02.mkv")
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(VIDEO)
+    changed.write_bytes(VIDEO)
+    part = cloud_jobs.local_path(job, "parts/" + HASH + ".part")
+    part.parent.mkdir()
+    part.write_bytes(b"partial")
+    unknown = part.with_name("unrelated.part")
+    unknown.write_bytes(b"keep")
+    backup = cloud_jobs.local_path(job, "backup/0")
+    backup.parent.mkdir()
+    backup.write_bytes(b"backup")
+    manifest = [
+        {"target": "Show/01.mkv", "stamp": cloud_jobs.stamp(staged)},
+        {"target": "Show/02.mkv", "stamp": cloud_jobs.stamp(changed)},
+        {"target": "Show/03.mkv", "sha1": HASH, "size": len(VIDEO)},
+    ]
+    changed.write_bytes(b"edited")
+    cloud_jobs.update(lib.folder, tid, manifest=json.dumps(manifest), phase="sync", due=time.time() + 60)
+    worker = CloudWorker(lib)
+    worker._step()
+    assert staged.exists() and part.exists()
+    with db(lib.folder, "live") as con:
+        con.execute("UPDATE transfers SET status='retired' WHERE id=?", (tid,))
+    cloud_jobs.update(lib.folder, tid, phase="restoring")
+    worker._cleanup()
+    assert staged.exists() and part.exists()
+    cloud_jobs.update(lib.folder, tid, phase="sync")
+    worker._cleanup()
+    assert not staged.exists() and not part.exists()
+    assert changed.read_bytes() == b"edited"
+    assert unknown.read_bytes() == b"keep" and backup.read_bytes() == b"backup"
+    assert not service.poll_assets(lib.folder, lib.config(), c)["assets"]
 
 
 def test_rejected_private_unconfirmed_and_pure_v2(setup):
@@ -366,6 +468,7 @@ def test_boost_skips_complete_files_and_rolls_back_failed_recheck(setup, monkeyp
     if valid:
         assert step(lib, tid)["phase"] == "ready"
         assert subtitle.read_bytes() == SUB
+        assert not (base / ".hoshi115" / tid).exists()
     else:
         assert step(lib, tid)["phase"] == "restoring"
         assert step(lib, tid)["phase"] == "failed"

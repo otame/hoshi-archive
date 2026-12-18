@@ -59,12 +59,16 @@ export function stageSummary(c: Data): string {
     .join(" · ");
 }
 
+export function scopePending(c: Data): number {
+  return c.state === "active" && !c.cancelled ? c.report?.scope_candidates?.length || 0 : 0;
+}
+
 export function readyCount(c: Data): { label: string; done: number; total: number } {
   const r = c.readiness || {};
   const plex = r.plex && r.plex !== "off";
   return {
     // 没连 Plex 时，能确认的只到「文件和字幕都已放进媒体库」这一步。
-    label: plex ? "Plex 就绪" : "已就绪",
+    label: scopePending(c) ? "可播放集数" : plex ? "Plex 就绪" : "已就绪",
     done: (plex ? r.ready : r.settled) || 0,
     total: r.total || 0,
   };

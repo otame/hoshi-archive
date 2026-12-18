@@ -1115,6 +1115,8 @@ def _has_collection_fault(c: dict) -> bool:
     if c.get("failure"):
         return True
     report = c.get("report") or {}
+    if report.get("scope_candidates"):
+        return True
     if any(
         i.get("code") not in _TRANSIENT_ISSUE_CODES
         for i in (report.get("issues") or [])

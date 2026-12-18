@@ -459,6 +459,45 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
   }
 });
 
+test("正片齐全仍有视频待核对时，片库提醒并把整部作品放在未就绪", async ({ page }) => {
+  const review = (count: number) => ({
+    complete: false, issues: [],
+    scope_candidates: Array.from({ length: count }, (_, i) => ({ asset_id: "pack:" + i })),
+  });
+  const first = order("first", "分季作品", { readiness: readiness(true, "watched") });
+  const second = order("second", "分季作品", {
+    work: first.work, lifecycle: "collecting", readiness: readiness(true, "watching"),
+    targets: [{ key: "S02E01", season: 2, episode: 1 }], report: review(33),
+  });
+  const gallery = order("gallery", "附带图集", {
+    lifecycle: "collecting", readiness: readiness(true, null), report: review(1),
+  });
+  let resolved = false;
+  await page.route("**/api/collections", (route) => route.fulfill({
+    json: { items: resolved ? [first, shelf[0]] : [first, second, gallery, shelf[0]] },
+  }));
+  await page.goto("/#/collections");
+  const reminder = page.getByRole("alert");
+  await expect(reminder).toContainText("2 张片单有 34 个视频待核对");
+  await expect(reminder.getByRole("link", { name: "去核对" })).toHaveAttribute("href", "#/collections/second");
+  await reminder.getByRole("button", { name: "关闭核对提醒" }).click();
+  const pending = page.getByRole("region", { name: "未就绪" });
+  const show = pending.getByRole("link", { name: /分季作品/ });
+  await expect(show).toHaveAttribute("href", "#/collections/second");
+  await expect(show.locator(".lib-flag.is-warn")).toHaveText("S2 · 33 个视频待核对");
+  await expect(pending.getByRole("link", { name: /附带图集/ })).toContainText("1 个视频待核对");
+  await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
+  await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+  const row = page.locator(".download-card", { hasText: "附带图集" });
+  await expect(row.locator(".ready-badge")).toHaveCount(0);
+  await expect(row.getByRole("group", { name: "可播放集数 12/12" })).toBeVisible();
+  await expect(row.locator(".pill-warn")).toHaveText("1 个视频待核对");
+  await expect(reminder).toHaveCount(0);
+  resolved = true;
+  await expect(page.locator(".download-card")).toHaveCount(2);
+  await expect(page.locator(".scope-reminder")).toHaveCount(0);
+});
+
 test("海报上的状态：下载完了不再画进度，就绪但有事要处理的仍有提示，停止跟踪还缺集的不算就绪", async ({ page }) => {
   const stages = (parts: Record<string, number>, done: boolean, plex: string) => ({
     ...readiness(false, null),

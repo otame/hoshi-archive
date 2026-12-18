@@ -567,6 +567,8 @@ def _remove(library, cfg, row, qb, torrents, proofs, journal):
             (tid,),
         )
         db.execute("DELETE FROM identities WHERE transfer_id=?", (tid,))
+    if row.get("cloud_kind") == "direct":
+        cloud_jobs.cleanup_finished(library.folder, cfg, tid)
 
 
 def _result(status, message="", records=None):
@@ -684,7 +686,9 @@ def process(library, config, collection, assets, plan, report, fonts=None):
                 row["status"] != "retiring"
                 and not _transfer_ready(collection, row, report, library.folder)
             ):
-                results.append(_result("pending", "等待本单所有成品入库"))
+                pending = len(report.get("scope_candidates") or [])
+                message = f"还有 {pending} 个视频待核对，已保留下载源文件" if pending else "等待本单所有成品入库"
+                results.append(_result("pending", message))
                 continue
             retention_mode = row.get("retention_mode") or "retire_on_publish"
             if row["status"] != "retiring" and retention_mode == "keep_seeding":

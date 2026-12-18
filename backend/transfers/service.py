@@ -1157,6 +1157,15 @@ def poll_assets(data_dir, config, collection):
     }
     if manifests:
         batch["pack_manifests"] = manifests
+        # Before the files arrive there are no assets to carry the saved scope.
+        parts = {}
+        for row in rows:
+            if row.get("manifest_names") and row.get("pack_selection"):
+                meta = _link_meta(row)
+                if meta.get("parts"):
+                    parts[row["id"]] = (meta["parts"], meta.get("pack_part"))
+        if parts:
+            batch["pack_parts"] = parts
     return batch
 
 

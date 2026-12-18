@@ -15,6 +15,7 @@ LABELS = {
     "settings": "设置已保存",
     "created": "创建片单",
     "scope": "调整入库范围",
+    "scope_review": "入库范围待核对",
     "cancelled": "停止跟踪",
     "paused": "暂停下载",
     "active": "继续下载",
@@ -75,7 +76,7 @@ CATEGORIES = {
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
-        "created", "scope", "cancelled", "paused", "active", "deleted",
+        "created", "scope", "scope_review", "cancelled", "paused", "active", "deleted",
         "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
     },
     "subtitle": {
@@ -95,6 +96,7 @@ CATEGORIES = {
 # 出错类动作：日志页标成「待处理」，问题恢复后不再标（记录本身照样保留）
 ERRORS = {
     "issue",
+    "scope_review",
     "worker_error",
     "plex_error",
     "plex_scan_error",
@@ -184,9 +186,9 @@ def _marks(values):
     return ",".join("?" * len(values))
 
 
-def _has_issues(report):
+def _has_issues(report, field="issues"):
     try:
-        return bool((json.loads(report or "{}") or {}).get("issues"))
+        return bool((json.loads(report or "{}") or {}).get(field))
     except (ValueError, TypeError, AttributeError):
         return False
 
@@ -208,6 +210,8 @@ def _still_open(row, latest, collections, subscriptions, subtitled):
         return bool(sub and sub["enabled"] and (sub["status"] == "error" or sub["last_error"]))
     if action == "worker_error":
         return bool(c["failure"])
+    if action == "scope_review":
+        return c["state"] == "active" and _has_issues(c["report"], "scope_candidates")
     return _has_issues(c["report"])
 
 
@@ -325,6 +329,9 @@ def log_changes(log, run, cid, old, new):
     codes = {i.get("code") for i in new["issues"]}
     if codes - old_codes:
         log(run, cid, "issue", "有新的待处理事项，可打开片单查看详情")
+    candidates = new.get("scope_candidates") or []
+    if candidates and not old.get("scope_candidates"):
+        log(run, cid, "scope_review", f"有 {len(candidates)} 个视频待核对，请在片单中确认入库范围")
     if old.get("progress") != new["progress"] and (
         old.get("progress")
         or any(new["progress"].get(k) for k in ("published", "downloaded", "subtitled"))

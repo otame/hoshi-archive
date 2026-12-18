@@ -17,6 +17,31 @@ from backend.transfers import season_pack, service
 from backend.transfers.store import db
 
 
+def test_scope_uses_the_part_saved_with_each_download():
+    c = {**order(1, range(26, 51)), "decisions": {}}
+    c["work"] = {"kind": "tv", "title": "香格里拉边境", "english_title": "Shangri-La Frontier"}
+    release = "[DBD-Raws][香格里拉边境 第二季][01-25TV全集+SP][1080P][BDRip]"
+    part = {"season": 1, "index": 2, "label": 2, "first": 26, "last": 50}
+    paths = [
+        f"{release}/[DBD-Raws][Shangri-La Frontier S2][{n:02d}][1080P][BDRip].mkv"
+        for n in range(1, 26)
+    ] + [
+        f"{release}/特别动画/[Shangri-La Frontier S2][SP Anime][{n:02d}][1080P].mkv"
+        for n in range(1, 9)
+    ]
+    assets = [
+        {"relative": p, "release": release, "transfer_id": "pack", "parts": [part]}
+        for p in paths
+    ]
+    batch = {"assets": assets.copy()}
+    archive_scope.prepare(c, batch)
+    assert not batch.get("scope_candidates")
+    assert batch["assets"] == assets
+    unrelated = {**assets[0], "transfer_id": "other", "parts": []}
+    found = archive_scope.discover(c, {"assets": [*assets, unrelated]})
+    assert [item["asset_id"] for item in found] == ["other:" + paths[0]]
+
+
 @pytest.mark.parametrize("directory", ["迷你动画", "小劇場", "小剧场", "ミニアニメ", "Short Anime", "SP"])
 def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers(directory):
     c = {**order(4, range(1, 20)), "decisions": {}}
@@ -370,7 +395,10 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
             all_targets = selection.resolve(
                 library, {**body, "keys": KEYS + ["S00E01", "S00E02"]}, archive=True
             )["targets"]
-            return original(root, {**row, "recipe": "full:0,1"}, {**col, "targets": all_targets})
+            # Use the demo pack with Chinese subtitles for every episode, so
+            # the only thing holding the order open is the extra season.
+            work = {**col["work"], "source_id": "900013"}
+            return original(root, {**row, "recipe": "full:0,1"}, {**col, "work": work, "targets": all_targets})
 
         monkeypatch.setattr(demo, "materialize", mixed)
         assert library._work_once()
@@ -378,6 +406,16 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         assert report["progress"]["published"] == 12, report["issues"]
         assert len(report["scope_candidates"]) == 2
         assert not report["complete"] and not _transfer_ready(c, task, report)
+        assert not report["issues"]
+        assert api.get("/api/tracking/badges").json()["collections_issues"] == 1
+        summary = api.get("/api/collections").json()["items"][0]
+        assert summary["readiness"]["ready"] == 12
+        assert not summary["readiness"]["done"]
+        assert not api.get(url).json()["readiness"]["done"]
+        review = next(
+            e for e in api.get("/api/activity").json()["items"] if e["label"] == "入库范围待核对"
+        )
+        assert review["attention"] and "2 个视频" in review["detail"]
         old_paths = {
             r["destination"]: Path(r["destination"]).stat().st_mtime_ns for r in report["rows"]
         }
@@ -394,6 +432,10 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         c = library.collection(cid)
         assert c["progress"]["published"] == 14, c["report"]["issues"]
         assert not c["report"].get("scope_candidates")
+        assert api.get("/api/tracking/badges").json()["collections_issues"] == 0
+        assert api.get("/api/collections").json()["items"][0]["readiness"]["done"]
+        history = api.get("/api/activity").json()["items"]
+        assert not next(e for e in history if e["id"] == review["id"])["attention"]
         assert [t["id"] for t in c["report"]["transfers"]] == [task["id"]]
         assert all(Path(path).stat().st_mtime_ns == stamp for path, stamp in old_paths.items())
         assert (

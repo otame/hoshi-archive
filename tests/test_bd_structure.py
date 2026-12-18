@@ -10,6 +10,12 @@ from backend.media.release_assets import association, extra_season
 from backend.transfers.season_pack import manifest_status
 
 
+def test_gallery_video_needs_both_labels_and_no_explicit_episode():
+    assert classify("图集/[Show][Images][1080P].mkv", 0) == "extra"
+    assert classify("图集/[Show][Images][S00E01].mkv", 0) == "video"
+    assert classify("Images/Show [01].mkv", 0) == "video"
+
+
 def order(season=1, episodes=range(1, 13)):
     return {
         "work": {"kind": "tv", "title": "魔王2099", "english_title": "Demon Lord 2099"},

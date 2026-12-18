@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from ..settings_ui import settings_path
 from . import controls
 from .client import QBittorrent, map_path, pure_path
-from .cloud_jobs import local_path, stamp, update
+from .cloud_jobs import cleanup_finished, local_path, stamp, update
 from .openlist import fail
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -265,6 +265,7 @@ def finish(root, cfg, row, job):
             if rec["before"] and backup.exists() and stamp(backup) == rec["before"]:
                 backup.unlink()
         update(root, tid, phase="ready", message="补全完成，qB 校验通过", journal="[]")
+        cleanup_finished(root, cfg, tid)
         return
     if job["phase"] == "restoring" or not journal:
         if task["state"].startswith(("stopped", "paused")) and task["progress"] < 1:

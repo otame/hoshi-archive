@@ -50,11 +50,16 @@ def discover(c, batch):
     selected_keys = {t["key"] for t in c["targets"]}
     mappings = c["decisions"].get("mappings", {})
     manifests = batch.get("pack_manifests", {}).copy()
+    # Use the same saved part boundaries as manifest validation and publication.
+    # The order alone doesn't know that this release's S2 can be S01E26–E50.
+    parts = batch.get("pack_parts", {}).copy()
     ready = defaultdict(list)
     confirmed_ova = set()
     for asset in batch.get("assets", []):
         if asset.get("link_role", "pack") == "pack" and asset.get("transfer_id"):
             ready[asset["transfer_id"], asset.get("release", "")].append(asset["relative"])
+            if asset.get("parts"):
+                parts[asset["transfer_id"]] = (asset["parts"], asset.get("pack_part"))
             if asset.get("specials_as_episodes"):
                 confirmed_ova.add(asset["transfer_id"])
     manifests.update(ready)
@@ -62,7 +67,11 @@ def discover(c, batch):
     for (tid, release), paths in manifests.items():
         if tid in confirmed_ova:
             continue
-        continued = season_continuations(paths, c, release)
+        scope = c
+        if tid in parts:
+            segments, pinned = parts[tid]
+            scope = {**c, "parts": segments, "pack_part": pinned}
+        continued = season_continuations(paths, scope, release)
         regular_present = False
         unnumbered = []
         for path in paths:
