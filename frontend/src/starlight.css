@@ -450,8 +450,7 @@ html:root:root:root .search-bar {
   opacity: 0.5;
 }
 
-/* 角标：收成一枚小印章 */
-.result-cover .library-check,
+/* 角标：收成一枚小印章，尺寸和 poster.css 的片源胶囊一致 */
 .wall-posters .archive-badge {
   height: 22px;
   padding: 0 8px;
@@ -459,10 +458,6 @@ html:root:root:root .search-bar {
   letter-spacing: 0.05em;
   border-width: 0.5px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-.result-cover .library-check-unknown {
-  width: 22px;
-  padding: 0;
 }
 .wall-posters .archive-badge {
   display: inline-flex;

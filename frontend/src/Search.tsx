@@ -10,6 +10,8 @@ import {
   sourceRibbon,
   useLoad,
 } from "./ui";
+// 封面上的入库胶囊和首页、片库的片源胶囊同一种配色。
+import "./poster.css";
 
 /** 搜索结果的已入库片源角标；未入库返回 null。 */
 function libraryBadge(work: Data): { text: string; tone: string; detail: string } | null {
@@ -213,7 +215,7 @@ export function SearchResults({ search }: { search: string }) {
                 <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
                 {badge && (
                   <span
-                    className={"library-check library-check-" + badge.tone}
+                    className={"source-pill source-pill-" + badge.tone + " library-check library-check-" + badge.tone}
                     title={badge.detail}
                     aria-hidden="true"
                   >
