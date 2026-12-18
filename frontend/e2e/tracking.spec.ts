@@ -134,6 +134,16 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
     await expect(following).toContainText(/追更中 \d+ 集/);
     await expect(page.getByRole("region", { name: "最近订阅" })).toContainText("已就绪");
 
+    // 设置里改成点订阅海报直接打开追更规则：点进去就是这部番的追更规则页。
+    expect((await request.put("/api/settings", { data: { tracking_open: "rules" } })).ok()).toBe(true);
+    await page.reload();
+    const toRules = week.locator('a[href="#/collections/' + cid + '?tab=tracking"]');
+    await expect(toRules).toBeVisible();
+    await toRules.click();
+    await expect(page.getByRole("button", { name: "追更规则", pressed: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "新番 RSS 追更规则" })).toBeVisible();
+    expect((await request.put("/api/settings", { data: { tracking_open: "collection" } })).ok()).toBe(true);
+
     await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
     const shelved = page.locator(".download-card").filter({
       has: page.locator('a[href="#/collections/' + cid + '"]'),

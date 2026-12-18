@@ -85,6 +85,7 @@ def test_registry_covers_each_writable_field_once():
         ("rss_global_exclude", "(", "tracking", "filters", "正则无效"),
         ("rss_default_category", "a\nb", "tracking", "filters", "控制字符"),
         ("rss_v2_enabled", None, "tracking", "revisions", "布尔开关"),
+        ("tracking_open", "wall", "tracking", "open", "打开方式"),
         ("proxy_mode", "invalid", "proxy", "proxy", "有效的代理"),
         ("proxy_url", "https://host/path", "proxy", "proxy", "移除路径"),
         ("release_type", "web", "release", "preferences", "片源类型"),

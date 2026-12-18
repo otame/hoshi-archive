@@ -258,6 +258,9 @@ class SettingsPatch(JsonBody):
     tracking_season_end: SkipValidation[bool | None] = Field(
         None, description="季度完结处理：下完的追番取消订阅，并从追番目录移到剧集库目录"
     )
+    tracking_open: SkipValidation[Literal["collection", "rules"] | None] = Field(
+        None, description="订阅页点海报打开哪里：collection 片单，rules 片单的追更规则"
+    )
     upgrade_web: SkipValidation[Literal["off", "any", "groups"] | None] = None
     upgrade_bd: SkipValidation[bool | None] = None
     upgrade_groups: SkipValidation[str | None] = Field(

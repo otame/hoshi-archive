@@ -52,9 +52,9 @@ export const SECTIONS: Record<
   },
   tracking: {
     name: "新番追更",
-    about: "Mikan 镜像、追番下载规则、修订集替换与季度完结处理",
+    about: "Mikan 镜像、追番下载规则、修订集替换、季度完结处理与订阅海报打开方式",
     icon: "rss",
-    panels: ["mikan", "filters", "revisions", "season_end"],
+    panels: ["mikan", "filters", "revisions", "season_end", "open"],
   },
   release: {
     name: "片源偏好与洗版",
@@ -176,6 +176,7 @@ export const FIELDS: Record<string, FieldInfo> = {
   rss_default_category: at("tracking", "filters", "qBittorrent 追番分类"),
   rss_v2_enabled: at("tracking", "revisions", "自动替换修订集"),
   tracking_season_end: at("tracking", "season_end", "季度完结处理"),
+  tracking_open: at("tracking", "open", "点订阅海报打开"),
 
   release_type: at("release", "preferences", "优先片源"),
   release_resolution: at("release", "preferences", "优先分辨率"),

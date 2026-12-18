@@ -2039,9 +2039,10 @@ function SeasonSwitch({
   );
 }
 
-export function Collection({ id }: { id: string }) {
+// opening：从地址 ?tab= 带进来的标签页，比如订阅页设成点海报直接看追更规则时是 tracking。
+export function Collection({ id, opening }: { id: string; opening?: string | null }) {
   const [tick, T] = useState(0),
-    [tab, B] = useState("targets"),
+    [chosenTab, B] = useState(opening || "targets"),
     [plan, V] = useState<Data | null>(null),
     [confirmCancel, CC] = useState(false);
   const [rel, R] = useState(""),
@@ -2096,6 +2097,8 @@ export function Collection({ id }: { id: string }) {
     rows = reportRows(c),
     disabled = c.cancelled || c.state !== "active" || action.busy;
   const hasTrackingTab = c.kind === "tracking" || Boolean(c.subscription);
+  // 订阅已经删掉时，地址里带的追更规则页没有了，退回逐集状态。
+  const tab = chosenTab === "tracking" && !hasTrackingTab ? "targets" : chosenTab;
   const canExpand = c.work.kind === "tv" && !hasTrackingTab && !c.cancelled && c.state === "active" &&
     report.transfers?.some((t) => !["retiring", "retired"].includes(t.status) && t.target_keys == null);
   const unassigned = canExpand

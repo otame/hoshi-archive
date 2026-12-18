@@ -1348,6 +1348,17 @@ export function TrackingSection({ form }: { form: Form }) {
           enabled={Boolean(form.saved.tracking_season_end)}
         />
       </Card>
+
+      <ChoiceCard
+        form={form}
+        panel="open"
+        name="tracking_open"
+        title="点订阅海报打开"
+        about="订阅页「本周追更」里点一张海报，是打开片单看逐集状态，还是直接打开这部番的追更规则。"
+      >
+        <option value="collection">片单</option>
+        <option value="rules">追更规则</option>
+      </ChoiceCard>
     </>
   );
 }

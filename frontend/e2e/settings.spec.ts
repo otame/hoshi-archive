@@ -224,6 +224,23 @@ test("新番追更：季度完结处理默认关闭，打开保存后列出各�
   }
 });
 
+test("新番追更：点订阅海报默认打开片单，可以改成直接打开追更规则", async ({ page, request }) => {
+  try {
+    await page.goto("/#/settings?section=tracking&panel=open");
+    const card = page.locator("#settings-panel-open");
+    await expect(card).toBeInViewport();
+    const choice = card.getByRole("combobox", { name: /点订阅海报打开/ });
+    await expect(choice).toHaveValue("collection");
+    await choice.selectOption("rules");
+    await dock(page).getByRole("button", { name: "保存设置" }).click();
+    await expect(page.getByText("设置已保存")).toBeVisible();
+    const saved = await (await request.get("/api/settings")).json();
+    expect(saved.tracking_open).toBe("rules");
+  } finally {
+    await request.put("/api/settings", { data: { tracking_open: "collection" } });
+  }
+});
+
 test("执行类按钮只在相关字段未保存时禁用，并写明原因", async ({ page }) => {
   await page.goto("/#/settings?section=bangumi");
   const run = page.getByRole("button", { name: "立即更新", exact: true });

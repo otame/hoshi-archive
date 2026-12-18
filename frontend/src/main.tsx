@@ -406,11 +406,11 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                 </>
               )
             ) : tab === "tracking" ? (
-              <Tracking />
+              <Tracking openRules={settings?.tracking_open === "rules"} />
             ) : tab === "collections" ? (
               id ? (
                 // key：在片单页里换季是换了一张片单，展开的面板、确认框这些都从头来。
-                <Collection key={id} id={id} />
+                <Collection key={id} id={id} opening={new URLSearchParams(search).get("tab")} />
               ) : (
                 <Collections />
               )
