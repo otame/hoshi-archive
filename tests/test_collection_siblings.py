@@ -41,7 +41,7 @@ def test_a_collection_lists_every_collection_of_its_work_in_season_order(tmp_pat
             "episodes": 6,
             "merged_into": None,
             "replaced": None,
-            "on_web": None,
+            "web_episodes": None,
         }
         assert detail["siblings"][3]["seasons"] == [0]
         # 从哪一张片单看，都是同一份。
@@ -186,20 +186,28 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         siblings = {s["id"]: s for s in client.get("/api/collections/" + bd).json()["siblings"]}
         assert siblings[web]["episodes"] == 12
         assert siblings[web]["replaced"] == 0
-        assert siblings[web]["on_web"] == []
+        assert siblings[web]["web_episodes"] == []
         assert siblings[bd]["replaced"] is None
-        assert siblings[bd]["on_web"] is None
+        assert siblings[bd]["web_episodes"] is None
 
         # BD 换了一半：第 1 集已换成 BD，第 2 集在库里还是 WEB 版，第 3 集追更时就没收到。
+        # WEB 版那几集带上自己的片源、字幕和入库位置，BD 那一页照这些显示，不算缺片。
+        web_row = {
+            "key": "S01E02", "published": True, "downloaded": True, "tier": "web",
+            "local_simplified": True, "subtitle_satisfied": True,
+            "destination": "/bangumi/S01E02.mkv", "candidates": [], "status": "published",
+        }
         rows = [
             {"key": "S01E01", "published": True, "replaced": True},
-            {"key": "S01E02", "published": True},
+            web_row,
             {"key": "S01E03", "published": False},
         ]
         with library.store.tx() as run:
             run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": rows}), web))
         siblings = {s["id"]: s for s in client.get("/api/collections/" + bd).json()["siblings"]}
-        assert (siblings[web]["replaced"], siblings[web]["on_web"]) == (1, ["S01E02"])
+        assert siblings[web]["replaced"] == 1
+        shown = [{k: v for k, v in r.items() if v is not None} for r in siblings[web]["web_episodes"]]
+        assert shown == [{k: v for k, v in web_row.items() if k not in ("candidates", "status")}]
 
         # 首页片架和片库一样，同一季只有 BD 那张。
         from backend.catalog import spotlight

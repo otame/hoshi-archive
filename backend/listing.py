@@ -239,9 +239,9 @@ def siblings(library, col):
     for item in found:
         item["merged_into"] = merged.get(item["id"])
         item["episodes"] = len(item["targets"])
-        # 并进去的追更片单：几集已经换成 BD、哪几集在库里还是 WEB 版。BD 那一页据此
-        # 在逐集状态里标出还能看的 WEB 版。
-        item["replaced"], item["on_web"] = (
+        # 并进去的追更片单：几集已经换成 BD、哪几集在库里还是 WEB 版。BD 那一页的
+        # 逐集状态里，这几集照 WEB 版本身的片源、字幕和入库情况显示，不算缺片。
+        item["replaced"], item["web_episodes"] = (
             _web_record(library, item["id"]) if item["merged_into"] else (None, None)
         )
 
@@ -259,8 +259,16 @@ def siblings(library, col):
     return [{k: v for k, v in item.items() if k not in hidden} for item in found]
 
 
+# BD 那一页显示 WEB 版那几集时用得上的字段：片源、字幕、入库位置。
+_WEB_FIELDS = (
+    "key", "tier", "revision", "release_group", "downloaded", "published", "destination",
+    "subtitle_satisfied", "subtitle_published", "local_simplified", "subtitle_assumed",
+    "subtitle_assumption", "waived",
+)
+
+
 def _web_record(library, cid):
-    """追更片单的 (换成 BD 的集数, 还是 WEB 版、在库里的集号)。"""
+    """追更片单的 (换成 BD 的集数, 还是 WEB 版、在库里的那几集)，按集号排。"""
     row = library.store.one("SELECT report FROM collections WHERE id=?", (cid,))
     try:
         report = json.loads(row["report"] or "{}") if row else {}
@@ -269,5 +277,9 @@ def _web_record(library, cid):
     rows = report.get("rows") if isinstance(report, dict) else None
     rows = [r for r in rows or () if isinstance(r, dict)]
     replaced = sum(1 for r in rows if r.get("replaced"))
-    on_web = sorted(r["key"] for r in rows if r.get("published") and not r.get("replaced"))
-    return replaced, on_web
+    on_web = [
+        {k: r[k] for k in _WEB_FIELDS if r.get(k) is not None}
+        for r in rows
+        if r.get("published") and not r.get("replaced") and r.get("key")
+    ]
+    return replaced, sorted(on_web, key=lambda r: r["key"])

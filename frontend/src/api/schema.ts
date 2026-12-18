@@ -2163,11 +2163,6 @@ export interface components {
              */
             merged_into?: string | null;
             /**
-             * On Web
-             * @description 并进去的追更片单里，在库里还是 WEB 版的集号（BD 还没换到）；没并进去时为空
-             */
-            on_web?: string[] | null;
-            /**
              * Order
              * @description 集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）
              */
@@ -2182,6 +2177,11 @@ export interface components {
              * @description 收的是哪几季，0 是特别篇；电影为空
              */
             seasons: number[];
+            /**
+             * Web Episodes
+             * @description 并进去的追更片单里，在库里还是 WEB 版的几集（BD 还没换到），只带片源、字幕和入库位置；没并进去时为空
+             */
+            web_episodes?: components["schemas"]["ReportRow"][] | null;
         } & {
             [key: string]: unknown;
         };

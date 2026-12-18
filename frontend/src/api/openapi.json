@@ -1531,21 +1531,6 @@
             "description": "追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，订阅也停了（暂停不算停）。界面把两张当成一页，不再单列这一张",
             "title": "Merged Into"
           },
-          "on_web": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "并进去的追更片单里，在库里还是 WEB 版的集号（BD 还没换到）；没并进去时为空",
-            "title": "On Web"
-          },
           "order": {
             "description": "集序：aired、dvd 或 \"group:<剧集组 ID>\"（季号是这个剧集组的）",
             "title": "Order",
@@ -1570,6 +1555,21 @@
             },
             "title": "Seasons",
             "type": "array"
+          },
+          "web_episodes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReportRow"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "并进去的追更片单里，在库里还是 WEB 版的几集（BD 还没换到），只带片源、字幕和入库位置；没并进去时为空",
+            "title": "Web Episodes"
           }
         },
         "required": [
