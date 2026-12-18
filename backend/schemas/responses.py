@@ -474,6 +474,12 @@ class CollectionSummary(_CollectionBase):
     awaiting_preview: bool = Field(
         description="开了「入库前预览」，有整理好、等你核对后才放进媒体库的集"
     )
+    merged_into: str | None = Field(
+        None,
+        description="追更片单已经并进的收藏片单（见 CollectionSibling.merged_into）。"
+        "只在同一批返回的片单之间找：片库页给全部片单；订阅页只给它提到的几张，"
+        "那张收藏片单不在其中时为空",
+    )
 
 
 class CollectionList(Shape):
@@ -601,6 +607,19 @@ class CollectionSibling(Shape):
     seasons: list[int] = Field(description="收的是哪几季，0 是特别篇；电影为空")
     first_episode: int | None = Field(None, description="只收一季时，这一季里最早的一集")
     last_episode: int | None = Field(None, description="只收一季时，这一季里最晚的一集")
+    episodes: int = Field(description="收几集")
+    merged_into: str | None = Field(
+        None,
+        description="追更片单已经并进的收藏片单：那张按同一种集序把这里的每一集都列为目标集，"
+        "订阅也停了（暂停不算停）。界面把两张当成一页，不再单列这一张",
+    )
+    replaced: int | None = Field(
+        None, description="并进去的追更片单里，已经换成 BD 的有几集；没并进去时为空"
+    )
+    on_web: list[str] | None = Field(
+        None,
+        description="并进去的追更片单里，在库里还是 WEB 版的集号（BD 还没换到）；没并进去时为空",
+    )
 
 
 class CollectionDetail(_CollectionBase):

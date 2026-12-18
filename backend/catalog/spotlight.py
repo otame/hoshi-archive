@@ -11,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import readiness
+from .. import listing, readiness
 from . import artwork, discovery, fixtures, metadata
 from .common import CatalogError, db_at, namespace
 
@@ -202,8 +202,13 @@ def _collection_item(collection, art):
 def _collections(library):
     if library is None:
         return []
+    found = readiness.collections(library)
+    # 并进 BD 收藏片单的追更片单只是记录，和片库一样不单列：片架上同一季只出现 BD 那张。
+    merged = listing.merged_in(library, found)
     out = []
-    for collection in readiness.collections(library):
+    for collection in found:
+        if collection["id"] in merged:
+            continue
         work = collection.get("work") or {}
         if work.get("provider") in ("tmdb", "tvdb") and work.get("kind") in ("tv", "movie"):
             if str(work.get("source_id") or "").isdigit():
