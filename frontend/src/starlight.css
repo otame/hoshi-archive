@@ -409,61 +409,6 @@ html:root:root:root .search-bar {
   letter-spacing: 0.01em;
 }
 
-.wall-posters .posterart {
-  border-radius: 10px;
-  background: var(--raised);
-  box-shadow:
-    0 1px 2px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
-    0 10px 24px -12px light-dark(rgba(24, 54, 82, 0.3), rgba(0, 0, 0, 0.6));
-}
-/* 印刷品的边：一道极细的内描边，让浅色封面不融进纸里，深色封面不融进夜里 */
-.wall-posters .posterart::after {
-  display: block;
-  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.16), rgba(255, 255, 255, 0.14));
-}
-.poster:hover .posterart,
-.poster:focus-visible .posterart {
-  box-shadow:
-    0 2px 4px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
-    0 28px 48px -14px light-dark(rgba(24, 54, 82, 0.42), rgba(0, 0, 0, 0.75));
-}
-.poster:hover .posterart::after,
-.poster:focus-visible .posterart::after {
-  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.2), rgba(255, 255, 255, 0.24));
-}
-.wall-posters .poster h3 {
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.wall-posters .postertext {
-  padding-top: 10px;
-}
-.posterfacts {
-  font-size: 12.5px;
-  letter-spacing: 0.01em;
-}
-/* 评分的星是全页唯一的金色 */
-.posterfacts .rating strong:not(.none)::first-letter {
-  color: var(--star);
-}
-.posterfacts .rating::before {
-  opacity: 0.5;
-}
-
-/* 角标：收成一枚小印章，尺寸和 poster.css 的片源胶囊一致 */
-.wall-posters .archive-badge {
-  height: 22px;
-  padding: 0 8px;
-  font-size: 11px;
-  letter-spacing: 0.05em;
-  border-width: 0.5px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-.wall-posters .archive-badge {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-}
 
 /* 分页胶囊与浮层共用一种材质 */
 html:root:root:root .wall-pagination {
@@ -716,13 +661,6 @@ button.work-result-card:active:not(:disabled) {
   :root select,
   :root textarea {
     font-size: 16px;
-  }
-}
-@media (max-width: 500px) {
-  /* 手机上两列海报，一屏能看到四张而不是一张 */
-  .wall-view .wall-posters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 22px 14px;
   }
 }
 

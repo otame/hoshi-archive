@@ -154,17 +154,6 @@ html:root:root[data-theme="dark"] {
 }
 } /* @layer base */
 @layer quiet {
-/* 海报：更大，干净，没有角标 */
-.wall-view .wall-posters { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 40px 28px; }
-.wall-posters .posterart { border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.12), 0 0 0 .5px rgba(0,0,0,.06); }
-.wall-posters .posterart::before, .wall-posters .posterart::after, .wall-posters .format { display: none; }
-.poster:hover .posterart, .poster:focus-visible .posterart { transform: scale(1.03); box-shadow: 0 18px 40px rgba(0,0,0,.22); }
-.poster:hover .posterart img { transform: none; }
-.wall-posters .poster h3 { font-size: 14px; font-weight: 500; margin-top: 10px; }
-.poster:hover h3 { color: var(--ink); }
-.posterfacts { font-size: 13px; color: var(--muted); margin-top: 2px; }
-.posterfacts .rating span { display: none; }
-.posterfacts .rating strong { color: var(--muted); font-weight: 400; }
 .wall-view .footnote { opacity: .7; }
 /* 首页海报墙：收紧纵向节奏；满页与未满页均将分页胶囊稳定留在视口/满页底部原位，连翻不跳动 */
 @media (min-width: 761px) {
@@ -178,10 +167,6 @@ html:root:root[data-theme="dark"] {
   }
   .wall-view:has(.wall-pagination) .wall-posters { margin-bottom: 20px; }
 }
-.wall-posters { transition: opacity 0.16s ease; }
-.wall-posters.is-paging { opacity: 0.65; transition-delay: 120ms; }
-.poster-skeleton > i { height: 13px; margin-top: 11px; }
-.poster-skeleton > i:last-child { height: 12px; margin: 7px 0 6px; }
 .wall-pagination {
   opacity: 1;
   width: fit-content;
@@ -232,12 +217,6 @@ html:root:root[data-theme="dark"] .wall-pagination {
 }
 .wall-pagination form button[type="submit"]:hover:not(:disabled) { background: rgba(120, 120, 128, 0.28); }
 .wall-pagination > span { padding: 0 4px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.wall-posters .postertext { padding-top: 9px; }
-.wall-posters .poster h3 { height: auto; margin: 0 0 1px; line-height: 1.35; }
-.posterfacts { justify-content: flex-start; gap: 0; }
-.posterfacts .rating { order: 2; }
-.posterfacts .rating::before { content: "·"; margin: 0 6px; }
-.posterfacts .meta { order: 1; }
 
 } /* @layer quiet */
 /* 细化默认值，放 base 层 */
@@ -264,12 +243,6 @@ html:root:root { --side-w: 216px; --topbar-h: 56px; }
 .wall-stepper .icon-btn { width: 32px; height: 32px; min-height: 32px; border-radius: 8px; }
 .wall-stepper p { font-size: 28px; line-height: 1.15; letter-spacing: -.015em; padding: 0 4px; }
 .wall-stepper .textbtn { font-size: 13px; margin-left: 12px; }
-.wall-view .wall-posters { grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 22px 24px; }
-.wall-posters .posterart { border-radius: 8px; }
-.wall-posters .poster h3 { font-size: 13.5px; font-weight: 500; letter-spacing: .005em; }
-.posterfacts { font-size: 12.5px; }
-.posterfacts .rating { gap: 3px; }
-.posterfacts .rating::before { margin: 0 6px 0 5px; }
 
 } /* @layer quiet */
 /* 细化默认值，放 base 层 */
@@ -280,18 +253,6 @@ html:root:root { --side-w: 216px; --topbar-h: 56px; }
 @layer quiet {
 /* ===== 动效 ===== */
 :root { --spring: cubic-bezier(.32,.72,0,1); --ease-out: cubic-bezier(.22,1,.36,1); }
-/* 海报入场：逐张浮起 */
-@keyframes poster-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
-.wall-posters .poster { animation: poster-in .48s var(--spring) both; }
-.wall-posters .poster:nth-child(1){animation-delay:0ms}.wall-posters .poster:nth-child(2){animation-delay:40ms}
-.wall-posters .poster:nth-child(3){animation-delay:80ms}.wall-posters .poster:nth-child(4){animation-delay:120ms}
-.wall-posters .poster:nth-child(5){animation-delay:160ms}.wall-posters .poster:nth-child(6){animation-delay:200ms}
-.wall-posters .poster:nth-child(7){animation-delay:240ms}.wall-posters .poster:nth-child(8){animation-delay:280ms}
-.wall-posters .poster:nth-child(n+9){animation-delay:320ms}
-/* 悬停：弹性浮起，按下回弹 */
-.wall-posters .posterart { transition: transform .5s var(--spring), box-shadow .5s var(--spring); will-change: transform; }
-.poster:hover .posterart, .poster:focus-visible .posterart { transform: translateY(-6px) scale(1.035); box-shadow: 0 22px 44px -8px rgba(0,0,0,.32), 0 0 0 .5px rgba(0,0,0,.06); }
-.poster:active .posterart { transform: translateY(-2px) scale(.985); transition-duration: .15s; }
 /* 侧栏：选中底色淡入，图标轻推 */
 .sidebar nav a { transition: background-color .25s var(--ease-out), color .2s; }
 .sidebar nav a svg { transition: transform .35s var(--spring); }
@@ -326,7 +287,6 @@ html[data-step="prev"]::view-transition-new(wall-title) { animation-name: title-
 } /* @layer quiet */
 /* 细化默认值，放 base 层 */
 @layer base {
-.poster h3 { transition: color .2s; }
 .wall-filter-toggle:active, .wall-stepper .icon-btn:active { transform: scale(.94); }
 } /* @layer base */
 /* 全局重置放在 reduced-motion 层，说明见 style.css 末尾 */
@@ -478,7 +438,6 @@ body { background: var(--bg); }
 .wall-filter-toggle i { background: var(--sel-bg); color: var(--sel-ink); }
 .wall-stepper .textbtn { color: var(--muted); }
 .wall-filters { background: var(--surface-strong); }
-.poster:hover .posterart, .poster:focus-visible .posterart { box-shadow: 0 24px 48px -10px rgba(0,0,0,.45), 0 0 0 .5px rgba(255,255,255,.08); }
 @media (min-width: 761px) {
   .sidebar { backdrop-filter: none; -webkit-backdrop-filter: none; padding: 0 42px; }
   .topbar { padding: 0 48px; }
@@ -759,8 +718,6 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 @media (min-width: 761px) {
   .wall-filters.is-open { right: var(--page-edge); }
 }
-/* 片名单行省略：同一行海报的日期和评分始终对齐，完整片名在悬停提示里 */
-.wall-posters .poster h3 { -webkit-line-clamp: 1; line-clamp: 1; height: 1.35em; overflow-wrap: normal; word-break: break-all; }
 /* 搜索结果：类型和数据来源两组分段靠左，年份靠右 */
 .results-refine { border-bottom: 0; justify-content: flex-start; }
 .results-refine .segments { padding: 3px; }
