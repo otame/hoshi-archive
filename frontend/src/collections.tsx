@@ -41,7 +41,7 @@ import type {
   SourceCleanupRun,
   UpgradeToggle,
 } from "./api/types";
-import "./poster-badges.css";
+import { PosterBar, PosterFlag, PosterTileBody } from "./poster";
 import "./collections.css";
 
 const stages = [
@@ -958,30 +958,26 @@ const PosterCard = React.memo(function PosterCard({
   const watch = watchOf(members);
   const facts = [work.year, scaleOf(members)].filter(Boolean).join(" · ");
   const body = (
-    <>
-      <span className="lib-art">
-        <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
-        {tier && tierMarks[tier] && (
-          <span className={"source-pill source-pill-" + tier + " lib-tier"}>{tierMarks[tier]}</span>
-        )}
-        {flag && (
-          <span className={"lib-flag is-" + (settled ? "warn" : statusTone(c))}>
-            <span>{flag}</span>
-            {percent !== null && <b>{percent}%</b>}
-          </span>
-        )}
-        {percent !== null && (
-          <span className="lib-bar" aria-hidden="true">
-            <i style={{ width: percent + "%" }} />
-          </span>
-        )}
-        {watch?.chip && <span className="watch-chip lib-watch">{watch.chip}</span>}
-      </span>
-      <strong className="lib-name">
-        <span className="lib-title">{work.title}</span>
-      </strong>
-      <small className="lib-facts">{facts}</small>
-    </>
+    <PosterTileBody
+      poster={work.poster}
+      fallback={work.poster_fallback}
+      overlay={
+        <>
+          {tier && tierMarks[tier] && (
+            <span className={"source-pill source-pill-" + tier + " lib-tier"}>{tierMarks[tier]}</span>
+          )}
+          {flag && (
+            <PosterFlag tone={settled ? "warn" : statusTone(c)} percent={percent}>
+              {flag}
+            </PosterFlag>
+          )}
+          {percent !== null && <PosterBar percent={percent} />}
+          {watch?.chip && <span className="watch-chip lib-watch">{watch.chip}</span>}
+        </>
+      }
+      title={work.title}
+      sub={facts}
+    />
   );
   const state = settled ? settledLabel(c) : [season, status].filter(Boolean).join(" ");
   const title = work.title + " · " + state;
@@ -1002,7 +998,7 @@ const PosterCard = React.memo(function PosterCard({
       .map((m) => m.id);
     return (
       <label
-        className={"lib-card selecting" + (able ? "" : " unavailable")}
+        className={"poster-tile lib-card selecting" + (able ? "" : " unavailable")}
         title={able ? title : blocked}
       >
         <input
@@ -1018,7 +1014,7 @@ const PosterCard = React.memo(function PosterCard({
   }
   return (
     <a
-      className="lib-card"
+      className="poster-tile lib-card"
       href={"#/collections/" + c.id}
       title={title}
       aria-label={spoken}

@@ -14,6 +14,7 @@ import {
 } from "./ui";
 import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
+import { PosterFlag, PosterScore, PosterTileBody } from "./poster";
 import type {
   CollectionSummary,
   TrackingCard,
@@ -56,7 +57,7 @@ function ScheduleCard({
   const total = ready ? ready.total : item.total;
   const count = total > 1 ? ` ${done}/${total}` : "";
   const counts: Record<string, number> = r?.stages || {};
-  const flag = item.last_error
+  const flag: { text: string; tone: Tone } | null = item.last_error
     ? { text: "拉取出错", tone: "warn" }
     : settled
       ? null
@@ -83,32 +84,19 @@ function ScheduleCard({
     .join("\n");
   return (
     <a
-      className="tracking-card"
+      className="poster-tile tracking-card"
       // 订阅页点海报是来调这部番怎么追的：直接打开片单的追更规则页。
       href={"#/collections/" + item.collection_id + "?tab=tracking"}
       title={hint}
     >
-      <span className="tracking-art">
-        <Cover src={item.poster} fallback={item.poster_fallback} alt="" />
-        {flag && (
-          <span className={"tracking-flag is-" + flag.tone}>
-            <span>{flag.text}</span>
-          </span>
-        )}
-      </span>
-      <strong className="tracking-name">
-        <span className="tracking-title">{title}</span>
-        {settled && <ReadyBadge plex={plex} label={progress} />}
-      </strong>
-      <small className="tracking-score">
-        {item.score ? (
-          <>
-            <b aria-hidden="true">★</b> {item.score.toFixed(1)}
-          </>
-        ) : (
-          "暂无评分"
-        )}
-      </small>
+      <PosterTileBody
+        poster={item.poster}
+        fallback={item.poster_fallback}
+        overlay={flag && <PosterFlag tone={flag.tone}>{flag.text}</PosterFlag>}
+        title={title}
+        mark={settled && <ReadyBadge plex={plex} label={progress} />}
+        sub={<PosterScore score={item.score} />}
+      />
       {(item.subgroup || backups.length > 0) && (
         <span className="tracking-groups">
           {item.subgroup && <span className="tracking-group">{item.subgroup}</span>}

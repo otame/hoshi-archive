@@ -3,6 +3,8 @@ import { api, Icon } from "./ui";
 import { useLogoTone } from "./logoTone";
 import { warmCollection } from "./artwork";
 import { ReadyBadge, watchText } from "./readiness";
+import { PosterFlag, PosterScore, PosterTileBody } from "./poster";
+import { SpotPicture, useBroken, useFadeIn } from "./spotArt";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
 import "./spotlight.css";
 
@@ -131,15 +133,6 @@ function useStillMotion() {
   return still;
 }
 
-// 加载失败的图片记下来，退回到下一种画法（横幅 → 海报 → 纯色；Logo → 文字）。
-function useBroken() {
-  const [broken, setBroken] = useState<string[]>([]);
-  return {
-    ok: (url?: string | null): url is string => Boolean(url) && !broken.includes(url!),
-    fail: (url: string) => setBroken((list) => (list.includes(url) ? list : [...list, url])),
-  };
-}
-
 function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
   const count = items.length;
   // 记住正在看的是哪一部而不是第几张：新结果到达、顺序变了，画面也不跳到别的作品。
@@ -160,12 +153,7 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
   const near = useRef(new Set<string>());
   near.current.add(item.key);
   if (count > 1) near.current.add(items[(current + 1) % count].key);
-  const [, repaint] = useState(0);
-  const mark = (url: string) => {
-    if (painted.has(url)) return;
-    painted.add(url);
-    repaint((n) => n + 1);
-  };
+  const fade = useFadeIn(painted, images.fail);
 
   useEffect(() => {
     if (!running) return;
@@ -230,36 +218,22 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           const active = position === current;
           const wide = images.ok(slide.backdrop) ? slide.backdrop : null;
           const poster = [slide.poster, slide.poster_fallback].find((url) => images.ok(url));
-          // 图片加载后再从当前主题的底色中淡入。
-          const fade = (url: string, name: string) => ({
-            className: name + (painted.has(url) ? " is-loaded" : ""),
-            alt: "",
-            decoding: "async" as const,
-            ref: (image: HTMLImageElement | null) => {
-              if (image?.complete && image.naturalWidth) mark(url);
-            },
-            onLoad: () => mark(url),
-          });
           return (
             <div key={slide.key} className={"spot-slide" + (active ? " is-active" : "")}>
-              {!near.current.has(slide.key) ? null : wide ? (
-                <img
-                  {...fade(wide, "spot-wide")}
-                  src={wide}
-                  srcSet={
-                    active && slide.backdrop_full && slide.backdrop_full !== wide
-                      ? `${wide} 1280w, ${slide.backdrop_full} 2560w`
-                      : undefined
-                  }
-                  sizes="100vw"
-                  onError={() => images.fail(wide)}
+              {near.current.has(slide.key) && (
+                <SpotPicture
+                  fade={fade}
+                  wide={wide}
+                  wideProps={{
+                    srcSet:
+                      active && slide.backdrop_full && slide.backdrop_full !== wide
+                        ? `${wide} 1280w, ${slide.backdrop_full} 2560w`
+                        : undefined,
+                    sizes: "100vw",
+                  }}
+                  still={poster}
                 />
-              ) : poster ? (
-                <>
-                  <img {...fade(poster, "spot-haze")} src={poster} onError={() => images.fail(poster)} />
-                  <img {...fade(poster, "spot-poster")} src={poster} />
-                </>
-              ) : null}
+              )}
             </div>
           );
         })}
@@ -361,23 +335,19 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
 
 function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf["style"]; rank: number; today?: number | null }) {
   const images = useBroken();
-  const poster = [item.poster, item.poster_fallback].find((url) => images.ok(url));
   const logo = images.ok(item.logo) ? item.logo : null;
   const tone = useLogoTone(style === "lockup" ? logo : null);
   const place = standing(item);
   const link = cardLink(item);
   // 就绪的作品在片名后面跟一个就绪标记，鼠标停上去能看到集数和看到哪了。
-  const name = (
-    <span className="shelf-name">
-      <span className="shelf-title">{item.title}</span>
-      {place.tone === "ready" && <ReadyBadge plex={place.plex} label={place.text} />}
-    </span>
-  );
+  const mark = place.tone === "ready" && <ReadyBadge plex={place.plex} label={place.text} />;
   if (style === "lockup") {
+    const poster = [item.poster, item.poster_fallback].find((url) => images.ok(url));
     const wide = images.ok(item.backdrop) ? item.backdrop : null;
+    // 横版卡只换了画面，片名、副信息和悬停效果与竖版海报卡同一套。
     return (
-      <a className="shelf-card is-lockup" {...link} title={item.title}>
-        <span className="lockup-art">
+      <a className="poster-tile shelf-card is-lockup" {...link} title={item.title}>
+        <span className="poster-tile-art lockup-art">
           {wide ? (
             <img className="lockup-wide" src={wide} alt="" loading="lazy" onError={() => images.fail(wide)} />
           ) : poster ? (
@@ -392,45 +362,38 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
             <span className="lockup-title">{item.title}</span>
           )}
         </span>
-        {name}
-        <span className={"shelf-sub shelf-standing is-" + place.tone}>
+        <strong className="poster-tile-name">
+          <span className="poster-tile-title">{item.title}</span>
+          {mark}
+        </strong>
+        <small className={"poster-tile-sub shelf-standing is-" + place.tone}>
           {place.tone === "ready" ? place.rest || facts(item, today).join(" · ") : place.text}
-        </span>
+        </small>
       </a>
     );
   }
   return (
-    <a className={"shelf-card is-" + style} {...link} title={item.title}>
+    <a className={"poster-tile shelf-card is-" + style} {...link} title={item.title}>
       {style === "ranked" && (
         <span className={"shelf-rank" + (rank >= 10 ? " is-double" : "")} aria-hidden="true">
           {rank}
         </span>
       )}
-      <span className="shelf-art">
-        {poster ? (
-          <img src={poster} alt="" loading="lazy" onError={() => images.fail(poster)} />
-        ) : (
-          <span className="shelf-blank">暂无封面</span>
-        )}
-        {place.tone === "progress" && (
-          <span className="shelf-flag is-progress">
-            <span>{place.text}</span>
-          </span>
-        )}
-      </span>
-      {name}
-      <span className="shelf-sub">
-        {item.score ? (
+      <PosterTileBody
+        poster={item.poster}
+        fallback={item.poster_fallback}
+        overlay={place.tone === "progress" && <PosterFlag tone="info">{place.text}</PosterFlag>}
+        title={item.title}
+        mark={mark}
+        sub={
           <>
-            <b aria-hidden="true">★</b> {item.score.toFixed(1)}
+            <PosterScore score={item.score} />
+            {item.weekday && style !== "poster"
+              ? " · " + (item.weekday === today ? "今天" : weekdays[item.weekday])
+              : ""}
           </>
-        ) : (
-          "暂无评分"
-        )}
-        {item.weekday && style !== "poster"
-          ? " · " + (item.weekday === today ? "今天" : weekdays[item.weekday])
-          : ""}
-      </span>
+        }
+      />
     </a>
   );
 }
@@ -629,15 +592,15 @@ function Waiting() {
             <div className="shelf-frame">
               <div className="shelf-row">
                 {Array.from({ length: style === "lockup" ? 5 : 9 }, (_, i) => (
-                  <span key={i} className={"shelf-card is-" + style}>
+                  <span key={i} className={"poster-tile shelf-card is-" + style}>
                     {style === "ranked" && <span className="shelf-rank">{i + 1}</span>}
-                    <span className={style === "lockup" ? "lockup-art" : "shelf-art"} />
-                    <span className="shelf-name">
+                    <span className={"poster-tile-art " + (style === "lockup" ? "lockup-art" : "is-portrait")} />
+                    <strong className="poster-tile-name">
                       <i />
-                    </span>
-                    <span className="shelf-sub">
+                    </strong>
+                    <small className="poster-tile-sub">
                       <i />
-                    </span>
+                    </small>
                   </span>
                 ))}
               </div>

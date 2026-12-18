@@ -389,16 +389,16 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     const cards = page.locator(".shelf-card", { has: page.locator(".ready-badge") });
     await expect(cards.first()).toBeVisible();
     for (const card of await cards.all()) {
-      await expect(card.locator(".shelf-flag")).toHaveCount(0);
+      await expect(card.locator(".poster-flag")).toHaveCount(0);
       // 金色圆标、深色箭头：用的是 Plex 自己的颜色。
       expect(
         await card.locator(".ready-badge.is-plex .ready-badge-disc").evaluate((e) => getComputedStyle(e).fill),
       ).toBe("rgb(229, 160, 13)");
-      await expect(card.locator(".shelf-name").getByRole("img")).toHaveAccessibleName(
+      await expect(card.locator(".poster-tile-name").getByRole("img")).toHaveAccessibleName(
         "Plex 就绪 12/12 · 已看完",
       );
       const badge = (await card.locator(".ready-badge").boundingBox())!;
-      const title = (await card.locator(".shelf-title").boundingBox())!;
+      const title = (await card.locator(".poster-tile-title").boundingBox())!;
       const whole = (await card.boundingBox())!;
       // 片名放不下时省略的是片名，标记仍在卡片里面。
       expect(badge.x).toBeGreaterThanOrEqual(title.x + title.width);
@@ -436,7 +436,7 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     expect(plain).toMatch(/^#\/subjects\//);
 
     // 进度：海报底部一层渐暗，白字前一个蓝色小圆点，和片库海报墙上一个样子。
-    const flag = card.locator(".shelf-flag");
+    const flag = card.locator(".poster-flag");
     await expect(flag).toHaveText("追更中 3/12");
     const look = await flag.evaluate((e) => ({
       shade: getComputedStyle(e).backgroundImage,

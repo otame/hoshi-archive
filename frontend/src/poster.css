@@ -1,0 +1,214 @@
+@layer pages {
+
+/* ---- 竖版海报卡：片库、订阅、首页片架共用（组件 PosterTileBody） ----
+   2:3 海报 + 一行片名（后面可跟就绪标记，放不下时省略的是片名）+ 一行副信息。
+   外层的宽度、排布由各页自己定；这里只管卡片本身的样子。
+   .poster-tile-art 是画面的外框（圆角、阴影、悬停上浮），首页片架的横版卡也用它；
+   加上 is-portrait 才是 2:3 的海报，里面的图铺满。 */
+.poster-tile {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
+  text-decoration: none;
+}
+.poster-tile:focus-visible {
+  outline: none;
+}
+.poster-tile-art {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  margin-bottom: 8px;
+  background: var(--raised);
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
+  transition:
+    transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.35s;
+}
+/* 一道极细的内描边，浅色封面不融进背景。 */
+.poster-tile-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
+  pointer-events: none;
+}
+.poster-tile-art.is-portrait {
+  aspect-ratio: 2 / 3;
+}
+.poster-tile-art.is-portrait > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.poster-tile:hover .poster-tile-art,
+.poster-tile:focus-visible .poster-tile-art {
+  box-shadow: var(--shadow-lift);
+  transform: translateY(-4px) scale(1.015);
+}
+/* 焦点框画在图里面：片架两端贴着留白边界，画在外面会被裁掉一半。 */
+.poster-tile:focus-visible .poster-tile-art {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.poster-tile-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.poster-tile-title {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-tile-sub {
+  overflow: hidden;
+  min-height: 1.4em;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-tile-sub b {
+  color: var(--star);
+  font-weight: 400;
+}
+@media (prefers-reduced-motion: reduce) {
+  .poster-tile:hover .poster-tile-art,
+  .poster-tile:focus-visible .poster-tile-art {
+    transform: none;
+  }
+}
+
+/* ---- 海报底部的状态条：片库、订阅、首页片架共用 ----
+   还没就绪的作品：海报底部一层渐暗，白字前一个小圆点说明卡在哪一步，颜色跟着 is-<tone>。
+   正在下载的右边再写百分比（<b>），底边画一条进度（.poster-bar）。 */
+.poster-flag {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 10px 10px;
+  font: 600 11.5px/1.3 var(--font-num);
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.95);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(
+    to top,
+    rgba(6, 10, 18, 0.84) 0%,
+    rgba(6, 10, 18, 0.46) 55%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+.poster-flag::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.7);
+}
+.poster-flag.is-info::before {
+  background: #8db8ff;
+}
+.poster-flag.is-warn::before,
+.poster-flag.is-error::before {
+  background: #f2a64e;
+}
+.poster-flag.is-ok::before {
+  background: #6fe3a8;
+}
+.poster-flag > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.poster-flag > b {
+  flex: none;
+  margin-left: auto;
+  font-weight: 600;
+}
+.poster-bar {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.24);
+}
+.poster-bar i {
+  display: block;
+  height: 100%;
+  background: #8db8ff;
+}
+
+/* ---- 海报上的角标，首页和片库共用：右上角的片源胶囊，右下角的观看进度 ----
+   片源胶囊：BD / WEB / BD/WEB。
+   只说片源，不再带对勾；位置由各页自己摆。BD 深邃钴蓝，WEB 清透青碧，混合用蓝琥珀双色。 */
+.source-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  font: 700 11px/1 var(--font-num);
+  letter-spacing: 0.05em;
+  color: #eafff6;
+  background: linear-gradient(135deg, rgba(10, 44, 36, 0.78) 0%, rgba(16, 62, 50, 0.72) 100%);
+  backdrop-filter: blur(14px) saturate(1.8);
+  -webkit-backdrop-filter: blur(14px) saturate(1.8);
+  border: 0.5px solid rgba(114, 245, 200, 0.48);
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-pill-bd {
+  color: #eef5ff;
+  background: linear-gradient(135deg, rgba(22, 56, 168, 0.9) 0%, rgba(37, 99, 235, 0.86) 100%);
+  border-color: rgba(147, 197, 253, 0.64);
+}
+.source-pill-web {
+  color: #ffffff;
+  background: linear-gradient(135deg, rgba(6, 95, 91, 0.94) 0%, rgba(10, 106, 100, 0.94) 100%);
+  border-color: rgba(94, 234, 212, 0.62);
+}
+.source-pill-mixed {
+  color: #fffbeb;
+  background: linear-gradient(135deg, rgba(29, 78, 216, 0.94) 0%, rgba(154, 62, 10, 0.94) 100%);
+  border-color: rgba(251, 191, 36, 0.62);
+}
+
+.watch-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  font: 600 11px/1 var(--font-num);
+  color: #f4f9ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(18, 28, 48, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 7px;
+  backdrop-filter: blur(10px) saturate(1.6);
+  -webkit-backdrop-filter: blur(10px) saturate(1.6);
+}
+
+} /* @layer pages */

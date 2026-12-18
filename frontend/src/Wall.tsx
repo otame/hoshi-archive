@@ -19,7 +19,7 @@ import {
   yearNow,
 } from "./ui";
 import type { WallCard, WallPage } from "./api/types";
-import "./poster-badges.css";
+import "./poster.css";
 import "./wall.css";
 import { flushSync } from "react-dom";
 import { pollTimeout } from "./polling";
@@ -961,9 +961,6 @@ export function Wall() {
                       fallback={subject.poster_fallback}
                       alt={subject.title}
                     />
-                    <span className="format">
-                      {types[subject.type ?? ""] || subject.type}
-                    </span>
                     {subject.bangumi && (
                       <span
                         className={"bgm-mark bgm-" + subject.bangumi}
@@ -1046,11 +1043,6 @@ export function Wall() {
                             ? "暂无评分"
                             : "★ " + Number(subject.score).toFixed(1)}
                         </strong>
-                        {(subject.votes ?? 0) > 0 && (
-                          <span title="Bangumi 评分人数">
-                            {Number(subject.votes).toLocaleString()} 人
-                          </span>
-                        )}
                       </div>
                       <div
                         className="meta"

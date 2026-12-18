@@ -172,6 +172,6 @@ test("片单页右上角点 115 加速，进度显示在下载进度区和片库
 
   await page.goto("/#/collections");
   const poster = page.locator(`a.lib-card[href="#/collections/${collection.id}"]`);
-  await expect(poster.locator(".lib-flag")).toContainText("115 回传");
-  await expect(poster.locator(".lib-flag b")).toHaveText("25%");
+  await expect(poster.locator(".poster-flag")).toContainText("115 回传");
+  await expect(poster.locator(".poster-flag b")).toHaveText("25%");
 });

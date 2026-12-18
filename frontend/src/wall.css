@@ -132,11 +132,18 @@
 .wall-catalog {
   min-width: 0;
 }
+/* 海报墙的卡片：样式全在这里。quiet / starlight 两层以前对它层层覆盖，现在只留最终生效的值。 */
 .wall-view .wall-posters {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(146px, 100%), 1fr));
-  gap: 26px 18px;
+  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  gap: 22px 24px;
   align-items: stretch;
+  transition: opacity 0.16s ease;
+}
+/* 翻页时旧的一页先淡一点，新结果到了再亮回来。 */
+.wall-posters.is-paging {
+  opacity: 0.65;
+  transition-delay: 120ms;
 }
 .wall-posters button.poster {
   display: flex;
@@ -165,6 +172,29 @@
 .wall-posters button.poster:focus-visible {
   outline-offset: 4px;
 }
+/* 入场：逐张浮起 */
+@keyframes poster-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.wall-posters .poster {
+  animation: poster-in 0.48s var(--spring) both;
+}
+.wall-posters .poster:nth-child(1) { animation-delay: 0ms; }
+.wall-posters .poster:nth-child(2) { animation-delay: 40ms; }
+.wall-posters .poster:nth-child(3) { animation-delay: 80ms; }
+.wall-posters .poster:nth-child(4) { animation-delay: 120ms; }
+.wall-posters .poster:nth-child(5) { animation-delay: 160ms; }
+.wall-posters .poster:nth-child(6) { animation-delay: 200ms; }
+.wall-posters .poster:nth-child(7) { animation-delay: 240ms; }
+.wall-posters .poster:nth-child(8) { animation-delay: 280ms; }
+.wall-posters .poster:nth-child(n + 9) { animation-delay: 320ms; }
 .wall-posters .posterart {
   position: relative;
   flex: none;
@@ -172,15 +202,16 @@
   aspect-ratio: 2/3;
   overflow: hidden;
   background: var(--raised);
-  border-radius: var(--r);
+  border-radius: 10px;
   box-shadow:
-    0 6px 18px rgba(18, 42, 92, 0.16),
-    0 1px 3px rgba(18, 42, 92, 0.12);
+    0 1px 2px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
+    0 10px 24px -12px light-dark(rgba(24, 54, 82, 0.3), rgba(0, 0, 0, 0.6));
   transition:
-    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    transform 0.5s var(--spring),
+    box-shadow 0.5s var(--spring);
+  will-change: transform;
 }
-/* 玻璃内描边高光 */
+/* 印刷品的边：一道极细的内描边，让浅色封面不融进纸里，深色封面不融进夜里 */
 .wall-posters .posterart::after {
   content: "";
   position: absolute;
@@ -188,158 +219,30 @@
   z-index: 2;
   pointer-events: none;
   border-radius: inherit;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.16), rgba(255, 255, 255, 0.14));
   transition: box-shadow 0.24s ease;
 }
-/* 悬停时的光盘折光掠光 */
-.wall-posters .posterart::before {
-  content: "";
-  position: absolute;
-  inset: -20% -60%;
-  z-index: 2;
-  pointer-events: none;
-  background: linear-gradient(
-    115deg,
-    transparent 36%,
-    rgba(255, 255, 255, 0.26) 48%,
-    rgba(130, 232, 255, 0.22) 53%,
-    rgba(210, 165, 255, 0.16) 57%,
-    transparent 68%
-  );
-  transform: translateX(-75%);
-  opacity: 0;
-  transition:
-    transform 0.55s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.25s ease;
-}
+/* 悬停：弹性浮起，按下回弹 */
 .poster:hover .posterart,
 .poster:focus-visible .posterart {
-  transform: translateY(-5px);
+  transform: translateY(-6px) scale(1.035);
   box-shadow:
-    0 16px 36px rgba(18, 52, 128, 0.28),
-    0 0 0 1.5px var(--accent-rim);
+    0 2px 4px light-dark(rgba(24, 54, 82, 0.1), rgba(0, 0, 0, 0.3)),
+    0 28px 48px -14px light-dark(rgba(24, 54, 82, 0.42), rgba(0, 0, 0, 0.75));
 }
 .poster:hover .posterart::after,
 .poster:focus-visible .posterart::after {
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    inset 0 0 0 1px rgba(145, 224, 255, 0.45);
+  box-shadow: inset 0 0 0 0.5px light-dark(rgba(20, 39, 65, 0.2), rgba(255, 255, 255, 0.24));
 }
-.poster:hover .posterart::before {
-  opacity: 1;
-  transform: translateX(65%);
+.poster:active .posterart {
+  transform: translateY(-2px) scale(0.985);
+  transition-duration: 0.15s;
 }
 .wall-posters .posterart img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.poster:hover .posterart img {
-  transform: scale(1.035);
-}
-.wall-posters .format {
-  position: absolute;
-  z-index: 3;
-  left: 8px;
-  top: 8px;
-  padding: 2px 8px;
-  font: 600 11px/1.55 var(--font-num);
-  color: #f4f9ff;
-  background: rgba(10, 16, 30, 0.58);
-  backdrop-filter: blur(10px) saturate(1.6);
-  -webkit-backdrop-filter: blur(10px) saturate(1.6);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 7px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
-}
-/* 搜索结果封面左下角的入库胶囊（首页和片库改用右上角的 poster-badges.css）：按片源区分 BD（深邃钴蓝）、WEB（清透青碧）、BD/WEB 混合（蓝琥珀双色），待确认仅保留极简对勾。 */
-.result-cover .library-check {
-  position: absolute;
-  z-index: 3;
-  inset: auto auto 8px 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  max-width: calc(100% - 16px);
-  height: 24px;
-  padding: 0 9px;
-  font: 700 11.5px/1 var(--font-num);
-  letter-spacing: 0.04em;
-  color: #eafff6;
-  background: linear-gradient(
-    135deg,
-    rgba(10, 44, 36, 0.78) 0%,
-    rgba(16, 62, 50, 0.72) 100%
-  );
-  backdrop-filter: blur(14px) saturate(1.8);
-  -webkit-backdrop-filter: blur(14px) saturate(1.8);
-  border: 1px solid rgba(114, 245, 200, 0.48);
-  border-radius: 999px;
-  box-shadow:
-    inset 0 1px 0 rgba(210, 255, 238, 0.34),
-    0 3px 10px rgba(0, 0, 0, 0.28);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.result-cover .library-check-unknown {
-  width: 24px;
-  padding: 0;
-  gap: 0;
-}
-.result-cover .library-check .icon {
-  flex: none;
-  color: #6ef2bf;
-}
-.result-cover .library-check-bd {
-  color: #eef5ff;
-  background: linear-gradient(
-    135deg,
-    rgba(22, 56, 168, 0.90) 0%,
-    rgba(37, 99, 235, 0.86) 100%
-  );
-  border-color: rgba(147, 197, 253, 0.64);
-  box-shadow:
-    inset 0 1px 0 rgba(219, 234, 254, 0.42),
-    0 3px 12px rgba(15, 36, 110, 0.42);
-}
-.result-cover .library-check-bd .icon {
-  color: #93c5fd;
-}
-.result-cover .library-check-web {
-  color: #ffffff;
-  background: linear-gradient(
-    135deg,
-    rgba(6, 95, 91, 0.94) 0%,
-    rgba(10, 106, 100, 0.94) 100%
-  );
-  border-color: rgba(94, 234, 212, 0.62);
-  box-shadow:
-    inset 0 1px 0 rgba(204, 251, 241, 0.36),
-    0 3px 12px rgba(4, 54, 56, 0.42);
-}
-.result-cover .library-check-web .icon {
-  color: #5eead4;
-}
-.result-cover .library-check-mixed {
-  color: #fffbeb;
-  background: linear-gradient(
-    135deg,
-    rgba(29, 78, 216, 0.94) 0%,
-    rgba(154, 62, 10, 0.94) 100%
-  );
-  border-color: rgba(251, 191, 36, 0.62);
-  box-shadow:
-    inset 0 1px 0 rgba(254, 243, 199, 0.36),
-    0 3px 12px rgba(30, 41, 90, 0.44);
-}
-.result-cover .library-check-mixed .icon {
-  color: #fcd34d;
 }
 /* 右上角一列：片源胶囊在上，片单状态在下，都靠右。 */
 .wall-posters .poster-corner {
@@ -353,16 +256,21 @@
   gap: 4px;
   max-width: calc(100% - 16px);
 }
+/* 片单状态：收成一枚小印章，尺寸和 poster.css 的片源胶囊一致 */
 .wall-posters .archive-badge {
-  padding: 2px 8px;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
   font: 600 11px/1.5 var(--font-num);
+  letter-spacing: 0.05em;
   color: #f4f9ff;
   background: rgba(18, 28, 48, 0.78);
   backdrop-filter: blur(10px) saturate(1.6);
   -webkit-backdrop-filter: blur(10px) saturate(1.6);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-radius: 7px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 .wall-posters .archive-badge-tracking {
   background: rgba(0, 118, 108, 0.86);
@@ -382,49 +290,58 @@
   min-width: 0;
   padding: 10px 1px 0;
 }
+/* 片名单行省略：同一行海报的日期和评分始终对齐，完整片名在悬停提示里 */
 .wall-posters .poster h3 {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
   overflow: hidden;
-  overflow-wrap: anywhere;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.42;
-  height: 2.84em;
-  margin: 0 0 4px;
-  transition: color 0.16s;
+  overflow-wrap: normal;
+  word-break: break-all;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
+  height: 1.35em;
+  margin: 0 0 1px;
 }
-.poster:hover h3 {
-  color: var(--accent);
-}
+/* 片名下一行：日期在前，评分在后，中间一个淡淡的点。 */
 .posterfacts {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font: 400 13px/1.5 var(--font-num);
+  justify-content: flex-start;
+  gap: 0;
+  margin-top: 2px;
+  font: 400 12.5px/1.5 var(--font-num);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
   color: var(--muted);
   white-space: nowrap;
 }
+.posterfacts .meta {
+  order: 1;
+}
 .posterfacts .rating {
+  order: 2;
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 3px;
   min-width: 0;
   overflow: hidden;
 }
-.posterfacts .rating strong {
-  font-weight: 600;
-  color: var(--star);
+.posterfacts .rating::before {
+  content: "·";
+  margin: 0 6px 0 5px;
+  opacity: 0.5;
 }
-.posterfacts .rating .none {
+.posterfacts .rating strong {
   font-weight: 400;
   color: var(--muted);
 }
-.posterfacts .rating span {
-  font-size: 12px;
+/* 评分的星是全页唯一的金色 */
+.posterfacts .rating strong:not(.none)::first-letter {
+  color: var(--star);
 }
 .poster-skeleton > div {
   aspect-ratio: 2/3;
@@ -443,13 +360,41 @@
   display: block;
   height: 13px;
   width: 78%;
-  margin-top: 12px;
+  margin-top: 11px;
   background: var(--raised);
   border-radius: 5px;
 }
 .poster-skeleton > i:last-child {
   width: 46%;
-  margin: 10px 0 12px;
+  height: 12px;
+  margin: 7px 0 6px;
+}
+/* 搜索结果封面左下角的入库胶囊：配色就是 poster.css 里首页和片库的片源胶囊（BD / WEB / BD/WEB），
+   这里只管放在左下角、前面加一个对勾；片源待确认的只留对勾。 */
+.result-cover .library-check {
+  position: absolute;
+  z-index: 3;
+  inset: auto auto 8px 8px;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+}
+.result-cover .library-check-unknown {
+  width: 22px;
+  padding: 0;
+  gap: 0;
+}
+.result-cover .library-check .icon {
+  flex: none;
+  color: #6ef2bf;
+}
+.result-cover .library-check-bd .icon {
+  color: #93c5fd;
+}
+.result-cover .library-check-web .icon {
+  color: #5eead4;
+}
+.result-cover .library-check-mixed .icon {
+  color: #fcd34d;
 }
 @keyframes shimmer {
   0% {
@@ -688,12 +633,6 @@
 .wall-view .footnote {
   text-align: center;
 }
-@media (min-width: 1680px) {
-  .wall-view .wall-posters {
-    grid-template-columns: repeat(auto-fill, minmax(162px, 1fr));
-    gap: 30px 20px;
-  }
-}
 @media (max-width: 980px) {
   .wall-view .wall-filter-toggle {
     display: inline-flex;
@@ -759,9 +698,10 @@
   }
 }
 @media (max-width: 500px) {
+  /* 手机上两列海报，一屏能看到四张而不是一张 */
   .wall-view .wall-posters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px 12px;
+    gap: 22px 14px;
   }
   .wall-pagination > button {
     min-width: 32px;
@@ -827,7 +767,7 @@
   }
 }
 
-/* 来自 Plex 的观看进度：样子在 poster-badges.css，这里只管放在右下角。 */
+/* 来自 Plex 的观看进度：样子在 poster.css，这里只管放在右下角。 */
 .wall-posters .watch-chip {
   position: absolute;
   z-index: 3;

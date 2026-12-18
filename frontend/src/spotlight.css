@@ -457,8 +457,7 @@ main.workspace-content:has(> .spotlight) {
 .shelves.is-waiting .shelf-row {
   overflow: hidden;
 }
-.shelves.is-waiting .shelf-art,
-.shelves.is-waiting .lockup-art {
+.shelves.is-waiting .shelf-card .poster-tile-art {
   background: linear-gradient(110deg, var(--raised) 25%, var(--hover) 45%, var(--raised) 65%);
   background-size: 240% 100%;
   box-shadow: none;
@@ -475,10 +474,10 @@ main.workspace-content:has(> .spotlight) {
   background: var(--raised);
   border-radius: 5px;
 }
-.shelves.is-waiting .shelf-name i {
+.shelves.is-waiting .poster-tile-name i {
   width: 74%;
 }
-.shelves.is-waiting .shelf-sub i {
+.shelves.is-waiting .poster-tile-sub i {
   width: 42%;
 }
 .shelf-head {
@@ -542,101 +541,18 @@ main.workspace-content:has(> .spotlight) {
 .shelf-row img {
   -webkit-user-drag: none;
 }
+/* 卡片本身的样子在 poster.css（.poster-tile），这里只管在片架里的宽度和吸附。 */
 .shelf-card {
-  display: grid;
   flex: 0 0 auto;
-  align-content: start;
-  gap: 2px;
   width: 164px;
-  color: var(--ink);
-  text-decoration: none;
   scroll-snap-align: start;
-}
-.shelf-art,
-.lockup-art {
-  position: relative;
-  display: block;
-  margin-bottom: 8px;
-  overflow: hidden;
-  background: var(--raised);
-  border-radius: 10px;
-  box-shadow: var(--card-shadow);
-  transition:
-    transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 0.35s;
-}
-.shelf-art {
-  aspect-ratio: 2 / 3;
-}
-.shelf-art::after,
-.lockup-art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 0.5px light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.14));
-  pointer-events: none;
-}
-.shelf-art img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.shelf-blank {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  color: var(--muted);
-  font-size: 12.5px;
-}
-.shelf-card:hover .shelf-art,
-.shelf-card:hover .lockup-art,
-.shelf-card:focus-visible .shelf-art,
-.shelf-card:focus-visible .lockup-art {
-  box-shadow: var(--shadow-lift);
-  transform: translateY(-4px) scale(1.015);
-}
-.shelf-card:focus-visible {
-  outline: none;
-}
-/* 焦点框画在图里面：片架两端贴着留白边界，画在外面会被裁掉一半。 */
-.shelf-card:focus-visible .shelf-art,
-.shelf-card:focus-visible .lockup-art {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-/* 片名放不下时省略，后面的就绪标记始终留着。 */
-.shelf-name {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.shelf-title {
-  overflow: hidden;
-  min-width: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.shelf-sub {
-  min-height: 1.4em;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-.shelf-sub b {
-  color: var(--star);
-  font-weight: 400;
 }
 
 /* 横版卡：横幅 + 标题 Logo */
 .shelf-card.is-lockup {
   width: 318px;
 }
-.lockup-art {
+.poster-tile-art.lockup-art {
   aspect-ratio: 16 / 9;
   background: #15161d;
   border-radius: 12px;
@@ -896,8 +812,7 @@ main.workspace-content:has(> .spotlight) {
   .spot-slide.is-active .spot-wide,
   .spot-slide.is-active .spot-poster,
   .spot-stage img,
-  .shelves.is-waiting .shelf-art,
-  .shelves.is-waiting .lockup-art {
+  .shelves.is-waiting .shelf-card .poster-tile-art {
     animation: none;
     transition: none;
   }
@@ -1544,41 +1459,6 @@ img.is-mixed-logo {
 }
 .shelf-standing.is-progress {
   color: var(--accent);
-}
-/* 还在路上的作品：海报底部一层渐暗，白字前一个小圆点，和片库海报墙上的状态（.lib-flag）一个样子。 */
-.shelf-flag {
-  position: absolute;
-  z-index: 2;
-  inset: auto 0 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 28px 10px 10px;
-  font: 600 11.5px/1.3 var(--font-num);
-  letter-spacing: 0.02em;
-  color: rgba(255, 255, 255, 0.95);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-  background: linear-gradient(
-    to top,
-    rgba(6, 10, 18, 0.84) 0%,
-    rgba(6, 10, 18, 0.46) 55%,
-    transparent 100%
-  );
-  pointer-events: none;
-}
-.shelf-flag::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #8db8ff;
-}
-.shelf-flag > span {
-  overflow: hidden;
-  min-width: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 } /* @layer pages */

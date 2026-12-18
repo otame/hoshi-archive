@@ -85,7 +85,7 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   const loading = pending.getByRole("link", { name: /下到三分之一/ });
   await expect(pending.getByRole("link")).toHaveCount(1);
   await expect(loading).toHaveAttribute("href", "#/collections/loading");
-  await expect(loading.locator(".lib-flag")).toHaveText("下载中33%");
+  await expect(loading.locator(".poster-flag")).toHaveText("下载中33%");
   await expect(loading).toContainText("2026 · 12 集");
   await expect(loading.locator(".ready-badge")).toHaveCount(0);
 
@@ -93,7 +93,7 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   const ready = page.getByRole("region", { name: "已就绪" });
   await expect(ready.getByRole("link")).toHaveCount(2);
   const seen = ready.getByRole("link", { name: /^看完的整季/ });
-  await expect(seen.locator(".lib-flag")).toHaveCount(0);
+  await expect(seen.locator(".poster-flag")).toHaveCount(0);
   await expect(seen.locator(".ready-badge")).toHaveCount(0);
   await expect(seen).toHaveAccessibleName(/Plex 就绪/);
   await expect(seen).not.toContainText("就绪");
@@ -101,7 +101,7 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   // 和首页同一枚片源胶囊，放在海报右上角，不带对勾。
   await expect(seen.locator(".lib-tier")).toHaveClass(/source-pill source-pill-bd/);
   await expect(seen.locator(".lib-tier svg")).toHaveCount(0);
-  const art = (await seen.locator(".lib-art").boundingBox())!;
+  const art = (await seen.locator(".poster-tile-art").boundingBox())!;
   const tier = (await seen.locator(".lib-tier").boundingBox())!;
   expect(art.x + art.width - (tier.x + tier.width)).toBeLessThan(12);
   expect(tier.y - art.y).toBeLessThan(12);
@@ -202,13 +202,13 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   const pending = page.getByRole("region", { name: "未就绪" });
   const series = pending.getByRole("link", { name: /分了三季的剧/ });
   await expect(series).toHaveAttribute("href", "#/collections/s3");
-  await expect(series.locator(".lib-flag")).toHaveText("S3 · 下载中33%");
+  await expect(series.locator(".poster-flag")).toHaveText("S3 · 下载中33%");
   await expect(series).toHaveAccessibleName(/第 3 季 下载中 33%/);
-  await expect(series.locator(".lib-facts")).toHaveText("2026 · 3 季 · 36 集");
+  await expect(series.locator(".poster-tile-sub")).toHaveText("2026 · 3 季 · 36 集");
   await expect(series.locator(".lib-tier")).toHaveText("BD/WEB");
   await expect(series.locator(".lib-watch")).toHaveText("已看 17 集");
   // 底部压着状态条时，看到哪了挪到状态那行字上面，不叠在一起。
-  const flagBox = (await series.locator(".lib-flag > span").boundingBox())!;
+  const flagBox = (await series.locator(".poster-flag > span").boundingBox())!;
   const seriesChip = (await series.locator(".lib-watch").boundingBox())!;
   expect(seriesChip.y + seriesChip.height).toBeLessThanOrEqual(flagBox.y);
   await expect(series.locator(".ready-badge")).toHaveCount(0);
@@ -220,8 +220,8 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await watch.getByRole("button", { name: /^已看完/ }).click();
   const seen = page.getByRole("link", { name: /分了三季的剧/ });
   await expect(seen).toHaveAttribute("href", "#/collections/s1");
-  await expect(seen.locator(".lib-facts")).toHaveText("2026 · 12 集");
-  await expect(seen.locator(".lib-flag")).toHaveCount(0);
+  await expect(seen.locator(".poster-tile-sub")).toHaveText("2026 · 12 集");
+  await expect(seen.locator(".poster-flag")).toHaveCount(0);
   await expect(seen.locator(".lib-watch")).toHaveText("已看完");
   await watch.getByRole("button", { name: /^全部/ }).click();
 
@@ -259,8 +259,8 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
     await expect(page.locator(".lib-card")).toHaveCount(1);
     const card = page.locator("a.lib-card");
     await expect(card).toHaveAttribute("href", "#/collections/" + first);
-    await expect(card.locator(".lib-flag")).toHaveText("S1 · 等待选择片源");
-    await expect(card.locator(".lib-facts")).toContainText("2 季 · 14 集");
+    await expect(card.locator(".poster-flag")).toHaveText("S1 · 等待选择片源");
+    await expect(card.locator(".poster-tile-sub")).toContainText("2 季 · 14 集");
     await card.click();
 
     const seasons = page.getByRole("navigation", { name: "这部作品的片单" });
@@ -393,11 +393,11 @@ test("番剧、剧场版、特别篇可以分开看，选过的类型下次还�
   await kinds.getByRole("button", { name: /番剧/ }).click();
   await expect(page.locator(".lib-card")).toHaveCount(2);
   await expect(
-    page.getByRole("link", { name: /分了三季的剧/ }).locator(".lib-facts"),
+    page.getByRole("link", { name: /分了三季的剧/ }).locator(".poster-tile-sub"),
   ).toHaveText("2026 · 2 季 · 24 集");
   await kinds.getByRole("button", { name: /特别篇/ }).click();
   await expect(page.locator(".lib-card")).toHaveCount(1);
-  await expect(page.locator(".lib-card .lib-facts")).toHaveText("2026 · 特别篇 · 12 集");
+  await expect(page.locator(".lib-card .poster-tile-sub")).toHaveText("2026 · 特别篇 · 12 集");
 
   // 选过的类型记在浏览器里；列表里一张片单一行，数字也跟着按片单数。
   await page.reload();
@@ -441,7 +441,7 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
 
     await page.goto("/#/collections");
     const card = page.locator('a.lib-card[href="#/collections/' + id + '"]');
-    await expect(card.locator(".lib-flag")).toHaveText("等待选择片源");
+    await expect(card.locator(".poster-flag")).toHaveText("等待选择片源");
     await card.click();
     await expect(page.getByRole("button", { name: "去选片源" })).toBeVisible();
 
@@ -484,7 +484,7 @@ test("正片齐全仍有视频待核对时，片库提醒并把整部作品放�
   const pending = page.getByRole("region", { name: "未就绪" });
   const show = pending.getByRole("link", { name: /分季作品/ });
   await expect(show).toHaveAttribute("href", "#/collections/second");
-  await expect(show.locator(".lib-flag.is-warn")).toHaveText("S2 · 33 个视频待核对");
+  await expect(show.locator(".poster-flag.is-warn")).toHaveText("S2 · 33 个视频待核对");
   await expect(pending.getByRole("link", { name: /附带图集/ })).toContainText("1 个视频待核对");
   await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
   await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
@@ -539,17 +539,17 @@ test("海报上的状态：下载完了不再画进度，就绪但有事要处�
 
   const pending = page.getByRole("region", { name: "未就绪" });
   const subs = pending.getByRole("link", { name: /下完了在等字幕/ });
-  await expect(subs.locator(".lib-flag")).toHaveText("缺字幕 12 集");
-  await expect(subs.locator(".lib-bar")).toHaveCount(0);
+  await expect(subs.locator(".poster-flag")).toHaveText("缺字幕 12 集");
+  await expect(subs.locator(".poster-bar")).toHaveCount(0);
   const stopped = pending.getByRole("link", { name: /停止跟踪缺了集/ });
-  await expect(stopped.locator(".lib-flag")).toHaveText("已停止跟踪");
+  await expect(stopped.locator(".poster-flag")).toHaveText("已停止跟踪");
   await expect(stopped.locator(".ready-badge")).toHaveCount(0);
 
   const ready = page.getByRole("region", { name: "已就绪" });
   await expect(ready.getByRole("link")).toHaveCount(1);
   const fault = ready.getByRole("link", { name: /就绪但清理失败/ });
   await expect(fault.locator(".ready-badge")).toHaveCount(0);
-  await expect(fault.locator(".lib-flag.is-warn")).toHaveText("待处理");
+  await expect(fault.locator(".poster-flag.is-warn")).toHaveText("待处理");
 
   await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
   const row = page.locator(".download-card", { hasText: "就绪但清理失败" });
