@@ -12,13 +12,14 @@ import {
   useAction,
   useLoad,
 } from "./ui";
-import { readyCount, stageSummary, watchText } from "./readiness";
+import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import type {
   CollectionSummary,
   TrackingCard,
   TrackingDashboard,
 } from "./api/types";
+import "./poster-badges.css";
 import "./tracking.css";
 
 function formatShortTime(epoch: number) {
@@ -33,6 +34,10 @@ function formatShortTime(epoch: number) {
   });
 }
 
+// 本周追更里的一张：和首页、片库一样是一张海报。
+// 海报上只放角标：右上角最新一集，底部说还有哪几集没到位（拉取出错时换成出错），右下角看到哪了。
+// 海报下面两行：片名（全部就绪时跟一个就绪标记）和就绪集数；再一行是字幕组，配了备用字幕组的多一个「备用」标签。
+// 最近检查时间和出错原文放在鼠标悬停的提示里，不占卡片。
 function ScheduleCard({
   item,
   collection,
@@ -44,39 +49,75 @@ function ScheduleCard({
 }) {
   const ready = collection ? readyCount(collection) : null;
   const stages = collection ? stageSummary(collection) : "";
-  const watch = collection ? watchText(collection.readiness) : "";
+  const r = collection?.readiness;
+  const plex = !!r?.plex && r.plex !== "off";
+  const settled = !!ready && ready.total > 0 && ready.done >= ready.total && !stages;
+  const watched = r?.watch?.watched || 0;
+  const chip =
+    r?.watch?.state === "watched" ? "已看完" : watched > 0 ? `已看 ${watched} 集` : "";
+  const watch = collection ? watchText(r) : "";
+  // 圆点颜色：缺字幕要人看一眼，下载、整理、等 Plex 是在路上，只剩没出的集是安静的灰点。
+  const counts: Record<string, number> = r?.stages || {};
+  const flag = item.last_error
+    ? { text: "拉取出错", tone: "warn" }
+    : stages
+      ? {
+          text: stages,
+          tone: counts.subtitle
+            ? "warn"
+            : counts.plex || counts.organizing || counts.downloading
+              ? "info"
+              : "idle",
+        }
+      : null;
+  const count = ready
+    ? `${ready.label} ${ready.done} / ${ready.total} 集`
+    : `已收 ${item.published} / ${item.total} 集`;
+  const backups = (item.backup_groups || []).filter(Boolean);
+  const backupLabel = backups.length === 1 ? "备用 · " + backups[0] : `备用 ${backups.length} 组`;
+  const hint = [
+    item.title,
+    count,
+    stages,
+    watch,
+    item.subgroup && "字幕组：" + item.subgroup,
+    backups.length && "备用字幕组：" + backups.join("、"),
+    detail && "最近检查：" + formatShortTime(item.last_polled_at),
+    item.last_error && "出错：" + item.last_error,
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
-    <a className="tracking-card" href={"#/collections/" + item.collection_id}>
-      <div className="cover">
+    <a className="tracking-card" href={"#/collections/" + item.collection_id} title={hint}>
+      <span className="tracking-art">
         <Cover src={item.poster} alt="" />
-      </div>
-      <div className="tracking-card-body">
-        <strong>{item.title}</strong>
-        <div className="tracking-card-meta">
-          {item.subgroup && (
-            <Pill tone="muted">
-              {item.subgroup}
-              {item.backup_groups?.length ? ` +${item.backup_groups.length} 备用` : ""}
-            </Pill>
-          )}
-          <span>
-            {ready
-              ? `${ready.label} ${ready.done} / ${ready.total} 集`
-              : `已收 ${item.published} / ${item.total} 集`}
+        {item.latest_key && (
+          <span className="watch-chip tracking-latest" title="最新一集">
+            {item.latest_key}
           </span>
-          {detail && item.latest_key && <code>{item.latest_key}</code>}
-        </div>
-        {stages && <small className="tracking-stages">{stages}</small>}
-        {watch && <small className="tracking-watch">{watch}</small>}
-        {item.last_error ? (
-          <small className="tracking-err">{item.last_error}</small>
-        ) : (
-          detail && (
-            <small className="muted">最近检查：{formatShortTime(item.last_polled_at)}</small>
-          )
         )}
-      </div>
-      <Icon name="right" size={16} />
+        {flag && (
+          <span className={"tracking-flag is-" + flag.tone}>
+            <span>{flag.text}</span>
+          </span>
+        )}
+        {chip && <span className="watch-chip tracking-watch">{chip}</span>}
+      </span>
+      <strong className="tracking-name">
+        <span className="tracking-title">{item.title}</span>
+        {settled && <ReadyBadge plex={plex} label={count} />}
+      </strong>
+      <small className="tracking-facts">{count}</small>
+      {(item.subgroup || backups.length > 0) && (
+        <span className="tracking-groups">
+          {item.subgroup && <span className="tracking-group">{item.subgroup}</span>}
+          {backups.length > 0 && (
+            <span className="tracking-group is-backup" title={"备用字幕组：" + backups.join("、")}>
+              {backupLabel}
+            </span>
+          )}
+        </span>
+      )}
     </a>
   );
 }
