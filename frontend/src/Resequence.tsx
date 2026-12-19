@@ -27,6 +27,9 @@ export function sequenceFrom(targets: Target[], start: string): string[] {
     .map((t) => t.key);
 }
 
+// 单独指定了集、或者忽略的文件不占顺序；被单独指定走的集也从顺序里让出来。
+const IGNORE = "ignore";
+
 const byName = (a: ReportVideo, b: ReportVideo) =>
   a.relative.localeCompare(b.relative, undefined, {
     numeric: true,
@@ -73,6 +76,7 @@ export default function Resequence({
   );
   const [picked, setPicked] = useState<string | null>(null),
     [skipped, setSkipped] = useState<string[]>([]),
+    [picks, setPicks] = useState<Record<string, string>>({}),
     [chosenStart, setStart] = useState("");
   const transfer = picked != null && groups.has(picked) ? picked : suggested;
   const files = [...(groups.get(transfer) || [])].sort(byName);
@@ -80,21 +84,47 @@ export default function Resequence({
 
   const numbered = targets.filter((t) => t.season != null && t.episode != null);
   const missing = new Set(rows.filter((r) => !r.downloaded).map((r) => r.key));
+  // 手动指定过的文件先照存下来的样子摆出来，直到用户另选起始集。
+  const saved = (v: ReportVideo) =>
+    v.mapping !== "manual" ? "" : !v.keys.length ? IGNORE : v.keys.length === 1 ? v.keys[0] : "";
   const start =
     chosenStart && numbered.some((t) => t.key === chosenStart)
       ? chosenStart
-      : (numbered.find((t) => (t.season as number) > 0 && missing.has(t.key)) ||
+      : (numbered.find((t) => selected[0] && t.key === saved(selected[0])) ||
+          numbered.find((t) => (t.season as number) > 0 && missing.has(t.key)) ||
           numbered.find((t) => (t.season as number) > 0) ||
           numbered[0])?.key || "";
-  const sequence = sequenceFrom(targets, start);
-  const titles = new Map(targets.map((t) => [t.key, t.title]));
-  const assigned = new Map(selected.map((v, i) => [v.asset_id, sequence[i]]));
-  const overflow = selected.length > sequence.length;
+  const pickOf = (v: ReportVideo) => {
+    const own = picks[v.asset_id];
+    if (own !== undefined) return own;
+    return chosenStart && saved(v) !== IGNORE ? "" : saved(v);
+  };
+  const pinned = selected.map(pickOf).filter((pick) => pick && pick !== IGNORE);
+  const repeated = [...new Set(pinned.filter((key, i) => pinned.indexOf(key) !== i))];
+  const sequence = sequenceFrom(targets, start).filter((key) => !pinned.includes(key));
+  const running = selected.filter((v) => !pickOf(v));
+  const label = (t: Target) =>
+    (t.key === "movie" ? "电影" : t.key) +
+    (t.title && t.title !== t.key ? " · " + t.title : "");
+  const labels = new Map(targets.map((t) => [t.key, label(t)]));
+  // 每个选中的文件会对到哪一集；忽略的和后面没有集可排的都不在里面。
+  const assigned = new Map<string, string>();
+  for (const v of selected) {
+    const pick = pickOf(v),
+      key = pick || sequence[running.indexOf(v)];
+    if (key && key !== IGNORE) assigned.set(v.asset_id, key);
+  }
+  const overflow = running.length > sequence.length;
+  const blocked = overflow || repeated.length > 0;
   const changed = selected.some(
     (v) =>
       v.mapping !== "manual" ||
-      v.keys.length !== 1 ||
-      v.keys[0] !== assigned.get(v.asset_id),
+      v.keys.join() !== (assigned.get(v.asset_id) || ""),
+  );
+  // 「不动」的文件还对着原来的集，和选中的撞上时两个都入不了库。
+  const taken = new Set(assigned.values());
+  const clashing = files.filter(
+    (v) => skipped.includes(v.asset_id) && v.keys.some((key) => taken.has(key)),
   );
   // 已经按原集号进了媒体库的文件：重排只管新对应，旧集号下的那份还在。
   const published = new Map(
@@ -116,6 +146,7 @@ export default function Resequence({
       <p className="muted">
         把一个下载任务里的文件按文件名顺序，依次对到片单里从某一集开始的连续几集。
         整包的集号和片单对不上时用它，比如文件从 01 数起，片单里却是第 29 集起。
+        个别文件不按顺序时，在右边单独选集，或者选「忽略」。
       </p>
       <div className="inline">
         <label>
@@ -125,6 +156,7 @@ export default function Resequence({
             onChange={(e) => {
               setPicked(e.target.value);
               setSkipped([]);
+              setPicks({});
             }}
           >
             {ids.map((id) => (
@@ -139,8 +171,7 @@ export default function Resequence({
           <select value={start} onChange={(e) => setStart(e.target.value)}>
             {numbered.map((t) => (
               <option key={t.key} value={t.key}>
-                {t.key}
-                {t.title && t.title !== t.key ? " · " + t.title : ""}
+                {label(t)}
               </option>
             ))}
           </select>
@@ -150,6 +181,7 @@ export default function Resequence({
         {files.map((video) => {
           const key = assigned.get(video.asset_id);
           const included = !skipped.includes(video.asset_id);
+          const pick = pickOf(video);
           return (
             <li key={video.asset_id} className={included ? "" : "is-skipped"}>
               <label>
@@ -166,17 +198,33 @@ export default function Resequence({
                 />
                 <code>{video.relative}</code>
               </label>
-              <span className="reseq-to">
-                {!included
-                  ? "不动"
-                  : key
-                    ? "→ " +
-                      key +
-                      (titles.get(key) && titles.get(key) !== key
-                        ? " · " + titles.get(key)
-                        : "")
-                    : "→ 后面没有集了"}
-              </span>
+              {included ? (
+                <select
+                  className="reseq-to"
+                  aria-label={video.relative + " 对应的集"}
+                  disabled={disabled}
+                  value={pick}
+                  onChange={(e) =>
+                    setPicks({ ...picks, [video.asset_id]: e.target.value })
+                  }
+                >
+                  <option value="">
+                    {pick
+                      ? "按顺序排"
+                      : key
+                        ? "按顺序：" + labels.get(key)
+                        : "按顺序：后面没有集了"}
+                  </option>
+                  <option value={IGNORE}>忽略，不入库</option>
+                  {targets.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {label(t)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="reseq-to">不动</span>
+              )}
               <small className="muted">{standing(video)}</small>
             </li>
           );
@@ -184,26 +232,49 @@ export default function Resequence({
       </ul>
       {overflow && (
         <Notice tone="warn">
-          从 {start} 往后只有 {sequence.length} 集，选了 {selected.length}{" "}
-          个文件。换一个起始集，或者取消勾选多出来的文件。
+          从 {start} 往后能排的只有 {sequence.length} 集，按顺序排的有 {running.length}{" "}
+          个文件。换一个起始集，或者在多出来的文件右边单独选集、选「忽略」。
         </Notice>
       )}
-      {!overflow && stale.length > 0 && (
+      {repeated.length > 0 && (
+        <Notice tone="warn">
+          {repeated.join("、")} 指定给了不止一个文件，一集只能留一个，其余的请改选别的集或「忽略」。
+        </Notice>
+      )}
+      {!blocked && clashing.length > 0 && (
+        <Notice tone="warn">
+          有 {clashing.length}{" "}
+          个不动的文件现在也对着选中文件的集，保存后会撞在一起，那一集入不了库。不要的文件请勾上并选「忽略」。
+        </Notice>
+      )}
+      {!blocked && stale.length > 0 && (
         <Notice tone="warn">
           有 {stale.length}{" "}
-          个文件已经按原来的集号进了媒体库。重排后新集号会入库，原集号下的那份不会自动撤下，需要到媒体库里手动删除。
+          个文件已经按原来的集号进了媒体库。保存后按新的对应入库，原集号下的那份不会自动撤下，需要到媒体库里手动删除。
         </Notice>
       )}
       <div className="actions">
         <button
           className="primary"
-          disabled={disabled || !selected.length || overflow || !changed}
+          disabled={disabled || !selected.length || blocked || !changed}
           onClick={() =>
-            send({
-              action: "resequence",
-              files: selected.map((v) => v.asset_id),
-              start,
-            })
+            send(
+              running.length === selected.length
+                ? {
+                    action: "resequence",
+                    files: selected.map((v) => v.asset_id),
+                    start,
+                  }
+                : {
+                    action: "resequence",
+                    mappings: Object.fromEntries(
+                      selected.map((v) => {
+                        const key = assigned.get(v.asset_id);
+                        return [v.asset_id, key ? [key] : []];
+                      }),
+                    ),
+                  },
+            )
           }
         >
           {changed || !selected.length
@@ -213,12 +284,13 @@ export default function Resequence({
         {manual.length > 0 && (
           <button
             disabled={disabled}
-            onClick={() =>
+            onClick={() => {
+              setPicks({});
               send({
                 action: "resequence",
                 files: manual.map((v) => v.asset_id),
-              })
-            }
+              });
+            }}
           >
             恢复自动识别（{manual.length} 个）
           </button>

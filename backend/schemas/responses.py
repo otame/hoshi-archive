@@ -270,6 +270,10 @@ class ReleaseItem(Shape):
     seeders: int | None = None
     published: str | None = None
     pack_status: str | None = None
+    match_level: Literal["exact", "possible", "uncertain", "conflict"] | None = Field(
+        None, description="BD 搜索的作品匹配程度，与整季覆盖检查相互独立"
+    )
+    match_reason: str | None = None
     pack_part: PackPart | None = None
     pack_options: list[PackPart] | None = Field(None, description="本地编号的合集可按偏移选择的分段")
     fixed_offset: int | None = Field(None, description="标题明确指向某段时已核实的集号偏移")

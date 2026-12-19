@@ -2661,6 +2661,13 @@ export interface components {
              */
             keys?: string[] | null;
             /**
+             * Mappings
+             * @description resequence：逐个指定时用它代替 files 和 start，asset_id 对应到集；空列表表示忽略这个文件
+             */
+            mappings?: {
+                [key: string]: string[];
+            } | null;
+            /**
              * Relative
              * @description map：下载目录里的相对路径
              */
@@ -3186,6 +3193,13 @@ export interface components {
             groups: string[];
             /** Id */
             id: string;
+            /**
+             * Match Level
+             * @description BD 搜索的作品匹配程度，与整季覆盖检查相互独立
+             */
+            match_level?: ("exact" | "possible" | "uncertain" | "conflict") | null;
+            /** Match Reason */
+            match_reason?: string | null;
             /** Origins */
             origins: components["schemas"]["ReleaseOrigin"][];
             /**

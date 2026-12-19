@@ -422,6 +422,11 @@ button.ep-row:focus-visible {
   white-space: nowrap;
   color: var(--ink);
 }
+select.reseq-to {
+  width: 340px;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
 .reseq-list small {
   grid-column: 1 / -1;
   padding-left: 27px;
@@ -435,8 +440,14 @@ button.ep-row:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
   .reseq-to {
-    padding-left: 27px;
     white-space: normal;
+  }
+  span.reseq-to {
+    padding-left: 27px;
+  }
+  select.reseq-to {
+    width: calc(100% - 27px);
+    margin-left: 27px;
   }
 }
 .map-form label:first-child {

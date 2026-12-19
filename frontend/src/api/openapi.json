@@ -2729,6 +2729,24 @@
             "description": "map：这个文件对应的集",
             "title": "Keys"
           },
+          "mappings": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resequence：逐个指定时用它代替 files 和 start，asset_id 对应到集；空列表表示忽略这个文件",
+            "title": "Mappings"
+          },
           "relative": {
             "anyOf": [
               {
@@ -3929,6 +3947,35 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "match_level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "possible",
+                  "uncertain",
+                  "conflict"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "BD 搜索的作品匹配程度，与整季覆盖检查相互独立",
+            "title": "Match Level"
+          },
+          "match_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Reason"
           },
           "origins": {
             "items": {

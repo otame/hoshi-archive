@@ -8,7 +8,7 @@ from datetime import datetime
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
-from . import demo, season_pack, web
+from . import demo, release_match, season_pack, web
 from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -72,16 +72,19 @@ def _contains(words, part):
     return any(words[i : i + n] == part for i in range(len(words) - n + 1))
 
 
-def _distinct(names):
-    """去掉被别的名字包含的写法：搜「Frieren」已经能搜到所有含「Sousou no Frieren」的标题。"""
+def _distinct(names, *, precise=False):
+    """宽搜用能覆盖其他写法的短名。精准查询反过来，保留副标题和章节。"""
     rows = []
     for name in names:
         words = [w for w, _ in _words(name)]
         if words and all(words != w for _, w in rows):
             rows.append((name, words))
     kept = []
-    for name, words in sorted(rows, key=lambda row: len(row[1])):
-        if not any(_contains(words, other) for _, other in kept):
+    for name, words in sorted(rows, key=lambda row: len(row[1]), reverse=precise):
+        if not any(
+            _contains(other, words) if precise else _contains(words, other)
+            for _, other in kept
+        ):
             kept.append((name, words))
     return [name for name, words in rows if (name, words) in kept]
 
@@ -127,15 +130,17 @@ def nyaa_plain(term):
     return " ".join(re.sub(r"(?<!\S)-+", "", term).split())
 
 
-def nyaa_any(names, suffix=""):
+def nyaa_any(names, suffix="", *, precise=False):
     """几种写法合成一个搜索词：「"A"|"B"」。每个写法都要加引号，
     带引号和不带引号的写法混在一组里时，Nyaa 的结果会少一大截。"""
-    names = _distinct(names)
+    names = _distinct(names, precise=precise)
     quoted = []
     for name in names:
         alt = '"' + " ".join(name.replace('"', " ").split()) + '"'
         body = "|".join([*quoted, alt])
         if len(f"({body}){suffix}" if suffix else body) > TERM_LIMIT:
+            if precise:
+                continue
             break
         quoted.append(alt)
     if len(quoted) < 2:
@@ -183,6 +188,7 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
     )
     # 日文原名：不少字幕组发到 Nyaa 的标题里带着它，只搜原名往往正好是那几个包。
     native = original if isinstance(original, str) and not latin_title(original) else None
+    movie = target == "bd" and work.get("kind") == "movie"
     if source == "nyaa":
         if not titles:
             return unique_terms([native and nyaa_plain(native)])
@@ -196,6 +202,10 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
         ]
         cores = title_cores(titles, partial=True)
         suffix = " WebRip" if target == "web" else " BDRip"
+        # _fetch 按顺序查询，逐次保存结果。完整片名和原名先出，后续宽搜即使有命中也照跑。
+        if movie:
+            numbered = [t for t in titles if release_match.has_part(t)]
+            focused += [nyaa_any(numbered or titles, precise=True), native and nyaa_plain(native)]
         return unique_terms(
             [
                 *focused,
@@ -221,17 +231,25 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
             bd, plain = [], []
         # 并不进去的核心词（有空格，或超了长度）单独搜。
         alone = [f"{c}{suffix}" for c in cores if dmhy_keyword(c) not in bd]
-        return unique_terms(
-            [
-                *focused,
-                "|".join(bd) + suffix if bd else title + suffix,
-                *alone,
-                "|".join(plain) if plain else title,
-            ],
-            3 + len(later) + len(alone),
-        )
+        broad = [
+            "|".join(bd) + suffix if bd else title + suffix,
+            *alone,
+            "|".join(plain) if plain else title,
+        ]
+        if movie:
+            # 空格会使名字无法并入 | 查询。过长的核心词也不能发送，否则该站返回 400，
+            # 同一轮排在后面的搜索就都得不到结果。
+            # 章号通常在末尾，超长时保留片尾，留给后面的核心词补搜系列名。
+            full = [dmhy_keyword(name)[-DMHY_LIMIT:] for name in (title, native) if name]
+            terms = [q for q in [*full, *broad] if len(dmhy_keyword(q)) <= DMHY_LIMIT]
+            return unique_terms(terms, limit=None)
+        return unique_terms([*focused, *broad], 3 + len(later) + len(alone))
     focused = [f"{work['title']} S{season:02d}"] if season is not None else []
     focused += [f"{work['title']} S{n:02d}" for n in later]
+    if movie:
+        # U2 不支持这里的合并语法。保留原来的名额，另给一个完整的外文片名。
+        full = next((t for t in titles if release_match.has_part(t)), work.get("english_title"))
+        return unique_terms([work["title"], original, full, *names], 5)
     return unique_terms([*focused, *names], 4 + len(later))
 
 
@@ -272,6 +290,13 @@ def _fetch(
                     ).fetchone()["queries"]
                 )
                 saved[source] = queries
+                if target == "bd":
+                    # 老片单缺少英文名，轮询和翻页时也用搜索所依据的别名来核对标题。
+                    saved["_names"] = {
+                        key: current[key]
+                        for key in ("english_title", "romanized_titles", "aliases")
+                        if current.get(key)
+                    }
                 conn.execute(
                     "UPDATE searches SET queries=? WHERE id=?", (dumps(saved), ident)
                 )
@@ -479,9 +504,18 @@ def get(root, config, ident, collection=None):
         return coverage
 
     group = preferred_name(config.get("release_group", ""))
+    matcher = None
+    if not is_web and collection and collection.get("work") and found:
+        names = plans.get("_names", {}) if isinstance(plans, dict) else {}
+        work = collection["work"]
+        if names:
+            work = {**work, **names, "aliases": [*work.get("aliases", []), *names.get("aliases", [])]}
+        matcher = release_match.Matcher({**collection, "work": work})
     resolution = config.get("release_resolution", "")
     preferred = "web" if is_web else config.get("release_type", "bdrip")
     for item in found:
+        if matcher:
+            item["match_level"], item["match_reason"] = matcher.match(item)
         item["estimated_targets"] = estimated_coverage(item)
         item["preference_matches"] = [
             label
@@ -501,6 +535,7 @@ def get(root, config, ident, collection=None):
         labels = i["preference_matches"]
         return (
             ({"pack": 0, "episode": 1}.get(i.get("web_role"), 2) if is_web else 0),
+            release_match.ORDER.get(i.get("match_level"), 0),
             i.get("pack_status") == "review",
             -i["estimated_targets"],
             "片源类型" not in labels,

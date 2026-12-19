@@ -132,6 +132,96 @@ const orders: Record<string, (a: Data, b: Data) => number> = {
   newest: (a, b) => String(b.published || "").localeCompare(a.published || ""),
 };
 
+const matchLabels: Record<string, string> = {
+  exact: "高度匹配",
+  possible: "可能匹配",
+  uncertain: "信息不足",
+  conflict: "不匹配",
+};
+
+function ReleaseRow({ item: r, selected, disabled, choose }: {
+  item: Data;
+  selected: boolean;
+  disabled: boolean;
+  choose: (item: Data, button: HTMLButtonElement) => void;
+}) {
+  return (
+    <article
+      className={
+        "pathrow release" + (selected ? " is-chosen" : "")
+      }
+    >
+      <div className="release-main">
+        <strong>{r.title}</strong>
+        <div className="release-tags">
+          {r.match_level && (
+            <span className={`tag release-match is-${r.match_level}`}>{matchLabels[r.match_level]}</span>
+          )}
+          <span className="tag tag-type">
+            {typeNames[r.type] || r.type}
+          </span>
+          {[
+            r.group,
+            r.resolution,
+            r.codec,
+            r.bit_depth && r.bit_depth + "bit",
+            r.pack_part
+              ? partLabel(r.pack_part)
+              : r.pack_status === "season" && "整季包",
+          ]
+            .filter(Boolean)
+            .map((t, idx) => (
+              <span className="tag" key={idx + ":" + t}>
+                {t}
+              </span>
+            ))}
+        </div>
+        <small>
+          {[
+            r.match_reason,
+            r.coverage &&
+              "预计覆盖 " +
+                r.coverage +
+                "（含 " +
+                r.estimated_targets +
+                " 个目标集）",
+            r.pack_status === "review" && "将按文件清单核对集数",
+            r.sources
+              .map((s: string) => sourceNames[s] || s)
+              .join(" / "),
+            r.published?.slice(0, 10),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </small>
+        {r.preference_matches?.length > 0 && (
+          <small className="release-pref">
+            <Icon name="check" size={13} />
+            符合偏好：{r.preference_matches.join("、")}
+          </small>
+        )}
+      </div>
+      <dl className="release-numbers">
+        <div>
+          <dt>体积</dt>
+          <dd>{bytes(r.size_bytes)}</dd>
+        </div>
+        <div className={r.seeders === 0 ? "is-low" : ""}>
+          <dt>做种</dt>
+          <dd>{r.seeders == null ? "未知" : r.seeders}</dd>
+        </div>
+      </dl>
+      <button
+        disabled={disabled}
+        aria-pressed={selected}
+        onClick={event => choose(r, event.currentTarget)}
+      >
+        选择发行包
+      </button>
+    </article>
+  );
+}
+
 export default function Releases({
   collection,
   onChange,
@@ -368,6 +458,11 @@ export default function Releases({
   );
   const compare = orders[order];
   if (compare) candidates.sort(compare);
+  const recommended = candidates.filter(r => !["uncertain", "conflict"].includes(r.match_level));
+  const renderRelease = (item: Data) => (
+    <ReleaseRow key={item.id} item={item} selected={chosen?.id === item.id}
+      disabled={!!disabled} choose={choose} />
+  );
   const transfers = new Map<string, Data>();
   [...localTransfers, ...(collection.report?.transfers || [])].forEach((t) =>
     transfers.set(t.id, t),
@@ -577,7 +672,7 @@ export default function Releases({
             <>
             <div className="sectionline release-tools">
               <h3>
-                发行包 <span>{candidates.length}</span>
+                发行包 <span>{recommended.length}{recommended.length !== candidates.length && ` / ${candidates.length}`}</span>
               </h3>
               <div className="inline">
                 <label>
@@ -634,78 +729,27 @@ export default function Releases({
                   : "当前范围内没有符合筛选条件的发行包。"}
               </Empty>
             )}
-            {candidates.map((r) => (
-              <article
-                className={
-                  "pathrow release" + (chosen?.id === r.id ? " is-chosen" : "")
-                }
-                key={r.id}
-              >
-                <div className="release-main">
-                  <strong>{r.title}</strong>
-                  <div className="release-tags">
-                    <span className="tag tag-type">
-                      {typeNames[r.type] || r.type}
-                    </span>
-                    {[
-                      r.group,
-                      r.resolution,
-                      r.codec,
-                      r.bit_depth && r.bit_depth + "bit",
-                      r.pack_part
-                        ? partLabel(r.pack_part)
-                        : r.pack_status === "season" && "整季包",
-                    ]
-                      .filter(Boolean)
-                      .map((t, idx) => (
-                        <span className="tag" key={idx + ":" + t}>
-                          {t}
-                        </span>
-                      ))}
-                  </div>
-                  <small>
-                    {[
-                      r.coverage &&
-                        "预计覆盖 " +
-                          r.coverage +
-                          "（含 " +
-                          r.estimated_targets +
-                          " 个目标集）",
-                      r.pack_status === "review" && "将按文件清单核对集数",
-                      r.sources
-                        .map((s: string) => sourceNames[s] || s)
-                        .join(" / "),
-                      r.published?.slice(0, 10),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </small>
-                  {r.preference_matches?.length > 0 && (
-                    <small className="release-pref">
-                      <Icon name="check" size={13} />
-                      符合偏好：{r.preference_matches.join("、")}
-                    </small>
-                  )}
-                </div>
-                <dl className="release-numbers">
-                  <div>
-                    <dt>体积</dt>
-                    <dd>{bytes(r.size_bytes)}</dd>
-                  </div>
-                  <div className={r.seeders === 0 ? "is-low" : ""}>
-                    <dt>做种</dt>
-                    <dd>{r.seeders == null ? "未知" : r.seeders}</dd>
-                  </div>
-                </dl>
-                <button
-                  disabled={disabled}
-                  aria-pressed={chosen?.id === r.id}
-                  onClick={event => choose(r, event.currentTarget)}
-                >
-                  选择发行包
-                </button>
-              </article>
-            ))}
+            {!recommended.some(r => r.match_level === "exact") && candidates.length > recommended.length && (
+              <p className="muted release-match-note">
+                {recommended.length ? "暂未找到高度匹配的发行包。" : "暂无可确认的发行包。"}
+                另有 {candidates.length - recommended.length} 个结果，可展开核对。
+              </p>
+            )}
+            {recommended.map(renderRelease)}
+            {(["uncertain", "conflict"] as const).map(level => {
+              const rows = candidates.filter(r => r.match_level === level);
+              return rows.length > 0 && (
+                <details className="release-fold" key={result.id + level}
+                  onToggle={event => {
+                    if (!event.currentTarget.open && chosen?.match_level === level) setChosen(null);
+                  }}>
+                  <summary>
+                    {level === "uncertain" ? "信息不足，待核对" : "与目标作品不符"}（{rows.length}）
+                  </summary>
+                  {rows.map(renderRelease)}
+                </details>
+              );
+            })}
             </>
             )}
           </>
@@ -944,6 +988,9 @@ export default function Releases({
               <h3>确认整包下载 · {bytes(chosen.size_bytes)}</h3>
               {chosen.pack_part && <b className="web-range">{partLabel(chosen.pack_part)}</b>}
               <p title={chosen.title}>{chosen.title}</p>
+              {["uncertain", "conflict"].includes(chosen.match_level) && (
+                <small className="release-match-warning">{chosen.match_reason}，请确认后再下载</small>
+              )}
               <Notice tone="error">{action.message}</Notice>
             </div>
             <div className="release-dock-actions">
