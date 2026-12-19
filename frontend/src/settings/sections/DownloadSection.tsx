@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Notice } from "../../ui";
+import { Notice } from "../../components/ui";
 import { api } from "../../api/client";
 import { useAction } from "../../api/load";
 import { OPENLIST_KEYS } from "../settingsModel";

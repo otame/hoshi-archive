@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "./api/client";
-import { Icon } from "./icons";
-import { useLogoTone } from "./logoTone";
-import { warmCollection } from "./artwork";
-import { ReadyBadge, watchText } from "./readiness";
-import { PosterFlag, PosterScore, PosterTileBody } from "./poster";
-import { SpotPicture, useBroken, useFadeIn } from "./spotArt";
-import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "./api/types";
+import { api } from "../api/client";
+import { Icon } from "../components/icons";
+import { useLogoTone } from "../lib/logoTone";
+import { warmCollection } from "../work/artwork";
+import { ReadyBadge, watchText } from "../components/readiness";
+import { PosterFlag, PosterScore, PosterTileBody } from "../components/poster";
+import { SpotPicture, useBroken, useFadeIn } from "../components/spotArt";
+import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "../api/types";
 import "./spotlight.css";
 
 // 首页开场：几部带主视觉的精选，接着是横向片架。数据来自 /api/spotlight，

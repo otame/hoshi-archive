@@ -1,6 +1,6 @@
 import PlexImport from "../PlexImport";
 import { PlexIndex, PlexSectionRules, PlexWebhook } from "../PlexStatus";
-import { Icon } from "../../icons";
+import { Icon } from "../../components/icons";
 import {
   Card,
   cardState,

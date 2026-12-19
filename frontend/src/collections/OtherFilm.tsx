@@ -1,14 +1,14 @@
 import { useState } from "react";
-import { Notice } from "./ui";
-import { api, Data } from "./api/client";
-import { useAction, useLoad } from "./api/load";
+import { Notice } from "../components/ui";
+import { api, Data } from "../api/client";
+import { useAction, useLoad } from "../api/load";
 import type {
   CollectionDetail,
   FilmShare,
   IssueDecision,
   OtherFilmItem,
   OtherFilms,
-} from "./api/types";
+} from "../api/types";
 
 type Choice = { provider: string; source_id: string; title: string; year?: number | null };
 type Received = { id: string; title: string };

@@ -1,15 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Notice, Pill, Tone } from "./ui";
-import { api, Data } from "./api/client";
-import { useAction } from "./api/load";
-import { bytes } from "./lib/format";
-import { Icon } from "./icons";
+import { Notice, Pill, Tone } from "../components/ui";
+import { api, Data } from "../api/client";
+import { useAction } from "../api/load";
+import { bytes } from "../lib/format";
+import { Icon } from "../components/icons";
 import type {
   FeedSpec,
   SubscriptionPreviewRequest,
   SubscriptionUpsert,
   TrackingRules,
-} from "./api/types";
+} from "../api/types";
 import "./tracking-panel.css";
 
 type FeedType = FeedSpec["type"];

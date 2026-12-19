@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Icon } from "./icons";
 import { TrailMark } from "./StarTrails";
-import { go } from "./lib/navigation";
+import { go } from "../lib/navigation";
 
 export type Tone = "info" | "ok" | "warn" | "error";
 export function Notice({

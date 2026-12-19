@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Notice, Pill } from "../ui";
+import { Notice, Pill } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
-import { Icon } from "../icons";
-import SubscribePanel, { verdictBadge } from "../SubscribePanel";
+import { Icon } from "../components/icons";
+import SubscribePanel, { verdictBadge } from "../releases/SubscribePanel";
 import type { CollectionDetail, CollectionSubscription } from "../api/types";
 
 export function TrackingTab({

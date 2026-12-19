@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Notice } from "./ui";
-import { api } from "./api/client";
-import { useAction, useLoad } from "./api/load";
-import type { ArchiveExpansion, ArchiveOptions, CollectionDetail, ReportRow } from "./api/types";
+import { Notice } from "../components/ui";
+import { api } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import type { ArchiveExpansion, ArchiveOptions, CollectionDetail, ReportRow } from "../api/types";
 
 function label(season: number) {
   return season === 0 ? "特别篇" : "第 " + season + " 季";

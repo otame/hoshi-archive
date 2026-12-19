@@ -1,5 +1,5 @@
 import { api } from "../../api/client";
-import { Icon } from "../../icons";
+import { Icon } from "../../components/icons";
 import type { SiteTest } from "../../api/types";
 import { Card, Field, FieldError, type Form, type SiteResult } from "../fields";
 

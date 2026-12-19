@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Back, Notice } from "./ui";
-import { api, apiForm, fileForm } from "./api/client";
-import { keptGet } from "./api/load";
-import { Icon } from "./icons";
-import type { IconName } from "./icons";
-import type { ArtworkChoice, StoredArtwork } from "./api/types";
-import { logoTone, useLogoTone } from "./logoTone";
-import { SpotPicture, useBroken, useFadeIn } from "./spotArt";
-import "./spotlight.css";
+import { Back, Notice } from "../components/ui";
+import { api, apiForm, fileForm } from "../api/client";
+import { keptGet } from "../api/load";
+import { Icon } from "../components/icons";
+import type { IconName } from "../components/icons";
+import type { ArtworkChoice, StoredArtwork } from "../api/types";
+import { logoTone, useLogoTone } from "../lib/logoTone";
+import { SpotPicture, useBroken, useFadeIn } from "../components/spotArt";
+import "../home/spotlight.css";
 
 // 标题 Logo 与横幅：作品页顶部的主视觉，以及手动挑选 / 上传的「标题样式」面板。
 export interface WorkRef {

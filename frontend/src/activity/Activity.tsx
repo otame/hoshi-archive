@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import { Empty, Frame, Notice } from "./ui";
-import { useLoad } from "./api/load";
-import { Icon } from "./icons";
-import type { ActivityEvent, ActivityPage } from "./api/types";
-import { IconName } from "./icons";
-import { usePollTick } from "./polling";
+import { Empty, Frame, Notice } from "../components/ui";
+import { useLoad } from "../api/load";
+import { Icon } from "../components/icons";
+import type { ActivityEvent, ActivityPage } from "../api/types";
+import { IconName } from "../components/icons";
+import { usePollTick } from "../lib/polling";
 import "./activity.css";
 
 const formatTime = new Intl.DateTimeFormat("zh-CN", {

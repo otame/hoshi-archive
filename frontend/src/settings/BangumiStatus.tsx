@@ -1,4 +1,4 @@
-import { Notice } from "../ui";
+import { Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction } from "../api/load";
 import { BANGUMI_LABELS, BangumiMark } from "../lib/bangumi";

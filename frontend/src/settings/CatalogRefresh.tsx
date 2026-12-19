@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { CatalogRefreshStatus } from "../api/types";
 import { api } from "../api/client";
-import { invalidateWallPages } from "../Wall";
-import { pollTimeout } from "../polling";
+import { invalidateWallPages } from "../home/Wall";
+import { pollTimeout } from "../lib/polling";
 
 export function formatted(seconds: number) {
   return new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });

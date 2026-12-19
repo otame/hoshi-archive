@@ -1,5 +1,5 @@
 import { ComponentType, lazy, useEffect, useState } from "react";
-import { safeSessionGet, safeSessionRemove, safeSessionSet } from "./lib/session";
+import { safeSessionGet, safeSessionRemove, safeSessionSet } from "./session";
 
 /** 页面分包没能下载下来。多半是应用更新过：旧页面还在请求已经不存在的文件。 */
 export class ChunkLoadError extends Error {

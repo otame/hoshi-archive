@@ -1,17 +1,17 @@
 import React, { useState } from "react";
-import { Cover, Empty, Frame, Notice, Pill, Tone } from "./ui";
-import { api } from "./api/client";
-import { useAction, useLoad } from "./api/load";
-import { go } from "./lib/navigation";
-import { Icon } from "./icons";
-import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
-import { usePollTick } from "./polling";
-import { PosterFlag, PosterScore, PosterTileBody } from "./poster";
+import { Cover, Empty, Frame, Notice, Pill, Tone } from "../components/ui";
+import { api } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import { go } from "../lib/navigation";
+import { Icon } from "../components/icons";
+import { ReadyBadge, readyCount, stageSummary, watchText } from "../components/readiness";
+import { usePollTick } from "../lib/polling";
+import { PosterFlag, PosterScore, PosterTileBody } from "../components/poster";
 import type {
   CollectionSummary,
   TrackingCard,
   TrackingDashboard,
-} from "./api/types";
+} from "../api/types";
 import "./tracking.css";
 
 function formatShortTime(epoch: number) {

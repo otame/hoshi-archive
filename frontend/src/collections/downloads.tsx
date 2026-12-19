@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Notice, Tone } from "../ui";
+import { Notice, Tone } from "../components/ui";
 import { api, Data } from "../api/client";
 import { forgetKept, useAction, useLoad } from "../api/load";
 import { bytes } from "../lib/format";
-import { Icon } from "../icons";
+import { Icon } from "../components/icons";
 import type {
   CloudBoostMany,
   CollectionBase,

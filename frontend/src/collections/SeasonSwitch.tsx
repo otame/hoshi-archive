@@ -1,4 +1,4 @@
-import { warmCollection } from "../artwork";
+import { warmCollection } from "../work/artwork";
 import type { CollectionDetail, CollectionSibling } from "../api/types";
 import { scopeName } from "./scope";
 

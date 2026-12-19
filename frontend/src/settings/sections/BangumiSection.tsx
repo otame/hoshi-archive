@@ -1,6 +1,6 @@
 import { CatalogRefreshState } from "../CatalogRefresh";
 import BangumiStatus from "../BangumiStatus";
-import { Notice, Pill } from "../../ui";
+import { Notice, Pill } from "../../components/ui";
 import { useAction } from "../../api/load";
 import { CATALOG_DAYS } from "../settingsModel";
 import {

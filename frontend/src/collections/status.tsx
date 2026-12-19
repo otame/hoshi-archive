@@ -1,6 +1,6 @@
-import { EpisodeMeter, Pill, Tone } from "../ui";
+import { EpisodeMeter, Pill, Tone } from "../components/ui";
 import type { SourceTier } from "../lib/source";
-import { scopePending } from "../readiness";
+import { scopePending } from "../components/readiness";
 import type { CollectionBase, ReportRow } from "../api/types";
 
 const stages = [

@@ -1,9 +1,9 @@
 import { ReactNode, useState } from "react";
 import { CatalogRefreshHook } from "./CatalogRefresh";
 import { NamingKind } from "./NamingSettings";
-import { Notice, Pill, Tone } from "../ui";
+import { Notice, Pill, Tone } from "../components/ui";
 import { Data } from "../api/client";
-import { Icon } from "../icons";
+import { Icon } from "../components/icons";
 import { ActionKey, SectionKey, settingsRoute } from "./settingsModel";
 import type { PlexStatus as PlexState, Settings as SettingsView } from "../api/types";
 

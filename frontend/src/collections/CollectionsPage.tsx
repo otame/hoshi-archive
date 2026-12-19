@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Empty, Frame, Notice, Tone } from "../ui";
+import { Empty, Frame, Notice, Tone } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
-import { Icon } from "../icons";
-import { scopePending } from "../readiness";
-import { usePollTick } from "../polling";
+import { Icon } from "../components/icons";
+import { scopePending } from "../components/readiness";
+import { usePollTick } from "../lib/polling";
 import type { CloudBoostMany, CollectionBase, CollectionList } from "../api/types";
 import { CollectionCard, PosterCard } from "./cards";
 import { boostReceipt, canBoost, CleanupConfirm, hasSources } from "./downloads";

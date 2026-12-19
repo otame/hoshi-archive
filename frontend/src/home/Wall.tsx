@@ -1,17 +1,17 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Cover, Empty, Notice } from "./ui";
-import { api } from "./api/client";
-import { BANGUMI_LABELS } from "./lib/bangumi";
-import { quarterMonths, quarterNow, quarters, yearNow } from "./lib/calendar";
-import { go, params } from "./lib/navigation";
-import { safeSessionGet, safeSessionRemove, safeSessionSet } from "./lib/session";
-import { sourceRibbon, SourceTier } from "./lib/source";
-import { Icon } from "./icons";
-import type { WallCard, WallPage } from "./api/types";
-import "./poster.css";
+import { Cover, Empty, Notice } from "../components/ui";
+import { api } from "../api/client";
+import { BANGUMI_LABELS } from "../lib/bangumi";
+import { quarterMonths, quarterNow, quarters, yearNow } from "../lib/calendar";
+import { go, params } from "../lib/navigation";
+import { safeSessionGet, safeSessionRemove, safeSessionSet } from "../lib/session";
+import { sourceRibbon, SourceTier } from "../lib/source";
+import { Icon } from "../components/icons";
+import type { WallCard, WallPage } from "../api/types";
+import "../components/poster.css";
 import "./wall.css";
 import { flushSync } from "react-dom";
-import { pollTimeout } from "./polling";
+import { pollTimeout } from "../lib/polling";
 
 const types: Record<string, string> = {
   TV: "TV",

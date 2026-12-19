@@ -1,10 +1,10 @@
 import React from "react";
-import { Cover, Tone } from "../ui";
+import { Cover, Tone } from "../components/ui";
 import type { SourceTier } from "../lib/source";
-import { warmCollection } from "../artwork";
-import { ReadyBadge, ReadyMeter, scopePending } from "../readiness";
+import { warmCollection } from "../work/artwork";
+import { ReadyBadge, ReadyMeter, scopePending } from "../components/readiness";
 import type { CollectionBase } from "../api/types";
-import { PosterBar, PosterFlag, PosterTileBody } from "../poster";
+import { PosterBar, PosterFlag, PosterTileBody } from "../components/poster";
 import { canBoost, cloudView, DownloadActions, DownloadProgress, hasSources } from "./downloads";
 import { leadOf, tierOf, watchOf, type WorkGroup } from "./groups";
 import { scaleOf, scopeMark, scopeName, scopeOf } from "./scope";

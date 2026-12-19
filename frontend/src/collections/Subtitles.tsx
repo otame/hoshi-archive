@@ -1,16 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Notice, Pill } from "./ui";
-import { api, apiForm, ApiError, Data, fileForm } from "./api/client";
-import { useAction } from "./api/load";
-import { Icon } from "./icons";
+import { Notice, Pill } from "../components/ui";
+import { api, apiForm, ApiError, Data, fileForm } from "../api/client";
+import { useAction } from "../api/load";
+import { Icon } from "../components/icons";
 import type {
   IssueDecision,
   PackConfirm,
   PackPreviewJson,
   SubtitleAutofill,
   SubtitleInputJson,
-} from "./api/types";
-import { foldedMatches, matchLabels } from "./searchMatch";
+} from "../api/types";
+import { foldedMatches, matchLabels } from "../lib/searchMatch";
 import "./subtitles.css";
 
 type Props = { collection: Data; onChange: () => void };

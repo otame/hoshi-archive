@@ -1,16 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Empty, Notice, Pill, Tone } from "./ui";
-import { api, Data } from "./api/client";
-import { useAction, useLoad } from "./api/load";
-import { bytes, file64 } from "./lib/format";
-import { go } from "./lib/navigation";
-import { safeSessionGet, safeSessionRemove, safeSessionSet } from "./lib/session";
-import { Icon } from "./icons";
+import { Empty, Notice, Pill, Tone } from "../components/ui";
+import { api, Data } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import { bytes, file64 } from "../lib/format";
+import { go } from "../lib/navigation";
+import { safeSessionGet, safeSessionRemove, safeSessionSet } from "../lib/session";
+import { Icon } from "../components/icons";
 import { Cloud115Transfer } from "./Cloud115";
-import { foldedMatches, matchLabels } from "./searchMatch";
+import { foldedMatches, matchLabels } from "../lib/searchMatch";
 import { partLabel, WebMatches, WebSearch, WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
 import "./releases.css";
-import { pollTimeout, usePollTick } from "./polling";
+import { pollTimeout, usePollTick } from "../lib/polling";
 import type {
   SearchMore,
   SearchStart,
@@ -24,7 +24,7 @@ import type {
   WebDownload,
   WebPick,
   WorkSearchDownload,
-} from "./api/types";
+} from "../api/types";
 
 type SearchSource = NonNullable<SearchStart["sources"]>[number];
 const searchSources: SearchSource[] = ["nyaa", "dmhy", "u2"];

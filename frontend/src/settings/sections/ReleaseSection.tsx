@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { usePollTick } from "../../polling";
-import { Notice, Pill } from "../../ui";
+import { usePollTick } from "../../lib/polling";
+import { Notice, Pill } from "../../components/ui";
 import { api } from "../../api/client";
 import { useAction, useLoad } from "../../api/load";
 import type { UpgradeOverview as UpgradeSummary } from "../../api/types";

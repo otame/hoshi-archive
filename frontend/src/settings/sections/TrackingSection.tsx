@@ -1,4 +1,4 @@
-import { usePollTick } from "../../polling";
+import { usePollTick } from "../../lib/polling";
 import { useLoad } from "../../api/load";
 import type { SeasonEndItem, SeasonEndOverview } from "../../api/types";
 import {

@@ -6,8 +6,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Icon } from "./icons";
-import { LogoMark } from "./LogoMark";
+import { Icon } from "../components/icons";
+import { LogoMark } from "../components/LogoMark";
 import "./login.css";
 
 type Session = { required: boolean; authenticated: boolean };

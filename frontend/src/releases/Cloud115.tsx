@@ -1,5 +1,5 @@
-import type { Data } from "./api/client";
-import { bytes } from "./lib/format";
+import type { Data } from "../api/client";
+import { bytes } from "../lib/format";
 
 // OpenList 连接的设置卡在设置页「下载与字幕」里（settingsPanels.tsx），这里只剩片单页的 115 任务进度。
 

@@ -1,7 +1,7 @@
-import { Pill, Tone } from "../ui";
+import { Pill, Tone } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
-import { Icon } from "../icons";
+import { Icon } from "../components/icons";
 import type { CollectionDetail, CollectionSibling, ReportRow, UpgradeToggle } from "../api/types";
 
 const stateNames: Record<string, string> = {

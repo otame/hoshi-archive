@@ -1,6 +1,6 @@
 import { useMemo, useRef } from "react";
 import type { SourceTier } from "../lib/source";
-import { scopePending, watchText } from "../readiness";
+import { scopePending, watchText } from "../components/readiness";
 import type { CollectionBase } from "../api/types";
 import { scopeOf } from "./scope";
 import { isSettled, settledFault, sourceTierOf, statusTone } from "./status";

@@ -1,12 +1,12 @@
 import React, { useState } from "react";
-import { Notice } from "./ui";
+import { Notice } from "../components/ui";
 import type {
   IssueDecision,
   ReportRow,
   ReportTransfer,
   ReportVideo,
   Target,
-} from "./api/types";
+} from "../api/types";
 
 // 片单的集序就是标准：从选的那一集起把这一季排完，再接后面的正片季；
 // 从特别篇开始的只在特别篇里排。后端 media/decisions.py 的 sequence_from 是同一条规则。

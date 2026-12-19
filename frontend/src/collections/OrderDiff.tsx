@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Notice } from "../ui";
+import { Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
