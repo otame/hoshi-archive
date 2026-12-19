@@ -144,6 +144,15 @@ def record_sequence(decisions, files, keys):
     return decisions
 
 
+def record_mappings(decisions, chosen):
+    """Give each file exactly the episodes picked for it; none means "ignore it"."""
+    mappings = decisions.setdefault("mappings", {})
+    if not isinstance(mappings, dict):
+        mappings = decisions["mappings"] = {}
+    mappings.update({name: list(keys) for name, keys in chosen.items()})
+    return decisions
+
+
 def clear_mappings(decisions, names):
     """Forget what was decided by hand about these files; their names decide again."""
     mappings = decisions.get("mappings")
