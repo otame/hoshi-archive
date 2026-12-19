@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from fastapi import HTTPException
 
 from ..settings_ui import settings_path
+from ..storage import dump as dump_report
 from ..transfers import cloud_jobs, controls
 from ..transfers.client import QBittorrent, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
@@ -435,8 +436,6 @@ def _retire(folder, mode, job, deleted):
 
 def _note(library, config, ids, jobs):
     """Bring each order's stored report in line with what the worker would compute."""
-    from ..library import dump as dump_report
-
     mode = config["mode"]
     summary = []
     for cid in ids:

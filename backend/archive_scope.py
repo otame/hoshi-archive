@@ -26,6 +26,7 @@ from .media.core import (
 )
 from .media.release_assets import SIDECARS, same_video_name
 from .orders import follows_broadcast
+from .storage import dump
 
 _sp_reel = re.compile(
     r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
@@ -301,7 +302,7 @@ def _review(c, active, groups, review, targets):
 
 
 def expand(library, cid, body):
-    from .library import dump, progress
+    from .library import progress
     from .media.subtitles import database
 
     seasons = body.get("seasons", [])

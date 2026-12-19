@@ -4,10 +4,10 @@ from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
-from .library import _json_dict, dump
 from .media.core import film_matches
 from .release_titles import film_query
 from .selection import resolve
+from .storage import dump, json_dict
 from .transfers import service
 from .transfers.torrents import TransferError
 
@@ -32,7 +32,7 @@ def options(library, cid):
             "SELECT id,work FROM collections WHERE id<>? AND cancelled=0 AND state='active' ORDER BY created",
             (cid,),
         ):
-            work = _json_dict(row["work"])
+            work = json_dict(row["work"])
             if work.get("kind") == "movie" and _identity(work) != _identity(c["work"]):
                 known.append((row["id"], work))
     return {
