@@ -225,18 +225,21 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
 
 test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115 加速", async ({ page }) => {
   await libraryAsList(page);
-  await page.route("**/api/openlist", (route) => route.fulfill({ json: { connected: true } }));
+  let openlistReads = 0;
+  await page.route("**/api/openlist", (route) => {
+    openlistReads++;
+    return route.fulfill({ json: { connected: true } });
+  });
+  const downloading = { fraction: 0.4, finished: 0, accelerable: 1, statuses: ["downloading"] };
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     await route.fulfill({
       json: {
         items: [
-          order("busy", "正在下载的整季", false, {
-            fraction: 0.4,
-            finished: 0,
-            accelerable: 1,
-            statuses: ["downloading"],
-          }),
+          order("busy", "正在下载的整季", false, downloading),
+          order("episode", "正在下载的单集", false, downloading),
+          { ...order("paused", "暂停的片单", false, downloading), state: "paused" },
+          { ...order("cancelled", "停止跟踪的片单", false, downloading), cancelled: true },
           order("slow", "私种下载中", false, { fraction: 0.2, finished: 0, statuses: ["downloading"] }),
           order("done", "已经下完的整季", true, {
             completed_bytes: 100,
@@ -258,22 +261,26 @@ test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115
     sent = route.request().postDataJSON();
     await route.fulfill({
       status: 202,
-      json: { boosted: 1, skipped: [] },
+      json: { boosted: 2, skipped: [] },
     });
   });
   await page.goto("/#/collections");
+  await expect(page.getByRole("button", { name: "115 加速", exact: true })).toHaveCount(2);
   await page.getByRole("button", { name: "多选", exact: true }).click();
   const bar = page.getByRole("region", { name: "多选", exact: true });
-  await expect(card(page, "slow").getByRole("checkbox")).toBeDisabled();
+  for (const id of ["slow", "paused", "cancelled"]) {
+    await expect(card(page, id).getByRole("checkbox")).toBeDisabled();
+  }
   await bar.getByRole("button", { name: "全选" }).click();
-  await expect(bar).toContainText("已选 2 个片单");
+  await expect(bar).toContainText("已选 3 个片单");
   // 两样操作各管各的：加速只发还在下载的，清理只算已下完的。
   await bar.getByRole("button", { name: "清理源文件" }).click();
   await expect(bar.getByRole("group", { name: "确认清理源文件" })).toContainText("没有可清理的源文件");
   expect(previewed).toEqual({ ids: ["done"] });
   await bar.getByRole("button", { name: "关闭" }).click();
   await bar.getByRole("button", { name: "115 加速" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "已开始用 115 加速 1 个下载任务" })).toBeVisible();
-  expect(sent).toEqual({ ids: ["busy"] });
+  await expect(page.getByRole("status").filter({ hasText: "已开始用 115 加速 2 个下载任务" })).toBeVisible();
+  expect(sent).toEqual({ ids: ["busy", "episode"] });
   await expect(bar).toHaveCount(0);
+  expect(openlistReads).toBe(1);
 });

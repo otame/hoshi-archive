@@ -1,19 +1,18 @@
 import { useCallback, useState } from "react";
-import { useAction, useLoad } from "../api/load";
+import { useAction } from "../api/load";
 import type { CollectionBase } from "../api/types";
-import { canBoost, hasSources } from "./downloads";
+import { hasSources, useBoostAvailability } from "./downloads";
+import type { LibraryView } from "./filters";
 
 /** 片库的多选：开没开、选了哪些片单、哪些片单能选，以及退出多选。 */
-export function useLibrarySelection() {
+export function useLibrarySelection(items: CollectionBase[], view: LibraryView) {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmBatch, setConfirmBatch] = useState(false);
   const boost = useAction();
-  // 只在多选时去问 OpenList 连没连上：没连上就不提供 115 加速。
-  const connected = !!useLoad(selecting ? "/openlist" : "").data?.connected;
+  const { connected, boostable } = useBoostAvailability(selecting || view === "list" ? items : []);
   // 多选后可以清理源文件，也可以交给 115 加速；两样都做不了的片单选不了。
-  const boostable = (c: CollectionBase) => connected && canBoost(c);
-  const pickable = (c: CollectionBase) => hasSources(c) || boostable(c);
+  const pickable = useCallback((c: CollectionBase) => hasSources(c) || boostable(c), [boostable]);
   const blocked = connected
     ? "没有待清理的源文件，也没有可 115 加速的任务"
     : "没有已下载完成、待清理的任务";

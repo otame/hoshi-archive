@@ -5,7 +5,7 @@ import { warmCollection } from "../work/artwork";
 import { ReadyBadge, ReadyMeter, scopePending } from "../components/readiness";
 import type { CollectionBase } from "../api/types";
 import { PosterBar, PosterFlag, PosterTileBody } from "../components/poster";
-import { canBoost, cloudView, DownloadActions, DownloadProgress, hasSources } from "./downloads";
+import { cloudView, DownloadActions, DownloadProgress } from "./downloads";
 import { leadOf, tierOf, watchOf, type WorkGroup } from "./groups";
 import { scaleOf, scopeMark, scopeName, scopeOf } from "./scope";
 import {
@@ -34,7 +34,7 @@ export const PosterCard = React.memo(function PosterCard({
   chosen,
   toggle,
   blocked,
-  connected,
+  pickable,
 }: {
   group: WorkGroup;
   selecting: boolean;
@@ -43,8 +43,7 @@ export const PosterCard = React.memo(function PosterCard({
   toggle: (ids: string[], on: boolean) => void;
   // 多选时选不了的原因；空字符串表示可以选。
   blocked: string;
-  // 连上了 OpenList：还在下载的片单可以选来做 115 加速。
-  connected: boolean;
+  pickable: (c: CollectionBase) => boolean;
 }) {
   const members = group.members;
   const c = leadOf(members);
@@ -109,9 +108,6 @@ export const PosterCard = React.memo(function PosterCard({
     .join(" · ");
   if (selecting) {
     const able = !blocked;
-    const pickable = members
-      .filter((m) => hasSources(m) || (connected && canBoost(m)))
-      .map((m) => m.id);
     return (
       <label
         className={"poster-tile lib-card selecting" + (able ? "" : " unavailable")}
@@ -122,7 +118,7 @@ export const PosterCard = React.memo(function PosterCard({
           aria-label={`选择《${work.title}》`}
           disabled={!able}
           checked={able && chosen}
-          onChange={() => toggle(pickable, !chosen)}
+          onChange={() => toggle(members.filter(pickable).map((m) => m.id), !chosen)}
         />
         {body}
       </label>
@@ -143,12 +139,14 @@ export const PosterCard = React.memo(function PosterCard({
 
 export function CollectionCard({
   collection: c,
+  boostable,
   changed,
   removed,
   notify,
   select,
 }: {
   collection: CollectionBase;
+  boostable: boolean;
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
@@ -199,6 +197,7 @@ export function CollectionCard({
       {!select && (
         <DownloadActions
           collection={c}
+          boostable={boostable}
           changed={changed}
           removed={removed}
           notify={notify}

@@ -43,8 +43,6 @@ export function Collections() {
     () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
   );
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
-  const selection = useLibrarySelection();
-  const { selecting, selected, connected, pickable, blocked, toggle, toggleWork } = selection;
   const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
   const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
@@ -59,6 +57,8 @@ export function Collections() {
   const reviews = all.filter(scopePending);
   const filters = useLibraryFilters(all);
   const { view, items, hasFilters, showKind, setWatchFilter, setSourceFilter, setName } = filters;
+  const selection = useLibrarySelection(items, view);
+  const { selecting, selected, boostable, pickable, blocked, toggle, toggleWork } = selection;
   const works = useMemo(() => countWorks(all), [all]);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
   const groups = useWorkGroups(items);
@@ -133,7 +133,7 @@ export function Collections() {
                     chosen={able && g.members.filter(pickable).every((c) => selected.has(c.id))}
                     toggle={toggleWork}
                     blocked={selecting && !able ? blocked : ""}
-                    connected={connected}
+                    pickable={pickable}
                   />
                 );
               })}
@@ -146,6 +146,7 @@ export function Collections() {
             <CollectionCard
               key={c.id}
               collection={c}
+              boostable={boostable(c)}
               select={
                 selecting
                   ? {
