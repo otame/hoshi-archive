@@ -10,9 +10,9 @@ from media_fixtures import _targets
 
 from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import publish, workflow
+from backend.media import extras as extra_files
+from backend.media import publish, source_files, workflow
 from backend.media.core import MediaError, token
-from backend.media.workflow import _plan_extras, _source_entries
 
 SHOW = {"kind": "tv", "title": "Show"}
 
@@ -44,7 +44,7 @@ def _entries(downloads, collection, assets, decisions=None, keys=None):
         keys = {
             f"S{t['season']:02d}E{t['episode']:02d}" for t in collection["targets"]
         }
-    found, issues, extras = _source_entries(
+    found, issues, extras = source_files.source_entries(
         downloads.root.parent,
         {"download_root": str(downloads.root)},
         collection,
@@ -59,7 +59,7 @@ def _entries(downloads, collection, assets, decisions=None, keys=None):
     return summary, issues, extras
 
 
-# --- _source_entries ------------------------------------------------------------------
+# --- source_entries ------------------------------------------------------------------
 
 
 def test_manual_mapping_turns_an_extra_into_an_episode(downloads):
@@ -275,7 +275,7 @@ def test_unreadable_subtitle_archive_is_reported(downloads, monkeypatch, error):
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(workflow, "import_subtitles", fail)
+    monkeypatch.setattr(source_files, "import_subtitles", fail)
     archive = downloads("Subs.7z", data=b"archive")
     collection = {**_collection(1), "id": 7}
     found, issues, extras = _entries(downloads, collection, [archive])
@@ -286,7 +286,7 @@ def test_unreadable_subtitle_archive_is_reported(downloads, monkeypatch, error):
     ]
 
 
-# --- build_plan / _plan_extras --------------------------------------------------------
+# --- build_plan / add_extras --------------------------------------------------------
 
 WORK = {
     "provider": "tmdb",
@@ -785,7 +785,7 @@ def test_unreadable_extras_folder_is_reported(lib, monkeypatch, target, error, e
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(workflow, target, fail)
+    monkeypatch.setattr(extra_files, target, fail)
     plan = _plan(lib, c, [ep, extra])
     assert plan["issues"] == [expected]
     assert _row(plan)["status"] == "ready"
@@ -901,7 +901,7 @@ def test_extra_published_in_two_other_seasons_conflicts(lib):
 
 @pytest.mark.parametrize("skip", [None, "swept", "retiring"])
 def test_unmatched_bundle_member_goes_to_loose_subtitles(lib, skip):
-    from backend.media.subtitles import database
+    from types import SimpleNamespace
 
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     c = lib.collection(c["id"])
@@ -917,23 +917,20 @@ def test_unmatched_bundle_member_goes_to_loose_subtitles(lib, skip):
         "bundle_transfer": "tr",
     }
     files, issues, extras = [], [], []
-    with database(lib.folder) as db:
-        _plan_extras(
-            db,
-            [],
-            extras,
-            c,
-            [lib.folder / "downloads"],
-            root,
-            {},
-            {},
-            {None: [item]},
-            files,
-            issues,
-            None,
-            swept_sources={str(sub)} if skip == "swept" else frozenset(),
-            retiring={("tr", 1)} if skip == "retiring" else frozenset(),
-        )
+    ctx = SimpleNamespace(
+        data_dir=lib.folder,
+        cid=c["id"],
+        collection=c,
+        roots=[lib.folder / "downloads"],
+        root=root,
+        naming=None,
+        indexed={},
+        audio_index={},
+        bundles={None: [item]},
+    )
+    swept = {str(sub)} if skip == "swept" else set()
+    cleanup = {(c["id"], "tr", 1)} if skip == "retiring" else set()
+    extra_files.add_extras(ctx, [], extras, files, issues, swept, set(), cleanup)
     assert issues == []
     if skip:
         assert files == [] and extras == []

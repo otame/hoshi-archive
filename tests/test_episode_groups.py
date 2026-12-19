@@ -14,7 +14,7 @@ from backend.catalog import discovery, metadata, router
 from backend.catalog.common import CatalogError
 from backend.catalog.plex_matches import _plex_ordering_compatible
 from backend.db import library_path
-from backend.media.workflow import _inferred_keys
+from backend.media.source_files import _inferred_keys
 from backend.orders import follows_broadcast
 
 SPLIT_ID = "6400000000000000000a0001"

@@ -13,7 +13,7 @@ from backend import release_seasons
 from backend.app import create_app
 from backend.catalog import fixtures, matching
 from backend.clock import ManualClock
-from backend.media import ledger, retirement, workflow
+from backend.media import ledger, retirement, source_files
 from backend.media.core import season_continuations, source_keys
 from backend.schemas.responses import ReleaseSearch, WebAccepted
 from backend.tracking import feeds
@@ -80,7 +80,7 @@ def test_split_cannot_fall_back_to_first_half_even_with_unknown_files(split):
     with pytest.raises(TransferError, match="未覆盖"):
         season_pack.require_manifest(paths, scope, release=title, confirmed=True)
     asset = {"release": title, "pack_part": scope["pack_part"]}
-    assert workflow._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
+    assert source_files._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
 
 
 @pytest.mark.parametrize("suffix", ["S02E01", "第二季 [01]", "S02E24"])
@@ -100,7 +100,7 @@ def test_web_later_part_episode_offset_once(split, suffix):
                 "release": title,
                 "episode_offset": delta,
             }
-            assert workflow._linked_episode_keys(asset, path, split, {})[0] == ["S01E24"]
+            assert source_files._linked_episode_keys(asset, path, split, {})[0] == ["S01E24"]
         for path in ("福星小子 S03E01.mkv", "[02].mkv", "[01.5].mkv"):
             with pytest.raises(TransferError):
                 season_pack.require_single_episode(
