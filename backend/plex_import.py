@@ -47,7 +47,7 @@ from .media.core import MediaError, episode_key
 from .media.ledger import classify_source_text, summarize_tier
 from .media.library_roots import ensure_root
 from .media.publish import _path_key
-from .media.replace import _outside_videos, _season_directories
+from .media.replace import _outside_videos, version_folders
 from .media.subtitles import database
 from .orders import GROUP_ORDER
 from .readiness import _identities
@@ -389,15 +389,13 @@ def _entry_tier(slot_tier, path, roots):
 
 
 def _duplicates(data_dir, collection, root, season, paths):
-    """季目录里不在认领之列、文件名却指向同一集的视频：``{集: [文件名]}``。
-    登记为 BD 后它们会被当成旧版本清掉。"""
-    if season is None:
-        return {}  # 电影入库时不清理同目录的其他文件。
+    """季目录（或电影自己的文件夹）里不在认领之列、文件名却指向同一集的视频：
+    ``{集: [文件名]}``。登记为 BD 后它们会被当成旧版本清掉。"""
     adopted = {_path_key(path) for path in paths.values()}
     listings, seen, extra = {}, set(), {}
     with database(data_dir) as db:
         for path in paths.values():
-            for folder in _season_directories(path, season, Path(root).resolve()):
+            for folder in version_folders(path, season, Path(root).resolve()):
                 if _path_key(folder) in seen:
                     continue
                 seen.add(_path_key(folder))
@@ -417,6 +415,64 @@ def _span(keys):
     """「S01E01–S01E23（23 集）」：日志里说清是哪几集，中间缺的集由集数看得出来。"""
     keys = sorted(keys)
     return keys[0] if len(keys) == 1 else f"{keys[0]}–{keys[-1]}（{len(keys)} 集）"
+
+
+def _plex_items(status, works, work):
+    """Plex 里编号和这部作品相同的条目。"""
+    kind = "movie" if work.get("kind") == "movie" else "tv"
+    by_id = _build_or_get_index(status, works)[0]
+    found = {}
+    for identity in sorted(_identities(work)):
+        for item in by_id.get((kind, identity), ()):
+            found[id(item)] = item
+    return list(found.values())
+
+
+def _plex_files(items, slot, section_tiers):
+    """这几个条目里某一集（或电影）的文件：``[(Plex 路径, 片源, 依据)]``。"""
+    files = []
+    for item in items:
+        obs = [o for o in _work_slot_observations(item, slot, section_tiers) if o["canon_file"]]
+        files.extend(_resolve_slot_observations(obs)[2] if obs else ())
+    return files
+
+
+def _one_per_folder(items):
+    """剧集各个文件夹里各取一个文件：只用来找作品在哪，不必逐集查磁盘。"""
+    found = {}
+    for item in items:
+        for episodes in (item.get("season_ep_parts") or {}).values():
+            for parts in (episodes or {}).values():
+                for part in parts or ():
+                    name = str(part[0] or "") if part else ""
+                    if name:
+                        found.setdefault(re.split(r"[\\/][^\\/]*$", name)[0], name)
+    return list(found.values())
+
+
+def work_files(library, collection):
+    """Plex 认作这部作品的文件在本机上的位置：电影是全部文件，剧集每个文件夹一个。
+
+    新文件放进作品现有的文件夹、电影的 BD 找到旧版本，都靠它。删旧版本时它只是线索，
+    文件名、章节和片长还要再核对。"""
+    config = {**library.config(), "data_dir": library.folder}
+    if not config.get("plex_url"):
+        return []
+    status, works = plex.snapshot(
+        library.folder, config, with_works=True, activity=library.record_activity
+    )
+    if status.get("state") != "ready":
+        return []
+    work = collection.get("work") or {}
+    items = _plex_items(status, works, work)
+    if work.get("kind") == "movie":
+        tiers = config.get("plex_section_tiers") or {}
+        files = [name for name, _, _ in _plex_files(items, "movie", tiers)]
+    else:
+        files = _one_per_folder(items)
+    mounts = plex.library_mounts(config, works) if files else ()
+    paths = (_local(config, name, mounts) for name in files)
+    return sorted({str(p.resolve() if p.drive else p) for p in paths if p.is_file()})
 
 
 def fill(library, collection, keys):
@@ -441,11 +497,7 @@ def fill(library, collection, keys):
         return [], ""
     work = collection.get("work") or {}
     kind = "movie" if work.get("kind") == "movie" else "tv"
-    by_id = _build_or_get_index(status, works)[0]
-    found = {}
-    for identity in sorted(_identities(work)):
-        for item in by_id.get((kind, identity), ()):
-            found[id(item)] = item
+    found = _plex_items(status, works, work)
     if not found:
         return [], ""
     targets = {t.get("key"): t for t in collection.get("targets") or () if isinstance(t, dict)}
@@ -460,10 +512,7 @@ def fill(library, collection, keys):
             if not isinstance(season, int) or not isinstance(episode, int) or season < 1:
                 continue
             slot = (season, episode)
-        files = []
-        for item in found.values():
-            obs = [o for o in _work_slot_observations(item, slot, section_tiers) if o["canon_file"]]
-            files.extend(_resolve_slot_observations(obs)[2] if obs else ())
+        files = _plex_files(found, slot, section_tiers)
         if files:
             observed[key] = files
     if not observed:
@@ -528,13 +577,13 @@ def fill(library, collection, keys):
     for key in [k for k, path in paths.items() if shared[_path_key(path)] > 1]:
         problem("有的文件一个包含多集", key)
         del paths[key]
-    if kind == "tv":
-        for season in sorted({targets[key]["season"] for key in paths}):
-            batch = {k: p for k, p in paths.items() if targets[k]["season"] == season}
-            # 登记之后，入库流程会把这些文件当成旧版本清掉。
-            for key, names in _duplicates(library.folder, collection, root, season, batch).items():
-                problem("季目录里同一集还有别的文件：" + _named(names), key)
-                del paths[key]
+    for season in sorted({targets[key].get("season") for key in paths}, key=str):
+        batch = {k: p for k, p in paths.items() if targets[k].get("season") == season}
+        # 登记之后，入库流程会把这些文件当成旧版本清掉。
+        for key, names in _duplicates(library.folder, collection, root, season, batch).items():
+            where = "文件夹里还有这部电影的别的文件：" if kind == "movie" else "季目录里同一集还有别的文件："
+            problem(where + _named(names), key)
+            del paths[key]
     reason = "；".join(
         f"{_span(blocked)}：{message}" for message, blocked in problems.items()
     )
@@ -745,7 +794,8 @@ class PlexImporter:
         if extra:
             raise MediaError(
                 "ADOPT_DUPLICATE",
-                "季目录里同一集还有别的文件：" + _named(n for names in extra.values() for n in names),
+                ("文件夹里还有这部电影的别的文件：" if kind == "movie" else "季目录里同一集还有别的文件：")
+                + _named(n for names in extra.values() for n in names),
             )
         ensure_root(library.folder, root, demo=config.get("mode") == "demo", register=True)
         source_roots = [r for r, _, _ in _roots(config)]

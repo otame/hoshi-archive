@@ -165,6 +165,20 @@ def expand_archive(request: Request, cid: str, payload: rq.ArchiveExpansion):
     return expand(request.app.state.library, cid, payload.raw())
 
 
+@router.get("/collections/{cid}/films", responses=returns(rs.OtherFilms))
+def other_films(request: Request, cid: str):
+    from ..film_share import options
+
+    return options(request.app.state.library, cid)
+
+
+@router.post("/collections/{cid}/films")
+def share_film(request: Request, cid: str, payload: rq.FilmShare):
+    from ..film_share import share
+
+    return share(request.app.state.library, cid, payload.raw())
+
+
 @router.get("/collections/{cid}/issues")
 def issues(request: Request, cid: str):
     library = request.app.state.library

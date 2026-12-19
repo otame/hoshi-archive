@@ -17,6 +17,7 @@ import {
   useLoad,
 } from "./ui";
 import { Cloud115Transfer } from "./Cloud115";
+import { foldedMatches, matchLabels } from "./searchMatch";
 import { partLabel, WebMatches, WebSearch, WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
 import "./releases.css";
 import { pollTimeout, usePollTick } from "./polling";
@@ -130,13 +131,6 @@ const orders: Record<string, (a: Data, b: Data) => number> = {
   large: (a, b) => (b.size_bytes ?? -1) - (a.size_bytes ?? -1),
   small: (a, b) => (a.size_bytes ?? Infinity) - (b.size_bytes ?? Infinity),
   newest: (a, b) => String(b.published || "").localeCompare(a.published || ""),
-};
-
-const matchLabels: Record<string, string> = {
-  exact: "高度匹配",
-  possible: "可能匹配",
-  uncertain: "信息不足",
-  conflict: "不匹配",
 };
 
 function ReleaseRow({ item: r, selected, disabled, choose }: {
@@ -458,7 +452,7 @@ export default function Releases({
   );
   const compare = orders[order];
   if (compare) candidates.sort(compare);
-  const recommended = candidates.filter(r => !["uncertain", "conflict"].includes(r.match_level));
+  const recommended = candidates.filter(r => !Object.hasOwn(foldedMatches, r.match_level));
   const renderRelease = (item: Data) => (
     <ReleaseRow key={item.id} item={item} selected={chosen?.id === item.id}
       disabled={!!disabled} choose={choose} />
@@ -736,7 +730,7 @@ export default function Releases({
               </p>
             )}
             {recommended.map(renderRelease)}
-            {(["uncertain", "conflict"] as const).map(level => {
+            {Object.entries(foldedMatches).map(([level, label]) => {
               const rows = candidates.filter(r => r.match_level === level);
               return rows.length > 0 && (
                 <details className="release-fold" key={result.id + level}
@@ -744,7 +738,7 @@ export default function Releases({
                     if (!event.currentTarget.open && chosen?.match_level === level) setChosen(null);
                   }}>
                   <summary>
-                    {level === "uncertain" ? "信息不足，待核对" : "与目标作品不符"}（{rows.length}）
+                    {label}（{rows.length}）
                   </summary>
                   {rows.map(renderRelease)}
                 </details>

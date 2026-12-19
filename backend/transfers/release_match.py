@@ -1,63 +1,30 @@
-"""BD 手动搜索的相关性判断。只决定展示顺序，不作为下载许可或自动洗版依据。"""
+"""BD 和字幕包手动搜索的相关性判断。只决定展示顺序，不作为自动下载依据。"""
 
 import re
-import unicodedata
 
-from ..bd_structure import fold_title, number, seasons_in, titles_of
-from ..release_titles import name_patterns, names_work, published_before_airing, year_conflicts
+from ..bd_structure import fold_title, seasons_in, titles_of
+from ..release_titles import CHAPTER as _CHAPTER
+from ..release_titles import FINAL as _FINAL
+from ..release_titles import MOVIE as _MOVIE
+from ..release_titles import (
+    has_part,
+    name_patterns,
+    names_work,
+    parts_in,
+    published_before_airing,
+    series_name,
+    year_conflicts,
+)
+from ..release_titles import plain_text as _text
 from . import season_pack
+
+__all__ = ["ORDER", "Matcher", "has_part", "parts_in", "series_name"]
 
 ORDER = {"exact": 0, "possible": 1, "uncertain": 2, "conflict": 3}
 
-_FINAL = re.compile(r"完[结結][篇編编]|kanketsu[ ._-]*hen|final[ ._-]+chapter", re.I)
-_MOVIE = re.compile(r"[剧劇][場场]版|(?<![a-z])(?:movies?|gekijou?ban|eiga)(?![a-z])", re.I)
 _SPECIAL = re.compile(
     r"(?<![a-z])(?:ova|oad|recap|gaiden)(?![a-z])|[总總総]集[篇編编]|外[传傳]", re.I
 )
-# 第 1–2 章、Dai 2 Shou、Chapters 1 & 2。单独的数字、季、卷、碟都不算章。
-_NUM = r"(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})"
-_PAIR = rf"({_NUM})(?:\s*([-–~至到+&、])\s*(?:第\s*)?({_NUM}))?"
-_CHAPTER = re.compile(
-    rf"第\s*{_PAIR}\s*(?:章|部分|部(?!曲))"
-    rf"|(?<![a-z0-9])dai[ ._-]*{_PAIR}[ ._-]*sh(?:ou?|ō)(?![a-z])"
-    rf"|(?<![a-z0-9])(?:chapters?|parts?|ch\.?)[ ._-]*{_PAIR}(?![a-z0-9])"
-    rf"|(?:{_FINAL.pattern})[ ._-]*{_PAIR}(?![a-z0-9])",
-    re.I,
-)
-_FIRST = re.compile(r"前[篇編编]|(?<![a-z])zenpen(?![a-z])", re.I)
-_LAST = re.compile(r"[后後][篇編编]|(?<![a-z])kou?hen(?![a-z])", re.I)
-
-
-def _text(value):
-    return unicodedata.normalize("NFKC", value or "").replace("_", " ")
-
-
-def _parts(text):
-    parts = set()
-    for match in _CHAPTER.finditer(text):
-        first, *pair = (n for n in match.groups() if n)
-        parts.add(number(first))
-        if pair:
-            separator, last = pair
-            parts.add(number(last))
-            if separator in "-–~至到":
-                parts.update(range(number(first), number(last) + 1))
-    if _FIRST.search(text):
-        parts.add(1)
-    if _LAST.search(text):
-        parts.add(2)
-    return parts
-
-
-def has_part(name):
-    return bool(_parts(_text(name)))
-
-
-def _series_words(name):
-    """去掉章号、电影标记后再比对系列名，允许不同语言的章节写法。"""
-    for marker in (_CHAPTER, _FINAL, _MOVIE, _FIRST, _LAST):
-        name = marker.sub(" ", name)
-    return name
 
 
 class Matcher:
@@ -73,11 +40,11 @@ class Matcher:
         self.movie_title = any(_MOVIE.search(name) for name in names)
         if self.movie:
             self.series = {
-                key for name in names if len(key := fold_title(_series_words(name))) >= 2
+                key for name in names if len(key := fold_title(series_name(name))) >= 2
             }
             self.final = any(_FINAL.search(name) for name in names)
             # 以主标题为准，别名可能是整套电影的统称。
-            self.parts = next((p for name in names if (p := _parts(name))), set())
+            self.parts = next((p for name in names if (p := parts_in(name))), set())
 
     def match(self, item):
         primary = self._match_title(item["title"], item)
@@ -108,7 +75,7 @@ class Matcher:
         return level, reason
 
     def _movie(self, text, exact):
-        parts = _parts(text)
+        parts = parts_in(text)
         final = bool(_FINAL.search(text))
         film = bool(_MOVIE.search(text)) or final
         # 去掉章节范围后再找集号，避免把「第1-2章」误作 TV 第 1–2 集。
@@ -130,7 +97,7 @@ class Matcher:
             # 简称只给「可能匹配」，不能凭相同的章号把另一部电影排在前面。
             if film and any(
                 word in key
-                for word in re.findall(r"[a-z]{7,}|[\u4e00-\u9fff]{2,}", _series_words(text).casefold())
+                for word in re.findall(r"[a-z]{7,}|[\u4e00-\u9fff]{2,}", series_name(text).casefold())
                 for key in self.series
             ):
                 return "possible", "片名可能是简称，请核对电影版本"

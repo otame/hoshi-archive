@@ -48,6 +48,7 @@ LABELS = {
     "plex_order_error": "Plex 集序未能调整",
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
+    "relocated": "调整入库位置",
     "group_swapped": "换成主字幕组版本",
     "adopted": "从 Plex 认领",
     "catalog_sync": "海报墙更新",
@@ -91,7 +92,7 @@ CATEGORIES = {
         "progress", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
-        "source_override", "replaced", "group_swapped", "adopted",
+        "source_override", "replaced", "relocated", "group_swapped", "adopted",
     },
 }
 

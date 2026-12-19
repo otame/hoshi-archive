@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from backend import plex_import
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
 from tests.test_plex import settled
@@ -364,6 +365,44 @@ def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
         final = client.get(f"/api/collections/{cid}").json()
         assert final["progress"]["published"] == 12
         assert final["upgrade_watch"]["state"] == "done"
+
+
+def test_plex_says_where_a_show_is(tmp_path):
+    app, client, _, tv, _, sections = _library(tmp_path)
+    show = {"work": {"provider": "tmdb", "kind": "tv", "source_id": "900001"}}
+    with fake_plex(sections) as base:
+        _connect(client, base)
+        found = [Path(p) for p in plex_import.work_files(app.state.library, show)]
+    # 每个季目录只取一个文件，足够看出作品在哪个文件夹。
+    assert found and len({p.parent for p in found}) == len(found)
+    assert {p.relative_to(tv).parts[0] for p in found} == {SHOW}
+
+
+def test_plex_says_where_the_files_of_a_movie_are(tmp_path):
+    app, client, _, _, movies, sections = _library(tmp_path)
+    library = app.state.library
+    film = movies / "星轨档案 剧场版 (2025)" / "Hoshi Kiroku Movie.mkv"
+    c = {"work": {"provider": "tmdb", "kind": "movie", "source_id": "900002"}}
+    assert plex_import.work_files(library, c) == []  # 没连 Plex
+    with fake_plex(sections) as base:
+        _connect(client, base)
+        assert plex_import.work_files(library, c) == [str(film)]
+        assert plex_import.work_files(library, {"work": {**c["work"], "source_id": "1"}}) == []
+        film.unlink()
+        assert plex_import.work_files(library, c) == []
+
+
+def test_a_movie_with_a_second_version_beside_it_is_not_adopted(tmp_path):
+    app, client, _, tv, movies, sections = _library(tmp_path)
+    stray = _video(movies / "星轨档案 剧场版 (2025)" / "[Another][星轨档案 剧场版][WEB-DL].mkv", "stray")
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"2": "bd"})
+        before = _tree(tv, movies)
+        job = _adopt(client, ["2:tmdb:movie:900002:movie"])
+        assert job["imported"] == 0
+        assert "文件夹里还有这部电影的别的文件：" + stray.name in job["skipped"][0]["reason"]
+        _drain(app.state.library, rounds=4)
+        assert _tree(tv, movies) == before
 
 
 def test_a_season_with_a_second_copy_of_an_episode_is_not_adopted(tmp_path):

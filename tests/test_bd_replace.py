@@ -1,6 +1,7 @@
 """下载 BD 入库时，先清除媒体库里同一集的旧版本（WEB 或其他组 BD），只动本季。"""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -676,6 +677,480 @@ def test_outside_file_on_the_new_name_is_replaced_not_a_conflict(lib):
     assert dest.read_bytes() == b"bd-S01E01"
     assert _videos(season) == [dest.name]
     assert not list((Path(lib._config_for(c)["tv_root"]) / ".anime-bd-staging").glob("replace-*"))
+
+
+KOMADA = {
+    "provider": "tmdb", "kind": "movie", "source_id": "1119211", "year": 2023,
+    "title": "欢迎来到驹田蒸馏所", "original_title": "駒田蒸留所へようこそ",
+    "english_title": "Komada – A Whisky Family",
+    "aliases": ["Komada Jouryuusho e Youkoso", "Komada Jouryuujo e Youkoso"],
+}
+KOMADA_WEB = "[Nekomoe kissaten][Komada Jouryuujo e Youkoso][Movie][1080p][JPSC][v2].mp4"
+
+
+def _komada(lib):
+    c = lib.create(KOMADA, "aired", [{"key": "movie", "title": KOMADA["title"]}], {"preview": False})
+    release = "[喵萌奶茶屋&VCB-Studio] 欢迎来到驹田蒸馏所 / Komada Jouryuujo e Youkoso 10-bit 1080p HEVC BDRip [MOVIE Fin]"
+    name = "[Nekomoe kissaten&VCB-Studio] Komada Jouryuujo e Youkoso [Ma10p_1080p][x265_flac].mkv"
+    bd = [_file(lib, name, b"bd", "tr_bd", "bdrip", release)]
+    plan = workflow.build_plan(lib.folder, lib._config_for(c), c, bd, c["decisions"])
+    return c, bd, Path(plan["rows"][0]["destination"]).parent
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_a_movie_bd_clears_the_old_file_another_tool_left_in_its_folder(lib, later):
+    c, bd, folder = _komada(lib)
+    if later:
+        _run(lib, c, bd)  # 早就入库、下载也清理了的 BD：之后照样补清。
+        bd = []
+    old = _outside(folder / KOMADA_WEB)
+    old_sub = _outside(folder / (Path(KOMADA_WEB).stem + ".zh.ass"))
+    kept = [
+        _outside(folder / name)
+        for name in (
+            "Other/[Nekomoe kissaten][Komada Jouryuujo e Youkoso][Tokuten].mkv",  # 新版里没有的旧特典
+            "[Group][Komada Jouryuujo e Youkoso][PV][1080p].mkv",
+            "[Group][Komada Jouryuujo e Youkoso][Movie 2][1080p].mkv",
+            "[Group][Komada Jouryuujo e Youkoso][Director's Cut].mkv",
+            "[Group][Komada Jouryuujo e Youkoso][part1].mkv",
+            "Komada Jouryuujo e Youkoso - cd2.mkv",
+            "Komada Jouryuujo e Youkoso (2015).mkv",
+            "Another Film [1080p].mkv",
+        )
+    ]
+    beside = _outside(folder.parent / KOMADA_WEB)  # 直接放在媒体库根目录里的不动
+    plan, result, _, report = _run(lib, c, bd)
+    assert not result["issues"], result["issues"]
+    assert not old.exists() and not old_sub.exists()
+    assert all(p.exists() for p in [*kept, beside])
+    assert Path(plan["rows"][0]["destination"]).read_bytes() == b"bd"
+    assert report["complete"] is True
+    [activity] = lib.store.all(
+        "SELECT detail FROM audit WHERE action='replaced' AND collection_id=?", (c["id"],)
+    )
+    assert activity["detail"] == "已用 BD 版替换外部放入的版本，删除 2 个旧文件"
+
+
+LOVELIVE = {
+    "provider": "tmdb", "kind": "movie", "source_id": "1154800", "year": 2025,
+    "title": "LoveLive! 虹咲学园学园偶像同好会 完结篇 第2章",
+    "english_title": "Love Live! Nijigasaki High School Idol Club Final Chapter Part 2",
+    "aliases": ["Love Live! Nijigasaki Gakuen School Idol Doukoukai: Kanketsu-hen 2"],
+}
+LOVELIVE_OLD = "[Love Live! Nijigasaki Gakuen School Idol Doukoukai Kanketsuhen]"
+
+
+@pytest.mark.parametrize("subtitled", [False, True])
+@pytest.mark.parametrize("adopted", [False, True])
+def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
+    """虹咲 完结篇 第2章：新 Remux 入库后，旧 BDRip 的正片、字幕和特典都清掉，新版里没有的也清。"""
+    from backend.media.adoption import adopt
+
+    c = lib.create(LOVELIVE, "aired", [{"key": "movie", "title": "movie"}], {"preview": False})
+    release = "[12GaugeShotgun] Love Live! Nijigasaki High School Idol Club Final Chapter Part 2 (2025) (BD Remux 1080p)"
+    new = [
+        _file(lib, release + ".mkv", b"remux", "tr_bd", "remux", release),
+        _file(lib, "SPs/New Trailer.mkv", b"new reel", "tr_bd", "remux", release),
+    ]
+    if subtitled:
+        new.append(_file(lib, release + ".chs.ass", ASS, "tr_bd", "remux", release))
+    cfg = lib._config_for(c)
+    folder = Path(workflow.build_plan(lib.folder, cfg, c, new, {})["rows"][0]["destination"]).parent
+    head = folder / (LOVELIVE_OLD + "[02(Main Ver.)][BDRIP][1080P][H264_FLACx2]")
+    old = _outside(Path(str(head) + ".mkv"))
+    old_sub = _outside(Path(str(head) + ".zh.ass"))
+    gone = [
+        _outside(folder / (LOVELIVE_OLD + "[PV][BDRIP].mkv")),
+        _outside(folder / "Other" / (LOVELIVE_OLD + "[Vol.02][Tokuten BD][SP01][Yu Sanpo].mkv")),
+        _outside(folder / "Other/Subs/Yu Sanpo.zh.ass"),
+        _outside(folder / "Trailers/Trailer 1.mp4"),
+    ]
+    kept = [_outside(folder / "Fonts.7z"), _outside(folder / "Other/readme.txt")]
+    upper = _outside(folder.parent / "Other/别的电影的特典.mkv")
+    if adopted:
+        entry = {"key": "movie", "path": old, "tier": "bdrip", "release_group": ""}
+        adopt(lib.folder, cfg, c, [entry])
+    plan, result, after, report = _run(lib, c, new)
+    assert not result["issues"], result["issues"]
+    dest = Path(plan["rows"][0]["destination"])
+    assert dest.read_bytes() == b"remux" and _videos(folder) == [dest.name]
+    assert adopted or not old.exists()
+    # 登记过的旧版被换掉时新文件沿用原名，旧字幕会接着给它用：新版自己有字幕才删旧的。
+    if adopted and not subtitled:
+        assert old_sub.read_bytes() == b"old"
+    elif adopted:
+        assert old_sub.read_text(encoding="utf-8") == ASS  # 同一个文件名，换成了新版的字幕
+    else:
+        assert not old_sub.exists()
+    assert [p.name for p in gone if p.exists()] == []
+    assert (folder / "Other/New Trailer.mkv").read_bytes() == b"new reel"
+    assert all(p.exists() for p in [*kept, upper])
+    assert not (folder / "Trailers").exists() and not (folder / "Other/Subs").exists()
+    assert "outside_extras" not in after and report["complete"] is True
+
+
+@pytest.mark.parametrize("kind", ["movie", "tv"])
+def test_a_file_registered_by_a_deleted_collection_as_well_is_replaced_once(lib, kind):
+    """片单删掉重建后又从 Plex 登记了同一个文件：两条记录，文件只有一个。"""
+    from backend.media.adoption import adopt
+
+    work = KOMADA if kind == "movie" else WORK
+    targets = [{"key": "movie", "title": "movie"}] if kind == "movie" else _targets("S01E01")
+    key = targets[0]["key"]
+    first = lib.create(work, "aired", targets, {"preview": False, "again": False})
+    cfg = lib._config_for(first)
+    folder = Path(cfg["movie_root"]) / "旧文件夹" if kind == "movie" else Path(cfg["tv_root"]) / "Old" / "S01"
+    old = _outside(folder / ("Film [WEB-DL].mkv" if kind == "movie" else "Show - S01E01 [WEB-DL].mkv"))
+    entry = {"key": key, "path": old, "tier": "web", "release_group": ""}
+    adopt(lib.folder, cfg, first, [entry])
+    with lib.store.tx() as run:
+        run("UPDATE collections SET state='deleted' WHERE id=?", (first["id"],))
+    second = lib.create(work, "aired", targets, {"preview": False})
+    adopt(lib.folder, cfg, second, [entry])
+    name = "Komada Jouryuujo e Youkoso [BDRip].mkv" if kind == "movie" else "Hoshi Archive - S01E01 [BDRip].mkv"
+    bd = [_file(lib, name, b"bd", "tr_bd", "bdrip", name)]
+    _, result, after, _ = _run(lib, second, bd)
+    assert not result["issues"], result["issues"]
+    assert result["published"] == [key] and after["rows"][0]["status"] == "published"
+    assert old.read_bytes() == b"bd" and _videos(folder) == [old.name]
+    assert not list(Path(lib._config_for(second)["movie_root" if kind == "movie" else "tv_root"]).glob(".anime-bd-staging/replace-*"))
+
+
+def test_old_files_go_back_at_once_when_moving_them_aside_fails(lib, monkeypatch):
+    from backend.media import replace
+    from backend.media.adoption import adopt
+
+    c = lib.create(LOVELIVE, "aired", [{"key": "movie", "title": "movie"}], {"preview": False})
+    cfg = lib._config_for(c)
+    old = _outside(Path(cfg["movie_root"]) / "旧文件夹" / "Film [WEB-DL].mkv")
+    old_sub = _outside(old.with_name("Film [WEB-DL].zh.ass"))
+    adopt(lib.folder, cfg, c, [{"key": "movie", "path": old, "tier": "web", "release_group": ""}])
+    release = "[Group] Love Live! Nijigasaki High School Idol Club Final Chapter Part 2 (2025) [BDRip]"
+    bd = [
+        _file(lib, release + ".mkv", b"bd", "tr_bd", "bdrip", release),
+        _file(lib, release + ".chs.ass", ASS, "tr_bd", "bdrip", release),
+    ]
+    real, moves = replace.os.replace, []
+
+    def stumble(src, dst):
+        if "replace-" in str(dst):
+            moves.append(src)
+            if len(moves) == 2:
+                raise OSError(5, "I/O error")
+        return real(src, dst)
+
+    monkeypatch.setattr(replace.os, "replace", stumble)
+    _, result, _, _ = _run(lib, c, bd)
+    assert len(moves) == 2 and [i["code"] for i in result["issues"]] == ["WRITE_FAILED"]
+    assert old.read_bytes() == b"old" and old_sub.read_bytes() == b"old"
+    # 放回去的旧文件仍算登记过的，下一轮照常替换。
+    _, result, _, report = _run(lib, c, bd)
+    assert not result["issues"] and report["complete"] is True
+    assert old.read_bytes() == b"bd" and old_sub.read_text(encoding="utf-8") == ASS
+
+
+def _with_plex_files(lib, monkeypatch, paths):
+    original = lib.collection
+    monkeypatch.setattr(
+        lib, "collection", lambda cid: {**original(cid), "plex_files": [str(p) for p in paths]}
+    )
+
+
+def test_a_movie_bd_goes_into_the_folder_plex_has_the_old_version_in(lib, monkeypatch):
+    c, bd, unused = _komada(lib)
+    root = unused.parent
+    old = _outside(root / "驹田蒸馏所 WEB" / KOMADA_WEB)
+    reel = _outside(old.parent / "Other/PV.mkv")
+    fonts = _outside(old.parent / "Fonts.7z")
+    spare = _outside(root / "驹田蒸馏所 备份" / KOMADA_WEB)  # 第二份旧版：清掉，文件夹也不留
+    kept = [
+        _outside(root / KOMADA_WEB),  # 直接放在媒体库根目录
+        _outside(root / "认错的条目" / "Another Film [1080p].mkv"),
+        _outside(lib.folder / "elsewhere" / KOMADA_WEB),  # 不在片单的媒体库里
+    ]
+    _with_plex_files(lib, monkeypatch, [*kept, old, spare, root / "没有了" / KOMADA_WEB])
+    plan, result, _, report = _run(lib, c, bd)
+    assert not result["issues"] and report["complete"] is True
+    assert Path(plan["rows"][0]["destination"]).parent == old.parent
+    assert _videos(old.parent) == [KOMADA["title"] + ".mkv"]
+    assert fonts.exists() and not reel.exists() and not spare.parent.exists()
+    assert not unused.exists() and all(p.exists() for p in kept)
+
+
+def test_a_show_goes_into_the_folder_plex_has_it_in(lib, monkeypatch):
+    c = lib.create(WORK, "aired", _targets("S02E01"), {"preview": False})
+    tv = Path(lib._config_for(c)["tv_root"])
+    first = _outside(tv / "HOSHI ARCHIVE" / "Season 1" / "Hoshi Archive S01E01.mkv")
+    deep = _outside(tv / "分类" / "动画" / "Hoshi" / "S01" / "Hoshi Archive S01E01.mkv")
+    _with_plex_files(lib, monkeypatch, [deep, first])
+    plan, _, _, _ = _run(lib, c, _bd(lib, "VCB-Studio", "S02E01", b"bd", "tr_bd"))
+    assert Path(plan["rows"][0]["destination"]).parent == tv / "HOSHI ARCHIVE" / "S02"
+    assert first.exists() and deep.exists()
+
+
+def test_plex_folders_of_another_work_or_chapter_are_not_used(lib):
+    from backend.media.naming import show_naming
+
+    c = lib.collection(lib.create(LOVELIVE, "aired", [{"key": "movie"}], {"preview": False})["id"])
+    cfg = lib._config_for(c)
+    root = Path(cfg["movie_root"]).resolve()
+    name = "[Group] Love Live! Nijigasaki High School Idol Club Final Chapter Part {}.mkv"
+
+    def folder(*paths):
+        files = [str(_outside(root / p)) for p in paths]
+        return show_naming(lib.folder, cfg, {**c, "plex_files": files}, root).folder
+
+    assert folder() == folder("直接放在根目录.mkv") == LOVELIVE["title"]
+    assert folder("第一章/" + name.format(1)) == LOVELIVE["title"]
+    # 文件名说不出是哪部时听 Plex 的；有写明是这一章的就用那个。
+    assert folder("虹咲/main.mkv") == "虹咲"
+    assert folder("虹咲/main.mkv", "虹咲/b.mkv", "合集/第二章/" + name.format(2)) == str(Path("合集/第二章"))
+    other = lib.create(KOMADA, "aired", [{"key": "movie"}], {"preview": False})
+    with operations_db(lib.folder) as db:
+        db.execute(
+            "INSERT INTO published VALUES(?,?,?,?)",
+            (other["id"], "movie", "x", str(root / "虹咲" / "驹田.mkv")),
+        )
+    assert folder("虹咲/main.mkv") == LOVELIVE["title"]
+
+
+def test_a_movie_published_into_a_second_folder_moves_back(lib, monkeypatch):
+    """GBC 前篇：BD 曾另开了文件夹，老文件夹里只剩字体包。搬回去，台账和回执一起改。"""
+    from backend.media import naming, relocation, retirement
+
+    c, bd, second = _komada(lib)
+    bd.append(_file(lib, "SPs/New Trailer.mkv", b"reel", "tr_bd", "bdrip", bd[0]["release"]))
+    bd.append(_file(lib, Path(bd[0]["relative"]).stem + ".chs.ass", ASS, "tr_bd", "bdrip", bd[0]["release"]))
+    old = _outside(second.parent / "驹田蒸馏所 WEB" / KOMADA_WEB)
+    _outside(old.with_name("Fonts.7z"))
+    _with_plex_files(lib, monkeypatch, [old])
+    with monkeypatch.context() as before:  # 上一版的做法
+        before.setattr(naming, "_plex_folder", lambda *a: None)
+        _, _, after, report = _run(lib, c, bd)
+    assert (second / (second.name + ".mkv")).exists() and [p.name for p in old.parent.iterdir()] == ["Fonts.7z"]
+    c = lib.collection(c["id"])
+    config = lib._config_for(c)
+    proof = retirement._proof(lib.folder, c, after, bd, "tr_bd")
+    retirement._receipt(lib.folder, c["id"], "source-proof:tr_bd", proof, "done")
+
+    lib._reunite_film(c, config)
+    title = KOMADA["title"]
+    assert not second.exists()
+    assert sorted(p.name for p in old.parent.iterdir()) == sorted(
+        ["Fonts.7z", "Other", title + ".mkv", title + ".zh.ass"]
+    )
+    assert (old.parent / "Other/New Trailer.mkv").read_bytes() == b"reel"
+    assert relocation.pending(lib.folder, c["id"]) is None
+    assert relocation.former_folder(lib.folder, c) is None
+    # 下载源清理之后再检查：仍是完成的，什么都不用重新入库。
+    for asset in bd:
+        Path(asset["path"]).unlink()
+    _, result, after, report = _run(lib, c, [])
+    assert not result["written"] and not result["issues"] and report["complete"] is True
+    assert after["rows"][0]["destination"] == str(old.parent / (title + ".mkv"))
+    assert after["rows"][0]["subtitle_satisfied"]
+    report["transfers"] = [{"id": "tr_bd", "status": "retired"}]
+    retirement.restore_report(lib.folder, c["id"], report)
+    assert [x["published"] for x in report["extras"]] == [True] and report["complete"] is True
+    [note] = lib.store.all("SELECT detail FROM audit WHERE action='relocated'")
+    assert note["detail"] == "已搬回原来的文件夹「驹田蒸馏所 WEB」"
+
+
+@pytest.mark.parametrize("known", ["former", "plex", "nowhere"])
+def test_a_movie_moved_by_hand_is_followed(lib, monkeypatch, known):
+    """GBC 前篇：用户自己把正片、字幕和花絮搬回了老文件夹。"""
+    from backend.media import naming, relocation, retirement
+
+    c, bd, second = _komada(lib)
+    bd.append(_file(lib, "SPs/New Trailer.mkv", b"reel", "tr_bd", "bdrip", bd[0]["release"]))
+    bd.append(_file(lib, Path(bd[0]["relative"]).stem + ".chs.ass", ASS, "tr_bd", "bdrip", bd[0]["release"]))
+    home = second.parent / "驹田蒸馏所 WEB"
+    if known == "former":
+        _outside(home / "Fonts.7z")
+        _with_plex_files(lib, monkeypatch, [_outside(home / KOMADA_WEB)])
+    with monkeypatch.context() as before:
+        before.setattr(naming, "_plex_folder", lambda *a: None)
+        _, _, after, _ = _run(lib, c, bd)
+    c, config = lib.collection(c["id"]), lib._config_for(c)
+    proof = retirement._proof(lib.folder, c, after, bd, "tr_bd")
+    retirement._receipt(lib.folder, c["id"], "source-proof:tr_bd", proof, "done")
+    for asset in bd:
+        Path(asset["path"]).unlink()
+    title = KOMADA["title"]
+    (home / "Other").mkdir(parents=True, exist_ok=True)
+    for name in (title + ".mkv", title + ".zh.ass", "Other/New Trailer.mkv"):
+        (second / name).rename(home / name)
+    shutil.rmtree(second)
+    monkeypatch.setattr(lib, "_plex_files", lambda c: [str(home / (title + ".mkv"))] if known == "plex" else [])
+    before = sorted(p.name for p in home.rglob("*"))
+
+    lib._follow_film(c, config)
+    assert relocation.former_folder(lib.folder, c) is None  # 已经在老文件夹，或者文件没找到
+    lib._reunite_film(c, config)
+    _, result, after, report = _run(lib, c, [])
+    assert sorted(p.name for p in home.rglob("*")) == before and not second.exists()
+    notes = [r["detail"] for r in lib.store.all("SELECT detail FROM audit WHERE action='relocated'")]
+    if known == "nowhere":
+        assert notes == [] and not after["rows"][0]["published"]
+        return
+    assert notes == ["文件已被移到「驹田蒸馏所 WEB」，片单跟着更新"]
+    assert not result["written"] and not result["issues"] and report["complete"] is True
+    assert after["rows"][0]["destination"] == str(home / (title + ".mkv"))
+    assert after["rows"][0]["subtitle_satisfied"]
+    report["transfers"] = [{"id": "tr_bd", "status": "retired"}]
+    retirement.restore_report(lib.folder, c["id"], report)
+    assert [x["published"] for x in report["extras"]] == [True]
+    lib._follow_film(c, config)  # 记录已经对上，不再重复
+    assert len(lib.store.all("SELECT 1 FROM audit WHERE action='relocated'")) == 1
+
+
+def test_another_file_of_the_same_name_is_not_taken_for_the_moved_film(lib, monkeypatch):
+    c, bd, second = _komada(lib)
+    _run(lib, c, bd)
+    film = second / (second.name + ".mkv")
+    copy = _outside(second.parent / "别处" / film.name, b"another film")
+    film.unlink()
+    monkeypatch.setattr(lib, "_plex_files", lambda c: [str(copy)])
+    c = lib.collection(c["id"])
+    lib._follow_film(c, lib._config_for(c))
+    assert lib.store.all("SELECT 1 FROM audit WHERE action='relocated'") == []
+
+
+def _publish(lib, c, assets):
+    c = lib.collection(c["id"])
+    batch = {"assets": assets, "transfers": [{"id": "tr_bd", "status": "ready"}]}
+    config = lib._config_for(c)
+    plan = workflow.build_plan(lib.folder, config, c, assets, c["decisions"])
+    return lib._publish_ready(c, config, batch, plan, [])
+
+
+@pytest.mark.parametrize("name", [KOMADA_WEB, "Film [Web-DL].mkv"])
+@pytest.mark.parametrize("subtitled", [False, True])
+def test_a_movie_bd_does_not_keep_the_name_of_the_web_version(lib, subtitled, name):
+    """GBC 后篇：登记过的 WEB 版换成 BD 后，文件名还写着 [Web-DL]，看着像没换。"""
+    from backend.media.adoption import adopt
+
+    c, bd, _ = _komada(lib)
+    if subtitled:
+        bd.append(_file(lib, Path(bd[0]["relative"]).stem + ".chs.ass", ASS, "tr_bd", "bdrip", "BDRip"))
+    cfg, title = lib._config_for(c), KOMADA["title"]
+    folder = Path(cfg["movie_root"]) / "老文件夹"
+    old = _outside(folder / name)
+    _outside(old.with_suffix(".zh.ass"))
+    other = [_outside(folder / (old.stem + " 2.mkv.txt")), _outside(folder / "Fonts.7z")]
+    adopt(lib.folder, cfg, c, [{"key": "movie", "path": old, "tier": "web", "release_group": ""}])
+    report, done = _publish(lib, c, bd)
+    assert done and not report["issues"], report["issues"]
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [title + ".mkv", title + ".zh.ass", *(p.name for p in other)]
+    )
+    assert (folder / (title + ".mkv")).read_bytes() == b"bd"
+    # 新版自己没有字幕时，旧字幕跟着改名，照样能用。
+    assert (folder / (title + ".zh.ass")).read_text(encoding="utf-8") == (ASS if subtitled else "old")
+    assert report["rows"][0]["destination"] == str(folder / (title + ".mkv"))
+    # 下载源清理后再检查，不会再改名，也不用重新入库。
+    for asset in bd:
+        Path(asset["path"]).unlink()
+    before = sorted(p.name for p in folder.iterdir())
+    c = lib.collection(c["id"])
+    lib._rename_film(c, cfg)
+    report, done = _publish(lib, c, [])
+    assert done and sorted(p.name for p in folder.iterdir()) == before
+    notes = [r["detail"] for r in lib.store.all("SELECT detail FROM audit WHERE action='relocated'")]
+    assert notes == [f"已改用新文件名「{title}.mkv」"]
+
+
+def test_movies_that_were_not_replaced_keep_their_names(lib, monkeypatch):
+    from backend.media import relocation
+    from backend.media.adoption import adopt
+
+    c, bd, _ = _komada(lib)
+    cfg = lib._config_for(c)
+    old = _outside(Path(cfg["movie_root"]) / "老文件夹" / "Film [Web-DL].mkv")
+    adopt(lib.folder, cfg, c, [{"key": "movie", "path": old, "tier": "web", "release_group": ""}])
+    assert relocation.inherited_name(lib.folder, cfg, lib.collection(c["id"])) is None
+    # 要用的名字已经被另一个剪辑版本占着：BD 照常入库，名字先不动。
+    taken = _outside(old.with_name(KOMADA["title"] + ".mkv"), b"another cut")
+    monkeypatch.setattr(
+        workflow,
+        "probe",
+        lambda path, cfg, require_video=True: {
+            "streams": [{"codec_type": "video"}],
+            "format": {"duration": "900.0" if Path(path) == taken else "1440.0"},
+        },
+    )
+    report, done = _publish(lib, c, bd)
+    assert done and not report["issues"], report["issues"]
+    assert old.read_bytes() == b"bd" and taken.read_bytes() == b"another cut"
+    assert relocation.pending(lib.folder, c["id"]) is None
+
+
+def test_a_movie_stays_where_it_is_when_the_old_folder_cannot_take_it(lib, monkeypatch):
+    from backend.media import naming
+
+    c, bd, second = _komada(lib)
+    old = _outside(second.parent / "驹田蒸馏所 WEB" / KOMADA_WEB)
+    _outside(old.with_name("Fonts.7z"))
+    _with_plex_files(lib, monkeypatch, [old])
+    with monkeypatch.context() as before:
+        before.setattr(naming, "_plex_folder", lambda *a: None)
+        _run(lib, c, bd)
+    other = _outside(old.with_name(KOMADA["title"] + ".mkv"), b"another file")
+    c = lib.collection(c["id"])
+    lib._reunite_film(c, lib._config_for(c))
+    assert other.read_bytes() == b"another file"
+    assert (second / (second.name + ".mkv")).read_bytes() == b"bd"
+
+
+@pytest.mark.parametrize("seconds", ["1600.0", None])
+def test_a_movie_file_of_another_length_is_another_cut(lib, monkeypatch, seconds):
+    c, bd, folder = _komada(lib)
+    old = _outside(folder / KOMADA_WEB)
+
+    def probe(path, cfg, require_video=True):
+        if Path(path).name == KOMADA_WEB and seconds is None:
+            raise workflow.MediaError("PROBE_FAILED", "读不出来")
+        length = seconds if Path(path).name == KOMADA_WEB else "1440.0"
+        return {"streams": [{"codec_type": "video"}], "format": {"duration": length}}
+
+    monkeypatch.setattr(workflow, "probe", probe)
+    _, result, _, report = _run(lib, c, bd)
+    assert result["published"] == ["movie"] and old.exists()
+    assert report["complete"] is True
+
+
+def test_only_files_of_the_same_chapter_are_old_versions():
+    from backend.media.replace import external_keys
+
+    second = {
+        "targets": [{"key": "movie"}],
+        "work": {
+            "kind": "movie", "year": 2025,
+            "title": "LoveLive! 虹咲学园学园偶像同好会 完结篇 第2章",
+            "english_title": "Love Live! Nijigasaki High School Idol Club Final Chapter Part 2",
+        },
+    }
+    head = "[Group] Love Live! Nijigasaki High School Idol Club Final Chapter Part "
+    assert external_keys(head + "2 (2025) [WEB-DL].mkv", second, "") == ["movie"]
+    for name in (
+        head + "1 (2024) [BDRip].mkv",
+        head + "2 Ver.3 (2025) [BDRip].mkv",
+        # 章号只写成 [02]，名字里也没有「第 2 章」：认不准就不删。
+        "[Love Live! Nijigasaki Gakuen School Idol Doukoukai Kanketsuhen][02(Main Ver.)][BDRIP].mkv",
+    ):
+        assert external_keys(name, second, "") == [], name
+    assert external_keys(LOVELIVE_OLD + "[02(Main Ver.)][BDRIP].mkv", {**second, "work": LOVELIVE}, "") == ["movie"]
+    # 写着同一章的别名，不因为另一个更长的别名以它开头就被当成系列名。
+    cry = {
+        "kind": "movie", "year": 2025, "title": "少女乐队的呐喊总集篇：嘿，未来",
+        "original_title": "劇場版総集編 ガールズバンドクライ 【後編】 なぁ、未来。",
+        "aliases": ["Girls Band Cry The Movie Part 2", "Girls Band Cry The Movie Part 2: Hey, Our Future"],
+    }
+    web = "[Nameless Fansub] Girls Band Cry The Movie Part {} Naa, Mirai. [Web-DL][1080p].mkv"
+    assert external_keys(web.format(2), {**second, "work": cry}, "") == ["movie"]
+    assert external_keys(web.format(1), {**second, "work": cry}, "") == []
+    for chapter in ("[01]", "[03][1080P]", "[02][03]", "[02(Ver.3)]", ""):
+        assert external_keys(LOVELIVE_OLD + chapter + "[BDRIP].mkv", {**second, "work": LOVELIVE}, "") == []
 
 
 def test_outside_name_parsing_is_strict():

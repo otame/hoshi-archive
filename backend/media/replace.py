@@ -12,6 +12,11 @@
 
 其他季、其他作品和剧集根目录里没有标明季的特典都不动。
 
+电影入库 BD 后只留新的：片名、章节和片长都对得上的旧正片连同字幕、特典一起清掉，包括
+Plex 认作同一部电影、放在媒体库另一个文件夹里的。文件夹里还有认不出的别的正片（另一个
+剪辑版本、分段文件、另一部电影）时，说不清特典是谁的，特典就都留着。登记过的旧正片旁边
+别的工具放的字幕，新版自己有可用字幕时才一起清：它可能是唯一的中文字幕。
+
 每次替换先写一条 ``replace_jobs`` 记录，再动文件：与新文件同路径的旧文件先移到暂存目录，
 新文件入库成功后才更新台账、删除旧文件；入库失败就把旧文件放回原处。进程中断后，下一次
 入库开头按记录续做或回滚。被替换的条目记在 ``replaced`` 表里，旧片单据此不再重新入库
@@ -34,6 +39,7 @@ from ..bd_structure import (
     titles_of,
 )
 from ..db import readonly_library
+from ..release_titles import same_film
 from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
@@ -61,6 +67,13 @@ _PLEX_EXTRA_TAG = re.compile(
     r"-(?:behindthescenes|deleted|featurette|interview|other|scene|short|trailer)$",
     re.IGNORECASE,
 )
+# Pieces of one film that Plex plays as one; "part 2" is judged as a chapter instead.
+_STACKED = re.compile(r"(?<![a-z0-9])(?:pt|cd|dis[ck])[ ._-]?\d{1,2}(?!\d)", re.IGNORECASE)
+# Folders of bonus material beside a film: this app's, Plex's and those of releases.
+_REEL_FOLDERS = frozenset(
+    "other extra extras bonus sp sps special specials menu menus trailer trailers featurettes "
+    "interviews scenes shorts 特典 特典映像 映像特典".split()
+) | {"behind the scenes", "deleted scenes"}
 _SEASON_DIR_RE = re.compile(r"^(?:s|season[ ._-]*)0*(\d+)$", re.IGNORECASE)
 _SPECIALS_DIR_RE = re.compile(r"^(?:s0+|season[ ._-]*0+|specials?)$", re.IGNORECASE)
 
@@ -253,8 +266,18 @@ def external_keys(name, collection, folder_name):
 
     Every explicit ``SxxEyy`` mark in the name must agree; without one, the app's own
     file-name mapping decides, read as if the file sat in this season folder. Decimal
-    episodes, recaps, and Plex extra suffixes are never matched.
+    episodes, recaps, and Plex extra suffixes are never matched. A movie's file has to
+    name this very film (see ``same_film``).
     """
+    if (collection.get("work") or {}).get("kind") == "movie":
+        stem = unicodedata.normalize("NFKC", Path(name).stem)
+        known = (
+            classify_in(collection, name) == "video"
+            and not _PLEX_EXTRA_TAG.search(stem)
+            and not _STACKED.search(stem)
+            and same_film(stem, collection)
+        )
+        return ["movie"] if known else []
     relative = f"{folder_name}/{name}"
     if classify_in(collection, relative) != "video":
         return []
@@ -405,6 +428,40 @@ def _season_directories(new_dest, season, root=None):
     return dirs
 
 
+def _film_folder(new_dest, root):
+    """The movie's own folder, or nothing when it lies directly in the library root."""
+    parent = new_dest.parent
+    if root is None or not parent.is_dir() or parent.is_symlink():
+        return []
+    home, folder = Path(root).resolve(), parent.resolve()
+    return [parent] if folder != home and folder.is_relative_to(home) else []
+
+
+def version_folders(new_dest, season, root):
+    """Where older versions next to a new file are looked for."""
+    if season is None:
+        return _film_folder(Path(new_dest), root)
+    return _season_directories(Path(new_dest), season, root)
+
+
+def _plex_films(db, collection, root, seen):
+    """Files of this movie that Plex found in another folder of the library."""
+    found = []
+    for name in collection.get("plex_files") or ():
+        path = Path(name)
+        if (
+            _path_key(path.parent) in seen
+            or not _film_folder(path, root)
+            or path.is_symlink()
+            or not path.is_file()
+            or _is_owned_write(db, path)
+            or external_keys(path.name, collection, path.parent.name) != ["movie"]
+        ):
+            continue
+        found.append(path)
+    return found
+
+
 def _same_exact_target(candidate, new_dest, new_source):
     try:
         return (
@@ -420,17 +477,24 @@ def plan_outside(
     data_dir, collection, key, new_source, new_dest, listings=None, *, root=None
 ):
     """Old episode files for ``key`` that something other than this app put in the
-    new file's season folder (or same-season alias folder), with their subtitles.
-    Movies are left alone."""
+    new file's season folder (or same-season alias folder), or in the movie's own
+    folder or wherever Plex has that movie, with their subtitles."""
     season = season_of(key)
-    if season is None:
-        return []
     listings = {} if listings is None else listings
     new_dest = Path(new_dest)
     groups = []
     with database(data_dir) as db:
-        for folder in _season_directories(new_dest, season, root):
-            videos = _outside_videos(db, folder, collection, listings)
+        places = [
+            (folder, _outside_videos(db, folder, collection, listings))
+            for folder in version_folders(new_dest, season, root)
+        ]
+        if season is None:
+            seen = {_path_key(folder) for folder, _ in places} | {_path_key(new_dest.parent)}
+            places += [
+                (path.parent, {path: [str(key)]})
+                for path in _plex_films(db, collection, root, seen)
+            ]
+        for folder, videos in places:
             names = [p.name for p in videos] + [
                 n
                 for n in _listing(folder, listings)
@@ -457,6 +521,41 @@ def plan_outside(
                         "sharing": sorted(keys),
                         "identities": {str(p): _identity(p) for p in group_files},
                         "files": [str(p) for p in group_files],
+                    }
+                )
+    return groups
+
+
+def film_subtitles(data_dir, replaced, listings=None):
+    """Subtitles another tool left beside an old film that this app has registered, each
+    as a group of its own. The new film can take over the old one's name, so they would
+    otherwise go on playing with it."""
+    listings = {} if listings is None else listings
+    groups = []
+    with database(data_dir) as db:
+        for old in replaced:
+            if old.get("outside") or old["target"] != "movie":
+                continue
+            video = Path(old["dest"])
+            videos = [
+                n for n in _listing(video.parent, listings) if Path(n).suffix.lower() in VIDEO_SUFFIXES
+            ]
+            for path in _outside_subtitles(db, video, videos, listings):
+                groups.append(
+                    {
+                        "outside": True,
+                        "subtitle": True,
+                        "collection": "",
+                        "version": "outside:" + _path_key(path),
+                        "target": "movie",
+                        "tier": old["tier"],
+                        "transfer_id": "",
+                        "dest": str(path),
+                        "source": "",
+                        "own": False,
+                        "sharing": ["movie"],
+                        "identities": {str(path): _identity(path)},
+                        "files": [str(path)],
                     }
                 )
     return groups
@@ -502,9 +601,68 @@ def outside_season_extras(data_dir, collection, season_folder, season, clearing,
     return sorted(found)
 
 
+def _film_videos(db, folder, collection, listings):
+    """Videos in a movie's folder that this app did not write: ``(features, reels)``."""
+    features, reels = [], []
+    for entry in sorted(os.scandir(folder), key=lambda e: e.name) if folder.is_dir() else ():
+        path = folder / entry.name
+        if path.suffix.lower() not in VIDEO_SUFFIXES or entry.is_dir():
+            continue
+        if path.is_symlink():
+            features.append(path)
+        elif not _is_owned_write(db, path):
+            reel = classify_in(collection, path.name) == "extra" or _PLEX_EXTRA_TAG.search(path.stem)
+            (reels if reel else features).append(path)
+    return features, reels
+
+
+def _reel_folders(folder):
+    return [
+        folder / entry.name
+        for entry in (os.scandir(folder) if folder.is_dir() else ())
+        if entry.is_dir(follow_symlinks=False) and entry.name.casefold() in _REEL_FOLDERS
+    ]
+
+
+def outside_film_extras(data_dir, collection, folder, clearing, listings=None):
+    """Bonus material of the old release in a movie's folder, once its film goes.
+
+    ``clearing`` holds the old films this plan deletes. While any other film that this
+    app did not write stays in the folder, the reels may be that one's: none go.
+    """
+    listings = {} if listings is None else listings
+    folder, clearing = Path(folder), {_path_key(Path(p)) for p in clearing}
+    with database(data_dir) as db:
+        features, reels = _film_videos(db, folder, collection, listings)
+        if not clearing or any(_path_key(p) not in clearing for p in features):
+            return []
+        videos = [p.name for p in (*features, *reels)]
+        found = set(reels)
+        for reel in reels:
+            found.update(_outside_subtitles(db, reel, videos, listings))
+        for home in _reel_folders(folder):
+            for top, _, names in os.walk(home):
+                for name in names:
+                    path = Path(top) / name
+                    suffix = path.suffix.lower()
+                    if (suffix in VIDEO_SUFFIXES or suffix in SIDECARS) and _outside(db, path):
+                        found.add(path)
+    return sorted(map(str, found))
+
+
+def _prune_film_folder(data_dir, folder):
+    """Drop the folders the old release leaves empty. A file of any kind keeps its folder."""
+    from .cleanup import prune
+
+    with database(data_dir) as db:
+        current = any(_is_owned_write(db, p) for p in folder.iterdir() if p.is_file())
+    for empty in _reel_folders(folder) if current else [folder]:
+        prune(empty)
+
+
 def cleanup_outside_extras(data_dir, collection, entries, now=None):
-    """Delete outside season extras planned in ``entries`` (season folder, season,
-    paths), but only once no outside episode file is left in that season folder."""
+    """Delete outside extras planned in ``entries`` (season or movie folder, season,
+    paths), but only once no outside episode file is left in that folder."""
     now = _now(now)
     job = {
         "id": uuid.uuid4().hex,
@@ -516,17 +674,25 @@ def cleanup_outside_extras(data_dir, collection, entries, now=None):
     snaps = job["plan"]["groups"][0]["files"]
     with database(data_dir) as db:
         for entry in entries or ():
-            if _outside_videos(db, Path(entry["folder"]), collection, {}):
+            folder = Path(entry["folder"])
+            if (
+                _film_videos(db, folder, collection, {})[0]
+                if entry["season"] is None
+                else _outside_videos(db, folder, collection, {})
+            ):
                 continue  # Some old episodes are still there; keep their extras.
             for path in entry["files"]:
                 snap = _outside(db, path)
                 if snap is not None:
                     snaps.append(snap)
-        if not snaps:
-            return []
-        db.execute("BEGIN IMMEDIATE")
-        _store(db, job, "deleting", now)
-    return finish_job(data_dir, job["id"], now)[1]
+        if snaps:
+            db.execute("BEGIN IMMEDIATE")
+            _store(db, job, "deleting", now)
+    removed = finish_job(data_dir, job["id"], now)[1] if snaps else []
+    for entry in entries or ():
+        if entry["season"] is None and Path(entry["folder"]).is_dir():
+            _prune_film_folder(data_dir, Path(entry["folder"]))
+    return removed
 
 
 # --- Replacement jobs ------------------------------------------------------------
@@ -654,15 +820,24 @@ def begin_episode(
             ignore.write_text("*\n", encoding="utf-8")
         jobdir = staging / f"replace-{job['id']}"
         job["plan"]["jobdir"] = str(jobdir)
-        for n, snap in enumerate(blocking):
-            snap["moved"] = str(jobdir / f"{n}-{Path(snap['path']).name}")
+        # Two collections can have registered one file (a deleted one and its successor):
+        # it is listed twice but moved once.
+        moved = {}
+        for snap in blocking:
+            name = f"{len(moved)}-{Path(snap['path']).name}"
+            snap["moved"] = moved.setdefault(_path_key(Path(snap["path"])), str(jobdir / name))
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
         _store(db, job, "moving" if blocking else "staged", now)
     if blocking:
-        Path(job["plan"]["jobdir"]).mkdir(parents=True, exist_ok=True)
-        for snap in blocking:
-            os.replace(snap["path"], snap["moved"])
+        try:
+            Path(job["plan"]["jobdir"]).mkdir(parents=True, exist_ok=True)
+            for path, aside in {s["moved"]: (s["path"], s["moved"]) for s in blocking}.values():
+                os.replace(path, aside)
+        except OSError:
+            # Put back what was moved now: until then the episode is not in the library.
+            finish_job(data_dir, job["id"], now)
+            raise
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
             _store(db, job, "staged", now)

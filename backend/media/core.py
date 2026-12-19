@@ -23,6 +23,7 @@ from ..bd_structure import (
     work_names,
 )
 from ..release_seasons import named_part, part_offset
+from ..release_titles import names_film, other_chapter
 from ..settings_ui import settings_metadata
 
 
@@ -240,7 +241,13 @@ def _title_matches(work, value):
 
 def film_matches(work, path):
     # Do not run Path.stem over an already extracted title: e.g. "Dr. STONE".
-    return _title_matches(work, str(path).replace("\\", "/").rsplit("/", 1)[-1])
+    name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
+    if work.get("kind") != "movie":
+        return _title_matches(work, name)
+    # A pack can hold both halves of a film: "前編" is not the "後編" of the same title.
+    return not other_chapter(work, name) and (
+        _title_matches(work, name) or names_film(work, name)
+    )
 
 
 def episode_identity_conflicts(work, relative):

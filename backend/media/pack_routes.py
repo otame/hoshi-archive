@@ -42,8 +42,6 @@ def packages(
     c = lib.collection(cid)
     if source not in ("vcb", "nekomoe") or len(keyword) > 120 or len(post) > 2048:
         raise HTTPException(422, "请选择有效的字幕来源和片名")
-    if keyword.strip():
-        c = {**c, "work": {"title": keyword.strip()}}
     if lib.config()["mode"] == "demo" and not post:
         return {
             "items": [
@@ -63,9 +61,9 @@ def packages(
     try:
         with network.online_routes(lib.config()):
             result = (
-                pack_sources.forum_packages(lib.folder, c, post)
+                pack_sources.forum_packages(lib.folder, c, post, keyword=keyword.strip())
                 if source == "vcb"
-                else pack_sources.group_packages(lib.folder, c)
+                else pack_sources.group_packages(lib.folder, c, keyword=keyword.strip())
             )
     except MediaError as exc:
         result = {"items": [], "issues": [exc.issue()]}

@@ -459,6 +459,39 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
   }
 });
 
+test("已经能看、但还有问题要处理的作品放在未就绪", async ({ page }) => {
+  // 库里有 WEB 版，新下的 BD 没对上：旧版照样能看，可这件事要人来处理。
+  const film = order("film", "换碟的电影", {
+    lifecycle: "collecting", readiness: readiness(true, "watched"),
+    report: { complete: false, issues: [{ id: "x", code: "MAPPING_REQUIRED", message: "请确认" }] },
+  });
+  await page.route("**/api/collections", (route) =>
+    route.fulfill({ json: { items: [film, shelf[0]] } }));
+  await page.goto("/#/collections");
+  const pending = page.getByRole("region", { name: "未就绪" });
+  await expect(pending.getByRole("link")).toHaveCount(1);
+  await expect(pending.getByRole("link", { name: /换碟的电影/ }).locator(".poster-flag.is-warn")).toHaveText("待处理");
+  await expect(page.getByRole("region", { name: "已就绪" }).getByRole("link")).toHaveCount(1);
+});
+
+test("同一季后面单独播出的一段还没开始收，不拦着已经收齐的算就绪", async ({ page }) => {
+  // 乱马½：元数据站把三季并成 36 集，收齐前 24 集、第三季还在播。
+  const targets = Array.from({ length: 36 }, (_, i) => ({
+    key: "S01E" + String(i + 1).padStart(2, "0"), season: 1, episode: i + 1,
+  }));
+  const show = order("ranma", "并成一季的作品", {
+    lifecycle: "archived", targets, readiness: readiness(true, "unwatched"),
+    progress: { total: 36, downloaded: 24, subtitled: 24, published: 24, waived: 0 },
+    report: { complete: true, issues: [], later: targets.slice(24).map((t) => t.key) },
+  });
+  await page.route("**/api/collections", (route) =>
+    route.fulfill({ json: { items: [show] } }));
+  await page.goto("/#/collections");
+  const card = page.getByRole("link", { name: /并成一季的作品/ });
+  await expect(card).toContainText("24/36 集");
+  await expect(card.locator(".poster-flag")).toHaveCount(0);
+});
+
 test("正片齐全仍有视频待核对时，片库提醒并把整部作品放在未就绪", async ({ page }) => {
   const review = (count: number) => ({
     complete: false, issues: [],
@@ -498,7 +531,7 @@ test("正片齐全仍有视频待核对时，片库提醒并把整部作品放�
   await expect(page.locator(".scope-reminder")).toHaveCount(0);
 });
 
-test("海报上的状态：下载完了不再画进度，就绪但有事要处理的仍有提示，停止跟踪还缺集的不算就绪", async ({ page }) => {
+test("海报上的状态：下载完了不再画进度，就绪但有事要处理的和停止跟踪还缺集的都不算就绪", async ({ page }) => {
   const stages = (parts: Record<string, number>, done: boolean, plex: string) => ({
     ...readiness(false, null),
     done,
@@ -533,7 +566,7 @@ test("海报上的状态：下载完了不再画进度，就绪但有事要处�
   ];
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    await route.fulfill({ json: { items: odd } });
+    await route.fulfill({ json: { items: [...odd, shelf[0]] } });
   });
   await page.goto("/#/collections");
 
@@ -547,7 +580,7 @@ test("海报上的状态：下载完了不再画进度，就绪但有事要处�
 
   const ready = page.getByRole("region", { name: "已就绪" });
   await expect(ready.getByRole("link")).toHaveCount(1);
-  const fault = ready.getByRole("link", { name: /就绪但清理失败/ });
+  const fault = pending.getByRole("link", { name: /就绪但清理失败/ });
   await expect(fault.locator(".ready-badge")).toHaveCount(0);
   await expect(fault.locator(".poster-flag.is-warn")).toHaveText("待处理");
 

@@ -444,7 +444,14 @@ class Library(BackgroundService):
                 )
             ):
                 chosen = data["mappings"]
+                extras = data.get("extras") or []
                 listed = {v["asset_id"] for v in c["report"].get("videos") or []}
+                if not (
+                    isinstance(extras, list)
+                    and all(isinstance(f, str) for f in extras)
+                    and all(chosen.get(f) == [] for f in extras)
+                ):
+                    raise HTTPException(422, "作为花絮的文件不能同时指定集")
                 if not set(chosen) <= listed:
                     raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
                 wanted = [k for ks in chosen.values() for k in ks]
@@ -452,7 +459,7 @@ class Library(BackgroundService):
                     raise HTTPException(422, "请指定该单内的目标集")
                 if len(set(wanted)) != len(wanted):
                     raise HTTPException(422, "有两个文件指定了同一集，请重新核对")
-                record_mappings(d, chosen)
+                record_mappings(d, chosen, extras)
             elif (
                 action == "resequence"
                 and isinstance(data.get("files"), list)
@@ -550,6 +557,63 @@ class Library(BackgroundService):
         self._repoint(c["id"], result["new_root"])
         relocation.clear(self.folder, c["id"])
         return True
+
+    def _reunite_film(self, c, config):
+        """Bring a movie back to the folder its old version was in (see
+        `relocation.former_folder`): a second folder would split it in Plex."""
+        from . import plex
+        from .media import MediaError, relocation
+
+        home = relocation.former_folder(self.folder, c)
+        if home is None:
+            return
+        try:
+            left = relocation.refolder(
+                self.folder, config, c, home, demo=config["mode"] == "demo"
+            )
+        except MediaError as exc:
+            # The film plays where it is; a half finished move is resumed on the next pass.
+            log.warning("未能把电影搬回原来的文件夹：%s", exc.message)
+            return
+        self.record_activity("relocated", f"已搬回原来的文件夹「{home.name}」", c["id"])
+        plex.request_scan(
+            self.folder, self.config(), [str(home), str(left)], self.record_activity
+        )
+
+    def _follow_film(self, c, config):
+        """Take note of a movie somebody moved to another folder by hand."""
+        from .media import relocation
+
+        if c["work"].get("kind") != "movie":
+            return
+        home = relocation.follow(
+            self.folder,
+            config,
+            {**c, "plex_files": self._plex_files(c)},
+            demo=config["mode"] == "demo",
+        )
+        if home is not None:
+            self.record_activity("relocated", f"文件已被移到「{home.name}」，片单跟着更新", c["id"])
+
+    def _rename_film(self, c, config):
+        """Drop the file name a movie's BD took over from the version it replaced."""
+        from . import plex
+        from .media import MediaError, relocation
+
+        found = relocation.inherited_name(self.folder, config, c)
+        if found is None:
+            return
+        try:
+            film = relocation.rename_film(
+                self.folder, config, c, *found, demo=config["mode"] == "demo"
+            )
+        except MediaError as exc:
+            log.warning("未能给电影换上新文件名：%s", exc.message)
+            return
+        self.record_activity("relocated", f"已改用新文件名「{film.name}」", c["id"])
+        plex.request_scan(
+            self.folder, self.config(), [str(film.parent)], self.record_activity
+        )
 
     def _shares_folder(self, c):
         """Whether another collection of the same work uses the same library folder."""
@@ -649,9 +713,46 @@ class Library(BackgroundService):
         )
         return bool(row) and row["state"] == "active" and not row["cancelled"]
 
+    def _film_neighbours(self, c):
+        """Other movie collections using this one's downloads, by transfer: a pack with
+        two films is shared by both, and each takes its own."""
+        from .transfers.service import sharing
+
+        found = {}
+        for tid, others in sharing(self.folder, self.config()["mode"], c["id"]).items():
+            for cid in others:
+                row = self.store.one(
+                    """SELECT id,work,decisions FROM collections WHERE id=?
+                       AND cancelled=0 AND state NOT IN ('deleting','deleted')""",
+                    (cid,),
+                )
+                work = _json_dict(row["work"]) if row else {}
+                if work.get("kind") == "movie":
+                    mappings = _json_dict(row["decisions"]).get("mappings") or {}
+                    found.setdefault(tid, []).append({"work": work, "mappings": mappings})
+        return found
+
+    def _plex_files(self, c):
+        from .plex_import import work_files
+
+        try:
+            return work_files(self, c)
+        except Exception:  # Only a hint where the work already is.
+            log.exception("未能从 Plex 查找这部作品现有的文件")
+            return []
+
     def _with_subscription_meta(self, c):
         from .tracking.service import transfer_roles
 
+        if c["work"].get("kind") == "movie":
+            c = {
+                **c,
+                "film_neighbours": self._film_neighbours(c),
+                "plex_files": self._plex_files(c),
+            }
+        elif not any(r.get("published") for r in c["report"].get("rows") or ()):
+            # Where the show is in Plex decides the folder of its first files here.
+            c = {**c, "plex_files": self._plex_files(c)}
         row = self.store.one(
             "SELECT id, subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
             (c["id"],),
@@ -699,6 +800,26 @@ class Library(BackgroundService):
             )
         return config, batch, plan, issues
 
+    def _later_episodes(self, c, batch, rows):
+        """Targets of later parts of the season that nothing has been downloaded for yet
+        (see `release_seasons.uncollected`); they do not hold the collection open. Any
+        download still on its way may be such a part, so nothing is set aside then."""
+        from .release_seasons import uncollected
+
+        if c.get("kind", "archive") != "archive" or any(
+            t.get("status") not in {"ready", "retiring", "retired"}
+            for t in batch.get("transfers") or ()
+        ):
+            return set()
+        numbers = {t["key"]: t.get("episode") for t in c["targets"] if t.get("season")}
+        held = {
+            numbers.get(row["key"])
+            for row in rows
+            if row.get("published") or row.get("downloaded") or row.get("covering_transfers")
+        }
+        later = uncollected(c, held - {None})
+        return {key for key, number in numbers.items() if number in later}
+
     def _record(self, c, batch, plan, issues):
         issues = [*issues, *plan.get("issues", [])]
         for row in plan["rows"]:
@@ -735,10 +856,13 @@ class Library(BackgroundService):
         ]
         if batch.get("scope_candidates"):
             report["scope_candidates"] = batch["scope_candidates"]
+        later = self._later_episodes(c, batch, plan["rows"])
+        if later:
+            report["later"] = sorted(later)
         report["complete"] = (
             not report.get("scope_candidates")
             and bool(plan["rows"])
-            and all(row["published"] for row in plan["rows"])
+            and all(row["published"] or row["key"] in later for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
             and not plan.get("swaps")
             and not plan.get("extra_cleanup")
@@ -854,6 +978,7 @@ class Library(BackgroundService):
                     clock=self.clock,
                 )
                 self._note_replaced(c, result)
+                self._rename_film(c, config)
             self.wake(c["id"])
             return result
 
@@ -893,7 +1018,8 @@ class Library(BackgroundService):
         old = "、".join(dict.fromkeys(names.get(t, "旧") for t in tiers)) or "旧"
         parts = []
         if episodes:
-            parts.append(f"已用 BD 版替换 {len(episodes)} 集{old}版本")
+            count = "" if c["work"].get("kind") == "movie" else f" {len(episodes)} 集"
+            parts.append(f"已用 BD 版替换{count}{old}版本")
         if files:
             parts.append(f"删除 {files} 个旧文件")
         if any(r["key"] == "extras" for r in done):
@@ -1024,6 +1150,7 @@ class Library(BackgroundService):
                 raise Interrupted
             issues.extend(result.get("issues", []))
             self._note_replaced(c, result)
+            self._rename_film(c, config)
             self._ask_plex_to_scan(c, config, plan, result)
             if (
                 result.get("published")
@@ -1201,6 +1328,10 @@ class Library(BackgroundService):
                     demo=config["mode"] == "demo",
                     register=False,
                 )
+                self._follow_film(c, config)
+                if not preview_only:
+                    self._reunite_film(c, config)
+                    self._rename_film(c, config)
                 layout = migrate_layout(self.folder, config, c, apply=not preview_only)
                 if layout.get("resumed_previous") and not preview_only:
                     # Finish an interrupted earlier upgrade before planning the season extras.

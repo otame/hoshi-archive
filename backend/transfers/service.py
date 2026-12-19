@@ -647,6 +647,40 @@ def list_transfers(root, config, cid):
     return [dict(r) for r in rows]
 
 
+def sharing(root, mode, cid):
+    """这张片单的每个下载还挂在哪些片单上：{任务编号: [片单编号]}。"""
+    with db(root, mode) as conn:
+        rows = conn.execute(
+            """SELECT other.transfer_id, other.collection FROM links own
+               JOIN links other ON other.transfer_id=own.transfer_id
+               WHERE own.collection=? AND other.collection<>own.collection""",
+            (cid,),
+        ).fetchall()
+    found = {}
+    for row in rows:
+        found.setdefault(row["transfer_id"], []).append(row["collection"])
+    return found
+
+
+def share(root, mode, cid, ident, target):
+    """把这张片单的下载也挂到另一张片单上，两边各取自己的文件；不重新下载。"""
+    with db(root, mode) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT t.status FROM links l JOIN transfers t ON t.id=l.transfer_id
+               WHERE l.collection=? AND t.id=?""",
+            (cid, ident),
+        ).fetchone()
+        if not row:
+            raise TransferError("NOT_FOUND", "此片单无可操作的任务", 404)
+        if row["status"] in {"retiring", "retired"}:
+            raise TransferError("RETIRED", "下载源文件已清理，请在另一部电影的片单里重新下载", 409)
+        conn.execute(
+            "INSERT OR IGNORE INTO links(collection, transfer_id, role, target_keys, episode_offset) VALUES(?,?,'pack','[]',0)",
+            (target, ident),
+        )
+
+
 def confirm_manifest(root, config, collection, ident):
     if collection.get("state", "active") != "active" or collection.get("cancelled"):
         raise TransferError("INACTIVE", "请先恢复片单", 409)

@@ -7,9 +7,11 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
+from ..transfers.release_match import ORDER
 from . import network
 from .core import MediaError
-from .season_subtitles import pack_script, title_matches, title_terms
+from .pack_match import PackMatcher
+from .season_subtitles import pack_script
 
 REPO = "https://github.com/Nekomoekissaten-SUB/Nekomoekissaten-Storage"
 GROUP_PAGE = REPO + "/releases/tag/subtitle_pkg"
@@ -23,15 +25,16 @@ GROUP_HOSTS = {
 EXTENSIONS = {".zip", ".7z", ".rar"}
 
 
-def forum_packages(folder, collection, post=None):
+def forum_packages(folder, collection, post=None, *, keyword=""):
+    matcher = PackMatcher(collection, keyword)
     if post:
         post = network._public(post, {"bbs.acgrip.com"})
         listing = {"items": [{"url": post}], "issues": []}
     else:
-        listing = network.search_forum(folder, collection)
+        listing = network.search_forum(folder, collection, matcher=matcher)
     packs = []
     issues = list(listing["issues"])
-    addresses = list(dict.fromkeys(ref["url"] for ref in listing["items"]))[:12]
+    titles = {ref["url"]: ref.get("label", "") for ref in listing["items"]}
 
     def attachments(address):
         try:
@@ -44,21 +47,27 @@ def forum_packages(folder, collection, post=None):
             )
         except (MediaError, ValueError) as exc:
             return [], [network._issue(exc, post=address)]
-        return [
-            {**item, "post": address, "title": detail["title"], "source": "vcb"}
-            for item in detail["items"]
-            if PurePosixPath(item["label"]).suffix.lower() in EXTENSIONS
-        ], []
+        title = detail["title"] or titles[address]
+        choices = []
+        for item in detail["items"]:
+            if PurePosixPath(item["label"]).suffix.lower() not in EXTENSIONS:
+                continue
+            level, reason = matcher.rank(title, item["label"])
+            choices.append({
+                **item, "post": address, "title": title, "source": "vcb",
+                "match_level": level, "match_reason": reason,
+            })
+        return choices, []
 
     with ThreadPoolExecutor(max_workers=3) as executor:
         calls = [
-            executor.submit(copy_context().run, attachments, url) for url in addresses
+            executor.submit(copy_context().run, attachments, url) for url in list(titles)[:12]
         ]
         for call in calls:
             choices, errors = call.result()
             packs.extend(choices)
             issues.extend(errors)
-    packs.sort(key=lambda item: item["priority"])
+    packs.sort(key=lambda item: (ORDER[item["match_level"]], item["priority"]))
     return {"items": packs, "issues": issues}
 
 
@@ -86,21 +95,26 @@ def group_index(folder):
     )
 
 
-def group_packages(folder, collection):
-    terms = title_terms(collection["work"])
-    items = [
-        {
+def group_packages(folder, collection, *, keyword=""):
+    matcher = PackMatcher(collection, keyword)
+    items = []
+    for address, name in group_index(folder).items():
+        if not matcher.related(name):
+            continue
+        level, reason = matcher.rank(PurePosixPath(name).stem)
+        items.append({
             "source": "nekomoe",
             "url": address,
             "post": GROUP_PAGE,
             "title": "喵萌奶茶屋 · 官方字幕包",
             "label": name,
             "script": pack_script(name),
-        }
-        for address, name in group_index(folder).items()
-        if title_matches(terms, name)
-    ]
-    items.sort(key=lambda item: ("bd" not in item["label"].lower(), item["label"]))
+            "match_level": level,
+            "match_reason": reason,
+        })
+    items.sort(key=lambda item: (
+        ORDER[item["match_level"]], "bd" not in item["label"].lower(), item["label"]
+    ))
     return {"items": items, "issues": []}
 
 

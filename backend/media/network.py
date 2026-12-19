@@ -213,7 +213,7 @@ def _forum_queries(terms):
     groups = []
     query = ""
     seen = set()
-    for term in terms[:5]:
+    for term in terms:
         term = " ".join(term.split())[:40].strip()
         if not term or term.casefold() in seen:
             continue
@@ -222,7 +222,7 @@ def _forum_queries(terms):
             groups.append(query)
             query = ""
         query = query + "|" + term if query else term
-    return groups + ([query] if query else [])
+    return (groups + ([query] if query else []))[:5]
 
 
 def _forum_search_window(data_dir, backoff=None):
@@ -324,13 +324,14 @@ def _forum_links(html, *, board=False):
             continue
         if tid.isascii() and tid.isdecimal():
             found[tid] = {
-                "label": link.get_text(" ", strip=True),
+                # Discuz 会给匹配的字单独套高亮标签，不能在片名中间凭空加空格。
+                "label": link.get_text().strip(),
                 "url": urljoin(FORUM, f"thread-{tid}-1-1.html"),
             }
     return list(found.values())
 
 
-def _cached_forum_matches(data_dir, terms):
+def _cached_forum_titles(data_dir):
     # Only title listings are reusable. Attachment receipts contain signed URLs.
     with database(data_dir) as db:
         rows = db.execute(
@@ -342,8 +343,7 @@ def _cached_forum_matches(data_dir, terms):
         found = {}
         for row in rows:
             for item in json.loads(row["result"]):
-                if title_matches(terms, item["label"]):
-                    found.setdefault(item["url"], item)
+                found.setdefault(item["url"], item)
         return list(found.values())
 
 
@@ -370,7 +370,9 @@ def _forum_keyword(data_dir, query):
                 raise
 
 
-def search_forum(data_dir, collection, page=1):
+def search_forum(data_dir, collection, page=1, *, matcher=None, automatic=False):
+    from .pack_match import PackMatcher
+
     try:
         page = int(page)
         if not 1 <= page <= 10000:
@@ -382,12 +384,50 @@ def search_forum(data_dir, collection, page=1):
             )
             return _forum_links(html, board=True)
 
-        terms = title_terms(collection["work"])
-        if page == 1 and (cached := _cached_forum_matches(data_dir, terms)):
-            return {"items": cached, "page": page, "terms": terms, "issues": []}
+        if automatic:
+            # 自动下载仍只查原来的片名，不能靠宽搜到的近似标题选帖。
+            terms = title_terms(collection["work"])
+
+            def related(label):
+                return title_matches(terms, label)
+        else:
+            matcher = matcher or PackMatcher(collection)
+            terms = matcher.terms
+            related = matcher.related
+
+        matches = {}
+        scores = {}
         issues = []
+        tried = []
+
+        def collect(links):
+            for link in links:
+                url = link["url"]
+                if matches.get(url) == link or not related(link["label"]):
+                    continue
+                # 版面或旧缓存里的同一帖可能只显示截短的标题。
+                score = (0, True) if automatic else matcher.score(link["label"])
+                if url not in scores or score[0] < scores[url][0]:
+                    matches[url] = link
+                    scores[url] = score
+
+        def found():
+            return any(enough for _, enough in scores.values())
+
+        def result():
+            return {
+                "items": [matches[url] for url in sorted(matches, key=lambda url: scores[url][0])],
+                "page": page,
+                "terms": tried or terms,
+                "issues": [] if found() else issues,
+            }
+
+        if page == 1:
+            collect(_cached_forum_titles(data_dir))
+            if found():
+                return result()
         try:
-            links = _once(data_dir, _FORUM_CACHE, f"page:{page}", scan, ttl=3600)
+            collect(_once(data_dir, _FORUM_CACHE, f"page:{page}", scan, ttl=3600))
         except (MediaError, requests.RequestException) as exc:
             issues.append(_issue(exc))
             if issues[-1]["code"] in {
@@ -396,12 +436,9 @@ def search_forum(data_dir, collection, page=1):
                 "SUBTITLE_AUTH",
                 "FORUM_SEARCH_LIMIT",
             }:
-                return {"items": [], "page": page, "terms": terms, "issues": issues}
-            links = []
-        matches = [v for v in links if title_matches(terms, v["label"])]
-        tried = []
-        if page == 1 and not matches:
-            for query in _forum_queries(terms):
+                return result()
+        if page == 1 and not found():
+            for query in _forum_queries(terms[:5] if automatic else terms):
                 tried.extend(query.split("|"))
                 try:
                     candidates = _once(
@@ -414,17 +451,10 @@ def search_forum(data_dir, collection, page=1):
                 except (MediaError, requests.RequestException) as exc:
                     issues.append(_issue(exc))
                     break
-                matches.extend(
-                    v for v in candidates if title_matches(terms, v["label"])
-                )
-                if matches:
+                collect(candidates)
+                if found():
                     break
-        return {
-            "items": matches,
-            "page": page,
-            "terms": tried or terms,
-            "issues": [] if matches else issues,
-        }
+        return result()
     except (requests.RequestException, ValueError, MediaError) as exc:
         return {"items": [], "issues": [_issue(exc)], "page": page}
 
@@ -651,7 +681,7 @@ def import_forum(data_dir, collection, url):
 
 
 def complete_forum_season(data_dir, collection):
-    listing = search_forum(data_dir, collection)
+    listing = search_forum(data_dir, collection, automatic=True)
     posts = listing["items"]
     if len(posts) == 1:
         result = import_forum(data_dir, collection, posts[0]["url"])

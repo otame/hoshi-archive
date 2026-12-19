@@ -121,6 +121,15 @@ class ArchiveExpansion(JsonBody):
     dismiss: SkipValidation[bool] = False
 
 
+class FilmShare(JsonBody):
+    """把下载里的另一部电影收进它自己的片单：没有就新建，两张片单共用这个下载。"""
+
+    asset_id: SkipValidation[str | None] = Field(None, description="报告 videos 里的文件")
+    work_ref: SkipValidation[dict | None] = Field(
+        None, description="那部电影：provider、kind=movie、source_id"
+    )
+
+
 class SourceCleanupPreview(JsonBody):
     ids: SkipValidation[list[str] | None] = Field(None, description="要清理源文件的片单 ID")
 
@@ -173,6 +182,10 @@ class IssueDecision(JsonBody):
         None,
         description="resequence：逐个指定时用它代替 files 和 start，"
         "asset_id 对应到集；空列表表示忽略这个文件",
+    )
+    extras: SkipValidation[list[str] | None] = Field(
+        None,
+        description="resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略",
     )
 
 

@@ -1,0 +1,245 @@
+"""一个下载里有两部电影和各自的花絮：每张电影片单只收自己的正片和花絮。"""
+
+import json
+import re
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from test_bd_replace import _file, _run, lib  # noqa: F401
+
+from backend import film_share, plex_import
+from backend.media import retirement
+from backend.media.core import classify, film_matches
+from backend.media.movie_pack import sort_files
+from backend.release_titles import film_query
+from backend.transfers.store import db as transfer_db
+
+ROOT = "[AI-Raw&ANK-Raws][GIRLS BAND CRY][Movie]/"
+HEAD = "[AI-Raws&ANK-Raws] 劇場版総集編 ガールズバンドクライ "
+FIRST = HEAD + "#1 【前編】青春狂走曲"
+SECOND = HEAD + "#2 【後編】なぁ、未来。"
+RELEASE = "[AI-Raws&ANK-Raws] Girls Band Cry Movie Compilation [BDRip]"
+REELS = [
+    "「もう何もいらない未来」NCOP映像",
+    "「命をくれよ」ノンクレジットED映像",
+    "予告映像 Ver.1",
+    "マナー講座 第1週目 仁菜&桃香",
+    "特報",
+]
+ALIAS = "Girls Band Cry The Movie Part 1"
+PART1 = {
+    "provider": "tmdb", "kind": "movie", "source_id": "1431083", "year": 2025,
+    "title": "少女乐队的呐喊总集篇：青春狂走曲",
+    "original_title": "劇場版総集編 ガールズバンドクライ 【前編】 青春狂走曲",
+    "aliases": [ALIAS],
+}
+PART2 = {
+    "provider": "tmdb", "kind": "movie", "source_id": "1431089", "year": 2025,
+    "title": "少女乐队的呐喊总集篇：嘿，未来",
+    "original_title": "劇場版総集編 ガールズバンドクライ 【後編】 なぁ、未来。",
+    "english_title": "GIRLS BAND CRY The Movie: Hey, Our Future",
+    "aliases": [
+        "Girls Band Cry Compilation Movie: Na, Mirai.", "剧场版 少女乐团呐喊吧【后篇】－嗨，未来－",
+        "剧场版总集篇 少女乐队的呐喊 呐、未来。", "Girls Band Cry The Movie Part 2",
+    ],
+}
+TARGETS = [{"key": "movie", "title": "movie"}]
+
+
+def pack(lib):  # noqa: F811
+    def add(name, size):
+        data = name.encode()[:20].ljust(size, b".")
+        return _file(lib, ROOT + name + ".mkv", data, "tr", "bdrip", RELEASE)
+
+    assets = []
+    for film in (FIRST, SECOND):
+        assets.append(add(film + " (BD HEVC 1920x1080 FLAC 日本語字幕)[B31D6303]", 4000))
+        assets += [add(f"{film} {reel} (BD HEVC)[5D8C79D5]", 60) for reel in REELS]
+    return assets
+
+
+def bonus_cd(lib):  # noqa: F811
+    asset = _file(lib, ROOT + HEAD + "特典CD (flac).zip", b"", "tr", "bdrip", RELEASE)
+    with zipfile.ZipFile(asset["path"], "w") as archive:
+        for film in ("【前編】青春狂走曲(初回限定版)", "【後編】なぁ、未来。"):
+            for name in ("01 song.flac", f"{film}Blu-ray封入特典CD.cue", "rip.log"):
+                archive.writestr(f"{film}Blu-ray封入特典CD/{name}", b"x")
+    asset["size"] = Path(asset["path"]).stat().st_size
+    return asset
+
+
+def order(lib, work):  # noqa: F811
+    return lib.create(work, "aired", TARGETS, {"preview": False})
+
+
+def link(lib, *cids):  # noqa: F811
+    with transfer_db(lib.folder, "demo") as db:
+        db.execute("INSERT INTO transfers(id,title,status) VALUES('tr',?,'ready')", (RELEASE,))
+        for cid in cids:
+            db.execute("INSERT INTO links(collection,transfer_id,role) VALUES(?,'tr','pack')", (cid,))
+
+
+def cycle(lib, c, assets):  # noqa: F811
+    """`_run`，但像后台那样带上共用下载的其他片单。"""
+    original = lib.collection
+    try:
+        lib.collection = lambda cid: lib._with_subscription_meta(original(cid))
+        return _run(lib, c, assets)
+    finally:
+        del lib.collection
+
+
+@pytest.mark.parametrize("reel", [*REELS, "本編 舞台挨拶", "予告編", "PV映像2", "CM集"])
+def test_japanese_reel_labels_are_bonus_material(reel):
+    assert classify(f"{ROOT}{FIRST} {reel} (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv") == "extra"
+
+
+@pytest.mark.parametrize(
+    "name", ["作品名 - 05 殺人予告", "作品名 - 05 予告された未来", "作品名 - 05 マナーの達人"]
+)
+def test_episode_titles_that_only_contain_such_words_stay_episodes(name):
+    assert classify(name + ".mkv") == "video"
+
+
+def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
+    for work, own, other in ((PART1, FIRST, SECOND), (PART2, SECOND, FIRST)):
+        assert film_matches(work, own + ".mkv")
+        unmarked = {"kind": "movie", "title": re.sub("【.*?】", "", work["original_title"])}
+        assert film_matches(unmarked, own + ".mkv") and not film_matches(unmarked, other + ".mkv")
+        assert not film_matches(work, other + ".mkv")
+    # 别名只有系列名时两部都沾边，文件名写明的前后篇说了算。
+    named = {**PART2, "original_title": "劇場版 ガールズバンドクライ 後編", "aliases": ["ガールズバンドクライ"]}
+    assert film_matches(named, SECOND + ".mkv") and not film_matches(named, FIRST + ".mkv")
+    # 片名去掉「劇場版」后只剩系列名：同一个包里的 TV 集数不是这部电影。
+    plain = {"kind": "movie", "title": "劇場版 星の記録"}
+    assert film_matches(plain, "[Orbit] 星の記録 Movie [BD].mkv")
+    assert not film_matches(plain, "[Orbit] 星の記録 - 01 [BD].mkv")
+    assert film_query(FIRST + " (BD HEVC)[B31D6303]") == "ガールズバンドクライ 青春狂走曲"
+
+
+def test_only_this_film_and_its_reels_are_published(lib):  # noqa: F811
+    c = order(lib, PART2)
+    plan, result, after, report = _run(lib, c, pack(lib))
+    assert result["published"] == ["movie"]
+    home = Path(plan["rows"][0]["destination"]).parent
+    assert plan["rows"][0]["relative"].startswith(ROOT + SECOND)
+    reels = [p.name for p in (home / "Other").iterdir()]
+    assert len(reels) == len(REELS) and all("#2" in name for name in reels)
+    # 前篇留着等人决定，片单不算完成，下载源文件也就不会被清理。
+    assert [i["code"] for i in report["issues"]] == ["OTHER_FILM"]
+    waiting = [v for v in after["videos"] if v["mapping"] == "film"]
+    assert [v["relative"].startswith(ROOT + FIRST) for v in waiting] == [True]
+    assert report["complete"] is False
+
+
+def test_small_unnamed_clips_are_reels_but_episodes_are_left_to_the_user(lib):  # noqa: F811
+    c = order(lib, PART2)
+    film = _file(lib, SECOND + ".mkv", b"f" * 4000, "tr", "bdrip", RELEASE)
+    clip = _file(lib, "朗読劇 その夜.mkv", b"clip", "tr", "bdrip", RELEASE)
+    episode = _file(lib, "Girls Band Cry - 01.mkv", b"ep01", "tr", "bdrip", RELEASE)
+    found = sort_files(c, [film, clip, episode], {})
+    assert found.roles == {"tr:" + clip["relative"]: "extra"} and len(found.assets) == 3
+    # 正片还没认出来时什么都不猜。
+    assert sort_files(c, [clip, episode], {}) == ([clip, episode], {})
+
+
+def test_a_reel_follows_a_film_only_by_a_whole_word():
+    def asset(relative, size):
+        return {"path": relative, "relative": relative, "size": size, "transfer_id": "tr"}
+
+    c = {"work": {"kind": "movie", "title": "Zeta Story"}, "targets": TARGETS}
+    films = [asset("Zeta Story.mkv", 4000), asset("Alpha.mkv", 4000)]
+    shared, theirs = asset("Audio Commentary.mkv", 10), asset("Alpha PV.mkv", 10)
+    kept = sort_files(c, [*films, shared, theirs], {}).assets
+    assert shared in kept and theirs not in kept
+
+
+def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):  # noqa: F811
+    second = order(lib, PART2)
+    link(lib, second["id"])
+    assets = [*pack(lib), bonus_cd(lib)]
+    cycle(lib, second, assets)
+    offered = film_share.options(lib, second["id"])["items"]
+    assert [f["query"] for f in offered] == ["ガールズバンドクライ 青春狂走曲"]
+    assert offered[0]["collections"] == []
+    body = {"asset_id": offered[0]["asset_id"], "work_ref": PART1}
+    wanted = {
+        "work": PART1, "order": "aired", "targets": TARGETS, "policy": {"preview": False},
+    }
+    monkeypatch.setattr(film_share, "resolve", lambda *a, **k: wanted)
+    # Plex 里早就有前篇的 WEB 版，文件夹名是别的工具起的。
+    old = Path(second["library_root"]) / "剧场版 青春狂走曲" / f"[Nameless Fansub] {ALIAS} Seishun Kyousoukyoku [Web-DL].mkv"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"web")
+
+    reel = old.parent / "Other" / "旧版预告.mkv"
+    reel.parent.mkdir()
+    reel.write_bytes(b"old reel")
+    monkeypatch.setattr(
+        plex_import, "work_files",
+        lambda library, c: [str(old)] if c["work"]["source_id"] == "1431083" else [],
+    )
+    for wrong, status in (
+        ({**body, "asset_id": "tr:gone.mkv"}, 409),
+        ({**body, "work_ref": PART2}, 422),
+        ({**body, "work_ref": {**PART1, "kind": "tv"}}, 422),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            film_share.share(lib, second["id"], wrong)
+        assert refused.value.status_code == status
+    first = lib.collection(film_share.share(lib, second["id"], body)["id"])
+    assert first["work"]["source_id"] == "1431083" and old.is_file()
+
+    covered = set()
+    for c, film in ((first, FIRST), (second, SECOND)):
+        plan, _, after, report = cycle(lib, c, assets)
+        assert plan["rows"][0]["relative"].startswith(ROOT + film)
+        assert not report["issues"] and report["complete"] is True
+        proof = retirement._proof(lib.folder, lib.collection(c["id"]), after, assets, "tr")
+        covered |= set(proof["covered"])
+    # BD 放进旧 WEB 版所在的文件夹，旧正片和特典清掉；不另开文件夹，Plex 里还是同一部。
+    assert [p.name for p in old.parent.glob("*.mkv")] == [PART1["title"].replace("：", "：") + ".mkv"]
+    assert not old.exists() and not reel.exists()
+    assert len(list(reel.parent.iterdir())) == len(REELS)
+    homes = [p for p in old.parent.parent.iterdir() if p.is_dir() and not p.name.startswith(".")]
+    assert len(homes) == 2 and old.parent in homes  # 前篇、后篇各一个
+    # 两张片单合起来核对过每一个文件，下载源才清理得掉。
+    assert covered == {a["path"] for a in assets}
+    # 片库里已经有那部电影时，直接列出来让人选。
+    with lib.store.tx() as run:
+        run("UPDATE collections SET decisions='{}' WHERE id=?", (first["id"],))
+    with transfer_db(lib.folder, "demo") as db:
+        db.execute("DELETE FROM links WHERE collection=?", (first["id"],))
+    cycle(lib, second, assets)
+    assert [f["id"] for f in film_share.options(lib, second["id"])["items"][0]["collections"]] == [
+        first["id"]
+    ]
+
+
+def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):  # noqa: F811
+    c = order(lib, PART2)
+    assets = pack(lib)
+    _run(lib, c, assets)
+    film = next(
+        v["asset_id"]
+        for v in lib.collection(c["id"])["report"]["videos"]
+        if v["mapping"] == "film"
+    )
+    send = {"mappings": {film: []}, "extras": [film]}
+    with pytest.raises(HTTPException) as refused:
+        lib.decide(c["id"], "resequence", {"mappings": {film: ["movie"]}, "extras": [film]})
+    assert refused.value.status_code == 422
+    lib.decide(c["id"], "resequence", send)
+    plan, _, _, report = _run(lib, c, assets)
+    entry = next(v for v in plan["videos"] if v["asset_id"] == film)
+    assert (entry["keys"], entry["mapping"], entry["extra"]) == ([], "manual", True)
+    assert not report["issues"] and any(x["relative"].startswith(ROOT + FIRST) for x in plan["extras"])
+    # 改成忽略以后就不再是花絮；恢复自动识别则回到等人决定。
+    lib.decide(c["id"], "resequence", {"mappings": {film: []}})
+    assert lib.collection(c["id"])["decisions"]["extra_assets"] == []
+    lib.decide(c["id"], "resequence", send)
+    lib.decide(c["id"], "resequence", {"files": [film]})
+    decisions = lib.collection(c["id"])["decisions"]
+    assert json.dumps([decisions["mappings"], decisions["extra_assets"]]) == "[{}, []]"
