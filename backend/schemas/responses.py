@@ -309,7 +309,10 @@ class ReportVideo(Shape):
     asset_id: str = Field(description="下载任务 ID 加相对路径，批量重排时用它指名文件")
     transfer_id: str | None = None
     keys: list[str] = Field(description="现在对应的集；没对上或已忽略时为空")
-    mapping: str | None = Field(None, description="怎么对上的；manual 表示手动指定")
+    mapping: str | None = Field(
+        None, description="怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影"
+    )
+    extra: bool | None = Field(None, description="手动指定为花絮，放进 Other")
 
 
 class ReportExtra(Shape):
@@ -357,6 +360,27 @@ class ArchiveSeason(Shape):
     covered: int
 
 
+class OtherFilmCollection(Shape):
+    id: str
+    title: str
+    year: int | None = None
+    provider: str
+    source_id: str
+
+
+class OtherFilm(Shape):
+    """下载里不属于这张片单的另一部电影。"""
+
+    asset_id: str
+    relative: str = Field(description="下载目录里的相对路径")
+    query: str = Field(description="从文件名取出的片名，用来搜索")
+    collections: list[OtherFilmCollection] = Field(description="片库里片名对得上的电影片单")
+
+
+class OtherFilms(Shape):
+    items: list[OtherFilm]
+
+
 class ArchiveOptions(Shape):
     token: str
     items: list[ArchiveSeason]
@@ -379,6 +403,9 @@ class CollectionReport(Shape):
         None, description="下载到的全部正片视频，批量重排时从中选"
     )
     subtitles_pending: list[str] | None = None
+    later: list[str] | None = Field(
+        None, description="这一季后面单独播出、还没开始收的集：不算缺片，不影响完成"
+    )
     source_tier: SourceTier | None = None
     source_cleanup: SourceCleanup | None = None
     fonts: FontsSummary | None = None

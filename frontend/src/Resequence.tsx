@@ -27,8 +27,10 @@ export function sequenceFrom(targets: Target[], start: string): string[] {
     .map((t) => t.key);
 }
 
-// 单独指定了集、或者忽略的文件不占顺序；被单独指定走的集也从顺序里让出来。
+// 单独指定了集、忽略或当作花絮的文件不占顺序；被单独指定走的集也从顺序里让出来。
 const IGNORE = "ignore";
+const EXTRA = "extra";
+const isKey = (pick: string) => !!pick && pick !== IGNORE && pick !== EXTRA;
 
 const byName = (a: ReportVideo, b: ReportVideo) =>
   a.relative.localeCompare(b.relative, undefined, {
@@ -37,11 +39,13 @@ const byName = (a: ReportVideo, b: ReportVideo) =>
   });
 
 function standing(video: ReportVideo) {
+  if (video.mapping === "film") return "现在：另一部电影，还没决定收不收";
+  if (video.extra) return "现在：花絮（手动指定）";
   if (!video.keys.length)
     return video.mapping === "manual" ? "现在：已忽略" : "现在：没对上";
   return (
     "现在：" +
-    video.keys.join("、") +
+    video.keys.map((key) => (key === "movie" ? "正片" : key)).join("、") +
     (video.mapping === "manual" ? "（手动指定）" : "")
   );
 }
@@ -69,7 +73,7 @@ export default function Resequence({
   const ids = [...groups.keys()];
   // 先摆出最需要处理的那个任务：没对上的文件最多的。
   const loose = (id: string) =>
-    (groups.get(id) || []).filter((v) => !v.keys.length).length;
+    (groups.get(id) || []).filter((v) => !v.keys.length && v.mapping !== "manual").length;
   const suggested = ids.reduce(
     (best, id) => (loose(id) > loose(best) ? id : best),
     ids[0] || "",
@@ -80,13 +84,23 @@ export default function Resequence({
     [chosenStart, setStart] = useState("");
   const transfer = picked != null && groups.has(picked) ? picked : suggested;
   const files = [...(groups.get(transfer) || [])].sort(byName);
-  const selected = files.filter((v) => !skipped.includes(v.asset_id));
-
   const numbered = targets.filter((t) => t.season != null && t.episode != null);
+  // 电影没有集可以排：逐个说明哪个是正片、哪些是花絮，没选的文件不动。
+  const film = !numbered.length;
   const missing = new Set(rows.filter((r) => !r.downloaded).map((r) => r.key));
   // 手动指定过的文件先照存下来的样子摆出来，直到用户另选起始集。
   const saved = (v: ReportVideo) =>
-    v.mapping !== "manual" ? "" : !v.keys.length ? IGNORE : v.keys.length === 1 ? v.keys[0] : "";
+    v.mapping !== "manual"
+      ? ""
+      : v.extra
+        ? EXTRA
+        : !v.keys.length
+          ? IGNORE
+          : v.keys.length === 1
+            ? v.keys[0]
+            : "";
+  const touched = (v: ReportVideo) => (picks[v.asset_id] ?? saved(v)) !== saved(v);
+  const selected = files.filter((v) => (film ? touched(v) : !skipped.includes(v.asset_id)));
   const start =
     chosenStart && numbered.some((t) => t.key === chosenStart)
       ? chosenStart
@@ -97,12 +111,12 @@ export default function Resequence({
   const pickOf = (v: ReportVideo) => {
     const own = picks[v.asset_id];
     if (own !== undefined) return own;
-    return chosenStart && saved(v) !== IGNORE ? "" : saved(v);
+    return chosenStart && isKey(saved(v)) ? "" : saved(v);
   };
-  const pinned = selected.map(pickOf).filter((pick) => pick && pick !== IGNORE);
+  const pinned = selected.map(pickOf).filter(isKey);
   const repeated = [...new Set(pinned.filter((key, i) => pinned.indexOf(key) !== i))];
   const sequence = sequenceFrom(targets, start).filter((key) => !pinned.includes(key));
-  const running = selected.filter((v) => !pickOf(v));
+  const running = film ? [] : selected.filter((v) => !pickOf(v));
   const label = (t: Target) =>
     (t.key === "movie" ? "电影" : t.key) +
     (t.title && t.title !== t.key ? " · " + t.title : "");
@@ -112,19 +126,20 @@ export default function Resequence({
   for (const v of selected) {
     const pick = pickOf(v),
       key = pick || sequence[running.indexOf(v)];
-    if (key && key !== IGNORE) assigned.set(v.asset_id, key);
+    if (isKey(key)) assigned.set(v.asset_id, key);
   }
   const overflow = running.length > sequence.length;
   const blocked = overflow || repeated.length > 0;
   const changed = selected.some(
     (v) =>
       v.mapping !== "manual" ||
+      Boolean(v.extra) !== (pickOf(v) === EXTRA) ||
       v.keys.join() !== (assigned.get(v.asset_id) || ""),
   );
   // 「不动」的文件还对着原来的集，和选中的撞上时两个都入不了库。
   const taken = new Set(assigned.values());
   const clashing = files.filter(
-    (v) => skipped.includes(v.asset_id) && v.keys.some((key) => taken.has(key)),
+    (v) => !selected.includes(v) && v.keys.some((key) => taken.has(key)),
   );
   // 已经按原集号进了媒体库的文件：重排只管新对应，旧集号下的那份还在。
   const published = new Map(
@@ -135,7 +150,10 @@ export default function Resequence({
       (key) => key !== assigned.get(v.asset_id) && published.get(key) === v.relative,
     ),
   );
-  const manual = selected.filter((v) => v.mapping === "manual");
+  const manual = (film ? files : selected).filter((v) => v.mapping === "manual");
+  const unmatched = film
+    ? files.filter((v) => !v.keys.length && !v.mapping && !picks[v.asset_id])
+    : [];
 
   if (!videos.length)
     return <p className="muted">还没有下载好的正片文件，下载完成后可以在这里重排。</p>;
@@ -144,9 +162,9 @@ export default function Resequence({
   return (
     <div className="reseq">
       <p className="muted">
-        把一个下载任务里的文件按文件名顺序，依次对到片单里从某一集开始的连续几集。
-        整包的集号和片单对不上时用它，比如文件从 01 数起，片单里却是第 29 集起。
-        个别文件不按顺序时，在右边单独选集，或者选「忽略」。
+        {film
+          ? "说明下载里的哪个文件是正片、哪些是花絮。花絮整理到 Other 文件夹，忽略的不入库，没改的保持原样。"
+          : "把一个下载任务里的文件按文件名顺序，依次对到片单里从某一集开始的连续几集。整包的集号和片单对不上时用它，比如文件从 01 数起，片单里却是第 29 集起。个别文件不按顺序时，在右边单独选集，不是正片的选「花絮」或「忽略」。"}
       </p>
       <div className="inline">
         <label>
@@ -166,59 +184,81 @@ export default function Resequence({
             ))}
           </select>
         </label>
-        <label>
-          第一个文件对应
-          <select value={start} onChange={(e) => setStart(e.target.value)}>
-            {numbered.map((t) => (
-              <option key={t.key} value={t.key}>
-                {label(t)}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!film && (
+          <label>
+            第一个文件对应
+            <select value={start} onChange={(e) => setStart(e.target.value)}>
+              {numbered.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {label(t)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {unmatched.length > 1 && (
+          <button
+            disabled={disabled}
+            onClick={() =>
+              setPicks({
+                ...picks,
+                ...Object.fromEntries(unmatched.map((v) => [v.asset_id, EXTRA])),
+              })
+            }
+          >
+            没对上的 {unmatched.length} 个都当花絮
+          </button>
+        )}
       </div>
-      <ul className="reseq-list" aria-label="要重排的文件">
+      <ul className="reseq-list" aria-label={film ? "下载里的视频" : "要重排的文件"}>
         {files.map((video) => {
           const key = assigned.get(video.asset_id);
-          const included = !skipped.includes(video.asset_id);
+          const included = film || !skipped.includes(video.asset_id);
           const pick = pickOf(video);
           return (
             <li key={video.asset_id} className={included ? "" : "is-skipped"}>
               <label>
-                <input
-                  type="checkbox"
-                  checked={included}
-                  onChange={(e) =>
-                    setSkipped(
-                      e.target.checked
-                        ? skipped.filter((id) => id !== video.asset_id)
-                        : [...skipped, video.asset_id],
-                    )
-                  }
-                />
+                {!film && (
+                  <input
+                    type="checkbox"
+                    checked={included}
+                    onChange={(e) =>
+                      setSkipped(
+                        e.target.checked
+                          ? skipped.filter((id) => id !== video.asset_id)
+                          : [...skipped, video.asset_id],
+                      )
+                    }
+                  />
+                )}
                 <code>{video.relative}</code>
               </label>
               {included ? (
                 <select
                   className="reseq-to"
-                  aria-label={video.relative + " 对应的集"}
+                  aria-label={video.relative + (film ? " 的用途" : " 对应的集")}
                   disabled={disabled}
                   value={pick}
                   onChange={(e) =>
                     setPicks({ ...picks, [video.asset_id]: e.target.value })
                   }
                 >
-                  <option value="">
-                    {pick
-                      ? "按顺序排"
-                      : key
-                        ? "按顺序：" + labels.get(key)
-                        : "按顺序：后面没有集了"}
-                  </option>
+                  {!(film && saved(video)) && (
+                    <option value="">
+                      {film
+                        ? "不改"
+                        : pick
+                          ? "按顺序排"
+                          : key
+                            ? "按顺序：" + labels.get(key)
+                            : "按顺序：后面没有集了"}
+                    </option>
+                  )}
+                  <option value={EXTRA}>花絮，放进 Other</option>
                   <option value={IGNORE}>忽略，不入库</option>
                   {targets.map((t) => (
                     <option key={t.key} value={t.key}>
-                      {label(t)}
+                      {film ? "正片" : label(t)}
                     </option>
                   ))}
                 </select>
@@ -230,21 +270,25 @@ export default function Resequence({
           );
         })}
       </ul>
-      {overflow && (
+      {!film && overflow && (
         <Notice tone="warn">
           从 {start} 往后能排的只有 {sequence.length} 集，按顺序排的有 {running.length}{" "}
-          个文件。换一个起始集，或者在多出来的文件右边单独选集、选「忽略」。
+          个文件。换一个起始集，或者在多出来的文件右边单独选集、选「花絮」或「忽略」。
         </Notice>
       )}
       {repeated.length > 0 && (
         <Notice tone="warn">
-          {repeated.join("、")} 指定给了不止一个文件，一集只能留一个，其余的请改选别的集或「忽略」。
+          {film
+            ? "正片只能有一个，其余的请改选「花絮」或「忽略」。"
+            : repeated.join("、") +
+              " 指定给了不止一个文件，一集只能留一个，其余的请改选别的集或「忽略」。"}
         </Notice>
       )}
       {!blocked && clashing.length > 0 && (
         <Notice tone="warn">
-          有 {clashing.length}{" "}
-          个不动的文件现在也对着选中文件的集，保存后会撞在一起，那一集入不了库。不要的文件请勾上并选「忽略」。
+          {film
+            ? "还有别的文件现在也是正片，保存后会撞在一起，入不了库。请给它选「花絮」或「忽略」。"
+            : `有 ${clashing.length} 个不动的文件现在也对着选中文件的集，保存后会撞在一起，那一集入不了库。不要的文件请勾上并选「忽略」。`}
         </Notice>
       )}
       {!blocked && stale.length > 0 && (
@@ -273,13 +317,18 @@ export default function Resequence({
                         return [v.asset_id, key ? [key] : []];
                       }),
                     ),
+                    extras: selected
+                      .filter((v) => pickOf(v) === EXTRA)
+                      .map((v) => v.asset_id),
                   },
             )
           }
         >
-          {changed || !selected.length
-            ? `保存这 ${selected.length} 个对应`
-            : "已经是这个对应"}
+          {film && !selected.length
+            ? "没有改动"
+            : changed || !selected.length
+              ? `保存这 ${selected.length} 个对应`
+              : "已经是这个对应"}
         </button>
         {manual.length > 0 && (
           <button

@@ -109,6 +109,21 @@ def parts(collection, provider_episodes=None):
     ]
 
 
+def uncollected(collection, held):
+    """这一季后面单独播出、还一集都没收的那几段的集数，例如 ``{25, ..., 36}``。
+
+    元数据站把几年的续作并成一季时（乱马½ 三季合成 36 集），收完已经出了 BD 的两段就算
+    收完了，不用等后面那段播完、出碟。只看最后一段有东西的之后：前面或中间缺的仍然是缺。
+    ``held`` 是已经有文件的集号。
+    """
+    regular = [t for t in collection.get("targets") or [] if t.get("season") != 0]
+    spans = [
+        set(range(p["first"], p["last"] + 1)) for p in parts({**collection, "targets": regular})
+    ]
+    started = [index for index, span in enumerate(spans) if span & held]
+    return set().union(*spans[started[-1] + 1 :]) if started else set()
+
+
 def with_parts(root, config, collection):
     """给搜索和提交下载用的片单补上 ``parts``。已经带着的原样返回。"""
     if not collection or "parts" in collection:

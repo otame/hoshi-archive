@@ -23,6 +23,7 @@ import { ArchiveScope, SeasonProgress, unresolvedPackFiles } from "./ArchiveScop
 import Subtitles from "./Subtitles";
 import SubscribePanel, { verdictBadge } from "./SubscribePanel";
 import Resequence from "./Resequence";
+import OtherFilm from "./OtherFilm";
 import { DetailPlaceholder, useReveal, useWorkArt, warmCollection, WorkBanner } from "./artwork";
 import { ReadyBadge, ReadyMeter, scopePending, watchText } from "./readiness";
 import { usePollTick } from "./polling";
@@ -792,13 +793,20 @@ function scopeMark(scope: Scope): string {
 }
 
 /** 「12 集」「第 2 季 · 12 集」「2 季 · 25 集」「特别篇 · 2 集」「电影」。第 1 季是默认的，不写。 */
+// 后面单独播出的那一段还没开始收时，写成「24/36 集」。
+function collected(total: number, later: number): string {
+  return (later ? `${total - later}/${total}` : total) + " 集";
+}
+
 function scaleOf(members: CollectionBase[]): string {
   if (members[0].work.kind === "movie") return "电影";
   const seasons = new Set<number>();
-  let episodes = 0;
+  let episodes = 0,
+    later = 0;
   for (const c of members) {
     for (const season of scopeOf(c).seasons) seasons.add(season);
     episodes += c.progress.total || 0;
+    later += c.report?.later?.length || 0;
   }
   const regular = [...seasons].filter((s) => s > 0);
   const name =
@@ -807,7 +815,7 @@ function scaleOf(members: CollectionBase[]): string {
       : regular.length === 1 && regular[0] === 1
         ? ""
         : seasonsName([...seasons]);
-  return [name, episodes + " 集"].filter(Boolean).join(" · ");
+  return [name, collected(episodes, later)].filter(Boolean).join(" · ");
 }
 
 function workKey(c: CollectionBase): string {
@@ -1236,8 +1244,9 @@ export function Collections() {
   }, []);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
   const groups = useWorkGroups(items);
-  // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，这部作品就算未就绪。
-  const ready = (g: WorkGroup) => g.members.every(isSettled);
+  // 未就绪的排在前面单独一栏：要留意、要处理的就是这几部。有一季没就绪，或者还挂着要人
+  // 处理的事（换 BD 时旧版还在、照样能看），这部作品就算未就绪。
+  const ready = (g: WorkGroup) => g.members.every((c) => isSettled(c) && !settledFault(c));
   const pending = groups.filter((g) => !ready(g));
   const shelves: { name: string; groups: WorkGroup[] }[] =
     pending.length && pending.length < groups.length
@@ -2223,7 +2232,11 @@ export function Collection({
   const webByKey = new Map(
     absorbed.flatMap((s) => s.web_episodes || []).map((w) => [w.key, w] as const),
   );
+  const later = new Set(report.later || []);
+  const laterSpan = c.targets.filter((t) => later.has(t.key)).map((t) => t.episode);
   const notes: string[] = [
+    later.size > 0 &&
+      `第 ${laterSpan[0]}–${laterSpan[laterSpan.length - 1]} 集是这一季后面单独播出的一段，还没开始收，不影响这张片单完成。以后在「片源与下载」里下载，会接着入库`,
     // BD 还没收齐时，没换掉的集在媒体库里仍是追更的 WEB 版，照样能看。
     ...(isSettled(c)
       ? []
@@ -2270,7 +2283,9 @@ export function Collection({
                   {/* 收的是哪一季写在集数前面：没有别的季可切换时，这里是唯一说明。 */}
                   {(c.work.kind === "movie"
                     ? "电影"
-                    : [scopeName(scopeOf(c)), c.progress.total + " 集"].filter(Boolean).join(" · ")) +
+                    : [scopeName(scopeOf(c)), collected(c.progress.total, later.size)]
+                        .filter(Boolean)
+                        .join(" · ")) +
                     " · " +
                     c.work.provider.toUpperCase() +
                     " " +
@@ -2299,6 +2314,10 @@ export function Collection({
           <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, unassigned, report.transfers?.map((t) => t.id)])}
             collection={c} changed={() => { V(null); change(); }} />
         )}
+      {c.work.kind === "movie" && (
+        <OtherFilm collection={c} disabled={disabled} changed={change}
+          send={(payload) => action.run(() => issueAction(payload))} />
+      )}
       <NextStep collection={c} rows={rows} open={B} />
       <UpgradeStrip collection={c} changed={change} />
       {notes.length > 0 && (
@@ -2353,7 +2372,7 @@ export function Collection({
           <div className="sectionline">
             <h2>逐集状态</h2>
             <button
-              className={rows.some((r) => !r.downloaded) ? "primary" : ""}
+              className={rows.some((r) => !r.downloaded && !later.has(r.key)) ? "primary" : ""}
               disabled={disabled}
               onClick={() => B("releases")}
             >
@@ -2365,7 +2384,7 @@ export function Collection({
             核对 {unassigned.length} 个未匹配文件，可跨季指定特别篇 ↑
           </button>}
           {report.issues
-            ?.filter((i) => !i.key && !(i.asset_id && unassigned.includes(i.asset_id)
+            ?.filter((i) => !i.key && i.code !== "OTHER_FILM" && !(i.asset_id && unassigned.includes(i.asset_id)
               && (i.code === "MAPPING_REQUIRED" || i.code === "MAPPING_CONFLICT")))
             .map((i) => (
               <Notice key={i.id} tone="warn">
@@ -2396,7 +2415,9 @@ export function Collection({
               const open = expand === r.key;
               const web = r.published ? undefined : webByKey.get(r.key);
               const sub = subtitleState(web || r);
-              const state = rowState(web || r);
+              const state = later.has(r.key) && !web
+                ? { label: "以后再收", tone: "muted" as const }
+                : rowState(web || r);
               const seen = (c.readiness?.episodes || []).find(
                 (e) => e.key === r.key,
               );
@@ -2562,7 +2583,9 @@ export function Collection({
           </div>
           <details>
             <summary>修正文件与目标集的对应</summary>
-            <h4 className="map-title">整包按顺序重排</h4>
+            <h4 className="map-title">
+              {c.work.kind === "movie" ? "正片和花絮" : "整包按顺序重排"}
+            </h4>
             <Resequence
               videos={report.videos || []}
               transfers={report.transfers || []}
@@ -2601,7 +2624,7 @@ export function Collection({
                 对应集号（逗号分隔）
                 <input
                   value={mapKeys}
-                  placeholder="S01E01,S01E02"
+                  placeholder={c.work.kind === "movie" ? "movie" : "S01E01,S01E02"}
                   onChange={(e) => M(e.target.value)}
                 />
               </label>

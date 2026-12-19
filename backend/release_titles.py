@@ -4,7 +4,15 @@ import re
 import unicodedata
 from datetime import UTC, date, datetime, timedelta
 
-from .bd_structure import NUMERAL, SEASON_RANGE, mask_titles, titles_of, work_names
+from .bd_structure import (
+    NUMERAL,
+    SEASON_RANGE,
+    fold_title,
+    mask_titles,
+    number,
+    titles_of,
+    work_names,
+)
 
 _BRACKETS = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）")
 _BILINGUAL = re.compile(r"\s*[/／|｜]\s*")
@@ -41,6 +49,54 @@ _RESOLUTION = re.compile(r"\d{3,4}x\d{3,4}", re.IGNORECASE)
 # 元数据站记的是首播地的日期，发布站记的多是 UTC：留两天误差。BD 总在播出几个月后才出，
 # 不会因为这两天误差放过一个不该要的包。
 _AIRING_SLACK = timedelta(days=2)
+
+
+FINAL = re.compile(r"完[结結][篇編编]|kanketsu[ ._-]*hen|final[ ._-]+chapter", re.I)
+MOVIE = re.compile(r"[剧劇][場场]版|(?<![a-z])(?:movies?|gekijou?ban|eiga)(?![a-z])", re.I)
+# 第 1–2 章、Dai 2 Shou、Chapters 1 & 2。单独的数字、季、卷、碟都不算章。
+_NUM = r"(?:[0-9]{1,2}|[一二三四五六七八九十]{1,3})"
+_PAIR = rf"({_NUM})(?:\s*([-–~至到+&、])\s*(?:第\s*)?({_NUM}))?"
+CHAPTER = re.compile(
+    rf"第\s*{_PAIR}\s*(?:章|部分|部(?!曲))"
+    rf"|(?<![a-z0-9])dai[ ._-]*{_PAIR}[ ._-]*sh(?:ou?|ō)(?![a-z])"
+    rf"|(?<![a-z0-9])(?:chapters?|parts?|ch\.?)[ ._-]*{_PAIR}(?![a-z0-9])"
+    rf"|(?:{FINAL.pattern})[ ._-]*{_PAIR}(?![a-z0-9])",
+    re.I,
+)
+FIRST = re.compile(r"前[篇編编]|(?<![a-z])zenpen(?![a-z])", re.I)
+LAST = re.compile(r"[后後][篇編编]|(?<![a-z])kou?hen(?![a-z])", re.I)
+
+
+def plain_text(value):
+    return unicodedata.normalize("NFKC", value or "").replace("_", " ")
+
+
+def parts_in(text):
+    parts = set()
+    for match in CHAPTER.finditer(text):
+        first, *pair = (n for n in match.groups() if n)
+        parts.add(number(first))
+        if pair:
+            separator, last = pair
+            parts.add(number(last))
+            if separator in "-–~至到":
+                parts.update(range(number(first), number(last) + 1))
+    if FIRST.search(text):
+        parts.add(1)
+    if LAST.search(text):
+        parts.add(2)
+    return parts
+
+
+def has_part(name):
+    return bool(parts_in(plain_text(name)))
+
+
+def series_name(name):
+    """去掉章号、电影标记后再比对系列名，允许不同语言的章节写法。"""
+    for marker in (CHAPTER, FINAL, MOVIE, FIRST, LAST):
+        name = marker.sub(" ", name)
+    return name
 
 
 def _words(name):
@@ -80,6 +136,56 @@ def movie_names(work):
         )
 
     return [n for n, words in zip(names, spelled) if not series(n, words)]
+
+
+_RECAP = re.compile(r"[总總総]集[篇編编]|sou?shuu?[ ._-]*hen", re.I)
+_ORDINAL = re.compile(r"#\s*\d{1,2}(?!\d)")
+
+
+def _film_subtitle(text):
+    """去掉「劇場版」「総集編」「前編」「#1」这些标记后剩下的名字。"""
+    return fold_title(_ORDINAL.sub(" ", _RECAP.sub(" ", series_name(plain_text(text)))))
+
+
+def film_query(name):
+    """从文件名里取出片名去元数据站搜：去掉各种括号、章节和电影标记。"""
+    text = _BRACKETS.sub(" ", plain_text(name))
+    return " ".join(_ORDINAL.sub(" ", _RECAP.sub(" ", series_name(text))).split()).strip(" -:")
+
+
+def film_parts(work):
+    """这部电影是第几章（前篇 1、后篇 2）；片名里没写时为空。"""
+    return next((p for n in titles_of(work) if (p := parts_in(plain_text(n)))), set())
+
+
+def other_chapter(work, name):
+    """文件名写明的章节和这部电影的不是同一章。"""
+    own, named = film_parts(work), parts_in(plain_text(name))
+    return bool(own and named and own.isdisjoint(named))
+
+
+def film_marked(name):
+    """文件名带着电影、总集篇或前后篇这类标记。"""
+    text = plain_text(name)
+    return bool(MOVIE.search(text) or _RECAP.search(text) or parts_in(text))
+
+
+def names_film(work, name):
+    """文件名写的是不是这部电影，容许系列名和副标题之间夹着章号、前后篇。
+
+    「劇場版総集編 ガールズバンドクライ #2 【後編】なぁ、未来。」就是
+    「劇場版総集編 ガールズバンドクライ なぁ、未来。」。片名里去掉过标记的，文件名也得带
+    电影或章节标记才算，免得同一个包里的 TV 集数（「作品名 - 01」）也当成电影。
+    """
+    marked = film_marked(name)
+    rest = _film_subtitle(name)
+    for title in movie_names(work):
+        wanted = _film_subtitle(title)
+        if len(wanted) < 2 or wanted not in rest:
+            continue
+        if marked or wanted == fold_title(title):
+            return True
+    return False
 
 
 def name_patterns(work):
@@ -208,3 +314,47 @@ def published_before_airing(item, collection):
         published = published.astimezone(UTC)
     aired = _last_aired(collection)
     return aired is not None and published.date() < aired - _AIRING_SLACK
+
+
+# 另一个剪辑或放映版本：不是同一部片子的旧版，不能互相替换。
+_EDITION = re.compile(
+    r"director|extended|uncut|unrated|edition|remaster|sing[ ._-]*along|monochrome"
+    r"|(?<![a-z0-9])(?:imax|4dx|3d)(?![a-z0-9])|(?<![a-z])ver(?:sion)?[ ._]*\d"
+    r"|[导導]演|[剪编編]辑版|加长|加長|完全版|未删减|重制|黑白|ディレクターズ|応援",
+    re.IGNORECASE,
+)
+_FILM_NUMBER = re.compile(
+    r"(?:movie|film|gekijou?ban|劇場版|剧场版)[ ._-]*0*(\d{1,2})(?!\d)", re.IGNORECASE
+)
+
+
+# 章号单独放在括号里：「[系列名 完結編][02(Main Ver.)]」。只在片名本身分章时这样读。
+_BRACKETED = re.compile(r"[\[【]\s*0*(\d{1,2})(?=\s*[\]】(（])")
+
+
+def same_film(name, collection):
+    """文件名说的就是片单这部电影的同一个版本。用来决定旧文件能不能删，拿不准就当不是。
+
+    章节要一致（文件没写也不行），没有片名之外的「Movie 2」、导演剪辑版、对不上的年份；
+    片名要么完整写着，要么是系列名加上同一章。
+    """
+    work = collection.get("work") or {}
+    text = plain_text(name)
+    own = film_parts(work)
+    parts = parts_in(text) or (own and {int(n) for n in _BRACKETED.findall(text)})
+    if parts != own or year_conflicts(text, collection):
+        return False
+    titles = [plain_text(title) for title in titles_of(work)]
+    if _EDITION.search(text) and not any(_EDITION.search(title) for title in titles):
+        return False
+    numbers = set(_FILM_NUMBER.findall(text))
+    if numbers and not numbers & {n for title in titles for n in _FILM_NUMBER.findall(title)}:
+        return False
+    if names_work(text, work):
+        return True
+    # 系列名加上同一章：只用自己写明了这一章的片名或别名，光有系列名的不算。
+    rest = _film_subtitle(text)
+    return bool(own) and any(
+        parts_in(title) == own and len(series := _film_subtitle(title)) >= 2 and series in rest
+        for title in titles
+    )

@@ -134,6 +134,13 @@ def sequence_from(targets, start):
     ]
 
 
+def _not_bonus(decisions, names):
+    """These files are no longer filed as bonus material by hand."""
+    chosen = decisions.get("extra_assets")
+    if chosen:
+        decisions["extra_assets"] = [name for name in chosen if name not in names]
+
+
 def record_sequence(decisions, files, keys):
     """Give each file, in order, the next episode of ``keys``."""
     mappings = decisions.setdefault("mappings", {})
@@ -141,15 +148,22 @@ def record_sequence(decisions, files, keys):
         mappings = decisions["mappings"] = {}
     for name, key in zip(files, keys, strict=False):
         mappings[name] = [key]
+    _not_bonus(decisions, set(files))
     return decisions
 
 
-def record_mappings(decisions, chosen):
-    """Give each file exactly the episodes picked for it; none means "ignore it"."""
+def record_mappings(decisions, chosen, extras=()):
+    """Give each file exactly the episodes picked for it; none means "ignore it", or,
+    for one in ``extras``, "publish it as bonus material"."""
     mappings = decisions.setdefault("mappings", {})
     if not isinstance(mappings, dict):
         mappings = decisions["mappings"] = {}
     mappings.update({name: list(keys) for name, keys in chosen.items()})
+    _not_bonus(decisions, set(chosen))
+    if extras:
+        mappings.update({name: [] for name in extras})
+        kept = decisions.get("extra_assets") or []
+        decisions["extra_assets"] = [*kept, *(n for n in extras if n not in kept)]
     return decisions
 
 
@@ -159,4 +173,5 @@ def clear_mappings(decisions, names):
     if isinstance(mappings, dict):
         for name in names:
             mappings.pop(name, None)
+    _not_bonus(decisions, set(names))
     return decisions
