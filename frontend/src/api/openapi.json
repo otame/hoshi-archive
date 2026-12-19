@@ -1354,6 +1354,21 @@
             ],
             "title": "Issues"
           },
+          "later": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这一季后面单独播出、还没开始收的集：不算缺片，不影响完成",
+            "title": "Later"
+          },
           "plan_version": {
             "anyOf": [
               {
@@ -2445,6 +2460,39 @@
         "title": "FeedSpec",
         "type": "object"
       },
+      "FilmShare": {
+        "additionalProperties": true,
+        "description": "把下载里的另一部电影收进它自己的片单：没有就新建，两张片单共用这个下载。",
+        "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "报告 videos 里的文件",
+            "title": "Asset Id"
+          },
+          "work_ref": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "那部电影：provider、kind=movie、source_id",
+            "title": "Work Ref"
+          }
+        },
+        "title": "FilmShare",
+        "type": "object"
+      },
       "FontsSummary": {
         "additionalProperties": true,
         "description": "收集到字体目录的字体（仅实际运行模式）。",
@@ -2686,6 +2734,21 @@
             ],
             "description": "subtitle：字幕候选 ID",
             "title": "Candidate Id"
+          },
+          "extras": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略",
+            "title": "Extras"
           },
           "files": {
             "anyOf": [
@@ -2961,6 +3024,99 @@
           }
         },
         "title": "OpenListConnection",
+        "type": "object"
+      },
+      "OtherFilm": {
+        "additionalProperties": true,
+        "description": "下载里不属于这张片单的另一部电影。",
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "collections": {
+            "description": "片库里片名对得上的电影片单",
+            "items": {
+              "$ref": "#/components/schemas/OtherFilmCollection"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "query": {
+            "description": "从文件名取出的片名，用来搜索",
+            "title": "Query",
+            "type": "string"
+          },
+          "relative": {
+            "description": "下载目录里的相对路径",
+            "title": "Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "relative",
+          "query",
+          "collections"
+        ],
+        "title": "OtherFilm",
+        "type": "object"
+      },
+      "OtherFilmCollection": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "source_id"
+        ],
+        "title": "OtherFilmCollection",
+        "type": "object"
+      },
+      "OtherFilms": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OtherFilm"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "OtherFilms",
         "type": "object"
       },
       "PackConfirm": {
@@ -5085,6 +5241,18 @@
             "title": "Asset Id",
             "type": "string"
           },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动指定为花絮，放进 Other",
+            "title": "Extra"
+          },
           "keys": {
             "description": "现在对应的集；没对上或已忽略时为空",
             "items": {
@@ -5102,7 +5270,7 @@
                 "type": "null"
               }
             ],
-            "description": "怎么对上的；manual 表示手动指定",
+            "description": "怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影",
             "title": "Mapping"
           },
           "relative": {
@@ -10944,6 +11112,90 @@
           }
         },
         "summary": "Compare Order"
+      }
+    },
+    "/api/collections/{cid}/films": {
+      "get": {
+        "operationId": "other_films_api_collections__cid__films_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OtherFilms"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Other Films"
+      },
+      "post": {
+        "operationId": "share_film_api_collections__cid__films_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilmShare"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Share Film"
       }
     },
     "/api/collections/{cid}/issues": {

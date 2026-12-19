@@ -113,26 +113,29 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
             }
         )
 
-    stages = Counter(episode["stage"] for episode in episodes)
+    # A later part of the season that nobody has collected yet is not waited for.
+    later = set(report.get("later") or ())
+    counted = [episode for episode in episodes if episode["key"] not in later]
+    stages = Counter(episode["stage"] for episode in counted)
     settled = stages["ready"] + stages["plex"]
     # Once tracking is stopped, episodes that never arrived are no longer expected.
-    expected = len(episodes) - (stages["waiting"] if collection.get("cancelled") else 0)
+    expected = len(counted) - (stages["waiting"] if collection.get("cancelled") else 0)
     # A pack may still need review even when Plex has every selected episode.
     # Preserve the per-episode counts: these files aren't confirmed targets yet.
     reviewing = report.get("scope_candidates") and not collection.get("cancelled")
     done = bool(settled) and settled >= expected and not _tracking(collection) and not reviewing
 
     viewing = None
-    playable = [episode for episode in episodes if episode["in_plex"]]
+    playable = [episode for episode in counted if episode["in_plex"]]
     if playable:
         watched = sum(episode["watched"] for episode in playable)
         started = watched or any(episode["progress"] for episode in playable)
         last = max(
-            (index for index, episode in enumerate(episodes) if episode["watched"]),
+            (index for index, episode in enumerate(counted) if episode["watched"]),
             default=-1,
         )
         upcoming = next(
-            (episode for episode in episodes[last + 1 :] if not episode["watched"]), None
+            (episode for episode in counted[last + 1 :] if not episode["watched"]), None
         )
         viewing = {
             "state": "watched"
@@ -148,7 +151,7 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
             "last_viewed": max(episode["viewed"] for episode in playable),
         }
     return {
-        "total": len(episodes),
+        "total": len(counted),
         "ready": stages["ready"],
         "settled": settled,
         "stages": {stage: stages[stage] for stage in STAGES if stages[stage]},

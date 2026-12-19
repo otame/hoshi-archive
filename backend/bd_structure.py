@@ -50,7 +50,9 @@ _extra = re.compile(
     r"ノン(?:クレジット|テロップ)(?:op|ed|[・\s]*(?:オープニング|エンディング))|"
     r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|MV|menu|trailers?|samples?|previews?|"
     r"creditless|opening|ending|interviews?|commentary|announcements?|teasers?|promo|tokuten|特典映像|映像特典|"
-    r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾)(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
+    r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾|マナー(?:講座|ムービー)|舞台(?:挨拶|あいさつ))"
+    # "NCOP映像", "予告編": Japanese names join the kind of reel to its label.
+    r"(?:映像|動画|ムービー|[編篇集])?(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
 )
 _special = re.compile(

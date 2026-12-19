@@ -51,6 +51,32 @@ def test_release_assignment_and_pending_sidecars(tmp_path):
     assert not collectible_audio("Rips/Disc 1/Audio/01.mka")
 
 
+def test_a_bonus_cd_is_album_audio_but_a_release_that_includes_one_is_not():
+    """清理会连这些音频一起删：只认真正的特典 CD，不能把正片的外挂音轨当成专辑。"""
+    root = "[AI-Raw&ANK-Raws][GIRLS BAND CRY][Movie]/"
+    archive = root + "[AI-Raws&ANK-Raws] 劇場版総集編 ガールズバンドクライ 特典CD (flac).rar/"
+    for album in (
+        archive + "【後編】なぁ、未来。Blu-ray封入特典CD/01 Weather code 76.flac",
+        archive + "【前編】青春狂走曲(初回限定版)Blu-ray封入特典CD/【前編】Blu-ray封入特典CD.flac",
+        archive + "01.flac",
+        root + "Vol.1 特典CD2/01.wav",
+        root + "Show Drama CD [FLAC]/01.flac",
+        root + "Show Bonus CD/01.mp3",
+    ):
+        assert collectible_audio(album), album
+    for kept in (
+        "Show BDBOX 特典CD/S01E01.flac",  # 整个发行包的根目录
+        root + "Show BD + 特典CD/S01E01.flac",
+        root + "Show BD 附特典CD/S01E01.flac",
+        root + "Show BDRip with Bonus CD/S01E01.flac",
+        root + "Show 特典CD付きBD/S01E01.flac",
+        root + "Show 特典CD/S01E01.mka",  # 外挂音轨的格式
+        root + "Show 特典CD/S01E01.jpn.dts",
+        root + "Show 特典映像/S01E01.flac",
+    ):
+        assert not collectible_audio(kept), kept
+
+
 def test_combined_episodes_only_accept_matching_combined_audio(tmp_path):
     collection = {
         "work": {"kind": "tv", "title": "Show"},

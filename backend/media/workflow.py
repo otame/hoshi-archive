@@ -55,6 +55,7 @@ from .ledger import (
     legacy_version_id,
     tier_rank,
 )
+from .movie_pack import sort_files
 from .mux_publish import mux_status
 from .naming import configured_naming, show_naming
 from .publish import (
@@ -82,13 +83,16 @@ from .release_assets import (
 from .replace import (
     EXTRA_PREFIX,
     doomed_extras,
+    film_subtitles,
     is_bd,
+    outside_film_extras,
     outside_season_extras,
     plan_episode,
     plan_outside,
     replaced_items,
     season_of,
     sibling_collections,
+    version_folders,
 )
 from .subtitles import (
     LIMIT_FILE,
@@ -626,9 +630,11 @@ def _complete_specials_transfer(found, special_keys):
 
 
 def _source_entries(
-    data_dir, config, collection, assets, decisions, all_keys, listing=None
+    data_dir, config, collection, assets, decisions, all_keys, listing=None, roles=None
 ):
     """Sort the downloaded files into episodes, extras and problems.
+
+    ``roles`` is what ``movie_pack.sort_files`` made of a movie's other videos.
 
     ``listing``, when given, receives every main video with the episodes it stands
     for right now (none when it is unassigned or ignored): what a person
@@ -647,11 +653,25 @@ def _source_entries(
         manual_map = decisions.get("mappings") or {}
         asset_id = str(a.get("transfer_id", "")) + ":" + rel
         manual = asset_id in manual_map or rel in manual_map
+        role = (roles or {}).get(asset_id)
         if asset_id in decisions.get("extra_assets", ()) and manual_map.get(asset_id) == []:
             extras.append({"relative": rel, "type": "extra", "transfer_id": a.get("transfer_id")})
+            # Still listed, so that a wrong choice can be taken back.
+            listing.append(
+                {
+                    "relative": rel,
+                    "asset_id": asset_id,
+                    "transfer_id": a.get("transfer_id"),
+                    "keys": [],
+                    "mapping": "manual",
+                    "extra": True,
+                }
+            )
             continue
         if manual and category == "extra":
             category = "video"  # The user's own assignment outranks the file name.
+        elif role == "extra":
+            category = "extra"
         if category != "video":
             extras.append(
                 {"relative": rel, "type": category, "transfer_id": a.get("transfer_id")}
@@ -668,6 +688,17 @@ def _source_entries(
             "mapping": "manual" if manual else None,
         }
         listing.append(listed)
+        if role == "film":
+            listed["mapping"] = "film"
+            issues.append(
+                issue(
+                    "OTHER_FILM",
+                    "同一个下载里还有另一部电影，请把它收进自己的片单，或者忽略",
+                    relative=rel,
+                    asset_id=asset_id,
+                )
+            )
+            continue
         try:
             path = confined(a["path"], roots)
         except MediaError as exc:
@@ -1407,6 +1438,10 @@ def _ordering_issue(data_dir, root, collection):
     return None
 
 
+# A WEB and a BD of one film differ by logos and a second of black, not by scenes.
+FILM_LENGTH_SLACK = 1.02
+
+
 @dataclass
 class _PlanContext:
     """What one build_plan run decides every episode from."""
@@ -1437,6 +1472,7 @@ class _PlanContext:
     transfer_roles: dict = field(default_factory=dict)
     listings: dict = field(default_factory=dict)
     siblings: object = None
+    film_home: object = None  # folder of the movie this plan publishes
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -1455,9 +1491,23 @@ class _PlanContext:
                 self.listings,
             )
             if not (r["own"] and r["source"] == str(path))
-        ] + plan_outside(
-            self.data_dir, self.collection, key, path, dest, self.listings, root=self.root
-        )
+        ] + [
+            r
+            for r in plan_outside(
+                self.data_dir, self.collection, key, path, dest, self.listings, root=self.root
+            )
+            if key != "movie" or self._same_length(path, r["dest"])
+        ]
+
+    def _same_length(self, new, old):
+        """Another cut of a film can carry the same name. Unreadable files are kept."""
+        try:
+            lengths = [
+                float(probe(Path(p), self.config)["format"]["duration"]) for p in (new, old)
+            ]
+        except (MediaError, OSError, KeyError, TypeError, ValueError):
+            return False
+        return min(lengths) > 0 and max(lengths) <= min(lengths) * FILM_LENGTH_SLACK
 
 
 @dataclass
@@ -1751,6 +1801,8 @@ def _episode_destination(ctx, ep, audio):
 def _plan_replacement(ctx, row, ep):
     """Old versions this BD clears; one of this collection's own makes it a new version."""
     ep.replaces = ctx.replaced_by(ep.key, ep.path, ep.dest)
+    if ep.key == "movie":
+        ep.replaces += film_subtitles(ctx.data_dir, ep.replaces, ctx.listings)
     if not ep.retired and any(r["own"] for r in ep.replaces):
         _adopt_candidate_version(ctx, row, ep)
     ep.doomed = {p for r in ep.replaces for p in r["files"]}
@@ -2103,6 +2155,11 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         _treat_as_bd(ctx, row, ep)
     _reject_external_segments(row, ep.path)
     subs = _plan_subtitles(ctx, row, ep, media)
+    if not row["subtitle_satisfied"] and any(r.get("subtitle") for r in ep.replaces or ()):
+        # The old subtitle may be the only one in Chinese: it stays with the new film.
+        ep.replaces = [r for r in ep.replaces if not r.get("subtitle")]
+        ep.doomed = {p for r in ep.replaces for p in r["files"]}
+        ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
     if ctx.ordering_issue:
         raise MediaError(ctx.ordering_issue["code"], ctx.ordering_issue["message"])
     if need_v2_swap:
@@ -2192,12 +2249,31 @@ def _settle_replaces(files, rows):
     return replacing
 
 
+def _film_extras(ctx, replacing):
+    """Outside extras beside each old version of the movie that this plan replaces,
+    whoever put that version there: only the new release stays."""
+    clearing = defaultdict(set)
+    for r in replacing.get("movie", ()):
+        if r.get("subtitle"):
+            continue
+        for folder in version_folders(r["dest"], None, ctx.root):
+            clearing[str(folder)].add(r["dest"])
+    entries = []
+    for folder, films in sorted(clearing.items()):
+        found = outside_film_extras(
+            ctx.data_dir, ctx.collection, folder, films, ctx.listings
+        )
+        if found or Path(folder) != ctx.film_home:
+            entries.append({"folder": folder, "season": None, "files": found})
+    return entries
+
+
 def _outside_extras(data_dir, collection, replacing, listings):
     # Outside extras of a season go once all its outside episode files go in this plan.
     outside_by_season = defaultdict(set)
     for group in replacing.values():
         for r in group:
-            if r.get("outside"):
+            if r.get("outside") and season_of(r["target"]) is not None:
                 outside_by_season[(str(Path(r["dest"]).parent), season_of(r["target"]))].add(
                     r["dest"]
                 )
@@ -2230,9 +2306,10 @@ def _retiring_extras(ctx, replacing):
             if not r.get("outside") and r.get("version")
         },
     )
-    outside_extras = _outside_extras(
-        ctx.data_dir, ctx.collection, replacing, ctx.listings
-    )
+    outside_extras = [
+        *_outside_extras(ctx.data_dir, ctx.collection, replacing, ctx.listings),
+        *_film_extras(ctx, replacing),
+    ]
     extra_doomed = extra_doomed | {p for e in outside_extras for p in e["files"]}
     return extra_doomed, extra_cleanup, outside_extras
 
@@ -2331,8 +2408,11 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     roots = source_roots(data_dir, config)
     naming = _plan_naming(data_dir, config, collection, root)
     listing = []
+    assets, roles = sort_files(
+        collection, assets, decisions, collection.get("film_neighbours")
+    )
     found, issues, extras = _source_entries(
-        data_dir, config, collection, assets, decisions, targets, listing
+        data_dir, config, collection, assets, decisions, targets, listing, roles
     )
     extra_videos = _extra_video_ids(extras)
     indexed, videos = indexed_subtitles(
@@ -2388,6 +2468,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     files = _drop_blocked_files(rows, files)
     replacing = _settle_replaces(files, rows)
     doomed_files = {p for group in replacing.values() for r in group for p in r["files"]}
+    ctx.film_home = next((Path(f["destination"]).parent for f in files if f["key"] == "movie"), None)
     extra_doomed, extra_cleanup, outside_extras = _retiring_extras(ctx, replacing)
     doomed_files |= extra_doomed
     doomed_file_keys = {_path_key(Path(p)) for p in doomed_files}

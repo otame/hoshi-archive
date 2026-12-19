@@ -32,12 +32,40 @@ _ALBUM = re.compile(
 )
 
 
+# A bonus CD named after its release: "Title Blu-ray封入特典CD", "Title 特典CD (flac).rar".
+_BONUS_CD = re.compile(
+    r"(?:特典|ドラマ|(?<![a-z])(?:bonus|drama)[ _-]*)CD\s*\d*"
+    r"(?:[ ._-]*(?:[\[【(][^\]】)]*[\]】)]|flac|wav|mp3))*(?:\.(?:zip|7z|rar))?$",
+    re.IGNORECASE,
+)
+# "Title BD + 特典CD" holds the show as well: its audio can be an episode's soundtrack.
+_INCLUDES = re.compile(r"(?:[+&,、/]|と|含|附|附带|附帶|及|和|与|與|(?<![a-z])(?:with|and|w))$", re.IGNORECASE)
+# Formats that come as separate soundtracks of a video, never as an album.
+_SOUNDTRACKS = frozenset(
+    ".mka .ac3 .eac3 .ec3 .ddp .dts .dtshd .dtsma .dts-hd .thd .truehd".split()
+)
+
+
+def _bonus_cd(part):
+    found = _BONUS_CD.search(part)
+    return bool(found) and not _INCLUDES.search(part[: found.start()].rstrip())
+
+
 def collectible_audio(relative):
+    """Album audio, which is not published and goes with the download it came in.
+
+    A folder that only ends in "特典CD" counts below the release's own folder: the title
+    of a whole release may end that way too.
+    """
     path = PurePosixPath(
         unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
     )
-    return path.suffix.lower() in AUDIO_SUFFIXES and any(
-        _ALBUM.search(part.strip(" []【】()")) for part in path.parts[:-1]
+    suffix = path.suffix.lower()
+    if suffix not in AUDIO_SUFFIXES:
+        return False
+    folders = path.parts[:-1]
+    return any(_ALBUM.search(part.strip(" []【】()")) for part in folders) or (
+        suffix not in _SOUNDTRACKS and any(map(_bonus_cd, folders[1:]))
     )
 
 

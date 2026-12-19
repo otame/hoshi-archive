@@ -444,7 +444,14 @@ class Library(BackgroundService):
                 )
             ):
                 chosen = data["mappings"]
+                extras = data.get("extras") or []
                 listed = {v["asset_id"] for v in c["report"].get("videos") or []}
+                if not (
+                    isinstance(extras, list)
+                    and all(isinstance(f, str) for f in extras)
+                    and all(chosen.get(f) == [] for f in extras)
+                ):
+                    raise HTTPException(422, "作为花絮的文件不能同时指定集")
                 if not set(chosen) <= listed:
                     raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
                 wanted = [k for ks in chosen.values() for k in ks]
@@ -452,7 +459,7 @@ class Library(BackgroundService):
                     raise HTTPException(422, "请指定该单内的目标集")
                 if len(set(wanted)) != len(wanted):
                     raise HTTPException(422, "有两个文件指定了同一集，请重新核对")
-                record_mappings(d, chosen)
+                record_mappings(d, chosen, extras)
             elif (
                 action == "resequence"
                 and isinstance(data.get("files"), list)
@@ -649,9 +656,43 @@ class Library(BackgroundService):
         )
         return bool(row) and row["state"] == "active" and not row["cancelled"]
 
+    def _film_neighbours(self, c):
+        """Other movie collections using this one's downloads, by transfer: a pack with
+        two films is shared by both, and each takes its own."""
+        from .transfers.service import sharing
+
+        found = {}
+        for tid, others in sharing(self.folder, self.config()["mode"], c["id"]).items():
+            for cid in others:
+                row = self.store.one(
+                    """SELECT id,work,decisions FROM collections WHERE id=?
+                       AND cancelled=0 AND state NOT IN ('deleting','deleted')""",
+                    (cid,),
+                )
+                work = _json_dict(row["work"]) if row else {}
+                if work.get("kind") == "movie":
+                    mappings = _json_dict(row["decisions"]).get("mappings") or {}
+                    found.setdefault(tid, []).append({"work": work, "mappings": mappings})
+        return found
+
+    def _plex_movie_files(self, c):
+        from .plex_import import movie_files
+
+        try:
+            return movie_files(self, c)
+        except Exception:  # Only a hint where an older version may be.
+            log.exception("未能从 Plex 查找这部电影的其他文件")
+            return []
+
     def _with_subscription_meta(self, c):
         from .tracking.service import transfer_roles
 
+        if c["work"].get("kind") == "movie":
+            c = {
+                **c,
+                "film_neighbours": self._film_neighbours(c),
+                "plex_files": self._plex_movie_files(c),
+            }
         row = self.store.one(
             "SELECT id, subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
             (c["id"],),
@@ -699,6 +740,26 @@ class Library(BackgroundService):
             )
         return config, batch, plan, issues
 
+    def _later_episodes(self, c, batch, rows):
+        """Targets of later parts of the season that nothing has been downloaded for yet
+        (see `release_seasons.uncollected`); they do not hold the collection open. Any
+        download still on its way may be such a part, so nothing is set aside then."""
+        from .release_seasons import uncollected
+
+        if c.get("kind", "archive") != "archive" or any(
+            t.get("status") not in {"ready", "retiring", "retired"}
+            for t in batch.get("transfers") or ()
+        ):
+            return set()
+        numbers = {t["key"]: t.get("episode") for t in c["targets"] if t.get("season")}
+        held = {
+            numbers.get(row["key"])
+            for row in rows
+            if row.get("published") or row.get("downloaded") or row.get("covering_transfers")
+        }
+        later = uncollected(c, held - {None})
+        return {key for key, number in numbers.items() if number in later}
+
     def _record(self, c, batch, plan, issues):
         issues = [*issues, *plan.get("issues", [])]
         for row in plan["rows"]:
@@ -735,10 +796,13 @@ class Library(BackgroundService):
         ]
         if batch.get("scope_candidates"):
             report["scope_candidates"] = batch["scope_candidates"]
+        later = self._later_episodes(c, batch, plan["rows"])
+        if later:
+            report["later"] = sorted(later)
         report["complete"] = (
             not report.get("scope_candidates")
             and bool(plan["rows"])
-            and all(row["published"] for row in plan["rows"])
+            and all(row["published"] or row["key"] in later for row in plan["rows"])
             and all(f.get("mode") == "existing" for f in plan["files"])
             and not plan.get("swaps")
             and not plan.get("extra_cleanup")
@@ -893,7 +957,8 @@ class Library(BackgroundService):
         old = "、".join(dict.fromkeys(names.get(t, "旧") for t in tiers)) or "旧"
         parts = []
         if episodes:
-            parts.append(f"已用 BD 版替换 {len(episodes)} 集{old}版本")
+            count = "" if c["work"].get("kind") == "movie" else f" {len(episodes)} 集"
+            parts.append(f"已用 BD 版替换{count}{old}版本")
         if files:
             parts.append(f"删除 {files} 个旧文件")
         if any(r["key"] == "extras" for r in done):

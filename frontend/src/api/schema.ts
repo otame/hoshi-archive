@@ -321,6 +321,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/films": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Other Films */
+        get: operations["other_films_api_collections__cid__films_get"];
+        put?: never;
+        /** Share Film */
+        post: operations["share_film_api_collections__cid__films_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/issues": {
         parameters: {
             query?: never;
@@ -2108,6 +2126,11 @@ export interface components {
             fonts?: components["schemas"]["FontsSummary"] | null;
             /** Issues */
             issues?: components["schemas"]["ReportIssue"][] | null;
+            /**
+             * Later
+             * @description 这一季后面单独播出、还没开始收的集：不算缺片，不影响完成
+             */
+            later?: string[] | null;
             /** Plan Version */
             plan_version?: string | null;
             progress?: components["schemas"]["Progress"] | null;
@@ -2545,6 +2568,26 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * FilmShare
+         * @description 把下载里的另一部电影收进它自己的片单：没有就新建，两张片单共用这个下载。
+         */
+        FilmShare: {
+            /**
+             * Asset Id
+             * @description 报告 videos 里的文件
+             */
+            asset_id?: string | null;
+            /**
+             * Work Ref
+             * @description 那部电影：provider、kind=movie、source_id
+             */
+            work_ref?: {
+                [key: string]: unknown;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * FontsSummary
          * @description 收集到字体目录的字体（仅实际运行模式）。
          */
@@ -2645,6 +2688,11 @@ export interface components {
              * @description subtitle：字幕候选 ID
              */
             candidate_id?: string | null;
+            /**
+             * Extras
+             * @description resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略
+             */
+            extras?: string[] | null;
             /**
              * Files
              * @description resequence：按先后排好的文件，用报告 videos 里的 asset_id
@@ -2762,6 +2810,53 @@ export interface components {
              * @default
              */
             url?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * OtherFilm
+         * @description 下载里不属于这张片单的另一部电影。
+         */
+        OtherFilm: {
+            /** Asset Id */
+            asset_id: string;
+            /**
+             * Collections
+             * @description 片库里片名对得上的电影片单
+             */
+            collections: components["schemas"]["OtherFilmCollection"][];
+            /**
+             * Query
+             * @description 从文件名取出的片名，用来搜索
+             */
+            query: string;
+            /**
+             * Relative
+             * @description 下载目录里的相对路径
+             */
+            relative: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OtherFilmCollection */
+        OtherFilmCollection: {
+            /** Id */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Source Id */
+            source_id: string;
+            /** Title */
+            title: string;
+            /** Year */
+            year?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** OtherFilms */
+        OtherFilms: {
+            /** Items */
+            items: components["schemas"]["OtherFilm"][];
         } & {
             [key: string]: unknown;
         };
@@ -3557,13 +3652,18 @@ export interface components {
              */
             asset_id: string;
             /**
+             * Extra
+             * @description 手动指定为花絮，放进 Other
+             */
+            extra?: boolean | null;
+            /**
              * Keys
              * @description 现在对应的集；没对上或已忽略时为空
              */
             keys: string[];
             /**
              * Mapping
-             * @description 怎么对上的；manual 表示手动指定
+             * @description 怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影
              */
             mapping?: string | null;
             /**
@@ -6080,6 +6180,72 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CompareOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    other_films_api_collections__cid__films_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OtherFilms"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    share_film_api_collections__cid__films_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilmShare"];
             };
         };
         responses: {
