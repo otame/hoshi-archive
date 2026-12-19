@@ -665,7 +665,6 @@ def test_listed_filters_sorts_and_paginates_demo_year(tmp_path):
     assert [i["subject_id"] for i in last["items"]] == expected[(first["total_pages"] - 1) * 3 :]
     assert last["next_cursor"] is None
 
-    tampered = discovery.listed(tmp_path, DEMO, **{**params, "votes_min": 1})["next_cursor"]
     with pytest.raises(CatalogError) as exc:
-        discovery.listed(tmp_path, DEMO, **{**params, "cursor": tampered})
+        discovery.listed(tmp_path, DEMO, **{**params, "votes_min": 1, "cursor": first["next_cursor"]})
     assert (str(exc.value), exc.value.status) == ("快照或筛选条件已改变，请从第一页继续", 409)
