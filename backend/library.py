@@ -558,6 +558,63 @@ class Library(BackgroundService):
         relocation.clear(self.folder, c["id"])
         return True
 
+    def _reunite_film(self, c, config):
+        """Bring a movie back to the folder its old version was in (see
+        `relocation.former_folder`): a second folder would split it in Plex."""
+        from . import plex
+        from .media import MediaError, relocation
+
+        home = relocation.former_folder(self.folder, c)
+        if home is None:
+            return
+        try:
+            left = relocation.refolder(
+                self.folder, config, c, home, demo=config["mode"] == "demo"
+            )
+        except MediaError as exc:
+            # The film plays where it is; a half finished move is resumed on the next pass.
+            log.warning("未能把电影搬回原来的文件夹：%s", exc.message)
+            return
+        self.record_activity("relocated", f"已搬回原来的文件夹「{home.name}」", c["id"])
+        plex.request_scan(
+            self.folder, self.config(), [str(home), str(left)], self.record_activity
+        )
+
+    def _follow_film(self, c, config):
+        """Take note of a movie somebody moved to another folder by hand."""
+        from .media import relocation
+
+        if c["work"].get("kind") != "movie":
+            return
+        home = relocation.follow(
+            self.folder,
+            config,
+            {**c, "plex_files": self._plex_files(c)},
+            demo=config["mode"] == "demo",
+        )
+        if home is not None:
+            self.record_activity("relocated", f"文件已被移到「{home.name}」，片单跟着更新", c["id"])
+
+    def _rename_film(self, c, config):
+        """Drop the file name a movie's BD took over from the version it replaced."""
+        from . import plex
+        from .media import MediaError, relocation
+
+        found = relocation.inherited_name(self.folder, config, c)
+        if found is None:
+            return
+        try:
+            film = relocation.rename_film(
+                self.folder, config, c, *found, demo=config["mode"] == "demo"
+            )
+        except MediaError as exc:
+            log.warning("未能给电影换上新文件名：%s", exc.message)
+            return
+        self.record_activity("relocated", f"已改用新文件名「{film.name}」", c["id"])
+        plex.request_scan(
+            self.folder, self.config(), [str(film.parent)], self.record_activity
+        )
+
     def _shares_folder(self, c):
         """Whether another collection of the same work uses the same library folder."""
         work = c["work"]
@@ -675,13 +732,13 @@ class Library(BackgroundService):
                     found.setdefault(tid, []).append({"work": work, "mappings": mappings})
         return found
 
-    def _plex_movie_files(self, c):
-        from .plex_import import movie_files
+    def _plex_files(self, c):
+        from .plex_import import work_files
 
         try:
-            return movie_files(self, c)
-        except Exception:  # Only a hint where an older version may be.
-            log.exception("未能从 Plex 查找这部电影的其他文件")
+            return work_files(self, c)
+        except Exception:  # Only a hint where the work already is.
+            log.exception("未能从 Plex 查找这部作品现有的文件")
             return []
 
     def _with_subscription_meta(self, c):
@@ -691,8 +748,11 @@ class Library(BackgroundService):
             c = {
                 **c,
                 "film_neighbours": self._film_neighbours(c),
-                "plex_files": self._plex_movie_files(c),
+                "plex_files": self._plex_files(c),
             }
+        elif not any(r.get("published") for r in c["report"].get("rows") or ()):
+            # Where the show is in Plex decides the folder of its first files here.
+            c = {**c, "plex_files": self._plex_files(c)}
         row = self.store.one(
             "SELECT id, subtitle_assumption, allow_v2_replace FROM subscriptions WHERE collection_id=?",
             (c["id"],),
@@ -918,6 +978,7 @@ class Library(BackgroundService):
                     clock=self.clock,
                 )
                 self._note_replaced(c, result)
+                self._rename_film(c, config)
             self.wake(c["id"])
             return result
 
@@ -1089,6 +1150,7 @@ class Library(BackgroundService):
                 raise Interrupted
             issues.extend(result.get("issues", []))
             self._note_replaced(c, result)
+            self._rename_film(c, config)
             self._ask_plex_to_scan(c, config, plan, result)
             if (
                 result.get("published")
@@ -1266,6 +1328,10 @@ class Library(BackgroundService):
                     demo=config["mode"] == "demo",
                     register=False,
                 )
+                self._follow_film(c, config)
+                if not preview_only:
+                    self._reunite_film(c, config)
+                    self._rename_film(c, config)
                 layout = migrate_layout(self.folder, config, c, apply=not preview_only)
                 if layout.get("resumed_previous") and not preview_only:
                     # Finish an interrupted earlier upgrade before planning the season extras.

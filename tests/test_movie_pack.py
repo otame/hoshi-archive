@@ -178,7 +178,7 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch): 
     reel.parent.mkdir()
     reel.write_bytes(b"old reel")
     monkeypatch.setattr(
-        plex_import, "movie_files",
+        plex_import, "work_files",
         lambda library, c: [str(old)] if c["work"]["source_id"] == "1431083" else [],
     )
     for wrong, status in (
@@ -199,7 +199,12 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch): 
         assert not report["issues"] and report["complete"] is True
         proof = retirement._proof(lib.folder, lib.collection(c["id"]), after, assets, "tr")
         covered |= set(proof["covered"])
-    assert not old.parent.exists()  # 旧 WEB 版连同特典和空文件夹都清掉，Plex 里不会有两份
+    # BD 放进旧 WEB 版所在的文件夹，旧正片和特典清掉；不另开文件夹，Plex 里还是同一部。
+    assert [p.name for p in old.parent.glob("*.mkv")] == [PART1["title"].replace("：", "：") + ".mkv"]
+    assert not old.exists() and not reel.exists()
+    assert len(list(reel.parent.iterdir())) == len(REELS)
+    homes = [p for p in old.parent.parent.iterdir() if p.is_dir() and not p.name.startswith(".")]
+    assert len(homes) == 2 and old.parent in homes  # 前篇、后篇各一个
     # 两张片单合起来核对过每一个文件，下载源才清理得掉。
     assert covered == {a["path"] for a in assets}
     # 片库里已经有那部电影时，直接列出来让人选。

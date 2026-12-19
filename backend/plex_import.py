@@ -437,9 +437,24 @@ def _plex_files(items, slot, section_tiers):
     return files
 
 
-def movie_files(library, collection):
-    """Plex 认作这部电影的文件在本机上的位置。BD 入库时靠它找到放在别的文件夹里的旧版本；
-    只是线索，文件名、章节和片长还要再核对。"""
+def _one_per_folder(items):
+    """剧集各个文件夹里各取一个文件：只用来找作品在哪，不必逐集查磁盘。"""
+    found = {}
+    for item in items:
+        for episodes in (item.get("season_ep_parts") or {}).values():
+            for parts in (episodes or {}).values():
+                for part in parts or ():
+                    name = str(part[0] or "") if part else ""
+                    if name:
+                        found.setdefault(re.split(r"[\\/][^\\/]*$", name)[0], name)
+    return list(found.values())
+
+
+def work_files(library, collection):
+    """Plex 认作这部作品的文件在本机上的位置：电影是全部文件，剧集每个文件夹一个。
+
+    新文件放进作品现有的文件夹、电影的 BD 找到旧版本，都靠它。删旧版本时它只是线索，
+    文件名、章节和片长还要再核对。"""
     config = {**library.config(), "data_dir": library.folder}
     if not config.get("plex_url"):
         return []
@@ -448,10 +463,15 @@ def movie_files(library, collection):
     )
     if status.get("state") != "ready":
         return []
-    items = _plex_items(status, works, collection.get("work") or {})
-    files = _plex_files(items, "movie", config.get("plex_section_tiers") or {})
+    work = collection.get("work") or {}
+    items = _plex_items(status, works, work)
+    if work.get("kind") == "movie":
+        tiers = config.get("plex_section_tiers") or {}
+        files = [name for name, _, _ in _plex_files(items, "movie", tiers)]
+    else:
+        files = _one_per_folder(items)
     mounts = plex.library_mounts(config, works) if files else ()
-    paths = (_local(config, name, mounts) for name, _, _ in files)
+    paths = (_local(config, name, mounts) for name in files)
     return sorted({str(p.resolve() if p.drive else p) for p in paths if p.is_file()})
 
 
