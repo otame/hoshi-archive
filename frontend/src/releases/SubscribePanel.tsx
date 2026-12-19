@@ -36,20 +36,18 @@ export default function SubscribePanel({
 }: SubscribePanelProps) {
   const [enabled, setEnabled] = useState<boolean>(initial?.enabled ?? true);
 
-  const [preview, setPreview] = useState<Data | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>("");
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
 
-  const source = useSubscribeSource({ mode, work, initial, setPreview, setStatusMsg });
+  const source = useSubscribeSource({ mode, work, initial, setStatusMsg });
   const rules = useSubscribeRules({ mode, initial, suggestedOffset });
-  const { previewAction, saveAction, doPreview, doSave } = useSubscribeSubmit({
+  const { preview, previewAction, saveAction, doPreview, doSave } = useSubscribeSubmit({
     mode,
     collectionId,
     selection,
     source,
     rules,
     enabled,
-    setPreview,
     setStatusMsg,
     onSaved,
   });
@@ -84,7 +82,7 @@ export default function SubscribePanel({
         </div>
       )}
 
-      <SubscribeSource mode={mode} source={source} busy={busy} setPreview={setPreview} />
+      <SubscribeSource mode={mode} source={source} busy={busy} />
 
       <SubscribeRules rules={rules} suggestedOffset={suggestedOffset} />
 

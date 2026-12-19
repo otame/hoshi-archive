@@ -13,14 +13,12 @@ export function useSubscribeMikan({
   work,
   firstFeed,
   storedBackups,
-  setPreview,
   setStatusMsg,
 }: {
   work: Data;
   /** 已存订阅里在面板上编辑的那个源；新建时是空对象。 */
   firstFeed: Data;
   storedBackups: Data[];
-  setPreview: (preview: Data | null) => void;
   setStatusMsg: (message: string) => void;
 }) {
   const [mikanQuery, setMikanQuery] = useState<string>(work?.title || "");
@@ -54,7 +52,6 @@ export function useSubscribeMikan({
     const q = mikanQuery.trim();
     if (!q) return;
     setStatusMsg("");
-    setPreview(null);
     setSubgroups([]);
     const res = await api("/tracking/mikan/search?q=" + encodeURIComponent(q), "GET", undefined, signal);
     if (signal.aborted) return;
@@ -71,7 +68,6 @@ export function useSubscribeMikan({
     const sameBangumi = bangumiId === selectedBangumi;
     const keepPrimary = sameBangumi ? selectedSubgroup : "";
     setSelectedBangumi(bangumiId);
-    setPreview(null);
     setSubgroups([]);
     setFocused("");
     if (!sameBangumi) {
@@ -106,7 +102,6 @@ export function useSubscribeMikan({
     // 原来是备用的设成主字幕组后就不再算备用；原来的主字幕组不自动变成备用。
     setBackups((old) => old.filter((f) => f.subgroup_id !== sg.subgroup_id));
     setFocused(sg.subgroup_id);
-    setPreview(null);
     loadReleases(bangumiId, sg.subgroup_id);
   }
 
@@ -127,7 +122,6 @@ export function useSubscribeMikan({
       ];
     });
     setFocused(on ? sg.subgroup_id : selectedSubgroup);
-    setPreview(null);
     if (on) loadReleases(bangumiId, sg.subgroup_id);
   }
 

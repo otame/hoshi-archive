@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /** 允许用户在读取途中改选。只有最后一次读取能更新结果、错误和忙碌状态。 */
 export function useLatestRead() {
@@ -6,6 +6,13 @@ export function useLatestRead() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   useEffect(() => () => current.current?.abort(), []);
+
+  const cancel = useCallback(() => {
+    current.current?.abort();
+    current.current = null;
+    setBusy(false);
+    setMessage("");
+  }, []);
 
   async function run(read: (signal: AbortSignal) => Promise<void>) {
     current.current?.abort();
@@ -26,5 +33,5 @@ export function useLatestRead() {
     }
   }
 
-  return { busy, message, run };
+  return { busy, message, run, cancel };
 }

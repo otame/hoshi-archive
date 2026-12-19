@@ -9,14 +9,11 @@ export function useSubscribeSource({
   mode,
   work,
   initial,
-  setPreview,
   setStatusMsg,
 }: {
   mode: "create" | "edit";
   work: Data;
   initial?: Data | null;
-  /** 订阅源一改，上一次试匹配的结果就不作数了。 */
-  setPreview: (preview: Data | null) => void;
   setStatusMsg: (message: string) => void;
 }) {
   // 已存的源：第一个主订阅源在这里编辑，蜜柑的备用字幕组在字幕组卡片上勾选，其余原样保留。
@@ -36,7 +33,6 @@ export function useSubscribeSource({
     work,
     firstFeed,
     storedBackups,
-    setPreview,
     setStatusMsg,
   });
   const { selectedBangumi, selectedSubgroup, subgroupName, mikanUrl, backups } = mikan;

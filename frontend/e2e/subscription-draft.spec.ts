@@ -83,3 +83,42 @@ test("蜜柑和自定义 RSS 各自保留草稿，只提交当前来源的地址
   await expect(page.locator(".subscribe-chosen code")).toHaveText(selected.url);
   expect(await previewFeed()).toEqual(selected);
 });
+
+test("改地址、规则或集号后清掉试匹配，晚到的结果也不再显示", async ({ page }) => {
+  const preview = page.getByRole("button", { name: "试匹配预览" });
+  const result = page.getByRole("region", { name: "试匹配预览结果" });
+  const url = page.getByLabel("自定义 HTTPS RSS 地址");
+  const path = "**/api/subscriptions/preview";
+  await page.route(path, (route) => route.fulfill({ json: { summary: { would_submit: 2 } } }));
+  await page.getByRole("button", { name: "自定义 RSS" }).click();
+  await url.fill("https://example.com/one.xml");
+  await preview.click();
+  await expect(result).toContainText("命中 2");
+  await url.fill("https://example.com/two.xml");
+  await expect(result).toHaveCount(0);
+
+  await preview.click();
+  await expect(result).toBeVisible();
+  await page.getByText("过滤与集号规则", { exact: true }).click();
+  await page.getByLabel("包含正则").fill("CHS");
+  await expect(result).toHaveCount(0);
+
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(path, async (route) => {
+    await held;
+    await route.fulfill({ json: { summary: { would_submit: 99 } } });
+  }, { times: 1 });
+  const pending = page.waitForRequest(path);
+  await preview.click();
+  const request = await pending;
+  await page.getByLabel("起始集数").fill("3");
+  await expect(preview).toBeEnabled();
+  await preview.click();
+  await expect(result).toContainText("命中 2");
+  release();
+  // 明确验证旧请求被取消，避免在浏览器消费旧响应前断言而误通过。
+  expect(await request.response()).toBeNull();
+  expect(request.failure()).not.toBeNull();
+  await expect(result).toContainText("命中 2");
+});
