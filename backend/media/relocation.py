@@ -23,12 +23,21 @@ import shutil
 import unicodedata
 from pathlib import Path
 
-from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
+from .core import (
+    VIDEO_SUFFIXES,
+    MediaError,
+    confined,
+    same_stamp,
+    stamp,
+    stamp_tokens,
+    token,
+)
 from .layout_migration import _new_name, _relocate_proofs
 from .library_roots import ensure_root
-from .naming import show_naming
+from .naming import configured_naming, movie_stem, show_naming
 from .publish import (
     _copy_lock,
+    _folded,
     _path_key,
     _rename_new,
     _validate_destination,
@@ -37,6 +46,7 @@ from .publish import (
     same_content,
     staging_directory,
 )
+from .release_assets import SIDECARS
 from .subtitles import database
 
 JOURNAL = "library_moves"
@@ -485,13 +495,17 @@ def former_folder(data_dir, collection):
     """
     if collection["work"].get("kind") != "movie":
         return None
+    film = _film(data_dir, collection)
+    if film is None or not film.is_file():
+        return None
+    return _old_folder(data_dir, collection, film)
+
+
+def _old_folder(data_dir, collection, film):
     cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
+    home = film.parent
     with database(data_dir) as db:
-        placed = [
-            Path(r["dest"]).parent
-            for r in db.execute("SELECT dest FROM published WHERE collection=?", (cid,))
-        ]
-        if len(placed) != 1 or placed[0] == root or _shared(db, cid, placed[0]):
+        if home == root or _shared(db, cid, home):
             return None
         plans = [
             json.loads(r["plan"] or "{}")
@@ -502,15 +516,15 @@ def former_folder(data_dir, collection):
             )
         ]
     for plan_ in plans:
-        if Path(plan_.get("video") or "").parent != placed[0]:
+        if Path(plan_.get("video") or "").parent != home:
             continue
         for group in plan_.get("groups") or ():
             old = Path(group["dest"]).parent
             if (
                 group.get("outside")
                 and not group.get("subtitle")
-                and not old.is_relative_to(placed[0])
-                and not placed[0].is_relative_to(old)
+                and not old.is_relative_to(home)
+                and not home.is_relative_to(old)
                 and old.is_relative_to(root)
                 and old.is_dir()
                 and not old.is_symlink()
@@ -519,27 +533,143 @@ def former_folder(data_dir, collection):
     return None
 
 
+def follow(data_dir, config, collection, *, demo=False):
+    """Catch up with a movie that was moved to another folder by hand.
+
+    When the registered film is gone, the folder its old version was in and the folders
+    Plex has the movie in are looked at. The very same file there (its identity survives
+    a move within the library) is the film: the records of it, its subtitles and extras
+    are pointed at the new place. No file is touched. Returns the new folder, or None.
+    """
+    if collection["work"].get("kind") != "movie":
+        return None
+    cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
+    film = _film(data_dir, collection)
+    if film is None or film.exists() or film.is_symlink():
+        return None
+    ensure_root(data_dir, root, demo=demo, register=False)
+    places = [_old_folder(data_dir, collection, film)]
+    places += [Path(p).parent for p in collection.get("plex_files") or ()]
+    for folder in dict.fromkeys(p for p in places if p):
+        if folder == root or not folder.is_relative_to(root) or not folder.is_dir():
+            continue
+        with database(data_dir) as db:
+            found = {}
+            for new in _files(folder):
+                old = film.parent / new.relative_to(folder)
+                row = db.execute(
+                    "SELECT identity,phase FROM writes WHERE dest=?", (_path_key(old),)
+                ).fetchone()
+                if (
+                    row
+                    and row["phase"] == "done"
+                    and not old.exists()
+                    and row["identity"] in stamp_tokens(new)
+                ):
+                    found[old] = new
+            if film not in found:
+                continue
+            db.execute("BEGIN IMMEDIATE")
+            for old, new in found.items():
+                _rewrite_ledger(db, cid, old, new, stamp(new), stamp(new))
+        return folder
+    return None
+
+
 def refolder(data_dir, config, collection, folder, *, demo=False):
     """Move a movie's files, extras included, into another folder of the same library.
 
     Journalled like ``relocate``: an interrupted move is finished by ``resume``.
     """
+    scope = _film(data_dir, collection).parent
+    _move_film(
+        data_dir,
+        config,
+        collection,
+        scope,
+        {old: Path(folder) / old.relative_to(scope) for old in _files(scope)},
+        demo=demo,
+    )
+    _tidy(scope, Path(collection["library_root"]).resolve())
+    return scope
+
+
+def _film(data_dir, collection):
+    """The published file of a movie collection, or None."""
+    with database(data_dir) as db:
+        rows = db.execute(
+            "SELECT dest FROM published WHERE collection=?", (str(collection["id"]),)
+        ).fetchall()
+    return Path(rows[0]["dest"]) if len(rows) == 1 else None
+
+
+def inherited_name(data_dir, config, collection):
+    """``(film, new name)`` when a movie's BD still goes by the file name of the version
+    it replaced, such as "... [Web-DL].mkv"; None when nothing has to be renamed.
+
+    A film that was only registered, or published under an earlier naming setting, keeps
+    its name: only a replacement hands one down.
+    """
+    if collection["work"].get("kind") != "movie":
+        return None
+    film = _film(data_dir, collection)
+    if film is None or not film.is_file():
+        return None
+    stem = movie_stem(collection["work"], configured_naming(config).movie_template)
+    if film.stem == stem:
+        return None
+    with database(data_dir) as db:
+        plans = [
+            json.loads(r["plan"] or "{}")
+            for r in db.execute(
+                "SELECT plan FROM replace_jobs WHERE collection=? AND target='movie' AND phase='done'",
+                (str(collection["id"]),),
+            )
+        ]
+    handed_down = any(
+        Path(plan_.get("video") or "") == film
+        and not group.get("subtitle")
+        and Path(group["dest"]).with_suffix("") == film.with_suffix("")
+        for plan_ in plans
+        for group in plan_.get("groups") or ()
+    )
+    return (film, stem) if handed_down else None
+
+
+def rename_film(data_dir, config, collection, film, stem, *, demo=False):
+    """Give a movie its own file name, along with the subtitles named after it."""
+    videos = [
+        _folded(p.stem) for p in film.parent.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES
+    ]
+    own = _folded(film.stem)
+    names = {film: film.with_name(stem + film.suffix)}
+    for folder in (film.parent, film.parent / "Subs", film.parent / "Subtitles"):
+        for path in sorted(folder.iterdir()) if folder.is_dir() else ():
+            name = _folded(path.name)
+            if path.suffix.lower() in SIDECARS and path.is_file() and not path.is_symlink():
+                # "Film 2.zh.ass" belongs to "Film 2", not to "Film".
+                owner = max((v for v in videos if name.startswith(v + ".")), key=len, default="")
+                if owner == own:
+                    names[path] = path.with_name(stem + path.name[len(film.stem) :])
+    _move_film(data_dir, config, collection, film.parent, names, demo=demo)
+    return names[film]
+
+
+def _move_film(data_dir, config, collection, scope, names, *, demo=False):
+    """Move files of one movie within its library: ``names`` maps each to its new path."""
     cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
     ensure_root(data_dir, root, demo=demo, register=False)
     with database(data_dir) as db:
-        row = db.execute("SELECT dest FROM published WHERE collection=?", (cid,)).fetchone()
-        scope = Path(row["dest"]).parent
         _check_idle(db, cid, scope)
         moves = []
-        for old in _files(scope):
+        for old, new in names.items():
             written = db.execute(
                 "SELECT source,identity,phase FROM writes WHERE dest=?", (_path_key(old),)
             ).fetchone()
             if written:
                 _verify_registered(old, written)
-            new = Path(folder) / old.relative_to(scope)
             if new.exists() and not same_content(old, new):
-                _conflict(f"原来的文件夹里已有同名的其他文件：{new}")
+                _conflict(f"要用的名字已经是另一个文件：{new}")
             moves.append((old, new, stamp(old)))
         db.execute("BEGIN IMMEDIATE")
         _journal(db)
@@ -548,9 +678,7 @@ def refolder(data_dir, config, collection, folder, *, demo=False):
             [(str(old), str(new), cid, str(root), json.dumps(sig)) for old, new, sig in moves],
         )
     _run(data_dir, config, cid, moves, root)
-    _tidy(scope, root)
     clear(data_dir, cid)
-    return scope
 
 
 def resume(data_dir, config, collection, *, demo=False):
