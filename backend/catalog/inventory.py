@@ -1,0 +1,341 @@
+"""Shared collection reads, episode scopes and local/Plex source reconciliation."""
+
+import re
+from pathlib import Path
+
+from ..db import readonly_library
+from ..storage import json_dict, json_optional
+from .common import db_at, namespace
+from .scopes import subject_matches
+
+
+def safe_json_list(raw) -> list:
+    value = raw if isinstance(raw, list) else json_optional(raw)
+    return value if isinstance(value, list) else []
+
+
+def key_to_slot(key):
+    if key == "movie":
+        return "movie"
+    m = re.fullmatch(r"S(\d+)E(\d+)", str(key or ""), re.IGNORECASE)
+    if m:
+        return (int(m[1]), int(m[2]))
+    return str(key or "")
+
+
+def parse_subject_link(raw_link):
+    sid_val = json_optional(raw_link, raw_link) if isinstance(raw_link, str) else raw_link
+    if sid_val is not None and str(sid_val).isdecimal():
+        return int(str(sid_val))
+    return None
+
+
+def load_collection_headers(root, library=None):
+    """Lightweight read of non-deleted collections without fetching or decoding reports."""
+    query = """SELECT id, kind, lifecycle, state, cancelled, link_source, work, ordering, targets, library_root
+               FROM collections
+               WHERE state<>'deleted'"""
+    try:
+        if library is not None:
+            return library.store.all(query)
+        with readonly_library(root, timeout=5) as con:
+            return [] if con is None else con.execute(query).fetchall()
+    except Exception:
+        return []
+
+
+def load_collection_reports(root, cids, library=None):
+    """Fetch raw report blobs ONLY for collections matched to the current card slice."""
+    if not cids:
+        return {}
+    ids = sorted({str(cid) for cid in cids})
+
+    def fetch(query):
+        reports = {}
+        for offset in range(0, len(ids), 400):
+            chunk = tuple(ids[offset : offset + 400])
+            placeholders = ",".join("?" for _ in chunk)
+            sql = f"SELECT id, report FROM collections WHERE id IN ({placeholders})"
+            for row in query(sql, chunk):
+                reports[str(row["id"])] = json_dict(row["report"])
+        return reports
+
+    try:
+        if library is not None:
+            return fetch(library.store.all)
+        with readonly_library(root, timeout=5) as con:
+            return {} if con is None else fetch(con.execute)
+    except Exception:
+        return {}
+
+
+_STRONG_PLEX_REASONS = frozenset(
+    {
+        "plex_section",
+        "tracking_root",
+        "filename_bd",
+        "filename_web",
+        "lossless_audio",
+        "bd_audio",
+        "pgs_subtitle",
+        "bitmap_subtitle",
+        "high_bitrate",
+        "mkv_external_sub",
+    }
+)
+_MERGED_REASON_PRIORITY = {
+    "plex_section": 0,
+    "tracking_root": 1,
+    "filename_bd": 2,
+    "filename_web": 2,
+    "lossless_audio": 3,
+    "app_ledger": 4,
+    "bd_audio": 5,
+    "pgs_subtitle": 6,
+    "bitmap_subtitle": 7,
+    "high_bitrate": 8,
+    "mkv_external_sub": 9,
+    "mp4_hardsub": 10,
+    "mp4_softsub": 11,
+    "mkv_softsub": 12,
+    "lossy_stream_web": 13,
+    "mixed": 50,
+    "unknown": 99,
+}
+
+
+def checked_slots(checked):
+    """Read only verified TV episodes from a saved match."""
+    for entry in safe_json_list(checked):
+        if isinstance(entry, list) and entry:
+            slot = key_to_slot(entry[0])
+            if isinstance(slot, tuple):
+                yield slot
+
+
+def card_episode_scopes(root, config, cards):
+    """Resolve per-subject verified works, orderings, and episode scopes for scope trimming."""
+    ns = namespace(config or {"mode": "demo"})
+    excluded = {}
+    with db_at(root) as conn:
+        manual, community = subject_matches(
+            conn, ns, [card["subject_id"] for card in cards], excluded=excluded
+        )
+
+    scopes = {}
+    for card in cards:
+        sid = card["subject_id"]
+        scopes[sid] = {"restricted": False, "slots": None, "seasons": None, "works": set()}
+        if card.get("type") == "Movie":
+            continue
+        confirmed = manual.get(sid)
+        if confirmed:
+            slots = set()
+            works = set()
+            for r in confirmed:
+                works.add(
+                    (
+                        str(r["provider"] or ""),
+                        str(r["kind"] or "tv"),
+                        str(r["work_id"] or ""),
+                        str(r["ordering"] or "aired"),
+                    )
+                )
+                slots.update(checked_slots(r["checked"]))
+            if slots:
+                scopes[sid] = {
+                    "restricted": True,
+                    "slots": slots,
+                    "seasons": None,
+                    "works": works,
+                }
+                continue
+        proposals = community.get(sid) or excluded.get(sid)
+        if proposals:
+            slots = set()
+            seasons = set()
+            works = set()
+            for target in proposals:
+                if not isinstance(target, dict) or target.get("type") == "movie":
+                    continue
+                if target.get("id") is not None:
+                    works.add(("tmdb", "tv", str(target["id"]), "aired"))
+                season = target.get("season")
+                if season is None:
+                    continue
+                s_int = int(season)
+                seasons.add(s_int)
+                start = target.get("episode")
+                if start is not None:
+                    end = target.get("episodeEnd") or start
+                    for ep in range(int(start), int(end) + 1):
+                        slots.add((s_int, ep))
+            if slots or (seasons and seasons != {1}):
+                scopes[sid] = {
+                    "restricted": True,
+                    "slots": slots or None,
+                    "seasons": seasons,
+                    "works": works,
+                }
+    for sid in excluded:
+        scopes[sid]["bound_only"] = True
+    return scopes
+
+
+def slot_in_scope(slot, scope) -> bool:
+    if not scope or not scope.get("restricted"):
+        return True
+    slots = scope.get("slots")
+    if slots is not None:
+        return slot in slots
+    seasons = scope.get("seasons")
+    if seasons is not None:
+        return isinstance(slot, tuple) and slot[0] in seasons
+    return True
+
+
+def _same_physical_file(local_dest: str, plex_canon: str) -> bool:
+    if not local_dest or not plex_canon:
+        return False
+    from .. import plex as plex_mod
+
+    cloc = plex_mod.canonical_path(local_dest)
+    if not cloc:
+        return False
+    if cloc == plex_canon:
+        return True
+    # Cross-mount match (e.g. Docker /media/Show/S01/ep.mkv vs local D:/TV/Show/S01/ep.mkv)
+    loc_parts = [p for p in cloc.split("/") if p]
+    plx_parts = [p for p in plex_canon.split("/") if p]
+    if len(loc_parts) >= 2 and len(plx_parts) >= 2:
+        if (
+            loc_parts[-1].casefold() == plx_parts[-1].casefold()
+            and loc_parts[-2].casefold() == plx_parts[-2].casefold()
+        ):
+            return True
+    return False
+
+
+def _local_dest_missing_on_disk(dest_str: str, lib_root: str, existing_roots: list[str]) -> bool:
+    if not dest_str:
+        return False
+    from .. import plex as plex_mod
+
+    cdest = plex_mod.canonical_path(dest_str)
+    if not cdest:
+        return False
+    roots_to_check = list(existing_roots)
+    if lib_root:
+        cl = plex_mod.canonical_path(lib_root)
+        if cl and cl not in roots_to_check and Path(lib_root).is_dir():
+            roots_to_check.append(cl)
+    if any(plex_mod.path_under_prefix(cdest, r) for r in roots_to_check):
+        return not Path(dest_str).is_file()
+    return False
+
+
+def reconcile_slot_sources(
+    local_entries: list[tuple[str, str, str]],
+    plex_files: list[tuple[str, str, str]],
+    existing_roots: list[str],
+) -> tuple[str, str]:
+    """Reconcile local ledger records and Plex files for ONE episode/movie slot.
+
+    - Stale local entries whose dest file was replaced/deleted on disk drop out when Plex has a live file.
+    - Local + Plex referring to the same physical file pick the highest-priority evidence (never 'mixed').
+    - Only genuinely distinct live files or distinct episodes with opposing tiers yield 'mixed'.
+    """
+    from ..media.ledger import summarize_tier
+
+    live_local = [
+        entry
+        for entry in local_entries
+        if not (
+            plex_files
+            and _local_dest_missing_on_disk(entry[1], entry[2], existing_roots)
+        )
+    ]
+    reconciled_local_idx: set[int] = set()
+    resolved_pairs: list[tuple[str, str]] = []
+
+    for p_file, p_tier, p_reason in plex_files:
+        matched_idx = [
+            idx
+            for idx, (_, l_dest, _) in enumerate(live_local)
+            if _same_physical_file(l_dest, p_file)
+        ]
+        if matched_idx:
+            reconciled_local_idx.update(matched_idx)
+            l_tier = summarize_tier([live_local[i][0] for i in matched_idx]) or "unknown"
+            if p_tier in {"bd", "web"} and p_reason in _STRONG_PLEX_REASONS:
+                resolved_pairs.append((p_tier, p_reason))
+            elif l_tier in {"bd", "web"}:
+                # Weak Plex heuristics (e.g. mkv_softsub on AAC BD) never override local ledger.
+                resolved_pairs.append((l_tier, "app_ledger"))
+            elif p_tier in {"bd", "web", "mixed"}:
+                resolved_pairs.append((p_tier, p_reason))
+            else:
+                resolved_pairs.append(("unknown", "unknown"))
+        else:
+            resolved_pairs.append((p_tier, p_reason))
+
+    for idx, (l_tier, _, _) in enumerate(live_local):
+        if idx in reconciled_local_idx:
+            continue
+        if l_tier in {"bd", "web", "mixed"}:
+            resolved_pairs.append((l_tier, "app_ledger"))
+        else:
+            resolved_pairs.append(("unknown", "unknown"))
+
+    return source_from_evidence(resolved_pairs, in_library=True)
+
+
+def source_from_evidence(pairs, in_library: bool):
+    """Choose the combined source and strongest matching reason across files or episodes."""
+    from ..media.ledger import summarize_tier
+
+    known = [(t, r) for t, r in pairs if t in {"bd", "web", "mixed"}]
+    if not known:
+        return ("unknown", "unknown") if in_library else (None, None)
+    tier = summarize_tier(t for t, _ in known)
+    if tier == "mixed":
+        return tier, tier
+    reasons = (r for t, r in known if t == tier and r and r != "unknown")
+    return tier, min(
+        reasons, key=lambda r: _MERGED_REASON_PRIORITY.get(r, 90), default=f"filename_{tier}"
+    )
+
+
+def existing_root_prefixes(known_roots: list) -> list:
+    """Canonical prefixes of configured media roots that currently exist on disk."""
+    from .. import plex as plex_mod
+
+    return [
+        prefix
+        for r in known_roots
+        if r and Path(r).is_dir() and (prefix := plex_mod.canonical_path(r))
+    ]
+
+
+def load_matched_reports_and_summaries(root, library, matched_cids, meta_by_cid, known_roots):
+    """Batch-fetch reports & ledger ONLY for matched collections: (reports_by_cid, summaries)."""
+    if not matched_cids:
+        return {}, {}
+    from ..media.ledger import collection_library_summaries
+
+    data_dir = library.folder if library is not None else Path(root)
+    reports_by_cid = load_collection_reports(root, matched_cids, library)
+    summaries = collection_library_summaries(
+        data_dir,
+        [
+            {
+                "id": cid,
+                "kind": meta_by_cid[cid]["kind"],
+                "library_root": meta_by_cid[cid]["library_root"],
+                "report": reports_by_cid.get(cid, {}),
+            }
+            for cid in matched_cids
+        ],
+        roots=known_roots,
+    )
+    return reports_by_cid, summaries

@@ -10,7 +10,7 @@ from contextlib import closing
 import pytest
 
 from backend import db, plex, sqlite_schema
-from backend.catalog import archive, discovery
+from backend.catalog import archive, inventory
 from backend.catalog.common import db_at
 from backend.media import layout_migration, ledger, naming, publish, replace
 from backend.media.subtitles import database as operations_db
@@ -334,8 +334,8 @@ def test_readonly_library_reads_committed_rows_beside_a_writer(tmp_path):
 
 def test_call_sites_without_a_library_database(tmp_path):
     collection = {"id": "c1", "work": WORK, "order": "aired", "library_root": "/lib"}
-    assert discovery._load_collection_headers(tmp_path) == []
-    assert discovery._load_collection_reports(tmp_path, ["c1"]) == {}
+    assert inventory.load_collection_headers(tmp_path) == []
+    assert inventory.load_collection_reports(tmp_path, ["c1"]) == {}
     assert naming._collection_works(tmp_path, {"c1"}) == {}
     assert replace.sibling_collections(tmp_path, collection) == {"c1"}
     assert replace._reports(tmp_path, ["c1"]) == {}
@@ -356,9 +356,9 @@ def test_call_sites_read_the_library_database(tmp_path):
         store.engine.dispose()
     collection = {"id": "c1", "work": WORK, "order": "aired", "library_root": str(root)}
 
-    headers = discovery._load_collection_headers(tmp_path)
+    headers = inventory.load_collection_headers(tmp_path)
     assert sorted(row["id"] for row in headers) == ["c1", "c3"]
-    assert discovery._load_collection_reports(tmp_path, ["c1", "c2"]) == {
+    assert inventory.load_collection_reports(tmp_path, ["c1", "c2"]) == {
         "c1": {"stage": "one"},
         "c2": {"stage": "two"},
     }
@@ -392,8 +392,8 @@ def test_claim_is_stale_when_every_owner_was_deleted(tmp_path):
 
 def test_lightweight_reads_swallow_errors_where_they_always_did(tmp_path):
     (tmp_path / "library.sqlite3").write_bytes(b"not a database" * 100)
-    assert discovery._load_collection_headers(tmp_path) == []
-    assert discovery._load_collection_reports(tmp_path, ["c1"]) == {}
+    assert inventory.load_collection_headers(tmp_path) == []
+    assert inventory.load_collection_reports(tmp_path, ["c1"]) == {}
     with pytest.raises(sqlite3.DatabaseError):
         naming._collection_works(tmp_path, {"c1"})
     with pytest.raises(sqlite3.DatabaseError):

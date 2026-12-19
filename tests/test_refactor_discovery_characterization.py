@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.catalog import discovery, fixtures
+from backend.catalog import discovery, fixtures, matching
 from backend.catalog.common import CatalogError, db_at
 from backend.media import ledger
 
@@ -297,6 +297,31 @@ def test_unbound_tv_fallback_respects_verified_scope_and_trims_episodes(tmp_path
     ]
     assert lib.queries[1][1] == ("t1", "u1")
     assert [c["id"] for c in summaries.calls[0]["collections"]] == ["t1", "u1"]
+
+
+def test_rejection_blocks_title_fallback_but_keeps_bound_cour(tmp_path, summaries):
+    show = _tv("900001", "Split", "2023")
+    film = {**show, "kind": "movie", "source_id": "900002", "title": "Film"}
+    cards = [
+        {"subject_id": 3303, "title": "Split", "date": "2023-04-01", "type": "TV"},
+        {"subject_id": 3202, "title": "Film", "date": "2023-04-01", "type": "Movie"},
+    ]
+    for card, work in zip(cards, [show, film]):
+        sid = card["subject_id"]
+        keys = matching.choices(tmp_path, DEMO, sid, "tmdb", "aired")["items"][0]["keys"]
+        matching.decide(tmp_path, DEMO, sid, "tmdb", work["kind"], work["source_id"], "aired", keys, "reject")
+
+    rows = [
+        {"id": "later", "work": show, "targets": _eps(1, 7, 12)},
+        {"id": "film", "work": film, "targets": [{"key": "movie"}]},
+    ]
+    lib = _library(tmp_path, rows)
+    assert discovery._attach_library_state(tmp_path, cards, DEMO, lib) == [_state(c) for c in cards]
+
+    rows.append({"id": "bound", "link_source": "3303", "work": show, "targets": _eps(1, 1, 12)})
+    summaries.table["bound"] = _summary({t["key"]: "bd" for t in _eps(1, 1, 12)})
+    first = discovery._attach_library_state(tmp_path, cards, DEMO, _library(tmp_path, rows))[0]
+    assert first["archive_badge"] == _badge("bound", published=6, total=6, source_tier="bd")
 
 
 def test_bound_fallback_counts_plex_only_variants_and_manual_overrides(tmp_path, summaries):

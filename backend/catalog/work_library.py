@@ -8,23 +8,11 @@
 from collections import defaultdict
 
 from .. import plex as plex_mod
-from ..media.ledger import summarize_tier
 from ..settings import known_media_roots
 from ..storage import json_dict
+from . import inventory
 from .common import CatalogError, db_at, namespace
-from .discovery import (
-    _MERGED_REASON_PRIORITY,
-    _card_episode_scopes,
-    _existing_root_prefixes,
-    _key_to_slot,
-    _load_collection_headers,
-    _load_matched_reports_and_summaries,
-    _parse_subject_link,
-    _reconcile_slot_sources,
-    _safe_json_list,
-    _slot_in_scope,
-    subject,
-)
+from .discovery import subject
 from .plex_matches import (
     _build_or_get_index,
     _resolve_slot_observations,
@@ -124,7 +112,7 @@ def _override_scopes(root, config, wanted, overrides, bound_slots, activity=None
                 scope |= {
                     s
                     for s in link["bound"]
-                    if _slot_in_scope(s, local_scopes.get(sid))
+                    if inventory.slot_in_scope(s, local_scopes.get(sid))
                 }
             if scope:
                 scopes[idx][sid] = scope
@@ -152,7 +140,7 @@ def _wall_scopes(root, config, sids, activity=None):
         int(card["subject_id"]): set((card.get("_plex_slot_tiers") or {}).keys())
         for card in marked
     }
-    return plex_slots, _card_episode_scopes(root, config, cards)
+    return plex_slots, inventory.card_episode_scopes(root, config, cards)
 
 
 def _override_links(root, config, wanted, overrides, bound_slots):
@@ -185,11 +173,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
                     if kind == "movie":
                         exact.add("movie")
                         continue
-                    for entry in _safe_json_list(r["checked"]):
-                        if isinstance(entry, list) and entry:
-                            slot = _key_to_slot(entry[0])
-                            if isinstance(slot, tuple):
-                                exact.add(slot)
+                    exact.update(inventory.checked_slots(r["checked"]))
                 continue
             for target in community.get(sid, ()):
                 if not isinstance(target, dict) or target.get("id") is None:
@@ -228,7 +212,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
     matched = defaultdict(list)  # work idx -> [collection meta]
     by_cid = {}
     bound_slots = [defaultdict(set) for _ in wanted]
-    for row in _load_collection_headers(root, library):
+    for row in inventory.load_collection_headers(root, library):
         cw = json_dict(row["work"])
         ckind = _kind(cw)
         hits = set()
@@ -236,11 +220,11 @@ def works_library_states(root, config, works, *, activity=None, library=None):
             hits |= by_identity.get((ckind, ident), set())
         if not hits:
             continue
-        bound = _parse_subject_link(row["link_source"])
+        bound = inventory.parse_subject_link(row["link_source"])
         slots = {"movie"} if ckind == "movie" else set()
-        for t in _safe_json_list(row["targets"]):
+        for t in inventory.safe_json_list(row["targets"]):
             if isinstance(t, dict) and t.get("key"):
-                slots.add(_key_to_slot(t["key"]))
+                slots.add(inventory.key_to_slot(t["key"]))
         meta = {
             "id": str(row["id"]),
             "kind": row["kind"] or "archive",
@@ -254,7 +238,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
                 bound_slots[idx][bound] |= slots
 
     known_roots = known_media_roots(config)
-    _, summaries = _load_matched_reports_and_summaries(
+    _, summaries = inventory.load_matched_reports_and_summaries(
         root, library, by_cid.keys(), by_cid, known_roots
     )
 
@@ -273,7 +257,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
         else [{} for _ in wanted]
     )
 
-    existing_roots = _existing_root_prefixes(known_roots)
+    existing_roots = inventory.existing_root_prefixes(known_roots)
 
     states = []
     for idx in range(len(wanted)):
@@ -286,7 +270,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
             ep_dests = summary.get("episode_dests") or {}
             if ep_tiers:
                 for key, tier in ep_tiers.items():
-                    local[_key_to_slot(key)].append(
+                    local[inventory.key_to_slot(key)].append(
                         (tier, str(ep_dests.get(key) or ""), meta["library_root"])
                     )
                 continue
@@ -306,7 +290,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
 
         merged = {}
         for slot in _without_specials(set(local) | set(plex_files)):
-            merged[slot] = _reconcile_slot_sources(
+            merged[slot] = inventory.reconcile_slot_sources(
                 local.get(slot, []), plex_files.get(slot, []), existing_roots
             )
         for sid, scope in scopes[idx].items():
@@ -314,24 +298,12 @@ def works_library_states(root, config, works, *, activity=None, library=None):
                 if slot in scope:
                     merged[slot] = (overrides[sid], "manual")
 
-        known = [(t, r) for t, r in merged.values() if t in _KNOWN] + fallback
         count = max(len(merged), fallback_count)
         in_library = count > 0
-        if known:
-            source = summarize_tier([t for t, _ in known])
-        else:
-            source = "unknown" if in_library else None
-        if source in {"bd", "web"}:
-            reasons = [r for t, r in known if t == source and r and r != "unknown"]
-            reason = (
-                "manual"
-                if "manual" in reasons
-                else min(reasons, key=lambda r: _MERGED_REASON_PRIORITY.get(r, 90))
-                if reasons
-                else f"filename_{source}"
-            )
-        else:
-            reason = source
+        evidence = [*merged.values(), *fallback]
+        source, reason = inventory.source_from_evidence(evidence, in_library)
+        if source in {"bd", "web"} and (source, "manual") in evidence:
+            reason = "manual"
         states.append(
             {
                 "in_library": in_library,
