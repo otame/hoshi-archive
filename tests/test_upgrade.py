@@ -1493,6 +1493,25 @@ def _unverified_upgrade(tmp_path, monkeypatch, files, fallback=True):
     return app, client, clock, cid, hit, remote
 
 
+def test_an_unclear_pack_the_scanner_cannot_check_waits_for_the_user(tmp_path, monkeypatch):
+    # 换了下载器（或者转到 115、和别的片单共用）：扫描器读不到它的文件清单，
+    # 状态不能说在核对，照旧停着等人核对。
+    app, client, clock, cid, hit, remote = _unverified_upgrade(
+        tmp_path, monkeypatch, _orbit_files(range(1, 7))
+    )
+    library, scan = app.state.library, app.state.upgrade_scanner
+    tid = hit["transfer_id"]
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute("UPDATE transfers SET client='elsewhere' WHERE id=?", (tid,))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["attention"] and "需要你核对文件" in info["text"]
+    remote.reads.clear()
+    result = scan.check(cid)
+    assert not result.get("searched") and not result.get("submitted")
+    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+    assert remote.reads == []
+
+
 def _confirmed(library, tid):
     with transfer_db(library.folder, "demo") as conn:
         row = conn.execute(

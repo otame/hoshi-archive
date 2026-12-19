@@ -398,10 +398,9 @@ class UpgradeScanner(BackgroundService):
             else:
                 result["busy"] = True
                 result["transfer"] = None if got else row
-                mark = watch["progress_mark"]
-                checking = bool(mark.get("verify")) and mark.get("transfer") in (None, mine)
                 result["reason"], result["attention"] = self._progress(
-                    config, row, got, wanted_keys, title, self._note(watch), checking
+                    config, row, got, wanted_keys, title, self._note(watch),
+                    self._verifiable(config, watch, row),
                 )
                 return result
             if result["settled"][0] == "partial":
@@ -774,12 +773,8 @@ class UpgradeScanner(BackgroundService):
         return controls.owned_remote(row, QBittorrent(config).torrents())
 
     def _files(self, config, found):
-        """qB 里这个任务会下载的文件（优先级 0、不下载的不算）。"""
-        return [
-            str(f.get("name", "")).replace("\\", "/")
-            for f in QBittorrent(config).files(found["hash"])
-            if f.get("priority", 1)
-        ]
+        """qB 里这个任务会下载的文件（优先级 0、不下载的不算），和轮询入库时同一套读法。"""
+        return service._selected_names(QBittorrent(config).files(found["hash"]))
 
     def _shared(self, config, tid):
         """这个下载是不是还挂在别的片单上（别人也在用，不能删）。"""
@@ -796,6 +791,20 @@ class UpgradeScanner(BackgroundService):
             and row["id"] == watch["transfer_id"]
             and not row.get("cloud_kind")
             and not self._shared(config, row["id"])
+        )
+
+    def _verifiable(self, config, watch, row):
+        """这个洗版下载标着要核对文件清单，而且扫描器自己核对得了。
+
+        和别的片单共用、转到 115、换了下载器的核对不了：那就照旧停着等人处理，
+        状态里不能说扫描器在核对。
+        """
+        mark = watch["progress_mark"]
+        return (
+            bool(mark.get("verify"))
+            and mark.get("transfer") in (None, watch["transfer_id"])
+            and row["client"] == service.client_key(config)
+            and self._mine(config, watch, row)
         )
 
     def _bad(self, kind, cid, watch, row, how, mark):
@@ -818,11 +827,7 @@ class UpgradeScanner(BackgroundService):
         """
         mark = watch["progress_mark"]
         row = state.get("transfer")
-        if (
-            not mark.get("verify")
-            or mark.get("transfer") not in (None, watch["transfer_id"])
-            or not self._mine(config, watch, row)
-        ):
+        if row is None or not self._verifiable(config, watch, row):
             return None
         try:
             found = self._torrent(config, row)
