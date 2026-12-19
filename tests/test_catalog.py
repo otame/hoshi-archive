@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.catalog import discovery, matching, metadata, router
+from backend.catalog import discovery, matching, metadata, router, spotlight
 from backend.catalog.common import CatalogError, db_at
 
 
@@ -287,6 +287,10 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
     film_path = "/api/works/tmdb/movie/900002/episodes"
     assert get(3202)["items"][0]["keys"] == ["movie"]
     assert client.put("/api/discovery/3202/matches", json={**film, "action": "reject"}).is_success
+    (manual,) = get(3202, kind="movie", source_id="900002")["items"]
+    assert manual["work"]["source_id"] == "900002" and manual["status"] == "suggested"
+    assert not manual["identity_match"] and not manual["preselected_keys"]
+    assert not get(3202, q=manual["work"]["title"], kind="movie")["items"]
     assert not get(3202)["items"]
     assert not client.get(film_path).json()["linked_subjects"]
     assert client.put("/api/discovery/3202/matches", json=film).is_success
@@ -306,6 +310,14 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
     assert client.get(path, params={"subject_id": 3303}).json()["mapped_season_keys"] == []
     assert 3304 not in reject(3304, [])
     assert get(3303, provider="tvdb")["items"][0]["work"]["source_id"] == "810001"
+
+    # 首页和 Plex 共用的本地对照只有季号，排除整季后仍要认得该季的排除记录。
+    season = get(3301)
+    assert 3301 not in reject(3301, season["items"][0]["keys"])
+    works, _ = spotlight.subject_works(
+        client.app.state.data_dir, client.app.state.config(), [season["subject"]]
+    )
+    assert 3301 not in works
 
 
 def test_crosswalk_checksums_are_atomic(tmp_path):

@@ -321,7 +321,13 @@ def season_mapping(root, config, subject_id, provider, kind, source_id, order):
     keys = mapped["keys"]
     with db_at(root) as con:
         rows = _decisions(con, config, subject_id, provider, order)
-    if rejected(rows, provider, order, kind, source_id, keys):
+    confirmed = next((r for r in rows if r["action"] == "confirm"), None)
+    if confirmed:
+        if (confirmed["kind"], confirmed["work_id"], confirmed["scope"]) != (
+            kind, str(source_id), compact(keys)
+        ):
+            return []
+    elif rejected(rows, provider, order, kind, source_id, keys):
         return []
     return (
         keys if len(keys) > 1 and len({key.split("E")[0] for key in keys}) == 1 else []
@@ -505,7 +511,9 @@ def choices(
                     found[(work["kind"], work["source_id"])] = work
         scope = [] if q or source_id else None
         for work in list(found.values())[:30]:
-            if rejected(rows, provider, order, work["kind"], work["source_id"], scope):
+            # 手输目标 ID 可以复核已排除的作品，但不恢复自动匹配。
+            excluded = rejected(rows, provider, order, work["kind"], work["source_id"], scope)
+            if excluded and not source_id:
                 continue
             if order == "dvd" and work["kind"] == "tv" and order not in work["orders"]:
                 work = metadata.get_work(
@@ -523,7 +531,8 @@ def choices(
             if work["date"] and subj["date"] and work["date"][:4] != subj["date"][:4]:
                 evidence.append("首播年份不同，请核对是否续季或重制")
             identity_match = (
-                bool(subj.get("original_title") and subj.get("date"))
+                not excluded
+                and bool(subj.get("original_title") and subj.get("date"))
                 and (work["kind"] == "movie") == (subj["type"] == "Movie")
                 and fold(work.get("original_title") or "")
                 == fold(subj["original_title"])
