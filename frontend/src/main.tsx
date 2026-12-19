@@ -23,7 +23,7 @@ import "./starlight.css";
 
 // 首页首屏用不到的页面按页面分包：打开时才下载，首屏之后也会趁空闲提前下好。
 const trackingModule = lazyModule(() => import("./Tracking"));
-const collectionsModule = lazyModule(() => import("./collections"));
+const collectionsModule = lazyModule(() => import("./collections/collections"));
 const activityModule = lazyModule(() => import("./Activity"));
 const settingsModule = lazyModule(() => import("./Settings"));
 const Tracking = trackingModule.page((m) => m.default);
