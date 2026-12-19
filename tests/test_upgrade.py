@@ -534,15 +534,34 @@ def test_a_pack_almost_nobody_seeds_sinks_below_a_well_seeded_one():
     assert _ranked(exact, vague) == ["YURASUKA", "7³ACG"]
     # 做种少的只是排到后面，没有被剔除：前面的提交不了时还能试。
     assert len(rules.pick([exact, vague], _season(CARAVAN, 1, 12))) == 2
-    # 分辨率偏好也排在它后面：下得动比 4K 要紧。
-    uhd = {**exact, "resolution": "2160p"}
-    assert _ranked(uhd, vague, config={"release_resolution": "2160p"}) == ["YURASUKA", "7³ACG"]
 
     # 差距没那么大时，还是标题能核对整季的在前。
     assert _ranked({**exact, "seeders": rules.FEW_SEEDERS}, vague) == ["7³ACG", "YURASUKA"]
     assert _ranked(exact, {**vague, "seeders": rules.WELL_SEEDED - 1}) == ["7³ACG", "YURASUKA"]
     # 做种数不知道的不算做种少。
     assert _ranked({**exact, "seeders": None}, vague) == ["7³ACG", "YURASUKA"]
+
+
+def test_the_wanted_resolution_comes_before_how_many_seed_it():
+    # 设置要 2160p：只有 3 个做种的 2160p 包排在 20 个做种的 1080p 包前面（分辨率优先）。
+    # 真的下不动，48 小时后「卡住换下一个」会换成做种更多的 1080p 包。
+    uhd = {**_item("[7³ACG] Hoshikuzu no Ryodan S01 | 01-12 [BDrip 2160p HEVC]", 3),
+           "pack_status": "season"}
+    fhd = {**_item("[YURASUKA] Hoshikuzu no Ryodan S01 [01-12] [BDRip 1080p HEVC]", 20),
+           "pack_status": "season"}
+    want_uhd = {"release_resolution": "2160p"}
+    assert uhd["resolution"] == "2160p" and fhd["resolution"] == "1080p"
+    assert _ranked(fhd, uhd, config=want_uhd) == ["7³ACG", "YURASUKA"]
+    # 没要求分辨率时照旧：做种少的沉到做种充足的后面。
+    assert _ranked(uhd, fhd) == ["YURASUKA", "7³ACG"]
+    # 分辨率相同的候选之间，做种少的照旧排到做种充足的后面。
+    healthy_uhd = {**_item("[Ironclad] Hoshikuzu no Ryodan [BDRip 2160p HEVC]", 58),
+                   "pack_status": "review"}
+    assert _ranked(fhd, uhd, healthy_uhd, config=want_uhd) == ["Ironclad", "7³ACG", "YURASUKA"]
+    # 做种充足的只有别的分辨率时，不拿它来压 2160p 的包：2160p 之间还是先比标题能不能核对整季。
+    vague_uhd = {**_item("[Moozzi2] Hoshikuzu no Ryodan [BDRip 2160p HEVC]", 8),
+                 "pack_status": "review"}
+    assert _ranked(fhd, vague_uhd, uhd, config=want_uhd) == ["7³ACG", "Moozzi2", "YURASUKA"]
 
 
 def test_the_named_group_still_comes_first_however_few_seed_it():
