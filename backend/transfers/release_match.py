@@ -1,4 +1,4 @@
-"""BD 手动搜索的相关性判断。只决定展示顺序，不作为下载许可或自动洗版依据。"""
+"""BD 和字幕包手动搜索的相关性判断。只决定展示顺序，不作为自动下载依据。"""
 
 import re
 import unicodedata
@@ -32,7 +32,7 @@ def _text(value):
     return unicodedata.normalize("NFKC", value or "").replace("_", " ")
 
 
-def _parts(text):
+def parts_in(text):
     parts = set()
     for match in _CHAPTER.finditer(text):
         first, *pair = (n for n in match.groups() if n)
@@ -50,10 +50,10 @@ def _parts(text):
 
 
 def has_part(name):
-    return bool(_parts(_text(name)))
+    return bool(parts_in(_text(name)))
 
 
-def _series_words(name):
+def series_name(name):
     """去掉章号、电影标记后再比对系列名，允许不同语言的章节写法。"""
     for marker in (_CHAPTER, _FINAL, _MOVIE, _FIRST, _LAST):
         name = marker.sub(" ", name)
@@ -73,11 +73,11 @@ class Matcher:
         self.movie_title = any(_MOVIE.search(name) for name in names)
         if self.movie:
             self.series = {
-                key for name in names if len(key := fold_title(_series_words(name))) >= 2
+                key for name in names if len(key := fold_title(series_name(name))) >= 2
             }
             self.final = any(_FINAL.search(name) for name in names)
             # 以主标题为准，别名可能是整套电影的统称。
-            self.parts = next((p for name in names if (p := _parts(name))), set())
+            self.parts = next((p for name in names if (p := parts_in(name))), set())
 
     def match(self, item):
         primary = self._match_title(item["title"], item)
@@ -108,7 +108,7 @@ class Matcher:
         return level, reason
 
     def _movie(self, text, exact):
-        parts = _parts(text)
+        parts = parts_in(text)
         final = bool(_FINAL.search(text))
         film = bool(_MOVIE.search(text)) or final
         # 去掉章节范围后再找集号，避免把「第1-2章」误作 TV 第 1–2 集。
@@ -130,7 +130,7 @@ class Matcher:
             # 简称只给「可能匹配」，不能凭相同的章号把另一部电影排在前面。
             if film and any(
                 word in key
-                for word in re.findall(r"[a-z]{7,}|[\u4e00-\u9fff]{2,}", _series_words(text).casefold())
+                for word in re.findall(r"[a-z]{7,}|[\u4e00-\u9fff]{2,}", series_name(text).casefold())
                 for key in self.series
             ):
                 return "possible", "片名可能是简称，请核对电影版本"

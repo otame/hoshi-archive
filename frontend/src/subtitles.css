@@ -75,6 +75,7 @@
 .pack-source h3,
 .pack-review h3 {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 16px;
@@ -100,8 +101,19 @@
 .pack-review p {
   overflow-wrap: anywhere;
 }
+.pack-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+}
+.pack-fold {
+  margin-top: 12px;
+  font-size: 14px;
+}
 .pack-option small a {
-  margin-left: 4px;
+  overflow-wrap: anywhere;
   color: var(--accent);
   text-underline-offset: 3px;
 }
