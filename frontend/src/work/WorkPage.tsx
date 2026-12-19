@@ -3,45 +3,22 @@ import { Back, Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
-import { Icon } from "../components/icons";
 import Releases from "../releases/Releases";
 import SubscribePanel from "../releases/SubscribePanel";
 import { invalidateWallPages } from "../home/Wall";
-import {
-  DetailPlaceholder,
-  MenuItem,
-  MenuLabel,
-  useReveal,
-  useWorkArt,
-  WorkBanner,
-} from "./artwork";
+import { DetailPlaceholder, WorkBanner } from "./artwork";
 import { SourceTierControl } from "./SourceTierControl";
 import { workPaths } from "./workPaths";
 import "./work.css";
-
-function span(keys: string[]) {
-  return keys.length > 3
-    ? keys[0] + "–" + keys[keys.length - 1] + "（" + keys.length + " 集）"
-    : keys.map((k) => (k === "movie" ? "电影正片" : k)).join("、");
-}
+import { activeSubject, airingOf, Carry, defaultSeason, seasonTable } from "./seasonChoice";
+import { useWorkData } from "./useWorkData";
+import { WorkMenu } from "./WorkMenu";
+import { MultiSeasonPick, SeasonPick } from "./SeasonPick";
+import { SeasonEpisodes, SeasonPolicy, SeasonToggles } from "./SeasonToggles";
+import { SeasonOverlap } from "./SeasonOverlap";
+import { WorkMethod } from "./WorkMethod";
 
 type WorkProps = { provider: string; kind: string; id: string; search: string };
-const seasonHints: Record<string, string> = {
-  single: "自动匹配 · 唯一正片季",
-  date: "按首播日期匹配",
-  title: "按标题季号匹配",
-  latest: "默认选择最新已开播季",
-  undated: "播出日期未知，可切换季",
-};
-
-// 换集序前选中的集（TMDB/TVDB 单集编号）。各集序的集号不同，单集编号相同，
-// 换过去后按它在新集序里找对应的季。explicit：是用户自己选的，不是页面默认的。
-type Carry = { ids: string[]; explicit: boolean };
-
-const GROUP_ORDER = "group:";
-
-// 剧集组给季起的名字只是「Season 2」「Specials」这类时，不再重复写在季号后面。
-const plainSeasonName = /^(season\s*\d+|第\s*\d+\s*[季期]|specials?|特别篇|特別編)$/i;
 
 export function WorkPage(props: WorkProps) {
   const asked = new URLSearchParams(props.search).get("order");
@@ -94,97 +71,17 @@ function SeasonSourcePage({
   const [remembered, setRemembered] = useState("");
   const [showEpisodes, setShowEpisodes] = useState(false);
   const [showPolicy, setShowPolicy] = useState(false);
-  const [loadTick, setLoadTick] = useState(0);
-  const paths = workPaths(provider, kind, id, order, subject);
-  const { data, error } = useLoad(paths.episodes, loadTick, true);
-  const scopes = useLoad(paths.scopes, 0, true);
-  // 横幅和 Logo 只看网址里的作品编号，和季集一起开始读，不用等季集回来。
-  const [ref] = useState(() => ({ provider, kind, source_id: id }));
-  const art = useWorkArt(ref);
-  const shown = useReveal(Boolean(data || error), art.ready);
+  const { data, error, scopes, ref, art, shown, groups, setLoadTick } = useWorkData(
+    provider,
+    kind,
+    id,
+    order,
+    subject,
+  );
   const work = data?.work;
-  const items: Data[] = data?.items || [];
-  const seasons = [...new Set<number>(items.map((t) => t.season ?? 0))].sort(
-    (a, b) => a - b,
-  );
-  const forSeason = (season: number) =>
-    items.filter((t) => (t.season ?? 0) === season).map((t) => t.key as string);
-  // TMDB 剧集的剧集组：每个都能当集序用，在「更多」菜单里和播出集序并列。
-  const groupList = useLoad(paths.groups, 0, true);
-  const groups: Data[] = groupList.data?.items || [];
-  const groupOrder = order.startsWith(GROUP_ORDER);
-  const seasonNames: Record<string, string> = data?.season_names || {};
-  const seasonLabel = (s: number) => {
-    const base = s ? "第 " + s + " 季" : "特别篇";
-    const name = (seasonNames[String(s)] || "").trim();
-    return name && !plainSeasonName.test(name) ? base + "（" + name + "）" : base;
-  };
-  // 换集序前选的集在这个集序里落在哪一季：整季对上的优先，否则取包含最多的那季。
-  const carried = (() => {
-    if (!carry?.ids.length) return undefined;
-    const wanted = new Set(carry.ids);
-    let best: number | undefined;
-    let most = 0;
-    for (const s of seasons) {
-      const ids = items
-        .filter((t) => (t.season ?? 0) === s)
-        .map((t) => String(t.provider_episode_id));
-      const shared = ids.filter((i) => wanted.has(i)).length;
-      if (shared === wanted.size && shared === ids.length) return s;
-      if (shared > most) [best, most] = [s, shared];
-    }
-    return best;
-  })();
-  // 网址里的集号按网址的集序数（没写就是播出集序，比如海报条目的本番对应范围）。剧集组集序下
-  // 按每集记着的播出集号换成剧集组的集号；换不全就不用。
-  const urlOrder = query.get("order") || "aired";
-  const askedKeys = (query.get("keys") || "").split(",").filter(Boolean);
-  const fromAired = new Map<string, string>(
-    items.filter((t) => t.aired_key).map((t) => [t.aired_key as string, t.key as string]),
-  );
-  const translated =
-    groupOrder && urlOrder === "aired" ? askedKeys.map((k) => fromAired.get(k)) : [];
-  const sameOrder =
-    order === urlOrder ||
-    (askedKeys.length > 0 && translated.length === askedKeys.length && translated.every(Boolean));
-  const incoming: string[] =
-    order === urlOrder ? askedKeys : sameOrder ? (translated as string[]) : [];
-  const verified: string[] = data?.mapped_season_keys || [];
-  const equal = (a: string[], b: string[]) =>
-    a.length === b.length && a.every((k) => b.includes(k));
-  const mappedSeason = verified.length
-    ? seasons.find((s) => equal(forSeason(s), verified))
-    : undefined;
-  const partial = verified.length > 0 && mappedSeason === undefined;
-  const previous = sameOrder && incoming.length
-    ? seasons.find((s) => equal(forSeason(s), incoming))
-    : undefined;
-  // 原集段已失效时不能静默扩大为整季。切换集序则按新集序重新匹配。
-  const staleScope =
-    subject && sameOrder && incoming.length > 0 &&
-    previous === undefined && !equal(incoming, verified);
-  const suggestion = data?.suggested_season;
-  let defaultChoice = "";
-  let seasonHint = "";
-  // 换了集序：先跟着用户刚才自己选的集走，再按海报条目匹配；都没有时仍要选上一季。
-  if (carry?.explicit && carried !== undefined) {
-    defaultChoice = String(carried);
-    seasonHint = "按切换前所选的集对应";
-  } else if (previous !== undefined) {
-    defaultChoice = String(previous);
-    if (subject) seasonHint = "已匹配海报条目";
-  } else if (subject && !staleScope && verified.length) {
-    defaultChoice = partial ? "mapped" : String(mappedSeason);
-    seasonHint = "已核实播出范围";
-  } else if (subject && !staleScope && suggestion && seasons.includes(suggestion.season)) {
-    defaultChoice = String(suggestion.season);
-    seasonHint = seasonHints[suggestion.reason];
-  } else if (carry && carried !== undefined) {
-    defaultChoice = String(carried);
-    seasonHint = "按切换前所选的集对应";
-  } else if ((carry || (!subject && !query.has("keys"))) && seasons.length) {
-    defaultChoice = String(seasons.find((s) => s > 0) ?? seasons[0]);
-  }
+  const { items, seasons, forSeason, groupOrder, seasonLabel } = seasonTable(data, order);
+  const { sameOrder, incoming, verified, partial, staleScope, defaultChoice, seasonHint } =
+    defaultSeason({ data, items, seasons, forSeason, groupOrder, order, carry, query, subject });
   const picked = chosen ?? defaultChoice;
   const keys =
     kind === "movie"
@@ -213,69 +110,27 @@ function SeasonSourcePage({
   };
   const back = query.get("back");
   const season = items.filter((t) => keys.includes(t.key));
-  const regularSeasonEps = season.filter(
-    (t) => t.season != null && t.season > 0 && t.episode != null,
-  );
-  const distinctSeasons = new Set(regularSeasonEps.map((t) => t.season));
-  const minEp =
-    distinctSeasons.size === 1 && regularSeasonEps.length > 0
-      ? Math.min(...regularSeasonEps.map((t) => Number(t.episode)))
-      : 1;
-  const suggestedOffset = minEp > 1 ? minEp - 1 : 0;
-  const lastAir = Math.max(...regularSeasonEps.map(t => Date.parse(t.date)).filter(Number.isFinite));
-  const daysSinceAir = Math.floor((Date.now() - lastAir) / 86_400_000);
+  const { suggestedOffset, daysSinceAir } = airingOf(season);
   const recommended = kind === "tv" && !multi && daysSinceAir <= 14 ? "rss" : "season";
   const effectiveSourceMode = kind === "movie" ? "season" : sourceMode ?? recommended;
-  const expectedSubjectKeys = verified.length ? verified : sameOrder ? incoming : [];
-  const scopeMismatch = Boolean(
-    subject &&
-      kind === "tv" &&
-      (expectedSubjectKeys.length > 0
-        ? keys.length > 0 && !equal(keys, expectedSubjectKeys)
-        : chosen !== null && picked !== "" && picked !== (defaultChoice || "1")),
-  );
-  const subjectScopeLabel = [
-    data?.subject_library?.subject_title || "",
-    expectedSubjectKeys.length > 0 ? span(expectedSubjectKeys) : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const linkedSubjects: Data[] = Array.isArray(data?.linked_subjects)
-    ? data.linked_subjects
-    : [];
-  const matchingLinked = !subject
-    ? linkedSubjects.filter((ls: Data) =>
-        kind === "movie"
-          ? true
-          : keys.length > 0 &&
-            Array.isArray(ls.keys) &&
-            equal(ls.keys as string[], keys),
-      )
-    : [];
-  const activeLinked = matchingLinked.length === 1 ? matchingLinked[0] : null;
-  const activeSubjectId = subject || (activeLinked ? String(activeLinked.subject_id) : null);
-  const activeLibraryState = subject
-    ? data?.subject_library
-    : activeLinked?.library_state;
-  const activeScopeLabel = subject
-    ? subjectScopeLabel || undefined
-    : activeLinked
-      ? [
-          activeLinked.title || "",
-          kind === "tv" && Array.isArray(activeLinked.keys)
-            ? span(activeLinked.keys)
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · ") || undefined
-      : undefined;
+  const { scopeMismatch, activeSubjectId, activeLibraryState, activeScopeLabel } = activeSubject({
+    data,
+    kind,
+    subject,
+    keys,
+    verified,
+    sameOrder,
+    incoming,
+    chosen,
+    picked,
+    defaultChoice,
+  });
   const facts = [
     work?.original_title !== work?.title ? work?.original_title : "",
     work?.year ? String(work.year) : "",
     kind === "movie" ? "电影" : "剧集",
     provider.toUpperCase() + " " + id,
   ].filter(Boolean) as string[];
-  const orders: string[] = data?.orders || ["aired"];
   const switchOrder = (next: string) => {
     if (next === order) return;
     setOrder(next, {
@@ -304,68 +159,23 @@ function SeasonSourcePage({
       window.dispatchEvent(new Event("hoshi:tracking-changed"));
       setLoadTick((n) => n + 1);
     });
-  // 次要操作（核对匹配、记录对应范围、集序）都收进主视觉角落的「更多」菜单。
   const menu = (
-    <>
-      {activeSubjectId && (
-        <MenuItem
-          icon="link"
-          href={"#/subjects/" + activeSubjectId + "?review=1"}
-          hint={subject ? "换一个对应作品，或排除错误候选" : "查看这部作品对应的 Bangumi 条目"}
-        >
-          {subject ? "核对作品匹配" : "对应海报条目"}
-        </MenuItem>
-      )}
-      {subject && kind === "tv" && !multi && (
-        <MenuItem
-          icon="calendar"
-          disabled={action.busy || !rememberable}
-          hint="以后从海报墙进来时默认选中这一季"
-          onClick={rememberScope}
-        >
-          将所选整季记为本番对应范围
-        </MenuItem>
-      )}
-      {kind === "tv" && work && (
-        <>
-          <MenuLabel>
-            集序
-            <small>
-              {groupOrder
-                ? `入库后会自动把 Plex 里这部剧的集序改成 TMDB 剧集组「${data?.episode_group?.name || "当前剧集组"}」（需 Plex Media Server 1.43.6 起）`
-                : `Plex 里请选 ${provider === "tmdb" ? "The Movie Database" : "TheTVDB"}（${order.toUpperCase()}）`}
-            </small>
-          </MenuLabel>
-          {orders.map((o) => (
-            <MenuItem key={o} pressed={o === order} onClick={() => switchOrder(o)}>
-              {o === "dvd" ? "DVD 集序" : "播出集序（Aired）"}
-            </MenuItem>
-          ))}
-          {groups.length > 0 && (
-            <MenuLabel>
-              TMDB 剧集组
-              <small>按剧集组分季，集号随所选剧集组</small>
-            </MenuLabel>
-          )}
-          {groups.map((g) => (
-            <MenuItem
-              key={g.id}
-              pressed={order === GROUP_ORDER + g.id}
-              hint={[
-                g.type_label,
-                g.group_count ? g.group_count + " 季" : "",
-                g.episode_count ? g.episode_count + " 集" : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              onClick={() => switchOrder(GROUP_ORDER + g.id)}
-            >
-              {g.name || "未命名剧集组"}
-            </MenuItem>
-          ))}
-        </>
-      )}
-    </>
+    <WorkMenu
+      activeSubjectId={activeSubjectId}
+      subject={subject}
+      kind={kind}
+      multi={multi}
+      action={action}
+      rememberable={rememberable}
+      rememberScope={rememberScope}
+      work={work}
+      data={data}
+      provider={provider}
+      order={order}
+      groupOrder={groupOrder}
+      switchOrder={switchOrder}
+      groups={groups}
+    />
   );
   const banner = (
     <WorkBanner
@@ -387,31 +197,7 @@ function SeasonSourcePage({
     />
   );
   if (!shown) return <DetailPlaceholder banner={banner} />;
-  const dates = season
-    .map((t) => String(t.date || ""))
-    .filter(Boolean)
-    .sort();
-  const airRange =
-    dates.length === 0
-      ? ""
-      : dates[0] === dates[dates.length - 1]
-        ? dates[0]
-        : dates[0] + " – " + dates[dates.length - 1];
   const policyCount = [preview, strict, text].filter(Boolean).length;
-  const methods = [
-    {
-      key: "rss" as const,
-      icon: "rss" as const,
-      title: "订阅追更",
-      note: "跟随播出，新一集发布后自动下载入库",
-    },
-    {
-      key: "season" as const,
-      icon: "box" as const,
-      title: "整季下载",
-      note: "收藏 BD 或一次下载完结的 WEB 版",
-    },
-  ];
   return (
     <>
       {banner}
@@ -427,172 +213,56 @@ function SeasonSourcePage({
                 {kind === "movie" ? (
                   <b className="season-movie">电影正片</b>
                 ) : multi ? (
-                  <div className="archive-picker" role="group" aria-label="下载季">
-                    <div className="sectionline">
-                      <b>下载季 · 已选 {multi.length} 季，共 {keys.length} 集</b>
-                      <div className="inline">
-                        <button className="textbtn" onClick={() => setBatch(
-                          multi.length === seasons.length ? [] : seasons
-                        )}>
-                          {multi.length === seasons.length ? "清空" : "全选"}
-                        </button>
-                        <button className="textbtn" onClick={() => {
-                          if (multi.length) setChosen(String(multi.find((s) => s > 0) ?? multi[0]));
-                          setBatch(null);
-                        }}>单季选择</button>
-                      </div>
-                    </div>
-                    <div className="archive-choices">
-                      {[...seasons].sort((a, b) => Number(!a) - Number(!b)).map((s) => (
-                        <label key={s}>
-                          <input type="checkbox" checked={multi.includes(s)}
-                            onChange={(e) => setBatch(e.target.checked
-                              ? [...multi, s] : multi.filter((n) => n !== s))} />
-                          {seasonLabel(s)}
-                          <small>{forSeason(s).length} 集</small>
-                        </label>
-                      ))}
-                    </div>
-                    <small>选择包含这些季度的同一发行包，整包下载一次，按季整理。RSS 追番和自动洗版沿用单季模式。</small>
-                  </div>
+                  <MultiSeasonPick
+                    multi={multi}
+                    seasons={seasons}
+                    keys={keys}
+                    seasonLabel={seasonLabel}
+                    forSeason={forSeason}
+                    setBatch={setBatch}
+                    setChosen={setChosen}
+                  />
                 ) : (
-                  <>
-                    <label className="season-pick">
-                      <span>下载季</span>
-                      <select
-                        aria-label="下载季"
-                        value={picked}
-                        onChange={(e) => {
-                          setChosen(e.target.value);
-                          setRemembered("");
-                        }}
-                      >
-                        <option value="" disabled>
-                          请选择一季
-                        </option>
-                        {partial && (
-                          <option value="mapped">
-                            本番完整播出季 · {verified[0]}–
-                            {verified[verified.length - 1]}
-                          </option>
-                        )}
-                        {seasons.map((s) => (
-                          <option value={s} key={s}>
-                            {seasonLabel(s)} · {forSeason(s).length} 集
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {seasons.length > 1 && (
-                      <button type="button" className="season-toggle" onClick={() => {
-                        setBatch(picked && picked !== "mapped" ? [Number(picked)] : []);
-                        setRemembered("");
-                        setSourceMode("season");
-                      }}>多季合集</button>
-                    )}
-                    <span className="season-facts">
-                      <span>
-                        {keys.length
-                          ? "整季 " + keys.length + " 集"
-                          : staleScope
-                            ? "原集段无法核实，请重新选季"
-                            : "请选择要搜索的整季"}
-                      </span>
-                      {airRange && <span>{airRange}</span>}
-                      {chosen === null && seasonHint && <span>{seasonHint}</span>}
-                    </span>
-                  </>
+                  <SeasonPick
+                    picked={picked}
+                    chosen={chosen}
+                    partial={partial}
+                    verified={verified}
+                    seasons={seasons}
+                    seasonLabel={seasonLabel}
+                    forSeason={forSeason}
+                    keys={keys}
+                    season={season}
+                    staleScope={staleScope}
+                    seasonHint={seasonHint}
+                    setChosen={setChosen}
+                    setRemembered={setRemembered}
+                    setBatch={setBatch}
+                    setSourceMode={setSourceMode}
+                  />
                 )}
-                <span className="season-toggles">
-                  {season.length > 1 && (
-                    <button
-                      type="button"
-                      className="season-toggle"
-                      aria-expanded={showEpisodes}
-                      onClick={() => setShowEpisodes((v) => !v)}
-                    >
-                      分集列表
-                      <Icon name="down" size={14} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="season-toggle"
-                    aria-expanded={showPolicy}
-                    onClick={() => setShowPolicy((v) => !v)}
-                  >
-                    入库选项
-                    {policyCount > 0 && <i className="season-toggle-count">{policyCount}</i>}
-                    <Icon name="down" size={14} />
-                  </button>
-                </span>
+                <SeasonToggles
+                  season={season}
+                  showEpisodes={showEpisodes}
+                  setShowEpisodes={setShowEpisodes}
+                  showPolicy={showPolicy}
+                  setShowPolicy={setShowPolicy}
+                  policyCount={policyCount}
+                />
               </div>
-              {showEpisodes && season.length > 1 && (
-                <ol className="season-episodes" aria-label="各集标题与首播日期">
-                  {season.map((t) => (
-                    <li key={t.key}>
-                      <b>{t.key}</b>
-                      <span>{t.title}</span>
-                      <small>{t.date}</small>
-                    </li>
-                  ))}
-                </ol>
-              )}
+              {showEpisodes && season.length > 1 && <SeasonEpisodes season={season} />}
               {showPolicy && (
-                <div className="season-policy" role="group" aria-label="入库选项">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={preview}
-                      onChange={(e) => setPreview(e.target.checked)}
-                    />
-                    <span>
-                      入库前预览
-                      <small>整理好的文件先等你确认，再放进媒体库</small>
-                    </span>
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={strict}
-                      onChange={(e) => setStrict(e.target.checked)}
-                    />
-                    <span>
-                      仅简体中文
-                      <small>不接受繁体字幕</small>
-                    </span>
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={text}
-                      onChange={(e) => setText(e.target.checked)}
-                    />
-                    <span>
-                      仅文本字幕
-                      <small>不接受图形字幕（SUP / PGS）</small>
-                    </span>
-                  </label>
-                </div>
+                <SeasonPolicy
+                  preview={preview}
+                  setPreview={setPreview}
+                  strict={strict}
+                  setStrict={setStrict}
+                  text={text}
+                  setText={setText}
+                />
               )}
               <Notice tone="error">{scopes.error}</Notice>
-              {overlaps.length > 0 && (
-                <div className="season-overlap" role="note">
-                  <Icon name="alert" size={16} />
-                  <span>
-                    已有片单包含{" "}
-                    {overlaps
-                      .map((s) => span(keys.filter((k) => s.keys.includes(k))))
-                      .join("、")}
-                  </span>
-                  {overlaps.map((s, n) => (
-                    <a key={s.id} href={"#/collections/" + s.id}>
-                      查看已有片单{overlaps.length > 1 ? " " + (n + 1) : ""}
-                      <Icon name="right" size={14} />
-                    </a>
-                  ))}
-                </div>
-              )}
+              {overlaps.length > 0 && <SeasonOverlap overlaps={overlaps} keys={keys} />}
             </>
           )}
           {activeSubjectId && (
@@ -606,31 +276,11 @@ function SeasonSourcePage({
           )}
         </div>
         {work && kind === "tv" && (
-          <div className="work-method" role="group" aria-label="获取方式">
-            {methods.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                className={"work-method-card" + (effectiveSourceMode === m.key ? " chosen" : "")}
-                aria-pressed={effectiveSourceMode === m.key}
-                onClick={() => setSourceMode(m.key)}
-              >
-                <span className="work-method-icon" aria-hidden="true">
-                  <Icon name={m.icon} size={20} />
-                </span>
-                <span className="work-method-copy">
-                  <b>
-                    {m.title}
-                    {recommended === m.key && <em>推荐</em>}
-                  </b>
-                  <small>{m.note}</small>
-                </span>
-                <span className="work-method-check" aria-hidden="true">
-                  <Icon name="check" size={14} />
-                </span>
-              </button>
-            ))}
-          </div>
+          <WorkMethod
+            effectiveSourceMode={effectiveSourceMode}
+            recommended={recommended}
+            setSourceMode={setSourceMode}
+          />
         )}
       </section>
       {work && effectiveSourceMode === "rss" && kind === "tv" && (

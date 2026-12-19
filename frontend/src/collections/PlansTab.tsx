@@ -1,0 +1,136 @@
+import { Notice } from "../components/ui";
+import { api, Data } from "../api/client";
+import type { useAction } from "../api/load";
+import type { CollectionDetail, PlanApply } from "../api/types";
+
+// 「入库预览」标签页：先生成一份入库计划，核对后再执行。
+// 生成的计划由片单页拿着：切到别的标签页再回来还在，整理范围改了以后由片单页清掉。
+export function PlansTab({
+  id,
+  collection: c,
+  plan,
+  setPlan: V,
+  disabled,
+  action,
+  changed: change,
+}: {
+  id: string;
+  collection: CollectionDetail;
+  plan: Data | null;
+  setPlan: (plan: Data | null) => void;
+  disabled: boolean;
+  action: ReturnType<typeof useAction>;
+  changed: () => void;
+}) {
+  return (
+    <section className="panel">
+      <div className="sectionline">
+        <div>
+          <h2>入库预览</h2>
+          <p className="muted">
+            媒体库目录　<code>{c.library_root}</code>
+          </p>
+        </div>
+        <div className="inline">
+          <button
+            disabled={disabled}
+            onClick={() =>
+              action.run(async () =>
+                V(await api("/collections/" + id + "/plans", "POST", {})),
+              )
+            }
+          >
+            生成预览
+          </button>
+          {plan && (
+            <button
+              className="primary"
+              disabled={
+                disabled ||
+                !(
+                  plan.files?.length ||
+                  plan.swaps?.length ||
+                  plan.layout_changes?.length
+                )
+              }
+              onClick={() =>
+                action.run(async () => {
+                  await api("/plans/" + plan.id + "/apply", "POST", {
+                    plan_version: plan.plan_version,
+                  } satisfies PlanApply);
+                  V(null);
+                  change();
+                })
+              }
+            >
+              执行此计划
+            </button>
+          )}
+        </div>
+      </div>
+      {c.work.kind === "movie" &&
+        c.work.provider === "tvdb" &&
+        !(c.work.external_ids?.tmdb || c.work.external_ids?.imdb) && (
+          <Notice tone="warn">
+            该电影缺少可核实的 TMDB 或 IMDb 标识，无法附加 ID 标签。请在
+            Plex 中核对匹配结果。
+          </Notice>
+        )}
+      {plan && (
+        <div className="plan">
+          {plan.layout_changes?.length ? (
+            <p>更新 {plan.layout_changes.length} 个已入库文件的命名</p>
+          ) : (
+            <p>
+              {plan.files?.length || 0} 个文件
+              {plan.swaps?.length ? ` · ${plan.swaps.length} 集 v2 替换` : ""} · 预计写入{" "}
+              {(Number(plan.required_bytes || 0) / 1048576).toFixed(1)} MiB
+            </p>
+          )}
+          {plan.layout_changes?.map((file: Data) => (
+            <div className="pathrow" key={file.old}>
+              <code>{file.old}</code>
+              <code>→ {file.new}</code>
+            </div>
+          ))}
+          {plan.issues?.map((i: Data, n: number) => (
+            <Notice key={n} tone="warn">
+              {i.key} {i.message}
+            </Notice>
+          ))}
+          {plan.files?.map((f: Data, n: number) => (
+            <div className="pathrow" key={n}>
+              <div className="plan-kind">
+                {!String(f.key).startsWith("extra:") && (
+                  <b>{f.key === "movie" ? "电影" : f.key}</b>
+                )}
+                <span className="tag">
+                  {f.kind === "extra" ? "附加视频" : f.kind === "video" ? "视频" : "字幕"}
+                </span>
+                <span className="tag tag-type">
+                  {{ hardlink: "硬链接", copy: "复制", mux: "无损合并音轨", existing: "已有文件" }[
+                    String(f.mode)
+                  ] || f.mode}
+                </span>
+              </div>
+              <code>{f.source}</code>
+              {f.audio?.map((audio: Data) => <code key={audio.path}>＋ {audio.relative}</code>)}
+              <code className="plan-to">→ {f.destination}</code>
+            </div>
+          ))}
+          {plan.swaps?.map((s: Data, n: number) => (
+            <div className="pathrow" key={"swap-" + n}>
+              <div className="plan-kind">
+                <b>{s.key === "movie" ? "电影" : s.key}</b>
+                <span className="tag">v{s.new_revision || s.revision || 2} 洗集</span>
+                <span className="tag tag-type">原子替换</span>
+              </div>
+              <code>{s.source}</code>
+              <code className="plan-to">→ {s.destination}</code>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

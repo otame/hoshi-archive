@@ -1,0 +1,135 @@
+import { Notice } from "../components/ui";
+import type { useAction } from "../api/load";
+import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { EpisodeRow } from "./EpisodeRow";
+import { MappingFix } from "./MappingFix";
+
+// 「目标集」标签页：逐集状态，下面折叠着修正文件对应和附属文件。
+// 展开的是哪一集、映射表单里填的内容由片单页拿着：切到别的标签页这里整块卸掉，切回来要还在。
+export function TargetsTab({
+  collection: c,
+  rows,
+  later,
+  webByKey,
+  unassigned,
+  disabled,
+  action,
+  issueAction,
+  open: B,
+  expand,
+  setExpand,
+  rel,
+  setRel,
+  mapKeys,
+  setMapKeys,
+}: {
+  collection: CollectionDetail;
+  rows: ReportRow[];
+  /** 这一季后面单独播出、还没开始收的那几集。 */
+  later: Set<string>;
+  /** 库里还是追更 WEB 版的集，按集号找。 */
+  webByKey: Map<string, ReportRow>;
+  /** 整包里还没对上集的文件，在上面的整理范围里核对。 */
+  unassigned: string[];
+  disabled: boolean;
+  action: ReturnType<typeof useAction>;
+  issueAction: (payload: IssueDecision) => Promise<void>;
+  open: (tab: string) => void;
+  expand: string;
+  setExpand: (key: string) => void;
+  rel: string;
+  setRel: (relative: string) => void;
+  mapKeys: string;
+  setMapKeys: (keys: string) => void;
+}) {
+  const report = c.report || {};
+  return (
+    <section className="panel">
+      <div className="sectionline">
+        <h2>逐集状态</h2>
+        <button
+          className={rows.some((r) => !r.downloaded && !later.has(r.key)) ? "primary" : ""}
+          disabled={disabled}
+          onClick={() => B("releases")}
+        >
+          选择片源 →
+        </button>
+      </div>
+      {unassigned.length > 0 && <button onClick={() =>
+        document.getElementById("archive-scope")?.scrollIntoView({ block: "center" })}>
+        核对 {unassigned.length} 个未匹配文件，可跨季指定特别篇 ↑
+      </button>}
+      {report.issues
+        ?.filter((i) => !i.key && i.code !== "OTHER_FILM" && !(i.asset_id && unassigned.includes(i.asset_id)
+          && (i.code === "MAPPING_REQUIRED" || i.code === "MAPPING_CONFLICT")))
+        .map((i) => (
+          <Notice key={i.id} tone="warn">
+            {i.message || i.code}
+            {i.relative && " · " + i.relative}
+            {i.code === "MAPPING_REQUIRED" && i.relative &&
+              c.targets.some((t) => t.season === 0) && (
+                <div className="inline">
+                  <label>特别篇对应集号
+                    <select value="" disabled={disabled}
+                      onChange={(e) => {
+                        const key = e.target.value;
+                        if (key) action.run(() => issueAction({
+                          action: "map", relative: i.asset_id || i.relative, keys: [key],
+                        }));
+                      }}>
+                      <option value="">核对后指定…</option>
+                      {c.targets.filter((t) => t.season === 0).map((t) =>
+                        <option key={t.key} value={t.key}>{t.key} · {t.title}</option>)}
+                    </select>
+                  </label>
+                </div>
+              )}
+          </Notice>
+        ))}
+      <div className="ep-list">
+        {rows.map((r) => (
+          <EpisodeRow
+            key={r.key}
+            row={r}
+            collection={c}
+            later={later}
+            webByKey={webByKey}
+            expand={expand}
+            setExpand={setExpand}
+            disabled={disabled}
+            action={action}
+            issueAction={issueAction}
+          />
+        ))}
+      </div>
+      <MappingFix
+        collection={c}
+        rows={rows}
+        disabled={disabled}
+        action={action}
+        issueAction={issueAction}
+        rel={rel}
+        setRel={setRel}
+        mapKeys={mapKeys}
+        setMapKeys={setMapKeys}
+      />
+      {report.extras && report.extras.length > 0 && (
+        <details>
+          <summary>附属文件（{report.extras.length}）</summary>
+          {report.extras.map((x, i) => (
+            <div className="pathrow" key={i}>
+              <code>{x.relative}</code>
+              <small>
+                {{ extra: "附加视频", auxiliary: "附属文件" }[
+                  String(x.type)
+                ] || x.type}
+                {x.destination &&
+                  " · " + (x.published ? "已整理" : "待整理") + "　" + x.destination}
+              </small>
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}
