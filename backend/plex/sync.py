@@ -6,7 +6,9 @@ import logging
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 
 from ..settings_ui import settings_metadata, settings_path
 from .client import PlexError, _machine, _server_id
@@ -17,15 +19,23 @@ from .watch import _watch_changed
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.plex」
 
+
+@dataclass
+class _SyncRequest:
+    config: dict
+    cfg_hash: str
+    activity: Callable | None
+    again: bool = False
+
+
 _lock = threading.Lock()
-_running = set()
-_latest_config_hash: dict[tuple[str, str], str] = {}
+# Each busy server has one slot. Replacing its request supersedes the active read.
+_running: dict[tuple[str, str], _SyncRequest] = {}
 _works_cache_lock = threading.Lock()
 _works_cache: dict[tuple[str, str, float, str], list[dict]] = {}
 _interval = 15 * 60
 # 4: works carry their Plex rating key, and every episode's watch state is stored beside them.
 PLEX_SCHEMA_VERSION = 4
-_again: set[tuple[str, str]] = set()
 
 
 def _config_hash(config) -> str:
@@ -64,7 +74,21 @@ def _load_stream_caches(root, server) -> tuple[dict[str, tuple[str, str]], dict[
     return strict, fallback
 
 
-def _sync(root, config, server, cfg_hash, activity):
+def _start_locked(root, server, request):
+    key = (str(root), server)
+    _running[key] = request
+    try:
+        threading.Thread(
+            target=_sync, args=(root, server, request), daemon=True, name="plex-library"
+        ).start()
+    except RuntimeError:
+        del _running[key]
+        raise
+
+
+def _sync(root, server, request):
+    key = (str(root), server)
+    config, activity = request.config, request.activity
     failure = ""
     try:
         strict_cache, fallback_cache = _load_stream_caches(root, server)
@@ -75,8 +99,7 @@ def _sync(root, config, server, cfg_hash, activity):
         machine = _machine(config)
         # Skip writing if a newer configuration already superseded this background sync.
         with _lock:
-            latest = _latest_config_hash.get((str(root), server))
-            if latest and latest != cfg_hash:
+            if _running[key] is not request:
                 return
         now = time.time()
         with closing(_db(root)) as conn, conn:
@@ -92,7 +115,7 @@ def _sync(root, config, server, cfg_hash, activity):
                     json.dumps(works, ensure_ascii=False),
                     json.dumps(sections, ensure_ascii=False),
                     PLEX_SCHEMA_VERSION,
-                    cfg_hash,
+                    request.cfg_hash,
                 ),
             )
             if cache_writes:
@@ -120,12 +143,15 @@ def _sync(root, config, server, cfg_hash, activity):
         with _works_cache_lock:
             for k in [k for k in _works_cache if k[0] == str(root) and k[1] == server]:
                 _works_cache.pop(k, None)
-            _works_cache[(str(root), server, now, cfg_hash)] = works
+            _works_cache[(str(root), server, now, request.cfg_hash)] = works
             while len(_works_cache) > 8:
                 _works_cache.pop(next(iter(_works_cache)))
         note = f"已从 Plex 同步 {counts['sections']} 个媒体库、{counts['works']} 部作品和 {counts['episodes']} 集剧集"
         _apply_group_orders(root, config, works, sections, activity)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, sqlite3.Error) as exc:
+        with _lock:
+            if _running[key] is not request:
+                return
         failure = (
             str(exc) if isinstance(exc, PlexError) else "Plex 媒体库同步未完成，请重试"
         )
@@ -138,14 +164,14 @@ def _sync(root, config, server, cfg_hash, activity):
         note = failure
     finally:
         with _lock:
-            _running.discard((str(root), server))
-            again = (str(root), server) in _again
-            _again.discard((str(root), server))
+            # Hand off without an idle gap, including on either early return. A new
+            # configuration gets its own attempt even if the old read failed.
+            latest = _running.pop(key)
+            if latest is not request or (latest.again and not failure):
+                latest.again = False
+                _start_locked(root, server, latest)
     if activity:
         activity("plex_error" if failure else "plex_sync", note)
-    if again and not failure:
-        # Something reached Plex while this pass was already reading it.
-        snapshot(root, config, force=True, activity=activity)
 
 
 def _apply_group_orders(root, config, works, sections, activity):
@@ -168,7 +194,9 @@ def _safe_json_list(raw) -> list:
     return data if isinstance(data, list) else []
 
 
-def snapshot(root, config, *, force=False, with_works=False, activity=None, _again=True):
+def snapshot(
+    root, config, *, force=False, with_works=False, activity=None, cached_only=False, _again=True
+):
     if not config.get("plex_url"):
         return {
             "state": "unconfigured",
@@ -187,8 +215,8 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None, _aga
             (server,),
         ).fetchone()
         with _lock:
-            _latest_config_hash[key] = cfg_hash
-            syncing = key in _running
+            latest = _running.get(key)
+            syncing = latest is not None
             stale_schema = bool(
                 row
                 and row["updated"]
@@ -207,15 +235,12 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None, _aga
                 or stale_config
                 or now - row["attempted"] >= (60 if row["error"] else _interval)
             )
-            if not syncing and (force or due):
+            if latest is not None:
+                if not cached_only and latest.cfg_hash != cfg_hash:
+                    _running[key] = _SyncRequest(dict(config), cfg_hash, activity or latest.activity)
+            elif not cached_only and (force or due):
                 syncing = True
-                _running.add(key)
-                threading.Thread(
-                    target=_sync,
-                    args=(root, dict(config), server, cfg_hash, activity),
-                    daemon=True,
-                    name="plex-library",
-                ).start()
+                _start_locked(root, server, _SyncRequest(dict(config), cfg_hash, activity))
         error = row["error"] if row else ""
         state = "error" if error else "ready" if row and row["updated"] else "syncing"
         updated = float(row["updated"]) if row and row["updated"] else 0
@@ -245,7 +270,12 @@ def snapshot(root, config, *, force=False, with_works=False, activity=None, _aga
                     # 两次读取之间刚好同步完了一版：整个重读一遍。
                     if _again:
                         return snapshot(
-                            root, config, with_works=True, activity=activity, _again=False
+                            root,
+                            config,
+                            with_works=True,
+                            activity=activity,
+                            cached_only=cached_only,
+                            _again=False,
                         )
                     return status, []
                 works = json.loads(found["works"])
@@ -260,9 +290,12 @@ def request_sync(root, config, activity=None):
     """Read the library again now, or once more right after the pass already running."""
     if not config.get("plex_url"):
         return
-    key = (str(root), _server_id(config))
+    server = _server_id(config)
+    key = (str(root), server)
     with _lock:
-        if key in _running:
-            _again.add(key)
+        latest = _running.get(key)
+        if latest is not None:
+            # Delayed scan notifications may carry settings older than the latest snapshot.
+            latest.again = True
             return
-    snapshot(root, config, force=True, activity=activity)
+        _start_locked(root, server, _SyncRequest(dict(config), _config_hash(config), activity))

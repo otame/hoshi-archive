@@ -29,10 +29,11 @@ _scan_lock = threading.Lock()
 _scan_pending: dict[tuple[str, str], dict] = {}
 
 
-def known_mounts(root, config, activity=None) -> list[tuple[str, str]]:
+def known_mounts(root, config) -> list[tuple[str, str]]:
     """按上一次同步的 Plex 快照对出的路径对照；还没有快照、读不出来时为空。"""
     try:
-        status, works = sync.snapshot(root, config, with_works=True, activity=activity)
+        # 扫描经过防抖，手里的配置可能已经过期。查路径对照不能覆盖新设置排队的同步。
+        status, works = sync.snapshot(root, config, with_works=True, cached_only=True)
     except (sqlite3.Error, OSError, ValueError):
         return []  # 对照只是帮扫描少扫一点，读不出来照旧扫整个媒体库。
     return library_mounts(config, works) if status.get("state") == "ready" else []
@@ -164,7 +165,7 @@ def _scan_worker(root, key):
     if not entry:
         return
     config, activity = entry["config"], entry["activity"]
-    mounts = known_mounts(root, config, activity)
+    mounts = known_mounts(root, config)
     ok, note = scan_folders(config, sorted(entry["folders"]), mounts)
     if activity:
         activity("plex_scan" if ok else "plex_scan_error", note)
