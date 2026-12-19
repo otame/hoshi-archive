@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Notice } from "./ui";
-import { api } from "./api/client";
-import { useAction, useLoad } from "./api/load";
-import { usePollTick } from "./polling";
-import type { PlexStatus as PlexState } from "./api/types";
+import { Notice } from "../ui";
+import { api } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import { usePollTick } from "../polling";
+import type { PlexStatus as PlexState } from "../api/types";
 
 // 设置 →「媒体服务器」里依赖 Plex 状态的三张卡：媒体库索引与同步、Webhook、媒体库片源识别。
 // /plex/status 由设置页统一读取（侧栏的异常标记也要用），这里只负责展示和操作。

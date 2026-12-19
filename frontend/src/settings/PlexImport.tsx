@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Notice } from "./ui";
-import { api } from "./api/client";
-import { useAction } from "./api/load";
-import { pollTimeout } from "./polling";
-import type { PlexImportJob, PlexImportOverview, PlexImportUnit } from "./api/types";
+import { Notice } from "../ui";
+import { api } from "../api/client";
+import { useAction } from "../api/load";
+import { pollTimeout } from "../polling";
+import type { PlexImportJob, PlexImportOverview, PlexImportUnit } from "../api/types";
 
 // 把 Plex 里早就有的作品收进片库：每一季（或一部电影）建一张片单，现有文件原样登记，
 // 不移动、不改名。清单要读整份 Plex 索引，所以点了才加载。

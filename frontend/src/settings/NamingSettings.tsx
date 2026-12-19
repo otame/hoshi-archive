@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "./api/client";
-import type { NamingPreviewRequest } from "./api/types";
+import { api } from "../api/client";
+import type { NamingPreviewRequest } from "../api/types";
 
 const TV_FOLDER_FORMATS = [
   { value: "title", label: "只有名称", example: "星轨档案" },

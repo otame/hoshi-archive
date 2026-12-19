@@ -3,12 +3,12 @@ import "./settings.css";
 import AccountSettings from "./AccountSettings";
 import { useCatalogRefresh } from "./CatalogRefresh";
 import type { NamingKind } from "./NamingSettings";
-import { pollTimeout } from "./polling";
-import { Frame, Notice } from "./ui";
-import { api, ApiError, Data } from "./api/client";
-import { useLoad } from "./api/load";
-import { go, guardLeave } from "./lib/navigation";
-import { Icon } from "./icons";
+import { pollTimeout } from "../polling";
+import { Frame, Notice } from "../ui";
+import { api, ApiError, Data } from "../api/client";
+import { useLoad } from "../api/load";
+import { go, guardLeave } from "../lib/navigation";
+import { Icon } from "../icons";
 import {
   ActionKey,
   ACTION_DEPENDS,
@@ -27,27 +27,22 @@ import {
   settingsRoute,
   testFields,
 } from "./settingsModel";
-import {
-  BangumiSection,
-  DownloadSection,
-  Form,
-  LibrarySection,
-  MetadataSection,
-  normalizeUrl,
-  PlexSection,
-  Probe,
-  ProxySection,
-  ReleaseSection,
-  TestResult,
-  TrackingSection,
-} from "./settingsPanels";
+import { Form, normalizeUrl, Probe, TestResult } from "./fields";
+import { BangumiSection } from "./sections/BangumiSection";
+import { DownloadSection } from "./sections/DownloadSection";
+import { LibrarySection } from "./sections/LibrarySection";
+import { MetadataSection } from "./sections/MetadataSection";
+import { PlexSection } from "./sections/PlexSection";
+import { ProxySection } from "./sections/ProxySection";
+import { ReleaseSection } from "./sections/ReleaseSection";
+import { TrackingSection } from "./sections/TrackingSection";
 import type {
   CatalogRefreshStatus,
   ConnectionTest,
   PlexStatus as PlexState,
   Settings as SettingsView,
   SettingsPatch,
-} from "./api/types";
+} from "../api/types";
 
 const VIEWS: Record<Exclude<SectionKey, "account">, (props: { form: Form }) => ReactNode> = {
   metadata: MetadataSection,

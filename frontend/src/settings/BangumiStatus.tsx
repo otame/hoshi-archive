@@ -1,7 +1,7 @@
-import { Notice } from "./ui";
-import { api, Data } from "./api/client";
-import { useAction } from "./api/load";
-import { BANGUMI_LABELS, BangumiMark } from "./lib/bangumi";
+import { Notice } from "../ui";
+import { api, Data } from "../api/client";
+import { useAction } from "../api/load";
+import { BANGUMI_LABELS, BangumiMark } from "../lib/bangumi";
 
 // 已连接的 Bangumi 账号：收藏同步到了哪里，以及「立即同步收藏」。
 // /bangumi/status 由设置页统一读取（侧栏的异常标记、观看进度回写一栏也要用）。
