@@ -8,10 +8,10 @@ import json
 from pathlib import Path
 
 import pytest
+from media_fixtures import ASS, WORK, _file, _run, _targets, media_library  # noqa: F401
 
 from backend.clock import ManualClock
-from backend.library import Library
-from backend.media import ledger, publish, replace, supersede, workflow
+from backend.media import ledger, publish, replace, supersede
 from backend.media.core import MediaError, stamp, stamp_tokens, token
 from backend.media.subtitles import database as operations_db
 from backend.settings import defaults
@@ -499,86 +499,22 @@ def test_sweep_errors_in_an_extra_group_and_at_the_end(env, monkeypatch):
 # apply_plan：WEB 换 BD 的完整替换流程
 # ---------------------------------------------------------------------------
 
-ASS = (
-    "[Script Info]\nScriptType: v4.00+\n[Events]\n"
-    "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
-    "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,你好\n"
-)
-WORK = {
-    "provider": "tmdb",
-    "kind": "tv",
-    "source_id": "900001",
-    "title": "Hoshi Archive",
-    "original_title": "Hoshi Archive",
-    "year": 2023,
-}
-
-
-@pytest.fixture
-def lib(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        workflow,
-        "probe",
-        lambda path, cfg, require_video=True: {
-            "streams": [{"codec_type": "video"}],
-            "format": {"duration": "1440.0"},
-        },
-    )
-    return Library(tmp_path, "demo", clock=ManualClock(1767225600.0))
-
-
-def _asset(lib, relative, data, transfer, tier, release):
-    path = lib.folder / "downloads" / transfer / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(data, str):
-        path.write_text(data, encoding="utf-8")
-    else:
-        path.write_bytes(data)
-    return {
-        "path": str(path),
-        "relative": relative,
-        "size": path.stat().st_size,
-        "release": release,
-        "transfer_id": transfer,
-        "tier": tier,
-    }
-
-
-def _targets(*keys):
-    return [
-        {"key": k, "season": int(k[1:3]), "episode": int(k[4:6]), "title": k} for k in keys
-    ]
-
-
-def _apply(lib, c, assets):
-    c = lib.collection(c["id"])
-    cfg = lib._config_for(c)
-    plan = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
-    result = publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock)
-    lib._note_replaced(c, result)
-    after = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
-    report, _ = lib._record(c, {"transfers": []}, after, [])
-    with lib.store.tx() as run:
-        run("UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"]))
-    return plan, result
-
-
 def _web_then_bd(lib):
     web = lib.create(WORK, "aired", _targets(KEY), {"preview": False})
     name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
-    web_plan, web_result = _apply(
+    web_plan, web_result, _, _ = _run(
         lib,
         web,
         [
-            _asset(lib, name + ".mkv", b"web", "tr_web", "web", name),
-            _asset(lib, name + ".chs.ass", ASS, "tr_web", "web", name),
+            _file(lib, name + ".mkv", b"web", "tr_web", "web", name),
+            _file(lib, name + ".chs.ass", ASS, "tr_web", "web", name),
         ],
     )
     assert web_result["published"] == [KEY]
     bd = lib.create(WORK, "aired", _targets(KEY), {"preview": False, "pack": "bd"})
     release = "[VCB-Studio] Hoshi Archive [BDRip 1080p]"
     bd_assets = [
-        _asset(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)
+        _file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)
     ]
     return web, web_plan, bd, bd_assets
 
@@ -595,7 +531,7 @@ def test_finished_replacement_reports_removed_files_and_queues_old_extras(lib, m
         return real_cleanup(data_dir, coll, rel, tier=tier, now=now)
 
     monkeypatch.setattr(replace, "cleanup_extras", cleanup)
-    _, result = _apply(lib, bd, bd_assets)
+    _, result, _, _ = _run(lib, bd, bd_assets)
     assert result["published"] == [KEY] and not result["issues"]
     assert len(result["replaced"]) == 1
     entry = result["replaced"][0]
@@ -617,7 +553,7 @@ def test_finish_job_os_error_is_reported_and_nothing_counts_as_replaced(lib, mon
         raise OSError(errno.EIO, "io")
 
     monkeypatch.setattr(replace, "finish_job", broken)
-    _, result = _apply(lib, bd, bd_assets)
+    _, result, _, _ = _run(lib, bd, bd_assets)
     assert result["published"] == [KEY]
     assert result["replaced"] == []
     assert result["issues"] == [
@@ -638,7 +574,7 @@ def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monk
 
     monkeypatch.setattr(publish, "_write", crash)
     with pytest.raises(RuntimeError):
-        _apply(lib, bd, bd_assets)
+        _run(lib, bd, bd_assets)
     assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
     with operations_db(lib.folder) as db:
         assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
@@ -856,7 +792,7 @@ def test_staging_verify_failure_removes_swap_dir_without_wal_row(tmp_path, monke
     assert e["dst"].read_bytes() == before
 
 
-@pytest.mark.parametrize("target", ["_video_owned_db", "has_published_sidecars"])
+@pytest.mark.parametrize("target", ["owns_file", "has_published_sidecars"])
 def test_ownership_recheck_before_wal_row_rolls_back_and_cleans(tmp_path, monkeypatch, target):
     e = _swap_env(tmp_path)
     real = getattr(supersede, target)
@@ -873,7 +809,7 @@ def test_ownership_recheck_before_wal_row_rolls_back_and_cleans(tmp_path, monkey
     with pytest.raises(MediaError) as caught:
         supersede.execute_v2_swap(e["data_dir"], e["cfg"], e["col"], e["op"])
     expected = {
-        "_video_owned_db": ("SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"),
+        "owns_file": ("SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"),
         "has_published_sidecars": (
             "SUPERSEDE_SIDECAR_UNSUPPORTED",
             "该集存在已入库外挂字幕，受限版 v2 洗集暂不支持替换以避免字幕错配",

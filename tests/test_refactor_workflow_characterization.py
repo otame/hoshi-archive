@@ -6,6 +6,7 @@
 from pathlib import Path
 
 import pytest
+from media_fixtures import _targets
 
 from backend.clock import ManualClock
 from backend.library import Library
@@ -308,12 +309,6 @@ BD_VIDEO = {
     ],
     "format": {"duration": "1440.0"},
 }
-
-
-def _targets(*keys):
-    return [
-        {"key": k, "season": int(k[1:3]), "episode": int(k[4:6]), "title": k} for k in keys
-    ]
 
 
 @pytest.fixture

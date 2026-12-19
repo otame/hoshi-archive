@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from test_bd_replace import WORK, _file, lib  # noqa: F401
+from media_fixtures import WORK, _file, media_library  # noqa: F401
 
 from backend.media import workflow
 from backend.readiness import describe
@@ -34,7 +34,7 @@ def test_only_whole_parts_after_the_last_collected_one_are_set_aside():
     assert uncollected({**c, "targets": [special, *TARGETS]}, set(range(1, 25))) == set(range(25, 37))
 
 
-def cycle(lib, c, assets, status="ready"):  # noqa: F811
+def cycle(lib, c, assets, status="ready"):
     c = lib.collection(c["id"])
     batch = {"assets": assets, "transfers": [{"id": "tr", "status": status}]}
     config = lib._config_for(c)
@@ -44,7 +44,7 @@ def cycle(lib, c, assets, status="ready"):  # noqa: F811
     return report, done, state
 
 
-def test_a_collection_is_done_without_the_part_that_is_still_airing(lib):  # noqa: F811
+def test_a_collection_is_done_without_the_part_that_is_still_airing(lib):
     c = lib.create(WORK, "aired", TARGETS, {"preview": False})
     release = "[7ACG] Hoshi Archive S01 | 13-24 [BDRip 1080p]"
 
@@ -69,7 +69,7 @@ def test_a_collection_is_done_without_the_part_that_is_still_airing(lib):  # noq
     assert (state["total"], state["settled"], state["done"]) == (36, 26, False)
 
 
-def test_the_middle_part_alone_still_misses_the_first(lib):  # noqa: F811
+def test_the_middle_part_alone_still_misses_the_first(lib):
     c = lib.create(WORK, "aired", TARGETS, {"preview": False})
     assets = [
         _file(lib, f"Hoshi Archive S01E{n:02d} [BDRip].mkv", b"x", "tr", "bdrip", "Hoshi Archive S01")

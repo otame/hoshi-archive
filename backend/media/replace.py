@@ -44,8 +44,8 @@ from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, 
 from .ledger import tier_rank
 from .publish import (
     _path_key,
-    _subtitle_owned_db,
     library_root,
+    owns_file,
     same_content,
     staging_directory,
 )
@@ -193,7 +193,7 @@ def _sidecars(db, video, recorded=(), listings=None):
         for name in _listing(folder, listings):
             if is_sidecar_name(video.stem, name):
                 found.add(folder / name)
-    return sorted(p for p in found if p != video and _subtitle_owned_db(db, p))
+    return sorted(p for p in found if p != video and owns_file(db, p))
 
 
 def plan_episode(data_dir, collection, key, new_source, new_dest, siblings, listings=None):
@@ -221,7 +221,7 @@ def plan_episode(data_dir, collection, key, new_source, new_dest, siblings, list
                 continue
             if not dest.is_file() or dest.is_symlink():
                 continue  # Nothing left to clear; a lost file is simply published again.
-            if not _subtitle_owned_db(db, dest):
+            if not owns_file(db, dest):
                 continue  # Changed by hand or by another tool: leave it alone.
             sharing = sorted(
                 {str(row["target"])}
@@ -709,7 +709,7 @@ def _writer(db, path):
 def _snapshot_file(db, path):
     """Identity of an owned library file, or None when it is missing or not ours."""
     path = Path(path)
-    if not _subtitle_owned_db(db, path):
+    if not owns_file(db, path):
         return None
     writer = _writer(db, path) or {}
     return {
@@ -1060,7 +1060,7 @@ def _release_extras(db, owner, report, transfer, season, listings=None):
                 continue
         elif str(dest) in cleared_dests or not writer:
             continue
-        files = [dest] if _subtitle_owned_db(db, dest) else []
+        files = [dest] if owns_file(db, dest) else []
         if files and dest.suffix.lower() in VIDEO_SUFFIXES:
             files += _sidecars(db, dest, (), listings)
         if files:

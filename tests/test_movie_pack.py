@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from test_bd_replace import _file, _run, lib  # noqa: F401
+from media_fixtures import _file, _run, media_library  # noqa: F401
 
 from backend import film_share, plex_import
 from backend.media import retirement
@@ -48,7 +48,7 @@ PART2 = {
 TARGETS = [{"key": "movie", "title": "movie"}]
 
 
-def pack(lib):  # noqa: F811
+def pack(lib):
     def add(name, size):
         data = name.encode()[:20].ljust(size, b".")
         return _file(lib, ROOT + name + ".mkv", data, "tr", "bdrip", RELEASE)
@@ -60,7 +60,7 @@ def pack(lib):  # noqa: F811
     return assets
 
 
-def bonus_cd(lib):  # noqa: F811
+def bonus_cd(lib):
     asset = _file(lib, ROOT + HEAD + "特典CD (flac).zip", b"", "tr", "bdrip", RELEASE)
     with zipfile.ZipFile(asset["path"], "w") as archive:
         for film in ("【前編】青春狂走曲(初回限定版)", "【後編】なぁ、未来。"):
@@ -70,18 +70,18 @@ def bonus_cd(lib):  # noqa: F811
     return asset
 
 
-def order(lib, work):  # noqa: F811
+def order(lib, work):
     return lib.create(work, "aired", TARGETS, {"preview": False})
 
 
-def link(lib, *cids):  # noqa: F811
+def link(lib, *cids):
     with transfer_db(lib.folder, "demo") as db:
         db.execute("INSERT INTO transfers(id,title,status) VALUES('tr',?,'ready')", (RELEASE,))
         for cid in cids:
             db.execute("INSERT INTO links(collection,transfer_id,role) VALUES(?,'tr','pack')", (cid,))
 
 
-def cycle(lib, c, assets):  # noqa: F811
+def cycle(lib, c, assets):
     """`_run`，但像后台那样带上共用下载的其他片单。"""
     original = lib.collection
     try:
@@ -119,7 +119,7 @@ def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
     assert film_query(FIRST + " (BD HEVC)[B31D6303]") == "ガールズバンドクライ 青春狂走曲"
 
 
-def test_only_this_film_and_its_reels_are_published(lib):  # noqa: F811
+def test_only_this_film_and_its_reels_are_published(lib):
     c = order(lib, PART2)
     plan, result, after, report = _run(lib, c, pack(lib))
     assert result["published"] == ["movie"]
@@ -134,7 +134,7 @@ def test_only_this_film_and_its_reels_are_published(lib):  # noqa: F811
     assert report["complete"] is False
 
 
-def test_small_unnamed_clips_are_reels_but_episodes_are_left_to_the_user(lib):  # noqa: F811
+def test_small_unnamed_clips_are_reels_but_episodes_are_left_to_the_user(lib):
     c = order(lib, PART2)
     film = _file(lib, SECOND + ".mkv", b"f" * 4000, "tr", "bdrip", RELEASE)
     clip = _file(lib, "朗読劇 その夜.mkv", b"clip", "tr", "bdrip", RELEASE)
@@ -156,7 +156,7 @@ def test_a_reel_follows_a_film_only_by_a_whole_word():
     assert shared in kept and theirs not in kept
 
 
-def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):  # noqa: F811
+def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):
     second = order(lib, PART2)
     link(lib, second["id"])
     assets = [*pack(lib), bonus_cd(lib)]
@@ -218,7 +218,7 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch): 
     ]
 
 
-def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):  # noqa: F811
+def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):
     c = order(lib, PART2)
     assets = pack(lib)
     _run(lib, c, assets)
