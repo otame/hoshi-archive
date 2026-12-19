@@ -1,0 +1,732 @@
+import React, { useEffect, useState } from "react";
+import { Notice, Pill } from "../components/ui";
+import { api, apiForm, ApiError, Data, fileForm } from "../api/client";
+import { useAction } from "../api/load";
+import { Icon } from "../components/icons";
+import type {
+  IssueDecision,
+  PackConfirm,
+  PackPreviewJson,
+  SubtitleAutofill,
+  SubtitleInputJson,
+} from "../api/types";
+import { foldedMatches, matchLabels } from "../lib/searchMatch";
+import "./subtitles.css";
+
+type Props = { collection: Data; onChange: () => void };
+const sources = { vcb: "VCB 字幕论坛", nekomoe: "喵萌奶茶屋" } as const;
+const scripts: Record<string, string> = {
+  "zh-Hans": "简体中文",
+  "zh-Hant": "繁体中文",
+  mixed: "简繁中文",
+  zh: "中文",
+  en: "英语",
+  ja: "日语",
+  und: "未标注语言",
+};
+type Source = keyof typeof sources;
+/** 服务器要密码才能打开的字幕包：留着发送它的办法（上传的文件也在里面），
+ *  用户只需输入密码再发一次。 */
+type Locked = { label: string; send: Send; wrong: boolean };
+/** 发出一次预览请求；password 为空时不带密码。 */
+type Send = (password: string) => Promise<Data>;
+
+function PackOption({ pack, disabled, select }: {
+  pack: Data;
+  disabled: boolean;
+  select: (pack: Data) => void;
+}) {
+  const level = pack.match_level;
+  return (
+    <div className="pack-option">
+      <div>
+        <strong>{pack.label}</strong>
+        <small className="pack-meta">
+          {level && (
+            <Pill tone={level === "exact" ? "ok" : level === "conflict" ? "warn" : "muted"}>
+              {matchLabels[level]}
+            </Pill>
+          )}
+          <Pill tone={["zh-Hans", "mixed"].includes(pack.script) ? "ok" : "muted"}>
+            {scripts[pack.script] || "未标注语言"}
+          </Pill>
+          {pack.match_reason}
+        </small>
+        {pack.post && (
+          <small>
+            <a href={pack.post} target="_blank" rel="noreferrer">
+              {pack.title || "来源帖"}
+            </a>
+          </small>
+        )}
+      </div>
+      <button disabled={disabled} onClick={() => select(pack)}>预览匹配</button>
+    </div>
+  );
+}
+
+function Online({
+  base,
+  title,
+  select,
+  disabled,
+}: {
+  base: string;
+  title: string;
+  select: (pack: Data) => void;
+  disabled: boolean;
+}) {
+  const [keyword, setKeyword] = useState("");
+  const [query, setQuery] = useState({ keyword: "", retry: 0, post: "" });
+  const [address, setAddress] = useState("");
+  const [results, setResults] = useState<Partial<Record<Source, Data>>>({});
+  useEffect(() => {
+    const cancel = new AbortController();
+    setResults({});
+    for (const site of Object.keys(sources) as Source[]) {
+      if (query.post && site !== "vcb") continue;
+      const params = new URLSearchParams({
+        source: site,
+        keyword: query.keyword,
+        post: query.post,
+      });
+      api(base + "?" + params, "GET", undefined, cancel.signal)
+        .then((data) => {
+          if (!cancel.signal.aborted)
+            setResults((old) => ({ ...old, [site]: data }));
+        })
+        .catch((err: Error) => {
+          if (!cancel.signal.aborted)
+            setResults((old) => ({
+              ...old,
+              [site]: { items: [], issues: [{ message: err.message }] },
+            }));
+        });
+    }
+    return () => cancel.abort();
+  }, [base, query]);
+  return (
+    <>
+      <form
+        className="pack-search"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setQuery({
+            keyword: keyword.trim(),
+            retry: query.retry + 1,
+            post: "",
+          });
+        }}
+      >
+        <input
+          aria-label="字幕搜索片名"
+          placeholder="作品名或别名"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          maxLength={120}
+        />
+        <button>
+          <Icon name="search" size={15} />
+          搜索字幕包
+        </button>
+      </form>
+      <details className="pack-link">
+        <summary>从 VCB 原帖读取附件</summary>
+        <form
+          className="pack-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setQuery({
+              keyword: "",
+              retry: query.retry + 1,
+              post: address.trim(),
+            });
+          }}
+        >
+          <input
+            aria-label="字幕帖地址"
+            type="url"
+            required
+            placeholder="https://bbs.acgrip.com/…"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+          />
+          <button>读取附件</button>
+        </form>
+      </details>
+      <div aria-live="polite">
+        {(Object.entries(sources) as [Source, string][])
+          .filter(([site]) => !query.post || site === "vcb")
+          .map(([site, label]) => {
+            const data = results[site];
+            const items: Data[] = data?.items || [];
+            // 直接粘贴的帖子始终列出全部附件，仍显示版本提示。
+            const visible = query.post ? items : items.filter(
+              (pack) => !Object.hasOwn(foldedMatches, pack.match_level),
+            );
+            const renderPack = (pack: Data) => (
+              <PackOption key={pack.url} pack={pack} disabled={disabled} select={select} />
+            );
+            return (
+              <section className="pack-source" key={site + query.retry}>
+                <h3>
+                  {label}
+                  {data && (
+                    <Pill>
+                      {items.length === visible.length
+                        ? items.length + " 个字幕包"
+                        : visible.length + " 个匹配 · " + (items.length - visible.length) + " 个已折叠"}
+                    </Pill>
+                  )}
+                </h3>
+                {!data && <p className="muted">正在检索…</p>}
+                {data && !data.items.length && !data.issues?.length && (
+                  <p className="muted">未找到匹配的字幕包</p>
+                )}
+                {!!items.length && !visible.length && (
+                  <p className="muted">暂未找到能确认版本的字幕包，可展开下方结果核对。</p>
+                )}
+                {data?.issues?.map((issue: Data, i: number) => (
+                  <p className="muted" key={i}>
+                    {issue.message}
+                  </p>
+                ))}
+                {site === "vcb" && data && !visible.length && !query.post && (
+                  <p className="muted">
+                    <a
+                      href={"https://www.bing.com/search?" + new URLSearchParams({
+                        q: "site:bbs.acgrip.com ACG字幕分享 " + (query.keyword || title),
+                      })}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      用必应查找论坛原帖
+                    </a>
+                    ，找到后可在上方粘贴原帖地址读取附件。
+                  </p>
+                )}
+                {visible.map(renderPack)}
+                {!query.post && Object.entries(foldedMatches).map(([level, caption]) => {
+                  const folded = items.filter((pack) => pack.match_level === level);
+                  return folded.length > 0 && (
+                    <details className="pack-fold" key={level}>
+                      <summary>{caption}（{folded.length}）</summary>
+                      {folded.map(renderPack)}
+                    </details>
+                  );
+                })}
+              </section>
+            );
+          })}
+      </div>
+    </>
+  );
+}
+
+function withinDuration(item: Data, row: Data) {
+  const duration = Number(row.duration || 0);
+  return !duration || item.end <= duration + Math.max(2, duration * 0.005);
+}
+
+function Review({
+  draft,
+  confirm,
+  busy,
+}: {
+  draft: Data;
+  confirm: (choices: Record<string, string>, overrides: string[]) => void;
+  busy: boolean;
+}) {
+  const [choices, setChoices] = useState<Record<string, string>>(() =>
+    Object.fromEntries(draft.rows.map((row: Data) => [row.key, row.selected])),
+  );
+  const [adjust, setAdjust] = useState<string>("");
+  const assignments = Object.fromEntries(
+    Object.entries(choices).filter(([, v]) => v),
+  );
+  const count = Object.keys(assignments).length;
+  const overrides = Object.keys(assignments).filter((key) => {
+    const item = draft.items.find((i: Data) => i.id === choices[key]);
+    return item?.review_reason || (item?.hint && item.hint !== key);
+  });
+  const readonly = !!draft.confirmed;
+  return (
+    <section className="pack-review" aria-label="整季匹配预览">
+      <header>
+        <div>
+          <h3>{readonly ? "已确认的匹配" : "整季匹配预览"}</h3>
+          <p>{draft.name}</p>
+        </div>
+        <b>
+          {count} / {draft.rows.length} 集
+        </b>
+      </header>
+      {!!draft.issues?.length && (
+        <Notice tone="warn">
+          {draft.issues.map((i: Data) => i.message).join("。")}
+        </Notice>
+      )}
+      <div className="pack-rows">
+        {draft.rows.map((row: Data) => {
+          const chosen = draft.items.find(
+            (i: Data) => i.id === choices[row.key],
+          );
+          return (
+            <div
+              className={
+                "pack-row" +
+                (chosen ? " is-matched" : row.keep ? " is-kept" : "")
+              }
+              key={row.key}
+            >
+              <div className="pack-episode">
+                <b>{row.key === "movie" ? "电影" : row.key}</b>
+                <small>{row.title}</small>
+              </div>
+              <div className="pack-match">
+                {adjust === row.key && !readonly ? (
+                  <>
+                    <select
+                      autoFocus
+                      aria-label={row.key + " 的字幕文件"}
+                      value={choices[row.key] || ""}
+                      onChange={(e) =>
+                        setChoices({ ...choices, [row.key]: e.target.value })
+                      }
+                    >
+                      <option value="">
+                        {row.keep ? "保留已有选择" : "暂不指定"}
+                      </option>
+                      {draft.items.map((i: Data) => (
+                        <option
+                          key={i.id}
+                          value={i.id}
+                          disabled={
+                            !!i.unavailable ||
+                            !withinDuration(i, row) ||
+                            Object.entries(choices).some(
+                              ([k, v]) => k !== row.key && v === i.id,
+                            )
+                          }
+                        >
+                          {i.label}
+                          {i.unavailable
+                            ? " · " + i.unavailable
+                            : !withinDuration(i, row)
+                              ? " · 时间轴超长"
+                              : i.review_reason
+                                ? " · " + i.review_reason
+                                : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {chosen?.preview?.length > 0 && (
+                      <details>
+                        <summary>预览字幕文本</summary>
+                        <p>{chosen.preview.join(" / ")}</p>
+                      </details>
+                    )}
+                  </>
+                ) : (
+                  <span>
+                    {chosen?.label ||
+                      (row.keep ? row.existing || "保留已有选择" : "尚未匹配")}
+                  </span>
+                )}
+                {overrides.includes(row.key) && (
+                  <small>
+                    已手动指定 ·{" "}
+                    {chosen?.review_reason || "文件标注 " + chosen?.hint}
+                  </small>
+                )}
+              </div>
+              {!readonly && (
+                <button
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => setAdjust(adjust === row.key ? "" : row.key)}
+                  aria-label={
+                    (adjust === row.key ? "收起 " : "调整 ") + row.key
+                  }
+                >
+                  {adjust === row.key ? "收起" : "调整"}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {!readonly && (
+        <div className="pack-confirm">
+          <button
+            className="primary"
+            disabled={busy || count === 0}
+            onClick={() => confirm(assignments, overrides)}
+          >
+            确认匹配{count > 0 ? "（" + count + " 集）" : ""}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RemoteEpisodes({
+  collection,
+  base,
+  changed,
+  disabled,
+}: {
+  collection: Data;
+  base: string;
+  changed: () => void;
+  disabled: boolean;
+}) {
+  const action = useAction();
+  const rows = (collection.report?.rows || []).filter((row: Data) =>
+    row.candidates?.some((i: Data) => i.source === "opensubtitles"),
+  );
+  if (!rows.length) return null;
+  return (
+    <details>
+      <summary>OpenSubtitles 已发现的单集字幕</summary>
+      <p className="muted">
+        下载需要 OpenSubtitles 账号，在{" "}
+        <a href="#/settings?section=download&panel=opensubtitles">设置 → 下载与字幕</a> 里填写。
+      </p>
+      {rows.map((row: Data) => (
+        <div key={row.key}>
+          <b>{row.key}</b>
+          {row.candidates
+            .filter((i: Data) => i.source === "opensubtitles")
+            .map((i: Data) => (
+              <div className="pack-option" key={i.id}>
+                <span>{i.label}</span>
+                <button
+                  disabled={
+                    disabled || action.busy || !!i.invalid || i.purpose === "partial"
+                  }
+                  onClick={() =>
+                    action.run(async () => {
+                      await api(
+                        "/issues/" + collection.id + ".manual/resolve",
+                        "POST",
+                        {
+                          action: "subtitle",
+                          key: row.key,
+                          candidate_id: i.id,
+                        } satisfies IssueDecision,
+                      );
+                      changed();
+                    })
+                  }
+                >
+                  采用
+                </button>
+                {collection.report?.issues?.some(
+                  (v: Data) =>
+                    v.key === row.key &&
+                    [
+                      "SUBTITLE_REQUEST_PENDING",
+                      "SUBTITLE_LINK_EXPIRED",
+                    ].includes(v.code),
+                ) && (
+                  <button
+                    disabled={disabled || action.busy}
+                    onClick={() =>
+                      action.run(async () => {
+                        await api(
+                          base.replace(/subtitle-packs$/, "subtitle-inputs"),
+                          "POST",
+                          { renew_candidate_id: i.id } satisfies SubtitleInputJson,
+                        );
+                        changed();
+                      })
+                    }
+                  >
+                    重新获取授权（可能计入额度）
+                  </button>
+                )}
+              </div>
+            ))}
+        </div>
+      ))}
+      <Notice tone="error">{action.message}</Notice>
+    </details>
+  );
+}
+
+/** 后台自动补全整季字幕包的状态：上次查到了什么、为什么没下载。 */
+function AutoFill({
+  base,
+  status,
+  disabled,
+  changed,
+}: {
+  base: string;
+  status?: SubtitleAutofill;
+  disabled: boolean;
+  changed: () => void;
+}) {
+  const action = useAction();
+  if (!status?.text) return null;
+  const canRequest =
+    status.enabled && !["queued", "unsupported"].includes(status.state);
+  return (
+    <div className="muted pack-autofill">
+      <span>自动补全：{status.text}</span>
+      {canRequest && (
+        <button
+          type="button"
+          className="textbtn"
+          disabled={disabled || action.busy}
+          onClick={() =>
+            action.run(async () => {
+              await api(base + "/auto", "POST");
+              changed();
+            })
+          }
+        >
+          立即查找
+        </button>
+      )}
+      <Notice tone="error">{action.message}</Notice>
+    </div>
+  );
+}
+
+export default function Subtitles(props: Props) {
+  return <SeasonPacks {...props} key={props.collection.id} />;
+}
+function SeasonPacks({ collection, onChange }: Props) {
+  const base =
+    "/collections/" + encodeURIComponent(collection.id) + "/subtitle-packs";
+  const [mode, setMode] = useState<"online" | "upload">("online");
+  const [draft, setDraft] = useState<Data | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [showOnline, setShowOnline] = useState(false);
+  const [locked, setLocked] = useState<Locked | null>(null);
+  const [password, setPassword] = useState("");
+  const rows: Data[] = collection.report?.rows || [];
+  const wanting = rows.filter(
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+  );
+  const allLocal = rows.length > 0 && rows.every((r) => r.local_simplified && r.subtitle_satisfied);
+  const action = useAction();
+  useEffect(() => {
+    const cancel = new AbortController();
+    api(base + "/preview", "GET", undefined, cancel.signal)
+      .then((d) => {
+        if (!cancel.signal.aborted) setDraft(d.draft);
+      })
+      .catch((e: Error) => {
+        if (!cancel.signal.aborted) setNotice(e.message);
+      })
+      .finally(() => {
+        if (!cancel.signal.aborted) setLoading(false);
+      });
+    return () => cancel.abort();
+  }, [base]);
+  const disabled =
+    action.busy ||
+    loading ||
+    collection.cancelled ||
+    collection.state !== "active";
+  // 在线字幕包发 JSON，上传的字幕包用 multipart 发原始文件。
+  const read = (label: string, send: Send, typed = "") =>
+    action.run(async () => {
+      setNotice("正在解包并匹配集数…");
+      try {
+        const d = await send(typed);
+        setDraft(d);
+        setGeneration((g) => g + 1);
+        setLocked(null);
+      } catch (e) {
+        if (
+          e instanceof ApiError &&
+          (e.code === "ARCHIVE_PASSWORD" || e.code === "ARCHIVE_PASSWORD_WRONG")
+        ) {
+          // 留住这次的发送办法（上传的文件不用重选），用户只需输入密码。
+          setLocked({ label, send, wrong: e.code === "ARCHIVE_PASSWORD_WRONG" });
+          return;
+        }
+        setLocked(null);
+        throw e;
+      } finally {
+        setPassword("");
+        setNotice("");
+      }
+    });
+  const unlock = locked && (
+    <form
+      className="pack-password"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (password) void read(locked.label, locked.send, password);
+      }}
+    >
+      <p role="alert">
+        {locked.wrong
+          ? "解压密码不正确，请重新输入「" + locked.label + "」的密码"
+          : "「" + locked.label + "」已加密，请输入解压密码"}
+      </p>
+      <div className="pack-search">
+        <input
+          type="password"
+          aria-label="解压密码"
+          autoComplete="off"
+          autoFocus
+          maxLength={127}
+          value={password}
+          disabled={disabled}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <button disabled={disabled || !password}>解压并预览</button>
+        <button
+          type="button"
+          className="quiet"
+          onClick={() => {
+            setLocked(null);
+            setPassword("");
+          }}
+        >
+          取消
+        </button>
+      </div>
+    </form>
+  );
+  return (
+    <section className="panel season-packs" aria-label="字幕补全">
+      <div className="sectionline">
+        <div>
+          <h2>字幕补全</h2>
+          <p className="muted">
+            {wanting.length
+              ? "还缺 " +
+                wanting.length +
+                " 集：" +
+                wanting
+                  .slice(0, 8)
+                  .map((r) => (r.key === "movie" ? "正片" : r.key))
+                  .join("、") +
+                (wanting.length > 8 ? "…" : "")
+              : "选一个字幕包，核对匹配后统一确认。"}
+          </p>
+        </div>
+        <div className="switch" role="group" aria-label="字幕来源">
+          <button
+            aria-pressed={mode === "online"}
+            onClick={() => {
+              setMode("online");
+              setLocked(null);
+            }}
+          >
+            在线搜索
+          </button>
+          <button
+            aria-pressed={mode === "upload"}
+            onClick={() => {
+              setMode("upload");
+              setLocked(null);
+            }}
+          >
+            上传字幕包
+          </button>
+        </div>
+      </div>
+      {wanting.length > 0 && (
+        <AutoFill
+          base={base}
+          status={collection.subtitle_autofill}
+          disabled={disabled}
+          changed={onChange}
+        />
+      )}
+      {mode === "online" && allLocal && !showOnline ? (
+        <div className="actions">
+          <button onClick={() => setShowOnline(true)}>搜索其他版本的字幕</button>
+        </div>
+      ) : mode === "online" ? (
+        <>
+          <Online
+            base={base}
+            title={collection.work.title}
+            disabled={disabled}
+            select={(pack) =>
+              read(pack.label, (password) =>
+                api(base + "/preview", "POST", {
+                  source: pack.source,
+                  post: pack.post,
+                  url: pack.url,
+                  ...(password ? { password } : {}),
+                } satisfies PackPreviewJson),
+              )
+            }
+          />
+          {unlock}
+          <RemoteEpisodes
+            collection={collection}
+            base={base}
+            changed={onChange}
+            disabled={disabled}
+          />
+        </>
+      ) : (
+        <>
+          <label className="pack-upload">
+            <span>选择 ZIP、7z、RAR 字幕包或单份 ASS、SSA、SRT 字幕</span>
+            <input
+              type="file"
+              accept=".zip,.7z,.rar,.srt,.ass,.ssa"
+              disabled={disabled}
+              onChange={(e) => {
+                const f = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (f)
+                  void read(f.name, async (password) => {
+                    if (f.size > 36 * 1024 * 1024) throw new Error("请选择小于 36 MiB 的文件");
+                    const form = fileForm(f);
+                    // 解压密码只随这一次请求发出，服务器不保存。
+                    if (password) form.append("password", password);
+                    return apiForm(base + "/preview", form);
+                  });
+              }}
+            />
+          </label>
+          {unlock}
+        </>
+      )}
+      <Notice tone={action.message ? "error" : "info"}>
+        {action.message || notice}
+      </Notice>
+      {draft && (
+        <Review
+          key={draft.id + "-" + draft.confirmed + "-" + generation}
+          draft={draft}
+          busy={disabled}
+          confirm={(choices, overrides) =>
+            action.run(async () => {
+              const result = await api(base + "/confirm", "POST", {
+                id: draft.id,
+                choices,
+                overrides,
+              } satisfies PackConfirm);
+              setDraft({
+                ...draft,
+                confirmed: true,
+                rows: draft.rows.map((r: Data) => ({
+                  ...r,
+                  selected: choices[r.key] || "",
+                })),
+              });
+              setNotice("已确认 " + result.confirmed + " 集字幕匹配");
+              onChange();
+            })
+          }
+        />
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,391 @@
+import { useEffect, useRef, useState } from "react";
+import { Empty, Notice } from "../components/ui";
+import { api, Data } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import { go } from "../lib/navigation";
+import { safeSessionGet, safeSessionRemove, safeSessionSet } from "../lib/session";
+import { WebMatches, WebSearch, type Assumption, type WebTarget } from "./WebReleases";
+import "./releases.css";
+import { pollTimeout, usePollTick } from "../lib/polling";
+import type {
+  SearchMore,
+  SearchStart,
+  TransferSubmit,
+  WebAccepted,
+  WebDownload,
+  WebPick,
+  WorkSearchDownload,
+} from "../api/types";
+import { cloudLocked, type SearchSource } from "./releaseLabels";
+import { mergeTransfers, occupiedKeys, publishedTransfers } from "./transferModel";
+import { useTransferBatch } from "./useTransferBatch";
+import { SearchForm, SearchSources } from "./SearchForm";
+import { ReleaseList } from "./ReleaseList";
+import { ManualImport } from "./ManualImport";
+import { TransferList } from "./TransferList";
+import { ReleaseDock } from "./ReleaseDock";
+
+export default function Releases({
+  collection,
+  onChange,
+  selection,
+  initialWeb = false,
+  multi = false,
+}: {
+  collection: Data;
+  onChange?: () => void;
+  selection?: Data;
+  initialWeb?: boolean;
+  multi?: boolean;
+}) {
+  const cid = collection.id,
+    prefix = "/collections/" + cid;
+  const targets: WebTarget[] = collection.targets || [];
+  const canWeb = collection.work.kind === "tv" && collection.kind !== "tracking" && !multi &&
+    !!targets[0]?.season && targets.every(t => t.season === targets[0].season);
+  const [targetWeb, setTargetWeb] = useState(initialWeb);
+  const web = canWeb && targetWeb;
+  const [assumption, setAssumption] = useState<Assumption>(
+    collection.decisions?.web_subtitle_assumption || "hardsub_zh_hans",
+  );
+  const [offset, setOffset] = useState(() => targets.length ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0);
+  const [manualKey, setManualKey] = useState("");
+  const restoreSearch = useRef(true);
+  const [draftOccupied, setDraftOccupied] = useState<string[]>([]);
+  const [sources, setSources] = useState<SearchSource[]>(
+    selection ? ["nyaa", "dmhy"] : ["nyaa", "dmhy", "u2"],
+  );
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("bd");
+  const [order, setOrder] = useState("");
+  const [result, setResult] = useState<Data | null>(null);
+  const [chosen, setChosen] = useState<Data | null>(null);
+  const confirmation = useRef<HTMLElement>(null);
+  const chosenButton = useRef<HTMLButtonElement | null>(null);
+  const [origin, setOrigin] = useState("");
+  const webPack = web || (canWeb && chosen?.web_role === "pack" &&
+    chosen.origins.some((o: Data) => o.id === origin && o.source !== "u2"));
+  const [useCloud, setUseCloud] = useState(false);
+  const [manualCloud, setManualCloud] = useState(false);
+  const connected = !!useLoad("/openlist").data?.connected;
+  const [cloudTick, refreshCloud] = useState(0);
+  const showCloud = !selection && (connected || collection.report?.transfers?.some((t: Data) => t.cloud));
+  const cloudPoll = usePollTick(3500, { enabled: !!showCloud, restartOn: cid });
+  const latest = useLoad(showCloud ? prefix + "/transfers" : "", cloudTick + cloudPoll);
+  const [magnet, setMagnet] = useState("");
+  const [torrent, setTorrent] = useState<File | null>(null);
+  const torrentInput = useRef<HTMLInputElement>(null);
+  const [receipt, setReceipt] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const [pollAttempt, setPollAttempt] = useState(0);
+  const pollFailures = useRef(0);
+  const [bind, setBind] = useState<Record<string, string>>({});
+  const [localTransfers, setLocalTransfers] = useState<Data[]>([]);
+  // 刚移除的下载：片单报告要等后台重新整理才不再列出它，先在这里藏起来。
+  const [removed, setRemoved] = useState<string[]>([]);
+  const batchState = useTransferBatch({
+    prefix,
+    onRemoved: ids => setRemoved(old => [...old, ...ids]),
+    onDone: () => {
+      refreshCloud(n => n + 1);
+      onChange?.();
+    },
+  });
+  const action = useAction();
+  const disabled =
+    collection.cancelled ||
+    (collection.state && collection.state !== "active") ||
+    action.busy ||
+    (selection && !selection.keys.length);
+
+  useEffect(() => {
+    if (!chosen) return;
+    confirmation.current?.focus({ preventScroll: true });
+    // The confirmation is docked over the list, so keep the chosen pack clear of it.
+    chosenButton.current
+      ?.closest(".release")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [chosen]);
+
+  // Keep a user's chosen origin and results while the parent polls the collection.
+  useEffect(() => {
+    if (selection) return;
+    setResult(null);
+    setChosen(null);
+    setReceipt("");
+    setQuery("");
+    setLocalTransfers([]);
+    setRemoved([]);
+    setRefreshError("");
+    pollFailures.current = 0;
+    let active = true;
+    api(prefix + "/transfers")
+      .then((x) => active && setLocalTransfers(x.items))
+      .catch((e) => active && setRefreshError(e.message));
+    const previous = safeSessionGet("release-search:" + cid);
+    if (previous)
+      api("/searches/" + previous)
+        .then((r) => active && restoreSearch.current && setResult(r))
+        .catch(() => safeSessionRemove("release-search:" + cid));
+    return () => {
+      active = false;
+    };
+  }, [cid, prefix, selection]);
+
+  useEffect(() => {
+    if (!result || result.status !== "searching") return;
+    let active = true;
+    const delay =
+      pollFailures.current > 0
+        ? Math.min(5000, 1200 * pollFailures.current)
+        : 900;
+    const stop = pollTimeout(
+      () =>
+        api("/searches/" + result.id)
+          .then((r) => {
+            if (active) {
+              pollFailures.current = 0;
+              setResult(r);
+              setRefreshError("");
+            }
+          })
+          .catch((e) => {
+            if (!active) return;
+            pollFailures.current += 1;
+            if (pollFailures.current <= 4) {
+              setRefreshError("查询暂时中断，正在重试…（" + e.message + "）");
+              setPollAttempt((n) => n + 1);
+            } else {
+              setRefreshError(e.message);
+              setResult({ ...result, status: "interrupted" });
+            }
+          }),
+      delay,
+    );
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [result, pollAttempt]);
+
+  function clearSearch() {
+    restoreSearch.current = false;
+    action.clear();
+    setReceipt("");
+    setChosen(null);
+    setResult(null);
+    setRefreshError("");
+    pollFailures.current = 0;
+  }
+
+  async function find(search: SearchStart = { sources, query }) {
+    clearSearch();
+    // 从作品页进来时 selection 是选好的作品和集（同新建片单），再加上搜索条件。
+    const r = await api(
+      selection ? "/work-searches" : prefix + "/searches",
+      "POST",
+      { ...selection, ...search },
+    );
+    if (!selection && search.target !== "web") safeSessionSet("release-search:" + cid, r.id);
+    if (selection && search.target === "web") {
+      setDraftOccupied(r.occupied_keys || []);
+      if (r.subtitle_assumption) setAssumption(r.subtitle_assumption);
+    }
+    setResult(r);
+  }
+
+  async function submitWeb(picks: WebPick[]) {
+    const payload: WebDownload = {
+      picks, episode_offset: offset, subtitle_assumption: assumption,
+      downloader: !picks[0].target_key && connected && useCloud ? "115" : "qb",
+      policy: selection?.policy,
+    };
+    if (!result) throw new Error("请先搜索 WEB 片源");
+    const accepted = await api<WebAccepted>("/searches/" + result.id + "/web-download", "POST", payload);
+    if (selection) {
+      go("/collections/" + accepted.collection_id);
+      return;
+    }
+    setChosen(null);
+    const added = new Set(accepted.transfers.map(t => t.id));
+    setLocalTransfers(old => [...old.filter(t => !added.has(t.id)), ...accepted.transfers]);
+    setReceipt(picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
+    onChange?.();
+  }
+
+  function choose(item: Data, button: HTMLButtonElement) {
+    chosenButton.current = button;
+    setChosen(item);
+    setOrigin(item.origins[0].id);
+    setUseCloud(false);
+    setReceipt("");
+    action.clear();
+  }
+  // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
+  async function submit(payload: TransferSubmit & WorkSearchDownload) {
+    if (webPack && payload.release_id && payload.origin_id)
+      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }]);
+    if (web) {
+      payload = { ...payload, subtitle_assumption: assumption, episode_offset: offset, ...(manualKey ? {
+        role: "episode", target_keys: [manualKey],
+      } : {}) };
+    }
+    // 选「115 云下载（仅公开种子）」本身就是确认公开。
+    if (connected && manualCloud && payload.role !== "episode" && (payload.magnet || payload.torrent_base64))
+      payload = { ...payload, downloader: "115", public_confirmed: true };
+    if (selection && (payload.magnet || payload.torrent_base64)) {
+      const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
+      go("/collections/" + accepted.collection_id);
+      return;
+    }
+    const draft = selection && result;
+    const accepted = await api(draft ? "/work-searches/" + draft.id + "/download" : prefix + "/transfers", "POST", payload);
+    if (draft) {
+      go("/collections/" + accepted.collection_id);
+      return;
+    }
+    setLocalTransfers((old) => [...old.filter((t) => t.id !== accepted.id), accepted]);
+    setReceipt("下载任务已受理 · " + accepted.title);
+    setChosen(null);
+    if (payload.magnet)
+      setMagnet((current) => current.trim() === payload.magnet ? "" : current);
+    if (payload.torrent_base64 && torrentInput.current?.files?.[0] === torrent) {
+      torrentInput.current.value = "";
+      setTorrent(null);
+    }
+    onChange?.();
+  }
+  const transfers = mergeTransfers(
+    localTransfers, collection.report?.transfers || [], latest.data?.items || [], removed,
+  );
+  const occupied = occupiedKeys(collection.report?.rows || [], draftOccupied, transfers.values());
+  // 已经有文件入库的下载不给移除：入库后的源文件由清理流程处理。
+  const published = publishedTransfers(collection.report?.rows || []);
+  const removable = (t: Data) =>
+    !selection &&
+    !["retiring", "retired"].includes(t.status) &&
+    !published.has(t.id) &&
+    !cloudLocked.includes(t.cloud?.phase);
+
+  return (
+    <>
+      <section className="panel releases">
+        <div className="sectionline">
+          <h2>{selection ? "搜索片源" : "搜索发行包"}</h2>
+          {canWeb && (
+            <div className="release-switch" role="group" aria-label="下载目标">
+              {[false, true].map(value => (
+                <button key={String(value)} aria-pressed={web === value} disabled={action.busy}
+                  onClick={() => {
+                    if (value === web) return;
+                    clearSearch();
+                    setTargetWeb(value);
+                    setManualKey("");
+                    setMagnet("");
+                    setTorrent(null);
+                    if (torrentInput.current) torrentInput.current.value = "";
+                    setManualCloud(false);
+                    setFilter("bd");
+                  }}>{value ? "WEB 完结" : "BD 收藏"}</button>
+              ))}
+            </div>
+          )}
+        </div>
+        {web ? (
+          <>
+            <p className="muted">整季包或散装单集直接入剧集库，不添加订阅。开启自动洗版后可原位换成 BD。</p>
+            <WebSearch title={collection.work.title} disabled={!!disabled} reset={clearSearch}
+              find={options => action.run(() => find(options))} />
+          </>
+        ) : (
+          <SearchForm sources={sources} setSources={setSources} query={query} setQuery={setQuery}
+            disabled={!!disabled} submit={() => action.run(find)}
+            discard={() => {
+              setChosen(null);
+              setResult(null);
+            }} />
+        )}
+        <Notice
+          tone={
+            (!chosen && action.message) || refreshError ? "error" : "ok"
+          }
+        >
+          {(!chosen && action.message) || refreshError || receipt}
+        </Notice>
+        {result?.status === "interrupted" && (
+          <div className="actions">
+            <button
+              type="button"
+              onClick={() => {
+                pollFailures.current = 0;
+                setRefreshError("");
+                setResult({ ...result, status: "searching" });
+              }}
+            >
+              重试查询
+            </button>
+          </div>
+        )}
+        {result && (
+          <>
+            <SearchSources result={result} disabled={!!disabled}
+              more={source =>
+                action.run(async () =>
+                  setResult(
+                    await api(
+                      "/searches/" + result.id + "/more",
+                      "POST",
+                      { source } satisfies SearchMore,
+                    ),
+                  ),
+                )
+              } />
+            {web ? (
+              result.items.length > 0 ? (
+                <WebMatches key={result.id} items={result.items} targets={targets} occupied={occupied}
+                  disabled={!!disabled} assumption={assumption} change={setAssumption}
+                  choose={choose} chosen={chosen?.id} clear={() => setChosen(null)}
+                  submit={picks => action.run(() => submitWeb(picks))}
+                  offset={offset} setOffset={setOffset} />
+              ) : result.status === "done" && <Empty>没有可下载的发布，请换个字幕组或搜索词。</Empty>
+            ) : (
+              <ReleaseList result={result} filter={filter} setFilter={setFilter} order={order} setOrder={setOrder}
+                chosen={chosen} setChosen={setChosen} disabled={!!disabled} choose={choose} />
+            )}
+          </>
+        )}
+      </section>
+      {(!selection || collection.work.kind === "tv") && (
+        <ManualImport web={web} draft={!!selection} targets={targets} occupied={occupied}
+          manualKey={manualKey} setManualKey={setManualKey}
+          offset={offset} setOffset={value => { setChosen(null); setOffset(value); }}
+          assumption={assumption} setAssumption={setAssumption}
+          connected={connected} manualCloud={manualCloud} setManualCloud={setManualCloud}
+          magnet={magnet} setMagnet={setMagnet} torrent={torrent} setTorrent={setTorrent} torrentInput={torrentInput}
+          disabled={!!disabled} run={action.run} submit={submit} />
+      )}
+      {(transfers.size > 0 || batchState.batchNote) && (
+        <TransferList tasks={[...transfers.values()]} removable={removable} prefix={prefix}
+          connected={connected} disabled={!!disabled} batchState={batchState} bind={bind} setBind={setBind}
+          run={action.run} refreshCloud={() => refreshCloud(n => n + 1)} onChange={onChange}
+          setReceipt={setReceipt}
+          onRemoved={(t, message) => {
+            setRemoved((ids) => [...ids, t.id]);
+            setReceipt("已移除下载 · " + t.title + "：" + message);
+            onChange?.();
+          }} />
+      )}
+      {chosen && (
+        <ReleaseDock chosen={chosen} origin={origin} setOrigin={setOrigin} useCloud={useCloud} setUseCloud={setUseCloud}
+          connected={connected} webPack={webPack} assumption={assumption} setAssumption={setAssumption}
+          message={action.message} disabled={!!disabled} policy={selection?.policy} dockRef={confirmation}
+          back={() => {
+            setChosen(null);
+            action.clear();
+            chosenButton.current?.focus();
+          }}
+          run={action.run} submit={submit} />
+      )}
+    </>
+  );
+}

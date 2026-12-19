@@ -1,0 +1,249 @@
+import { Pill, Tone } from "../components/ui";
+import { api } from "../api/client";
+import { useAction, useLoad } from "../api/load";
+import { Icon } from "../components/icons";
+import type { CollectionDetail, CollectionSibling, ReportRow, UpgradeToggle } from "../api/types";
+
+const stateNames: Record<string, string> = {
+  missing: "缺片",
+  ready: "待入库",
+  published: "已入库",
+  mapping_conflict: "映射冲突",
+  mapping_required: "待指定集号",
+  subtitle_required: "待补字幕",
+  subtitle_invalid: "字幕有误",
+  target_conflict: "目标冲突",
+  target_outside: "目标路径越界",
+  order_conflict: "集序冲突",
+  probe_unavailable: "缺少探测程序",
+  probe_failed: "文件无法识别",
+  file_unavailable: "文件不可读",
+  audio_file_unavailable: "外挂音频不可读",
+  audio_mux_unavailable: "无法合并音轨",
+  no_space: "空间不足",
+  disc_unsupported: "原盘待处理",
+  external_segments: "分段文件待处理",
+  path_escape: "路径越界",
+  invalid_name: "文件名无效",
+  library_root: "媒体库目录有误",
+};
+
+export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } {
+  if (r.replaced) return { label: "已换成 BD 版", tone: "muted" };
+  if (r.status === "ready" && r.replaces?.length)
+    return { label: "待替换旧版", tone: "info" };
+  if (r.published) return { label: "已入库", tone: "ok" };
+  if (r.status === "missing") return { label: "缺片", tone: "muted" };
+  if (r.status === "ready") return { label: "待入库", tone: "info" };
+  return { label: stateNames[r.status ?? ""] || "待处理", tone: "warn" };
+}
+
+export function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
+  if (r.local_simplified && r.subtitle_satisfied)
+    return { label: "自带简中", tone: "ok" };
+  if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
+    return { label: "内嵌简中", tone: "ok" };
+  if (r.subtitle_assumed === "hardsub_zh_hant" || r.subtitle_assumption === "hardsub_zh_hant")
+    return { label: "内嵌繁中", tone: "ok" };
+  if (r.subtitle_satisfied) return { label: "字幕已满足", tone: "ok" };
+  if (r.waived) return { label: "不再补字幕", tone: "muted" };
+  return { label: "字幕待补", tone: r.downloaded ? "warn" : "muted" };
+}
+
+/** 库里还是追更 WEB 版的一集，BD 走到了哪一步：没下就是「BD 未下载」，下了就接着
+ *  这一行自己的状态（待入库、待替换旧版……）。 */
+export function BdStep({ row }: { row: ReportRow }) {
+  if (!row.downloaded) return <Pill tone="muted">BD 未下载</Pill>;
+  const step = rowState(row);
+  return <Pill tone={step.tone}>BD {step.label}</Pill>;
+}
+
+export function tierBadge(r: ReportRow): string {
+  const tier = String(r.tier || "").toLowerCase();
+  const rev = Number(r.revision || 1);
+  if (tier === "web") return rev > 1 ? `WEB v${rev}` : "WEB";
+  if (tier === "bdrip") return "BDRip";
+  if (tier === "remux") return "Remux";
+  if (tier === "tv") return "TV";
+  return "";
+}
+
+const lifecycleSteps = [
+  { key: "tracking", label: "追更" },
+  { key: "aired", label: "完结" },
+] as const;
+
+function lifecycleStepIndex(lifecycle: string): number {
+  switch (lifecycle) {
+    case "tracking":
+      return 0;
+    case "aired":
+    case "archived":
+      return 1;
+    default:
+      return -1;
+  }
+}
+
+export function LifecycleBar({ lifecycle }: { lifecycle: string }) {
+  const idx = lifecycleStepIndex(lifecycle);
+  if (idx < 0) return null;
+  return (
+    <ol className="lifecycle-bar" aria-label="追更状态">
+      {lifecycleSteps.map((step, i) => (
+        <li
+          key={step.key}
+          className={i < idx ? "is-done" : i === idx ? "is-current" : ""}
+        >
+          <span>{step.label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/* Says what this order is waiting for and goes straight to the place that settles it. */
+export function NextStep({
+  collection: c,
+  rows,
+  open,
+}: {
+  collection: CollectionDetail;
+  rows: ReportRow[];
+  open: (tab: string) => void;
+}) {
+  if (c.cancelled || c.state !== "active") return null;
+  const missing = rows.filter((r) => !r.downloaded);
+  const blocked = rows.filter((r) => r.downloaded && r.issues?.length);
+  const unsubbed = rows.filter(
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+  );
+  const ready = rows.filter((r) => r.status === "ready" && !r.published);
+  const packIssues = (c.report?.transfers || []).filter((t) =>
+    ["pack_review", "pack_incomplete", "conflict", "uncertain", "rejected", "blocked"].includes(
+      t.status,
+    ),
+  );
+  const collectionIssues = (c.report?.issues || []).filter((i) => !i.key);
+  const name = (list: ReportRow[]) =>
+    list
+      .slice(0, 3)
+      .map((r) => (r.key === "movie" ? "正片" : r.key))
+      .join("、") + (list.length > 3 ? " 等 " + list.length + " 集" : "");
+  const step =
+    c.subscription?.last_error
+      ? { text: "追更订阅拉取异常：" + c.subscription.last_error, to: "tracking", label: "查看追更规则" }
+      : missing.length === rows.length && !c.download_progress?.count && c.kind !== "tracking"
+        ? { text: "还没有片源，先搜索并选一个发行包。", to: "releases", label: "去选片源" }
+        : packIssues.length
+          ? { text: "下载任务需要核对文件清单或状态。", to: "releases", label: "查看下载任务" }
+          : blocked.length
+            ? { text: name(blocked) + " 需要处理，展开该集可看原因。", to: "targets", label: "查看逐集状态" }
+            : collectionIssues.length
+              ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
+              : c.policy?.preview && ready.length
+                ? { text: "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
+                : unsubbed.length
+                  ? { text: name(unsubbed) + " 还缺中文对白字幕。", to: "subs", label: "去补字幕" }
+                  : c.failure
+                    ? { text: "后台处理遇到错误，请查看记录或重试。", to: "history", label: "查看记录" }
+                    : null;
+  return step ? (
+    <div className="next-step">
+      <Icon name="alert" size={18} />
+      <span>{step.text}</span>
+      <button onClick={() => open(step.to)}>
+        {step.label}
+        <Icon name="right" size={14} />
+      </button>
+    </div>
+  ) : null;
+}
+
+// 自动洗版在这张片单上的状态：在等什么、正在下什么，或者为什么不洗。
+export function UpgradeStrip({
+  collection: c,
+  changed,
+}: {
+  collection: CollectionDetail;
+  changed: () => void;
+}) {
+  const info = c.upgrade_watch;
+  const action = useAction();
+  if (!info?.enabled) return null;
+  const call = (path: string, method: string, body?: UpgradeToggle) =>
+    action.run(async () => {
+      await api("/collections/" + c.id + path, method, body);
+      changed();
+    });
+  return (
+    <div className="upgrade-strip" role="group" aria-label="自动洗版">
+      <Pill tone={info.attention ? "warn" : info.busy ? "info" : info.rule ? "ok" : "muted"}>
+        自动洗版
+      </Pill>
+      <span className="upgrade-strip-text">{action.message || info.text}</span>
+      {!info.disabled && (info.rule || info.state === "partial") && !info.busy && (
+        <button
+          className="textbtn"
+          disabled={action.busy || info.state === "queued"}
+          onClick={() => call("/upgrade/check", "POST")}
+        >
+          立即检查
+        </button>
+      )}
+      <button
+        className="textbtn"
+        disabled={action.busy}
+        onClick={() => call("/upgrade", "PUT", { disabled: !info.disabled })}
+      >
+        {info.disabled ? "恢复洗版" : "这部不洗"}
+      </button>
+      <a className="textbtn" href="#/settings?section=release&panel=upgrade">
+        洗版规则
+      </a>
+    </div>
+  );
+}
+
+export function replacedText(s: CollectionSibling): string {
+  return `已换成 BD ${s.replaced ?? 0}/${s.episodes} 集`;
+}
+
+export function HistoryList({ entries }: { entries?: CollectionDetail["history"] }) {
+  return (
+    <ol className="history">
+      {entries?.map((v, i) => (
+        <li key={i}>
+          <time dateTime={v.time}>
+            {new Date(v.time).toLocaleString("zh-CN", { hour12: false })}
+          </time>
+          <div>
+            <b>{v.label}</b>
+            {v.message && <p>{v.message}</p>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** BD 片单页「记录」里的追更记录：并进来的追更片单当时的订阅、下载和入库记录，
+ *  打开「记录」时才去读。要看它的逐集状态、追更规则，点开追更片单本身。 */
+export function TrackingRecord({ sibling }: { sibling: CollectionSibling }) {
+  const { data } = useLoad<CollectionDetail>("/collections/" + sibling.id);
+  return (
+    <section className="panel" aria-label="追更记录">
+      <div className="sectionline">
+        <h2>追更记录</h2>
+        <a className="textbtn" href={"#/collections/" + sibling.id + "?record=1"}>
+          打开追更片单 →
+        </a>
+      </div>
+      <p className="muted">
+        这一季先追更收了 {sibling.episodes} 集 WEB 版，收 BD 以后并到这一页，
+        {replacedText(sibling)}。
+      </p>
+      <HistoryList entries={data?.history} />
+    </section>
+  );
+}

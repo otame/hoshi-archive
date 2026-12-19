@@ -1,0 +1,134 @@
+/** 宽松的接口数据类型，只留给还没在 api/types.ts 里写明响应形状的接口。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- 有意宽松，换成 unknown 要先给各调用处补类型。
+export type Data = Record<string, any>;
+
+/** 出错字段的位置：设置接口 422 时后端可以指明是哪个字段（列表里第几行）、在设置页哪个分区。 */
+export interface ApiErrorMeta {
+  field?: string;
+  fields?: string[];
+  index?: number;
+  settings?: { section: string; panel?: string };
+}
+
+export class ApiError extends Error {
+  readonly field?: string;
+  readonly fields?: string[];
+  readonly index?: number;
+  readonly settings?: { section: string; panel?: string };
+  constructor(
+    message: string,
+    readonly code?: string,
+    meta: ApiErrorMeta = {},
+  ) {
+    super(message);
+    this.field = meta.field;
+    this.fields = meta.fields;
+    this.index = meta.index;
+    this.settings = meta.settings;
+  }
+}
+
+/** 从响应体里取出字段位置：先看顶层，再看对象形式的 detail；类型不对的一律不要。 */
+function errorMeta(data: Data): ApiErrorMeta {
+  const detail = data.detail && typeof data.detail === "object" && !Array.isArray(data.detail)
+    ? (data.detail as Data)
+    : {};
+  const pick = (key: string) => (data[key] !== undefined ? data[key] : detail[key]);
+  const meta: ApiErrorMeta = {};
+  const field = pick("field");
+  if (typeof field === "string" && field) meta.field = field;
+  const fields = pick("fields");
+  if (Array.isArray(fields)) {
+    const names = fields.filter((f): f is string => typeof f === "string" && !!f);
+    if (names.length) meta.fields = names;
+  }
+  const index = pick("index");
+  if (Number.isInteger(index) && index >= 0) meta.index = index;
+  const spot = pick("settings");
+  if (spot && typeof spot === "object" && typeof spot.section === "string" && spot.section)
+    meta.settings = {
+      section: spot.section,
+      ...(typeof spot.panel === "string" && spot.panel ? { panel: spot.panel } : {}),
+    };
+  return meta;
+}
+
+function formatApiDetail(detail: unknown): string | undefined {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) =>
+        typeof item === "string"
+          ? item
+          : item && typeof item === "object"
+            ? (item as Data).msg || (item as Data).message
+            : "",
+      )
+      .filter(Boolean);
+    return parts.length ? parts.join("；") : undefined;
+  }
+  if (detail && typeof detail === "object") {
+    const d = detail as Data;
+    return d.message ?? d.code;
+  }
+  return undefined;
+}
+
+export async function api<T = Data>(
+  path: string,
+  method = "GET",
+  payload?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  return send<T>(path, {
+    method,
+    signal,
+    headers: {
+      "X-Hoshi-Client": "browser",
+      ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+}
+/** 上传文件：请求头和出错处理同 api()，请求体是 multipart/form-data。
+ *  不写 Content-Type，由浏览器带上分隔符。 */
+export async function apiForm<T = Data>(
+  path: string,
+  form: FormData,
+  method = "POST",
+  signal?: AbortSignal,
+): Promise<T> {
+  return send<T>(path, {
+    method,
+    signal,
+    headers: { "X-Hoshi-Client": "browser" },
+    body: form,
+  });
+}
+/** 只放一个文件的表单，文件在 file 字段，文件名随文件带上。 */
+export function fileForm(file: File): FormData {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  return form;
+}
+async function send<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetch("/api" + path, init);
+  if (
+    response.status === 401 &&
+    response.headers.get("X-Hoshi-Auth") === "required"
+  ) {
+    window.dispatchEvent(new Event("hoshi:login-required"));
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = data.detail ?? data.message;
+    throw new ApiError(
+      formatApiDetail(detail) ?? "请求失败（" + response.status + "）",
+      (detail && typeof detail === "object" && !Array.isArray(detail)
+        ? detail.code
+        : undefined) ?? data.code,
+      data && typeof data === "object" ? errorMeta(data) : {},
+    );
+  }
+  return data;
+}

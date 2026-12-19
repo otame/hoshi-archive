@@ -1,0 +1,176 @@
+"""请 Plex 扫描刚入库的目录：算出该扫哪个媒体库的哪条路径，合并相近的请求，扫完再读一遍媒体库。"""
+
+import sqlite3
+import threading
+import time
+from collections import defaultdict
+from pathlib import PurePosixPath
+
+import requests
+
+from ..settings_ui import settings_path
+from . import sync
+from .client import PlexError, _section_summary, _sections, _server_id, _session
+from .mounts import library_mounts
+from .paths import _join_native, _plex_native, _relative_parts, canonical_path, path_under_prefix
+from .sync import request_sync
+
+# ---- Asking Plex to look at new files --------------------------------------------
+# Plex notices a new file only when its own folder watcher fires, which often never
+# happens on SMB/NFS shares, or at its next scheduled scan. After publishing, the
+# folders that changed are handed to Plex for a partial scan, and the library is read
+# again a little later so the episode turns "Plex 就绪" without waiting 15 minutes.
+
+_scan_debounce = 5.0
+_scan_followups = (30.0, 150.0)
+# More folders than this in one section and a full section scan is cheaper.
+_scan_max_paths = 8
+_scan_lock = threading.Lock()
+_scan_pending: dict[tuple[str, str], dict] = {}
+
+
+def known_mounts(root, config, activity=None) -> list[tuple[str, str]]:
+    """按上一次同步的 Plex 快照对出的路径对照；还没有快照、读不出来时为空。"""
+    try:
+        status, works = sync.snapshot(root, config, with_works=True, activity=activity)
+    except (sqlite3.Error, OSError, ValueError):
+        return []  # 对照只是帮扫描少扫一点，读不出来照旧扫整个媒体库。
+    return library_mounts(config, works) if status.get("state") == "ready" else []
+
+
+def scan_targets(config, folders, sections, mounts=()) -> list[tuple[str, str | None]]:
+    """Decide which Plex section to scan for each changed folder, and with which path.
+
+    Returns (section key, path) pairs; a path of None scans the whole section. A folder
+    Plex sees under the same path, under 「Plex 侧追番目录」, or under a prefix that
+    ``mounts`` (see ``library_mounts``) pairs with a local folder, is scanned alone.
+    Anything else falls back to scanning every section of the matching kind, because
+    guessing a path could scan the wrong folder.
+    """
+    tracking_local = str(config.get("tracking_root") or config.get("tv_root") or "").strip()
+    tracking_plex = str(config.get("plex_tracking_root") or "").strip()
+    movie_root = str(config.get("movie_root") or "").strip()
+    partial: dict[str, list[str]] = defaultdict(list)
+    full: set[str] = set()
+    for folder in dict.fromkeys(str(f) for f in folders if f):
+        kind = "movie" if movie_root and path_under_prefix(folder, movie_root) else "show"
+        candidates = [folder]
+        if tracking_plex and tracking_local:
+            rel = _relative_parts(folder, tracking_local)
+            if rel is not None:
+                candidates.insert(0, _join_native(tracking_plex, rel))
+        for plex_prefix, local_prefix in mounts:
+            rel = _relative_parts(folder, local_prefix)
+            if rel is not None:
+                candidates.append(_join_native(plex_prefix, rel))
+        best = None
+        for candidate in candidates:
+            for sec in sections:
+                if sec.get("type") != kind:
+                    continue
+                for loc in sec.get("locations") or []:
+                    if path_under_prefix(candidate, loc) and (
+                        best is None or len(canonical_path(loc)) > best[2]
+                    ):
+                        best = (sec["key"], _plex_native(candidate, loc), len(canonical_path(loc)))
+            if best:
+                break
+        if best:
+            if best[1] not in partial[best[0]]:
+                partial[best[0]].append(best[1])
+        else:
+            full.update(sec["key"] for sec in sections if sec.get("type") == kind)
+    targets: list[tuple[str, str | None]] = [(key, None) for key in sorted(full)]
+    for key, paths in partial.items():
+        if key in full:
+            continue
+        if len(paths) > _scan_max_paths:
+            targets.append((key, None))
+        else:
+            targets.extend((key, path) for path in paths)
+    return targets
+
+
+def _refresh_section(session, base, section: str, path: str | None):
+    try:
+        with session.get(
+            f"{base}/library/sections/{section}/refresh",
+            params={"path": path} if path else None,
+            allow_redirects=False,
+            timeout=(5, 20),
+        ) as res:
+            if res.status_code in (401, 403):
+                raise PlexError("Plex 拒绝了扫描请求，访问令牌需要是服务器管理员的令牌")
+            if res.status_code != 200:
+                raise PlexError(f"Plex 扫描请求返回 HTTP {res.status_code}")
+    except (requests.RequestException, OSError):
+        raise PlexError(f"无法连接 Plex，请检查网络、服务器状态及{settings_path('plex_url')}中的地址") from None
+
+
+def scan_folders(config, folders, mounts=()) -> tuple[bool, str]:
+    """Ask Plex to scan the given library folders now. Returns (ok, note)."""
+    base = config["plex_url"].rstrip("/")
+    try:
+        with _session(config) as session:
+            sections = [_section_summary(sec) for sec in _sections(session, base)]
+            targets = scan_targets(config, folders, sections, mounts)
+            if not targets:
+                return False, "Plex 中没有可扫描的电影或剧集库"
+            for section, path in targets:
+                _refresh_section(session, base, section, path)
+    except PlexError as exc:
+        return False, f"未能通知 Plex 扫描新文件：{exc}"
+    names = {sec["key"]: sec["title"] for sec in sections}
+    whole = sorted({names.get(key, key) for key, path in targets if path is None})
+    partial = [path for _, path in targets if path]
+    parts = []
+    if partial:
+        shown = "、".join(PurePosixPath(p.replace("\\", "/")).name for p in partial[:3])
+        parts.append(f"已请 Plex 扫描 {shown}" + (f" 等 {len(partial)} 个目录" if len(partial) > 3 else ""))
+    if whole:
+        parts.append(f"已请 Plex 扫描整个媒体库「{'」「'.join(whole)}」")
+    return True, "；".join(parts)
+
+
+def request_scan(root, config, folders, activity=None):
+    """Queue a partial scan of `folders`; publishes close together share one request."""
+    if not config.get("plex_url") or not config.get("plex_scan", True):
+        return
+    folders = [str(f) for f in folders if f]
+    if not folders:
+        return
+    key = (str(root), _server_id(config))
+    with _scan_lock:
+        entry = _scan_pending.get(key)
+        if entry is not None:
+            entry["folders"].update(folders)
+            entry["config"] = dict(config)
+            entry["activity"] = activity
+            return
+        _scan_pending[key] = {
+            "folders": set(folders),
+            "config": dict(config),
+            "activity": activity,
+        }
+    threading.Thread(
+        target=_scan_worker, args=(root, key), daemon=True, name="plex-scan"
+    ).start()
+
+
+def _scan_worker(root, key):
+    time.sleep(_scan_debounce)
+    with _scan_lock:
+        entry = _scan_pending.pop(key, None)
+    if not entry:
+        return
+    config, activity = entry["config"], entry["activity"]
+    mounts = known_mounts(root, config, activity)
+    ok, note = scan_folders(config, sorted(entry["folders"]), mounts)
+    if activity:
+        activity("plex_scan" if ok else "plex_scan_error", note)
+    if not ok:
+        return
+    for delay in _scan_followups:
+        # Plex scans and matches in the background; read the library once it likely has.
+        time.sleep(delay)
+        request_sync(root, config, activity)

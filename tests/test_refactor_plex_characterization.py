@@ -1,6 +1,6 @@
 """拆分 plex._read_library_full 前的特征测试。
 
-用一个假的 Plex（替换 plex._read）走完整读取：钉住返回值、观看记录、流探测缓存写入的
+用一个假的 Plex（替换 plex.client._read）走完整读取：钉住返回值、观看记录、流探测缓存写入的
 内容与顺序、网络请求顺序（分页与元数据补读交错），以及每次分类时目录角色的判断。
 """
 
@@ -187,7 +187,7 @@ FALLBACK_CACHE = {"/movies/Eta/Eta.mkv|2000": ("web", "mkv_softsub")}
 
 
 class FakePlex:
-    """In-memory stand-in for plex._read that logs every request in order."""
+    """In-memory stand-in for plex.client._read that logs every request in order."""
 
     def __init__(self):
         self.calls = []
@@ -213,16 +213,16 @@ class FakePlex:
 @pytest.fixture
 def fake_plex(monkeypatch):
     fake = FakePlex()
-    monkeypatch.setattr(plex, "_read", fake.read)
-    monkeypatch.setattr(plex, "_batch", 2)
-    monkeypatch.setattr(plex, "_meta_batch", 2)
+    monkeypatch.setattr(plex.client, "_read", fake.read)
+    monkeypatch.setattr(plex.client, "_batch", 2)
+    monkeypatch.setattr(plex.reading, "_meta_batch", 2)
     return fake
 
 
 def install_classify_spy(monkeypatch):
     """Record every classification call: its options and the folder flags of each accessible part."""
     log = []
-    original = plex._classify_item_versions
+    original = plex.tiers._classify_item_versions
 
     def spy(row, **kwargs):
         flags_fn = kwargs.get("part_dir_flags")
@@ -245,7 +245,7 @@ def install_classify_spy(monkeypatch):
         )
         return original(row, **kwargs)
 
-    monkeypatch.setattr(plex, "_classify_item_versions", spy)
+    monkeypatch.setattr(plex.tiers, "_classify_item_versions", spy)
     return log
 
 
@@ -596,7 +596,7 @@ def test_full_read_propagates_plex_errors_from_listing(monkeypatch, fake_plex):
             raise plex.PlexError("Plex 媒体库分页发生变化，请重新同步")
         return fake_plex.read(session, base, path, params)
 
-    monkeypatch.setattr(plex, "_read", broken)
+    monkeypatch.setattr(plex.client, "_read", broken)
     watch = []
     with pytest.raises(plex.PlexError, match="Plex 媒体库分页发生变化，请重新同步"):
         plex._read_library_full(CONFIG, watch=watch)

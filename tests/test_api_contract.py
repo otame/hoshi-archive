@@ -145,7 +145,7 @@ DOCUMENTED = [
     ("get", "/api/discovery/airing", rs.AiringPage, "/api/discovery/airing", []),
     ("get", "/api/spotlight", rs.Spotlight, "/api/spotlight", ["shelves"]),
     ("get", "/api/upgrade", rs.UpgradeOverview, "/api/upgrade", ["items", "groups"]),
-    # 下面两个接口的路由在 backend/plex.py、backend/catalog/scheduler.py，还没挂上
+    # 下面两个接口的路由在 backend/plex/routes.py、backend/catalog/scheduler.py，还没挂上
     # responses=；模型先在这里对照真实响应。
     ("get", "/api/plex/status", rs.PlexStatus, "/api/plex/status", []),
     ("get", "/api/catalog-refresh", rs.CatalogRefreshStatus, "/api/catalog-refresh", []),

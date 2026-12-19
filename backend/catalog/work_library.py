@@ -11,6 +11,7 @@ from pathlib import Path
 from .. import plex as plex_mod
 from ..media.ledger import collection_library_summaries, summarize_tier
 from ..settings import known_media_roots
+from ..storage import json_dict
 from . import fixtures
 from .common import CatalogError, db_at, namespace
 from .discovery import (
@@ -21,7 +22,6 @@ from .discovery import (
     _load_collection_reports,
     _parse_subject_link,
     _reconcile_slot_sources,
-    _safe_json_dict,
     _safe_json_list,
     _slot_in_scope,
     subject,
@@ -177,7 +177,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
                     chunk,
                 ):
                     community[int(row["subject"])] = (
-                        _safe_json_dict(row["payload"]).get("targets") or []
+                        json_dict(row["payload"]).get("targets") or []
                     )
 
     links = [{} for _ in wanted]
@@ -194,7 +194,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
             confirmed = [r for r in rows if r["action"] == "confirm"]
             if confirmed:
                 for r in confirmed:
-                    saved = _safe_json_dict(r["work"])
+                    saved = json_dict(r["work"])
                     r_ids = _identities(
                         str(r["provider"] or ""), r["work_id"], saved.get("external_ids")
                     )
@@ -255,7 +255,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
     matched = defaultdict(list)  # work idx -> [collection meta]
     bound_slots = [defaultdict(set) for _ in wanted]
     for row in _load_collection_headers(root, library):
-        cw = _safe_json_dict(row["work"])
+        cw = json_dict(row["work"])
         ckind = _kind(cw)
         hits = set()
         for ident in _work_identities(cw):

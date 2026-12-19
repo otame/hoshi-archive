@@ -1,0 +1,209 @@
+import { Notice, Pill } from "../components/ui";
+import { api, Data } from "../api/client";
+import { useAction } from "../api/load";
+import { Cloud115Transfer } from "./Cloud115";
+import type { SeasonManifestConfirm, TransferReconcile } from "../api/types";
+import { sourceNames, states, stateTones } from "./releaseLabels";
+import type { TransferBatchState } from "./useTransferBatch";
+
+/** 移除下错的下载：删掉 qB 里的任务和已经下载的文件，片单里不再列出它。 */
+function RemoveTransfer({
+  path,
+  disabled,
+  onRemoved,
+}: {
+  path: string;
+  disabled: boolean;
+  onRemoved: (message: string) => void;
+}) {
+  const action = useAction();
+  return (
+    <details>
+      <summary>移除这个下载</summary>
+      <p className="muted">
+        从 qB 删除这个任务和已经下载的文件，片单里不再列出它。删掉的文件不能恢复；片库里已有的文件不受影响。
+      </p>
+      <Notice tone="error">{action.message}</Notice>
+      <button
+        type="button"
+        className="danger"
+        disabled={disabled || action.busy}
+        onClick={() =>
+          action.run(async () => {
+            const done = await api(path, "DELETE");
+            onRemoved(done.message);
+          })
+        }
+      >
+        删除任务和已下载的文件
+      </button>
+    </details>
+  );
+}
+
+/** 下载器任务：每个下载的进度和待办（核对整季、绑定已有任务、115 操作、移除），以及多选后的批量操作。 */
+export function TransferList({
+  tasks, removable, prefix, connected, disabled, batchState, bind, setBind, run, refreshCloud, onChange,
+  setReceipt, onRemoved,
+}: {
+  tasks: Data[];
+  removable: (task: Data) => boolean;
+  prefix: string;
+  connected: boolean;
+  disabled: boolean;
+  batchState: TransferBatchState;
+  /** 各个下载的「下载器内的 infohash」输入框里填着什么。 */
+  bind: Record<string, string>;
+  setBind: (value: Record<string, string>) => void;
+  run: (fn: () => Promise<void>) => Promise<void>;
+  refreshCloud: () => void;
+  onChange?: () => void;
+  setReceipt: (value: string) => void;
+  onRemoved: (task: Data, message: string) => void;
+}) {
+  const {
+    picking, picked, setPicked, confirmIds, setConfirmIds, batchNote, setBatchNote, batch,
+    selectMode, boostSelected, removeSelected,
+  } = batchState;
+  const selectable = tasks.filter(removable);
+  const selected = selectable.filter(t => picked.has(t.id));
+  const allPicked = !!selectable.length && selected.length === selectable.length;
+  const toBoost = selected.filter(t => t.boostable).map(t => t.id);
+  const busy = !!disabled || batch.busy;
+  return (
+    <section className="panel" aria-label="下载器任务">
+      <div className="sectionline">
+        <h2>下载器任务</h2>
+        {(!!selectable.length || picking) && <button type="button" aria-pressed={picking} disabled={busy}
+          onClick={() => { selectMode(!picking); setBatchNote(""); }}>{picking ? "退出多选" : "多选"}</button>}
+      </div>
+      <Notice tone="info">{batchNote}</Notice>
+      <Notice tone="error">{batch.message}</Notice>
+      {picking && <div className="transfer-selection">
+        {confirmIds.length ? <>
+          <p>确认移除这 {confirmIds.length} 个下载？将删除星轨独占的 qB 任务和已下载的文件，无法恢复。共享任务只从本片单移除，不影响媒体库成品。</p>
+          <div className="actions">
+            <button disabled={batch.busy} onClick={() => setConfirmIds([])}>取消</button>
+            <button className="danger" disabled={busy} onClick={() => batch.run(removeSelected)}>确认移除 {confirmIds.length} 个下载</button>
+          </div>
+        </> : <div className="actions">
+          <span className="selection-count">已选 {selected.length} 个任务</span>
+          <button disabled={busy || !selectable.length} onClick={() => setPicked(
+            allPicked ? new Set() : new Set(selectable.map(t => t.id))
+          )}>{allPicked ? "取消全选" : "全选"}</button>
+          {connected && !!toBoost.length && <button disabled={busy}
+            onClick={() => batch.run(() => boostSelected(toBoost))}>115 加速所选（{toBoost.length} 个）</button>}
+          <button className="danger" disabled={busy || !selected.length}
+            onClick={() => setConfirmIds(selected.map(t => t.id))}>批量移除所选（{selected.length} 个）</button>
+        </div>}
+      </div>}
+      {tasks.map((t) => (
+        <div key={t.id} className="pathrow transfer">
+          <div className="transfer-head">
+            {picking && removable(t) && <input type="checkbox" aria-label={"选择下载 " + t.title}
+              checked={picked.has(t.id)} disabled={busy || !!confirmIds.length}
+              onChange={() => {
+                const next = new Set(picked);
+                if (next.has(t.id)) next.delete(t.id); else next.add(t.id);
+                setPicked(next);
+              }} />}
+            <b>{t.title}</b>
+            <Pill tone={stateTones[t.status] || "info"}>
+              {states[t.status] || t.status}
+            </Pill>
+          </div>
+          {t.cloud?.kind !== "direct" && <div className="transfer-progress">
+            <progress max={1} value={t.progress || 0} />
+            <span>
+              {Math.round((t.progress || 0) * 100)}% ·{" "}
+              {sourceNames[t.source] || t.source}
+            </span>
+          </div>}
+          {(t.cloud?.kind !== "direct" || t.cloud?.message !== t.message) && t.message && <small>{t.message}</small>}
+          <Cloud115Transfer task={t} disabled={busy || picking} connected={connected}
+            onAction={command => run(async () => {
+              await api(prefix + "/transfers/" + t.id + "/openlist", "POST", { action: command });
+              refreshCloud();
+              onChange?.();
+            })} />
+          {t.status === "pack_review" && (
+            <div>
+              <button disabled={disabled} onClick={() => run(async () => {
+                await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true} satisfies SeasonManifestConfirm);
+                setReceipt("已确认整季覆盖，正在复核文件");
+                onChange?.();
+              })}>我已核对下载器文件清单，确认覆盖整季</button>
+            </div>
+          )}
+          {t.status === "pack_incomplete" && (
+            <p className="muted">
+              如果文件其实齐全，只是没有被识别，可在“目标集 → 修正文件与目标集的对应”中逐个指定集号，指定后会自动继续。
+            </p>
+          )}
+          {t.status !== "retired" && t.status !== "retiring" && <small>
+            {t.verified_keys?.length
+              ? "文件清单已核对覆盖 " + t.verified_keys.join("、")
+              : t.status === "ready"
+                ? "文件清单中暂无已核对的目标集"
+                : "等待可核对的文件清单"}
+          </small>}
+          {["conflict", "uncertain", "rejected"].includes(t.status) && (
+            <details>
+              <summary>核对已有下载</summary>
+              <div className="inline">
+                <label>
+                  下载器内的 infohash
+                  <input
+                    value={bind[t.id] || ""}
+                    onChange={(e) =>
+                      setBind({ ...bind, [t.id]: e.target.value })
+                    }
+                  />
+                </label>
+                <button
+                  disabled={disabled || !bind[t.id]?.trim()}
+                  onClick={() =>
+                    run(async () => {
+                      await api(
+                        prefix + "/transfers/" + t.id + "/reconcile",
+                        "POST",
+                        { remote_hash: bind[t.id].trim().toLowerCase() } satisfies TransferReconcile,
+                      );
+                      onChange?.();
+                    })
+                  }
+                >
+                  绑定现有任务
+                </button>
+                {t.status !== "conflict" && (
+                  <button
+                    disabled={disabled}
+                    onClick={() =>
+                      run(async () => {
+                        await api(
+                          prefix + "/transfers/" + t.id + "/reconcile",
+                          "POST",
+                          { confirm_resubmit: true } satisfies TransferReconcile,
+                        );
+                        onChange?.();
+                      })
+                    }
+                  >
+                    已核对无任务，重新提交
+                  </button>
+                )}
+              </div>
+            </details>
+          )}
+          {!picking && removable(t) && (
+            <RemoveTransfer
+              path={prefix + "/transfers/" + t.id}
+              disabled={!!disabled}
+              onRemoved={(message) => onRemoved(t, message)}
+            />
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}

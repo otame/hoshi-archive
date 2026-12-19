@@ -1,0 +1,224 @@
+import React from "react";
+import { Notice, Pill } from "../components/ui";
+import type { useAction } from "../api/load";
+import { Icon } from "../components/icons";
+import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
+
+// 逐集状态里的一集：一行说这一集走到哪一步，点开看文件和字幕。
+export function EpisodeRow({
+  row: r,
+  collection: c,
+  later,
+  webByKey,
+  expand,
+  setExpand: E,
+  disabled,
+  action,
+  issueAction,
+}: {
+  row: ReportRow;
+  collection: CollectionDetail;
+  later: Set<string>;
+  webByKey: Map<string, ReportRow>;
+  /** 展开着的那一集的集号，都收着时是空字符串。 */
+  expand: string;
+  setExpand: (key: string) => void;
+  disabled: boolean;
+  action: ReturnType<typeof useAction>;
+  issueAction: (payload: IssueDecision) => Promise<void>;
+}) {
+  const open = expand === r.key;
+  const web = r.published ? undefined : webByKey.get(r.key);
+  const sub = subtitleState(web || r);
+  const state = later.has(r.key) && !web
+    ? { label: "以后再收", tone: "muted" as const }
+    : rowState(web || r);
+  const seen = (c.readiness?.episodes || []).find(
+    (e) => e.key === r.key,
+  );
+  return (
+    <div className={"ep" + (open ? " is-open" : "")}>
+      <button
+        className="ep-row"
+        aria-expanded={open}
+        title={open ? "收起详情" : "查看详情"}
+        onClick={() => E(open ? "" : r.key)}
+      >
+        <b className="ep-key">{r.key === "movie" ? "电影" : r.key}</b>
+        <span className="ep-title">{r.title}</span>
+        <span className="ep-states">
+          {web ? (
+            <Pill tone="info">追更 {tierBadge(web) || "WEB"}</Pill>
+          ) : (
+            <>
+              {tierBadge(r) && (
+                <Pill tone={r.tier === "bdrip" || r.tier === "remux" ? "ok" : "info"}>
+                  {tierBadge(r)}
+                </Pill>
+              )}
+              <Pill tone={r.downloaded ? "ok" : "muted"}>
+                {r.downloaded ? "已下载" : "未下载"}
+              </Pill>
+            </>
+          )}
+          <Pill tone={sub.tone}>{sub.label}</Pill>
+          <Pill tone={state.tone}>{state.label}</Pill>
+          {web && <BdStep row={r} />}
+          {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}
+          {seen?.watched ? (
+            <Pill tone="muted">已看</Pill>
+          ) : seen && seen.progress > 0 ? (
+            <Pill tone="muted">看到 {Math.round(seen.progress * 100)}%</Pill>
+          ) : null}
+        </span>
+        <Icon name="down" size={16} />
+      </button>
+      {open && (
+        <EpisodeDetail
+          row={r}
+          web={web}
+          disabled={disabled}
+          action={action}
+          issueAction={issueAction}
+        />
+      )}
+    </div>
+  );
+}
+
+// 点开一集看到的：下载文件和它在媒体库里的位置、用的字幕，还缺字幕时能做的几个决定。
+function EpisodeDetail({
+  row: r,
+  web,
+  disabled,
+  action,
+  issueAction,
+}: {
+  row: ReportRow;
+  /** 这一集在库里还是追更的 WEB 版时，那一版的情况。 */
+  web: ReportRow | undefined;
+  disabled: boolean;
+  action: ReturnType<typeof useAction>;
+  issueAction: (payload: IssueDecision) => Promise<void>;
+}) {
+  return (
+    <div className="ep-detail">
+      {r.issues?.map((i, n) => (
+        <Notice key={n} tone="warn">
+          {i.message}
+        </Notice>
+      ))}
+      <dl>
+        {r.source && (
+          <>
+            <dt>下载文件</dt>
+            <dd>
+              <code>{r.source}</code>
+            </dd>
+          </>
+        )}
+        {r.destination && (
+          <>
+            <dt>媒体库</dt>
+            <dd>
+              <code>{r.destination}</code>
+            </dd>
+          </>
+        )}
+        {web?.destination && (
+          <>
+            <dt>追更 WEB 版</dt>
+            <dd>
+              <code>{web.destination}</code>
+            </dd>
+          </>
+        )}
+        {r.external_audio?.map((name: string) => (
+          <React.Fragment key={name}>
+            <dt>外挂音频</dt>
+            <dd>
+              <code>{name}</code>
+            </dd>
+          </React.Fragment>
+        ))}
+        {r.audio_mux && (
+          <>
+            <dt>音轨</dt>
+            <dd>
+              已合入 {r.audio_mux.added} 条音轨，默认播放第 {r.audio_mux.track} 条音轨（{r.audio_mux.channels} 声道）。
+            </dd>
+          </>
+        )}
+        {r.subtitle && (
+          <>
+            <dt>字幕</dt>
+            <dd>
+              {r.subtitle.label ||
+                r.subtitle.name ||
+                r.subtitle.id}
+            </dd>
+          </>
+        )}
+      </dl>
+      {!r.source &&
+        !r.destination &&
+        !r.issues?.length && (
+          <p className="muted">还没有对应这一集的文件。</p>
+        )}
+      {((r.candidates?.length ?? 0) > 0 ||
+        (!r.subtitle_satisfied && r.downloaded)) && (
+        <div className="actions">
+          {r.candidates?.map((s) => (
+            <button
+              key={s.id}
+              disabled={disabled}
+              onClick={() =>
+                action.run(() =>
+                  issueAction({
+                    action: "subtitle",
+                    key: r.key,
+                    candidate_id: s.id,
+                  }),
+                )
+              }
+            >
+              {s.label || s.name || s.id} · 选用
+            </button>
+          ))}
+          {!r.subtitle_satisfied && r.downloaded && (
+            <>
+              <button
+                disabled={disabled}
+                onClick={() =>
+                  action.run(() =>
+                    issueAction({
+                      action: "waive",
+                      key: r.key,
+                    }),
+                  )
+                }
+              >
+                不再为此集补字幕
+              </button>
+              <button
+                disabled={disabled}
+                onClick={() =>
+                  action.run(() =>
+                    issueAction({
+                      action: "hard_sub",
+                      key: r.key,
+                      source_identity: r.source_identity,
+                    }),
+                  )
+                }
+              >
+                确认含目标硬字幕
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

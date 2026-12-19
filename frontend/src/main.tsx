@@ -1,29 +1,35 @@
 // 层叠顺序由 style.css 开头的 @layer 声明决定，不再取决于样式表的引入或加载先后
 // （分包页面的样式晚到也一样）。它仍放在最前：各层的先后按第一次出现算，这条声明要最先出现。
-import "./style.css";
+import "./styles/style.css";
 import React, { Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SearchBar, SearchResults, Subject, Wall, WorkPage } from "./catalog";
-import { DetailPlaceholder } from "./artwork";
-import { SessionGate } from "./Login";
-import { Icon, IconName } from "./icons";
-import { LogoMark } from "./LogoMark";
-import { StarTrails } from "./StarTrails";
-import { Spotlight } from "./Spotlight";
-import { Theme, useTheme } from "./theme";
-import { Back, Frame, mayLeave, Notice, prefetch, useLoad } from "./ui";
+// 这四行的先后决定首页那份样式表里各页样式的先后（同一层内后写的规则胜出），调换前先比对构建出的 CSS。
+import { WorkPage } from "./work/WorkPage";
+import { Subject } from "./work/Subject";
+import { Wall } from "./home/Wall";
+import { SearchBar, SearchResults } from "./home/Search";
+import { DetailPlaceholder } from "./work/artwork";
+import { SessionGate } from "./login/Login";
+import { Icon, IconName } from "./components/icons";
+import { LogoMark } from "./components/LogoMark";
+import { StarTrails } from "./components/StarTrails";
+import { Spotlight } from "./home/Spotlight";
+import { Theme, useTheme } from "./lib/theme";
+import { Back, Frame, Notice } from "./components/ui";
+import { prefetch, useLoad } from "./api/load";
+import { mayLeave } from "./lib/navigation";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
-import { usePollTick } from "./polling";
-import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lazy";
-import "./quiet.css";
+import { usePollTick } from "./lib/polling";
+import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lib/lazy";
+import "./styles/quiet.css";
 // 调色与收尾效果在 starlight 层，按 @layer 声明压过各页样式，与引入先后无关。
-import "./starlight.css";
+import "./styles/starlight.css";
 
 // 首页首屏用不到的页面按页面分包：打开时才下载，首屏之后也会趁空闲提前下好。
-const trackingModule = lazyModule(() => import("./Tracking"));
-const collectionsModule = lazyModule(() => import("./collections"));
-const activityModule = lazyModule(() => import("./Activity"));
-const settingsModule = lazyModule(() => import("./Settings"));
+const trackingModule = lazyModule(() => import("./tracking/Tracking"));
+const collectionsModule = lazyModule(() => import("./collections/collections"));
+const activityModule = lazyModule(() => import("./activity/Activity"));
+const settingsModule = lazyModule(() => import("./settings/Settings"));
 const Tracking = trackingModule.page((m) => m.default);
 const Collections = collectionsModule.page((m) => m.Collections);
 const Collection = collectionsModule.page((m) => m.Collection);

@@ -1,0 +1,100 @@
+import { useState } from "react";
+import type { Data } from "../api/client";
+import type { FeedSpec } from "../api/types";
+import { keywordSources, type FeedType } from "./subscribeModel";
+import { useSubscribeMikan } from "./useSubscribeMikan";
+
+/** 订阅源的草稿：选了哪种来源、各来源填的内容，以及试匹配和保存时要发出去的源。 */
+export function useSubscribeSource({
+  mode,
+  work,
+  initial,
+  setPreview,
+  setStatusMsg,
+}: {
+  mode: "create" | "edit";
+  work: Data;
+  initial?: Data | null;
+  /** 订阅源一改，上一次试匹配的结果就不作数了。 */
+  setPreview: (preview: Data | null) => void;
+  setStatusMsg: (message: string) => void;
+}) {
+  // 已存的源：第一个主订阅源在这里编辑，蜜柑的备用字幕组在字幕组卡片上勾选，其余原样保留。
+  const storedFeeds: Data[] = Array.isArray(initial?.feeds) ? initial.feeds : [];
+  const firstFeed: Data = storedFeeds.find((f) => !f.backup) || storedFeeds[0] || {};
+  const storedBackups = storedFeeds.filter((f) => f.backup && f.type === "mikan");
+  const [feedType, setFeedType] = useState<FeedType>(
+    (firstFeed.type as FeedType) || "mikan",
+  );
+  const [feedUrl, setFeedUrl] = useState<string>(firstFeed.url || "");
+  const [keyword, setKeyword] = useState<string>(
+    firstFeed.keyword || work?.title || "",
+  );
+  const mikan = useSubscribeMikan({
+    work,
+    firstFeed,
+    storedBackups,
+    setFeedUrl,
+    setPreview,
+    setStatusMsg,
+  });
+  const { selectedBangumi, selectedSubgroup, subgroupName, backups } = mikan;
+
+  function buildFeedSpec(): FeedSpec {
+    if (feedType === "mikan") {
+      return {
+        type: "mikan",
+        bangumi_id: selectedBangumi,
+        subgroup_id: selectedSubgroup,
+        subgroup_name: subgroupName,
+        url: feedUrl,
+      };
+    }
+    if (keywordSources[feedType]) {
+      return { type: feedType, keyword: keyword.trim() };
+    }
+    return { type: "custom_rss", url: feedUrl.trim() };
+  }
+
+  const extraFeeds: FeedSpec[] =
+    mode === "edit"
+      ? (storedFeeds.filter(
+          (f) => f !== firstFeed && !storedBackups.includes(f),
+        ) as FeedSpec[])
+      : [];
+  // 备用字幕组跟着蜜柑主订阅源走；换成关键词或自定义 RSS 时不发。
+  const activeBackups = feedType === "mikan" ? backups : [];
+
+  function allFeeds(): FeedSpec[] {
+    return [buildFeedSpec(), ...activeBackups];
+  }
+
+  const hasStoredSecret = Boolean(firstFeed.has_secret);
+  const keepingStoredSecret =
+    mode === "edit" && hasStoredSecret && feedType === (firstFeed.type as FeedType);
+
+  const feedReady =
+    feedType === "mikan"
+      ? Boolean(feedUrl || selectedBangumi || keepingStoredSecret)
+      : feedType === "custom_rss"
+        ? Boolean(feedUrl.trim() || keepingStoredSecret)
+        : Boolean(keyword.trim());
+
+  return {
+    firstFeed,
+    feedType,
+    setFeedType,
+    feedUrl,
+    setFeedUrl,
+    keyword,
+    setKeyword,
+    mikan,
+    extraFeeds,
+    activeBackups,
+    allFeeds,
+    keepingStoredSecret,
+    feedReady,
+  };
+}
+
+export type SubscribeSourceState = ReturnType<typeof useSubscribeSource>;

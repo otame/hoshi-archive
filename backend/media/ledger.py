@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 from ..db import TRANSFER, TRANSFER_DEMO, connect, operations_path
+from ..storage import json_dict
 from .core import token
 from .subtitles import database
 
@@ -317,18 +318,6 @@ def version_summary(data_dir, collection_id):
         }
         for key, item in items.items()
     }
-
-
-def _json_dict(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 def normalize_source_tier(tier) -> str:
@@ -655,7 +644,7 @@ def _source_proof(row) -> tuple[str, dict] | None:
     tid = str(row["id"])[len("source-proof:") :]
     if not tid:
         return None
-    payload = _json_dict(row["result"])
+    payload = json_dict(row["result"])
     return (tid, payload) if payload else None
 
 
@@ -727,7 +716,7 @@ def _parse_reports(cols, evidence: _LedgerEvidence):
     missing_transfer_ids: set[str] = set()
     for col in cols:
         cid = str(col["id"])
-        report = _json_dict(col.get("report"))
+        report = json_dict(col.get("report"))
         tmap = _report_transfers(report)
         reports[cid] = (report, tmap)
         referenced = _referenced_transfer_ids(

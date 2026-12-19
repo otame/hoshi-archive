@@ -20,6 +20,39 @@ def utcnow():
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def dump(value):
+    """写进数据库的 JSON 文本：键排好序、不留空白，同样的值总是同样的文本。"""
+    return json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str
+    )
+
+
+def fingerprint(value):
+    return hashlib.sha256(dump(value).encode()).hexdigest()
+
+
+def json_dict(raw):
+    """数据库里的一格 JSON 读成 dict；空的、坏的、不是对象的都当成空 dict。"""
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def json_optional(raw, default=None):
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
 def owner_scope_label(work, targets):
     """Derive a stable season-level scope label that survives airing episode appends."""
     if work.get("kind") == "movie":
@@ -58,10 +91,7 @@ def compute_owner_key(library_root, work, ordering, targets):
         str(ordering),
         owner_scope_label(work, targets),
     ]
-    encoded = json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return fingerprint(payload)
 
 
 class Storage:

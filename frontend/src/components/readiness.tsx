@@ -1,0 +1,227 @@
+import React from "react";
+import type { Data } from "../api/client";
+import { Icon } from "./icons";
+import "./ready-badge.css";
+
+// 一部作品只有一个问题要回答：在 Plex 里能看了吗？
+// 每一集卡在哪一步由后端算好（backend/readiness.py），这里只负责说清楚。
+export type Stage =
+  | "waiting"
+  | "downloading"
+  | "organizing"
+  | "subtitle"
+  | "plex"
+  | "ready";
+
+// 离「就绪」最近的排在前面。
+const order: Stage[] = ["plex", "subtitle", "organizing", "downloading", "waiting"];
+
+function stageName(stage: Stage, c: Data): string {
+  switch (stage) {
+    case "ready":
+      return "就绪";
+    case "plex":
+      return "等 Plex 扫描";
+    case "subtitle":
+      return "缺字幕";
+    case "organizing":
+      return "整理中";
+    case "downloading":
+      return "下载中";
+    default:
+      if (c.lifecycle === "tracking" && !c.cancelled) {
+        const sub = c.subscription;
+        return sub && (!sub.enabled || sub.status === "paused") ? "已暂停" : "追更中";
+      }
+      return c.download_progress?.count ? "未下载" : "待选片源";
+  }
+}
+
+export function episodeLabel(key: string): string {
+  return key === "movie" ? "电影" : key;
+}
+
+/** 未就绪的集各卡在哪一步，离就绪最近的在前；全部就绪时为空。 */
+export function pendingStages(c: Data): { stage: Stage; text: string }[] {
+  const stages: Record<string, number> = c.readiness?.stages || {};
+  const movie = c.work?.kind === "movie";
+  return order
+    .filter((stage) => stages[stage])
+    .map((stage) => ({
+      stage,
+      text: stageName(stage, c) + (movie ? "" : ` ${stages[stage]} 集`),
+    }));
+}
+
+/** 「等 Plex 扫描 2 集 · 缺字幕 1 集」；全部就绪时为空。 */
+export function stageSummary(c: Data): string {
+  return pendingStages(c)
+    .map((item) => item.text)
+    .join(" · ");
+}
+
+export function scopePending(c: Data): number {
+  return c.state === "active" && !c.cancelled ? c.report?.scope_candidates?.length || 0 : 0;
+}
+
+export function readyCount(c: Data): { label: string; done: number; total: number } {
+  const r = c.readiness || {};
+  const plex = r.plex && r.plex !== "off";
+  return {
+    // 没连 Plex 时，能确认的只到「文件和字幕都已放进媒体库」这一步。
+    label: scopePending(c) ? "可播放集数" : plex ? "Plex 就绪" : "已就绪",
+    done: (plex ? r.ready : r.settled) || 0,
+    total: r.total || 0,
+  };
+}
+
+/**
+ * 片名后面的就绪标记：这部作品每一集都能看了，不用在每张卡片上再写一遍「Plex 就绪」。
+ * 连着 Plex 时是一枚 Plex 配色的圆标（金色底、朝右的深色箭头），意思是在 Plex 里可以播了。
+ * 没连 Plex 时能确认的只到「文件和字幕都已入库」，换成灰色圆标加对勾，不借 Plex 的样子。
+ * label 是鼠标停上去和读屏时说的话；旁边已经写了字、或者外层自己有朗读文字时传 quiet，
+ * 读屏就不再念一遍。
+ */
+export function ReadyBadge({
+  plex = true,
+  label = plex ? "Plex 就绪" : "已就绪",
+  quiet = false,
+}: {
+  plex?: boolean;
+  label?: string;
+  quiet?: boolean;
+}) {
+  const said = quiet
+    ? { "aria-hidden": true as const }
+    : { role: "img", "aria-label": label, title: label };
+  return (
+    <span className={"ready-badge" + (plex ? " is-plex" : "")} {...said}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle className="ready-badge-disc" cx="12" cy="12" r="10" />
+        {plex ? (
+          <path className="ready-badge-arrow" d="M9.2 6.9h3.3l3.6 5.1-3.6 5.1H9.2l3.6-5.1z" />
+        ) : (
+          <path className="ready-badge-check" d="m7.6 12.5 3 3 5.8-6.4" />
+        )}
+      </svg>
+    </span>
+  );
+}
+
+// 进度条上从左到右的顺序，和一集往前走的顺序相反：已经到位的在前。
+const drawn: Stage[] = ["ready", "plex", "subtitle", "organizing", "downloading", "waiting"];
+
+/**
+ * 一条进度加一行说明。颜色只有三种意思：绿＝文件已经到位（实心是 Plex 也看到了，
+ * 浅色是还在等它扫描），琥珀＝等你处理，灰＝还在路上。下面那行是图例，也是待办。
+ * 观看进度来自 Plex，只写字，不往进度条上叠。
+ */
+export function ReadyMeter({ collection: c, link = false }: { collection: Data; link?: boolean }) {
+  const r = c.readiness;
+  if (!r) return null;
+  const { label, done, total } = readyCount(c);
+  const episodes: Data[] = r.episodes || [];
+  const stages: Record<string, number> = r.stages || {};
+  const full = total > 0 && done >= total;
+  const pending = pendingStages(c);
+  const watch = watchText(r, c.work?.kind === "movie");
+  const url: string = link ? r.open_url || "" : "";
+  return (
+    <div
+      className={"meter ready-meter" + (full ? " is-full" : "")}
+      role="group"
+      aria-label={`${label} ${done}/${total}`}
+    >
+      <div className="meter-head">
+        {/* 全部就绪由片名旁的就绪标记来说，这里只是这条进度的名字，不再变绿打勾。 */}
+        <span>{label}</span>
+        <b>
+          {done}
+          <i> / {total}</i>
+        </b>
+      </div>
+      <div className="meter-track" aria-hidden="true">
+        {episodes.length > 0 && episodes.length <= 64
+          ? episodes.map((episode) => (
+              <i
+                key={episode.key}
+                className={"s-" + episode.stage}
+                title={
+                  episodeLabel(episode.key) +
+                  " · " +
+                  stageName(episode.stage, c) +
+                  (episode.watched ? " · 已看" : "")
+                }
+              />
+            ))
+          : // 集数太多画不下一集一格，改成按比例分段。
+            drawn
+              .filter((stage) => stages[stage])
+              .map((stage) => (
+                <i key={stage} className={"s-" + stage} style={{ flexGrow: stages[stage] }} />
+              ))}
+      </div>
+      {(pending.length > 0 || watch || url) && (
+        <div className="ready-foot">
+          {pending.length > 0 && (
+            <ul className="ready-stages">
+              {pending.map((item) => (
+                <li key={item.stage} className={"s-" + item.stage}>
+                  {item.text}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(watch || url) && (
+            <p className={"watch-line" + (r.watch ? " is-" + r.watch.state : "")}>
+              {watch && <span>{watch}</span>}
+              {url && <PlexLink href={url} />}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const nextNames: Record<Stage, string> = {
+  ready: "已就绪",
+  plex: "等 Plex 扫描",
+  subtitle: "缺字幕",
+  organizing: "整理中",
+  downloading: "下载中",
+  waiting: "还没到",
+};
+
+/** 观看进度来自 Plex，这里只显示，不改动。 */
+export function watchText(r: Data | undefined, movie = false): string {
+  const watch = r?.watch;
+  if (!watch) return "";
+  if (watch.state === "watched") return "已看完";
+  if (watch.state === "unwatched") return "还没看";
+  const next = watch.next;
+  const seen = movie ? "看了一部分" : `已看 ${watch.watched} 集`;
+  if (!next) return seen;
+  const key = episodeLabel(next.key);
+  if (next.progress > 0) {
+    const percent = `看到 ${Math.round(next.progress * 100)}%`;
+    // 电影只有一个条目，不用再说是哪一集。
+    if (movie) return percent;
+    return watch.watched ? `${seen} · ${key} ${percent}` : `${key} ${percent}`;
+  }
+  return `${seen} · 下一集 ${key} ${nextNames[next.stage as Stage] || ""}`.trim();
+}
+
+export function PlexLink({ href, className = "" }: { href: string; className?: string }) {
+  return (
+    <a
+      className={("plex-link " + className).trim()}
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+    >
+      在 Plex 中打开
+      <Icon name="external" size={13} />
+    </a>
+  );
+}

@@ -16,6 +16,7 @@ from ..clock import local_today
 from ..db import readonly_library
 from ..orders import aired_keys
 from ..settings import known_media_roots
+from ..storage import json_dict
 from . import archive as bundled
 from . import fixtures, metadata
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
@@ -423,18 +424,6 @@ def _today(library=None) -> date:
     return local_today(getattr(library, "clock", None))
 
 
-def _safe_json_dict(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
-    if not raw:
-        return {}
-    try:
-        value = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    return value if isinstance(value, dict) else {}
-
-
 def _safe_json_list(raw) -> list:
     if isinstance(raw, list):
         return raw
@@ -500,7 +489,7 @@ def _load_collection_reports(root, cids, library=None):
                     f"SELECT id, report FROM collections WHERE id IN ({placeholders})",
                     tuple(chunk),
                 ):
-                    reports[str(row["id"])] = _safe_json_dict(row["report"])
+                    reports[str(row["id"])] = json_dict(row["report"])
             return reports
         except Exception:
             return {}
@@ -515,7 +504,7 @@ def _load_collection_reports(root, cids, library=None):
                     f"SELECT id, report FROM collections WHERE id IN ({placeholders})",
                     chunk,
                 ).fetchall():
-                    reports[str(row["id"])] = _safe_json_dict(row["report"])
+                    reports[str(row["id"])] = json_dict(row["report"])
     except Exception:
         return {}
     return reports
@@ -577,7 +566,7 @@ def _card_episode_scopes(root, config, cards):
                     f"SELECT subject, payload FROM community WHERE subject IN ({params})",
                     ids,
                 ):
-                    community[row["subject"]] = _safe_json_dict(row["payload"]).get(
+                    community[row["subject"]] = json_dict(row["payload"]).get(
                         "targets", []
                     )
 
@@ -921,7 +910,7 @@ def linked_subjects_for_work(
                     sid = int(row["subject"])
                     if sid in candidates:
                         continue
-                    for target in _safe_json_dict(raw_p).get("targets") or ():
+                    for target in json_dict(raw_p).get("targets") or ():
                         if (
                             isinstance(target, dict)
                             and target.get("type") == kind
@@ -1163,7 +1152,7 @@ def _index_collection_headers(headers) -> _CollectionIndex:
     unbound_by_key = {}
     meta_by_cid = {}
     for row in headers:
-        work = _safe_json_dict(row["work"])
+        work = json_dict(row["work"])
         meta = _collection_meta(row, work)
         meta_by_cid[meta["id"]] = meta
         bound_sid = _parse_subject_link(row["link_source"])
