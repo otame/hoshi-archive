@@ -3948,6 +3948,35 @@
             "title": "Id",
             "type": "string"
           },
+          "match_level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "exact",
+                  "possible",
+                  "uncertain",
+                  "conflict"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "BD 搜索的作品匹配程度，与整季覆盖检查相互独立",
+            "title": "Match Level"
+          },
+          "match_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Reason"
+          },
           "origins": {
             "items": {
               "$ref": "#/components/schemas/ReleaseOrigin"

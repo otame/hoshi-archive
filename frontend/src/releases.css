@@ -245,6 +245,29 @@
   flex-wrap: wrap;
   gap: 5px;
 }
+.release-tags .release-match.is-exact {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.release-tags .release-match.is-possible {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.release-tags .release-match.is-conflict,
+.release-match-warning {
+  color: var(--warn);
+}
+.release-match-note {
+  font-size: 13px;
+  margin: 12px 0;
+}
+.release-fold {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.release-fold > summary {
+  font-size: 14px;
+}
 .release-pref {
   display: flex;
   align-items: center;

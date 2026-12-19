@@ -3193,6 +3193,13 @@ export interface components {
             groups: string[];
             /** Id */
             id: string;
+            /**
+             * Match Level
+             * @description BD 搜索的作品匹配程度，与整季覆盖检查相互独立
+             */
+            match_level?: ("exact" | "possible" | "uncertain" | "conflict") | null;
+            /** Match Reason */
+            match_reason?: string | null;
             /** Origins */
             origins: components["schemas"]["ReleaseOrigin"][];
             /**

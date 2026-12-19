@@ -113,7 +113,8 @@ def search(collection, source, query, page):
         digest_id = hashlib.sha1(
             f"{work['title']}:{part}:{recipe}".encode()
         ).hexdigest()
-        title = f"[Orbit] {work['title']} {part} [{span}] [{kind} 1080p HEVC 10bit]"
+        episodes = "" if work["kind"] == "movie" else f" [{span}]"
+        title = f"[Orbit] {work['title']} {part}{episodes} [{kind} 1080p HEVC 10bit]"
         magnet = "magnet:?xt=urn:btih:" + digest_id + "&dn=" + quote(title)
         route = (
             f"/view/{int(digest_id[:7], 16)}"
