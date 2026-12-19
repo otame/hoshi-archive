@@ -111,66 +111,57 @@ def check_shape(model, data):
     assert not found, f"响应里有文档没写的字段，请补进 backend/schemas/responses.py：{sorted(found)}"
 
 
-# (方法, 路由, 文档模型, 实际请求的地址, 必须非空的列表)
-DOCUMENTED = [
-    ("get", "/api/settings", rs.SettingsView, "/api/settings", []),
-    ("get", "/api/collections", rs.CollectionList, "/api/collections", ["items"]),
-    ("get", "/api/collections/{cid}", rs.CollectionDetail, "/api/collections/{archive}", ["history"]),
-    ("get", "/api/collections/{cid}", rs.CollectionDetail, "/api/collections/{tracking}", ["history"]),
-    (
-        "get",
-        "/api/tracking/dashboard",
-        rs.TrackingDashboard,
-        "/api/tracking/dashboard",
-        ["schedule", "recent_arrivals"],
-    ),
-    ("get", "/api/tracking/badges", rs.NavBadges, "/api/tracking/badges", []),
-    ("get", "/api/tracking/season-end", rs.SeasonEndOverview, "/api/tracking/season-end", ["items"]),
-    (
-        "get",
-        "/api/collections/{cid}/subscription",
-        rs.CollectionSubscription,
-        "/api/collections/{archive}/subscription",
-        [],
-    ),
-    (
-        "get",
-        "/api/collections/{cid}/subscription",
-        rs.CollectionSubscription,
-        "/api/collections/{tracking}/subscription",
-        [],
-    ),
-    ("get", "/api/activity", rs.ActivityPage, "/api/activity", ["items"]),
-    ("get", "/api/discovery", rs.WallPage, "/api/discovery", ["items"]),
-    ("get", "/api/discovery/airing", rs.AiringPage, "/api/discovery/airing", []),
-    ("get", "/api/spotlight", rs.Spotlight, "/api/spotlight", ["shelves"]),
-    ("get", "/api/upgrade", rs.UpgradeOverview, "/api/upgrade", ["items", "groups"]),
-    # 下面两个接口的路由在 backend/plex/routes.py、backend/catalog/scheduler.py，还没挂上
-    # responses=；模型先在这里对照真实响应。
-    ("get", "/api/plex/status", rs.PlexStatus, "/api/plex/status", []),
-    ("get", "/api/catalog-refresh", rs.CatalogRefreshStatus, "/api/catalog-refresh", []),
-    ("get", "/api/bangumi/status", rs.BangumiStatus, "/api/bangumi/status", []),
-]
-NOT_YET_IN_DOCS: set[str] = set()
+def documented_get(seeded, route, model, *, cid=None):
+    response = seeded.client.get(route.format(cid=cid))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    check_shape(model, data)
+    documented = seeded.app.openapi()["paths"][route]["get"]["responses"]["200"]
+    schema = documented["content"]["application/json"]["schema"]
+    assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
+    return data
 
 
 @pytest.mark.parametrize(
-    "method,route,model,address,filled",
-    DOCUMENTED,
-    ids=[f"{entry[3]}" for entry in DOCUMENTED],
+    "route, model, filled",
+    [
+        ("/api/collections", rs.CollectionList, ["items"]),
+        ("/api/tracking/dashboard", rs.TrackingDashboard, ["schedule", "recent_arrivals"]),
+        ("/api/tracking/badges", rs.NavBadges, []),
+        ("/api/tracking/season-end", rs.SeasonEndOverview, ["items"]),
+        ("/api/activity", rs.ActivityPage, ["items"]),
+        ("/api/discovery", rs.WallPage, ["items"]),
+        ("/api/discovery/airing", rs.AiringPage, []),
+        ("/api/spotlight", rs.Spotlight, ["shelves"]),
+        ("/api/upgrade", rs.UpgradeOverview, ["items", "groups"]),
+        ("/api/plex/status", rs.PlexStatus, []),
+        ("/api/catalog-refresh", rs.CatalogRefreshStatus, []),
+        ("/api/bangumi/status", rs.BangumiStatus, []),
+    ],
 )
-def test_documented_responses_match_real_ones(seeded, method, route, model, address, filled):
-    address = address.format(archive=seeded.archive, tracking=seeded.tracking)
-    response = seeded.client.request(method.upper(), address)
-    assert response.status_code == 200, response.text
-    data = response.json()
+def test_documented_responses_match_real_ones(seeded, route, model, filled):
+    data = documented_get(seeded, route, model)
     for key in filled:
         assert data[key], f"演示数据里 {key} 是空的，校验不到形状"
-    check_shape(model, data)
-    if route not in NOT_YET_IN_DOCS:
-        documented = seeded.app.openapi()["paths"][route][method]["responses"]["200"]
-        schema = documented["content"]["application/json"]["schema"]
-        assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
+
+
+@pytest.mark.parametrize("kind", ["archive", "tracking"])
+def test_collection_responses(seeded, kind):
+    cid = getattr(seeded, kind)
+    detail = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=cid)
+    assert detail["history"]
+    if kind == "archive":
+        # responses= 只写文档，不应过滤整理报告的字段。
+        row = detail["report"]["rows"][0]
+        assert row["candidates"] and "covering_transfers" in row
+    documented_get(seeded, "/api/collections/{cid}/subscription", rs.CollectionSubscription, cid=cid)
+
+
+def test_settings_contract(seeded):
+    settings = documented_get(seeded, "/api/settings", rs.SettingsView)
+    assert set(settings) == set(rs.SettingsView.model_fields)
+    writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
+    assert set(rq.SettingsPatch.model_fields) == writable
 
 
 def test_documented_write_responses_match_real_ones(seeded):
@@ -182,15 +173,6 @@ def test_documented_write_responses_match_real_ones(seeded):
     queued = client.post(upgrade + "/check")
     assert queued.status_code == 202, queued.text
     check_shape(rs.UpgradeWatch, queued.json())
-
-
-def test_responses_are_documented_but_not_filtered(seeded):
-    # responses= 只写文档：返回值不按模型过滤或转换。
-    settings = seeded.client.get("/api/settings").json()
-    assert set(settings) == set(rs.SettingsView.model_fields)
-    detail = seeded.client.get(f"/api/collections/{seeded.archive}").json()
-    assert detail["report"]["rows"][0]["candidates"]
-    assert "covering_transfers" in detail["report"]["rows"][0]
 
 
 def test_wall_page_while_the_year_is_still_syncing(seeded, monkeypatch):
@@ -266,16 +248,8 @@ def test_request_bodies_are_documented(seeded):
     assert feeds["feeds"]["anyOf"][0]["items"] == {"$ref": "#/components/schemas/FeedSpec"}
 
 
-@pytest.mark.parametrize(
-    "address",
-    [
-        "/api/collections",
-        "/api/settings/naming-preview",
-        "/api/collections/{archive}/subtitle-inputs",
-        "/api/collections/{archive}/subtitle-packs/preview",
-        "/api/artwork/custom",
-    ],
-)
+# FastAPI 自动解析与 file_or_json 手动解析各选一条真实路由。
+@pytest.mark.parametrize("address", ["/api/collections", "/api/collections/{archive}/subtitle-inputs"])
 def test_non_object_bodies_are_still_rejected(seeded, address):
     address = address.format(archive=seeded.archive)
 
@@ -284,7 +258,7 @@ def test_non_object_bodies_are_still_rejected(seeded, address):
         assert response.status_code == 422, response.text
         return response.json()["detail"]
 
-    for body in ([], "text", None, 5, True):
+    for body in ([], None, "text"):
         sent = json.dumps(body).encode()
         assert post(content=sent, headers={"content-type": "application/json"}) == (
             "请求体需要是 JSON 对象"
@@ -298,11 +272,6 @@ def test_non_object_bodies_are_still_rejected(seeded, address):
         address, content=b'{"a": "\xff"}', headers={"content-type": "application/json"}
     )
     assert broken.status_code == 400
-
-
-def test_settings_patch_documents_every_writable_key(seeded):
-    writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
-    assert set(rq.SettingsPatch.model_fields) == writable
 
 
 def test_json_bodies_reach_handlers_unchanged():

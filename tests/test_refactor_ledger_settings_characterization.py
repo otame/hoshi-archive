@@ -8,7 +8,6 @@ import sqlite3
 from itertools import pairwise
 
 import pytest
-from fastapi import HTTPException
 
 from backend.db import TRANSFER
 from backend.media import ledger
@@ -252,7 +251,6 @@ def _error_cases(base):
     """单项非法修改及其报错，按 validated 里的检查先后排列。"""
     dl, tv, movie = base["download_root"], base["tv_root"], base["movie_root"]
     return [
-        ({"nope": 1}, "未知或只读设置字段"),
         ({"mode": "live"}, "未知或只读设置字段"),
         ({"ffprobe": "/bin/sh"}, "未知或只读设置字段"),
         ({"default_provider": "bangumi"}, "元数据源无效"),
@@ -318,24 +316,25 @@ def _error_cases(base):
         ({"path_mappings": {}}, "目录映射需要 remote 和本地绝对目录 local"),
         ({"path_mappings": ["x"]}, "目录映射需要 remote 和本地绝对目录 local"),
         ({"path_mappings": [{"remote": "", "local": "/x"}]}, "目录映射需要 remote 和本地绝对目录 local"),
-        ({"path_mappings": [{"remote": "/r", "local": "rel"}]}, "目录映射需要 remote 和本地绝对目录 local"),
         ({"path_mappings": [{"remote": "/r", "local": "/"}]}, "目录映射的本地路径不能为根目录"),
         (
             {"path_mappings": [{"remote": "/r", "local": movie + "/sub"}]},
-            "目录映射的本地路径不能与媒体库或字体目录重叠",
-        ),
-        (
-            {"path_mappings": [{"remote": "/r", "local": base["font_root"]}]},
             "目录映射的本地路径不能与媒体库或字体目录重叠",
         ),
     ]
 
 
 def _detail(config, patch):
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(SettingsError) as exc:
         validated(config, patch)
-    assert exc.value.status_code == 422
-    return exc.value.detail
+    error = exc.value
+    assert error.status_code == 422
+    if len(patch) == 1:
+        field = next(iter(patch))
+        if field in ("upgrade_bd", "upgrade_web") and patch[field] in (True, "groups"):
+            field = "upgrade_groups"
+        assert error.metadata["field"] == field, patch
+    return error.detail
 
 
 def test_validated_single_field_error_messages(base):

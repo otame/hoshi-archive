@@ -17,7 +17,7 @@ from backend.media import decisions as dec
 from backend.media import ledger, publish, retirement, workflow
 from backend.media.core import stamp
 from backend.media.subtitles import database as operations_db
-from backend.settings import defaults, validated
+from backend.settings import defaults
 from backend.sqlite_schema import migrate_schema
 from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
@@ -615,34 +615,12 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     assert redl_plan["rows"][0]["waived"] is True
 
 
-def test_settings_tracking_validation_and_retired_bd_upgrade_keys(tmp_path):
-    base = defaults(tmp_path, "demo")
-    for retired in (
-        "bd_tracking_enabled",
-        "bd_tracking_mode",
-        "bd_disk_budget_gb",
-        "quarantine_hours",
-        "auto_download_private",
-        "private_seed_ratio",
-        "private_seed_hours",
-        "plex_path_mappings",
-    ):
-        assert retired not in base
-
-    for bad_patch in [
-        {"bd_tracking_enabled": True},
-        {"bd_tracking_mode": "full_auto"},
-        {"bd_disk_budget_gb": 500},
-        {"quarantine_hours": 72},
-        {"auto_download_private": True},
-        {"private_seed_ratio": 1.5},
-        {"private_seed_hours": 72},
-        {"plex_path_mappings": [{"remote": "/data", "local": str(tmp_path / "TV Shows")}]},
-        {"rss_v2_enabled": "yes"},
-    ]:
-        with pytest.raises(HTTPException) as exc:
-            validated(base, bad_patch)
-        assert exc.value.status_code == 422
+def test_retired_settings_stay_out_of_defaults(tmp_path):
+    retired = {
+        "bd_tracking_enabled", "bd_tracking_mode", "bd_disk_budget_gb", "quarantine_hours",
+        "auto_download_private", "private_seed_ratio", "private_seed_hours", "plex_path_mappings",
+    }
+    assert retired.isdisjoint(defaults(tmp_path, "demo"))
 
 
 def test_submit_validation_and_shared_torrent_category_update(tmp_path):

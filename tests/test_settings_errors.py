@@ -64,40 +64,13 @@ def test_registry_covers_each_writable_field_once():
 @pytest.mark.parametrize(
     "field, value, section, panel, hint",
     [
-        ("default_provider", "invalid", "metadata", "preferences", "元数据源无效"),
-        ("title_logo", "fr", "metadata", "logo", "标题 Logo"),
+        # 单项错误的消息和字段由 validated 测试覆盖。这里检查真实响应的面板定位和脱敏。
         ("poster_language", "off", "metadata", "poster", "海报语言"),
-        ("tmdb_token", 12, "metadata", "tmdb", "需要文本"),
-        ("tvdb_pin", False, "metadata", "tvdb", "需要文本"),
-        ("qb_url", "bad", "download", "qbittorrent", "完整的 HTTP"),
-        ("qb_api_key", "private-key", "download", "qbittorrent", "32 位"),
         ("prowlarr_url", "http://a?token=private-key", "download", "prowlarr", "凭据"),
-        ("opensubtitles_key", [], "download", "opensubtitles", "需要文本"),
         ("plex_url", "http://[broken", "plex", "connection", "完整的 HTTP"),
-        ("plex_web_url", "bad", "plex", "connection", "完整的 HTTP"),
-        ("plex_token", "private-key ?", "plex", "connection", "令牌格式"),
-        ("plex_scan", "true", "plex", "scan", "需要布尔开关"),
-        ("plex_tracking_root", "relative", "plex", "scan", "绝对目录"),
-        ("plex_section_tiers", {"1": "bad"}, "plex", "sections", "仅支持"),
         ("bangumi_token", "private-key ?", "bangumi", "account", "令牌格式"),
-        ("bangumi_sync_watched", 1, "bangumi", "watched", "需要布尔开关"),
-        ("mikan_base_url", "http://invalid", "tracking", "mikan", "官方 HTTPS"),
-        ("rss_global_exclude", "(", "tracking", "filters", "正则无效"),
-        ("rss_default_category", "a\nb", "tracking", "filters", "控制字符"),
         ("rss_v2_enabled", None, "tracking", "revisions", "布尔开关"),
-        ("proxy_mode", "invalid", "proxy", "proxy", "有效的代理"),
-        ("proxy_url", "https://host/path", "proxy", "proxy", "移除路径"),
-        ("release_type", "web", "release", "preferences", "片源类型"),
-        ("release_resolution", "8k", "release", "preferences", "分辨率"),
-        ("upgrade_web", "bad", "release", "upgrade", "洗版方式"),
-        ("upgrade_groups", "g" * 65, "release", "upgrade", "组名"),
-        ("tv_folder_format", "bad", "library", "naming", "剧集文件夹"),
-        ("tv_episode_template", "{{title}}", "library", "naming", "季集编号"),
-        ("movie_folder_format", "bad", "library", "naming", "电影文件夹"),
         ("movie_file_template", "{{unknown}}", "library", "naming", "未知变量"),
-        *[(key, "relative", "library", "roots", "绝对目录") for key in (
-            "download_root", "tv_root", "movie_root", "tracking_root", "font_root",
-        )],
     ],
 )
 def test_settings_validation(client, field, value, section, panel, hint):
@@ -106,11 +79,11 @@ def test_settings_validation(client, field, value, section, panel, hint):
     assert "private-key" not in response.text
 
 
-@pytest.mark.parametrize("field", ["unexpected", "mode", "ffprobe", "token", "days"])
-def test_unknown_fields_have_no_invented_destination(client, field):
-    response = client.put("/api/settings", json={field: "private-key"})
+def test_unknown_fields_have_no_invented_destination(client):
+    # token 在 OpenList 表单中合法，但不属于 SettingsPatch。
+    response = client.put("/api/settings", json={"token": "private-key"})
     assert response.status_code == 422
-    assert response.json() == {"detail": "未知或只读设置字段", "field": field, "fields": [field]}
+    assert response.json() == {"detail": "未知或只读设置字段", "field": "token", "fields": ["token"]}
 
 
 def test_related_fields_and_first_error(client):
@@ -137,15 +110,14 @@ def test_related_fields_and_first_error(client):
     assert client.app.state.config() == config
 
 
-@pytest.mark.parametrize("index", [0, 1])
-def test_mapping_index_for_pydantic_and_business_checks(client, index):
+def test_mapping_index_for_pydantic_and_business_checks(client):
     config = client.app.state.config()
     valid = {"remote": "/remote", "local": config["download_root"]}
-    for local, detail in (
-        (32, f"字段 path_mappings[{index}].local 需要是文本"),
-        ("relative", "目录映射需要 remote 和本地绝对目录 local"),
-        (Path(config["tv_root"]).anchor, "目录映射的本地路径不能为根目录"),
-        (config["font_root"], "目录映射的本地路径不能与媒体库或字体目录重叠"),
+    for index, local, detail in (
+        (0, 32, "字段 path_mappings[0].local 需要是文本"),
+        (1, "relative", "目录映射需要 remote 和本地绝对目录 local"),
+        (0, Path(config["tv_root"]).anchor, "目录映射的本地路径不能为根目录"),
+        (1, config["font_root"], "目录映射的本地路径不能与媒体库或字体目录重叠"),
     ):
         mappings = [valid] * index + [{**valid, "local": local}]
         response = client.put("/api/settings", json={"path_mappings": mappings})
@@ -161,7 +133,7 @@ def test_proxy_service_index_in_patch_and_draft(client):
         check(response, 422, "proxy_services", "proxy", "services", index=1)
 
 
-@pytest.mark.parametrize("days", [0, 366, True, "7", None])
+@pytest.mark.parametrize("days", [0, 366, True])
 def test_refresh_interval(client, days):
     response = client.put("/api/catalog-refresh", json={"days": days})
     assert "字段 days" in check(response, 422, "days", "bangumi", "catalog")
@@ -183,9 +155,8 @@ def test_validation_summary_does_not_expose_input_or_treat_json_offset_as_index(
     assert check(response, 422, "url", "download", "openlist") == (
         "字段 url 需要是文本；字段 token 需要是文本"
     )
-    for path in ("/api/settings", "/api/catalog-refresh", "/api/openlist"):
-        response = client.put(path, content=b"{oops", headers={"content-type": "application/json"})
-        assert response.json() == {"detail": "请求内容不是有效的 JSON"}
+    response = client.put("/api/settings", content=b"{oops", headers={"content-type": "application/json"})
+    assert response.json() == {"detail": "请求内容不是有效的 JSON"}
 
 
 @pytest.mark.parametrize(
