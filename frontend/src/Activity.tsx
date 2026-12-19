@@ -1,5 +1,7 @@
 import React, { useState } from "react";
-import { Empty, Frame, Icon, Notice, useLoad } from "./ui";
+import { Empty, Frame, Notice } from "./ui";
+import { useLoad } from "./api/load";
+import { Icon } from "./icons";
 import type { ActivityEvent, ActivityPage } from "./api/types";
 import { IconName } from "./icons";
 import { usePollTick } from "./polling";

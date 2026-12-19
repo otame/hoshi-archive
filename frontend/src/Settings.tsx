@@ -4,7 +4,11 @@ import AccountSettings from "./AccountSettings";
 import { useCatalogRefresh } from "./CatalogRefresh";
 import type { NamingKind } from "./NamingSettings";
 import { pollTimeout } from "./polling";
-import { api, ApiError, Data, Frame, go, guardLeave, Icon, Notice, useLoad } from "./ui";
+import { Frame, Notice } from "./ui";
+import { api, ApiError, Data } from "./api/client";
+import { useLoad } from "./api/load";
+import { go, guardLeave } from "./lib/navigation";
+import { Icon } from "./icons";
 import {
   ActionKey,
   ACTION_DEPENDS,

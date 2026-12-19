@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, Icon } from "./ui";
+import { api } from "./api/client";
+import { Icon } from "./icons";
 import { useLogoTone } from "./logoTone";
 import { warmCollection } from "./artwork";
 import { ReadyBadge, watchText } from "./readiness";

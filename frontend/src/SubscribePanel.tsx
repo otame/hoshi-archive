@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, bytes, Data, Icon, Notice, Pill, Tone, useAction } from "./ui";
+import { Notice, Pill, Tone } from "./ui";
+import { api, Data } from "./api/client";
+import { useAction } from "./api/load";
+import { bytes } from "./lib/format";
+import { Icon } from "./icons";
 import type {
   FeedSpec,
   SubscriptionPreviewRequest,

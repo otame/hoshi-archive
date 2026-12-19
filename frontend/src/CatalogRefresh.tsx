@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CatalogRefreshStatus } from "./api/types";
-import { api } from "./ui";
+import { api } from "./api/client";
 import { invalidateWallPages } from "./Wall";
 import { pollTimeout } from "./polling";
 

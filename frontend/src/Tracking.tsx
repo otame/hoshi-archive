@@ -1,17 +1,9 @@
 import React, { useState } from "react";
-import {
-  api,
-  Cover,
-  Empty,
-  Frame,
-  go,
-  Icon,
-  Notice,
-  Pill,
-  Tone,
-  useAction,
-  useLoad,
-} from "./ui";
+import { Cover, Empty, Frame, Notice, Pill, Tone } from "./ui";
+import { api } from "./api/client";
+import { useAction, useLoad } from "./api/load";
+import { go } from "./lib/navigation";
+import { Icon } from "./icons";
 import { ReadyBadge, readyCount, stageSummary, watchText } from "./readiness";
 import { usePollTick } from "./polling";
 import { PosterFlag, PosterScore, PosterTileBody } from "./poster";

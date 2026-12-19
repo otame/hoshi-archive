@@ -7,7 +7,10 @@ import NamingSettings, { NamingKind } from "./NamingSettings";
 import PlexImport from "./PlexImport";
 import { PlexIndex, PlexSectionRules, PlexWebhook } from "./PlexStatus";
 import { usePollTick } from "./polling";
-import { api, Data, Icon, Notice, Pill, Tone, useAction, useLoad } from "./ui";
+import { Notice, Pill, Tone } from "./ui";
+import { api, Data } from "./api/client";
+import { useAction, useLoad } from "./api/load";
+import { Icon } from "./icons";
 import {
   ActionKey,
   CATALOG_DAYS,

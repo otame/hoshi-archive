@@ -1,5 +1,6 @@
 import React from "react";
-import { Data, Icon } from "./ui";
+import type { Data } from "./api/client";
+import { Icon } from "./icons";
 import "./ready-badge.css";
 
 // 一部作品只有一个问题要回答：在 Plex 里能看了吗？

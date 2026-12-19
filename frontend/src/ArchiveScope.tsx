@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { api, Notice, useAction, useLoad } from "./ui";
+import { Notice } from "./ui";
+import { api } from "./api/client";
+import { useAction, useLoad } from "./api/load";
 import type { ArchiveExpansion, ArchiveOptions, CollectionDetail, ReportRow } from "./api/types";
 
 function label(season: number) {

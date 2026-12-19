@@ -1,7 +1,7 @@
 // 设置页的骨架：4 组 9 个分区、旧链接别名、字段所在的分区与卡片，以及各项操作依赖哪些字段。
 // 后端 422 返回的 settings.section / panel 与这里的键名一一对应，改名要两边一起改。
 import type { IconName } from "./icons";
-import { ApiError } from "./ui";
+import { ApiError } from "./api/client";
 
 export type SectionKey =
   | "metadata"

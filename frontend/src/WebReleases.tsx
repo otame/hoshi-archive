@@ -1,6 +1,10 @@
 import { useState } from "react";
 import type { PackPart, ReleaseItem, SearchStart, WebDownload, WebPick } from "./api/types";
-import { api, bytes, Empty, Icon, Notice, useAction } from "./ui";
+import { Empty, Notice } from "./ui";
+import { api } from "./api/client";
+import { useAction } from "./api/load";
+import { bytes } from "./lib/format";
+import { Icon } from "./icons";
 import "./tracking-panel.css";
 
 export type Assumption = NonNullable<WebDownload["subtitle_assumption"]>;

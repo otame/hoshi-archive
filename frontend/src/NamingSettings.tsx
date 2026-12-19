@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api } from "./ui";
+import { api } from "./api/client";
 import type { NamingPreviewRequest } from "./api/types";
 
 const TV_FOLDER_FORMATS = [

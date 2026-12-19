@@ -1,15 +1,8 @@
 import React, { useEffect, useState } from "react";
-import {
-  api,
-  apiForm,
-  ApiError,
-  Data,
-  fileForm,
-  Icon,
-  Notice,
-  Pill,
-  useAction,
-} from "./ui";
+import { Notice, Pill } from "./ui";
+import { api, apiForm, ApiError, Data, fileForm } from "./api/client";
+import { useAction } from "./api/load";
+import { Icon } from "./icons";
 import type {
   IssueDecision,
   PackConfirm,

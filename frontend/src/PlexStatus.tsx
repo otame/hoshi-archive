@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { api, Notice, useAction, useLoad } from "./ui";
+import { Notice } from "./ui";
+import { api } from "./api/client";
+import { useAction, useLoad } from "./api/load";
 import { usePollTick } from "./polling";
 import type { PlexStatus as PlexState } from "./api/types";
 

@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, apiForm, Back, fileForm, Icon, keptGet, Notice } from "./ui";
+import { Back, Notice } from "./ui";
+import { api, apiForm, fileForm } from "./api/client";
+import { keptGet } from "./api/load";
+import { Icon } from "./icons";
 import type { IconName } from "./icons";
 import type { ArtworkChoice, StoredArtwork } from "./api/types";
 import { logoTone, useLogoTone } from "./logoTone";

@@ -1,23 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  api,
-  BANGUMI_LABELS,
-  Cover,
-  Empty,
-  go,
-  Icon,
-  Notice,
-  params,
-  quarterMonths,
-  quarterNow,
-  quarters,
-  safeSessionGet,
-  safeSessionRemove,
-  safeSessionSet,
-  sourceRibbon,
-  SourceTier,
-  yearNow,
-} from "./ui";
+import { Cover, Empty, Notice } from "./ui";
+import { api } from "./api/client";
+import { BANGUMI_LABELS } from "./lib/bangumi";
+import { quarterMonths, quarterNow, quarters, yearNow } from "./lib/calendar";
+import { go, params } from "./lib/navigation";
+import { safeSessionGet, safeSessionRemove, safeSessionSet } from "./lib/session";
+import { sourceRibbon, SourceTier } from "./lib/source";
+import { Icon } from "./icons";
 import type { WallCard, WallPage } from "./api/types";
 import "./poster.css";
 import "./wall.css";

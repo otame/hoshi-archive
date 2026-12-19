@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { api } from "./ui";
+import { api } from "./api/client";
 
 export default function AccountSettings({ enabled }: { enabled: boolean }) {
   const [busy, setBusy] = useState(false);

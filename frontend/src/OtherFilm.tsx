@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { api, Data, Notice, useAction, useLoad } from "./ui";
+import { Notice } from "./ui";
+import { api, Data } from "./api/client";
+import { useAction, useLoad } from "./api/load";
 import type {
   CollectionDetail,
   FilmShare,

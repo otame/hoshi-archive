@@ -1,15 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Cover,
-  Data,
-  Empty,
-  go,
-  Icon,
-  Notice,
-  params,
-  sourceRibbon,
-  useLoad,
-} from "./ui";
+import { Cover, Empty, Notice } from "./ui";
+import type { Data } from "./api/client";
+import { useLoad } from "./api/load";
+import { go, params } from "./lib/navigation";
+import { sourceRibbon } from "./lib/source";
+import { Icon } from "./icons";
 // 封面上的入库胶囊和首页、片库的片源胶囊同一种配色。
 import "./poster.css";
 
