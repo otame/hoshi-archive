@@ -820,15 +820,24 @@ def begin_episode(
             ignore.write_text("*\n", encoding="utf-8")
         jobdir = staging / f"replace-{job['id']}"
         job["plan"]["jobdir"] = str(jobdir)
-        for n, snap in enumerate(blocking):
-            snap["moved"] = str(jobdir / f"{n}-{Path(snap['path']).name}")
+        # Two collections can have registered one file (a deleted one and its successor):
+        # it is listed twice but moved once.
+        moved = {}
+        for snap in blocking:
+            name = f"{len(moved)}-{Path(snap['path']).name}"
+            snap["moved"] = moved.setdefault(_path_key(Path(snap["path"])), str(jobdir / name))
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
         _store(db, job, "moving" if blocking else "staged", now)
     if blocking:
-        Path(job["plan"]["jobdir"]).mkdir(parents=True, exist_ok=True)
-        for snap in blocking:
-            os.replace(snap["path"], snap["moved"])
+        try:
+            Path(job["plan"]["jobdir"]).mkdir(parents=True, exist_ok=True)
+            for path, aside in {s["moved"]: (s["path"], s["moved"]) for s in blocking}.values():
+                os.replace(path, aside)
+        except OSError:
+            # Put back what was moved now: until then the episode is not in the library.
+            finish_job(data_dir, job["id"], now)
+            raise
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
             _store(db, job, "staged", now)

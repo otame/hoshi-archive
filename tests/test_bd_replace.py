@@ -788,6 +788,66 @@ def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     assert "outside_extras" not in after and report["complete"] is True
 
 
+@pytest.mark.parametrize("kind", ["movie", "tv"])
+def test_a_file_registered_by_a_deleted_collection_as_well_is_replaced_once(lib, kind):
+    """片单删掉重建后又从 Plex 登记了同一个文件：两条记录，文件只有一个。"""
+    from backend.media.adoption import adopt
+
+    work = KOMADA if kind == "movie" else WORK
+    targets = [{"key": "movie", "title": "movie"}] if kind == "movie" else _targets("S01E01")
+    key = targets[0]["key"]
+    first = lib.create(work, "aired", targets, {"preview": False, "again": False})
+    cfg = lib._config_for(first)
+    folder = Path(cfg["movie_root"]) / "旧文件夹" if kind == "movie" else Path(cfg["tv_root"]) / "Old" / "S01"
+    old = _outside(folder / ("Film [WEB-DL].mkv" if kind == "movie" else "Show - S01E01 [WEB-DL].mkv"))
+    entry = {"key": key, "path": old, "tier": "web", "release_group": ""}
+    adopt(lib.folder, cfg, first, [entry])
+    with lib.store.tx() as run:
+        run("UPDATE collections SET state='deleted' WHERE id=?", (first["id"],))
+    second = lib.create(work, "aired", targets, {"preview": False})
+    adopt(lib.folder, cfg, second, [entry])
+    name = "Komada Jouryuujo e Youkoso [BDRip].mkv" if kind == "movie" else "Hoshi Archive - S01E01 [BDRip].mkv"
+    bd = [_file(lib, name, b"bd", "tr_bd", "bdrip", name)]
+    _, result, after, _ = _run(lib, second, bd)
+    assert not result["issues"], result["issues"]
+    assert result["published"] == [key] and after["rows"][0]["status"] == "published"
+    assert old.read_bytes() == b"bd" and _videos(folder) == [old.name]
+    assert not list(Path(lib._config_for(second)["movie_root" if kind == "movie" else "tv_root"]).glob(".anime-bd-staging/replace-*"))
+
+
+def test_old_files_go_back_at_once_when_moving_them_aside_fails(lib, monkeypatch):
+    from backend.media import replace
+    from backend.media.adoption import adopt
+
+    c = lib.create(LOVELIVE, "aired", [{"key": "movie", "title": "movie"}], {"preview": False})
+    cfg = lib._config_for(c)
+    old = _outside(Path(cfg["movie_root"]) / "旧文件夹" / "Film [WEB-DL].mkv")
+    old_sub = _outside(old.with_name("Film [WEB-DL].zh.ass"))
+    adopt(lib.folder, cfg, c, [{"key": "movie", "path": old, "tier": "web", "release_group": ""}])
+    release = "[Group] Love Live! Nijigasaki High School Idol Club Final Chapter Part 2 (2025) [BDRip]"
+    bd = [
+        _file(lib, release + ".mkv", b"bd", "tr_bd", "bdrip", release),
+        _file(lib, release + ".chs.ass", ASS, "tr_bd", "bdrip", release),
+    ]
+    real, moves = replace.os.replace, []
+
+    def stumble(src, dst):
+        if "replace-" in str(dst):
+            moves.append(src)
+            if len(moves) == 2:
+                raise OSError(5, "I/O error")
+        return real(src, dst)
+
+    monkeypatch.setattr(replace.os, "replace", stumble)
+    _, result, _, _ = _run(lib, c, bd)
+    assert len(moves) == 2 and [i["code"] for i in result["issues"]] == ["WRITE_FAILED"]
+    assert old.read_bytes() == b"old" and old_sub.read_bytes() == b"old"
+    # 放回去的旧文件仍算登记过的，下一轮照常替换。
+    _, result, _, report = _run(lib, c, bd)
+    assert not result["issues"] and report["complete"] is True
+    assert old.read_bytes() == b"bd" and old_sub.read_text(encoding="utf-8") == ASS
+
+
 def test_an_old_movie_is_found_through_plex_in_another_folder(lib, monkeypatch):
     c, bd, folder = _komada(lib)
     root = folder.parent
