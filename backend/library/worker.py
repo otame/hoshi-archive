@@ -218,7 +218,6 @@ class Worker:
 
     def _refresh(self, cid, token):
         from ..media import MediaError, search_online
-        from ..media.layout_migration import migrate_layout
         from ..media.library_roots import ensure_root
 
         with self.work:
@@ -231,71 +230,23 @@ class Worker:
                 if c["cancelled"] or c["state"] != "active":
                     return
             try:
-                if self._resume_relocation(c):
-                    # Finished an interrupted move to another library folder (see relocate).
-                    c = self.collection(cid)
-                preview_only = bool(c["policy"].get("preview"))
-                config = self._config_for(c)
-                # Check the volume first: on an unmounted library every published file
-                # looks missing, and the last verified report must not be overwritten.
-                ensure_root(
-                    self.folder,
-                    c["library_root"],
-                    demo=config["mode"] == "demo",
-                    register=False,
-                )
-                self._follow_film(c, config)
-                if not preview_only:
-                    self._reunite_film(c, config)
-                    self._rename_film(c, config)
-                layout = migrate_layout(self.folder, config, c, apply=not preview_only)
-                if layout.get("resumed_previous") and not preview_only:
-                    # Finish an interrupted earlier upgrade before planning the season extras.
-                    layout = migrate_layout(self.folder, config, c, apply=True)
-                if layout["count"] and preview_only:
-                    raise MediaError(
-                        "LAYOUT_PREVIEW",
-                        f"有 {layout['count']} 个已入库文件可更新命名，请在入库预览中确认。",
-                    )
+                c = self._settle_library(c)
             except MediaError as exc:
                 # Keep the last verified rows visible and withhold new writes until the
                 # existing files can be reconciled without a collision.
-                issue = exc.issue(
-                    stage="storage" if exc.code == "LIBRARY_UNMOUNTED" else "layout"
+                self._withhold(
+                    cid,
+                    token,
+                    previous_report,
+                    exc,
+                    stage="storage" if exc.code == "LIBRARY_UNMOUNTED" else "layout",
+                    replaces={"layout", "storage"},
+                    announce=True,
                 )
-                issue["id"] = cid + "." + fingerprint(issue)[:16]
-                other = [
-                    i
-                    for i in previous_report.get("issues", [])
-                    if i.get("stage") not in {"layout", "storage"}
-                ]
-                report = {
-                    **previous_report,
-                    "complete": False,
-                    "issues": [*other, issue],
-                }
-                with self.store.tx() as run:
-                    updated = run(
-                        "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                        (dump(report), self.utcnow(), self.now() + 60, cid, token),
-                    )
-                    if updated.rowcount and issue not in previous_report.get(
-                        "issues", []
-                    ):
-                        self.log(run, cid, "issue", exc.message, now=self.utcnow())
                 return
             config, batch, plan, issues = self.compute(c)
             report, done = self._publish_ready(c, config, batch, plan, issues)
-            is_tracking = c.get("kind") == "tracking"
-            needs_search = any(
-                r.get("source")
-                and not (is_tracking and r.get("tier") == "web")
-                and not (r["subtitle_satisfied"] or r["waived"])
-                for r in report["rows"]
-            )
-            needs_search = needs_search and (
-                config["mode"] == "demo" or bool(config.get("opensubtitles_key"))
-            )
+            needs_search = self._wants_subtitle_search(c, config, report)
             if needs_search and dump(report) != dump(previous_report):
                 # Publish playable episodes and expose progress before contacting subtitle providers.
                 with self.store.tx() as run:
@@ -328,23 +279,9 @@ class Worker:
                         register=False,
                     )
                 except MediaError as exc:
-                    issue = exc.issue(stage="storage")
-                    issue["id"] = cid + "." + fingerprint(issue)[:16]
-                    other = [
-                        i
-                        for i in previous_report.get("issues", [])
-                        if i.get("stage") != "storage"
-                    ]
-                    preserved = {
-                        **previous_report,
-                        "complete": False,
-                        "issues": [*other, issue],
-                    }
-                    with self.store.tx() as run:
-                        run(
-                            "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                            (dump(preserved), self.utcnow(), self.now() + 60, cid, token),
-                        )
+                    self._withhold(
+                        cid, token, previous_report, exc, stage="storage", replaces={"storage"}
+                    )
                     return
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
@@ -359,22 +296,7 @@ class Worker:
                 # it every 5 seconds until the season ended.
                 next_run = UNTIL_WOKEN
             else:
-                if done and (report.get("source_cleanup") or {}).get("status") in {
-                    "completed",
-                    "legacy",
-                }:
-                    delay = 1800  # Only watches for library files that disappear later.
-                elif done and not batch.get("transfers"):
-                    # Complete with nothing downloading, as adopted Plex seasons are from
-                    # the start. A library of several thousand such episodes re-probed
-                    # every five minutes would never let the disks rest.
-                    delay = SETTLED_REFRESH
-                elif done or not batch.get("transfers"):
-                    delay = 300
-                elif report["progress"]["downloaded"] == report["progress"]["total"]:
-                    delay = 60
-                else:
-                    delay = 5 if config["mode"] == "live" else 2
+                delay = self._refresh_delay(config, batch, report, done)
             next_lifecycle = c.get("lifecycle", "collecting")
             if c.get("kind", "archive") == "archive" and next_lifecycle in {
                 "collecting",
@@ -393,31 +315,126 @@ class Worker:
                 next_run = self.now() + self._pace(cid, delay, quiet, moving)
             else:
                 self._quiet.pop(cid, None)
-            with self.store.tx() as run:
-                if quiet:
-                    # Nothing to show: leave the report, and the time it last changed, alone.
-                    run(
-                        """UPDATE collections SET failure=NULL,
+            self._save_refresh(
+                cid, token, report, previous_report, next_lifecycle, next_run, quiet
+            )
+
+    def _settle_library(self, c):
+        """Put the files already in the library where this pass expects them, before planning.
+
+        Returns the collection as it stands afterwards. Raises MediaError when the library
+        folder is away or the existing files cannot be reconciled.
+        """
+        from ..media import MediaError
+        from ..media.layout_migration import migrate_layout
+        from ..media.library_roots import ensure_root
+
+        if self._resume_relocation(c):
+            # Finished an interrupted move to another library folder (see relocate).
+            c = self.collection(c["id"])
+        preview_only = bool(c["policy"].get("preview"))
+        config = self._config_for(c)
+        # Check the volume first: on an unmounted library every published file
+        # looks missing, and the last verified report must not be overwritten.
+        ensure_root(
+            self.folder,
+            c["library_root"],
+            demo=config["mode"] == "demo",
+            register=False,
+        )
+        self._follow_film(c, config)
+        if not preview_only:
+            self._reunite_film(c, config)
+            self._rename_film(c, config)
+        layout = migrate_layout(self.folder, config, c, apply=not preview_only)
+        if layout.get("resumed_previous") and not preview_only:
+            # Finish an interrupted earlier upgrade before planning the season extras.
+            layout = migrate_layout(self.folder, config, c, apply=True)
+        if layout["count"] and preview_only:
+            raise MediaError(
+                "LAYOUT_PREVIEW",
+                f"有 {layout['count']} 个已入库文件可更新命名，请在入库预览中确认。",
+            )
+        return c
+
+    def _withhold(self, cid, token, previous_report, exc, *, stage, replaces, announce=False):
+        """Keep the last verified report, note what stopped this pass, and look again in a minute."""
+        issue = exc.issue(stage=stage)
+        issue["id"] = cid + "." + fingerprint(issue)[:16]
+        other = [i for i in previous_report.get("issues", []) if i.get("stage") not in replaces]
+        report = {
+            **previous_report,
+            "complete": False,
+            "issues": [*other, issue],
+        }
+        with self.store.tx() as run:
+            updated = run(
+                "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
+                (dump(report), self.utcnow(), self.now() + 60, cid, token),
+            )
+            if announce and updated.rowcount and issue not in previous_report.get("issues", []):
+                self.log(run, cid, "issue", exc.message, now=self.utcnow())
+
+    @staticmethod
+    def _wants_subtitle_search(c, config, report):
+        """Whether a target still lacks a subtitle that an online search could bring."""
+        is_tracking = c.get("kind") == "tracking"
+        needs_search = any(
+            r.get("source")
+            and not (is_tracking and r.get("tier") == "web")
+            and not (r["subtitle_satisfied"] or r["waived"])
+            for r in report["rows"]
+        )
+        return needs_search and (
+            config["mode"] == "demo" or bool(config.get("opensubtitles_key"))
+        )
+
+    @staticmethod
+    def _refresh_delay(config, batch, report, done):
+        """Seconds until the next pass, before _pace stretches it for a collection at rest."""
+        if done and (report.get("source_cleanup") or {}).get("status") in {
+            "completed",
+            "legacy",
+        }:
+            return 1800  # Only watches for library files that disappear later.
+        if done and not batch.get("transfers"):
+            # Complete with nothing downloading, as adopted Plex seasons are from
+            # the start. A library of several thousand such episodes re-probed
+            # every five minutes would never let the disks rest.
+            return SETTLED_REFRESH
+        if done or not batch.get("transfers"):
+            return 300
+        if report["progress"]["downloaded"] == report["progress"]["total"]:
+            return 60
+        return 5 if config["mode"] == "live" else 2
+
+    def _save_refresh(self, cid, token, report, previous_report, lifecycle, next_run, quiet):
+        """Release the lease with the outcome of this pass and log what changed."""
+        with self.store.tx() as run:
+            if quiet:
+                # Nothing to show: leave the report, and the time it last changed, alone.
+                run(
+                    """UPDATE collections SET failure=NULL,
                            next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
                            lease_until=0 WHERE id=? AND lease=?""",
-                        (next_run, cid, token),
-                    )
-                    return
-                updated = run(
-                    """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,
+                    (next_run, cid, token),
+                )
+                return
+            updated = run(
+                """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,
                        next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
                        lease_until=0 WHERE id=? AND lease=?""",
-                    (
-                        dump(report),
-                        next_lifecycle,
-                        self.utcnow(),
-                        next_run,
-                        cid,
-                        token,
-                    ),
-                )
-                if updated.rowcount:
-                    log_changes(self.log, run, cid, previous_report, report)
+                (
+                    dump(report),
+                    lifecycle,
+                    self.utcnow(),
+                    next_run,
+                    cid,
+                    token,
+                ),
+            )
+            if updated.rowcount:
+                log_changes(self.log, run, cid, previous_report, report)
 
     def _pace(self, cid, delay, quiet, moving):
         """Seconds until the next pass of an order. A pass that changed nothing waits twice as
