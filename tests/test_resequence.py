@@ -215,3 +215,45 @@ def test_resequence_through_the_collection_page_action(tmp_path):
             != "manual",
         )
         assert restored["report"]["videos"][-1]["keys"] == ["S01E12"]
+
+
+def test_files_can_be_placed_or_ignored_one_by_one(tmp_path):
+    """包里多带了一个版本时，逐个指定哪个文件对哪一集、哪个不要。"""
+    with TestClient(create_app(tmp_path, "demo")) as client:
+        keys = [f"S01E{n:02d}" for n in range(1, 14)]
+        cid = create(client, "900013", keys)["id"]
+        pack = next(i for i in search(client, cid)["items"] if i["type"] == "bdrip")
+        submit(client, cid, pack)
+        videos = wait_progress(client, cid, (12, 12, 12))["report"]["videos"]
+        first, second, last = (videos[n]["asset_id"] for n in (0, 1, -1))
+
+        def resolve(mappings):
+            return client.post(
+                f"/api/issues/{cid}.manual/resolve",
+                json={"action": "resequence", "mappings": mappings},
+            )
+
+        library_ = client.app.state.library
+        refused = [
+            ({}, 422),
+            ({first: "S01E01"}, 422),
+            ({first: ["S09E01"]}, 422),
+            ({first: ["S01E02"], second: ["S01E02"]}, 422),
+            ({first: ["S01E01"], "gone:missing.mkv": []}, 409),
+        ]
+        for body, status in refused:
+            assert resolve(body).status_code == status, body
+        assert not library_.collection(cid)["decisions"].get("mappings")
+
+        wanted = {first: ["S01E02"], second: ["S01E01"], last: []}
+        assert resolve(wanted).status_code == 200
+        assert library_.collection(cid)["decisions"]["mappings"] == wanted
+        placed = wait_for(
+            client,
+            cid,
+            lambda item: (item["report"].get("videos") or [{}])[-1].get("mapping")
+            == "manual",
+        )
+        listed = {v["asset_id"]: v for v in placed["report"]["videos"]}
+        assert {name: listed[name]["keys"] for name in wanted} == wanted
+        assert all(listed[name]["mapping"] == "manual" for name in wanted)

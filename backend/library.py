@@ -377,6 +377,7 @@ class Library(BackgroundService):
             MAX_SEQUENCE,
             clear_mappings,
             record_hardsub,
+            record_mappings,
             record_sequence,
             record_subtitle,
             record_waive,
@@ -433,6 +434,25 @@ class Library(BackgroundService):
                 and set(data["keys"]) <= keys
             ):
                 d.setdefault("mappings", {})[data["relative"]] = data["keys"]
+            elif (
+                action == "resequence"
+                and isinstance(data.get("mappings"), dict)
+                and 0 < len(data["mappings"]) <= MAX_SEQUENCE
+                and all(
+                    isinstance(ks, list) and all(isinstance(k, str) for k in ks)
+                    for ks in data["mappings"].values()
+                )
+            ):
+                chosen = data["mappings"]
+                listed = {v["asset_id"] for v in c["report"].get("videos") or []}
+                if not set(chosen) <= listed:
+                    raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
+                wanted = [k for ks in chosen.values() for k in ks]
+                if not set(wanted) <= keys:
+                    raise HTTPException(422, "请指定该单内的目标集")
+                if len(set(wanted)) != len(wanted):
+                    raise HTTPException(422, "有两个文件指定了同一集，请重新核对")
+                record_mappings(d, chosen)
             elif (
                 action == "resequence"
                 and isinstance(data.get("files"), list)

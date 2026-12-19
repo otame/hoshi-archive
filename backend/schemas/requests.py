@@ -169,6 +169,11 @@ class IssueDecision(JsonBody):
         description="resequence：第一个文件对应的集，后面的文件按片单集序顺延；"
         "不给则清除这些文件的手动对应",
     )
+    mappings: SkipValidation[dict[str, list[str]] | None] = Field(
+        None,
+        description="resequence：逐个指定时用它代替 files 和 start，"
+        "asset_id 对应到集；空列表表示忽略这个文件",
+    )
 
 
 class PlanApply(JsonBody):

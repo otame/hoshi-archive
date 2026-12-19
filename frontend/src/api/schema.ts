@@ -2661,6 +2661,13 @@ export interface components {
              */
             keys?: string[] | null;
             /**
+             * Mappings
+             * @description resequence：逐个指定时用它代替 files 和 start，asset_id 对应到集；空列表表示忽略这个文件
+             */
+            mappings?: {
+                [key: string]: string[];
+            } | null;
+            /**
              * Relative
              * @description map：下载目录里的相对路径
              */
