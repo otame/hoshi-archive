@@ -5,7 +5,7 @@
 
 import json
 import sqlite3
-from itertools import combinations
+from itertools import pairwise
 
 import pytest
 from fastapi import HTTPException
@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from backend.db import TRANSFER
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
+from backend.schemas.errors import SettingsError
 from backend.settings import defaults, validated
 
 # --- collection_library_summaries ---------------------------------------------
@@ -343,12 +344,22 @@ def test_validated_single_field_error_messages(base):
 
 
 def test_validated_reports_the_first_failing_check(base):
-    cases = _error_cases(base)
-    for (first, message), (second, _) in combinations(cases, 2):
-        if first.keys() & second.keys():
+    # 相邻检查的优先级不随请求中字段的先后顺序改变。
+    for (first, message), (second, later) in pairwise(_error_cases(base)):
+        if first.keys() & second.keys() or message == later:
             continue
-        assert _detail(base, {**first, **second}) == message, (first, second)
-        assert _detail(base, {**second, **first}) == message, (second, first)
+        for patch in (first | second, second | first):
+            assert _detail(base, patch) == message, patch
+
+    # 关联字段共用错误文案，直接检查表单会定位到哪一项。
+    for patch, field in (
+        ({"proxy_services": ["unknown"], "proxy_mode": "socks"}, "proxy_mode"),
+        ({"release_resolution": "1440p", "release_type": "web"}, "release_type"),
+        ({"tv_root": "/", "download_root": "relative"}, "download_root"),
+    ):
+        with pytest.raises(SettingsError) as exc:
+            validated(base, patch)
+        assert exc.value.metadata["field"] == field
 
 
 def test_validated_normalizes_and_returns_full_config(base, tmp_path):

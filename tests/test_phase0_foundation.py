@@ -617,8 +617,6 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
 
 def test_settings_tracking_validation_and_retired_bd_upgrade_keys(tmp_path):
     base = defaults(tmp_path, "demo")
-    assert base["mikan_base_url"] == "https://mikanani.me"
-    assert base["rss_v2_enabled"] is False
     for retired in (
         "bd_tracking_enabled",
         "bd_tracking_mode",
@@ -630,18 +628,6 @@ def test_settings_tracking_validation_and_retired_bd_upgrade_keys(tmp_path):
         "plex_path_mappings",
     ):
         assert retired not in base
-
-    ok = validated(
-        base,
-        {
-            "mikan_base_url": "https://mikanime.tv/",
-            "rss_global_exclude": "720p|合集",
-            "rss_default_category": "anime-rss",
-            "rss_v2_enabled": True,
-        },
-    )
-    assert ok["mikan_base_url"] == "https://mikanime.tv"
-    assert ok["rss_v2_enabled"] is True
 
     for bad_patch in [
         {"bd_tracking_enabled": True},

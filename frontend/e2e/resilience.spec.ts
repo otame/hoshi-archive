@@ -66,10 +66,3 @@ test("停止跟踪后可以恢复", async ({ page, request }) => {
     await request.delete("/api/collections/" + id).catch(() => {});
   }
 });
-
-test("设置页提供字体目录，探测程序不可在网页更改", async ({ page }) => {
-  await page.goto("/#/settings");
-  await page.getByRole("button", { name: "目录与入库", exact: true }).click();
-  await expect(page.getByLabel("字体目录", { exact: true })).toHaveValue(/Fonts$/);
-  await expect(page.getByText("ffprobe 可执行文件")).toHaveCount(0);
-});

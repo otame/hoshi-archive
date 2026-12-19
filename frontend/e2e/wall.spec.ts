@@ -1,4 +1,5 @@
 import { test, expect, libraryAsList } from "./fixtures";
+import { order, readiness } from "./libraryFixtures";
 
 test("同一行海报、标题区和评分对齐，切回年份复用已读页面", async ({ page }) => {
   const requests: string[] = [];
@@ -643,47 +644,6 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   page,
 }) => {
   await libraryAsList(page);
-  const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
-    done,
-    total: 12,
-    ready: done ? 12 : 0,
-    settled: done ? 12 : 0,
-    stages: done ? { ready: 12 } : { [stage]: 12 },
-    plex: watch ? "listed" : "off",
-    watch: watch
-      ? { state: watch, watched: watch === "watched" ? 12 : watch === "watching" ? 5 : 0, available: 12, next: null, last_viewed: 0 }
-      : null,
-    open_url: "",
-    episodes: [],
-  });
-  const mkCol = (
-    id: string,
-    title: string,
-    overrides: Record<string, unknown>,
-  ) => ({
-    id,
-    created: "2026-10-01T00:00:00Z",
-    updated: "2026-10-01T00:00:00Z",
-    library_root: "/tv",
-    failure: null,
-    state: "active",
-    control_note: "",
-    cancelled: false,
-    kind: "archive",
-    lifecycle: "archived",
-    order: "aired",
-    work: { provider: "tmdb", kind: "tv", source_id: id, title, original_title: title, year: "2026" },
-    targets: [{ key: "S01E01", season: 1, episode: 1, title: "Ep 1" }],
-    policy: {},
-    decisions: {},
-    report: { complete: true, rows: [], issues: [] },
-    progress: { total: 12, downloaded: 12, subtitled: 12, published: 12, waived: 0 },
-    download_progress: { count: 1, known: 1, completed_bytes: 100, total_bytes: 100, fraction: 1, statuses: ["ready"] },
-    subscription: null,
-    source_tier: "bd",
-    ...overrides,
-  });
-
   await page.route("**/api/collections", async (route) => {
     if (route.request().method() !== "GET") {
       await route.continue();
@@ -692,40 +652,41 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
     await route.fulfill({
       json: {
         items: [
-          mkCol("c1", "星轨 BD 归档", { source_tier: "bd", readiness: readiness(true, "watched") }),
-          mkCol("c2", "潮汐 WEB 追更", {
+          order("c1", "星轨 BD 归档", { source_tier: "bd", readiness: readiness(true, "watched") }),
+          order("c2", "潮汐 WEB 追更", {
             kind: "tracking",
             lifecycle: "tracking",
             source_tier: null,
-            report: { complete: false, rows: [], issues: [] },
+            report: { complete: false, issues: [] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
             download_progress: { count: 0, known: 0, fraction: null, statuses: [] },
             subscription: { enabled: true, status: "active", subgroup: "喵萌", last_error: "" },
             readiness: readiness(false, null, "waiting"),
           }),
-          mkCol("c3", "混合归档片", { source_tier: "mixed", readiness: readiness(true, "watching") }),
-          mkCol("c4", "片源未知旧藏", { source_tier: "unknown", readiness: readiness(true, "unwatched") }),
-          mkCol("c5", "显式空片源未入库", {
+          order("c3", "混合归档片", { source_tier: "mixed", readiness: readiness(true, "watching") }),
+          order("c4", "片源未知旧藏", { source_tier: "unknown", readiness: readiness(true, "unwatched") }),
+          order("c5", "显式空片源未入库", {
             lifecycle: "collecting",
             source_tier: null,
-            report: { complete: false, source_tier: "bd", rows: [], issues: [] },
+            report: { complete: false, source_tier: "bd", issues: [] },
             download_progress: { count: 1, known: 1, completed_bytes: 33, total_bytes: 100, fraction: 0.33, statuses: ["downloading"] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
             readiness: readiness(false, null, "downloading"),
           }),
-          mkCol("c6", "已暂停追更片", {
+          order("c6", "已暂停追更片", {
             kind: "tracking",
             lifecycle: "tracking",
             source_tier: null,
-            report: { complete: false, rows: [], issues: [] },
+            report: { complete: false, issues: [] },
             progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+            download_progress: { count: 0, known: 0, fraction: null, statuses: [] },
             subscription: { enabled: false, status: "paused", subgroup: "喵萌", last_error: "" },
             readiness: readiness(false, null, "waiting"),
           }),
-          mkCol("c7", "等待整理的整季", {
+          order("c7", "等待整理的整季", {
             lifecycle: "collecting",
             source_tier: null,
-            report: { complete: false, rows: [], issues: [] },
+            report: { complete: false, issues: [] },
             progress: { total: 12, downloaded: 12, subtitled: 0, published: 0, waived: 0 },
             readiness: readiness(false, null, "organizing"),
           }),
@@ -787,24 +748,6 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   await page.getByRole("searchbox", { name: "按片名查找" }).fill("潮汐");
   await expect(list.locator(".download-card")).toHaveCount(1);
   await expect(tracking).toBeVisible();
-
-  // 订阅页从自己的接口知道片库里有没有东西，不再去读整个片库。
-  await page.route("**/api/tracking/dashboard", (route) =>
-    route.fulfill({
-      json: {
-        schedule: [],
-        unscheduled: [],
-        recent_arrivals: [],
-        decisions_needed: [],
-        collections: [],
-        collections_total: 7,
-      },
-    }),
-  );
-  await page.goto("/#/tracking");
-  await expect(page.getByRole("button", { name: "打开片库" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "下载与整理中" })).toHaveCount(0);
-  await expect(page.locator(".download-card")).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

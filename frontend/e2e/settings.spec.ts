@@ -80,6 +80,8 @@ test("目录与入库：目录、路径映射、命名和入库后的清理依�
   ).toEqual(["roots", "mappings", "naming", "cleanup"]);
   await expect(page.getByRole("textbox", { name: "下载目录", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "剧集库目录", exact: true })).toBeVisible();
+  await expect(page.getByLabel("字体目录", { exact: true })).toHaveValue(/Fonts$/);
+  await expect(page.getByText("ffprobe 可执行文件")).toHaveCount(0);
   const tracking = page.getByRole("textbox", { name: "追番目录", exact: true });
   await expect(tracking).toHaveValue("");
   await expect(tracking).toHaveAttribute("placeholder", /留空则与剧集库目录相同/);

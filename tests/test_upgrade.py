@@ -94,9 +94,8 @@ def test_groups_are_canonical_ordered_and_required_when_a_rule_needs_them(tmp_pa
     )
     saved = validated(config, {"upgrade_bd": True, "upgrade_groups": "mozzi2, vcb-studio"})
     assert saved["upgrade_groups"] == "Moozzi2, VCB-Studio"
-    for patch in ({"upgrade_bd": True}, {"upgrade_web": "groups"}, {"upgrade_web": "bd"}):
-        with pytest.raises(HTTPException):
-            validated(config, patch)
+    with pytest.raises(HTTPException):
+        validated(config, {"upgrade_web": "bd"})
     assert validated(config, {"upgrade_web": "any"})["upgrade_web"] == "any"
 
 

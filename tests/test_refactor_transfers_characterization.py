@@ -359,10 +359,7 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
         "种子名称未覆盖所选整季",
         422,
     )
-    assert trace == [
-        "db:open", "SELECT intents", "db:commit",
-        "db:open", "SELECT season_pack_links", "db:rollback",
-    ]
+    assert trace[-1] == "db:rollback"
 
     # 记录的标题标明另一集：season_pack.require 先拒绝。
     titled = {"magnet": magnet("b", "Show"), "title": "Show S01E07"}
@@ -383,10 +380,6 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
     full = {"torrent_base64": torrent_b64("Show Complete", ["S01E01.mkv", "S01E02.mkv"])}
     receipt = first("full", full)
     assert replay("full", full, confirm_season_pack=True) == receipt
-    assert trace == [
-        "db:open", "SELECT intents", "db:commit",
-        "db:open", "SELECT season_pack_links", "INSERT season_pack_links", "db:commit",
-    ]
     links = sql(tmp_path, "demo", "SELECT collection, transfer_id, selection, confirmed FROM season_pack_links")
     assert links == [
         (
@@ -411,10 +404,6 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
 
     # 已有核对记录时不再复核，只把确认标记取最大值。
     assert replay("full", full) == receipt
-    assert trace == [
-        "db:open", "SELECT intents", "db:commit",
-        "db:open", "SELECT season_pack_links", "INSERT season_pack_links", "db:commit",
-    ]
     assert sql(
         tmp_path,
         "demo",
@@ -424,41 +413,42 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
 
     # 单集角色的重放不碰整季规则。
     assert replay("single", single, role="episode")["title"] == "Show Complete"
-    assert trace == ["db:open", "SELECT intents", "db:commit"]
+    assert not any(event.endswith(" season_pack_links") for event in trace)
 
 
 def test_submit_side_effect_order_for_new_merged_and_replayed_transfers(tmp_path, trace):
+    # 创建和合并都在一次写事务中完成，表内结果另查，不限定查询和写入的先后次序。
+    def transactions():
+        return [event for event in trace if event.startswith(("db:", "BEGIN"))]
+
+    write = ["db:open", "db:commit", "db:open", "BEGIN", "db:commit"]
     config = {"mode": "demo"}
     pack = collection("c1", pack=True)
     body = {"magnet": magnet("a", "Show Complete"), "idempotency_key": "k"}
     created = service.submit(tmp_path, config, pack, body)
-    assert trace == [
-        "db:open", "SELECT intents", "db:commit",
-        "db:open", "BEGIN", "SELECT identities", "SELECT intents",
-        "INSERT transfers", "INSERT identities", "INSERT links",
-        "INSERT season_pack_links", "INSERT intents", "SELECT transfers", "db:commit",
-    ]
+    tid = created["id"]
+    assert transactions() == write
+    confirmations = "SELECT transfer_id, confirmed FROM season_pack_links"
+    assert sql(tmp_path, "demo", confirmations) == [(tid, 0)]
     trace.clear()
-    assert service.submit(tmp_path, config, pack, body) == created
-    assert trace == [
-        "db:open", "SELECT intents", "db:commit",
-        "db:open", "SELECT season_pack_links", "INSERT season_pack_links", "db:commit",
-    ]
+    assert service.submit(tmp_path, config, pack, {**body, "confirm_season_pack": True}) == created
+    assert transactions() == ["db:open", "db:commit", "db:open", "db:commit"]
+    assert sql(tmp_path, "demo", confirmations) == [(tid, 1)]
     trace.clear()
     merged = service.submit(
-        tmp_path, config, collection("c2"), {"magnet": magnet("a", "Show Complete")}
+        tmp_path, config, collection("c2"), {"magnet": magnet("a", "Show Complete"), "revision": 2}
     )
-    assert merged["id"] == created["id"]
-    assert trace == [
-        "db:open", "db:commit",
-        "db:open", "BEGIN", "SELECT identities",
-        "UPDATE transfers", "INSERT identities", "INSERT links",
-        "SELECT transfers", "db:commit",
-    ]
+    assert merged["id"] == tid
+    assert transactions() == write
     trace.clear()
     with pytest.raises(TransferError):
         service.submit(tmp_path, config, collection("c3"), {"magnet": magnet("a", "Show"), "seed_ratio": -1})
-    assert trace == ["db:open", "db:commit"]
+    assert transactions() == ["db:open", "db:commit"]
+    assert sql(tmp_path, "demo", "SELECT id, revision FROM transfers") == [(tid, 2)]
+    assert sql(tmp_path, "demo", "SELECT collection, key, transfer_id FROM intents") == [("c1", "k", tid)]
+    assert sql(tmp_path, "demo", "SELECT collection, transfer_id FROM links ORDER BY collection") == [
+        ("c1", tid), ("c2", tid),
+    ]
 
 
 # ---------------------------------------------------------------- _poll_one

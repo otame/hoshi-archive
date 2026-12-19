@@ -172,10 +172,9 @@ def test_multi_season_archive_selects_only_labels_with_proven_membership(tmp_pat
         base + "/preview", files=pack(names, "Show S01-S02 + Extras.zip")
     ).json()
     assigned = {r["selected"] for r in draft["rows"]}
-    assert len(assigned) == 12 and "" not in assigned
-    assert all(
-        i["label"].startswith("第一季/") for i in draft["items"] if i["id"] in assigned
-    )
+    first_season = {i["id"] for i in draft["items"] if i["label"].startswith("第一季/")}
+    assert len(assigned) == 12 and all(assigned)
+    assert assigned == first_season
 
 
 def test_searches_whole_forum_when_latest_index_unreachable(tmp_path, monkeypatch):

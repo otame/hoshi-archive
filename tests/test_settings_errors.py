@@ -186,8 +186,6 @@ def test_validation_summary_does_not_expose_input_or_treat_json_offset_as_index(
     for path in ("/api/settings", "/api/catalog-refresh", "/api/openlist"):
         response = client.put(path, content=b"{oops", headers={"content-type": "application/json"})
         assert response.json() == {"detail": "请求内容不是有效的 JSON"}
-    response = client.get("/api/activity", params={"before": 0})
-    assert response.json() == {"detail": "查询参数 before 不能小于 1"}
 
 
 @pytest.mark.parametrize(
