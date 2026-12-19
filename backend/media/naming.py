@@ -439,13 +439,48 @@ def _collection_works(data_dir, ids):
     return works
 
 
+def _work_folder(parts, kind):
+    """The work's folder, relative to the library, of a file at ``parts`` below it. A
+    movie's is the one it lies in; a show's is the first, above its season folders."""
+    return os.sep.join(parts[:-1]) if kind == "movie" else parts[0]
+
+
+def _plex_folder(collection, root, taken):
+    """The folder in `root` where Plex already has this work, whoever put it there: a
+    second folder for one work would split it in the Plex library. A file that names the
+    film outranks one that only Plex's match speaks for, and one that names another
+    chapter or year does not count."""
+    from ..release_titles import other_chapter, same_film, year_conflicts
+
+    kind, found = collection["work"].get("kind"), Counter()
+    for name in collection.get("plex_files") or ():
+        path = Path(name)
+        if not path.is_relative_to(root):
+            continue
+        parts = path.relative_to(root).parts
+        # A show nested deeper (by genre, say) has no folder of its own directly in `root`.
+        if len(parts) < 2 or (kind == "tv" and len(parts) > 3):
+            continue
+        folder = _work_folder(parts, kind)
+        if _fold(folder) in taken or _fold(parts[0]) in taken or not (root / folder).is_dir():
+            continue
+        named = False
+        if kind == "movie":
+            if other_chapter(collection["work"], path.stem) or year_conflicts(path.stem, collection):
+                continue
+            named = same_film(path.stem, collection)
+        found[folder] += 1000 if named else 1
+    return min(found, key=lambda folder: (-found[folder], folder)) if found else None
+
+
 def show_naming(data_dir, config, collection, root):
     """Naming for one collection, with the work folder resolved.
 
     The folder this work's files already occupy in `root` is kept (preferring this
-    collection's own), as is an existing folder named with its provider ID. Otherwise
-    the configured format is used, adding the year and then the provider ID when
-    another work already uses the shorter name.
+    collection's own, then another collection's, then the one Plex has the work in), as
+    is an existing folder named with its provider ID. Otherwise the configured format is
+    used, adding the year and then the provider ID when another work already uses the
+    shorter name.
     """
     from .publish import _work_identities
     from .subtitles import database
@@ -470,7 +505,7 @@ def show_naming(data_dir, config, collection, root):
         except ValueError:
             continue
         if len(parts) >= 2:
-            placed.append((str(cid), parts[0]))
+            placed.append((str(cid), _work_folder(parts, kind)))
     works = _collection_works(data_dir, {cid for cid, _ in placed} - {own})
     mine = _work_identities(work)
     own_rows, kin_rows, taken = Counter(), Counter(), set()
@@ -485,10 +520,12 @@ def show_naming(data_dir, config, collection, root):
         ):
             kin_rows[folder] += 1
         else:
-            taken.add(_fold(folder))
+            taken.update((_fold(folder), _fold(folder.split(os.sep)[0])))
     for counts in (own_rows, kin_rows):
         if counts:
             return replace(naming, folder=counts.most_common(1)[0][0])
+    if folder := _plex_folder(collection, root, taken):
+        return replace(naming, folder=folder)
     # A folder named with this work's provider ID can only be this work's, for
     # example one holding only extras or organized by an earlier version.
     tagged = show_folder(work, "title_year_id")

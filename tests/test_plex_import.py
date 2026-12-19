@@ -367,18 +367,29 @@ def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
         assert final["upgrade_watch"]["state"] == "done"
 
 
+def test_plex_says_where_a_show_is(tmp_path):
+    app, client, _, tv, _, sections = _library(tmp_path)
+    show = {"work": {"provider": "tmdb", "kind": "tv", "source_id": "900001"}}
+    with fake_plex(sections) as base:
+        _connect(client, base)
+        found = [Path(p) for p in plex_import.work_files(app.state.library, show)]
+    # 每个季目录只取一个文件，足够看出作品在哪个文件夹。
+    assert found and len({p.parent for p in found}) == len(found)
+    assert {p.relative_to(tv).parts[0] for p in found} == {SHOW}
+
+
 def test_plex_says_where_the_files_of_a_movie_are(tmp_path):
     app, client, _, _, movies, sections = _library(tmp_path)
     library = app.state.library
     film = movies / "星轨档案 剧场版 (2025)" / "Hoshi Kiroku Movie.mkv"
     c = {"work": {"provider": "tmdb", "kind": "movie", "source_id": "900002"}}
-    assert plex_import.movie_files(library, c) == []  # 没连 Plex
+    assert plex_import.work_files(library, c) == []  # 没连 Plex
     with fake_plex(sections) as base:
         _connect(client, base)
-        assert plex_import.movie_files(library, c) == [str(film)]
-        assert plex_import.movie_files(library, {"work": {**c["work"], "source_id": "1"}}) == []
+        assert plex_import.work_files(library, c) == [str(film)]
+        assert plex_import.work_files(library, {"work": {**c["work"], "source_id": "1"}}) == []
         film.unlink()
-        assert plex_import.movie_files(library, c) == []
+        assert plex_import.work_files(library, c) == []
 
 
 def test_a_movie_with_a_second_version_beside_it_is_not_adopted(tmp_path):

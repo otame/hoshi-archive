@@ -477,6 +477,82 @@ def relocate(data_dir, config, collection, new_root, *, siblings=False, demo=Fal
     )
 
 
+def former_folder(data_dir, collection):
+    """The folder a movie's old version was in, when its BD was published into a new one.
+
+    Plex keeps one folder per movie, so the files belong back in the old folder. Only a
+    folder that is still there counts; None when nothing has to move.
+    """
+    if collection["work"].get("kind") != "movie":
+        return None
+    cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
+    with database(data_dir) as db:
+        placed = [
+            Path(r["dest"]).parent
+            for r in db.execute("SELECT dest FROM published WHERE collection=?", (cid,))
+        ]
+        if len(placed) != 1 or placed[0] == root or _shared(db, cid, placed[0]):
+            return None
+        plans = [
+            json.loads(r["plan"] or "{}")
+            for r in db.execute(
+                """SELECT plan FROM replace_jobs WHERE collection=? AND target='movie'
+                   AND phase='done' ORDER BY created DESC""",
+                (cid,),
+            )
+        ]
+    for plan_ in plans:
+        if Path(plan_.get("video") or "").parent != placed[0]:
+            continue
+        for group in plan_.get("groups") or ():
+            old = Path(group["dest"]).parent
+            if (
+                group.get("outside")
+                and not group.get("subtitle")
+                and not old.is_relative_to(placed[0])
+                and not placed[0].is_relative_to(old)
+                and old.is_relative_to(root)
+                and old.is_dir()
+                and not old.is_symlink()
+            ):
+                return old
+    return None
+
+
+def refolder(data_dir, config, collection, folder, *, demo=False):
+    """Move a movie's files, extras included, into another folder of the same library.
+
+    Journalled like ``relocate``: an interrupted move is finished by ``resume``.
+    """
+    cid, root = str(collection["id"]), Path(collection["library_root"]).resolve()
+    ensure_root(data_dir, root, demo=demo, register=False)
+    with database(data_dir) as db:
+        row = db.execute("SELECT dest FROM published WHERE collection=?", (cid,)).fetchone()
+        scope = Path(row["dest"]).parent
+        _check_idle(db, cid, scope)
+        moves = []
+        for old in _files(scope):
+            written = db.execute(
+                "SELECT source,identity,phase FROM writes WHERE dest=?", (_path_key(old),)
+            ).fetchone()
+            if written:
+                _verify_registered(old, written)
+            new = Path(folder) / old.relative_to(scope)
+            if new.exists() and not same_content(old, new):
+                _conflict(f"原来的文件夹里已有同名的其他文件：{new}")
+            moves.append((old, new, stamp(old)))
+        db.execute("BEGIN IMMEDIATE")
+        _journal(db)
+        db.executemany(
+            f"INSERT INTO {JOURNAL}(old,new,collection,new_root,signature) VALUES(?,?,?,?,?)",
+            [(str(old), str(new), cid, str(root), json.dumps(sig)) for old, new, sig in moves],
+        )
+    _run(data_dir, config, cid, moves, root)
+    _tidy(scope, root)
+    clear(data_dir, cid)
+    return scope
+
+
 def resume(data_dir, config, collection, *, demo=False):
     """Finish a move that was interrupted; None when this collection has none."""
     cid = str(collection["id"])
