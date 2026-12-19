@@ -44,8 +44,8 @@ BD_TYPES = frozenset({"bdrip", "remux"})
 # title_evidence 给出的这两种原因说明标题一个集号都没写（「[Fin]」「[S1 Complete]」）。
 _NO_EPISODES = frozenset({"vague", "complete"})
 # 做种数少于 FEW_SEEDERS 的包常常下不动：2026 年 12 月几个只有 0–4 个做种的整季包在下载器
-# 里停在 11–71 % 好几天，同一季别的组的包却有五六十个做种。同一档压制组里只要有做种数
-# 不少于 WELL_SEEDED 的候选，做种太少的就排到这一档最后，见 ``pick``。
+# 里停在 11–71 % 好几天，同一季别的组的包却有五六十个做种。压制组、片源类型和分辨率都
+# 一样的候选里只要有做种数不少于 WELL_SEEDED 的，做种太少的就排到它们后面，见 ``pick``。
 FEW_SEEDERS = 5
 WELL_SEEDED = 15
 
@@ -304,15 +304,19 @@ def pick(
     ``files`` 为真时，标题说不清的包也在候选里，带着 ``verify_files``（为什么要按文件
     核对）；同一档里排在标题就能核对整季的包后面。
 
-    先按指定压制组的名次分档。同一档里，做种太少（少于 ``FEW_SEEDERS``）而这一档又有
-    做种充足（不少于 ``WELL_SEEDED``）的候选时，做种少的排到这一档最后；然后才比片源
-    类型、分辨率、标题能不能核对整季（``pack_status``）和做种数。
+    先比设置里的偏好：指定压制组的名次、片源类型（``release_type``）、分辨率
+    （``release_resolution``）。偏好一样的候选里，做种太少（少于 ``FEW_SEEDERS``）而
+    又有做种充足（不少于 ``WELL_SEEDED``）的候选时，做种少的排到它们后面；然后才比标题
+    能不能核对整季（``pack_status``）和做种数。
 
-    选的是「下沉」而不是按做种数整体排序：标题写清「S01 | 01-13」的包能核对整季，
+    偏好排在做种前面（2026 年 12 月用户定的「分辨率优先」）：要 2160p 就先试 2160p 的包，
+    哪怕它只有三个做种、1080p 的有二十个。真的下不动时由扫描器按「卡住换下一个」处理
+    （见 ``scanner``）：观察窗口（默认 48 小时）过后换成做种更多的包，这时 1080p 的包就
+    顶上来了。
+
+    做种少的是「下沉」而不是按做种数整体排序：标题写清「S01 | 01-13」的包能核对整季，
     比要人工核对的包更稳妥，做种数差不多时理应在前；只有差距大到一边几乎下不动时，
     能下完才更要紧。也不是直接剔除：做种好的那几个都提交不了时，做种少的还能试。
-    压制组名次仍然排第一：指定组的包做种再少也先试，真的下不动时由扫描器按「卡住换下一个」
-    处理（见 ``scanner``）。
     """
     config = config or {}
     order = group_keys(prefer or [])
@@ -327,18 +331,24 @@ def pick(
         ]
         return min(ranks) if ranks else len(order)
 
+    def preference(item):
+        """设置里的偏好：压制组名次、片源类型对不对、分辨率对不对（越小越好）。"""
+        return (
+            group_rank(item),
+            item.get("type") != wanted_type,
+            bool(wanted_resolution) and item.get("resolution") != wanted_resolution,
+        )
+
     def rank(item):
         try:
             published = datetime.fromisoformat(item.get("published") or "").timestamp()
         except (ValueError, OSError, OverflowError):
             published = float("-inf")
         seeders = item.get("seeders")
-        tier = group_rank(item)
+        wanted = preference(item)
         return (
-            tier,
-            tier in healthy and seeders is not None and seeders < FEW_SEEDERS,
-            item.get("type") != wanted_type,
-            bool(wanted_resolution) and item.get("resolution") != wanted_resolution,
+            *wanted,
+            wanted in healthy and seeders is not None and seeders < FEW_SEEDERS,
             item.get("pack_status") == "review" or bool(item.get("verify_files")),
             -(seeders if seeders is not None else -1),
             -published,
@@ -367,9 +377,9 @@ def pick(
             else item
             for item in found
         ]
-    # 哪几档压制组里有做种充足的候选。
+    # 哪几种偏好组合里有做种充足的候选。
     healthy = {
-        group_rank(item)
+        preference(item)
         for item in found
         if (item.get("seeders") or 0) >= WELL_SEEDED
     }
