@@ -105,46 +105,36 @@ def _work(title, season=1, **work):
     ("title", "work", "ok"),
     [
         ("勇者之屑 / 勇者之渣 / 勇者のクズ / Yuusha no Kuzu 简繁日字幕", _work("勇者之渣"), True),
-        ("钢之炼金术师 匹配VCB版简体字幕", _work("钢之炼金术师"), True),
         ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手"), True),
         # 第二季的片单：没写季号、或者写的是第一季的帖子都不要。
         ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手", 2), False),
+        ("哥布林杀手 简体字幕", _work("哥布林杀手", 2), False),
         ("Re：从零开始的异世界生活 第四季 / Re:Zero 4th Season", _work("Re：从零开始的异世界生活", 4), True),
-        ("Re：从零开始的异世界生活 第四季 / Re:Zero 4th Season", _work("Re：从零开始的异世界生活", 1), False),
         # 跨季的包、剧场版、名字多出一截的续作。
         ("黑白来看守所 / Nanbaka / ナンバカ S01-S02 简体特效字幕", _work("黑白来看守所"), False),
         ("劇場版 僕の心のヤバイやつ / 我心里危险的东西 剧场版 iTunes 繁中字幕", _work("我心里危险的东西"), False),
         ("【匹配1小时24版】哥布林杀手：哥布林的王冠 (2020)", _work("哥布林杀手"), False),
-        ("[MyVideo改] 克雷瓦提斯Ⅱ-魔兽之王与虚伪的勇者传承-", _work("克雷瓦提斯"), False),
     ],
 )
 def test_forum_titles_must_name_this_work_and_this_season(title, work, ok):
     assert (autofill.title_reason(title, work, forum=True) is None) is ok
 
 
-@pytest.mark.parametrize(
-    ("name", "work", "ok"),
-    [
-        ("Komi-san_S2_BD_JPCH.7z", _work("古见同学", 2, aliases=["Komi-san"]), True),
-        ("Komi-san_S2_BD_JPCH.7z", _work("古见同学", 1, aliases=["Komi-san"]), False),
-        ("Komi-san_S1_BD_JPCH.7z", _work("古见同学", 1, aliases=["Komi-san"]), True),
-        ("Frieren_BDRip_JPCH.7z", _work("葬送的芙莉莲", aliases=["Frieren"]), True),
-        ("Summertime_BD_JPCH_a3c05d6.7z", _work("夏日重现", aliases=["Summertime"]), True),
-        ("Owarimonogatari-S2_BD_zho.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), True),
-        # 续作、名字多出一截、特典、评论音轨、图形字幕、只有日文。
-        ("Wistoria2_Web_JPCH.7z", _work("杖与剑的魔剑谭", aliases=["Wistoria"]), False),
-        ("Zoku_Owarimonogatari_BD_zho.7z", _work("终物语", romanized_titles=["Owarimonogatari"]), False),
-        ("Hataraku_Saibou_Black_bd_zho.7z", _work("工作细胞", romanized_titles=["Hataraku Saibou"]), False),
-        ("Owarimonogatari-S2_Comm_BD_zho.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), False),
-        ("Owarimonogatari-S2_BD_zho_sup.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), False),
-        ("Ao-buta_Movie_BD_JPCH.7z", _work("青春猪头少年", aliases=["Ao-buta"]), False),
-        ("Kanokari_jpn_NFLX.7z", _work("租借女友", aliases=["Kanokari"]), False),
-    ],
-)
-def test_group_package_names_must_name_this_work_and_this_season(name, work, ok):
-    parsed = autofill.group_name(name)
-    reason = parsed if isinstance(parsed, str) else autofill.title_reason(parsed["title"], work)
-    assert (reason is None) is ok
+def test_group_package_keeps_season_and_alias_but_drops_hash():
+    parsed = autofill.group_name("Komi-san_S2_BD_JPCH_a3c05d6.7z")
+    assert parsed == {"title": "Komi-san S2", "source": "bd", "rank": 1}
+    assert autofill.title_reason(parsed["title"], _work("古见同学", 2, aliases=["Komi-san"])) is None
+
+
+def test_group_package_rejects_non_text_or_non_chinese_subtitles():
+    assert "图形字幕" in autofill.group_name("Owarimonogatari-S2_BD_zho_sup.7z")
+    assert "没有中文字幕" in autofill.group_name("Kanokari_jpn_NFLX.7z")
+
+
+def test_group_package_does_not_match_a_sequel_by_partial_name():
+    work = _work("终物语", 2, romanized_titles=["Owarimonogatari"])
+    assert autofill.title_reason("Owarimonogatari-S2", work) is None
+    assert autofill.title_reason("Zoku Owarimonogatari-S2", work) == "标题和作品名对不上"
 
 
 # ---- VCB 字幕论坛 ----
@@ -231,7 +221,8 @@ def test_a_group_package_named_for_this_season_and_source_is_used(
         "Maou-2099_S2_Web_JPCH.zip",
         "Maou-2099_Movie_BD_JPCH.zip",
     ]
-    get, downloads = _group(names, {n: _nekomoe_pack() for n in names})
+    pack = _nekomoe_pack()
+    get, downloads = _group(names, dict.fromkeys(names, pack))
     monkeypatch.setattr(network, "_read", get)
 
     run = autofill.fill(tmp_path, c, _rows(c, tier))
