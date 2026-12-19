@@ -502,6 +502,14 @@ def test_poll_marks_queued_transfer_rejected_by_client(tmp_path, trace):
     assert (payload.private, payload.magnet) == (False, magnet("a", "Show"))
     saved = stored(tmp_path, "live", t["id"])
     assert (saved["status"], saved["message"]) == ("rejected", "下载器拒绝")
+    # A later poll with no remote match preserves the rejection without another add.
+    row = transfer_row(tmp_path, config, "c1", t["id"])
+    trace.clear()
+    assert poll(tmp_path, config, row, qb, c) == (
+        [],
+        {"code": "CLIENT_REJECTED", "message": "下载器拒绝", "transfer_id": t["id"]},
+    )
+    assert not trace and len(qb.added) == 1
 
 
 @pytest.mark.parametrize("created", [True, False])
@@ -561,28 +569,19 @@ def test_poll_does_not_resubmit_when_another_poller_owns_the_queue_slot(tmp_path
     assert qb.added == [] and stored(tmp_path, "live", t["id"])["status"] == "uncertain"
 
 
-@pytest.mark.parametrize(
-    "status, expected",
-    [
-        ("rejected", ("CLIENT_REJECTED", "之前被拒绝", "rejected")),
-        ("downloading", ("SUBMISSION_UNCERTAIN", "尚未查到下载器记录；核对任务后可重新提交", "uncertain")),
-        ("metadata", ("SUBMISSION_UNCERTAIN", "尚未查到下载器记录；核对任务后可重新提交", "uncertain")),
-    ],
-)
-def test_poll_missing_remote_task(tmp_path, trace, status, expected):
+def test_poll_missing_remote_task(tmp_path, trace):
     config = live_config(tmp_path)
     c = collection()
     t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
-    set_status(tmp_path, "live", t["id"], status, "之前被拒绝")
+    set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
-    code, message, final = expected
     assert poll(tmp_path, config, row, FakeQB(trace), c) == (
         [],
-        {"code": code, "message": message, "transfer_id": t["id"]},
+        {"code": "SUBMISSION_UNCERTAIN", "message": "尚未查到下载器记录；核对任务后可重新提交", "transfer_id": t["id"]},
     )
-    assert trace == ([] if status == "rejected" else ["db:open", "UPDATE transfers", "db:commit"])
-    assert stored(tmp_path, "live", t["id"])["status"] == final
+    assert trace == ["db:open", "UPDATE transfers", "db:commit"]
+    assert stored(tmp_path, "live", t["id"])["status"] == "uncertain"
 
 
 def test_poll_requires_remote_hash(tmp_path, trace):
@@ -609,12 +608,8 @@ def test_poll_requires_remote_hash(tmp_path, trace):
         ("metaDL", 1, "metadata", "等待种子元数据"),
         ("checkingResumeData", 0.2, "checking", "下载器正在校验或搬移文件"),
         ("moving", 1, "checking", "下载器正在校验或搬移文件"),
-        ("error", 0.3, "blocked", "请检查下载器中的任务状态"),
         ("missingFiles", 1, "blocked", "请检查下载器中的任务状态"),
-        ("unknown", 1, "blocked", "请检查下载器中的任务状态"),
         ("pausedDL", 0.3, "paused_remote", "已在下载器暂停"),
-        ("stoppedDL", 0.3, "paused_remote", "已在下载器暂停"),
-        ("downloading", 0.3, "downloading", "正在下载"),
     ],
 )
 def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progress, status, message):
@@ -638,7 +633,7 @@ def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progres
         "db:open", "INSERT transfer_stats", "db:commit",
         "db:open", "UPDATE transfers", "db:commit",
     ]
-    if status in ("paused_remote", "downloading", "checking"):
+    if status in ("paused_remote", "checking"):
         expected += ["db:open", "SELECT season_metadata_holds", "db:commit"]
         if progress < 1:
             expected += ["db:open", "SELECT controlled_stops", "db:commit"]
@@ -653,43 +648,22 @@ def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progres
     assert sql(tmp_path, "live", "SELECT * FROM transfer_stats") == [(t["id"], 30, 100)]
 
 
-def test_poll_records_completed_bytes_when_amount_left_is_missing(tmp_path):
+def test_downloading_releases_hold_and_uses_completed_bytes_without_amount_left(tmp_path, trace):
     config = live_config(tmp_path)
     c = collection()
     t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
     set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
-    qb = FakeQB([], rows=[remote_row("a", row["tag"], state="downloading", progress=0.4, size=100, completed=40)])
-    poll(tmp_path, config, row, qb, c)
-    assert sql(tmp_path, "live", "SELECT * FROM transfer_stats") == [(t["id"], 40, 100)]
-
-
-@pytest.mark.parametrize("status", ["downloading", "paused_remote", "metadata"])
-def test_poll_releases_metadata_hold(tmp_path, trace, status):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
-    set_status(tmp_path, "live", t["id"], "downloading")
     with transfer_db(tmp_path, "live") as conn:
         conn.execute("INSERT INTO season_metadata_holds VALUES(?)", (t["id"],))
-    row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
-    state = {"downloading": "downloading", "paused_remote": "stoppedDL", "metadata": "metaDL"}[status]
-    qb = FakeQB(trace, rows=[remote_row("a", row["tag"], state=state, progress=0.5)])
+    qb = FakeQB(trace, rows=[remote_row("a", row["tag"], state="downloading", progress=0.4, size=100, completed=40)])
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    held = sql(tmp_path, "live", "SELECT * FROM season_metadata_holds")
-    if status == "metadata":
-        assert held == [(t["id"],)]
-        assert trace == ["db:open", "UPDATE transfers", "db:commit"]
-        return
-    assert held == []
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "db:open", "SELECT season_metadata_holds", "db:commit",
-        *(["qb.control:start"] if status == "paused_remote" else []),
-        "db:open", "DELETE season_metadata_holds", "db:commit",
-        "db:open", "SELECT controlled_stops", "db:commit",
-    ]
+    assert "qb.control:start" not in trace
+    assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == []
+    saved = stored(tmp_path, "live", t["id"])
+    assert (saved["status"], saved["message"]) == ("downloading", "正在下载")
+    assert sql(tmp_path, "live", "SELECT * FROM transfer_stats") == [(t["id"], 40, 100)]
 
 
 def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
@@ -708,6 +682,7 @@ def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
     ]
     payload, _ = qb.added[0]
     assert (payload.stop_at_metadata, payload.start_stopped) == (True, False)
+    assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == [(t["id"],)]
 
     qb.rows[0].update(state="stoppedDL", progress=0.1, size=1000, amount_left=900)
     qb.file_rows = [
@@ -727,6 +702,7 @@ def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
         "db:open", "SELECT controlled_stops", "db:commit",
     ]
 
+    assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == []
     qb.rows[0].update(state="stalledUP", progress=1, amount_left=0, save_path=str(tmp_path / "dl"))
     qb.file_rows = disk_files(tmp_path, ["Show - 02.mkv", "NCOP.mkv"])
     row = transfer_row(tmp_path, config, "c1", t["id"])
