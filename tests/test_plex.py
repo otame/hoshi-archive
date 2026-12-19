@@ -116,6 +116,92 @@ def settled(client):
     pytest.fail("Plex sync did not finish")
 
 
+@pytest.mark.parametrize("old_fails", [False, True])
+@pytest.mark.parametrize("scan_pending", [False, True])
+def test_superseded_sync_reads_the_latest_config_without_another_poll(
+    tmp_path, monkeypatch, old_fails, scan_pending
+):
+    old = {"plex_url": "http://plex.invalid", "tv_root": "/old"}
+    latest = {**old, "tv_root": "/latest"}
+    started = threading.Event()
+    resume = threading.Event()
+    finished = threading.Event()
+    reads = []
+    events = []
+
+    def read(config, **kwargs):
+        reads.append(config["tv_root"])
+        if len(reads) == 1:
+            started.set()
+            assert resume.wait(5)
+            if old_fails:
+                raise plex.PlexError("old configuration")
+        return [{"root": config["tv_root"]}], {"works": 1, "episodes": 0, "sections": 1}, [], {}
+
+    def activity(kind, note):
+        events.append(kind)
+        finished.set()
+
+    monkeypatch.setattr(plex.sync, "_read_library_full", read)
+    monkeypatch.setattr(plex.sync, "_machine", lambda config: "")
+    monkeypatch.setattr(plex.sync, "_apply_group_orders", lambda *args: None)
+    plex.snapshot(tmp_path, old, activity=activity)
+    try:
+        assert started.wait(5)
+        if scan_pending:
+            plex.sync.request_sync(tmp_path, old)
+        plex.snapshot(tmp_path, {**old, "tv_root": "/intermediate"}, force=True)
+        plex.snapshot(tmp_path, latest, force=True, activity=activity)
+        plex.snapshot(tmp_path, latest)
+        if scan_pending:
+            # A delayed scan can still carry the settings from before the change.
+            plex.scan.known_mounts(tmp_path, old)
+            plex.sync.request_sync(tmp_path, old)
+    finally:
+        resume.set()
+
+    # Polling snapshot() here would itself trigger the missing read.
+    assert finished.wait(5)
+    assert events == ["plex_sync"]
+    assert reads == ["/old", "/latest"]
+    status, works = plex.snapshot(tmp_path, latest, with_works=True)
+    assert status["state"] == "ready" and not status["syncing"]
+    assert works == [{"root": "/latest"}]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_scan_requests_coalesce_and_respect_sync_error_backoff(tmp_path, monkeypatch, fails):
+    config = {"plex_url": "http://plex.invalid"}
+    finished = threading.Event()
+    reads = []
+    events = []
+
+    def read(current, **kwargs):
+        reads.append(current)
+        if len(reads) == 1:
+            for _ in range(3):
+                plex.sync.request_sync(tmp_path, config)
+        if fails:
+            raise plex.PlexError("unavailable")
+        return [], {"works": 0, "episodes": 0, "sections": 0}, [], {}
+
+    def activity(kind, note):
+        events.append(kind)
+        if fails or len(events) == 2:
+            finished.set()
+
+    monkeypatch.setattr(plex.sync, "_read_library_full", read)
+    monkeypatch.setattr(plex.sync, "_machine", lambda config: "")
+    monkeypatch.setattr(plex.sync, "_apply_group_orders", lambda *args: None)
+    plex.sync.request_sync(tmp_path, config, activity)
+    assert finished.wait(5)
+    assert events == (["plex_error"] if fails else ["plex_sync", "plex_sync"])
+    assert len(reads) == len(events)
+    status, _ = plex.snapshot(tmp_path, config)
+    assert not status["syncing"]
+    assert status["state"] == ("error" if fails else "ready")
+
+
 def test_server_index_matches_series_ids_season_ranges_movies_and_filters_before_paging(
     tmp_path, monkeypatch
 ):

@@ -3,17 +3,17 @@ import type { SubscribeSourceState } from "./useSubscribeSource";
 
 /** 底栏左侧：现在选中的订阅源和备用字幕组；还没选好时说差什么。 */
 export function SubscribeChosen({ source }: { source: SubscribeSourceState }) {
-  const { feedType, feedUrl, keyword, activeBackups, keepingStoredSecret } = source;
-  const { subgroupName } = source.mikan;
+  const { feedType, customUrl, keyword, activeBackups, keepingStoredSecret } = source;
+  const { subgroupName, mikanUrl } = source.mikan;
   const chosenFeed =
     feedType === "mikan"
-      ? subgroupName || (feedUrl || keepingStoredSecret ? "蜜柑订阅" : "")
+      ? subgroupName || (mikanUrl || keepingStoredSecret ? "蜜柑订阅" : "")
       : keywordSources[feedType]
         ? keyword.trim() && "关键词「" + keyword.trim() + "」"
-        : feedUrl.trim() || (keepingStoredSecret ? "已保存的订阅地址" : "");
+        : customUrl.trim() || (keepingStoredSecret ? "已保存的订阅地址" : "");
   const chosenHint =
     feedType === "mikan"
-      ? feedUrl || (keepingStoredSecret ? "已保存含密钥的订阅地址，保持不变会继续沿用" : "")
+      ? mikanUrl || (keepingStoredSecret ? "已保存含密钥的订阅地址，保持不变会继续沿用" : "")
       : "";
   const sourceLabel =
     sourceTabs.find(([k]) => k === feedType)?.[1] || legacyTabs[feedType] || "";

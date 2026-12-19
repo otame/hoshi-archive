@@ -1,4 +1,3 @@
-import type { Data } from "../api/client";
 import { keywordSources, legacyTabs, sourceTabs, type FeedType } from "./subscribeModel";
 import { SubscribeMikan } from "./SubscribeMikan";
 import type { SubscribeSourceState } from "./useSubscribeSource";
@@ -8,20 +7,18 @@ export function SubscribeSource({
   mode,
   source,
   busy,
-  setPreview,
 }: {
   mode: "create" | "edit";
   source: SubscribeSourceState;
   /** 搜索、试匹配、保存里有一个在跑。 */
   busy: boolean;
-  setPreview: (preview: Data | null) => void;
 }) {
   const {
     firstFeed,
     feedType,
     setFeedType,
-    feedUrl,
-    setFeedUrl,
+    customUrl,
+    setCustomUrl,
     keyword,
     setKeyword,
     mikan,
@@ -52,10 +49,7 @@ export function SubscribeSource({
               type="button"
               className={feedType === k ? "chosen" : ""}
               aria-pressed={feedType === k}
-              onClick={() => {
-                setFeedType(k);
-                setPreview(null);
-              }}
+              onClick={() => setFeedType(k)}
             >
               {label}
             </button>
@@ -70,10 +64,7 @@ export function SubscribeSource({
           {keywordSources[feedType]!.label}
           <input
             value={keyword}
-            onChange={(e) => {
-              setKeyword(e.target.value);
-              setPreview(null);
-            }}
+            onChange={(e) => setKeyword(e.target.value)}
             placeholder="例如：番名，或 字幕组 + 番名"
           />
           {keywordSources[feedType]!.hint && (
@@ -89,8 +80,8 @@ export function SubscribeSource({
           自定义 HTTPS RSS 地址
           <input
             type="url"
-            value={feedUrl}
-            onChange={(e) => setFeedUrl(e.target.value)}
+            value={customUrl}
+            onChange={(e) => setCustomUrl(e.target.value)}
             placeholder={
               keepingStoredSecret
                 ? "已保存含密钥的订阅地址（留空或保持不变将继续沿用）"

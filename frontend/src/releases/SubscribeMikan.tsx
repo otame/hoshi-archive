@@ -230,7 +230,7 @@ export function SubscribeMikan({
                   (selectedBangumi === item.mikan_bangumi_id ? " chosen" : "")
                 }
                 onClick={() =>
-                  searchAction.run(() => loadSubgroups(item.mikan_bangumi_id))
+                  searchAction.run((signal) => loadSubgroups(item.mikan_bangumi_id, signal))
                 }
               >
                 {item.title}
@@ -289,7 +289,7 @@ export function SubscribeMikan({
             type="button"
             className="textbtn"
             disabled={busy}
-            onClick={() => searchAction.run(() => loadSubgroups(selectedBangumi))}
+            onClick={() => searchAction.run((signal) => loadSubgroups(selectedBangumi, signal))}
           >
             {searchAction.busy ? "读取中…" : "调整字幕组"}
           </button>

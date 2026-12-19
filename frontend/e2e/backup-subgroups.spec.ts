@@ -62,6 +62,10 @@ test("一页选完主字幕组和备用字幕组：一起试匹配，保存后�
   const current = page.locator(".subscribe-current-groups");
   await expect(current).toContainText("LoliHouse");
   await expect(current).toContainText("喵萌奶茶屋、ANi");
+  await page.getByRole("button", { name: "自定义 RSS" }).click();
+  await expect(page.getByLabel("自定义 HTTPS RSS 地址")).toHaveValue("");
+  await expect(page.getByRole("button", { name: "保存追更规则" })).toBeDisabled();
+  await page.getByRole("button", { name: "Mikan 蜜柑" }).click();
   await current.getByRole("button", { name: "调整字幕组" }).click();
   await expect(list.getByRole("button", { name: /^LoliHouse/ })).toHaveAttribute(
     "aria-pressed",
@@ -88,4 +92,20 @@ test("一页选完主字幕组和备用字幕组：一起试匹配，保存后�
   const card = page.locator('a[href="#/collections/' + cid + '?tab=tracking"]').first();
   await expect(card.locator(".tracking-group").first()).toHaveText("LoliHouse");
   await expect(card.locator(".tracking-group.is-backup")).toHaveText("备用 · 喵萌奶茶屋");
+
+  // 换源保存后，再切回蜜柑不能显示上一份订阅的主字幕组或沿用自定义地址。
+  await card.click();
+  await page.getByRole("button", { name: "自定义 RSS" }).click();
+  await page.getByLabel("自定义 HTTPS RSS 地址").fill("https://example.com/feed.xml");
+  const refreshed = page.waitForResponse((response) =>
+    response.url().endsWith("/api/collections/" + cid + "/subscription") &&
+    response.request().method() === "GET",
+  );
+  await page.getByRole("button", { name: "保存追更规则" }).click();
+  const updated = await (await refreshed).json();
+  expect(updated.subscription.feeds[0].type).toBe("custom_rss");
+  await expect(page.getByText(/备用字幕组只配合蜜柑订阅源使用/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Mikan 蜜柑" }).click();
+  await expect(current).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "保存追更规则" })).toBeDisabled();
 });

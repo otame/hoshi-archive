@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { api, type Data } from "../api/client";
-import { useAction } from "../api/load";
 import type { FeedSpec } from "../api/types";
+import { useLatestRead } from "./useLatestRead";
 
 // 一个字幕组的最近发布：选中时才去蜜柑读（每组约 3 秒），读完留着，再点回来不用重读。
 export type ReleaseState = { data?: Data; error?: string };
@@ -13,21 +13,20 @@ export function useSubscribeMikan({
   work,
   firstFeed,
   storedBackups,
-  setFeedUrl,
-  setPreview,
   setStatusMsg,
 }: {
   work: Data;
   /** 已存订阅里在面板上编辑的那个源；新建时是空对象。 */
   firstFeed: Data;
   storedBackups: Data[];
-  /** 主字幕组的 RSS 地址和自定义 RSS 共用一个草稿字段，由订阅源那边拿着。 */
-  setFeedUrl: (url: string) => void;
-  setPreview: (preview: Data | null) => void;
   setStatusMsg: (message: string) => void;
 }) {
   const [mikanQuery, setMikanQuery] = useState<string>(work?.title || "");
   const [mikanResults, setMikanResults] = useState<Data[]>([]);
+  // 地址与番剧、字幕组一起初始化，重读订阅时不能单独替换其中一项。
+  const [mikanUrl, setMikanUrl] = useState<string>(
+    firstFeed.type === "mikan" ? firstFeed.url || "" : "",
+  );
   const [selectedBangumi, setSelectedBangumi] = useState<string>(
     firstFeed.bangumi_id || "",
   );
@@ -47,41 +46,44 @@ export function useSubscribeMikan({
   );
   // 下面列出哪一组的最近发布：最近点过或勾过的那组，没有就是主字幕组。
   const [focused, setFocused] = useState<string>("");
-  const searchAction = useAction();
+  const searchAction = useLatestRead();
 
-  async function doMikanSearch() {
+  async function doMikanSearch(signal: AbortSignal) {
     const q = mikanQuery.trim();
     if (!q) return;
     setStatusMsg("");
-    setPreview(null);
     setSubgroups([]);
-    const res = await api("/tracking/mikan/search?q=" + encodeURIComponent(q));
+    const res = await api("/tracking/mikan/search?q=" + encodeURIComponent(q), "GET", undefined, signal);
+    if (signal.aborted) return;
     const hits: Data[] = res.items || [];
     setMikanResults(hits);
     if (hits.length === 1) {
-      await loadSubgroups(hits[0].mikan_bangumi_id);
+      await loadSubgroups(hits[0].mikan_bangumi_id, signal);
     }
   }
 
-  async function loadSubgroups(bangumiId: string) {
+  async function loadSubgroups(bangumiId: string, signal: AbortSignal) {
     // 还是已选的那部番（例如修改订阅时重新搜索）：保留已选的主字幕组和备用字幕组。
     // 换了番剧就全部清空，上一部的字幕组不会混进新选的番剧。
     const sameBangumi = bangumiId === selectedBangumi;
     const keepPrimary = sameBangumi ? selectedSubgroup : "";
     setSelectedBangumi(bangumiId);
-    setPreview(null);
     setSubgroups([]);
     setFocused("");
     if (!sameBangumi) {
       setSelectedSubgroup("");
       setSubgroupName("");
-      setFeedUrl("");
+      setMikanUrl("");
       setBackups([]);
     }
     // 这一步只读番剧页侧栏的字幕组名单和最后更新日期；每组的发布记录等选中了再读。
     const res = await api(
       "/tracking/mikan/" + encodeURIComponent(bangumiId) + "/subgroups",
+      "GET",
+      undefined,
+      signal,
     );
+    if (signal.aborted) return;
     const list: Data[] = res.items || [];
     setSubgroups(list);
     const kept = keepPrimary && list.find((sg) => sg.subgroup_id === keepPrimary);
@@ -96,11 +98,10 @@ export function useSubscribeMikan({
   function pickSubgroup(bangumiId: string, sg: Data) {
     setSelectedSubgroup(sg.subgroup_id);
     setSubgroupName(sg.name);
-    setFeedUrl(sg.rss_url);
+    setMikanUrl(sg.rss_url);
     // 原来是备用的设成主字幕组后就不再算备用；原来的主字幕组不自动变成备用。
     setBackups((old) => old.filter((f) => f.subgroup_id !== sg.subgroup_id));
     setFocused(sg.subgroup_id);
-    setPreview(null);
     loadReleases(bangumiId, sg.subgroup_id);
   }
 
@@ -121,7 +122,6 @@ export function useSubscribeMikan({
       ];
     });
     setFocused(on ? sg.subgroup_id : selectedSubgroup);
-    setPreview(null);
     if (on) loadReleases(bangumiId, sg.subgroup_id);
   }
 
@@ -152,6 +152,7 @@ export function useSubscribeMikan({
   }
 
   return {
+    mikanUrl,
     mikanQuery,
     setMikanQuery,
     mikanResults,
