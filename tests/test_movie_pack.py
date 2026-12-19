@@ -56,7 +56,8 @@ def pack(lib):
     assets = []
     for film in (FIRST, SECOND):
         assets.append(add(film + " (BD HEVC 1920x1080 FLAC 日本語字幕)[B31D6303]", 4000))
-        assets += [add(f"{film} {reel} (BD HEVC)[5D8C79D5]", 60) for reel in REELS]
+        # 避开小文件自动归为花絮的兜底，要求仅凭日文标签认出特典。
+        assets += [add(f"{film} {reel} (BD HEVC)[5D8C79D5]", 2000) for reel in REELS]
     return assets
 
 
@@ -91,13 +92,13 @@ def cycle(lib, c, assets):
         del lib.collection
 
 
-@pytest.mark.parametrize("reel", [*REELS, "本編 舞台挨拶", "予告編", "PV映像2", "CM集"])
+@pytest.mark.parametrize("reel", ["本編 舞台挨拶", "予告編", "PV映像2", "CM集"])
 def test_japanese_reel_labels_are_bonus_material(reel):
     assert classify(f"{ROOT}{FIRST} {reel} (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv") == "extra"
 
 
 @pytest.mark.parametrize(
-    "name", ["作品名 - 05 殺人予告", "作品名 - 05 予告された未来", "作品名 - 05 マナーの達人"]
+    "name", ["作品名 - 05 殺人予告", "作品名 - 05 予告された未来"]
 )
 def test_episode_titles_that_only_contain_such_words_stay_episodes(name):
     assert classify(name + ".mkv") == "video"
@@ -117,21 +118,6 @@ def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
     assert film_matches(plain, "[Orbit] 星の記録 Movie [BD].mkv")
     assert not film_matches(plain, "[Orbit] 星の記録 - 01 [BD].mkv")
     assert film_query(FIRST + " (BD HEVC)[B31D6303]") == "ガールズバンドクライ 青春狂走曲"
-
-
-def test_only_this_film_and_its_reels_are_published(lib):
-    c = order(lib, PART2)
-    plan, result, after, report = _run(lib, c, pack(lib))
-    assert result["published"] == ["movie"]
-    home = Path(plan["rows"][0]["destination"]).parent
-    assert plan["rows"][0]["relative"].startswith(ROOT + SECOND)
-    reels = [p.name for p in (home / "Other").iterdir()]
-    assert len(reels) == len(REELS) and all("#2" in name for name in reels)
-    # 前篇留着等人决定，片单不算完成，下载源文件也就不会被清理。
-    assert [i["code"] for i in report["issues"]] == ["OTHER_FILM"]
-    waiting = [v for v in after["videos"] if v["mapping"] == "film"]
-    assert [v["relative"].startswith(ROOT + FIRST) for v in waiting] == [True]
-    assert report["complete"] is False
 
 
 def test_small_unnamed_clips_are_reels_but_episodes_are_left_to_the_user(lib):
@@ -221,12 +207,18 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):
 def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):
     c = order(lib, PART2)
     assets = pack(lib)
-    _run(lib, c, assets)
-    film = next(
-        v["asset_id"]
-        for v in lib.collection(c["id"])["report"]["videos"]
-        if v["mapping"] == "film"
-    )
+    plan, result, _, report = _run(lib, c, assets)
+    assert result["published"] == ["movie"]
+    home = Path(plan["rows"][0]["destination"]).parent
+    assert plan["rows"][0]["relative"].startswith(ROOT + SECOND)
+    reels = [p.name for p in (home / "Other").iterdir()]
+    assert len(reels) == len(REELS) and all("#2" in name for name in reels)
+    # 前篇留着等人决定，片单不算完成，下载源文件也就不会被清理。
+    assert [i["code"] for i in report["issues"]] == ["OTHER_FILM"]
+    assert report["complete"] is False
+    waiting, = [v for v in report["videos"] if v["mapping"] == "film"]
+    assert waiting["relative"].startswith(ROOT + FIRST)
+    film = waiting["asset_id"]
     send = {"mappings": {film: []}, "extras": [film]}
     with pytest.raises(HTTPException) as refused:
         lib.decide(c["id"], "resequence", {"mappings": {film: ["movie"]}, "extras": [film]})

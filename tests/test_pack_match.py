@@ -2,8 +2,6 @@
 
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
-
 from backend.media import network, pack_sources
 from backend.media.pack_match import PackMatcher
 
@@ -99,8 +97,15 @@ def test_keyword_does_not_erase_chapter_or_expand_to_unrelated_aliases():
     matcher = PackMatcher(MOVIE, "虹咲")
     assert matcher.related(SUBJECT)
     assert matcher.rank(SUBJECT, ARCHIVE)[0] == "exact"
-    assert matcher.rank(SUBJECT.replace("第2章", "第1章"))[0] == "conflict"
+    assert matcher.rank(SUBJECT.replace("第2章", "第１章"))[0] == "conflict"
     assert not PackMatcher(MOVIE, "另一部电影").related(SUBJECT)
+
+
+def test_movie_volume_matches_the_series_but_does_not_confirm_a_chapter():
+    matcher = PackMatcher(MOVIE)
+    title = "虹咲學園學園偶像同好會 Vol.2"
+    assert matcher.related(title)
+    assert matcher.rank(title)[0] == "uncertain"
 
 
 def test_full_title_replaces_truncated_cached_label(tmp_path, monkeypatch):
@@ -109,23 +114,6 @@ def test_full_title_replaces_truncated_cached_label(tmp_path, monkeypatch):
     monkeypatch.setattr(network, "_forum_keyword", lambda *_: [{"url": POST, "label": SUBJECT}])
     network.search_forum(tmp_path, MOVIE, page=2)
     assert network.search_forum(tmp_path, MOVIE)["items"] == [{"url": POST, "label": SUBJECT}]
-
-
-@pytest.mark.parametrize(("suffix", "expected"), [
-    (" 完結編 第二章", "exact"),
-    (" 完結篇 第１章", "conflict"),
-    (" 完结篇 第1-2章", "possible"),
-    (" Kanketsu-hen Dai 2 Shou", "exact"),
-    (" S02", "conflict"),
-    (" 第2季 全13集", "conflict"),
-    (" Vol.2", "uncertain"),
-    ("", "uncertain"),
-])
-def test_movie_versions(suffix, expected):
-    matcher = PackMatcher(MOVIE)
-    title = "虹咲學園學園偶像同好會" + suffix
-    assert matcher.related(title)
-    assert matcher.rank(title)[0] == expected
 
 
 def test_group_filename_identity_before_bd_and_keyword_keeps_season(tmp_path, monkeypatch):

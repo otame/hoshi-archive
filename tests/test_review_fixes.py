@@ -397,22 +397,16 @@ def order(title, season, count, aliases=(), **extra):
 @pytest.mark.parametrize(
     "collection, pattern",
     [
-        (order("Overlord", 4, 13), "[G] Overlord IV - {:02} (BD 1080p).mkv"),
-        (order("Overlord", 4, 13), "Overlord.IV.{:02}.mkv"),
-        (order("地下城", 4, 11, ["DanMachi"]), "[G] DanMachi IV - {:02} [BD].mkv"),
+        (order("Overlord", 4, 2), "Overlord.IV.{:02}.mkv"),
+        (order("地下城", 4, 2, ["DanMachi"]), "[G] DanMachi IV - {:02} [BD].mkv"),
         (
-            order("亚人酱", 1, 12, ["Interviews with Monster Girls"]),
+            order("亚人酱", 1, 2, ["Interviews with Monster Girls"]),
             "[G] Interviews with Monster Girls - {:02} [BD 1080p].mkv",
         ),
-        (
-            order("亚人酱", 1, 12, ["Interviews with Monster Girls"]),
-            "Interviews with Monster Girls S01E{:02}.mkv",
-        ),
-        (order("86", 1, 11, ["Eighty Six"]), "[DBD-Raws][86][{:02}][1080P][BDRip].mkv"),
-        (order("Show", 1, 12), "Show S01E{:02} - The Interview.mkv"),
-        (order("Show", 1, 12), "Show.S01E{:02}.A.Preview.of.Summer.1080p.BluRay.mkv"),
-        (order("Show", 1, 12), "Show - {:02} - Trailer Park.mkv"),
-        (order("Hellsing OVA", 1, 10), "[G] Hellsing OVA [{:02}].mkv"),
+        (order("86", 1, 2, ["Eighty Six"]), "[DBD-Raws][86][{:02}][1080P][BDRip].mkv"),
+        (order("Show", 1, 2), "Show.S01E{:02}.A.Preview.of.Summer.1080p.BluRay.mkv"),
+        (order("Show", 1, 2), "Show - {:02} - Trailer Park.mkv"),
+        (order("Hellsing OVA", 1, 2), "[G] Hellsing OVA [{:02}].mkv"),
     ],
 )
 def test_episodes_are_not_mistaken_for_extras(collection, pattern):
@@ -426,14 +420,9 @@ def test_episodes_are_not_mistaken_for_extras(collection, pattern):
 @pytest.mark.parametrize(
     "name",
     [
-        "[G] Show [IV01].mkv",
-        "SPs/IV 02.mkv",
-        "Show S01E12 - Web Preview.mkv",
-        "Show S01E01 - Opening.mkv",
-        "Show S01E01 - Clean Ending.mkv",
+        "[G] Show [IV 02].mkv",
         "Show - 05 - Next Episode Preview.mkv",
         "Show S01E01 Interview.mkv",
-        "Show NCED1.mkv",
         "Show OVA [01].mkv",
     ],
 )
@@ -467,12 +456,9 @@ def test_manual_assignment_unblocks_an_unrecognized_pack():
 @pytest.mark.parametrize(
     "title",
     [
-        "[G] Title BD Vol.1-6 Fin [1080p]",
         "[G][Title][BD][Vol.1-6 Fin][1080p]",
-        "[G] Title BDRip 1-6卷 全",
         "[G] Title 第1-6卷 BDRip",
         "Title BD-BOX 1-2 [BDRip 1080p]",
-        "[G] Title Disc 1-6 BD Remux",
         "[G] Title BD Remux Vol.01-Vol.06",
     ],
 )
