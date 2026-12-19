@@ -558,6 +558,12 @@ def merge_items(items):
                 "sources": list(i["sources"]),
             }
             continue
+        # 同一份种子在不同来源可能只在一个标题中写了副标题和章节。
+        # 保留第一条标题供下载和洗版核对，别的写法仅在手动搜索时辅助判断。
+        other = dict.fromkeys([*previous.get("_titles", []), i["title"], *i.get("_titles", [])])
+        other.pop(previous["title"], None)
+        if other:
+            previous["_titles"] = list(other)
         previous["groups"] = list(dict.fromkeys([*previous["groups"], *groups]))
         previous["group"] = " / ".join(previous["groups"]) or None
         existing = {x["id"] for x in previous["origins"]}
