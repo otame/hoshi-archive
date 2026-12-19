@@ -20,8 +20,8 @@ export function SubscribeSource({
     firstFeed,
     feedType,
     setFeedType,
-    feedUrl,
-    setFeedUrl,
+    customUrl,
+    setCustomUrl,
     keyword,
     setKeyword,
     mikan,
@@ -89,8 +89,8 @@ export function SubscribeSource({
           自定义 HTTPS RSS 地址
           <input
             type="url"
-            value={feedUrl}
-            onChange={(e) => setFeedUrl(e.target.value)}
+            value={customUrl}
+            onChange={(e) => setCustomUrl(e.target.value)}
             placeholder={
               keepingStoredSecret
                 ? "已保存含密钥的订阅地址（留空或保持不变将继续沿用）"

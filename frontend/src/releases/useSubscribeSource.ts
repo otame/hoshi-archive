@@ -26,7 +26,9 @@ export function useSubscribeSource({
   const [feedType, setFeedType] = useState<FeedType>(
     (firstFeed.type as FeedType) || "mikan",
   );
-  const [feedUrl, setFeedUrl] = useState<string>(firstFeed.url || "");
+  // 未改过的地址直接读原订阅，换源保存后不再沿用旧订阅的脱敏占位符。
+  const [customDraft, setCustomUrl] = useState<string | null>(null);
+  const customUrl = customDraft ?? (firstFeed.type === "custom_rss" ? firstFeed.url || "" : "");
   const [keyword, setKeyword] = useState<string>(
     firstFeed.keyword || work?.title || "",
   );
@@ -34,11 +36,10 @@ export function useSubscribeSource({
     work,
     firstFeed,
     storedBackups,
-    setFeedUrl,
     setPreview,
     setStatusMsg,
   });
-  const { selectedBangumi, selectedSubgroup, subgroupName, backups } = mikan;
+  const { selectedBangumi, selectedSubgroup, subgroupName, mikanUrl, backups } = mikan;
 
   function buildFeedSpec(): FeedSpec {
     if (feedType === "mikan") {
@@ -47,13 +48,13 @@ export function useSubscribeSource({
         bangumi_id: selectedBangumi,
         subgroup_id: selectedSubgroup,
         subgroup_name: subgroupName,
-        url: feedUrl,
+        url: mikanUrl,
       };
     }
     if (keywordSources[feedType]) {
       return { type: feedType, keyword: keyword.trim() };
     }
-    return { type: "custom_rss", url: feedUrl.trim() };
+    return { type: "custom_rss", url: customUrl.trim() };
   }
 
   const extraFeeds: FeedSpec[] =
@@ -80,17 +81,17 @@ export function useSubscribeSource({
 
   const feedReady =
     feedType === "mikan"
-      ? Boolean(feedUrl || (sameMikan && selectedBangumi) || keepingStoredSecret)
+      ? Boolean(mikanUrl || (sameMikan && selectedBangumi) || keepingStoredSecret)
       : feedType === "custom_rss"
-        ? Boolean(feedUrl.trim() || keepingStoredSecret)
+        ? Boolean(customUrl.trim() || keepingStoredSecret)
         : Boolean(keyword.trim());
 
   return {
     firstFeed,
     feedType,
     setFeedType,
-    feedUrl,
-    setFeedUrl,
+    customUrl,
+    setCustomUrl,
     keyword,
     setKeyword,
     mikan,

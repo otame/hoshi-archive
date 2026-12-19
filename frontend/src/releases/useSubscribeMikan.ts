@@ -13,7 +13,6 @@ export function useSubscribeMikan({
   work,
   firstFeed,
   storedBackups,
-  setFeedUrl,
   setPreview,
   setStatusMsg,
 }: {
@@ -21,13 +20,15 @@ export function useSubscribeMikan({
   /** 已存订阅里在面板上编辑的那个源；新建时是空对象。 */
   firstFeed: Data;
   storedBackups: Data[];
-  /** 主字幕组的 RSS 地址和自定义 RSS 共用一个草稿字段，由订阅源那边拿着。 */
-  setFeedUrl: (url: string) => void;
   setPreview: (preview: Data | null) => void;
   setStatusMsg: (message: string) => void;
 }) {
   const [mikanQuery, setMikanQuery] = useState<string>(work?.title || "");
   const [mikanResults, setMikanResults] = useState<Data[]>([]);
+  // 地址与番剧、字幕组一起初始化，重读订阅时不能单独替换其中一项。
+  const [mikanUrl, setMikanUrl] = useState<string>(
+    firstFeed.type === "mikan" ? firstFeed.url || "" : "",
+  );
   const [selectedBangumi, setSelectedBangumi] = useState<string>(
     firstFeed.bangumi_id || "",
   );
@@ -76,7 +77,7 @@ export function useSubscribeMikan({
     if (!sameBangumi) {
       setSelectedSubgroup("");
       setSubgroupName("");
-      setFeedUrl("");
+      setMikanUrl("");
       setBackups([]);
     }
     // 这一步只读番剧页侧栏的字幕组名单和最后更新日期；每组的发布记录等选中了再读。
@@ -101,7 +102,7 @@ export function useSubscribeMikan({
   function pickSubgroup(bangumiId: string, sg: Data) {
     setSelectedSubgroup(sg.subgroup_id);
     setSubgroupName(sg.name);
-    setFeedUrl(sg.rss_url);
+    setMikanUrl(sg.rss_url);
     // 原来是备用的设成主字幕组后就不再算备用；原来的主字幕组不自动变成备用。
     setBackups((old) => old.filter((f) => f.subgroup_id !== sg.subgroup_id));
     setFocused(sg.subgroup_id);
@@ -157,6 +158,7 @@ export function useSubscribeMikan({
   }
 
   return {
+    mikanUrl,
     mikanQuery,
     setMikanQuery,
     mikanResults,

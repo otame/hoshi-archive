@@ -51,3 +51,35 @@ test("连续选两部番，先选的字幕组名单晚到也不会改掉后选�
   await expect(page.getByText("字幕组暂时不可用")).toBeVisible();
   await expect(page.getByRole("button", { name: "开启追番订阅" })).toBeDisabled();
 });
+
+test("蜜柑和自定义 RSS 各自保留草稿，只提交当前来源的地址", async ({ page }) => {
+  const custom = page.getByRole("button", { name: "自定义 RSS" });
+  const mikan = page.getByRole("button", { name: "Mikan 蜜柑" });
+  const url = page.getByLabel("自定义 HTTPS RSS 地址");
+  const preview = page.getByRole("button", { name: "试匹配预览" });
+  const customUrl = "https://example.com/series.xml";
+  await page.route("**/api/subscriptions/preview", (route) => route.fulfill({ json: {} }));
+  async function previewFeed() {
+    const request = page.waitForRequest("**/api/subscriptions/preview");
+    await preview.click();
+    await expect(page.getByRole("region", { name: "试匹配预览结果" })).toBeVisible();
+    return (await request).postDataJSON().feeds[0];
+  }
+
+  await custom.click();
+  await url.fill(customUrl);
+  await mikan.click();
+  await expect(preview).toBeDisabled();
+  await page.getByRole("button", { name: "搜索蜜柑" }).click();
+  const selected = await previewFeed();
+  expect(selected.type).toBe("mikan");
+  expect(selected.url).toContain("/RSS/Bangumi?");
+
+  await custom.click();
+  await expect(url).toHaveValue(customUrl);
+  await url.fill(customUrl + "?new=1");
+  expect(await previewFeed()).toEqual({ type: "custom_rss", url: customUrl + "?new=1" });
+  await mikan.click();
+  await expect(page.locator(".subscribe-chosen code")).toHaveText(selected.url);
+  expect(await previewFeed()).toEqual(selected);
+});

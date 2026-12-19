@@ -22,6 +22,8 @@ export function TrackingTab({
   );
   const sub = data?.subscription || null;
   const items = sub?.items || [];
+  // 面板里来回切换保留两份草稿。换源保存后，从新订阅重新初始化，丢弃旧源的脱敏地址和字幕组。
+  const storedType = sub?.feeds?.find((feed) => !feed.backup)?.type;
 
   return (
     <div className="tracking-tab">
@@ -79,7 +81,7 @@ export function TrackingTab({
 
       {data && (
         <SubscribePanel
-          key={collection.id + ":" + (sub?.id || "new")}
+          key={[collection.id, sub?.id || "new", storedType].join(":")}
           mode={sub ? "edit" : "create"}
           work={collection.work}
           collectionId={collection.id}
