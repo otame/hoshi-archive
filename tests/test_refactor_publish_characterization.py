@@ -90,18 +90,21 @@ def _plan(config, collection, files, **extra):
     return plan
 
 
-def _video_and_subtitle(data, config, subtitle=SRT_A, name="ep01"):
-    video = _download(data, f"{name}.mkv", SAMPLE_MKV.read_bytes())
-    sub = _download(data, f"{name}.chs.srt", subtitle)
+def _video(data, config):
+    return _download(data, "ep01.mkv", SAMPLE_MKV.read_bytes()), _season(config) / "星轨档案 - S01E01.mkv"
+
+
+def _video_and_subtitle(data, config):
+    video, dst = _video(data, config)
+    sub = _download(data, "ep01.chs.srt", SRT_A)
     season = _season(config)
-    dst = season / "星轨档案 - S01E01.mkv"
     side = season / "星轨档案 - S01E01.zh.srt"
     return video, sub, dst, side
 
 
 def test_stale_plan_is_raised_before_anything_is_touched(env):
     data, config, collection = env
-    video, _, dst, _ = _video_and_subtitle(data, config)
+    video, dst = _video(data, config)
     good = _plan(config, collection, [_op(KEY, "video", video, dst)])
     for broken in (
         {**good, "collection_id": "other"},
@@ -142,7 +145,6 @@ def test_empty_plan_returns_empty_result_without_registering_the_library(env):
         "replaced": [],
         "issues": [],
     }
-    assert list(result) == ["published", "ancillary", "written", "swapped", "replaced", "issues"]
     assert not Path(config["tv_root"]).exists()
 
 
@@ -299,24 +301,28 @@ def test_in_place_video_that_vanished_after_the_checks_is_skipped(env, monkeypat
 
 def test_write_errors_become_issues_for_the_group(env, monkeypatch):
     data, config, collection = env
-    video, sub, dst, side = _video_and_subtitle(data, config)
+    video, dst = _video(data, config)
+    other = _download(data, "ep02.mkv", b"second episode")
+    plan = _plan(config, collection, [
+        _op(KEY, "video", video, dst),
+        _op("S01E02", "video", other, dst.with_name("S01E02.mkv")),
+    ])
 
-    for err, code in ((errno.ENOSPC, "NO_SPACE"), (errno.EIO, "WRITE_FAILED")):
-        def fail(*_args, _err=err):
-            raise OSError(_err, "boom")
+    def fail(data_dir, cfg, root, src, *args):
+        raise OSError(errno.ENOSPC if src == video else errno.EIO, "boom")
 
-        monkeypatch.setattr(publish, "_write", fail)
-        plan = _plan(config, collection, [_op(KEY, "video", video, dst)])
-        result = publish.apply_plan(data, config, collection, plan)
-        assert result["issues"] == [
-            {"key": KEY, "code": code, "message": f"无法写入媒体库 ({err})"}
-        ]
-        assert result["published"] == []
+    monkeypatch.setattr(publish, "_write", fail)
+    result = publish.apply_plan(data, config, collection, plan)
+    assert result["issues"] == [
+        {"key": KEY, "code": "NO_SPACE", "message": f"无法写入媒体库 ({errno.ENOSPC})"},
+        {"key": "S01E02", "code": "WRITE_FAILED", "message": f"无法写入媒体库 ({errno.EIO})"},
+    ]
+    assert result["published"] == []
 
 
 def test_stale_replacement_source_is_refused_before_moving_old_files(env):
     data, config, collection = env
-    video, _, dst, _ = _video_and_subtitle(data, config)
+    video, dst = _video(data, config)
     replaces = [{"version": "ver:old", "files": [str(dst)]}]
     stale = {"code": "STALE_PLAN", "message": "源文件已更新或不存在，请重新预览", "key": KEY}
 

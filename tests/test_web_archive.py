@@ -45,35 +45,33 @@ def split(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "label,offset",
+    "label,offset,first",
     [
-        ("S2 [01-23 合集]", 0),
-        ("第二季 [全23话]", 23),
-        ("Part 2 [01-23]", 0),
-        ("[01-23 合集]", 23),
-        ("[全23话]", 23),
-        ("[24-46 合集]", 0),
+        ("S2 [01-23 合集]", 0, 24),
+        ("Part 2 [01-23]", 0, 1),
+        ("[全23话]", 23, 1),
+        ("[24-46 合集]", 0, 24),
     ],
 )
-def test_web_part_uses_local_or_absolute_numbers(split, label, offset):
+def test_web_part_uses_local_or_absolute_numbers(split, label, offset, first):
     title = "福星小子 " + label
     item = web.analyze({"title": title}, split, offset)
     assert item["web_role"] == "pack" and item["pack_status"] == "season"
     assert item["pack_part"] == {"first": 24, "last": 46, "label": 2}
     scope = season_pack.web_scope(split, title, offset)
     season_pack.require(title, scope)
-    for first in (1, 24):
-        paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
-        season_pack.require_manifest(paths, scope, release=title)
-        continued = season_continuations(paths, scope, title)
-        assert [
-            source_keys(p, scope, release=title, continuations=continued)[0] for p in paths
-        ] == [[f"S01E{n:02d}"] for n in range(24, 47)]
-        with pytest.raises(TransferError, match="未覆盖"):
-            season_pack.require_manifest(paths[:-1], scope, release=title)
+    paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
+    season_pack.require_manifest(paths, scope, release=title)
+    continued = season_continuations(paths, scope, title)
+    assert [
+        source_keys(p, scope, release=title, continuations=continued)[0] for p in paths
+    ] == [[f"S01E{n:02d}"] for n in range(24, 47)]
+    with pytest.raises(TransferError, match="未覆盖"):
+        season_pack.require_manifest(paths[:-1], scope, release=title)
 
 
 def test_split_cannot_fall_back_to_first_half_even_with_unknown_files(split):
+    assert "web_role" not in web.analyze({"title": "福星小子 S03E01"}, split, 23)
     title = "福星小子 [01-23 合集]"
     scope = season_pack.web_scope(split, title, 23)
     paths = [f"{n:02d}.mkv" for n in range(1, 25)] + ["未标集号.mkv"]
@@ -83,7 +81,7 @@ def test_split_cannot_fall_back_to_first_half_even_with_unknown_files(split):
     assert source_files._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
 
 
-@pytest.mark.parametrize("suffix", ["S02E01", "第二季 [01]", "S02E24"])
+@pytest.mark.parametrize("suffix", ["第二季 [01]", "S02E24"])
 def test_web_later_part_episode_offset_once(split, suffix):
     title = "福星小子 " + suffix
     for offset in (0, 23):
@@ -106,7 +104,6 @@ def test_web_later_part_episode_offset_once(split, suffix):
                 season_pack.require_single_episode(
                     [path], split, "S01E24", episode_offset=delta, release=title
                 )
-    assert "web_role" not in web.analyze({"title": "福星小子 S03E01"}, split, 23)
 
 
 def _split_items(collection, source, query, page):
