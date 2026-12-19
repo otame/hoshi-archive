@@ -4,7 +4,6 @@ import json
 import zipfile
 from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -130,28 +129,15 @@ def test_selections_scope_ambiguity_and_stale_drafts(tmp_path):
     assert legacy.status_code == 409 and not pool(lib.folder, c)
 
 
-@pytest.mark.parametrize(
-    "name,prefix",
-    [
-        ("第二季.chs.zip", ""),
-        ("Show S02 BD SC.zip", ""),
-        ("show.zip", "第二季/"),
-        ("show.zip", "Season 02/"),
-        ("show.zip", "OP/"),
-        ("show.zip", "Extras/ED/"),
-        ("Show OP.chs.zip", ""),
-        ("Show S01-S02.zip", ""),
-        ("Show S02.zip", "Season 01/"),
-    ],
-)
-def test_cross_season_and_bonus_subtitles_require_manual_review(tmp_path, name, prefix):
+def test_cross_season_subtitles_require_manual_override(tmp_path):
     client, _, _, base = client_and_order(tmp_path)
-    payload = pack([f"{prefix}{i:02d}.chs.srt" for i in range(1, 13)], name)
+    payload = pack(["01.chs.srt", "Season 01/02.chs.srt"], "第二季.chs.zip")
     draft = client.post(base + "/preview", files=payload).json()
     assert len(draft["rows"]) == 12 and not any(r["selected"] for r in draft["rows"])
-    item = draft["items"][0]
-    assert item["review_reason"] and not item["unavailable"]
-    decision = {"id": draft["id"], "choices": {"S01E01": item["id"]}}
+    items = {i["label"]: i for i in draft["items"]}
+    assert "不属于" in items["01.chs.srt"]["review_reason"]
+    assert "不一致" in items["Season 01/02.chs.srt"]["review_reason"]
+    decision = {"id": draft["id"], "choices": {"S01E01": items["01.chs.srt"]["id"]}}
     assert client.post(base + "/confirm", json=decision).status_code == 422
     assert (
         client.post(
@@ -163,19 +149,28 @@ def test_cross_season_and_bonus_subtitles_require_manual_review(tmp_path, name, 
 
 def test_multi_season_archive_selects_only_labels_with_proven_membership(tmp_path):
     client, _, _, base = client_and_order(tmp_path)
-    names = [
-        f"{folder}/{i:02d}.chs.srt"
-        for folder in ("第一季", "Season 02", "OP", "Extras")
-        for i in range(1, 13)
-    ]
+    names = [f"第一季/{i:02d}.chs.srt" for i in range(1, 13)]
+    names.extend(["01.chs.srt", "Season 02/01.chs.srt", "OP/01.chs.srt", "Extras/01.chs.srt"])
     draft = client.post(
         base + "/preview", files=pack(names, "Show S01-S02 + Extras.zip")
     ).json()
     assigned = {r["selected"] for r in draft["rows"]}
-    assert len(assigned) == 12 and "" not in assigned
-    assert all(
-        i["label"].startswith("第一季/") for i in draft["items"] if i["id"] in assigned
-    )
+    first_season = {i["id"] for i in draft["items"] if i["label"].startswith("第一季/")}
+    assert len(assigned) == 12 and all(assigned)
+    assert assigned == first_season
+    review = {i["label"]: i["review_reason"] for i in draft["items"] if i["id"] not in assigned}
+    assert "多个季度" in review["01.chs.srt"]
+    assert "不属于" in review["Season 02/01.chs.srt"]
+    assert "特典" in review["OP/01.chs.srt"]
+    assert review["Extras/01.chs.srt"] == review["OP/01.chs.srt"]
+
+
+def test_bonus_archive_requires_review_even_with_plain_file_names(tmp_path):
+    client, _, _, base = client_and_order(tmp_path)
+    draft = client.post(base + "/preview", files=pack(["01.chs.srt"], "Show OP.chs.zip")).json()
+    item, = draft["items"]
+    assert item["review_reason"] and not item["unavailable"]
+    assert not draft["rows"][0]["selected"]
 
 
 def test_searches_whole_forum_when_latest_index_unreachable(tmp_path, monkeypatch):

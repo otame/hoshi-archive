@@ -6,12 +6,12 @@
 from pathlib import Path
 
 import pytest
+from media_fixtures import ASS, WORK, _targets, media_library  # noqa: F401
+from media_fixtures import _file as media_file
 
-from backend.clock import ManualClock
-from backend.library import Library
-from backend.media import publish, workflow
+from backend.media import extras as extra_files
+from backend.media import publish, source_files, workflow
 from backend.media.core import MediaError, token
-from backend.media.workflow import _plan_extras, _source_entries
 
 SHOW = {"kind": "tv", "title": "Show"}
 
@@ -38,18 +38,14 @@ def downloads(tmp_path):
     return member
 
 
-def _entries(downloads, collection, assets, decisions=None, keys=None):
-    if keys is None:
-        keys = {
-            f"S{t['season']:02d}E{t['episode']:02d}" for t in collection["targets"]
-        }
-    found, issues, extras = _source_entries(
+def _entries(downloads, collection, assets, decisions=None):
+    found, issues, extras = source_files.source_entries(
         downloads.root.parent,
         {"download_root": str(downloads.root)},
         collection,
         assets,
         decisions or {},
-        keys,
+        {f"S{t['season']:02d}E{t['episode']:02d}" for t in collection["targets"]},
     )
     summary = {
         key: [(item["relative"], item["keys"], item["reason"]) for item in items]
@@ -58,36 +54,15 @@ def _entries(downloads, collection, assets, decisions=None, keys=None):
     return summary, issues, extras
 
 
-# --- _source_entries ------------------------------------------------------------------
-
-
-def test_manual_mapping_turns_an_extra_into_an_episode(downloads):
-    asset = downloads("Show NCOP.mkv")
-    found, issues, extras = _entries(
-        downloads,
-        _collection(1),
-        [asset],
-        {"mappings": {"pack:Show NCOP.mkv": ["S01E01"]}},
-    )
-    assert found == {"S01E01": [("Show NCOP.mkv", ["S01E01"], "manual")]}
+def test_manual_mapping_reassigns_extras_and_ignores_the_original_episode(downloads):
+    assets = [downloads("Show NCOP.mkv"), downloads("Show NCED.mkv"), downloads("Show - 01.mkv")]
+    mappings = {"pack:Show NCOP.mkv": ["S01E01"], "Show NCED.mkv": "S01E02", "Show - 01.mkv": []}
+    found, issues, extras = _entries(downloads, _collection(1, 2), assets, {"mappings": mappings})
+    assert found == {
+        "S01E01": [("Show NCOP.mkv", ["S01E01"], "manual")],
+        "S01E02": [("Show NCED.mkv", ["S01E02"], "manual")],
+    }
     assert issues == [] and extras == []
-
-
-def test_manual_mapping_accepts_a_single_key_string(downloads):
-    asset = downloads("Show NCOP.mkv")
-    found, issues, _ = _entries(
-        downloads, _collection(1, 2), [asset], {"mappings": {"Show NCOP.mkv": "S01E02"}}
-    )
-    assert found == {"S01E02": [("Show NCOP.mkv", ["S01E02"], "manual")]}
-    assert issues == []
-
-
-def test_manual_mapping_with_no_keys_ignores_the_file(downloads):
-    asset = downloads("Show - 01.mkv")
-    found, issues, extras = _entries(
-        downloads, _collection(1), [asset], {"mappings": {"Show - 01.mkv": []}}
-    )
-    assert (found, issues, extras) == ({}, [], [])
 
 
 def test_file_outside_the_download_roots_is_reported(downloads, tmp_path):
@@ -106,18 +81,17 @@ def test_file_outside_the_download_roots_is_reported(downloads, tmp_path):
     ]
 
 
-@pytest.mark.parametrize(
-    "extra", [{"complete": False}, {"size": 999}, {"missing": True}]
-)
-def test_unfinished_download_waits(downloads, extra):
-    asset = downloads("Show - 01.mkv")
-    if extra.pop("missing", False):
-        Path(asset["path"]).unlink()
-    asset.update(extra)
-    found, issues, _ = _entries(downloads, _collection(1), [asset])
-    assert found == {}
+def test_partial_download_lists_the_ready_episode_once(downloads):
+    ready = downloads("Show - 01.mkv")
+    missing = downloads("Show - 04.mkv")
+    Path(missing["path"]).unlink()
+    waiting = [downloads("Show - 02.mkv", complete=False), downloads("Show - 03.mkv", size=999), missing]
+    assets = [ready, {**ready, "transfer_id": "other"}, *waiting]
+    found, issues, _ = _entries(downloads, _collection(1, 2, 3, 4), assets)
+    assert found == {"S01E01": [("Show - 01.mkv", ["S01E01"], "selected_season")]}
     assert issues == [
-        {"code": "FILE_UNAVAILABLE", "message": "等待下载文件就绪", "relative": "Show - 01.mkv"}
+        {"code": "FILE_UNAVAILABLE", "message": "等待下载文件就绪", "relative": item["relative"]}
+        for item in waiting
     ]
 
 
@@ -131,46 +105,33 @@ def _linked(downloads, relative, release, target="S01E03", offset=2):
     )
 
 
-def test_episode_link_falls_back_to_the_release_number(downloads):
-    asset = _linked(downloads, "Show.mkv", "Show - 01 [1080p]")
-    found, issues, _ = _entries(downloads, _collection(1, 2, 3), [asset])
-    assert found == {"S01E03": [("Show.mkv", ["S01E03"], "episode_offset")]}
-    assert issues == []
-
-
-def test_episode_link_without_offset_reports_episode_link(downloads):
-    asset = _linked(downloads, "Show.mkv", "Show - 03 [1080p]", offset=0)
-    found, _, _ = _entries(downloads, _collection(1, 2, 3), [asset])
-    assert found == {"S01E03": [("Show.mkv", ["S01E03"], "episode_link")]}
-
-
-def test_episode_link_without_any_number_needs_mapping(downloads):
-    asset = _linked(downloads, "Show.mkv", "Show [1080p]")
-    found, issues, _ = _entries(downloads, _collection(1, 2, 3), [asset])
-    assert found == {}
-    assert issues == [
-        {
-            "code": "MAPPING_REQUIRED",
-            "message": "请确认该文件的季集范围",
-            "relative": "Show.mkv",
-            "asset_id": "pack:Show.mkv",
-            "suggested": [],
-        }
+def test_episode_links_use_release_numbers_and_fall_back_to_file_names(downloads):
+    assets = [
+        _linked(downloads, "Show.mkv", "Show - 01 [1080p]"),
+        _linked(downloads, "Show.m4v", "Show - 01 [1080p]", target="S01E01", offset=0),
+        _linked(downloads, "Show - 02.mkv", "Show", target="movie"),
     ]
-
-
-def test_episode_link_with_a_different_number_conflicts(downloads):
-    asset = _linked(downloads, "Show - 05.mkv", "Show")
-    found, issues, _ = _entries(downloads, _collection(1, 2, 3), [asset])
-    assert found == {}
-    assert [(i["code"], i["suggested"]) for i in issues] == [("MAPPING_CONFLICT", [])]
-
-
-def test_episode_link_to_an_unnumbered_target_uses_the_file_name(downloads):
-    asset = _linked(downloads, "Show - 02.mkv", "Show", target="movie")
-    found, issues, _ = _entries(downloads, _collection(1, 2, 3), [asset])
-    assert found == {"S01E02": [("Show - 02.mkv", ["S01E02"], "selected_season")]}
+    found, issues, _ = _entries(downloads, _collection(1, 2, 3), assets)
+    assert found == {
+        "S01E01": [("Show.m4v", ["S01E01"], "episode_link")],
+        "S01E02": [("Show - 02.mkv", ["S01E02"], "selected_season")],
+        "S01E03": [("Show.mkv", ["S01E03"], "episode_offset")],
+    }
     assert issues == []
+
+
+def test_episode_link_distinguishes_unknown_and_conflicting_numbers(downloads):
+    assets = [
+        _linked(downloads, "Show.mkv", "Show [1080p]"),
+        _linked(downloads, "Show - 05.mkv", "Show"),
+    ]
+    found, issues, _ = _entries(downloads, _collection(1, 2, 3), assets)
+    assert found == {}
+    assert [(i["relative"], i["code"], i["suggested"]) for i in issues] == [
+        ("Show.mkv", "MAPPING_REQUIRED", []),
+        ("Show - 05.mkv", "MAPPING_CONFLICT", []),
+    ]
+    assert issues[0]["asset_id"] == "pack:Show.mkv"
 
 
 def test_dvd_order_needs_a_dvd_marked_release(downloads):
@@ -244,14 +205,6 @@ def test_keys_outside_the_collection(downloads):
     ]
 
 
-def test_same_file_listed_twice_is_found_once(downloads):
-    asset = downloads("Show - 01.mkv")
-    twin = {**asset, "transfer_id": "other"}
-    found, issues, _ = _entries(downloads, _collection(1), [asset, twin])
-    assert found == {"S01E01": [("Show - 01.mkv", ["S01E01"], "selected_season")]}
-    assert issues == []
-
-
 def test_non_video_members_become_extras_with_their_issues(downloads):
     disc = downloads("BDMV/index.bdmv")
     archive = downloads("Fonts.zip", data=b"not a zip archive")
@@ -274,7 +227,7 @@ def test_unreadable_subtitle_archive_is_reported(downloads, monkeypatch, error):
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(workflow, "import_subtitles", fail)
+    monkeypatch.setattr(source_files, "import_subtitles", fail)
     archive = downloads("Subs.7z", data=b"archive")
     collection = {**_collection(1), "id": 7}
     found, issues, extras = _entries(downloads, collection, [archive])
@@ -285,22 +238,8 @@ def test_unreadable_subtitle_archive_is_reported(downloads, monkeypatch, error):
     ]
 
 
-# --- build_plan / _plan_extras --------------------------------------------------------
+# --- build_plan / add_extras --------------------------------------------------------
 
-WORK = {
-    "provider": "tmdb",
-    "kind": "tv",
-    "source_id": "900777",
-    "title": "Hoshi Archive",
-    "original_title": "Hoshi Archive",
-    "year": 2023,
-}
-ASS = (
-    "[Script Info]\nScriptType: v4.00+\n[Events]\n"
-    "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
-    "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,你好\n"
-)
-PLAIN_VIDEO = {"streams": [{"codec_type": "video"}], "format": {"duration": "1440.0"}}
 BD_VIDEO = {
     "streams": [
         {"codec_type": "video", "codec_name": "hevc"},
@@ -310,34 +249,8 @@ BD_VIDEO = {
 }
 
 
-def _targets(*keys):
-    return [
-        {"key": k, "season": int(k[1:3]), "episode": int(k[4:6]), "title": k} for k in keys
-    ]
-
-
-@pytest.fixture
-def lib(tmp_path, monkeypatch):
-    monkeypatch.setattr(workflow, "probe", lambda path, cfg, require_video=True: PLAIN_VIDEO)
-    return Library(tmp_path, "demo", clock=ManualClock(1767225600.0))
-
-
-def _file(lib, relative, data, transfer, tier="web", release=None, **extra):
-    path = lib.folder / "downloads" / transfer / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(data, str):
-        path.write_text(data, encoding="utf-8")
-    else:
-        path.write_bytes(data)
-    return {
-        "path": str(path),
-        "relative": relative,
-        "size": path.stat().st_size,
-        "release": Path(relative).stem if release is None else release,
-        "transfer_id": transfer,
-        "tier": tier,
-        **extra,
-    }
+def _file(lib, relative, data, transfer, tier="web"):
+    return media_file(lib, relative, data, transfer, tier, Path(relative).stem)
 
 
 def _plan(lib, c, assets, decisions=None, collection=None, **config):
@@ -455,43 +368,26 @@ def _zip(lib, transfer, relative, members):
     return _file(lib, relative, buffer.getvalue(), transfer)
 
 
-def test_bundled_subtitles_of_a_download_without_videos_are_dropped(lib):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr_video")
-    subs = _zip(lib, "tr_subs", "Subs.zip", [("Hoshi Archive - 01.chs.ass", ASS)])
-    plan = _plan(lib, c, [ep, subs])
-    assert _row(plan)["candidates"] == []
-    assert plan["extras"] == [
-        {"relative": "Subs.zip", "type": "auxiliary", "transfer_id": "tr_subs"}
-    ]
-    assert [f["kind"] for f in plan["files"]] == ["video"]
-
-
-def test_bundled_subtitles_of_the_same_download_are_offered(lib):
+def test_only_bundled_subtitles_from_the_video_transfer_are_offered(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
+    foreign = _zip(lib, "tr_subs", "Other.zip", [("Hoshi Archive - 01.cht.ass", ASS)])
     subs = _zip(
-        lib,
-        "tr",
-        "Subs.zip",
-        [("Hoshi Archive - 01.chs.ass", ASS), ("Notes.chs.ass", ASS)],
+        lib, "tr", "Subs.zip", [("Hoshi Archive - 01.chs.ass", ASS), ("Notes.chs.ass", ASS)]
     )
-    plan = _plan(lib, c, [ep, subs])
+    plan = _plan(lib, c, [ep, foreign, subs])
     row = _row(plan)
     assert [(o["source"], o["label"]) for o in row["candidates"]] == [
         ("bundled", "Hoshi Archive - 01.chs.ass")
     ]
     assert row["subtitle"]["label"] == "Hoshi Archive - 01.chs.ass"
-    loose = [e for e in plan["extras"] if e["type"] == "subtitle"]
-    assert [(e["relative"], e["extra_season"], e["published"]) for e in loose] == [
-        ("Subs.zip/Notes.chs.ass", 1, False)
-    ]
-    assert Path(loose[0]["destination"]).parent.name == "Subtitles"
-    assert sorted(f["kind"] for f in plan["files"]) == [
-        "extra_subtitle",
-        "subtitle",
-        "video",
-    ]
+    assert {"relative": "Other.zip", "type": "auxiliary", "transfer_id": "tr_subs"} in plan["extras"]
+    [loose] = [e for e in plan["extras"] if e["type"] == "subtitle"]
+    assert (loose["relative"], loose["extra_season"], loose["published"]) == (
+        "Subs.zip/Notes.chs.ass", 1, False
+    )
+    assert Path(loose["destination"]).parent.name == "Subtitles"
+    assert sorted(f["kind"] for f in plan["files"]) == ["extra_subtitle", "subtitle", "video"]
 
 
 def _episode_mux(lib, dest, source):
@@ -522,43 +418,33 @@ def test_remuxed_episode_without_its_audio_cannot_be_rebuilt(lib):
     assert row["destination"] == str(dest) and row["downloaded"]
 
 
-@pytest.mark.parametrize(
-    ("code", "expected"),
-    [
-        ("PROBE_UNAVAILABLE", ("TARGET_CONFLICT", "目标文件已存在且内容不同")),
-        ("PROBE_FAILED", ("PROBE_FAILED", "探测失败")),
-    ],
-)
-def test_conflicting_destination_of_an_unmarked_file(lib, monkeypatch, code, expected):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr", tier="unknown")
-    dest = Path(_row(_plan(lib, c, [ep]))["destination"])
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(b"someone else's file")
+def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
+    c = lib.create(WORK, "aired", _targets("S01E01", "S01E02", "S01E03"), {"preview": False})
+    unknown = _file(lib, "Hoshi Archive - 01.mkv", b"a", "tr", tier="unknown")
+    broken = _file(lib, "Hoshi Archive - 02.mkv", b"b", "tr", tier="unknown")
+    web = _file(lib, "Hoshi Archive - 03 [WEB-DL].mkv", b"c", "web")
+    assets = [unknown, broken, web]
+    for row in _plan(lib, c, assets)["rows"]:
+        dest = Path(row["destination"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"someone else's file")
+
     probed = []
 
     def probe(path, cfg, require_video=True):
-        probed.append(Path(path).name)
-        raise MediaError(code, "探测失败")
+        name = Path(path).name
+        probed.append(name)
+        raise MediaError("PROBE_UNAVAILABLE" if name == unknown["relative"] else "PROBE_FAILED", "探测失败")
 
     monkeypatch.setattr(workflow, "probe", probe)
-    row = _row(_plan(lib, c, [ep]))
-    assert probed == [ep["relative"]]
-    assert row["status"] == expected[0].lower()
-    assert row["issues"] == [
-        {"code": expected[0], "message": expected[1], "key": "S01E01"}
+    plan = _plan(lib, c, assets)
+    assert probed == [unknown["relative"], broken["relative"]]
+    assert [r["status"] for r in plan["rows"]] == ["target_conflict", "probe_failed", "target_conflict"]
+    assert [(i["key"], i["code"], i["message"]) for i in plan["issues"]] == [
+        ("S01E01", "TARGET_CONFLICT", "目标文件已存在且内容不同"),
+        ("S01E02", "PROBE_FAILED", "探测失败"),
+        ("S01E03", "TARGET_CONFLICT", "目标文件已存在且内容不同"),
     ]
-
-
-def test_conflicting_destination_of_a_plain_web_file_is_not_probed(lib, monkeypatch):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    ep = _file(lib, "Hoshi Archive - 01 [WEB-DL].mkv", b"ep", "tr", tier="web")
-    dest = Path(_row(_plan(lib, c, [ep]))["destination"])
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(b"someone else's file")
-    monkeypatch.setattr(workflow, "probe", lambda *a, **k: pytest.fail("probed"))
-    row = _row(_plan(lib, c, [ep]))
-    assert row["status"] == "target_conflict"
 
 
 def _web_then_unmarked(lib, monkeypatch, suffix):
@@ -673,7 +559,7 @@ def test_v2_swap_with_published_sidecars_is_refused(lib, monkeypatch):
     assert plan["swaps"] == [] and "pending_swap" not in row
 
 
-def _subtitled(lib):
+def test_subtitle_replacement_requires_ownership_and_explicit_choice(lib, monkeypatch):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
     sub = _file(lib, "Hoshi Archive - 01.chs.ass", ASS, "tr")
@@ -682,31 +568,20 @@ def _subtitled(lib):
     target = Path(side["destination"])
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(ASS.replace("你好", "再见"), encoding="utf-8")
-    return c, ep, sub, _row(plan)
-
-
-def test_other_subtitle_at_the_sidecar_path_conflicts(lib):
-    c, ep, sub, _ = _subtitled(lib)
-    plan = _plan(lib, c, [ep, sub])
-    row = _row(plan)
-    assert row["status"] == "target_conflict"
-    assert row["issues"] == [
+    decisions = {"subtitles": {"S01E01": _row(plan)["subtitle"]["id"]}}
+    foreign = _plan(lib, c, [ep, sub], decisions=decisions)
+    assert _row(foreign)["issues"] == [
         {"code": "TARGET_CONFLICT", "message": "媒体库已有其他版本的同名字幕", "key": "S01E01"}
     ]
-    assert plan["files"] == []
+    assert foreign["files"] == []
 
-
-def test_explicitly_chosen_subtitle_replaces_its_own_old_sidecar(lib, monkeypatch):
-    c, ep, sub, first = _subtitled(lib)
     monkeypatch.setattr(workflow, "subtitle_owned", lambda data_dir, side: True)
-    decisions = {"subtitles": {"S01E01": first["subtitle"]["id"]}}
-    plan = _plan(lib, c, [ep, sub], decisions=decisions)
-    row = _row(plan)
-    assert (row["status"], row["subtitle_published"]) == ("ready", False)
-    [side] = [f for f in plan["files"] if f["kind"] == "subtitle"]
-    assert side["replace_owned"] is True
-    # Without the explicit choice the old sidecar still conflicts.
     assert _row(_plan(lib, c, [ep, sub], decisions={}))["status"] == "target_conflict"
+    chosen = _plan(lib, c, [ep, sub], decisions=decisions)
+    row = _row(chosen)
+    assert (row["status"], row["subtitle_published"]) == ("ready", False)
+    [side] = [f for f in chosen["files"] if f["kind"] == "subtitle"]
+    assert side["replace_owned"] is True
 
 
 def _fake_replace(dest, sharing):
@@ -790,17 +665,17 @@ def test_unreadable_extras_folder_is_reported(lib, monkeypatch, target, error, e
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(workflow, target, fail)
+    monkeypatch.setattr(extra_files, target, fail)
     plan = _plan(lib, c, [ep, extra])
     assert plan["issues"] == [expected]
     assert _row(plan)["status"] == "ready"
     assert [f["kind"] for f in plan["files"]] == ["video"]
 
 
-def _with_extra(lib, **extra):
+def _with_extra(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
-    op = _file(lib, "Hoshi Archive NCOP.mkv", b"op", "tr", **extra)
+    op = _file(lib, "Hoshi Archive NCOP.mkv", b"op", "tr")
     return c, ep, op
 
 
@@ -904,57 +779,39 @@ def test_extra_published_in_two_other_seasons_conflicts(lib):
     ]
 
 
-@pytest.mark.parametrize("skip", [None, "swept", "retiring"])
-def test_unmatched_bundle_member_goes_to_loose_subtitles(lib, skip):
-    from backend.media.subtitles import database
+def test_only_active_unmatched_bundle_members_are_planned(lib):
+    from types import SimpleNamespace
 
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     c = lib.collection(c["id"])
-    root = publish.library_root(lib._config_for(c), c)
-    sub = lib.folder / "downloads" / "tr" / "unpacked" / "notes.ass"
-    sub.parent.mkdir(parents=True)
-    sub.write_text(ASS, encoding="utf-8")
-    item = {
-        "id": "b1",
-        "label": "Notes.ass",
-        "bundle_label": "Subs.zip",
-        "path": str(sub),
-        "bundle_transfer": "tr",
-    }
-    files, issues, extras = [], [], []
-    with database(lib.folder) as db:
-        _plan_extras(
-            db,
-            [],
-            extras,
-            c,
-            [lib.folder / "downloads"],
-            root,
-            {},
-            {},
-            {None: [item]},
-            files,
-            issues,
-            None,
-            swept_sources={str(sub)} if skip == "swept" else frozenset(),
-            retiring={("tr", 1)} if skip == "retiring" else frozenset(),
+
+    def member(transfer):
+        sub = _file(lib, "unpacked/notes.ass", ASS, transfer)
+        return dict(
+            id=transfer, label="Notes.ass", bundle_label="Subs.zip",
+            path=sub["path"], bundle_transfer=transfer,
         )
+
+    swept, retired, active = member("swept"), member("retired"), member("active")
+    ctx = SimpleNamespace(
+        data_dir=lib.folder,
+        cid=c["id"],
+        collection=c,
+        roots=[lib.folder / "downloads"],
+        root=publish.library_root(lib._config_for(c), c),
+        naming=None,
+        indexed={},
+        audio_index={},
+        bundles={None: [swept, retired, active]},
+    )
+    files, issues, extras = [], [], []
+    extra_files.add_extras(
+        ctx, [], extras, files, issues, {swept["path"]}, set(), {(c["id"], "retired", 1)}
+    )
     assert issues == []
-    if skip:
-        assert files == [] and extras == []
-        return
-    name = "Notes-" + token("Subs.zip/Notes")[:8] + ".ass"
     [extra] = extras
-    assert extra == {
-        "relative": "Subs.zip/Notes.ass",
-        "type": "subtitle",
-        "extra_season": 1,
-        "published": False,
-        "destination": extra["destination"],
-        "source": str(sub),
-    }
-    assert Path(extra["destination"]).name == name
-    assert Path(extra["destination"]).parent.name == "Subtitles"
+    assert extra["source"] == active["path"] and extra["relative"] == "Subs.zip/Notes.ass"
+    assert Path(extra["destination"]).name == "Notes-" + token("Subs.zip/Notes")[:8] + ".ass"
     assert [(f["key"], f["kind"], f["destination"]) for f in files] == [
-        ("extra:b1", "extra_subtitle", extra["destination"])
+        ("extra:active", "extra_subtitle", extra["destination"])
     ]

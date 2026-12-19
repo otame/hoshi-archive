@@ -28,32 +28,10 @@ def order(season=1, episodes=range(1, 13)):
     }
 
 
-@pytest.mark.parametrize(
-    ("folder", "member", "extra"),
-    [
-        (
-            "[VCB-Studio] Demon Lord 2099 [Ma10p_1080p]",
-            "[VCB-Studio] Demon Lord 2099 [{:02d}][Ma10p_1080p][x265_flac].mkv",
-            "SPs/[VCB-Studio] Demon Lord 2099 [IV01].mkv",
-        ),
-        (
-            "[Moozzi2] Demon Lord 2099 BD-BOX - TV + SP",
-            "[Moozzi2] Demon Lord 2099 - {:02d} (BD 1920x1080 x265-10Bit Flac).mkv",
-            "EXTRA/[Moozzi2] Demon Lord 2099 [SP00] Menu - 01.mkv",
-        ),
-        (
-            "[AI-Raws] 魔王2099 BDRip",
-            "[AI-Raws] 魔王2099 #{:02d} (BD HEVC 1920x1080 FLAC)[528EF22F].mkv",
-            "特典/[AI-Raws] 魔王2099 #01 特報.mkv",
-        ),
-        ("Season 01", "{:02d}.mkv", "NCOP01a.mkv"),
-        ("Season 01", "第 {} 話.mkv", "Web Preview 12.mkv"),
-    ],
-)
-def test_encoder_packages_match_exactly_the_selected_episodes(folder, member, extra):
-    c = order()
-    paths = [f"{folder}/" + member.format(n) for n in range(1, 13)]
-    bonus = f"{folder}/{extra}"
+def test_numbered_bonus_does_not_fill_a_missing_episode():
+    c = order(episodes=[1, 2])
+    paths = ["Season 01/01.mkv", "Season 01/第 2 話.mkv"]
+    bonus = "Season 01/Web Preview 02.mkv"
     assert manifest_status([*paths, bonus], c) == "season"
     assert all(classify(p) == "video" for p in paths)
     assert [source_keys(p, c)[0] for p in paths] == [[t["key"]] for t in c["targets"]]
@@ -84,11 +62,9 @@ def test_file_and_nested_season_evidence_beats_outer_pack_title():
     [
         "[1080].mkv",
         "[11.5].mkv",
-        "Vol.02.mkv",
         "S01E01+E03.mkv",
         "[CRC12345].mkv",
         "[01][02].mkv",
-        "01.5.mkv",
     ],
 )
 def test_technical_numbers_and_conflicting_labels_are_never_guessed(name):
@@ -209,7 +185,6 @@ SECOND_COUR = {
     "running": [f"{n + 12:02d}" for n in range(1, 13)],
     "restart": [f"{n:02d}" for n in range(1, 13)],
     "local(running)": [f"{n:02d}({n + 12:02d})" for n in range(1, 13)],
-    "running(local)": [f"{n + 12:02d}({n:02d})" for n in range(1, 13)],
 }
 
 

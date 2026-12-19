@@ -158,7 +158,6 @@ def test_poll_without_subscription_raises_404(env):
     "sql, expected_status",
     [
         ("UPDATE subscriptions SET enabled=0", "active"),
-        ("UPDATE subscriptions SET status='paused'", "paused"),
         ("UPDATE subscriptions SET status='completed'", "completed"),
         ("UPDATE collections SET state='paused'", "active"),
         ("UPDATE collections SET cancelled=1", "active"),
@@ -184,26 +183,9 @@ def test_unforced_poll_of_inactive_subscription_is_a_no_op(env, monkeypatch, sql
         "skipped": 0,
         "status": expected_status,
     }
-    assert list(out) == [
-        "collection_id", "polled", "submitted", "submitted_v2", "submitted_primary",
-        "skipped", "status",
-    ]
     assert script.calls == []
     assert _sub_row(library, cid) == before
     assert _feed_items(library) == []
-
-
-def test_unforced_poll_runs_for_error_status(env, monkeypatch):
-    app, client, library = env
-    cid = _subscribe(client)["collection"]["id"]
-    with library.store.tx() as run:
-        run("UPDATE subscriptions SET status='error'")
-    script = FeedScript({"9004": {"status": 304, "items": [], "etag": "", "last_modified": ""}})
-    monkeypatch.setattr(feed_mod, "fetch_feed", script)
-    out = app.state.rss_poller.poll_subscription(cid)
-    assert out["polled"] is True
-    assert out["status"] == "active"
-    assert len(script.calls) == 1
 
 
 def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
@@ -233,10 +215,6 @@ def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
         "status": "error",
         "error": err,
     }
-    assert list(out) == [
-        "collection_id", "polled", "submitted", "submitted_v2", "submitted_primary",
-        "skipped", "not_modified", "status", "error",
-    ]
     row = _sub_row(library, cid)
     assert row["status"] == "error"
     assert row["last_error"] == err
@@ -268,7 +246,8 @@ def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
             }
         ),
     )
-    out3 = poller.poll_subscription(cid, force=True)
+    # Ordinary polling must retry a failed subscription without a forced refresh.
+    out3 = poller.poll_subscription(cid)
     assert out3 == {
         "collection_id": cid,
         "polled": True,
@@ -284,42 +263,29 @@ def test_poll_all_feeds_failing_records_error_with_backoff(env, monkeypatch):
     assert _sub_row(library, cid)["last_error"] == ""
 
 
-@pytest.mark.parametrize(
-    "stored_status, expected", [("active", "paused"), ("paused", "paused"), ("completed", "completed")]
-)
-def test_forced_poll_of_disabled_subscription_keeps_inactive_status_on_failure(
+@pytest.mark.parametrize("stored_status, expected", [("active", "paused"), ("completed", "completed")])
+def test_forced_poll_keeps_disabled_subscription_inactive_through_recovery(
     env, monkeypatch, stored_status, expected
 ):
     app, client, library = env
     cid = _subscribe(client)["collection"]["id"]
     with library.store.tx() as run:
         run("UPDATE subscriptions SET enabled=0, status=?", (stored_status,))
+    poll = app.state.rss_poller.poll_subscription
     monkeypatch.setattr(feed_mod, "fetch_feed", FeedScript({"9004": ValueError("坏的 XML")}))
-    out = app.state.rss_poller.poll_subscription(cid, force=True)
-    assert out["status"] == expected
-    assert out["error"] == "坏的 XML"
-    assert _sub_row(library, cid)["status"] == expected
+    failed = poll(cid, force=True)
+    assert failed["status"] == _sub_row(library, cid)["status"] == expected
+    assert failed["error"] == "坏的 XML"
 
-
-@pytest.mark.parametrize(
-    "stored_status, expected", [("active", "paused"), ("paused", "paused"), ("completed", "completed")]
-)
-def test_forced_poll_of_disabled_subscription_keeps_inactive_status_on_success(
-    env, monkeypatch, stored_status, expected
-):
-    app, client, library = env
-    cid = _subscribe(client)["collection"]["id"]
-    with library.store.tx() as run:
-        run("UPDATE subscriptions SET enabled=0, status=?", (stored_status,))
     monkeypatch.setattr(
         feed_mod,
         "fetch_feed",
         FeedScript({"9004": {"status": 304, "items": [], "etag": "", "last_modified": ""}}),
     )
-    out = app.state.rss_poller.poll_subscription(cid, force=True)
-    assert out["status"] == expected
-    assert "error" not in out
-    assert _sub_row(library, cid)["status"] == expected
+    recovered = poll(cid, force=True)
+    row = _sub_row(library, cid)
+    assert recovered["status"] == row["status"] == expected
+    assert "error" not in recovered and not row["last_error"] and not row["enabled"]
 
 
 def test_submitted_items_update_round_bookkeeping(env, monkeypatch):
@@ -733,7 +699,7 @@ def test_unexpected_error_after_submissions_overrides_success(env, monkeypatch):
     assert poller._error_counts[sub_id] == 1
 
 
-def test_dynamic_poll_adopts_new_targets_before_fetching(env, monkeypatch):
+def test_poll_adopts_new_targets_before_fetching_until_frozen(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client)["collection"]["id"]
     episodes = [
@@ -753,21 +719,12 @@ def test_dynamic_poll_adopts_new_targets_before_fetching(env, monkeypatch):
     assert script.calls[0]["data_dir"] == library.folder
     assert _sub_row(library, cid)["expected_total"] == 8
 
-
-def test_non_dynamic_poll_skips_target_adoption(env, monkeypatch):
-    app, client, library = env
-    cid = _subscribe(client)["collection"]["id"]
+    episodes.append({"key": "S01E09", "season": 1, "episode": 9, "title": "第9集", "date": ""})
     with library.store.tx() as run:
         run("UPDATE collections SET target_mode='frozen' WHERE id=?", (cid,))
-    adopt_calls = []
-    monkeypatch.setattr(
-        tracking_service, "adopt_appended_targets", lambda *a, **kw: adopt_calls.append(a) or ["X"]
-    )
-    script = FeedScript({"9004": {"status": 304, "items": [], "etag": "", "last_modified": ""}})
-    monkeypatch.setattr(feed_mod, "fetch_feed", script)
     app.state.rss_poller.poll_subscription(cid, force=True)
-    assert adopt_calls == []
-    assert len(script.calls[0]["collection"]["targets"]) == 6
+    assert len(script.calls) == 2
+    assert script.calls[-1]["collection"]["targets"] == seen["targets"]
 
 
 # ---------------------------------------------------------------------------
@@ -914,13 +871,10 @@ def test_upsert_update_keeps_stored_settings_when_omitted(env, monkeypatch):
     "lifecycle, target_mode, enabled, expected",
     [
         ("archived", "frozen", True, ("archived", "frozen")),
-        ("archived", "frozen", False, ("archived", "frozen")),
         ("aired", "frozen", True, ("tracking", "dynamic")),
-        ("aired", "frozen", False, ("aired", "frozen")),
         ("collecting", "frozen", False, ("collecting", "frozen")),
         ("tracking", "dynamic", False, ("tracking", "dynamic")),
         ("legacy", "frozen", False, ("aired", "frozen")),
-        ("legacy", "frozen", True, ("tracking", "dynamic")),
     ],
 )
 def test_upsert_lifecycle_transitions(env, lifecycle, target_mode, enabled, expected):

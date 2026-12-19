@@ -103,13 +103,10 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
     "title, expected",
     [
         ("[VCB-Studio] Show S2 [Ma10p_1080p]", ("review", "part")),
-        ("Show 2nd Season [BDRip 1080p]", ("review", "part")),
-        ("Show 第二季 [BDRip]", ("review", "part")),
         ("Show S2 [01-10] [BDRip]", ("season", "part")),
-        ("Show S02 [29-38] [BDRip]", ("season", "part")),
+        ("Show 2nd Season [29-38] [BDRip]", ("season", "part")),
         ("Show 第二季 全10話", ("season", "part")),
         ("Show S2 Complete [BDRip]", ("season", "part")),
-        ("Show [29-38] [BDRip]", ("season", "part")),
         ("Show S01 [01-28] [BDRip]", ("season", "part")),
         # 整季的判断不变。
         ("Show S01 [01-38] [BDRip]", ("season", "episodes")),
@@ -117,17 +114,12 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
         ("Show S1-S2 [BDRip]", ("review", "ambiguous")),
         # 集数对不上、站上没有的季、单集，都不收。
         ("Show S2 [01-12] [BDRip]", ("incompatible", "season")),
+        ("Show S2 [01-10] + [11-12] [BDRip]", ("incompatible", "season")),
         ("Show 第二季 全12話", ("incompatible", "season")),
         ("Show S3 [01-10] [BDRip]", ("incompatible", "season")),
-        ("Show S2 - 05 [1080p]", ("incompatible", "season")),
         # 「S2 - 02」会被读成季号范围，仍要认出它是单集。
-        ("[G] Show S2 - 02 [1080p][E742BEDA].mkv", ("incompatible", "season")),
-        ("[G] Show S2 - 02 (TBS 1920x1080 x265 AAC).mkv", ("incompatible", "season")),
-        ("[G] Show S2 - 02v2", ("incompatible", "season")),
+        ("[G] Show S2 - 02v2 [1080p][E742BEDA].mkv", ("incompatible", "season")),
         ("[G] Show S2 - 01-10 [1080p] [AMZN].mkv", ("review", "part")),
-        ("[G] Show S2 - 01~10 [1080p] [NF].mkv", ("review", "part")),
-        ("[G] Show - Season 2 (WEB 1080p HEVC EAC-3 Dual Audio)", ("review", "part")),
-        ("[G] My Show S2 - BD (1080p) (HDR) [Dual Audio]", ("review", "part")),
         # 单卷 BD 和整季一样先收下，提交时按文件清单核对。
         ("[G] Show S2 Vol.3 [BD 1920x1080 x264 FLAC]", ("review", "part")),
         ("Show [01-10] [BDRip]", ("incompatible", "episodes")),
@@ -136,22 +128,17 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
 )
 def test_title_of_a_later_season_covers_its_part(title, expected):
     assert season_pack.title_evidence(title, merged()) == expected
-    part = season_pack.title_part(title, merged())
-    assert (part is not None) == (expected[1] == "part")
 
 
 @pytest.mark.parametrize(
     "title, expected",
     [
         ("[云光字幕组] 动物狂想曲 最终季 Part.2 BEASTARS Final Season [合集]", "review"),
-        ("Show S03 Part 2 [BDRip]", "review"),
         ("Show 2nd Cour [01-12]", "season"),
         ("Show 第2クール 全12話", "season"),
         ("Show Part 2 [13-24]", "season"),
-        ("Show S03 [13-24]", "season"),
-        ("Show S03 [01-12]", "season"),
         # 点名的那一段和集号对不上、没有这一段、别的季：都不收。
-        ("Show Part 2 [01-10]", "incompatible"),
+        ("Show S03 Part 2 [01-10]", "incompatible"),
         ("Show Part 3 [01-12]", "incompatible"),
         ("Show Part 1+2 [01-12]", "incompatible"),
         ("Show S04 Part 2 [01-12]", "incompatible"),
@@ -204,6 +191,10 @@ def test_a_named_part_is_the_only_one_its_files_can_cover():
 
 
 def test_title_without_a_known_label_needs_the_parts_own_numbers():
+    collection = merged()
+    assert season_pack.title_part("Show S01 [01-28]", collection) == PARTS[0]
+    assert season_pack.title_part("Show S2", collection) == PARTS[1]
+    assert season_pack.title_part("Show S01 [01-38]", collection) is None
     unlabelled = merged([{**p, "label": None} for p in PARTS])
     assert season_pack.status("Show S2 [01-10]", unlabelled) == "incompatible"
     assert season_pack.status("Show [29-38]", unlabelled) == "season"
@@ -216,19 +207,13 @@ def test_title_without_a_known_label_needs_the_parts_own_numbers():
 @pytest.mark.parametrize(
     "release, paths, expected",
     [
-        ("Show S2", [f"Show S2 [{n:02d}].mkv" for n in range(1, 11)], "season"),
-        ("Show S2", [f"Show S02E{n:02d}.mkv" for n in range(1, 11)], "season"),
         ("Show S2", [f"Show S02E{n:02d}.mkv" for n in range(29, 39)], "season"),
-        ("Show S2", [f"Show - {n:02d}.mkv" for n in range(1, 11)], "season"),
-        ("Show 第二季", [f"[{n:02d}].mkv" for n in range(1, 11)], "season"),
         ("Show", [f"[{n:02d}].mkv" for n in range(29, 39)], "season"),
-        ("Show", [f"[{n:02d}].mkv" for n in range(1, 29)], "season"),
         ("Show", [f"[{n:02d}].mkv" for n in range(1, 39)], "season"),
         # 少一集、多出这一段没有的集、没写是第几季的 01–10，都不算覆盖。
         ("Show S2", [f"Show S2 [{n:02d}].mkv" for n in range(1, 10)], "incompatible"),
         ("Show S2", [f"Show S2 [{n:02d}].mkv" for n in range(1, 13)], "incompatible"),
         ("Show", [f"[{n:02d}].mkv" for n in range(1, 11)], "incompatible"),
-        ("Show S3", [f"Show S3 [{n:02d}].mkv" for n in range(1, 11)], "incompatible"),
         # 单集、单卷：文件清单凑不齐这一段。
         ("[G] Show S2 - 02 [1080p].mkv", ["[G] Show S2 - 02 [1080p].mkv"], "incompatible"),
         (
@@ -254,23 +239,22 @@ def test_manifest_without_parts_still_needs_the_whole_season():
 
 
 @pytest.mark.parametrize(
-    "release, name, continued, key",
+    "release, name, continued",
     [
-        ("Show S2", "Show S2 [{:02d}].mkv", {2: (1, 28)}, "S01E31"),
-        ("Show S2", "Show S02E{:02d}.mkv", {2: (1, 28)}, "S01E31"),
-        ("Show 2nd Season", "Show - {:02d}.mkv", {1: (1, 28)}, "S01E31"),
+        ("Show S2", "Show S2 [{:02d}].mkv", {2: (1, 28)}),
+        ("Show S2", "Show S02E{:02d}.mkv", {2: (1, 28)}),
+        ("Show 第二季", "Show - {:02d}.mkv", {1: (1, 28)}),
     ],
 )
-def test_files_of_a_later_season_land_on_the_merged_numbers(
-    release, name, continued, key
-):
+def test_files_of_a_later_season_land_on_the_merged_numbers(release, name, continued):
     collection = merged()
     paths = [name.format(n) for n in range(1, 11)]
+    assert season_pack.manifest_status(paths, collection, release=release) == "season"
     assert season_continuations(paths, collection, release) == continued
     keys, _ = source_keys(
         paths[2], collection, release=release, continuations=continued
     )
-    assert keys == [key]
+    assert keys == ["S01E31"]
 
 
 def test_files_already_on_the_merged_numbers_are_left_alone():

@@ -4,7 +4,7 @@ import { ReadyBadge, ReadyMeter } from "../components/readiness";
 import type { CollectionDetail } from "../api/types";
 import { orderName } from "./OrderDiff";
 import { LifecycleBar } from "./detailParts";
-import { DownloadActions, DownloadProgress } from "./downloads";
+import { DownloadActions, DownloadProgress, useBoostAvailability } from "./downloads";
 import { collected, scopeName, scopeOf } from "./scope";
 import {
   Counts,
@@ -32,6 +32,7 @@ export function CollectionHero({
   hasTrackingTab: boolean;
   changed: () => void;
 }) {
+  const { boostable } = useBoostAvailability([c]);
   return (
     <section className="hero collection-hero">
       <div className="cover">
@@ -68,6 +69,7 @@ export function CollectionHero({
           </div>
           <DownloadActions
             collection={c}
+            boostable={boostable(c)}
             changed={change}
             removed={(message) => go("/collections?notice=" + encodeURIComponent(message))}
           />

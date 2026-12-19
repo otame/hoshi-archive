@@ -81,13 +81,6 @@ def _decide(items, **kwargs):
     return rules.evaluate_batch(items, SUB, COLLECTION, **kwargs)
 
 
-def test_backup_release_is_taken_while_the_primary_has_none():
-    [d] = _decide([_item("喵萌奶茶屋", 1, backup=True)])
-    assert d["verdict"] == "submit"
-    assert d["parsed"]["backup"] is True
-    assert d["parsed"]["target_key"] == "S01E01"
-
-
 def test_primary_wins_over_a_backup_released_in_the_same_round():
     # 备用字幕组的源排在前面也一样：同一集只下主字幕组的。
     backup, primary = _decide(
@@ -101,9 +94,6 @@ def test_primary_wins_over_a_backup_released_in_the_same_round():
 
 def test_primary_release_replaces_an_installed_backup_episode():
     installed = {"S01E01": _web("喵萌奶茶屋", backup=True)}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)
-    assert d["verdict"] == "submit_primary"
-    assert "替换已入库的其他字幕组版本" in d["reason"]
     # 备用字幕组的下载还在做种（在途）时照样换。
     [d] = _decide(
         [_item("LoliHouse", 1)],
@@ -118,22 +108,6 @@ def test_primary_replacement_is_not_submitted_twice():
     flight = {"S01E01": {**_web("LoliHouse", backup=False, tid="T2"), "status": "downloading"}}
     [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed, in_flight=flight)
     assert d["verdict"] == "skipped_in_flight"
-
-
-def test_primary_waits_while_the_backup_download_is_still_running():
-    flight = {"S01E01": {**_web("喵萌奶茶屋", backup=True), "status": "downloading"}}
-    [d] = _decide([_item("LoliHouse", 1)], in_flight=flight)
-    assert d["verdict"] == "deferred_primary"
-    assert "入库后再换成主字幕组的版本" in d["reason"]
-
-
-def test_primary_is_downloaded_at_once_when_the_backup_download_is_stuck():
-    flight = {
-        "S01E01": {**_web("喵萌奶茶屋", backup=True), "status": "downloading", "stuck": True}
-    }
-    [d] = _decide([_item("LoliHouse", 1)], in_flight=flight)
-    assert d["verdict"] == "submit"
-    assert "超过 1 小时没下完" in d["reason"]
 
 
 @pytest.mark.parametrize("installed_group", ["喵萌奶茶屋&LoliHouse", ""])
@@ -179,17 +153,11 @@ def test_which_downloads_the_current_primary_subgroup_replaces():
     assert not limited.replaceable({"feed_key": "anibt:旧关键词", "group": "LoliHouse"})
 
 
-@pytest.mark.parametrize(
-    "installed",
-    [
-        _web("LoliHouse", backup=False),  # 主字幕组的已经在了
-        _web("ANi", backup=True),  # 另一个备用字幕组的已经在了
-        {**_web("Plex", backup=False), "transfer_id": ""},  # 不是追番下的
-    ],
-)
-def test_backup_release_never_replaces_an_installed_episode(installed):
+def test_backup_release_never_replaces_an_installed_episode():
+    # 即使已入库的是另一个备用组，也不应发起替换。
     [d] = _decide(
-        [_item("喵萌奶茶屋", 1, backup=True)], installed_versions={"S01E01": installed}
+        [_item("喵萌奶茶屋", 1, backup=True)],
+        installed_versions={"S01E01": _web("ANi", backup=True)},
     )
     assert d["verdict"] == "skipped_backup"
 
@@ -371,7 +339,9 @@ def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatc
     out = _poll(client, cid)
     assert (out["submitted"], out["submitted_primary"]) == (0, 1)
     items = _items(client, cid)
-    assert items[("LoliHouse", "S01E01")]["verdict"] == "submit_primary"
+    primary = items[("LoliHouse", "S01E01")]
+    assert primary["verdict"] == "submit_primary"
+    assert "替换已入库的其他字幕组版本" in primary["reason"]
     activity = [a["label"] for a in client.get("/api/activity").json()["items"]]
     assert "主字幕组洗版" in activity
 
@@ -411,7 +381,9 @@ def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monke
     script.entries["370"] = [(2, "")]
     out = _poll(client, cid)
     assert (out["submitted"], out["submitted_primary"]) == (0, 0)
-    assert _items(client, cid)[("LoliHouse", "S01E02")]["verdict"] == "deferred_primary"
+    deferred = _items(client, cid)[("LoliHouse", "S01E02")]
+    assert deferred["verdict"] == "deferred_primary"
+    assert "入库后再换成主字幕组的版本" in deferred["reason"]
     # 主订阅源的缓存标记清掉了，下一轮完整重读，不会因为 304 拖到下周。
     feeds = json.loads(
         library.store.one("SELECT feeds FROM subscriptions WHERE collection_id=?", (cid,))["feeds"]

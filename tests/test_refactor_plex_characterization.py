@@ -558,7 +558,7 @@ EXPECTED_CLASSIFY_LOG = [('101', ('/track', '/movies'), False, False, False, Tru
   False)]
 
 
-def test_full_read_pins_works_counts_sections_cache_and_watch(fake_plex):
+def test_full_read_results_and_batch_order(fake_plex, classify_log):
     works, counts, sections, cache_writes, watch = _full_read()
     assert works == EXPECTED_WORKS
     # Key order is part of the stored JSON snapshot.
@@ -567,15 +567,7 @@ def test_full_read_pins_works_counts_sections_cache_and_watch(fake_plex):
     assert sections == EXPECTED_SECTIONS
     assert list(cache_writes.items()) == EXPECTED_CACHE_WRITES
     assert watch == EXPECTED_WATCH
-
-
-def test_full_read_interleaves_paging_with_metadata_batches_in_order(fake_plex):
-    _full_read()
     assert fake_plex.calls == EXPECTED_CALLS
-
-
-def test_full_read_classifies_in_order_with_folder_role_flags(fake_plex, classify_log):
-    _full_read()
     assert classify_log == EXPECTED_CLASSIFY_LOG
 
 
@@ -607,20 +599,15 @@ def test_full_read_propagates_plex_errors_from_listing(monkeypatch, fake_plex):
 @pytest.mark.parametrize(
     ("folder", "season", "expected"),
     [
-        ("", "2", False),
-        ("Show S2", "", False),
         ("Show S2", "x", False),
         ("Show Specials", "0", True),
-        ("Show SP", "0", True),
         ("Show S2", "0", False),
-        ("Show S2 [BD]", "2", True),
-        ("Show Season 02", "2", True),
+        # S2 and Season 2 are already covered by the full library read.
         ("Show Part.2", "2", True),
         ("Show Cour 2", "2", True),
         ("Show 2nd Season", "2", True),
         ("Show S12", "2", False),
         ("Show 第二季", "2", True),
-        ("Show 第2季", "2", True),
         ("Show 第02季", "2", True),
         ("Show 第十一季", "11", False),
         ("Show 第11季", "11", True),

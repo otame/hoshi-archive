@@ -399,7 +399,7 @@ def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypat
 def test_remapped_video_keeps_its_source_companion(
     tmp_path, mapping, stem, season, episodes
 ):
-    from backend.media.workflow import _source_entries
+    from backend.media.source_files import source_entries
 
     keys = [f"S{season:02}E{n:02}" for n in episodes]
     collection = {
@@ -431,7 +431,7 @@ def test_remapped_video_keeps_its_source_companion(
         video.update(link_role="episode", link_target_keys=keys, episode_offset=12)
         # A shared sidecar cannot choose between two cuts bearing the source number.
         assets.extend([member(f"Other Cut/{stem}.mkv"), member(f"Audio/{stem}.ac3")])
-    found, issues, _ = _source_entries(
+    found, issues, _ = source_entries(
         tmp_path,
         {"download_root": str(tmp_path)},
         collection,

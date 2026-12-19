@@ -1,54 +1,8 @@
 import { expect, test } from "./fixtures";
+import { order, readiness } from "./libraryFixtures";
 
 const work = { provider: "tmdb", kind: "tv", source_id: "900001" };
 const keys = Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0"));
-
-const readiness = (done: boolean, watch: string | null, stage = "ready") => ({
-  done,
-  total: 12,
-  ready: done ? 12 : 0,
-  settled: done ? 12 : 0,
-  stages: done ? { ready: 12 } : { [stage]: 12 },
-  plex: watch ? "listed" : "off",
-  watch: watch
-    ? { state: watch, watched: watch === "watched" ? 12 : 5, available: 12, next: null, last_viewed: 0 }
-    : null,
-  open_url: "",
-  episodes: [],
-});
-
-const order = (id: string, title: string, overrides: Record<string, unknown>) => ({
-  id,
-  created: "2026-10-01T00:00:00Z",
-  updated: "2026-10-01T00:00:00Z",
-  library_root: "/tv",
-  failure: null,
-  state: "active",
-  control_note: "",
-  cancelled: false,
-  kind: "archive",
-  lifecycle: "archived",
-  order: "aired",
-  work: { provider: "tmdb", kind: "tv", source_id: id, title, original_title: title, year: "2026" },
-  targets: [{ key: "S01E01", season: 1, episode: 1, title: "Ep 1" }],
-  policy: {},
-  decisions: {},
-  report: { complete: true, issues: [] },
-  progress: { total: 12, downloaded: 12, subtitled: 12, published: 12, waived: 0 },
-  download_progress: {
-    count: 1,
-    known: 1,
-    finished: 1,
-    completed_bytes: 100,
-    total_bytes: 100,
-    fraction: 1,
-    statuses: ["ready"],
-  },
-  subscription: null,
-  source_tier: "bd",
-  awaiting_preview: false,
-  ...overrides,
-});
 
 const shelf = [
   order("seen", "看完的整季", { readiness: readiness(true, "watched") }),
@@ -454,6 +408,8 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
     await expect(page.getByRole("button", { name: "打开片库" })).toBeVisible();
     await expect.poll(() => asked.filter((p) => p === "/api/tracking/dashboard").length).toBeGreaterThan(0);
     expect(asked).not.toContain("/api/collections");
+    await expect(page.getByRole("region", { name: "下载与整理中" })).toHaveCount(0);
+    await expect(page.locator(".download-card")).toHaveCount(0);
   } finally {
     expect((await request.delete("/api/collections/" + id)).ok()).toBe(true);
   }

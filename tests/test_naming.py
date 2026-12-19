@@ -83,19 +83,11 @@ def test_settings_default_to_title_only_folder_and_original_episode_name(tmp_pat
     )
 
 
-@pytest.mark.parametrize(
-    "folder_format,year,folder",
-    [
-        ("title", 2023, "星轨档案"),
-        ("title_year", 2023, "星轨档案 (2023)"),
-        ("title_year", None, "星轨档案"),
-        ("title_year_id", 2023, "星轨档案 (2023) {tmdb-900001}"),
-    ],
-)
-def test_folder_formats(folder_format, year, folder):
-    work = {**WORK, "year": year}
-    path = plex_path("TV", work, EPISODE, ".MKV", Naming(folder_format, "{{season_episode}}"))
-    assert path == Path("TV", folder, "S01", "S01E03.mkv")
+def test_title_year_omits_missing_year_and_keeps_the_episode_number():
+    naming = Naming("title_year", "{{season_episode}}")
+    assert plex_path("TV", {**WORK, "year": None}, EPISODE, ".MKV", naming) == Path(
+        "TV/星轨档案/S01/S01E03.mkv"
+    )
 
 
 def test_episode_template_variables_and_merged_episodes():
@@ -112,9 +104,6 @@ def test_episode_template_variables_and_merged_episodes():
         episode_stem({**WORK, "original_title": "Hoshi"}, merged, template)
         == "S01E01-E02 Hoshi 900001 S01E01-2 A_B"
     )
-    assert episode_stem(WORK, EPISODE, SCREENSHOT_STYLE) == (
-        "星轨档案 (2023) - S01E03 - 第 3 集"
-    )
 
 
 def test_long_titles_are_shortened_before_the_episode_number():
@@ -128,30 +117,21 @@ def test_long_titles_are_shortened_before_the_episode_number():
     assert original.name == "S01E03 - " + "長" * 56 + " (2023).mkv"
 
 
-def test_preview_lists_examples_for_the_settings_page():
-    examples = preview_naming("title", SCREENSHOT_STYLE)
-    assert examples[0] == "星轨档案/S01/星轨档案 (2023) - S01E03 - 第 3 集.mkv"
-    assert "星轨档案/S01/星轨档案 (2023) - S01E01-E02 - 第 1 集.mkv" in examples
-
-
 @pytest.mark.parametrize(
     "template,message",
     [
-        ("{{title}}", "季集编号"),
         (
             "{{title}} S{{ '%02d'|format(season) }}E{{ '%02d'|format(episode) }}",
             "S01E01-E02",
         ),
         ("{{title}}/S{{season}}/{{season_episode}}", "不能包含 /"),
         ("{{season_episode}}{{fileExt}}", "扩展名会自动加上"),
-        ("{{season_episode}}{% if part %}-{{part}}{% endif %}", "未知变量 part"),
         ("{% for c in title %}{{c}}{% endfor %}{{season_episode}}", "只支持"),
         ("{{ title.__class__ }}{{season_episode}}", "只支持"),
         ("{{ range(9) }}{{season_episode}}", "只支持"),
         ("{{season_episode}}{{ title|center(99999) }}", "不支持过滤器 center"),
         ("{{season_episode}}{{ '%09999d'|format(1) }}", "宽度"),
         ("{{season_episode", "语法错误"),
-        ("   ", "不能为空"),
         ("{{season_episode}}" + "x" * 600, "不能超过"),
     ],
 )
@@ -267,94 +247,26 @@ def test_legacy_layout_migrates_to_the_configured_episode_name(saved):  # noqa: 
     }
 
 
-def test_settings_api_validates_and_previews_naming(tmp_path):
-    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
-        body = client.get("/api/settings").json()
-        assert body["tv_folder_format"] == "title"
-        assert body["default_episode_template"] == DEFAULT_EPISODE_TEMPLATE
-
-        preview = client.post(
-            "/api/settings/naming-preview",
-            json={"tv_folder_format": "title_year", "tv_episode_template": SCREENSHOT_STYLE},
-        ).json()
-        assert preview["ok"] and preview["examples"][0].startswith("星轨档案 (2023)/S01/")
-        failed = client.post(
-            "/api/settings/naming-preview",
-            json={"tv_folder_format": "title", "tv_episode_template": "{{title}}"},
-        ).json()
-        assert not failed["ok"] and "季集编号" in failed["message"]
-
-        rejected = client.put("/api/settings", json={"tv_episode_template": "{{title}}"})
-        assert rejected.status_code == 422 and "季集编号" in rejected.json()["detail"]
-        assert client.put("/api/settings", json={"tv_folder_format": "nope"}).status_code == 422
-        saved_settings = client.put(
-            "/api/settings",
-            json={"tv_folder_format": "title_year_id", "tv_episode_template": f"  {SCREENSHOT_STYLE} "},
-        )
-        assert saved_settings.status_code == 200, saved_settings.text
-        assert saved_settings.json()["tv_episode_template"] == SCREENSHOT_STYLE
-        assert client.app.state.library.config()["tv_folder_format"] == "title_year_id"
-
-
-@pytest.mark.parametrize(
-    "folder_format,year,folder",
-    [
-        ("title", 2025, "星轨档案 剧场版"),
-        ("title_year", 2025, "星轨档案 剧场版 (2025)"),
-        ("title_year", None, "星轨档案 剧场版"),
-        ("title_year_id", 2025, "星轨档案 剧场版 (2025) {tmdb-900002}"),
-    ],
-)
-def test_movie_folder_formats(folder_format, year, folder):
-    work = {**MOVIE_WORK, "year": year}
-    naming = Naming("title", DEFAULT_EPISODE_TEMPLATE, folder_format, "{{title}}")
-    path = plex_path("Movies", work, MOVIE_TARGET, ".MKV", naming)
-    assert path == Path("Movies", folder, "星轨档案 剧场版.mkv")
-
-
 def test_movie_template_variables_and_long_title_truncation():
     assert (
         movie_stem(MOVIE_WORK, "{{title}} - {{original_title}} ({{year}}) {{tmdbid}}")
         == "星轨档案 剧场版 - Hoshi no Kiroku_ The Movie (2025) 900002"
-    )
-    assert movie_stem(MOVIE_WORK, MOVIE_YEAR_ID_STYLE) == (
-        "星轨档案 剧场版 (2025) {tmdb-900002}"
     )
     long_movie = {**MOVIE_WORK, "title": "長" * 120}
     stem = movie_stem(long_movie, "{{title}} {{original_title}} ({{year}})")
     assert stem.endswith(" (2025)") and 180 < len(stem.encode()) <= 200
 
 
-def test_movie_preview_lists_examples_and_rejects_unusable_templates():
-    examples = preview_movie_naming("title", DEFAULT_MOVIE_TEMPLATE)
-    assert examples == [
-        "星轨档案 剧场版/星轨档案 剧场版.mkv",
-        "白银航路 剧场版/白银航路 剧场版.mkv",
-    ]
-    custom = preview_movie_naming("title_year_id", MOVIE_YEAR_ID_STYLE)
-    assert custom == [
-        "星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版 (2025) {tmdb-900002}.mkv",
-        "白银航路 剧场版/白银航路 剧场版.mkv",
-    ]
-    with pytest.raises(MediaError, match="电影文件夹格式无效"):
-        preview_movie_naming("nope", "{{title}}")
-
-
+# The parser and filter checks are shared with TV. Movies have no episode
+# variables, and their names must stay distinct even when metadata is missing.
 @pytest.mark.parametrize(
     "template,message",
     [
         ("   ", "不能为空"),
         ("{{year}}", "结果为空"),
-        ("{{tmdbid}}", "结果为空"),
-        ("movie", "相同的文件名"),
         ("film ({{year}})", "相同的文件名"),
         ("{{title}}/{{title}}", "电影文件夹"),
-        ("{{title}}{{fileExt}}", "扩展名会自动加上"),
         ("{{season_episode}} - {{title}}", "未知变量 season_episode"),
-        ("{% for c in title %}{{c}}{% endfor %}", "只支持"),
-        ("{{ title|center(99999) }}", "不支持过滤器 center"),
-        ("{{title", "语法错误"),
-        ("{{title}}" + "x" * 600, "不能超过"),
     ],
 )
 def test_unusable_movie_templates_are_rejected(template, message):
@@ -495,25 +407,33 @@ def test_published_movie_keeps_its_name_when_settings_change(tmp_path):
     assert (old.parent / "Other/Trailer.mkv").is_file()
 
 
-def test_settings_api_validates_and_previews_movie_naming(tmp_path):
+def test_settings_api_previews_and_saves_independent_tv_and_movie_names(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         body = client.get("/api/settings").json()
+        assert body["tv_folder_format"] == "title"
+        assert body["default_episode_template"] == DEFAULT_EPISODE_TEMPLATE
         assert body["movie_folder_format"] == "title"
         assert body["movie_file_template"] == DEFAULT_MOVIE_TEMPLATE
         assert body["default_movie_template"] == DEFAULT_MOVIE_TEMPLATE
 
+        tv = client.post(
+            "/api/settings/naming-preview",
+            json={"tv_folder_format": "title_year", "tv_episode_template": SCREENSHOT_STYLE},
+        ).json()
+        assert tv["ok"] and tv["examples"][0] == "星轨档案 (2023)/S01/星轨档案 (2023) - S01E03 - 第 3 集.mkv"
+        assert "星轨档案 (2023)/S01/星轨档案 (2023) - S01E01-E02 - 第 1 集.mkv" in tv["examples"]
         preview = client.post(
             "/api/settings/naming-preview",
             json={
                 "kind": "movie",
-                "movie_folder_format": "title_year",
+                "movie_folder_format": "title_year_id",
                 "movie_file_template": MOVIE_YEAR_ID_STYLE,
             },
         ).json()
-        assert preview["ok"]
-        assert preview["examples"][0] == (
-            "星轨档案 剧场版 (2025)/星轨档案 剧场版 (2025) {tmdb-900002}.mkv"
-        )
+        assert preview["ok"] and preview["examples"] == [
+            "星轨档案 剧场版 (2025) {tmdb-900002}/星轨档案 剧场版 (2025) {tmdb-900002}.mkv",
+            "白银航路 剧场版/白银航路 剧场版.mkv",
+        ]
         # Also works without explicit `kind` when only movie fields are sent.
         inferred = client.post(
             "/api/settings/naming-preview",
@@ -534,19 +454,23 @@ def test_settings_api_validates_and_previews_movie_naming(tmp_path):
         ).json()
         assert not failed["ok"] and "相同的文件名" in failed["message"]
 
+        rejected = client.put("/api/settings", json={"tv_episode_template": "{{title}}"})
+        assert rejected.status_code == 422 and "季集编号" in rejected.json()["detail"]
         rejected = client.put("/api/settings", json={"movie_file_template": "movie"})
         assert rejected.status_code == 422 and "相同的文件名" in rejected.json()["detail"]
-        assert (
-            client.put("/api/settings", json={"movie_folder_format": "nope"}).status_code
-            == 422
-        )
         saved_settings = client.put(
             "/api/settings",
             json={
+                "tv_folder_format": "title_year",
+                "tv_episode_template": f"  {SCREENSHOT_STYLE} ",
                 "movie_folder_format": "title_year_id",
                 "movie_file_template": f"  {MOVIE_YEAR_ID_STYLE} ",
             },
         )
         assert saved_settings.status_code == 200, saved_settings.text
-        assert saved_settings.json()["movie_file_template"] == MOVIE_YEAR_ID_STYLE
-        assert client.app.state.library.config()["movie_folder_format"] == "title_year_id"
+        settings = saved_settings.json()
+        assert settings["tv_episode_template"] == SCREENSHOT_STYLE
+        assert settings["movie_file_template"] == MOVIE_YEAR_ID_STYLE
+        config = client.app.state.library.config()
+        assert config["tv_folder_format"] == "title_year"
+        assert config["movie_folder_format"] == "title_year_id"

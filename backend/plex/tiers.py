@@ -353,10 +353,6 @@ def _item_classify(
     return tier, reason, needs_enrich
 
 
-def _item_source_tier(row, *, roots=(), tracking_prefixes=()):
-    return _item_classify(row, roots=roots, tracking_prefixes=tracking_prefixes)[0]
-
-
 def _merge_metadata_streams(orig_row: dict, fetched_row: dict) -> dict:
     """Merge fetched Part.Stream details onto orig_row without dropping any existing Media/Part."""
     if not isinstance(fetched_row, dict):

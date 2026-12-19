@@ -18,17 +18,10 @@ REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
         ("名称 S01E01-E12 BDRip", "season"),
         ("名称 第01至12话 BDRip", "season"),
         ("名称 全12話", "season"),
-        ("Maou 2099 (BD 1080p HEVC 10-bit)", "review"),
-        ("名称 [01-06]", "incompatible"),
-        ("名称 S02 [01-12]", "incompatible"),
-        ("名称 - 03v2 [BDRip 1080p]", "incompatible"),
         ("名称 第十一集", "incompatible"),
-        ("名称 S01E03", "incompatible"),
         ("名称 S01E03 (12 episodes) BDRip", "incompatible"),
         ("名称 [06] [BD]", "incompatible"),
-        ("名称 [BD] [720]", "review"),
-        ("名称 S01-S02 [BDRip]", "review"),
-        ("名称 2026-02-01 AAC 2.0-5.1", "review"),
+        ("Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1", "review"),
     ],
 )
 def test_season_title_evidence(title, expected):

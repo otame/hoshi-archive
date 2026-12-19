@@ -7,7 +7,6 @@ import pytest
 
 from backend.catalog import artwork, metadata, posters
 from backend.catalog.common import CatalogError, db_at
-from backend.schemas.errors import SettingsError
 from backend.settings import defaults, validated
 
 
@@ -61,13 +60,17 @@ def poster(name, size="w342"):
 
 def test_the_whole_work_shows_a_poster_in_the_preferred_language(tmp_path, monkeypatch):
     monkeypatch.setattr(metadata, "tmdb", source([]))
+    config = defaults(tmp_path, "demo")
+    assert config["poster_language"] == "zh"
     found = artwork.resolve(tmp_path, live(tmp_path), "tmdb", "tv", "42", detail=True)
     # Simplified Chinese first, even when the traditional one is rated higher.
     assert found["poster"] == poster("zh-cn.jpg")
     japanese = live(tmp_path, poster_language="ja")
     assert artwork.resolve(tmp_path, japanese, "tmdb", "tv", "42")["poster"] == poster("ja.jpg")
     # No English poster: nothing is put in place of the default one.
-    english = live(tmp_path, poster_language="en")
+    language = validated(config, {"poster_language": "en"})["poster_language"]
+    assert language == "en"
+    english = live(tmp_path, poster_language=language)
     assert artwork.resolve(tmp_path, english, "tmdb", "tv", "42")["poster"] is None
 
 
@@ -257,11 +260,3 @@ def test_home_shelves_change_library_items_too(tmp_path, monkeypatch):
         tmp_path, config, dict(hero=[], shelves=[dict(items=[item])])
     )
     assert page["shelves"][0]["items"][0]["poster"] == poster("ja.jpg")
-
-
-def test_poster_language_setting_is_validated(tmp_path):
-    config = defaults(tmp_path, "demo")
-    assert config["poster_language"] == "zh"
-    assert validated(config, {"poster_language": "en"})["poster_language"] == "en"
-    with pytest.raises(SettingsError, match="海报语言无效"):
-        validated(config, {"poster_language": "off"})

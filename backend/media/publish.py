@@ -340,7 +340,8 @@ def _write(data_dir, config, root, src, dst, expected, mode):
     _publish_copy(data_dir, config, root, src, dst, expected)
 
 
-def _subtitle_owned_db(db, dst):
+def owns_file(db, dst: Path) -> bool:
+    """Check the file against this transaction's record of a completed write."""
     if not dst.is_file() or dst.is_symlink():
         return False
     row = db.execute(
@@ -367,7 +368,7 @@ def subtitle_owned(data_dir, dst):
     if not dst.is_file() or dst.is_symlink():
         return False
     with database(data_dir) as db:
-        return _subtitle_owned_db(db, dst)
+        return owns_file(db, dst)
 
 
 def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
@@ -403,7 +404,7 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
                 if stamp(src) != expected:
                     raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
                 _validate_destination(dst, root)
-                if not _subtitle_owned_db(db, dst):
+                if not owns_file(db, dst):
                     raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
                 os.replace(tmp, dst)
                 _record_write(db, src, dst, expected)

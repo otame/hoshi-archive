@@ -89,6 +89,13 @@ def test_live_first_page_preview_until_complete_deduplicates_and_caches(
     monkeypatch.setattr(discovery, "year_page", fetch)
     try:
         preview = wait_for(tmp_path, lambda r: bool(r["preview_items"]))
+        # 预览期间直接复用正在刷新的任务，无需先读一个可能马上过期的快照。
+        with monkeypatch.context() as blocked:
+            blocked.setattr(discovery, "db_at", lambda _: pytest.fail("重复检查缓存"))
+            config = {"mode": "live"}
+            pending = discovery.refresh(tmp_path, config, 2020, False)
+            assert pending is not None and not pending.is_set()
+            assert discovery.refresh(tmp_path, config, 2020, True) is pending
         assert (
             preview["items"] == []
             and not preview["next_cursor"]
@@ -97,7 +104,7 @@ def test_live_first_page_preview_until_complete_deduplicates_and_caches(
         assert all(r["regions"] == ["JP"] for r in preview["preview_items"])
         preview_id = preview["preview_items"][0]["subject_id"]
         assert (
-            discovery.subject(tmp_path, {"mode": "live"}, preview_id)["subject_id"]
+            discovery.subject(tmp_path, config, preview_id)["subject_id"]
             == preview_id
         )
         assert browse(tmp_path)["snapshot"] is None

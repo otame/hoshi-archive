@@ -237,9 +237,10 @@ def test_scan_reports_a_token_without_rights_instead_of_failing_quietly():
 
 def wait(predicate, timeout=25):
     deadline = time.monotonic() + timeout
-    while not predicate():
+    while not (result := predicate()):
         assert time.monotonic() < deadline
         time.sleep(0.1)
+    return result
 
 
 def publish_one_episode(client):
@@ -262,8 +263,7 @@ def publish_one_episode(client):
         item = client.get(f"/api/collections/{cid}").json()
         return item["progress"]["published"] == 1 and item
 
-    wait(published)
-    return cid, Path(published()["report"]["rows"][0]["destination"])
+    return cid, Path(wait(published)["report"]["rows"][0]["destination"])
 
 
 def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
@@ -282,7 +282,7 @@ def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
         assert client.put(
             "/api/settings", json={"plex_url": base, "plex_token": state["auth"]}
         ).is_success
-        _, destination = publish_one_episode(client)
+        cid, destination = publish_one_episode(client)
         work_folder = tv_root / destination.relative_to(tv_root).parts[0]
         wait(lambda: state["refreshes"])
         assert state["refreshes"] == [("/library/sections/1/refresh", str(work_folder))]
@@ -291,6 +291,22 @@ def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
         log = client.get("/api/activity").json()["items"]
         scans = [e for e in log if e["label"] == "通知 Plex 扫描"]
         assert scans and scans[0]["category"] == "library" and not scans[0]["attention"]
+
+        # Applying the same plan again publishes no new files and needs no second scan.
+        library = client.app.state.library
+        passes = []
+        ask = library._ask_plex_to_scan
+
+        def spy(c, config, plan, result):
+            passes.append(result)
+            return ask(c, config, plan, result)
+
+        monkeypatch.setattr(library, "_ask_plex_to_scan", spy)
+        library.wake(cid)
+        wait(lambda: passes)
+        time.sleep(0.5)
+        assert passes[0]["published"] and not passes[0]["written"]
+        assert len(state["refreshes"]) == 1
 
 
 def test_plex_on_another_machine_is_asked_to_scan_only_the_work_folder(
@@ -356,40 +372,3 @@ def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
         publish_one_episode(client)
         time.sleep(0.5)
         assert state["refreshes"] == []
-
-
-def test_a_pass_that_finds_every_file_in_place_leaves_plex_alone(tmp_path, monkeypatch):
-    # Each pass applies the plan again. Files already in place are no reason to scan:
-    # a downloading season is checked every few seconds, and each scan is followed by
-    # a full read of the Plex library.
-    monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
-    monkeypatch.setattr(plex.scan, "_scan_followups", ())
-    locations = {}
-    with (
-        plex_server(locations) as (base, state),
-        TestClient(create_app(tmp_path, "demo")) as client,
-    ):
-        saved = client.get("/api/settings").json()
-        locations.update(
-            tv=str(Path(saved["tv_root"]).resolve()),
-            movie=str(Path(saved["movie_root"]).resolve()),
-        )
-        assert client.put(
-            "/api/settings", json={"plex_url": base, "plex_token": state["auth"]}
-        ).is_success
-        cid, _ = publish_one_episode(client)
-        wait(lambda: state["refreshes"])
-        library = client.app.state.library
-        passes = []
-        ask = library._ask_plex_to_scan
-
-        def spy(c, config, plan, result):
-            passes.append(result)
-            return ask(c, config, plan, result)
-
-        monkeypatch.setattr(library, "_ask_plex_to_scan", spy)
-        library.wake(cid)
-        wait(lambda: passes)
-        time.sleep(0.5)
-        assert passes[0]["published"] and not passes[0]["written"]
-        assert len(state["refreshes"]) == 1

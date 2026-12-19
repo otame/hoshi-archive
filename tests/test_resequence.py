@@ -27,8 +27,7 @@ def test_a_run_follows_the_provider_order_from_its_first_episode():
     assert sequence_from(listed, "S02E02") == ["S02E02"]
     # 从特别篇开始的只在特别篇里排，正片也不会排进特别篇。
     assert sequence_from(listed, "S00E01") == ["S00E01", "S00E02"]
-    assert sequence_from(listed, "S01E01")[0] == "S01E01"
-    assert "S00E01" not in sequence_from(listed, "S01E01")
+    assert sequence_from(listed, "S01E01") == ["S01E01", "S01E02", "S01E03", "S02E01", "S02E02"]
     # 片单里的顺序不影响结果；不在片单里的集、电影都没有顺序可言。
     assert sequence_from(listed[::-1], "S01E03") == ["S01E03", "S02E01", "S02E02"]
     assert sequence_from(listed, "S03E01") is None
@@ -177,12 +176,12 @@ def test_resequence_through_the_collection_page_action(tmp_path):
             ({"files": [], "start": "S01E01"}, 422),
             ({"files": [every[0], every[0]], "start": "S01E01"}, 422),
             ({"files": every[:2], "start": "S09E01"}, 422),
-            ({"files": every, "start": "S01E03"}, 422),
             ({"files": [every[0], "gone:missing.mkv"], "start": "S01E01"}, 409),
         ]
         for body, status in refused:
             assert resolve(**body).status_code == status, body
-        assert "只有 11 集" in resolve(files=every, start="S01E03").json()["detail"]
+        too_many = resolve(files=every, start="S01E03")
+        assert too_many.status_code == 422 and "只有 11 集" in too_many.json()["detail"]
         library_ = client.app.state.library
         assert not library_.collection(cid)["decisions"].get("mappings")
 
@@ -214,26 +213,11 @@ def test_resequence_through_the_collection_page_action(tmp_path):
             lambda item: (item["report"].get("videos") or [{}])[-1].get("mapping")
             != "manual",
         )
-        assert restored["report"]["videos"][-1]["keys"] == ["S01E12"]
+        videos = restored["report"]["videos"]
+        assert [v["keys"] for v in videos] == [[key] for key in keys[:12]]
 
-
-def test_files_can_be_placed_or_ignored_one_by_one(tmp_path):
-    """包里多带了一个版本时，逐个指定哪个文件对哪一集、哪个不要。"""
-    with TestClient(create_app(tmp_path, "demo")) as client:
-        keys = [f"S01E{n:02d}" for n in range(1, 14)]
-        cid = create(client, "900013", keys)["id"]
-        pack = next(i for i in search(client, cid)["items"] if i["type"] == "bdrip")
-        submit(client, cid, pack)
-        videos = wait_progress(client, cid, (12, 12, 12))["report"]["videos"]
+        # 恢复整包自动识别后，再单独互换前两集并忽略最后一个文件。
         first, second, last = (videos[n]["asset_id"] for n in (0, 1, -1))
-
-        def resolve(mappings):
-            return client.post(
-                f"/api/issues/{cid}.manual/resolve",
-                json={"action": "resequence", "mappings": mappings},
-            )
-
-        library_ = client.app.state.library
         refused = [
             ({}, 422),
             ({first: "S01E01"}, 422),
@@ -242,11 +226,11 @@ def test_files_can_be_placed_or_ignored_one_by_one(tmp_path):
             ({first: ["S01E01"], "gone:missing.mkv": []}, 409),
         ]
         for body, status in refused:
-            assert resolve(body).status_code == status, body
+            assert resolve(mappings=body).status_code == status, body
         assert not library_.collection(cid)["decisions"].get("mappings")
 
         wanted = {first: ["S01E02"], second: ["S01E01"], last: []}
-        assert resolve(wanted).status_code == 200
+        assert resolve(mappings=wanted).status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == wanted
         placed = wait_for(
             client,
