@@ -17,6 +17,7 @@ import type {
   SubtitleAutofill,
   SubtitleInputJson,
 } from "./api/types";
+import { foldedMatches, matchLabels } from "./searchMatch";
 import "./subtitles.css";
 
 type Props = { collection: Data; onChange: () => void };
@@ -36,6 +37,40 @@ type Source = keyof typeof sources;
 type Locked = { label: string; send: Send; wrong: boolean };
 /** 发出一次预览请求；password 为空时不带密码。 */
 type Send = (password: string) => Promise<Data>;
+
+function PackOption({ pack, disabled, select }: {
+  pack: Data;
+  disabled: boolean;
+  select: (pack: Data) => void;
+}) {
+  const level = pack.match_level;
+  return (
+    <div className="pack-option">
+      <div>
+        <strong>{pack.label}</strong>
+        <small className="pack-meta">
+          {level && (
+            <Pill tone={level === "exact" ? "ok" : level === "conflict" ? "warn" : "muted"}>
+              {matchLabels[level]}
+            </Pill>
+          )}
+          <Pill tone={["zh-Hans", "mixed"].includes(pack.script) ? "ok" : "muted"}>
+            {scripts[pack.script] || "未标注语言"}
+          </Pill>
+          {pack.match_reason}
+        </small>
+        {pack.post && (
+          <small>
+            <a href={pack.post} target="_blank" rel="noreferrer">
+              {pack.title || "来源帖"}
+            </a>
+          </small>
+        )}
+      </div>
+      <button disabled={disabled} onClick={() => select(pack)}>预览匹配</button>
+    </div>
+  );
+}
 
 function Online({
   base,
@@ -131,22 +166,39 @@ function Online({
           .filter(([site]) => !query.post || site === "vcb")
           .map(([site, label]) => {
             const data = results[site];
+            const items: Data[] = data?.items || [];
+            // 直接粘贴的帖子始终列出全部附件，仍显示版本提示。
+            const visible = query.post ? items : items.filter(
+              (pack) => !Object.hasOwn(foldedMatches, pack.match_level),
+            );
+            const renderPack = (pack: Data) => (
+              <PackOption key={pack.url} pack={pack} disabled={disabled} select={select} />
+            );
             return (
-              <section className="pack-source" key={site}>
+              <section className="pack-source" key={site + query.retry}>
                 <h3>
                   {label}
-                  {data && <Pill>{data.items.length} 个字幕包</Pill>}
+                  {data && (
+                    <Pill>
+                      {items.length === visible.length
+                        ? items.length + " 个字幕包"
+                        : visible.length + " 个匹配 · " + (items.length - visible.length) + " 个已折叠"}
+                    </Pill>
+                  )}
                 </h3>
                 {!data && <p className="muted">正在检索…</p>}
                 {data && !data.items.length && !data.issues?.length && (
                   <p className="muted">未找到匹配的字幕包</p>
+                )}
+                {!!items.length && !visible.length && (
+                  <p className="muted">暂未找到能确认版本的字幕包，可展开下方结果核对。</p>
                 )}
                 {data?.issues?.map((issue: Data, i: number) => (
                   <p className="muted" key={i}>
                     {issue.message}
                   </p>
                 ))}
-                {site === "vcb" && data && !data.items.length && !query.post && (
+                {site === "vcb" && data && !visible.length && !query.post && (
                   <p className="muted">
                     <a
                       href={"https://www.bing.com/search?" + new URLSearchParams({
@@ -160,39 +212,16 @@ function Online({
                     ，找到后可在上方粘贴原帖地址读取附件。
                   </p>
                 )}
-                {data?.items.map((pack: Data) => (
-                  <div className="pack-option" key={pack.url}>
-                    <div>
-                      <strong>{pack.label}</strong>
-                      <small>
-                        <Pill
-                          tone={
-                            ["zh-Hans", "mixed"].includes(pack.script)
-                              ? "ok"
-                              : "muted"
-                          }
-                        >
-                          {scripts[pack.script] || "未标注语言"}
-                        </Pill>
-                        {pack.post && (
-                          <>
-                            {" "}
-                            <a
-                              href={pack.post}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {pack.title || "来源帖"}
-                            </a>
-                          </>
-                        )}
-                      </small>
-                    </div>
-                    <button disabled={disabled} onClick={() => select(pack)}>
-                      预览匹配
-                    </button>
-                  </div>
-                ))}
+                {visible.map(renderPack)}
+                {!query.post && Object.entries(foldedMatches).map(([level, caption]) => {
+                  const folded = items.filter((pack) => pack.match_level === level);
+                  return folded.length > 0 && (
+                    <details className="pack-fold" key={level}>
+                      <summary>{caption}（{folded.length}）</summary>
+                      {folded.map(renderPack)}
+                    </details>
+                  );
+                })}
               </section>
             );
           })}

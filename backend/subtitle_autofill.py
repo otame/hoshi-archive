@@ -220,7 +220,7 @@ class _Run:
 
 def _from_forum(folder, run):
     collection = run.collection
-    listing = network.search_forum(folder, collection)
+    listing = network.search_forum(folder, collection, automatic=True)
     run.errors.extend(listing.get("issues") or [])
     posts = [p for p in listing.get("items") or () if title_reason(p["label"], collection, forum=True) is None]
     if not posts:
