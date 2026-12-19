@@ -63,6 +63,8 @@ LABELS = {
     "tracking_season_end": "季度完结处理",
     "tracking_error": "订阅拉取异常",
     "upgrade_hit": "洗版命中新版本",
+    "upgrade_stalled": "洗版换掉卡住的下载",
+    "upgrade_mismatch": "洗版换掉对不上的发行包",
     "bangumi_sync": "Bangumi 收藏同步",
     "bangumi_watch": "Bangumi 标记看过",
     "bangumi_error": "Bangumi 同步失败",
@@ -79,6 +81,7 @@ CATEGORIES = {
     "download": {
         "created", "scope", "scope_review", "cancelled", "paused", "active", "deleted",
         "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
+        "upgrade_stalled", "upgrade_mismatch",
     },
     "subtitle": {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",

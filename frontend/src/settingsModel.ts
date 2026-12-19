@@ -183,6 +183,7 @@ export const FIELDS: Record<string, FieldInfo> = {
   upgrade_web: at("release", "upgrade", "WEB 换成 BD"),
   upgrade_bd: at("release", "upgrade", "BD 换成指定压制组"),
   upgrade_groups: at("release", "upgrade", "指定压制组"),
+  upgrade_stall_hours: at("release", "upgrade", "卡住多久换下一个"),
 
   proxy_mode: at("proxy", "proxy", "代理模式"),
   proxy_url: at("proxy", "proxy", "代理地址"),
@@ -219,6 +220,7 @@ export const ACTION_DEPENDS = {
     "upgrade_web",
     "upgrade_bd",
     "upgrade_groups",
+    "upgrade_stall_hours",
     "release_type",
     "release_resolution",
     "qb_url",

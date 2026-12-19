@@ -5,12 +5,15 @@
 - 发行包标题里必须有一段「就是这部作品的名字」，名字后面只能跟季号、集数范围和技术标记。
   「作品名 2」「作品名 外传」这类多出一截名字的一律不要。
 - 第二季及以后必须在标题里写明季号；没写季号的只当作第一季。
-- 片单不是从这一季第 1 集开始的（元数据站把续作并进同一季，记成 S01E29–E38），
-  标题必须写明集号：「[S1 Fin]」在发行组那里说的是前半段，重新发布也还是那些集。
-  发行组把这一段叫作第二季时（见 ``release_seasons.parts``），写「S2」「第二季」的包
-  正好就是这一段，可以用。
-- 片单的集分两段播出（中间隔了几个月，见 ``release_seasons.parts``）时，标题必须写明
-  集号：只写「S01」「[Fin]」的包常常只有前一段。
+- 标题写明了别的季、或者只写了片单里的其中一段，一律不要。发行组把这一段叫作第二季时
+  （见 ``release_seasons.parts``），写「S2」「第二季」的包正好就是这一段，可以用。
+- 标题说不清的包——没写集数（VCB 常见的「[Fin]」）、写了好几季（「[S1-S2 Fin]」）、
+  集数范围比这一季多、季和集数的写法要人看——不凭标题排除，改为「按文件核对」：
+  片单不是从这一季第 1 集开始的（元数据站把续作并进同一季，记成 S01E29–E38）、或者
+  这一季分两段播出时，「[S1 Fin]」常常只有前一段，标题证明不了什么；种子的文件清单
+  能。扫描器拿到文件清单后用入库时同一套对集方法核对（``files_cover``），片单要的每
+  一集都对得上才下，对不上就换下一个包。第二季以后标题没写季号的仍然不要：文件名多半
+  也不写季号，分不出是不是第一季。
 - 标题里的年份和作品播出年份对不上的不要；有同名作品（重制版）时，标题必须写年份。
 - 电影的别名里常有不带副标题的系列名（「ACCA13区監察課」之于「ACCA13区監察課 Regards」），
   只写系列名的是 TV 版的包，不算这部电影的名字。
@@ -40,6 +43,11 @@ _LOW_RESOLUTIONS = frozenset({"720p", "480p"})
 BD_TYPES = frozenset({"bdrip", "remux"})
 # title_evidence 给出的这两种原因说明标题一个集号都没写（「[Fin]」「[S1 Complete]」）。
 _NO_EPISODES = frozenset({"vague", "complete"})
+# 做种数少于 FEW_SEEDERS 的包常常下不动：2026 年 12 月几个只有 0–4 个做种的整季包在下载器
+# 里停在 11–71 % 好几天，同一季别的组的包却有五六十个做种。同一档压制组里只要有做种数
+# 不少于 WELL_SEEDED 的候选，做种太少的就排到这一档最后，见 ``pick``。
+FEW_SEEDERS = 5
+WELL_SEEDED = 15
 
 
 def parse_groups(text):
@@ -148,10 +156,14 @@ def _runs_past_season(title, season, size):
 
 
 def _season_problem(title, name, collection, season, season_size):
-    """整季包的标题能不能覆盖片单里这一季的集；能的时候返回 ``None``。"""
+    """整季包的标题能不能覆盖片单里这一季的集。
+
+    能的时候返回 ``None``；不能时返回 ``(原因, 能不能按文件核对)``。标题说不清的
+    （第二项为真）文件清单还能说清；标题写明了不对的（第二项为假）不用再看文件。
+    """
     disposition, cause = season_pack.title_evidence(title, collection)
     if disposition == "incompatible":
-        return "没有覆盖整季"
+        return "没有覆盖整季", False
     if cause == "part":
         # 片单是元数据站并进这一季的后一段（S01E29–E38），标题按发行组的叫法写了
         # 「S2」「第二季」「Part 2」或这一段的集号。这一段必须正好是片单要的全部集：
@@ -159,23 +171,54 @@ def _season_problem(title, name, collection, season, season_size):
         part = season_pack.title_part(title, collection)
         wanted = {t["episode"] for t in collection.get("targets") or []}
         if not part or set(range(part["first"], part["last"] + 1)) != wanted:
-            return "只覆盖片单里的其中一段"
+            return "只覆盖片单里的其中一段", False
         return None
     if cause == "wider" and _runs_past_season(title, season, season_size):
-        return "标题里的集数比这一季多"
+        return "标题里的集数比这一季多", True
     if disposition == "review" and cause != "vague":
-        return "标题里的季或集数需要人工核对"
+        return "标题里的季或集数需要人工核对", True
     advertised = seasons_in(name)
     if advertised and advertised != {season}:
-        return "不是单独这一季的发行包"
+        # 走到这里时写的季里一定有这一季（只写别的季的已经是 incompatible）：多季合集。
+        return "不是单独这一季的发行包", True
     if not advertised and season != 1:
-        return "标题没有写明是第几季"
+        return "标题没有写明是第几季", False
     if cause in _NO_EPISODES and _first_episode(collection) > 1:
-        return "标题没写集数，分不清是不是这一段"
+        return "标题没写集数，分不清是不是这一段", True
     if cause in _NO_EPISODES and _split_parts(collection, season) > 1:
         # 隔了几个月才播后一段：「S01」「[Fin]」常常是前一段出 BD 时的包，重新发布也一样。
-        return "片单分两段播出，标题没写集数，分不清两段是不是都有"
+        return "片单分两段播出，标题没写集数，分不清两段是不是都有", True
     return None
+
+
+def file_check(item, collection, season_size=None):
+    """标题说不清、要拿种子的文件清单来核对的原因；标题本身就够了时返回 ``None``。"""
+    try:
+        season = target_season(collection)
+    except ValueError:
+        return None
+    if season is None:
+        return None
+    title = item.get("title") or ""
+    name = unicodedata.normalize("NFKC", title)
+    found = _season_problem(title, name, collection, season, season_size)
+    return found[0] if found and found[1] else None
+
+
+def files_cover(paths, collection, release=""):
+    """种子里的正片文件是不是对得上片单要的每一集。
+
+    和入库时同一套对集方法（``season_pack.covered_episodes``）：VCB「[S1-S2 Fin]」的
+    「S2」目录里 [13]–[24] 对上元数据站的 S01E13–E24。只盖住其中一段不算。
+    """
+    wanted = {
+        t["episode"]
+        for t in collection.get("targets") or []
+        if isinstance(t.get("episode"), int)
+    }
+    return bool(wanted) and wanted <= season_pack.covered_episodes(
+        paths, collection, release=release
+    )
 
 
 def _split_parts(collection, season):
@@ -192,11 +235,13 @@ def reject_reason(
     skip=(),
     require_year=False,
     season_size=None,
+    files=False,
 ):
     """这个搜索结果不能用来自动洗版的原因；可以用时返回 ``None``。
 
     ``require_year``：元数据里有同名的另一部作品，标题必须写明年份才能分清。
     ``season_size``：这一季实际有几集（片单可能只选了其中几集）。
+    ``files``：标题说不清的包（见 ``file_check``）先放过，下载前后再按文件清单核对。
     """
     config = config or {}
     title = item.get("title") or ""
@@ -223,8 +268,10 @@ def reject_reason(
         cause = season_pack.title_evidence(title, _ANY_SERIES)[1]
         if seasons_in(name) or cause in {"episodes", "wider", "ambiguous"}:
             return "标题像是剧集而不是电影"
-    elif problem := _season_problem(title, name, collection, season, season_size):
-        return problem
+    elif found := _season_problem(title, name, collection, season, season_size):
+        problem, by_files = found
+        if not (files and by_files):
+            return problem
     if not names_work(title, work):
         return "标题和作品名对不上"
     if year_conflicts(title, collection):
@@ -250,29 +297,49 @@ def pick(
     skip=(),
     require_year=False,
     season_size=None,
+    files=False,
 ):
-    """可以自动下载的候选，最合适的排最前。"""
+    """可以自动下载的候选，最合适的排最前。
+
+    ``files`` 为真时，标题说不清的包也在候选里，带着 ``verify_files``（为什么要按文件
+    核对）；同一档里排在标题就能核对整季的包后面。
+
+    先按指定压制组的名次分档。同一档里，做种太少（少于 ``FEW_SEEDERS``）而这一档又有
+    做种充足（不少于 ``WELL_SEEDED``）的候选时，做种少的排到这一档最后；然后才比片源
+    类型、分辨率、标题能不能核对整季（``pack_status``）和做种数。
+
+    选的是「下沉」而不是按做种数整体排序：标题写清「S01 | 01-13」的包能核对整季，
+    比要人工核对的包更稳妥，做种数差不多时理应在前；只有差距大到一边几乎下不动时，
+    能下完才更要紧。也不是直接剔除：做种好的那几个都提交不了时，做种少的还能试。
+    压制组名次仍然排第一：指定组的包做种再少也先试，真的下不动时由扫描器按「卡住换下一个」
+    处理（见 ``scanner``）。
+    """
     config = config or {}
     order = group_keys(prefer or [])
     wanted_type = config.get("release_type", "bdrip")
     wanted_resolution = config.get("release_resolution", "")
 
-    def rank(item):
+    def group_rank(item):
         ranks = [
             order.index(key)
             for key in (preferred_name(g) for g in item.get("groups") or [])
             if key in order
         ]
+        return min(ranks) if ranks else len(order)
+
+    def rank(item):
         try:
             published = datetime.fromisoformat(item.get("published") or "").timestamp()
         except (ValueError, OSError, OverflowError):
             published = float("-inf")
         seeders = item.get("seeders")
+        tier = group_rank(item)
         return (
-            min(ranks) if ranks else len(order),
+            tier,
+            tier in healthy and seeders is not None and seeders < FEW_SEEDERS,
             item.get("type") != wanted_type,
             bool(wanted_resolution) and item.get("resolution") != wanted_resolution,
-            item.get("pack_status") == "review",
+            item.get("pack_status") == "review" or bool(item.get("verify_files")),
             -(seeders if seeders is not None else -1),
             -published,
             str(item.get("id")),
@@ -289,7 +356,21 @@ def pick(
             skip=skip,
             require_year=require_year,
             season_size=season_size,
+            files=files,
         )
         is None
     ]
+    if files:
+        found = [
+            {**item, "verify_files": doubt}
+            if (doubt := file_check(item, collection, season_size))
+            else item
+            for item in found
+        ]
+    # 哪几档压制组里有做种充足的候选。
+    healthy = {
+        group_rank(item)
+        for item in found
+        if (item.get("seeders") or 0) >= WELL_SEEDED
+    }
     return sorted(found, key=rank)

@@ -51,6 +51,8 @@ BOOL_FIELDS = {
     "subtitle_pack_autofill",
 }
 UPGRADE_WEB_MODES = {"off", "any", "groups"}
+# 洗版下载卡住多久（下载器里实际在下的小时数）换下一个发行包；"0" 是不自动换。
+UPGRADE_STALL_HOURS = ("0", "24", "48", "72", "168")
 LIST_FIELDS = {"path_mappings", "proxy_services"}
 DICT_FIELDS = {"plex_section_tiers"}
 NON_STRING_FIELDS = BOOL_FIELDS | LIST_FIELDS | DICT_FIELDS
@@ -327,9 +329,11 @@ def defaults(folder: Path, mode: str):
         # 自动洗版。upgrade_web：已入库的 WEB 扫到 BD 整季包时怎么办（off 不换 / any 任意 BD /
         # groups 只换成指定压制组）。upgrade_bd：已入库的 BD 换成排名更靠前的指定压制组。
         # upgrade_groups：指定压制组，逗号分隔，越靠前越优先。
+        # upgrade_stall_hours：洗版下载卡住多久换下一个发行包（小时，"0" 不换）。
         upgrade_web="off",
         upgrade_bd=False,
         upgrade_groups="",
+        upgrade_stall_hours="48",
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
     for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
@@ -490,10 +494,12 @@ def _check_release_preferences(release_type, resolution):
         raise SettingsError(message, "release_resolution")
 
 
-def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups):
-    """校验自动洗版方式和指定压制组，返回规范化后的压制组文本。"""
+def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups, stall_hours):
+    """校验自动洗版方式、卡住换下一个的时长和指定压制组，返回规范化后的压制组文本。"""
     if upgrade_web not in UPGRADE_WEB_MODES:
         raise SettingsError("WEB 洗版方式无效", "upgrade_web")
+    if stall_hours not in UPGRADE_STALL_HOURS:
+        raise SettingsError("洗版下载卡住多久换下一个的时长无效", "upgrade_stall_hours")
     from .upgrade.rules import parse_groups
 
     wanted_groups = parse_groups(raw_groups)
@@ -708,7 +714,10 @@ def validated(config, patch):
         value["qb_username"] = value["qb_password"] = ""
     _check_release_preferences(value["release_type"], value["release_resolution"])
     value["upgrade_groups"] = _upgrade_groups(
-        value["upgrade_web"], value["upgrade_bd"], value["upgrade_groups"]
+        value["upgrade_web"],
+        value["upgrade_bd"],
+        value["upgrade_groups"],
+        value["upgrade_stall_hours"],
     )
     value["tv_episode_template"] = value["tv_episode_template"].strip()
     if "tv_folder_format" in patch or "tv_episode_template" in patch:

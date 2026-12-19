@@ -928,6 +928,16 @@ def _read_remote(found):
     return _Remote(found, h, state, progress)
 
 
+def remote_progress(found):
+    """下载器里一个任务现在的状态和进度：``(状态, 已完成字节, 总字节)``。
+
+    和轮询时记下的状态、进度是同一套读法；字节数下载器没报时是 ``None``。
+    """
+    remote = _read_remote(found)
+    status, _ = _classify_state(remote.state, remote.progress)
+    return (status, *_byte_counts(found))
+
+
 def _byte_counts(found):
     """下载器报告的 (已完成, 总计) 字节数；有剩余量时以它为准。"""
     total = found.get("size")

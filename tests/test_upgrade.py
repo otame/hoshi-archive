@@ -515,6 +515,45 @@ def test_pick_puts_the_preferred_group_first():
     assert rules.pick(items, season)[0]["groups"] == ["Moozzi2"]
 
 
+def _ranked(*items, **kwargs):
+    """排好的候选各是哪个组（标题开头方括号里的组名）。"""
+    found = rules.pick(list(items), _season(CARAVAN, 1, 12), **kwargs)
+    return [i["title"][1 : i["title"].index("]")] for i in found]
+
+
+def test_a_pack_almost_nobody_seeds_sinks_below_a_well_seeded_one():
+    # 标题写清「S01 | 01-12」能核对整季，但只有 2 个做种；另一个组的包要人工核对，有 91 个。
+    exact = {
+        **_item("[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 01-12 [BDrip 1080p HEVC]", 2),
+        "pack_status": "season",
+    }
+    vague = {
+        **_item("[YURASUKA] Hoshikuzu no Ryodan [BDRip 1080p HEVC FLAC]", 91),
+        "pack_status": "review",
+    }
+    assert _ranked(exact, vague) == ["YURASUKA", "7³ACG"]
+    # 做种少的只是排到后面，没有被剔除：前面的提交不了时还能试。
+    assert len(rules.pick([exact, vague], _season(CARAVAN, 1, 12))) == 2
+    # 分辨率偏好也排在它后面：下得动比 4K 要紧。
+    uhd = {**exact, "resolution": "2160p"}
+    assert _ranked(uhd, vague, config={"release_resolution": "2160p"}) == ["YURASUKA", "7³ACG"]
+
+    # 差距没那么大时，还是标题能核对整季的在前。
+    assert _ranked({**exact, "seeders": rules.FEW_SEEDERS}, vague) == ["7³ACG", "YURASUKA"]
+    assert _ranked(exact, {**vague, "seeders": rules.WELL_SEEDED - 1}) == ["7³ACG", "YURASUKA"]
+    # 做种数不知道的不算做种少。
+    assert _ranked({**exact, "seeders": None}, vague) == ["7³ACG", "YURASUKA"]
+
+
+def test_the_named_group_still_comes_first_however_few_seed_it():
+    named = {**_item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", 2), "pack_status": "season"}
+    other = {**_item("[YURASUKA] Hoshikuzu no Ryodan [BDRip 1080p]", 91), "pack_status": "season"}
+    assert _ranked(other, named, prefer=["VCB-Studio"]) == ["VCB-Studio", "YURASUKA"]
+    # 同一档里才比：名单外的组之间，做种少的排到后面。
+    few = {**_item("[7³ACG] Hoshikuzu no Ryodan S01 | 01-12 [BDrip 1080p]", 1), "pack_status": "season"}
+    assert _ranked(few, other, named, prefer=["VCB-Studio"]) == ["VCB-Studio", "YURASUKA", "7³ACG"]
+
+
 # ---------------------------------------------------------------------------
 # 整条链路（演示模式）
 # ---------------------------------------------------------------------------
@@ -643,16 +682,20 @@ def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
     assert not any(r.get("searched") for r in scan.run_once(limit=5))
 
 
-def _with_group_pack(monkeypatch, group, year=None):
-    """演示片源里多放一个指定组的 BD 整季包；``year`` 给了就写进标题。"""
+def _with_group_pack(monkeypatch, group, year=None, seeders=7, title=None):
+    """演示片源里多放一个指定组的 BD 整季包；``year`` 给了就写进标题。
+
+    ``title``：换一种标题写法，``{group}`` ``{name}`` 会填进去。
+    """
     real = demo.search
+    pattern = title or "[{group}] {name} S{season:02d} [01-12] [BDRip 1080p HEVC 10bit]"
 
     def search(collection, source, query, page):
         rows, more = real(collection, source, query, page)
         if rows and page == 0:
             season = collection["targets"][0]["season"]
             name = collection["work"]["title"] + (f" ({year})" if year else "")
-            title = f"[{group}] {name} S{season:02d} [01-12] [BDRip 1080p HEVC 10bit]"
+            title = pattern.format(group=group, name=name, season=season)
             infohash = hashlib.sha1(title.encode()).hexdigest()
             row = make_item(
                 source,
@@ -661,7 +704,7 @@ def _with_group_pack(monkeypatch, group, year=None):
                 "magnet:?xt=urn:btih:" + infohash + "&dn=" + quote(title),
                 infohash,
                 30 * 1024**3,
-                7,
+                seeders,
                 demo.release_date(collection),
             )
             row["_recipe"], row["_season"] = "full", season
@@ -991,3 +1034,610 @@ def test_the_scanner_searches_and_downloads_with_the_parts_of_a_merged_season(
     assert searched[0]["parts"] == later
     assert result["submitted"] and result["title"] == "[VCB-Studio] 星轨档案 S2 [Ma10p_1080p]"
     assert submitted[0][1]["parts"] == later
+
+
+# ---------------------------------------------------------------------------
+# 卡住的洗版下载换下一个
+# ---------------------------------------------------------------------------
+
+HOUR = 3600
+GIB = 1024**3
+
+
+class _Remote:
+    """qB 里的一个任务：测试里手动推进它的进度和活动时长。"""
+
+    def __init__(self, size=20 * GIB):
+        self.size, self.done, self.active, self.state = size, 2 * GIB, 0, "stalledDL"
+        self.reads = []
+
+    def run(self, hours, gained=0):
+        self.active += int(hours * HOUR)
+        self.done += gained
+
+    def read(self, config, row):
+        self.reads.append(row["id"])
+        return {
+            "hash": load_hashes(row)[0],
+            "state": self.state,
+            "progress": self.done / self.size,
+            "size": self.size,
+            "amount_left": self.size - self.done,
+            "time_active": self.active,
+        }
+
+
+def load_hashes(row):
+    from backend.transfers.store import load
+
+    return load(row["hashes"])
+
+
+def _stuck_upgrade(tmp_path, monkeypatch, better=60):
+    """Orbit 的 BD 换成 VCB：洗版提交了 VCB 的包，下载器里它在下；Moozzi2 的包有 ``better`` 个做种。"""
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch, "VCB-Studio, Moozzi2")
+    _with_group_pack(monkeypatch, "Moozzi2", year=2023, seeders=better)
+    hit = scan.run_once()[0]
+    assert hit["submitted"] and hit["title"].startswith("[VCB-Studio]")
+    _set_status(library, hit["transfer_id"], "downloading", "正在下载")
+    remote = _Remote()
+    monkeypatch.setattr(scan, "_torrent", remote.read)
+    return app, client, clock, cid, hit, remote
+
+
+def _titles(library, scan, cid):
+    return [t["title"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+
+
+def test_a_stuck_upgrade_download_is_swapped_for_the_next_pack(tmp_path, monkeypatch):
+    app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    tid = hit["transfer_id"]
+
+    # 第一次看：记下进度，从现在起计时。
+    assert not scan.check(cid).get("submitted")
+    assert scan._watch(cid)["progress_mark"]["completed"] == 2 * GIB
+    # 在 qB 里排队等别的任务：不算它下不动。（qB 本来就不给排队的任务计活动时长，
+    # 这里故意让时长涨上去，看排队时也不会换；之后再退回去。）
+    remote.state = "queuedDL"
+    remote.run(100)
+    assert not scan.check(cid).get("searched")
+    remote.state = "stalledDL"
+    remote.active -= 100 * HOUR
+    # 两天里涨了 5 GiB：照这个速度五天多就能下完，不换，从现在起重新计时。
+    remote.run(48, gained=5 * GIB)
+    assert not scan.check(cid).get("submitted")
+    assert scan._watch(cid)["progress_mark"]["completed"] == 7 * GIB
+    # 之后 47 小时一点没涨：还不到 48 小时，不换。
+    remote.run(47)
+    assert not scan.check(cid).get("submitted")
+    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+    # 又涨了一点点（按这个速度要大半年）：到 48 小时就换。
+    remote.run(2, gained=100 * 1024**2)
+    result = scan.check(cid)
+    assert result["submitted"] and result["replaced"] == tid
+    assert result["title"].startswith("[Moozzi2]")
+
+    # 卡住的下载删掉了，同一张片单换上了 Moozzi2 的包；VCB 的包记在试过的里，不会再挑。
+    titles = _titles(library, scan, cid)
+    assert not [t for t in titles if t.startswith("[VCB-Studio]")]
+    assert [t for t in titles if t.startswith("[Moozzi2]")]
+    watch = scan._watch(cid)
+    assert watch["state"] == "submitted" and watch["transfer_id"] == result["transfer_id"]
+    assert len(watch["tried"]) == 2
+
+    # 片单上看得到为什么换：状态说明和片单记录里都有。
+    _set_status(library, result["transfer_id"], "downloading", "正在下载")
+    info = client.get(f"/api/collections/{cid}").json()
+    assert info["upgrade_watch"]["busy"]
+    assert "换掉了下不动的 [VCB-Studio]" in info["upgrade_watch"]["text"]
+    entry = next(e for e in info["history"] if e["action"] == "upgrade_stalled")
+    assert entry["label"] == "洗版换掉卡住的下载"
+    assert "[VCB-Studio]" in entry["detail"] and "49 小时只从 35.0% 到 35.5%" in entry["detail"]
+    assert "换成 [Moozzi2]" in entry["detail"]
+    labels = [e["label"] for e in client.get("/api/activity").json()["items"]]
+    assert "洗版换掉卡住的下载" in labels
+
+    # 新的包从头计时，不会因为上一个卡住就马上又换。
+    remote.__init__()
+    assert not scan.check(cid).get("submitted")
+    assert scan._watch(cid)["progress_mark"]["transfer"] == result["transfer_id"]
+
+
+def test_a_stuck_download_is_kept_when_nothing_better_seeds_it(tmp_path, monkeypatch):
+    # Moozzi2 的包和卡住的 VCB 包一样只有 7 个做种：换过去多半也一样，接着下这个。
+    app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch, better=7)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    scan.check(cid)
+    remote.run(49)
+    result = scan.check(cid)
+    assert result["searched"] and not result.get("submitted")
+    assert hit["transfer_id"] in [
+        t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)
+    ]
+    watch = scan._watch(cid)
+    assert watch["state"] == "submitted" and watch["transfer_id"] == hit["transfer_id"]
+    text = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["text"]
+    assert "没有找到做种更多的发行包" in text
+    # 重新计时：下一个小时不会又去搜一遍。
+    remote.run(1)
+    assert not scan.check(cid).get("searched")
+
+
+def test_stuck_downloads_are_kept_when_the_setting_is_off(tmp_path, monkeypatch):
+    app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
+    scan = app.state.upgrade_scanner
+    assert client.put("/api/settings", json={"upgrade_stall_hours": "0"}).status_code == 200
+    scan.check(cid)
+    remote.run(500)
+    assert not scan.check(cid).get("submitted")
+    assert remote.reads == []
+    bad = client.put("/api/settings", json={"upgrade_stall_hours": "5"})
+    assert bad.status_code == 422
+
+
+def test_a_download_started_by_hand_is_never_swapped(tmp_path, monkeypatch):
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _upgrade_to_vcb(client, library, monkeypatch, "VCB-Studio, Moozzi2")
+    _with_group_pack(monkeypatch, "Moozzi2", year=2023, seeders=60)
+    # 用户自己搜到 VCB 的包、手动开始下载。
+    found = client.post(
+        "/api/work-searches",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "sources": ["nyaa"],
+            "keys": [f"S01E{i:02d}" for i in range(1, 13)],
+        },
+    ).json()
+    vcb = next(i for i in found["items"] if i["title"].startswith("[VCB-Studio]"))
+    started = client.post(
+        f"/api/work-searches/{found['id']}/download",
+        json={"release_id": vcb["id"], "origin_id": vcb["origins"][0]["id"]},
+    )
+    assert started.status_code == 202, started.text
+    assert started.json()["collection_id"] == cid
+    mine = next(
+        t for t in service.list_transfers(library.folder, scan.config(), cid)
+        if t["title"].startswith("[VCB-Studio]")
+    )
+    _set_status(library, mine["id"], "downloading", "正在下载")
+    remote = _Remote()
+    monkeypatch.setattr(scan, "_torrent", remote.read)
+
+    for _ in range(4):
+        remote.run(49)
+        clock.advance(scanner_mod.IDLE_INTERVAL + 1)
+        assert not any(r.get("submitted") for r in scan.run_once(limit=5))
+    # 洗版没有碰它：不读它在 qB 里的进度，不删，也不另下一个包。
+    assert remote.reads == []
+    titles = _titles(library, scan, cid)
+    assert [t for t in titles if t.startswith("[VCB-Studio]")]
+    assert not [t for t in titles if t.startswith("[Moozzi2]")]
+    info = client.get(f"/api/collections/{cid}").json()
+    assert "已有下载任务" in info["upgrade_watch"]["text"]
+    assert not [e for e in info["history"] if e["action"] == "upgrade_stalled"]
+
+
+def test_a_stuck_upgrade_is_kept_while_a_hand_started_download_runs(tmp_path, monkeypatch):
+    # 洗版的下载卡住时，用户又手动开始了一个下载：两个都不动，等人处理。
+    app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    found = client.post(
+        "/api/work-searches",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "sources": ["nyaa"],
+            "keys": [f"S01E{i:02d}" for i in range(1, 13)],
+        },
+    ).json()
+    moozzi = next(i for i in found["items"] if i["title"].startswith("[Moozzi2]"))
+    started = client.post(
+        f"/api/work-searches/{found['id']}/download",
+        json={"release_id": moozzi["id"], "origin_id": moozzi["origins"][0]["id"]},
+    )
+    assert started.status_code == 202, started.text
+    before = sorted(_titles(library, scan, cid))
+    scan.check(cid)
+    remote.run(49)
+    result = scan.check(cid)
+    assert not result.get("submitted") and not result.get("searched")
+    assert sorted(_titles(library, scan, cid)) == before
+    assert remote.reads == [hit["transfer_id"]] * 2
+    text = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]["text"]
+    assert "现在换不了" in text
+
+
+
+def test_only_torrents_this_library_added_are_read_from_qbittorrent(monkeypatch):
+    # 真实模式下读 qB：同一个种子要带着这个下载的标签（星轨添加的）才认。
+    config = {"mode": "live", "qb_url": "http://qb.local:8080"}
+    row = {"client": service.client_key(config), "hashes": '["aa11"]', "tag": "hoshi-t1"}
+    torrents = [{"hash": "aa11", "tags": "", "state": "stalledDL", "progress": 0.1}]
+
+    class FakeQB:
+        def __init__(self, cfg):
+            assert cfg is config
+
+        def torrents(self):
+            return torrents
+
+        def files(self, ident):
+            assert ident == "aa11"
+            return [
+                {"name": "Pack\\[01].mkv", "priority": 1},
+                {"name": "Pack/SPs/[Menu].mkv", "priority": 0},
+                {"name": "Pack/[02].mkv"},
+            ]
+
+    monkeypatch.setattr(scanner_mod, "QBittorrent", FakeQB)
+    scan = scanner_mod.UpgradeScanner.__new__(scanner_mod.UpgradeScanner)
+    assert scan._torrent(config, row) is None
+    torrents[0]["tags"] = "anime, hoshi-t1"
+    assert scan._torrent(config, row) is torrents[0]
+    # 换过下载器、或者是演示模式：不去读。
+    assert scan._torrent({**config, "qb_url": "http://other:8080"}, row) is None
+    assert scan._torrent({**config, "mode": "demo"}, row) is None
+    # 核对文件清单时只看会下载的文件（qB 里优先级 0 的不算）。
+    assert scan._files(config, torrents[0]) == ["Pack/[01].mkv", "Pack/[02].mkv"]
+
+    # 进度和轮询记下的同一套读法：已完成字节按剩余量算。
+    found = {"hash": "aa11", "state": "metaDL", "progress": 0, "size": -1, "amount_left": 0}
+    assert service.remote_progress(found)[0] == "metadata"
+    found = {"hash": "aa11", "state": "stalledDL", "progress": 0.25, "size": 400, "amount_left": 300}
+    assert service.remote_progress(found) == ("downloading", 100, 400)
+
+
+# ---------------------------------------------------------------------------
+# 标题说不清的整季包：按种子的文件清单核对
+# ---------------------------------------------------------------------------
+
+# 两部真实作品。TMDB 都把隔了一年的第二季并成第 1 季的 E13–E24，片单只选了这一段。
+DANDADAN = {
+    "provider": "tmdb",
+    "kind": "tv",
+    "source_id": "240411",
+    "title": "胆大党",
+    "original_title": "ダンダダン",
+    "english_title": "Dan Da Dan",
+    "aliases": ["超自然武装当哒当", "DanDaDan", "Dandadan"],
+    "year": 2024,
+}
+SEVENTH_PRINCE = {
+    "provider": "tmdb",
+    "kind": "tv",
+    "source_id": "213830",
+    "title": "转生为第七王子，随心所欲的魔法学习之路",
+    "original_title": "転生したら第七王子だったので、気ままに魔術を極めます",
+    "english_title": "I Was Reincarnated as the 7th Prince so I Can Take My Time Perfecting My Magical Ability",
+    "aliases": ["转生为第七王子", "Tensei shitara Dainana Ouji Datta node, Kimama ni Majutsu wo Kiwamemasu"],
+    "romanized_titles": ["Tensei shitara Dainana Ouji"],
+    "year": 2024,
+}
+SECOND_HALF = {"season": 1, "index": 2, "first": 13, "last": 24, "label": 2}
+# nyaa 上 VCB 的两个整季包（2026 年 12 月的标题和发布时间）。
+DANDADAN_VCB = (
+    "[喵萌奶茶屋&VCB-Studio] 超自然武装当哒当 / 胆大党 / Dandadan / ダンダダン "
+    "10-bit 1080p HEVC BDRip [S1-S2 Fin]"
+)
+SEVENTH_PRINCE_VCB = (
+    "[VCB-Studio] 转生为第七王子，随心所欲的魔法学习之路 / Tensei shitara Dainana Ouji Datta node, "
+    "Kimama ni Majutsu wo Kiwamemasu / 転生したら第七王子だったので、気ままに魔術を極めます "
+    "10-bit 1080p HEVC BDRip [Fin]"
+)
+
+
+def _second_half(work, first_aired):
+    day = date.fromisoformat(first_aired)
+    days = {ep: (day + timedelta(weeks=ep - 13)).isoformat() for ep in range(13, 25)}
+    return {**_aired(work, days), "parts": [SECOND_HALF]}
+
+
+def _vcb_files(root, folders, extras=()):
+    """VCB 整季包的文件清单（照 nyaa 上列的写法）：``folders`` 是 ``{目录: (正片文件名, 集号)}``。"""
+    files = []
+    for folder, (name, episodes) in folders.items():
+        for ep in episodes:
+            stem = f"{root}/{folder}/{name.format(ep)}"
+            files += [stem + ".mkv", stem + ".JPSC.ass"]
+    return files + [f"{root}/{path}" for path in extras]
+
+
+DANDADAN_FILES = _vcb_files(
+    "[VCB-Studio] Dandadan",
+    {
+        "[Nekomoe kissaten&VCB-Studio] Dandadan [Ma10p_1080p]": (
+            "[Nekomoe kissaten&VCB-Studio] Dandadan [{:02d}][Ma10p_1080p][x265_flac]",
+            range(1, 13),
+        ),
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Ma10p_1080p]": (
+            "[Nekomoe kissaten&VCB-Studio] Dandadan [{:02d}][Ma10p_1080p][x265_flac_aac]",
+            range(13, 25),
+        ),
+    },
+    [
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Ma10p_1080p]/SPs/"
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Menu01][Ma10p_1080p][x265_flac].mkv",
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Ma10p_1080p]/SPs/"
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [NCED][Ma10p_1080p][x265_flac].mkv",
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Ma10p_1080p]/SPs/"
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [PV01][Ma10p_1080p][x265_flac].mkv",
+        "[Nekomoe kissaten&VCB-Studio] Dandadan S2 [Ma10p_1080p]/CDs/"
+        "[250702] ｢革命道中｣／アイナ・ジ・エンド [24bit_48kHz] (flac)/01. 革命道中.flac",
+    ],
+)
+SEVENTH_PRINCE_FILES = _vcb_files(
+    "[VCB-Studio] Tensei shitara Dainana Ouji Datta node, Kimama ni Majutsu wo Kiwamemasu [Ma10p_1080p]",
+    {".": ("[VCB-Studio] Tensei shitara Dainana Ouji [{:02d}][Ma10p_1080p][x265_flac]", range(1, 13))},
+    [
+        "SPs/[VCB-Studio] Tensei shitara Dainana Ouji [Menu01][Ma10p_1080p][x265_flac].mkv",
+        "SPs/[VCB-Studio] Tensei shitara Dainana Ouji [AnimeJapan 2024 Stage Greeting][Ma10p_1080p][x265_aac].mkv",
+    ],
+)
+
+
+def test_a_vcb_pack_of_both_seasons_is_checked_by_its_files():
+    # 胆大党：VCB 的包是第 1、2 季合集，标题只写了 [S1-S2 Fin]。光看标题分不清，
+    # 但不再拒掉：挑出来、标着要按文件核对；文件清单里 13–24 集都在，就是要的包。
+    scope = _second_half(DANDADAN, "2025-07-04")
+    vcb = _item(DANDADAN_VCB, seeders=63, published="2026-06-27T04:12:07+00:00")
+    doubt = "标题里的季或集数需要人工核对"
+    assert rules.reject_reason(vcb, scope, season_size=24) == doubt
+    assert rules.reject_reason(vcb, scope, season_size=24, files=True) is None
+    assert rules.file_check(vcb, scope, season_size=24) == doubt
+    numbered = _item(
+        "[桜都字幕组&7³ACG] 胆大党/ダンダダン/Dan Da Dan S01 | 01-24 [简繁字幕] BDrip 1080p AV1 OPUS 2.0",
+        seeders=1,
+        published="2026-01-18T19:53:00+08:00",
+    )
+    best = rules.pick([numbered, vcb], scope, prefer=["VCB-Studio"], season_size=24, files=True)
+    assert [i["title"] for i in best] == [DANDADAN_VCB, numbered["title"]]
+    assert best[0]["verify_files"] == doubt and not best[1].get("verify_files")
+    # 不按文件核对时（手动搜索的老规矩）照旧不要。
+    assert [i["title"] for i in rules.pick([numbered, vcb], scope, season_size=24)] == [
+        numbered["title"]
+    ]
+    assert rules.files_cover(DANDADAN_FILES, scope, release=DANDADAN_VCB)
+    # 只有第一季的文件：对不上。
+    first_season = [f for f in DANDADAN_FILES if " S2 [" not in f]
+    assert not rules.files_cover(first_season, scope, release=DANDADAN_VCB)
+
+
+def test_a_vcb_pack_without_episode_numbers_is_still_checked_but_this_one_is_too_old():
+    # 第七王子：VCB 的包标题里没写集数。片单分两段时这种包也按文件核对，不再光看标题就拒；
+    # 但这个包 2025 年 2 月就发布了，那时第二段还没播：照旧拒掉。
+    scope = _second_half(SEVENTH_PRINCE, "2025-07-10")
+    vcb = _item(SEVENTH_PRINCE_VCB, seeders=11, published="2025-02-18T12:03:00+08:00")
+    early = "发布时片单里最后一集还没播出"
+    assert rules.reject_reason(vcb, scope, season_size=24, files=True) == early
+    assert rules.pick([vcb], scope, prefer=["VCB-Studio"], season_size=24, files=True) == []
+    # 同样的标题、发布在第二段播完之后：挑出来按文件核对。
+    later = _item(SEVENTH_PRINCE_VCB, seeders=11, published="2026-03-01T00:00:00+00:00")
+    assert rules.reject_reason(later, scope, season_size=24, files=True) is None
+    assert rules.file_check(later, scope, season_size=24) == "标题没写集数，分不清是不是这一段"
+    # 它的文件只有 1–12 集：核对时对不上，会被换掉。
+    assert not rules.files_cover(SEVENTH_PRINCE_FILES, scope, release=SEVENTH_PRINCE_VCB)
+
+
+def test_titles_that_name_only_another_season_are_still_rejected_when_files_are_checked():
+    scope = _second_half(DANDADAN, "2025-07-04")
+    published = "2026-06-27T00:00:00+00:00"
+    for title, reason in (
+        ("[Group] Dandadan S3 [BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Dandadan S2 [01-06][BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Some Other Show S01 [01-24][BDRip 1080p]", "标题和作品名对不上"),
+    ):
+        item = _item(title, published=published)
+        assert rules.reject_reason(item, scope, season_size=24, files=True) == reason, title
+    dead = _item(DANDADAN_VCB, seeders=0, published=published)
+    assert rules.reject_reason(dead, scope, season_size=24, files=True) is not None
+
+
+# 演示作品星轨档案：一季 12 集。VCB 的包标题写着 [S1-S2 Fin]，要按文件清单核对。
+ORBIT_BOTH = "[{group}] {name} 10-bit 1080p HEVC BDRip [S1-S2 Fin]"
+
+
+def _orbit_files(episodes):
+    return _vcb_files(
+        "[VCB-Studio] Hoshi Kiroku",
+        {
+            "[VCB-Studio] Hoshi Kiroku [Ma10p_1080p]": (
+                "[VCB-Studio] Hoshi Kiroku [{:02d}][Ma10p_1080p][x265_flac]",
+                episodes,
+            )
+        },
+        ["[VCB-Studio] Hoshi Kiroku [Ma10p_1080p]/SPs/[VCB-Studio] Hoshi Kiroku [Menu01][Ma10p_1080p][x265_flac].mkv"],
+    )
+
+
+def _unverified_upgrade(tmp_path, monkeypatch, files, fallback=True):
+    """Orbit 的 BD 换成 VCB：片源里 VCB 的包标题说不清，只有磁力；Moozzi2 的包写得清楚。
+
+    洗版先提交 VCB 的包，下载器拿到种子信息后停下等核对；``files`` 是它的文件清单。
+    """
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _bd_season(client, library)
+    _with_group_pack(monkeypatch, "VCB-Studio", year=2023, seeders=60, title=ORBIT_BOTH)
+    if fallback:
+        _with_group_pack(monkeypatch, "Moozzi2", year=2023, seeders=30)
+    saved = client.put(
+        "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio, Moozzi2"}
+    )
+    assert saved.status_code == 200, saved.text
+    hit = scan.run_once()[0]
+    assert hit["submitted"] and hit["title"].startswith("[VCB-Studio]") and "S1-S2" in hit["title"]
+    assert scan._watch(cid)["progress_mark"] == {"transfer": hit["transfer_id"], "verify": True}
+    tid = hit["transfer_id"]
+    # 只有磁力：下载器先拿种子信息，拿到前后都停着等核对。
+    _set_status(library, tid, "metadata", "等待种子信息")
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute("INSERT INTO season_metadata_holds VALUES(?)", (tid,))
+    remote = _Remote()
+    remote.state = "metaDL"
+    listed = []
+    monkeypatch.setattr(scan, "_torrent", remote.read)
+    monkeypatch.setattr(scan, "_files", lambda config, found: list(listed))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert "等种子信息" in info["text"] and not info["attention"]
+    # 种子信息还没到：没有文件清单，什么都不做。
+    assert not scan.check(cid).get("searched")
+    assert scan._watch(cid)["progress_mark"]["verify"] is True
+    # 种子信息到了：下载器停着等核对，状态说明是扫描器自己在核对，不用人管。
+    _set_status(library, tid, "paused_remote", "已在下载器暂停")
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert "核对种子的文件清单" in info["text"] and not info["attention"]
+    listed[:] = files
+    return app, client, clock, cid, hit, remote
+
+
+def test_an_unclear_pack_the_scanner_cannot_check_waits_for_the_user(tmp_path, monkeypatch):
+    # 换了下载器（或者转到 115、和别的片单共用）：扫描器读不到它的文件清单，
+    # 状态不能说在核对，照旧停着等人核对。
+    app, client, clock, cid, hit, remote = _unverified_upgrade(
+        tmp_path, monkeypatch, _orbit_files(range(1, 7))
+    )
+    library, scan = app.state.library, app.state.upgrade_scanner
+    tid = hit["transfer_id"]
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute("UPDATE transfers SET client='elsewhere' WHERE id=?", (tid,))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["attention"] and "需要你核对文件" in info["text"]
+    remote.reads.clear()
+    result = scan.check(cid)
+    assert not result.get("searched") and not result.get("submitted")
+    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+    assert remote.reads == []
+
+
+def _confirmed(library, tid):
+    with transfer_db(library.folder, "demo") as conn:
+        row = conn.execute(
+            "SELECT confirmed FROM season_pack_links WHERE transfer_id=?", (tid,)
+        ).fetchone()
+    return bool(row and row[0])
+
+
+def test_an_unclear_pack_whose_files_cover_the_season_is_confirmed_and_kept(
+    tmp_path, monkeypatch
+):
+    app, client, clock, cid, hit, remote = _unverified_upgrade(
+        tmp_path, monkeypatch, _orbit_files(range(1, 13))
+    )
+    library, scan = app.state.library, app.state.upgrade_scanner
+    tid = hit["transfer_id"]
+    assert not _confirmed(library, tid)
+    # 下载器已经有了文件清单，片单这边还记着在等种子信息；这期间也在计卡没卡住。
+    _set_status(library, tid, "metadata", "等待种子信息")
+    remote.run(49, gained=10 * GIB)
+    result = scan.check(cid)
+    assert not result.get("searched") and not result.get("submitted")
+    # 12 集都在：替人确认整季，下载器接着下；不再核对第二遍。
+    assert _confirmed(library, tid)
+    watch = scan._watch(cid)
+    assert watch["state"] == "submitted" and watch["transfer_id"] == tid
+    assert "verify" not in watch["progress_mark"]
+    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+
+
+def test_an_unclear_pack_whose_files_miss_episodes_is_swapped_for_the_next_one(
+    tmp_path, monkeypatch
+):
+    app, client, clock, cid, hit, _ = _unverified_upgrade(
+        tmp_path, monkeypatch, _orbit_files(range(1, 7))
+    )
+    library, scan = app.state.library, app.state.upgrade_scanner
+    tid = hit["transfer_id"]
+    result = scan.check(cid)
+    assert result["submitted"] and result["replaced"] == tid
+    assert result["title"].startswith("[Moozzi2]")
+    titles = _titles(library, scan, cid)
+    assert not [t for t in titles if t.startswith("[VCB-Studio]")]
+    assert [t for t in titles if t.startswith("[Moozzi2]")]
+    watch = scan._watch(cid)
+    assert watch["transfer_id"] == result["transfer_id"] and hit["transfer_id"] not in (
+        watch["transfer_id"],
+    )
+    assert len(watch["tried"]) == 2
+    # Moozzi2 的标题写得清楚，不用再核对。
+    assert "verify" not in watch["progress_mark"]
+
+    _set_status(library, result["transfer_id"], "downloading", "正在下载")
+    info = client.get(f"/api/collections/{cid}").json()
+    assert "换掉了文件清单对不上的 [VCB-Studio]" in info["upgrade_watch"]["text"]
+    entry = next(e for e in info["history"] if e["action"] == "upgrade_mismatch")
+    assert entry["label"] == "洗版换掉对不上的发行包"
+    assert "文件清单只对得上片单 6/12 集" in entry["detail"]
+    assert "换成 [Moozzi2]" in entry["detail"]
+
+
+def test_an_unclear_pack_whose_files_miss_episodes_is_dropped_when_nothing_else_fits(
+    tmp_path, monkeypatch
+):
+    app, client, clock, cid, hit, _ = _unverified_upgrade(
+        tmp_path, monkeypatch, _orbit_files(range(1, 7)), fallback=False
+    )
+    library, scan = app.state.library, app.state.upgrade_scanner
+    result = scan.check(cid)
+    assert result["searched"] and not result.get("submitted")
+    # 对不上的包留着没用：删掉，记在试过的里，下次不再挑它。
+    assert not [t for t in _titles(library, scan, cid) if t.startswith("[VCB-Studio]")]
+    watch = scan._watch(cid)
+    assert watch["state"] == "idle" and watch["transfer_id"] is None
+    assert "已删除" in watch["message"] and "还没有找到其他合适的发行包" in watch["message"]
+    assert len(watch["tried"]) == 1
+    clock.advance(scanner_mod.CHECK_INTERVAL + 1)
+    assert not any(r.get("submitted") for r in scan.run_once(limit=5))
+    history = client.get(f"/api/collections/{cid}").json()["history"]
+    assert any(e["action"] == "upgrade_mismatch" for e in history)
+
+
+@pytest.mark.parametrize("episodes", [range(1, 13), range(1, 7)])
+def test_an_unclear_pack_with_a_torrent_file_is_checked_before_it_is_submitted(
+    tmp_path, monkeypatch, episodes
+):
+    # 有种子文件的来源（nyaa 的 .torrent）：提交之前就看得到文件清单。对得上就替人确认
+    # 整季再提交，下载器不用停下等核对；对不上就不提交，换下一个。
+    import dataclasses
+
+    app, client, clock = _app(tmp_path)
+    library, scan = app.state.library, app.state.upgrade_scanner
+    cid = _bd_season(client, library)
+    _with_group_pack(monkeypatch, "VCB-Studio", year=2023, seeders=60, title=ORBIT_BOTH)
+    _with_group_pack(monkeypatch, "Moozzi2", year=2023, seeders=30)
+    saved = client.put(
+        "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio, Moozzi2"}
+    )
+    assert saved.status_code == 200, saved.text
+    videos = tuple(f for f in _orbit_files(episodes) if f.endswith(".mkv"))
+    real_prepare, real_submit = service.prepare, service.submit
+    sent = []
+
+    def prepare(root, config, collection, body):
+        p, *rest = real_prepare(root, config, collection, body)
+        if "S1-S2" in rest[2]:
+            p = dataclasses.replace(p, raw=b"d4:infoe", video_paths=videos)
+        return (p, *rest)
+
+    def submit(root, config, c, body, search_scope=None, prepared=None, **kw):
+        sent.append((prepared[3], body["confirm_season_pack"]))
+        # 演示下载器只认磁力：交给它之前把假的种子文件去掉。
+        prepared = (dataclasses.replace(prepared[0], raw=b""), *prepared[1:])
+        return real_submit(root, config, c, body, search_scope, prepared, **kw)
+
+    monkeypatch.setattr(service, "prepare", prepare)
+    monkeypatch.setattr(service, "submit", submit)
+
+    hit = scan.run_once()[0]
+    watch = scan._watch(cid)
+    assert "verify" not in watch["progress_mark"]
+    if len(episodes) == 12:
+        assert hit["submitted"] and "S1-S2" in hit["title"]
+        assert sent == [(hit["title"], True)]
+        assert len(watch["tried"]) == 1
+    else:
+        assert hit["submitted"] and hit["title"].startswith("[Moozzi2]")
+        assert sent == [(hit["title"], False)]
+        assert len(watch["tried"]) == 2
