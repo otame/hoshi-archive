@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from typing import NamedTuple
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from ..clock import local_today
 from ..orders import aired_keys
@@ -21,6 +22,7 @@ from .common import CatalogError, compact, db_at, fold, http_json, namespace
 from .scopes import episode_keys, rejected, target_groups
 
 _active = {}
+_refresh_locks = WeakValueDictionary()
 _state_lock = threading.Lock()
 _year_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bangumi-year")
 _page_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="bangumi-page")
@@ -308,8 +310,7 @@ def sync_year(root, config, year, stop_event=None):
             )
 
 
-def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
-    ns = namespace(config)
+def _year_is_current(root, ns, year, bundled_updated):
     now = time.time()
     with db_at(root) as con:
         row = con.execute(
@@ -323,7 +324,7 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
             "SELECT interval_days FROM catalog_schedule WHERE namespace=?", (ns,)
         ).fetchone()
     ttl = (schedule["interval_days"] if schedule else 7) * 86400
-    if not force and (
+    return bool(
         bundled_updated + ttl > now
         or (
             row
@@ -331,13 +332,23 @@ def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
             and row["updated"] + ttl > now
         )
         or (job and job["error"] and job["attempted"] + 60 > now)
-    ):
-        return
+    )
+
+
+def refresh(root, config, year, force, bundled_updated=0, *, stop_event=None):
+    ns = namespace(config)
     key = (str(root), ns, year)
     with _state_lock:
-        if key in _active:
-            return _active[key]
-        done = _active[key] = threading.Event()
+        gate = _refresh_locks.setdefault(key, threading.Lock())
+    # 同一年的查缓存和登记任务必须连续，否则刚完成的同步可能被旧快照再次触发。
+    with gate:
+        with _state_lock:
+            if key in _active:
+                return _active[key]
+        if not force and _year_is_current(root, ns, year, bundled_updated):
+            return
+        with _state_lock:
+            done = _active[key] = threading.Event()
 
     def run():
         try:
