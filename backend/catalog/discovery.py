@@ -20,6 +20,7 @@ from ..storage import json_dict
 from . import archive as bundled
 from . import fixtures, metadata
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
+from .scopes import episode_keys, rejected, subject_matches, target_groups
 
 _active = {}
 _state_lock = threading.Lock()
@@ -548,27 +549,8 @@ _MERGED_REASON_PRIORITY = {
 def _card_episode_scopes(root, config, cards):
     """Resolve per-subject verified works, orderings, and episode scopes for scope trimming."""
     ns = namespace(config or {"mode": "demo"})
-    manual = {}
-    community = {}
     with db_at(root) as conn:
-        for offset in range(0, len(cards), 400):
-            ids = [card["subject_id"] for card in cards[offset : offset + 400]]
-            if not ids:
-                continue
-            params = ",".join("?" for _ in ids)
-            for row in conn.execute(
-                f"SELECT subject, action, provider, ordering, kind, work_id, checked FROM decisions WHERE namespace=? AND subject IN ({params})",
-                [ns, *ids],
-            ):
-                manual.setdefault(row["subject"], []).append(row)
-            if ns == "live":
-                for row in conn.execute(
-                    f"SELECT subject, payload FROM community WHERE subject IN ({params})",
-                    ids,
-                ):
-                    community[row["subject"]] = json_dict(row["payload"]).get(
-                        "targets", []
-                    )
+        manual, community = subject_matches(conn, ns, [card["subject_id"] for card in cards])
 
     scopes = {}
     for card in cards:
@@ -581,7 +563,7 @@ def _card_episode_scopes(root, config, cards):
                 "works": set(),
             }
             continue
-        confirmed = [r for r in manual.get(sid, ()) if r["action"] == "confirm"]
+        confirmed = manual.get(sid)
         if confirmed:
             slots = set()
             works = set()
@@ -607,9 +589,7 @@ def _card_episode_scopes(root, config, cards):
                     "works": works,
                 }
                 continue
-        proposals = (
-            community.get(sid, []) if ns == "live" else fixtures.fixture_map(card)
-        )
+        proposals = community.get(sid)
         if proposals:
             slots = set()
             seasons = set()
@@ -845,112 +825,69 @@ def linked_subjects_for_work(
 ) -> list[dict]:
     """Read-only local reverse lookup of Bangumi subjects mapped to a TMDB/TVDB work."""
     ns = namespace(config)
-    all_keys = [str(it["key"]) for it in (items or ()) if isinstance(it, dict) and it.get("key")]
-    season_keys_map: dict[int, list[str]] = {}
-    for it in items or ():
-        if isinstance(it, dict) and it.get("key") and it.get("season") is not None:
-            season_keys_map.setdefault(int(it["season"]), []).append(str(it["key"]))
-
-    candidates: dict[int, tuple[dict, list[str]]] = {}
+    source_id = str(source_id)
+    available = {it["key"] for it in items or ()} if ns == "demo" else set()
+    candidates = {}
+    manual = {}
     with db_at(root) as conn:
         for row in conn.execute(
-            """SELECT subject, checked FROM decisions
-               WHERE namespace=? AND action='confirm' AND provider=? AND kind=? AND work_id=? AND ordering=?""",
-            (ns, provider, kind, str(source_id), order),
+            """SELECT subject, action, provider, ordering, kind, work_id, scope, checked
+               FROM decisions WHERE namespace=? AND provider=? AND ordering=?
+               AND (action='confirm' OR (kind=? AND work_id=?))""",
+            (ns, provider, order, kind, source_id),
         ):
-            sid = int(row["subject"])
-            keys = [
-                str(e[0])
-                for e in _safe_json_list(row["checked"])
-                if isinstance(e, list) and e
-            ]
-            if keys:
-                candidates[sid] = ({"subject_id": sid}, keys)
+            sid = row["subject"]
+            manual.setdefault(sid, []).append(row)
+            if row["action"] == "confirm" and (row["kind"], row["work_id"]) == (kind, source_id):
+                keys = [
+                    str(e[0]) for e in _safe_json_list(row["checked"]) if isinstance(e, list) and e
+                ]
+                if keys:
+                    candidates[sid] = keys
 
+        def add_mapping(sid, targets):
+            rows = manual.get(sid, ())
+            # 这个来源与集序已有人工选择，不能再从社区表补回另一个作品。
+            if any(r["action"] == "confirm" for r in rows):
+                return
+            declared = target_groups(targets).get((kind, source_id))
+            if not declared:
+                return
+            keys, _ = episode_keys(declared, items or ())
+            if keys and not rejected(rows, provider, order, kind, source_id, keys):
+                candidates[sid] = [k for k in keys if k in available] if available else keys
+
+        cards = {}
         if ns == "demo":
-            demo_cards = {}
-            for yr in fixtures.years():
-                for c in fixtures.cards(yr):
-                    demo_cards[c["subject_id"]] = c
-            for sid, c in demo_cards.items():
-                if sid in candidates:
-                    candidates[sid] = (c, candidates[sid][1])
-                    continue
-                if provider != "tmdb" or order != "aired":
-                    continue
-                for target in fixtures.fixture_map(c):
-                    if target.get("type") == kind and str(target.get("id")) == str(source_id):
-                        if kind == "movie":
-                            keys = ["movie"]
-                        else:
-                            s_val = target.get("season")
-                            start = target.get("episode")
-                            end = target.get("episodeEnd") or start
-                            if s_val is not None and start is not None:
-                                keys = [
-                                    f"S{int(s_val):02d}E{e:02d}"
-                                    for e in range(int(start), int(end) + 1)
-                                    if not all_keys or f"S{int(s_val):02d}E{e:02d}" in all_keys
-                                ]
-                            elif s_val is not None:
-                                keys = list(season_keys_map.get(int(s_val), ()))
-                            else:
-                                keys = []
-                        if keys:
-                            candidates[sid] = (c, keys)
+            for year in fixtures.years():
+                for card in fixtures.cards(year):
+                    cards[card["subject_id"]] = card
+            if provider == "tmdb" and order == "aired":
+                for sid, card in cards.items():
+                    add_mapping(sid, fixtures.fixture_map(card))
         else:
             # In live mode, resolve titles/cards from local years cache without any upstream calls.
-            if provider == "tmdb" and order == "aired" and str(source_id).isdecimal():
-                needle = f'"{source_id}"'
-                needle_num = f":{source_id}"
+            if provider == "tmdb" and order == "aired" and source_id.isdecimal():
+                needle, needle_num = f'"{source_id}"', f":{source_id}"
                 for row in conn.execute("SELECT subject, payload FROM community"):
-                    raw_p = str(row["payload"] or "")
-                    if needle not in raw_p and needle_num not in raw_p:
-                        continue
-                    sid = int(row["subject"])
-                    if sid in candidates:
-                        continue
-                    for target in json_dict(raw_p).get("targets") or ():
-                        if (
-                            isinstance(target, dict)
-                            and target.get("type") == kind
-                            and str(target.get("id")) == str(source_id)
-                        ):
-                            if kind == "movie":
-                                keys = ["movie"]
-                            else:
-                                s_val = target.get("season")
-                                start = target.get("episode")
-                                end = target.get("episodeEnd") or start
-                                if s_val is not None and start is not None:
-                                    keys = [
-                                        f"S{int(s_val):02d}E{e:02d}"
-                                        for e in range(int(start), int(end) + 1)
-                                    ]
-                                elif s_val is not None:
-                                    keys = list(season_keys_map.get(int(s_val), ()))
-                                else:
-                                    keys = []
-                            if keys:
-                                candidates[sid] = ({"subject_id": sid}, keys)
-                                break
+                    raw = row["payload"] or ""
+                    if needle in raw or needle_num in raw:
+                        add_mapping(row["subject"], json_dict(raw).get("targets") or ())
             if candidates:
-                needed = set(candidates.keys())
-                for row in conn.execute(
-                    "SELECT cards FROM years WHERE namespace=?", (ns,)
-                ):
-                    for c in _safe_json_list(row["cards"]):
-                        if isinstance(c, dict) and c.get("subject_id") in needed:
-                            sid = int(c["subject_id"])
-                            candidates[sid] = (c, candidates[sid][1])
+                needed = set(candidates)
+                for row in conn.execute("SELECT cards FROM years WHERE namespace=?", (ns,)):
+                    for card in _safe_json_list(row["cards"]):
+                        if isinstance(card, dict) and card.get("subject_id") in needed:
+                            sid = card["subject_id"]
+                            cards[sid] = card
                             needed.discard(sid)
                     if not needed:
                         break
 
     usable = [
-        (sid, card, keys)
-        for sid, (card, keys) in sorted(candidates.items())
-        if card.get("title")
+        (sid, cards[sid], keys)
+        for sid, keys in sorted(candidates.items())
+        if keys and cards.get(sid, {}).get("title")
     ][:6]
     if not usable:
         return []

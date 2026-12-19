@@ -6,20 +6,19 @@
 """
 
 from collections import defaultdict
-from pathlib import Path
 
 from .. import plex as plex_mod
-from ..media.ledger import collection_library_summaries, summarize_tier
+from ..media.ledger import summarize_tier
 from ..settings import known_media_roots
 from ..storage import json_dict
-from . import fixtures
 from .common import CatalogError, db_at, namespace
 from .discovery import (
     _MERGED_REASON_PRIORITY,
     _card_episode_scopes,
+    _existing_root_prefixes,
     _key_to_slot,
     _load_collection_headers,
-    _load_collection_reports,
+    _load_matched_reports_and_summaries,
     _parse_subject_link,
     _reconcile_slot_sources,
     _safe_json_list,
@@ -31,6 +30,7 @@ from .plex_matches import (
     _resolve_slot_observations,
     _work_slot_observations,
 )
+from .scopes import subject_matches
 
 _KNOWN = {"bd", "web", "mixed"}
 
@@ -159,26 +159,8 @@ def _override_links(root, config, wanted, overrides, bound_slots):
     """For each work, overridden subjects linked to it: exact slots and bound slots."""
     ns = namespace(config)
     sids = sorted(overrides)
-    decisions = defaultdict(list)
-    community = {}
     with db_at(root) as conn:
-        for offset in range(0, len(sids), 400):
-            chunk = sids[offset : offset + 400]
-            params = ",".join("?" for _ in chunk)
-            for row in conn.execute(
-                f"""SELECT subject, action, provider, kind, work_id, work, checked
-                    FROM decisions WHERE namespace=? AND subject IN ({params})""",
-                [ns, *chunk],
-            ):
-                decisions[int(row["subject"])].append(row)
-            if ns == "live":
-                for row in conn.execute(
-                    f"SELECT subject, payload FROM community WHERE subject IN ({params})",
-                    chunk,
-                ):
-                    community[int(row["subject"])] = (
-                        json_dict(row["payload"]).get("targets") or []
-                    )
+        manual, community = subject_matches(conn, ns, sids)
 
     links = [{} for _ in wanted]
 
@@ -190,8 +172,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
             if sid in overrides:
                 link(idx, sid)["bound"] |= slots
         for sid in sids:
-            rows = decisions.get(sid, [])
-            confirmed = [r for r in rows if r["action"] == "confirm"]
+            confirmed = manual.get(sid)
             if confirmed:
                 for r in confirmed:
                     saved = json_dict(r["work"])
@@ -210,19 +191,11 @@ def _override_links(root, config, wanted, overrides, bound_slots):
                             if isinstance(slot, tuple):
                                 exact.add(slot)
                 continue
-            proposals = (
-                community.get(sid, [])
-                if ns == "live"
-                else fixtures.fixture_map({"subject_id": sid})
-            )
-            rejected = {
-                (str(r["kind"] or ""), f"{r['provider']}:{r['work_id']}") for r in rows
-            }
-            for target in proposals or ():
+            for target in community.get(sid, ()):
                 if not isinstance(target, dict) or target.get("id") is None:
                     continue
                 ref = f"tmdb:{target['id']}"
-                if target.get("type") != kind or ref not in ids or (kind, ref) in rejected:
+                if target.get("type") != kind or ref not in ids:
                     continue
                 exact = link(idx, sid)["exact"]
                 if kind == "movie":
@@ -253,6 +226,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
 
     # 本应用片单：按作品 ID（含外部 ID）关联，与是否绑定海报条目无关。
     matched = defaultdict(list)  # work idx -> [collection meta]
+    by_cid = {}
     bound_slots = [defaultdict(set) for _ in wanted]
     for row in _load_collection_headers(root, library):
         cw = json_dict(row["work"])
@@ -273,31 +247,16 @@ def works_library_states(root, config, works, *, activity=None, library=None):
             "library_root": row["library_root"] or "",
             "subject": bound,
         }
+        by_cid[meta["id"]] = meta
         for idx in hits:
             matched[idx].append(meta)
             if bound is not None:
                 bound_slots[idx][bound] |= slots
 
     known_roots = known_media_roots(config)
-    summaries = {}
-    cids = {m["id"] for metas in matched.values() for m in metas}
-    if cids:
-        data_dir = library.folder if library is not None else Path(root)
-        reports = _load_collection_reports(root, cids, library)
-        by_cid = {m["id"]: m for metas in matched.values() for m in metas}
-        summaries = collection_library_summaries(
-            data_dir,
-            [
-                {
-                    "id": cid,
-                    "kind": by_cid[cid]["kind"],
-                    "library_root": by_cid[cid]["library_root"],
-                    "report": reports.get(cid, {}),
-                }
-                for cid in cids
-            ],
-            roots=known_roots,
-        )
+    _, summaries = _load_matched_reports_and_summaries(
+        root, library, by_cid.keys(), by_cid, known_roots
+    )
 
     ns = namespace(config)
     with db_at(root) as conn:
@@ -314,11 +273,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
         else [{} for _ in wanted]
     )
 
-    existing_roots = [
-        plex_mod.canonical_path(r)
-        for r in known_roots
-        if r and Path(r).is_dir() and plex_mod.canonical_path(r)
-    ]
+    existing_roots = _existing_root_prefixes(known_roots)
 
     states = []
     for idx in range(len(wanted)):

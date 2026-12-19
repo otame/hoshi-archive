@@ -282,6 +282,31 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
         for item in get(3103, q="星轨档案")["items"]
     )
 
+    # 按页面提交电影的唯一范围。既不能换成同名搜索候选回来，也不能从作品页反查回来。
+    film = {**body, "kind": "movie", "source_id": "900002", "keys": ["movie"]}
+    film_path = "/api/works/tmdb/movie/900002/episodes"
+    assert get(3202)["items"][0]["keys"] == ["movie"]
+    assert client.put("/api/discovery/3202/matches", json={**film, "action": "reject"}).is_success
+    assert not get(3202)["items"]
+    assert not client.get(film_path).json()["linked_subjects"]
+    assert client.put("/api/discovery/3202/matches", json=film).is_success
+    assert client.get(film_path).json()["linked_subjects"][0]["subject_id"] == 3202
+
+    # 同一部剧的上下半季独立。拒绝整部仅对当前条目、来源与集序生效。
+    path = "/api/works/tmdb/tv/900001/episodes"
+
+    def reject(sid, keys):
+        rejection = {**body, "action": "reject", "keys": keys}
+        assert client.put(f"/api/discovery/{sid}/matches", json=rejection).is_success
+        return {r["subject_id"]: r["keys"] for r in client.get(path).json()["linked_subjects"]}
+
+    assert reject(3303, second["items"][0]["keys"])[3303] == first["items"][0]["keys"]
+    linked = reject(3303, first["items"][0]["keys"])
+    assert 3303 not in linked and linked[3304] == second["items"][0]["keys"]
+    assert client.get(path, params={"subject_id": 3303}).json()["mapped_season_keys"] == []
+    assert 3304 not in reject(3304, [])
+    assert get(3303, provider="tvdb")["items"][0]["work"]["source_id"] == "810001"
+
 
 def test_crosswalk_checksums_are_atomic(tmp_path):
     documents = {

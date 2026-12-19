@@ -11,8 +11,9 @@ from queue import Queue
 
 from .. import plex
 from ..media.ledger import normalize_source_tier, summarize_tier
-from . import fixtures, matching, metadata
+from . import matching, metadata
 from .common import CatalogError, compact, db_at, fold, namespace
+from .scopes import subject_matches
 
 log = logging.getLogger(__name__)
 
@@ -223,18 +224,6 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
     return obs
 
 
-def _work_slot_tier_reason(work, slot, section_tiers=None):
-    """Single-work convenience helper retained for tests and direct callers."""
-    tier, reason, _ = _resolve_slot_observations(
-        _work_slot_observations(work, slot, section_tiers)
-    )
-    return tier, reason
-
-
-def _work_slot_tier(work, slot, section_tiers=None):
-    return _work_slot_tier_reason(work, slot, section_tiers=section_tiers)[0]
-
-
 def _resolve_single_file_obs(file_obs: list[dict]) -> tuple[str, str, str]:
     """Deduplicate observations pointing to ONE physical file across overlapping libraries.
 
@@ -404,7 +393,9 @@ def _confirmed_matches(row, by_id, season_sets=None, section_tiers=None, slot_ob
             if p in ("tmdb", "tvdb") and v
         ),
     }
-    works = {id(work): work for ref in identities for work in by_id[(row["kind"], ref)]}
+    works = {
+        id(work): work for ref in identities for work in by_id.get((row["kind"], ref), ())
+    }
     checked = json.loads(row["checked"])
     checked_slots = set()
     for key, _, _ in checked:
@@ -499,7 +490,8 @@ def _build_or_get_index(status: dict, works: list[dict]):
             cached = _index_cache.get(cache_key)
         if cached is not None:
             return cached
-    by_id, by_name = defaultdict(list), defaultdict(list)
+    # 索引由多个请求共用，查询片库里没有的作品时不应留下空条目。
+    by_id, by_name = {}, {}
     season_sets = {}
     for work in works:
         if work.get("kind") != "movie":
@@ -507,12 +499,12 @@ def _build_or_get_index(status: dict, works: list[dict]):
                 str(s): set(eps) for s, eps in (work.get("seasons") or {}).items()
             }
         for identity in work["ids"]:
-            by_id[(work["kind"], identity)].append(work)
+            by_id.setdefault((work["kind"], identity), []).append(work)
         for title in {fold(s) for s in work["titles"]}:
-            by_name[(work["kind"], title, work["year"])].append(work)
+            by_name.setdefault((work["kind"], title, work["year"]), []).append(work)
     if updated > 0:
         with _index_lock:
-            _index_cache[(id(works), updated)] = (by_id, by_name, season_sets)
+            _index_cache[cache_key] = (by_id, by_name, season_sets)
             while len(_index_cache) > 8:
                 _index_cache.pop(next(iter(_index_cache)))
     return by_id, by_name, season_sets
@@ -623,35 +615,19 @@ def annotate(root, config, cards, activity=None):
     if ns == "live":
         # 带上设置：对照表的下载要按设置里的代理走。
         matching._update_background(root, config)
-    manual = defaultdict(list)
-    community = {}
     peer_starts: dict[tuple[str, int], list[int]] = defaultdict(list)
     with db_at(root) as conn:
-        for offset in range(0, len(cards), 400):
-            ids = [row["subject_id"] for row in cards[offset : offset + 400]]
-            params = ",".join("?" for _ in ids)
-            for row in conn.execute(
-                f"SELECT * FROM decisions WHERE namespace=? AND subject IN ({params})",
-                [ns, *ids],
-            ):
-                manual[row["subject"]].append(row)
-            if ns == "live":
-                for row in conn.execute(
-                    f"SELECT subject,payload FROM community WHERE subject IN ({params})",
-                    ids,
-                ):
-                    targets = json.loads(row["payload"]).get("targets", [])
-                    community[row["subject"]] = targets
-                    for t in targets:
-                        if (
-                            isinstance(t, dict)
-                            and t.get("type") == "tv"
-                            and t.get("season") is not None
-                            and t.get("episode") is not None
-                        ):
-                            peer_starts[(str(t["id"]), int(t["season"]))].append(
-                                int(t["episode"])
-                            )
+        manual, community = subject_matches(conn, ns, [row["subject_id"] for row in cards])
+        if ns == "live":
+            for targets in community.values():
+                for t in targets:
+                    if (
+                        isinstance(t, dict)
+                        and t.get("type") == "tv"
+                        and t.get("season") is not None
+                        and t.get("episode") is not None
+                    ):
+                        peer_starts[(str(t["id"]), int(t["season"]))].append(int(t["episode"]))
 
         episode_lists: dict[str, list | None] = {}
         to_warm: set[str] = set()
@@ -677,11 +653,8 @@ def annotate(root, config, cards, activity=None):
                 if season is not None:
                     season, episode = int(season), int(episode or 1)
                     starts[season] = min(starts.get(season, episode), episode)  # noqa: B023 — begins 只在本轮迭代内调用
-            decisions = manual[sid]
-            confirmed = [r for r in decisions if r["action"] == "confirm"]
-            proposals = (
-                community.get(sid, []) if ns == "live" else fixtures.fixture_map(card)
-            )
+            confirmed = manual.get(sid)
+            proposals = community.get(sid)
             if confirmed:
                 for row in confirmed:
                     _confirmed_matches(
@@ -692,17 +665,12 @@ def annotate(root, config, cards, activity=None):
                             if ep := re.fullmatch(r"S(\d+)E(\d+)", str(key)):
                                 begins(ep[1], ep[2])
             elif proposals:
-                rejected = {
-                    (r["kind"], r["provider"] + ":" + r["work_id"]) for r in decisions
-                }
                 for target in proposals:
                     ref = (target["type"], "tmdb:" + str(target["id"]))
-                    if ref in rejected:
-                        continue
                     start = target.get("episode")
                     end = target.get("episodeEnd") or start
                     season_val = target.get("season")
-                    for work in by_id[ref]:
+                    for work in by_id.get(ref, ()):
                         if work["kind"] != "movie" and not _plex_ordering_compatible(
                             work, "tmdb", "aired"
                         ):
@@ -779,7 +747,7 @@ def annotate(root, config, cards, activity=None):
                             slot_obs[slot].extend(
                                 _work_slot_observations(work, slot, section_tiers)
                             )
-            elif not decisions:
+            elif sid not in manual:
                 # A unique exact title, work type and premiere year can identify a movie
                 # or the first season. Deduplicate works sharing identical external IDs
                 # across overlapping Plex libraries while keeping anonymous duplicates ambiguous.
@@ -787,7 +755,7 @@ def annotate(root, config, cards, activity=None):
                 candidates = {}
                 for name in (card.get("title"), card.get("original_title")):
                     if name:
-                        for work in by_name[(kind, fold(name), card["date"][:4])]:
+                        for work in by_name.get((kind, fold(name), card["date"][:4]), ()):
                             candidates[id(work)] = work
                 groups: dict[object, list[dict]] = defaultdict(list)
                 for work in candidates.values():
