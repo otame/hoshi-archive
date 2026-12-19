@@ -69,13 +69,18 @@ export function useSubscribeSource({
     return [buildFeedSpec(), ...activeBackups];
   }
 
-  const hasStoredSecret = Boolean(firstFeed.has_secret);
+  // 换番后要等新字幕组的地址。空地址只允许沿用原订阅，避免后端补回旧番的地址。
+  const sameMikan =
+    firstFeed.type === "mikan" &&
+    selectedBangumi === (firstFeed.bangumi_id || "") &&
+    selectedSubgroup === (firstFeed.subgroup_id || "");
   const keepingStoredSecret =
-    mode === "edit" && hasStoredSecret && feedType === (firstFeed.type as FeedType);
+    mode === "edit" && Boolean(firstFeed.has_secret) && feedType === firstFeed.type &&
+    (feedType !== "mikan" || sameMikan);
 
   const feedReady =
     feedType === "mikan"
-      ? Boolean(feedUrl || selectedBangumi || keepingStoredSecret)
+      ? Boolean(feedUrl || (sameMikan && selectedBangumi) || keepingStoredSecret)
       : feedType === "custom_rss"
         ? Boolean(feedUrl.trim() || keepingStoredSecret)
         : Boolean(keyword.trim());
