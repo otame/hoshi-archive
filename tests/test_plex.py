@@ -119,7 +119,7 @@ def settled(client):
 def test_server_index_matches_series_ids_season_ranges_movies_and_filters_before_paging(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(plex, "_batch", 1)
+    monkeypatch.setattr(plex.client, "_batch", 1)
     with (
         plex_server() as (base, state),
         TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,

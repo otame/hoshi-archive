@@ -101,8 +101,8 @@ def settled(client):
 @pytest.fixture
 def connected(tmp_path, monkeypatch):
     # Webhooks are handled inline and without the settling pause, so a test can assert at once.
-    monkeypatch.setattr(plex, "_spawn", lambda target, *args: target(*args))
-    monkeypatch.setattr(plex, "_webhook_settle", 0)
+    monkeypatch.setattr(plex.routes, "_spawn", lambda target, *args: target(*args))
+    monkeypatch.setattr(plex.routes, "_webhook_settle", 0)
     with (
         plex_server() as (base, state),
         TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,
@@ -181,7 +181,7 @@ def test_new_items_and_unknown_keys_read_the_library_again(connected):
 
 def test_the_webhook_address_is_its_only_credential(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "webhook-regression-secret")
-    monkeypatch.setattr(plex, "_spawn", lambda target, *args: target(*args))
+    monkeypatch.setattr(plex.routes, "_spawn", lambda target, *args: target(*args))
     payload = {"payload": json.dumps({"event": "media.play", "Metadata": {"ratingKey": "5"}})}
     with TestClient(create_app(tmp_path, start_worker=False)) as client:
         library = client.app.state.library

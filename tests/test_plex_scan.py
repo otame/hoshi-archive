@@ -145,7 +145,7 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
 
 
 def test_many_folders_in_one_section_become_one_full_scan(monkeypatch):
-    monkeypatch.setattr(plex, "_scan_max_paths", 2)
+    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
     folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
     assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
     assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
@@ -269,8 +269,8 @@ def publish_one_episode(client):
 def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(plex, "_scan_debounce", 0)
-    monkeypatch.setattr(plex, "_scan_followups", (0,))
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
+    monkeypatch.setattr(plex.scan, "_scan_followups", (0,))
     locations = {}
     with (
         plex_server(locations) as (base, state),
@@ -297,8 +297,8 @@ def test_plex_on_another_machine_is_asked_to_scan_only_the_work_folder(
     tmp_path, monkeypatch
 ):
     """Plex 报告 /Volumes/video/...：按它已有的文件对出路径，只扫刚入库的作品目录。"""
-    monkeypatch.setattr(plex, "_scan_debounce", 0)
-    monkeypatch.setattr(plex, "_scan_followups", ())
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
+    monkeypatch.setattr(plex.scan, "_scan_followups", ())
     data = tmp_path / "demo"  # 演示模式的媒体库目录都在这里
     old = data / "TV Shows" / "旧作品 (2020) {tmdb-900099}" / "S01" / "Old - S01E01.mkv"
     old.parent.mkdir(parents=True)
@@ -341,8 +341,8 @@ def test_plex_on_another_machine_is_asked_to_scan_only_the_work_folder(
 
 
 def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
-    monkeypatch.setattr(plex, "_scan_debounce", 0)
-    monkeypatch.setattr(plex, "_scan_followups", ())
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
+    monkeypatch.setattr(plex.scan, "_scan_followups", ())
     locations = {}
     with (
         plex_server(locations) as (base, state),
@@ -362,8 +362,8 @@ def test_a_pass_that_finds_every_file_in_place_leaves_plex_alone(tmp_path, monke
     # Each pass applies the plan again. Files already in place are no reason to scan:
     # a downloading season is checked every few seconds, and each scan is followed by
     # a full read of the Plex library.
-    monkeypatch.setattr(plex, "_scan_debounce", 0)
-    monkeypatch.setattr(plex, "_scan_followups", ())
+    monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
+    monkeypatch.setattr(plex.scan, "_scan_followups", ())
     locations = {}
     with (
         plex_server(locations) as (base, state),

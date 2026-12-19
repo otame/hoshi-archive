@@ -9,7 +9,7 @@ library.sqlite3 —— backend/storage.py
 catalog.sqlite3 —— backend/catalog/common.py（db_at）
     番剧目录：Bangumi 年度卡片与元数据缓存、条目对照决定、手动指定的来源与封面/Logo、
     社区数据、目录刷新计划。
-plex.sqlite3 —— backend/plex.py
+plex.sqlite3 —— backend/plex/store.py
     Plex 媒体库索引、码流判定缓存、观看进度。
 transfer.sqlite3 / transfer-demo.sqlite3 —— backend/transfers/store.py
     下载任务、搜索结果、任务与片单的关联；演示模式（模拟下载器）用 transfer-demo。
