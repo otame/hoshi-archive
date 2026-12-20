@@ -186,7 +186,7 @@ class CloudWorker(BackgroundService):
                 self._alive(job)
                 task = client.submit(job)
         if not task:
-            if now - job["submitted"] > 180:
+            if now - job["submitted"] > cloud_jobs.SUBMIT_GRACE:
                 fail("OpenList 尚未确认提交，请先在云端核对，再手动重试")
             self._move(job, due=now + 15)
             return

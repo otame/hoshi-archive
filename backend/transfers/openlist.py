@@ -11,7 +11,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import requests
 
-from .torrents import TransferError
+from .torrents import TransferError, magnet_payload
 from .transport import base_url, origin
 
 # OpenList's cookie-based 115 driver. The name is both the storage provider and the offline
@@ -155,6 +155,23 @@ def _matches(job, task):
     )
 
 
+def _same_hash(job, name):
+    # 其他下载可能在磁力里带了文件名、Tracker，或用了 Base32。
+    url = name.removeprefix("download ").partition(" to (")[0]
+    try:
+        return job["btih"] in magnet_payload(url).hashes
+    except TransferError:
+        return False
+
+
+def _active(task):
+    if not isinstance(task, dict) or not isinstance(task.get("name"), str) or not task.get("id"):
+        retry()
+    if not isinstance(task.get("state"), int):
+        retry()
+    return task["state"] not in (2, 4, 7)  # 完成、已取消、失败
+
+
 class Client:
     def __init__(self, config):
         self.url = config["url"]
@@ -233,6 +250,38 @@ class Client:
             if matches:
                 return matches[0]
         return None
+
+    def cancellation_target(self, job):
+        """返回可取消的唯一任务。115 按哈希取消，另有同一磁力时即使目录不同也不能动。"""
+        active = self._call(TASK + "undone", method="GET") or []
+        if not isinstance(active, list):
+            retry()
+        remote_id = job["remote_id"]
+        matches = [
+            task for task in active
+            if _active(task) and (task["id"] == remote_id or _same_hash(job, task["name"]))
+        ]
+        if not matches and remote_id:
+            task = self._call(TASK + "info", params={"tid": remote_id})
+            if task is not None and _active(task):
+                matches.append(task)
+        if not matches:
+            return None
+        task = matches[0]
+        if (
+            len(matches) != 1 or not _matches(job, task)
+            or (remote_id and task["id"] != remote_id)
+        ):
+            fail("无法确认 115 下载是否由本片单独占", "CLOUD_CONFLICT")
+        return task
+
+    def cancel_download(self, task):
+        params = {"tid": task["id"]}
+        if task["state"] != 3:  # 取消中
+            self._call(TASK + "cancel", params=params)
+        current = self._call(TASK + "info", params=params)
+        if current is not None and _active(current):
+            fail("OpenList 正在取消云下载，片库会自动复核", "DELETE_PENDING")
 
     def entries(self, folder):
         count = 0

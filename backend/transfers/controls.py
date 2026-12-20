@@ -116,6 +116,13 @@ def owned_remote(row, torrents):
     )
 
 
+def _awaiting_qb(row):
+    from .service import SUBMIT_GRACE
+
+    # qB 接收后可能还没列出任务，这时删掉关联会让随后的下载无人管理。
+    return row["status"] == "submitting" and row["submitted"] > time() - SUBMIT_GRACE
+
+
 def resume_managed(root, mode, row, qb, remote):
     with db(root, mode) as con:
         stopped = con.execute(
@@ -132,13 +139,15 @@ def resume_managed(root, mode, row, qb, remote):
 
 def apply(library, cid, state):
     """Caller holds the library guard across polling, linking and remote commands."""
-    from .cloud_jobs import DIRECT, LOCKED
+    from . import cloud_jobs
     from .service import client_key, list_transfers
 
     config = library.config()
     root, mode = library.folder, config["mode"]
     qb, torrents = None, []
     notes = Counter()
+    # 尚待下载器确认的任务保留关联，先把本片单其余下载处理完。
+    pending = None
     states = {
         r["id"]: ("paused" if r["cancelled"] else r["state"])
         for r in library.store.all("SELECT id,state,cancelled FROM collections")
@@ -157,10 +166,13 @@ def apply(library, cid, state):
             states.get(other, "active") in {"active", "resuming"} for other in others
         )
         remove_remote = state == "deleting" and not others
-        needs_remote = (state == "resuming" or not active_other) and mode == "live"
-        if row["client"] == DIRECT:
-            needs_remote = False
-        if row.get("cloud_phase") in LOCKED:
+        needs_remote = (
+            (state == "resuming" or not active_other)
+            and mode == "live"
+            and row["client"] != cloud_jobs.DIRECT
+            and row["status"] not in {"queued", "rejected", "retiring", "retired"}
+        )
+        if row.get("cloud_phase") in cloud_jobs.LOCKED:
             raise TransferError("CLOUD_BUSY", "正在交接文件或等待 qB 校验，请稍后重试", 409)
         if active_other and state in {"pausing", "deleting"}:
             notes["个共享种子由其他片单继续使用"] += 1
@@ -168,28 +180,17 @@ def apply(library, cid, state):
             raise TransferError(
                 "CLEANUP_PENDING", "片库正在清理下载源文件，请稍后删除片单", 409
             )
-        if needs_remote and row["status"] not in {
-            "queued",
-            "rejected",
-            "retiring",
-            "retired",
-        }:
-            if row["client"] != client_key(config):
-                if state == "deleting":
-                    notes["个原下载器任务因连接已变更仅移除本地记录"] += 1
-                    needs_remote = False
-                else:
-                    raise TransferError(
-                        "CLIENT_CHANGED",
-                        f"请在{settings_path('qb_url')}恢复这张片单原来的下载器连接后重试",
-                        409, field="qb_url",
-                    )
-        if needs_remote and row["status"] not in {
-            "queued",
-            "rejected",
-            "retiring",
-            "retired",
-        }:
+        if needs_remote and row["client"] != client_key(config):
+            if state == "deleting":
+                notes["个原下载器任务因连接已变更仅移除本地记录"] += 1
+                needs_remote = False
+            else:
+                raise TransferError(
+                    "CLIENT_CHANGED",
+                    f"请在{settings_path('qb_url')}恢复这张片单原来的下载器连接后重试",
+                    409, field="qb_url",
+                )
+        if needs_remote:
             if qb is None:
                 qb = QBittorrent(config)
                 torrents = qb.torrents()
@@ -199,12 +200,15 @@ def apply(library, cid, state):
                 for delay in (0, 0.1, 0.2, 0.4, 0.6):
                     if delay:
                         sleep(delay)
-                    if not owned_remote(row, qb.torrents()):
+                    torrents = qb.torrents()
+                    if not owned_remote(row, torrents):
                         break
                 else:
-                    raise TransferError(
+                    pending = TransferError(
                         "DELETE_PENDING", "下载器正在移除种子，片库将自动复核", 409
                     )
+                    continue
+                notes["个 qB 任务已移除"] += 1
             elif remote and state == "resuming":
                 resume_managed(root, mode, row, qb, remote)
             elif remote and not str(remote.get("state", "")).startswith(
@@ -220,13 +224,30 @@ def apply(library, cid, state):
             elif remote and state == "pausing":
                 notes["个种子原已在下载器暂停"] += 1
             elif not remote:
+                if remove_remote and _awaiting_qb(row):
+                    pending = TransferError(
+                        "SUBMIT_PENDING", "等待 qB 列出刚提交的任务，片库会自动重试删除", 409
+                    )
+                    continue
                 if lookup(torrents, load(row["hashes"]), row["tag"]):
                     notes["个外部任务仍由下载器管理，仅更改本单"] += 1
                 else:
                     notes["个任务在下载器中已不存在"] += 1
+        if remove_remote and mode == "live" and row.get("cloud_phase"):
+            try:
+                note = cloud_jobs.cancel_download(root, ident)
+            except TransferError as exc:
+                if exc.code not in {"SUBMIT_PENDING", "DELETE_PENDING"}:
+                    raise
+                pending = exc
+                continue
+            if note:
+                notes[note] += 1
         if state == "deleting":
             with db(root, mode) as con:
                 _forget(con, cid, ident, shared=bool(others))
+    if pending:
+        raise pending
     return "。".join(f"{count} {message}" for message, count in notes.items())
 
 
@@ -252,7 +273,7 @@ def _forget(con, cid, ident, *, shared):
 def _removal(row, config, published, shared, snapshot):
     """单条和批量共用保护条件。仅返回确属本片单的 qB 哈希。"""
     from .cloud_jobs import DIRECT, LOCKED
-    from .service import SUBMIT_GRACE, client_key
+    from .service import client_key
 
     if row is None:
         raise TransferError("NOT_FOUND", "这张片单里没有这个下载", 404)
@@ -279,8 +300,7 @@ def _removal(row, config, published, shared, snapshot):
             # 种子是星轨添加的（带着这个下载的标签），它下载的文件只属于这个任务。入库是
             # 硬链接或复制，不会挪走下载里的文件，所以连文件一起删不会碰到片库。
             return remote["hash"], "已删除 qB 里的任务和下载的文件"
-        elif row["status"] == "submitting" and row["submitted"] > time() - SUBMIT_GRACE:
-            # qB 先答应添加、过一会儿才列出来：这时删记录会在 qB 里留下没人管的任务。
+        elif _awaiting_qb(row):
             raise TransferError("SUBMIT_PENDING", "下载刚交给 qB，稍等一会儿再移除", 409)
         elif lookup(torrents, load(row["hashes"]), row["tag"]):
             note = "qB 里的同一个种子不是星轨添加的，没有删除"

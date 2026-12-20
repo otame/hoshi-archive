@@ -24,6 +24,9 @@ class DownloadClient:
             raise TransferError("UNAVAILABLE", "下载器暂不可用", 503)
         return self.rows
 
+    def files(self, ident):
+        return []
+
     def add(self, payload, tag):
         self.rows.append(
             dict(
@@ -243,8 +246,24 @@ def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
     assert "其他片单还在用" in first.json()["message"]
     assert not qb.calls and len(qb.rows) == 1
     assert _transfers(api, a) == [] and [t["id"] for t in _transfers(api, b)] == [transfer["id"]]
+
+    # 整张片单删除时只移除它独占的单集，另一张片单还在下载共享的整包。
+    c = make(3)
+    collection = lib.collection(c)
+    episode = "b" * 40
+    service.submit(
+        lib.folder, lib.config(), collection,
+        {"magnet": "magnet:?xt=urn:btih:" + episode, "role": "episode", "target_keys": ["S01E01"]},
+    )
+    service.poll_assets(lib.folder, lib.config(), collection)
+    result = api.delete("/api/collections/" + c).json()
+    assert result["state"] == "deleted" and "1 个 qB 任务已移除" in result["note"]
+    assert "共享" in result["note"] and qb.calls == [("delete", episode)]
+    assert [(r["hash"], r["state"]) for r in qb.rows] == [(HASH, "downloading")]
+    assert _transfers(api, b)[0]["status"] == "downloading"
+
     last = api.delete(f"/api/collections/{b}/transfers/{transfer['id']}")
-    assert last.status_code == 200 and qb.calls == [("delete", HASH, "files")]
+    assert last.status_code == 200 and qb.calls == [("delete", episode), ("delete", HASH, "files")]
 
 
 def test_removal_leaves_tasks_star_track_did_not_add(setup):
@@ -283,19 +302,29 @@ def test_a_download_with_files_in_the_library_is_not_removed(setup):
     assert not qb.calls and len(qb.rows) == 1 and len(_transfers(api, cid)) == 1
 
 
-def test_a_download_qb_has_not_listed_yet_waits(setup):
+def test_a_download_qb_has_not_listed_yet_waits(setup, monkeypatch):
     api, lib, qb, make = setup
-    cid = make(1)
-    qb.rows.clear()
-    [transfer] = _transfers(api, cid)
-    with controls.db(lib.folder, "live") as con:
-        con.execute(
-            "UPDATE transfers SET status='submitting', submitted=? WHERE id=?",
-            (time.time(), transfer["id"]),
-        )
-    wait = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert wait.status_code == 409 and wait.json()["detail"]["code"] == "SUBMIT_PENDING"
-    assert len(_transfers(api, cid)) == 1
+    visible = "c" * 40
+    with monkeypatch.context() as delayed:
+        delayed.setattr(qb, "torrents", lambda: [r for r in qb.rows if r["hash"] != HASH])
+        cid = make(1)
+        url = "/api/collections/" + cid
+        [transfer] = _transfers(api, cid)
+        wait = api.delete(f"{url}/transfers/{transfer['id']}")
+        assert wait.status_code == 409 and wait.json()["detail"]["code"] == "SUBMIT_PENDING"
+        assert _transfers(api, cid) == [transfer]
+
+        # 删整单时先处理可见任务，等 qB 列出第一条再自动补删。
+        c = lib.collection(cid)
+        service.submit(lib.folder, lib.config(), c, {"magnet": "magnet:?xt=urn:btih:" + visible})
+        service.poll_assets(lib.folder, lib.config(), c)
+        assert [t["status"] for t in _transfers(api, cid)] == ["submitting", "downloading"]
+        assert api.delete(url).status_code == 409
+        assert api.get(url).json()["state"] == "deleting"
+        assert qb.calls == [("delete", visible)] and _transfers(api, cid) == [transfer]
+    lib.refresh(cid, "retry")
+    assert api.get(url).status_code == 404
+    assert qb.calls == [("delete", visible), ("delete", HASH)] and not qb.rows
 
 
 def test_batch_remove_one_snapshot_and_partial_protection(setup, monkeypatch):
