@@ -82,6 +82,7 @@ class _FetchedFeeds:
     """逐个拉取订阅源的结果。"""
 
     collected: list[tuple[dict, dict]] = field(default_factory=list)  # (源副本, 条目)
+    pending_validators: list[tuple[dict, dict]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     succeeded: int = 0
     not_modified: int = 0
@@ -346,6 +347,9 @@ class RssPoller(BackgroundService):
                 allow_global_v2=inputs.allow_global_v2,
             )
             tally = self._act_on_decisions(poll, fetched.collected, decisions, inputs)
+            # 所有源的条目一起判定。处理完成前若中断，必须用旧标记重读本轮内容。
+            for feed, validators in fetched.pending_validators:
+                feed.update(validators)
             _refetch_deferred(fetched.collected, decisions)
             try:
                 self._drop_replaced_downloads(poll, inputs)
@@ -411,7 +415,7 @@ class RssPoller(BackgroundService):
         )
 
     def _fetch_feeds(self, poll: _PollRound, updated_feeds: list[dict]) -> _FetchedFeeds:
-        """逐个拉取订阅源，成功后在对应副本上更新缓存标记。"""
+        """逐个拉取订阅源，只有 304 响应可以立即更新缓存标记。"""
         result = _FetchedFeeds()
         for feed_copy in updated_feeds:
             try:
@@ -430,15 +434,13 @@ class RssPoller(BackgroundService):
                 continue
 
             result.succeeded += 1
-            if fetched.get("etag"):
-                feed_copy["etag"] = fetched["etag"]
-            if fetched.get("last_modified"):
-                feed_copy["last_modified"] = fetched["last_modified"]
-
+            validators = {k: fetched[k] for k in ("etag", "last_modified") if fetched.get(k)}
             if fetched["status"] == 304:
+                feed_copy.update(validators)
                 result.not_modified += 1
                 continue
 
+            result.pending_validators.append((feed_copy, validators))
             tags = {
                 "backup": bool(feed_copy.get("backup")),
                 "feed_key": rule_mod.feed_key(feed_copy),

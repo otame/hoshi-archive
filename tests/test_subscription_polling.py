@@ -436,6 +436,41 @@ def test_failed_second_fetch_keeps_all_feeds_for_retry_and_masks_secret(env, mon
     ]
 
 
+def test_interrupted_poll_retries_unprocessed_items_with_previous_validators(env, monkeypatch):
+    app, client, library = env
+    original = {**FEED_A, "etag": "old", "last_modified": "yesterday"}
+    cid = _subscribe(client, feeds=(original, FEED_B))["collection"]["id"]
+    poller = app.state.rss_poller
+    demo_fetch = feed_mod.fetch_feed
+    interrupted = False
+
+    def conditional(feed, config, **kwargs):
+        nonlocal interrupted
+        if feed["bangumi_id"] == FEED_B["bangumi_id"]:
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError("second feed interrupted")
+            return {"status": 200, "items": []}
+        if kwargs["etag"] == "new" or kwargs["last_modified"] == "today":
+            return {"status": 304, "items": []}
+        result = demo_fetch(feed, config, **kwargs)
+        return {**result, "etag": "new", "last_modified": "today"}
+
+    monkeypatch.setattr(feed_mod, "fetch_feed", conditional)
+    assert poller.poll_subscription(cid)["status"] == "error"
+    assert _feed_items(library) == []
+    assert _sub_row(library, cid)["feeds"] == [original, STORED_B]
+
+    recovered = poller.poll_subscription(cid)
+    assert recovered["status"] == "active" and recovered["submitted"] == 2
+    assert len(_feed_items(library)) == 5
+    assert _sub_row(library, cid)["feeds"][0] == {
+        **FEED_A, "etag": "new", "last_modified": "today"
+    }
+    assert poller.poll_subscription(cid)["not_modified"] == 1
+    assert len(transfer_service.list_transfers(library.folder, library.config(), cid)) == 2
+
+
 def test_unexpected_error_before_fetch_keeps_all_stored_feeds(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, feeds=(FEED_A, FEED_B))["collection"]["id"]
