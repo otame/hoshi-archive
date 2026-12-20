@@ -9,7 +9,7 @@ from . import controls
 from .client import QBittorrent, map_path, pure_path
 from .cloud_jobs import cleanup_finished, local_path, stamp, update
 from .openlist import fail
-from .store import db, dumps, load
+from .store import awaiting_episode_metadata, db, dumps, load
 from .torrents import TransferError
 
 MOVING = "qB 正在把已下载的部分移出未完成目录，完成后自动继续"
@@ -40,10 +40,16 @@ def _eligible(root, cfg, row, stopped, batch=None):
         held = con.execute(
             "SELECT 1 FROM season_metadata_holds WHERE transfer_id=?", (tid,)
         ).fetchone()
-        if held or not _exclusive(con, tid):
-            fail("请先完成文件清单核对，多个片单共用的任务暂不支持加速")
+        if not _exclusive(con, tid):
+            fail("多个片单共用的任务暂不支持加速")
     if row["client"] != client_key(cfg) or row["scope"] != "public":
         fail("请核对下载器和种子来源")
+    # 轮询可能刚写回 downloading，尚未释放磁力任务的清单暂扣。
+    checking_episode = held and row["link_role"] == "episode" and row["status"] == "downloading"
+    if not stopped and (awaiting_episode_metadata(row) or checking_episode):
+        raise TransferError("CLOUD_WAIT", "等待 qB 确认公开种子和单集文件清单", 503)
+    if held:
+        fail("请先完成文件清单核对")
     # 仅批量发起时共用快照。回传、停机后的交接和校验都重新读取。
     if batch is None:
         batch = {}
@@ -54,7 +60,15 @@ def _eligible(root, cfg, row, stopped, batch=None):
     task, torrents = _remote(qb, row, batch["torrents"])
     if task["state"] == "moving":
         raise TransferError("CLOUD_WAIT", MOVING, 503)
-    allowed = ("stoppedDL", "pausedDL") if stopped else ("downloading", "stalledDL", "forcedDL")
+    paused = ("stoppedDL", "pausedDL")
+    # 清单通过后 qB 可能尚未处理恢复命令。只等待已经登记的单集加速，
+    # 若下轮轮询确认仍为暂停状态，按正常的暂停规则停止加速。
+    if (
+        not stopped and task["state"] in paused and row["status"] == "downloading"
+        and row["link_role"] == "episode" and row["cloud_phase"] == "queued"
+    ):
+        raise TransferError("CLOUD_WAIT", "等待 qB 恢复单集下载", 503)
+    allowed = paused if stopped else ("downloading", "stalledDL", "forcedDL", "queuedDL")
     if task["state"] not in allowed or task["progress"] >= 1:
         fail("qB 未在下载或已完成，已停止加速")
     return qb, task, torrents
@@ -125,15 +139,10 @@ def inspect(root, cfg, row, *, stopped=False, batch=None):
                     fail("其他 qB 任务映射到相同本地目录")
     files = qb.files(task["hash"])
     if row.get("link_role") == "episode":
-        from . import season_pack, service
+        from . import service
 
         meta = service._link_meta(row)
-        if len(meta["link_target_keys"]) != 1:
-            fail("请先核对单集目标")
-        season_pack.require_single_episode(
-            service._selected_names(files), meta, meta["link_target_keys"][0],
-            episode_offset=meta["episode_offset"], release=row["title"],
-        )
+        service.require_episode_manifest(service._selected_names(files), meta, row["title"])
     selected, seen = {}, set()
     for item in files:
         name = item["name"].replace("\\", "/")

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from backend import archive_scope
 from backend.app import create_app
 from backend.library import Library
-from backend.transfers import acceleration, cloud_jobs, controls, openlist, service
+from backend.transfers import acceleration, cloud_jobs, controls, openlist, service, web
 from backend.transfers.client import QBittorrent
 from backend.transfers.cloud_worker import CloudWorker
 from backend.transfers.store import db
@@ -227,6 +227,31 @@ def test_direct_saved_part_applies_before_local_files_arrive(setup):
     batch = poll(lib, c)
     assert batch["pack_manifests"] and not batch["assets"] and not batch["issues"]
     assert not archive_scope.discover(c, batch)
+
+
+def test_direct_web_episode_stops_on_wrong_manifest_and_can_retry(setup):
+    lib, c, *_ = setup
+    body = {**BODY, "downloader": "115", "role": "episode", "target_keys": ["S01E01"]}
+    with pytest.raises(TransferError, match="公开"):
+        web.import_manual(lib, c, {**body, "public_confirmed": False})
+    tid = web.import_manual(lib, c, body)["transfer"]["id"]
+    assert step(lib, tid)["phase"] == "review"
+    cloud_jobs.update(lib.folder, tid, manifest=json.dumps([{"name": "Show S01E02.mkv"}]))
+    assert poll(lib, c)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+    assert cloud_jobs.job_for(lib.folder, tid)["phase"] == "failed"
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    assert not poll(lib, c)["issues"]
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    assets = poll(lib, c)["assets"]
+    assert len(assets) == len(FILES)
+    assert all(a["link_role"] == "episode" and a["link_target_keys"] == ["S01E01"] for a in assets)
+    lib._work_once()
+    report = lib.collection(c["id"])["report"]
+    assert report["rows"][0]["published"] and report["rows"][0]["transfer_id"] == tid
+    assert report["source_cleanup"]["status"] == "completed"
 
 
 @pytest.mark.parametrize("gallery_video", [True, False])
@@ -673,7 +698,7 @@ def test_single_file_boost_with_sibling_and_rollback(setup, monkeypatch, valid):
 
 
 @pytest.mark.parametrize("source", ["manual", "mikan", "dmhy", "nyaa"])
-def test_public_episode_boost_only(setup, source):
+def test_public_episode_boost_and_web_direct(setup, source):
     lib, *_ = setup
     args = (lib.folder, lib.config(), source)
     assert (
@@ -682,6 +707,7 @@ def test_public_episode_boost_only(setup, source):
     )
     with pytest.raises(TransferError, match="直下"):
         cloud_jobs.check(*args, "public", [HASH], "episode", True)
+    assert cloud_jobs.check(*args, "public", [HASH], "episode", True, tier="web")[0] == HASH
     for scope, hashes in [
         ("private", [HASH]),
         ("public", ["b" * 64]),
@@ -689,6 +715,49 @@ def test_public_episode_boost_only(setup, source):
     ]:
         with pytest.raises(TransferError):
             cloud_jobs.check(*args, scope, hashes, "episode", True, kind="boost")
+
+
+def test_web_episode_boost_waits_for_public_qb_metadata(setup, monkeypatch):
+    lib, c, _, calls = setup
+    lib.configure({"qb_url": "http://localhost:18913"})
+    body = {**BODY, "role": "episode", "target_keys": ["S01E01"]}
+    tid = web.import_manual(lib, c, body)["transfer"]["id"]
+    base = Path(lib.config()["download_root"])
+    remote = {
+        "state": "metaDL", "hash": HASH, "tags": "animebd-" + tid, "private": None,
+        "progress": 0, "save_path": str(base), "content_path": str(base / "Show"),
+    }
+    torrents = []
+
+    class QB:
+        def add(self, payload, tag):
+            assert payload.stop_at_metadata and tag == remote["tags"]
+            torrents.append(remote)
+
+        def torrents(self):
+            return torrents
+
+        def control(self, command, h):
+            assert (command, h) == ("start", HASH)
+            remote["state"] = "queuedDL"
+
+        def files(self, h):
+            return [{"name": "Show/Show S01E01.mkv", "size": len(VIDEO), "progress": 0}]
+
+    for mod in (service, acceleration):
+        monkeypatch.setattr(mod, "QBittorrent", lambda config: QB())
+    assert controls.summaries(lib.folder, "live")[c["id"]]["accelerable"] == 1
+    assert poll(lib, c)["transfers"][0]["boostable"]
+    assert cloud_jobs.boost_many(lib, [c["id"]], [tid]) == {"boosted": 1, "skipped": []}
+    assert "等待 qB" in cloud_jobs.job_for(lib.folder, tid)["message"]
+    job = step(lib, tid)
+    assert job["phase"] == "queued" and not job["attempts"] and not calls
+    remote.update(state="stoppedDL", private=True)
+    poll(lib, c)
+    assert step(lib, tid)["phase"] == "failed" and not calls
+    remote.update(private=False)
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "sync"
 
 
 @pytest.mark.slow
@@ -725,7 +794,7 @@ def test_23_episode_boosts_share_save_path_and_keep_conflict_checks(tmp_path, mo
         ids.append(tid)
         remotes.append(
             {
-                "state": "downloading",
+                "state": "downloading" if len(ids) <= 3 else "queuedDL",
                 "hash": h,
                 "tags": "animebd-" + tid,
                 "private": False,

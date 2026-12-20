@@ -21,7 +21,7 @@ def record_size(root, mode, ident, completed, total):
 
 def summaries(root, mode, cid=None):
     with db(root, mode) as con:
-        query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source,
+        query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source, t.tier,
                    t.hashes, s.completed, s.total, j.kind AS cloud_kind, j.phase AS cloud_phase,
                    j.message AS cloud_message, j.cloud_progress, j.done AS cloud_done,
                    j.total AS cloud_total
@@ -39,7 +39,6 @@ def summaries(root, mode, cid=None):
     for key, items in groups.items():
         found[key] = {
             **summary(items),
-            # Public packs and episodes currently downloading in qB.
             "accelerable": sum(1 for row in items if boostable(row)),
         }
         cloud = cloud_summary(items)

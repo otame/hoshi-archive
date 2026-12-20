@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { bytes } from "../lib/format";
 import { SearchForm } from "./SearchForm";
+import { DownloadMethod } from "./Cloud115";
 import { sourceNames, type SearchSource } from "./releaseLabels";
 import { manualOptions, matchEpisodes, validOffset, type WebTarget } from "./webEpisodes";
 import "./tracking-panel.css";
@@ -187,7 +188,7 @@ export function SkippedReleases({ items }: { items: ReleaseItem[] }) {
   );
 }
 
-export function WebMatches({ items, targets, occupied, disabled, assumption, change, choose, chosen,
+export function WebMatches({ items, targets, occupied, disabled, assumption, change, choose, chosen, connected,
   clear, submit, offset: offsetText, setOffset }: {
   items: ReleaseItem[];
   targets: WebTarget[];
@@ -197,8 +198,9 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
   change: (v: Assumption) => void;
   choose: (item: ReleaseItem, button: HTMLButtonElement) => void;
   chosen?: string;
+  connected: boolean;
   clear: () => void;
-  submit: (picks: WebPick[]) => void;
+  submit: (picks: WebPick[], downloader: WebDownload["downloader"]) => void;
   offset: string;
   setOffset: (v: string) => void;
 }) {
@@ -210,6 +212,8 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
   const [manual, setManual] = useState<Record<string, string>>({});
   const [adjust, setAdjust] = useState("");
   const [omitted, setOmitted] = useState<Set<string>>(new Set());
+  const [useCloud, setUseCloud] = useState(false);
+  const downloader = connected && useCloud ? "115" : "qb";
   const offset = Number(offsetText);
   const groups = [...new Set(items.flatMap(item => item.groups))];
   const available = items.filter(item =>
@@ -348,9 +352,13 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
         ))}
         <div className="web-submit">
           <WebSubtitles value={assumption} change={change} />
+          {connected && <DownloadMethod value={useCloud} change={setUseCloud} hint="按集消耗配额" />}
           <button className="primary" disabled={disabled || !picks.length || !!chosen}
-            onClick={() => submit(picks)}>用 qB 下载所选 {picks.length} 集</button>
+            onClick={() => submit(picks, downloader)}>用 {downloader === "115" ? "115" : "qB"} 下载所选 {picks.length} 集</button>
         </div>
+        {connected && <small className="muted">{useCloud
+          ? "每集单独提交一个 115 云下载任务。"
+          : "提交后可在片单的「下载器任务」里多选公开单集，使用 115 加速。"}</small>}
       </section>
       <SkippedReleases items={[...matches.filter(item => !item.web_role), ...skipped]} />
     </div>

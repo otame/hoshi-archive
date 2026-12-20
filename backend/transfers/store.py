@@ -142,13 +142,22 @@ def v1_hash(hashes):
     return matches[0] if len(matches) == 1 else None
 
 
+def awaiting_episode_metadata(row):
+    """WEB 散集可以先登记加速，拿到 qB 清单后才能提交到 115。"""
+    return (
+        row["link_role"] == "episode"
+        and row["tier"] == "web"
+        and row["status"] in ("queued", "submitting", "metadata")
+    )
+
+
 def accelerable(row):
-    """Public pack or episode still downloading in qB. Needs the cloud_jobs join."""
+    """Public qB task eligible for a boost. Needs the cloud_jobs join."""
     return (
         row["scope"] == "public"
         and row["source"] in PUBLIC_SOURCES
         and row["link_role"] in ("pack", "episode")
-        and row["status"] == "downloading"
+        and (row["status"] == "downloading" or awaiting_episode_metadata(row))
         and row["cloud_kind"] != "direct"
         and v1_hash(load(row["hashes"])) is not None
     )

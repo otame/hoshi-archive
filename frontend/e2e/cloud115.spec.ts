@@ -128,6 +128,16 @@ test("手动导入选 115 云下载直接提交，不弹确认框", async ({ pag
   await page.getByRole("button", { name: "提交磁力" }).click();
   await expect(page.getByText("下载任务已受理 · Show")).toBeVisible();
   expect(sent).toMatchObject({ magnet, downloader: "115", public_confirmed: true });
+  await page.getByRole("button", { name: "WEB 完结" }).click();
+  await page.getByLabel("导入范围").selectOption("S01E02");
+  await expect(page.getByLabel("下载方式")).toHaveValue("qb");
+  await page.getByLabel("下载方式").selectOption("115");
+  const second = "magnet:?xt=urn:btih:" + "cd".repeat(20);
+  await page.getByLabel("磁力链接").fill(second);
+  await page.getByRole("button", { name: "提交磁力" }).click();
+  await expect.poll(() => sent).toMatchObject({
+    magnet: second, downloader: "115", public_confirmed: true, role: "episode", target_keys: ["S01E02"],
+  });
 });
 
 test("片单页右上角点 115 加速，进度显示在下载进度区和片库海报上", async ({ page, request }) => {

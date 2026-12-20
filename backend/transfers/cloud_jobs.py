@@ -26,9 +26,9 @@ def destination(config):
     return str(p.resolve())
 
 
-def check(root, config, source, scope, hashes, role, confirmed=False, *, kind="direct"):
-    if kind == "direct" and role != "pack":
-        fail("115 直下仅支持整包，公开单集可在 qB 开始下载后选择 115 加速")
+def check(root, config, source, scope, hashes, role, confirmed=False, *, kind="direct", tier=None):
+    if kind == "direct" and role == "episode" and tier != "web":
+        fail("115 单集直下请在 WEB 完结中选择公开片源")
     if (
         config["mode"] != "live"
         or scope != "public"
@@ -47,13 +47,13 @@ def check(root, config, source, scope, hashes, role, confirmed=False, *, kind="d
     return v1, account["id"], account["folder"], destination(config)
 
 
-def create(conn, tid, kind, checked):
+def create(conn, tid, kind, checked, *, message=None):
     btih, account, folder, root = checked
     folder = folder.rstrip("/") + "/hoshi-" + tid
     conn.execute(
         """INSERT INTO cloud_jobs(transfer_id, kind, btih, account, folder, root, message)
-           VALUES(?,?,?,?,?,?,'等待提交至 115')""",
-        (tid, kind, btih, account, folder, root),
+           VALUES(?,?,?,?,?,?,?)""",
+        (tid, kind, btih, account, folder, root, message or "等待提交至 115"),
     )
 
 
@@ -142,19 +142,21 @@ def action(library, cid, tid, command, *, row=None, batch=None):
             fail("请在 qB 开始下载公开种子后再加速")
         checked = check(
             root, cfg, row["source"], row["scope"], load(row["hashes"]), row["link_role"], True,
-            kind=kind,
+            kind=kind, tier=row["tier"],
         )
+        message = None
         if kind == "boost":
             try:
                 if not acceleration.release(root, cfg, row, batch=batch):
                     acceleration.inspect(root, cfg, row, batch=batch)
             except TransferError as exc:
-                if exc.code != "CLOUD_WAIT":  # The worker waits until qB has moved the files.
+                if exc.code != "CLOUD_WAIT":
                     raise
+                message = exc.message
         with db(root, "live") as con:
             if job:
                 con.execute("DELETE FROM cloud_jobs WHERE transfer_id=?", (tid,))
-            create(con, tid, kind, checked)
+            create(con, tid, kind, checked, message=message)
             if job and job["account"] == checked[1] and job["submitted"]:
                 # Reconcile a previous submission before spending quota again.
                 con.execute(
@@ -304,8 +306,22 @@ def direct_poll(root, config, row, collection):
         return [], service._issue("CLOUD115", job["message"], tid)
     manifest = load(job["manifest"])
     pack = service._pack_scope(row, collection)
+    meta = service._link_meta(row)
     specials = False
-    if manifest and (pack.get("policy") or {}).get("season_pack"):
+    if meta["link_role"] == "episode":
+        # 完结片单可能同时有整季包和散集。每份单集清单只核对自己绑定的那一集。
+        if manifest or phase in ("review", "sync", "ready"):
+            names = [f["name"] for f in manifest]
+            try:
+                service.require_episode_manifest(names, meta, row["title"], collection=pack)
+            except TransferError as exc:
+                with db(root, "live") as conn:
+                    exclusive = service._exclusive(conn, tid)
+                if exclusive:
+                    update(root, tid, phase="failed", message=exc.message)
+                    service._state(root, "live", tid, "blocked", exc.message)
+                return [], service._file_issue(exc, tid, names, 50)
+    elif manifest and (pack.get("policy") or {}).get("season_pack"):
         names = [f["name"] for f in manifest]
         row["manifest_names"] = names
         try:
@@ -329,7 +345,6 @@ def direct_poll(root, config, row, collection):
         update(root, tid, phase="failed", message=exc.message)
         service._state(root, "live", tid, "blocked", exc.message)
         raise
-    meta = service._link_meta(row)
     assets = [
         {
             "path": str(directory / item["name"]),

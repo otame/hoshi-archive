@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Empty, Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction, useLoad } from "../api/load";
+import { useOpenListConnected } from "../api/useOpenListConnected";
 import { go } from "../lib/navigation";
 import { safeSessionGet, safeSessionRemove, safeSessionSet } from "../lib/session";
 import { WebMatches, WebSearch, type Assumption } from "./WebReleases";
@@ -73,7 +74,7 @@ export default function Releases({
     chosen.origins.some((o: Data) => o.id === origin && o.source !== "u2"));
   const [useCloud, setUseCloud] = useState(false);
   const [manualCloud, setManualCloud] = useState(false);
-  const connected = !!useLoad("/openlist").data?.connected;
+  const connected = useOpenListConnected();
   const [cloudTick, refreshCloud] = useState(0);
   const showCloud = !selection && (connected || collection.report?.transfers?.some((t: Data) => t.cloud));
   const cloudPoll = usePollTick(3500, { enabled: !!showCloud, restartOn: cid });
@@ -200,10 +201,9 @@ export default function Releases({
     setResult(r);
   }
 
-  async function submitWeb(picks: WebPick[]) {
+  async function submitWeb(picks: WebPick[], downloader: WebDownload["downloader"] = "qb") {
     const payload: WebDownload = {
-      picks, ...webOptions,
-      downloader: !picks[0].target_key && connected && useCloud ? "115" : "qb",
+      picks, ...webOptions, downloader,
       policy: selection?.policy,
     };
     if (!result) throw new Error("请先搜索 WEB 片源");
@@ -215,6 +215,7 @@ export default function Releases({
     setChosen(null);
     const added = new Set(accepted.transfers.map(t => t.id));
     setLocalTransfers(old => [...old.filter(t => !added.has(t.id)), ...accepted.transfers]);
+    refreshCloud(n => n + 1);
     setReceipt(movie ? "WEB 电影已提交" :
       picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
     onChange?.();
@@ -231,14 +232,14 @@ export default function Releases({
   // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
   async function submit(payload: TransferSubmit & WorkSearchDownload) {
     if (webPack && payload.release_id && payload.origin_id)
-      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }]);
+      return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }], payload.downloader);
     if (web) {
       payload = { ...payload, ...webOptions, ...(manualKey ? {
         role: "episode", target_keys: [manualKey],
       } : {}) };
     }
     // 选「115 云下载（仅公开种子）」本身就是确认公开。
-    if (connected && manualCloud && payload.role !== "episode" && (payload.magnet || payload.torrent_base64))
+    if (connected && manualCloud && (payload.magnet || payload.torrent_base64))
       payload = { ...payload, downloader: "115", public_confirmed: true };
     if (selection && (payload.magnet || payload.torrent_base64)) {
       const accepted = await api("/work-transfers", "POST", { ...selection, ...payload });
@@ -252,6 +253,7 @@ export default function Releases({
       return;
     }
     setLocalTransfers((old) => [...old.filter((t) => t.id !== accepted.id), accepted]);
+    refreshCloud(n => n + 1);
     setReceipt("下载任务已受理 · " + accepted.title);
     setChosen(null);
     if (payload.magnet)
@@ -354,7 +356,7 @@ export default function Releases({
                 <WebMatches key={result.id} items={result.items} targets={targets} occupied={occupied}
                   disabled={!!disabled || !validOffset(offset)} assumption={assumption} change={setAssumption}
                   choose={choose} chosen={chosen?.id} clear={() => setChosen(null)}
-                  submit={picks => action.run(() => submitWeb(picks))}
+                  connected={connected} submit={(picks, downloader) => action.run(() => submitWeb(picks, downloader))}
                   offset={offset} setOffset={setOffset} />
               ) : result.status === "done" && <Empty>没有可下载的发布，请换个字幕组或搜索词。</Empty>
             ) : (

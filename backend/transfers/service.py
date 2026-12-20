@@ -12,7 +12,7 @@ from typing import NamedTuple
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
 from ..settings_ui import settings_metadata, settings_path
-from . import cloud_jobs, controls, demo, search, season_pack
+from . import cloud_jobs, controls, demo, search, season_pack, web
 from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
 from .store import db, dumps, load, public_transfer
@@ -57,6 +57,10 @@ def prepare(root, config, collection, body, *, resolved=None):
     target_keys = _target_keys(body)
     if is_episode and len(target_keys) != 1:
         raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
+    if is_episode and body.get("downloader") == "115":
+        # 通用下载接口也可以传 role 和 tier，不能绕过 WEB 完结的片单和目标集检查。
+        web.require_archive(collection, config)
+        web.require_episode(collection, target_keys[0])
     raw_offset = body.get("episode_offset", 0)
     if raw_offset is None:
         raw_offset = 0
@@ -135,7 +139,10 @@ def prepare(root, config, collection, body, *, resolved=None):
             )
     scope = source + ":" + hashlib.sha256(p.raw).hexdigest() if p.private else "public"
     if body.get("downloader") == "115":
-        cloud_jobs.check(root, config, source, scope, p.hashes, role, body.get("public_confirmed") is True)
+        cloud_jobs.check(
+            root, config, source, scope, p.hashes, role, body.get("public_confirmed") is True,
+            tier=body.get("tier"),
+        )
     return p, source, scope, title, recipe
 
 
@@ -200,8 +207,10 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
     )
     options = _transfer_options(body, role, title)
     if direct:
-        checked = cloud_jobs.check(root, config, source, scope, p.hashes, role,
-                                   body.get("public_confirmed") is True)
+        checked = cloud_jobs.check(
+            root, config, source, scope, p.hashes, role, body.get("public_confirmed") is True,
+            tier=options.tier,
+        )
         if options.retention_mode != "retire_on_publish":
             raise TransferError("INVALID_INPUT", "保种任务请使用 qB")
     with (nullcontext(episode_batch) if episode_batch else db(root, mode)) as conn:
@@ -1001,17 +1010,21 @@ def _file_issue(exc, ident, names, limit):
     }
 
 
+def require_episode_manifest(names, meta, release, *, collection=None):
+    """直下和 qB 都按同一目标集核对。加速时从下载关联读取保存的分段信息。"""
+    keys = meta["link_target_keys"]
+    if len(keys) != 1:
+        raise TransferError("NOT_SINGLE_EPISODE", "请先核对单集目标", 422)
+    season_pack.require_single_episode(
+        names, collection or meta, keys[0], episode_offset=meta["episode_offset"], release=release,
+    )
+
+
 def _episode_issue(root, mode, row, qb, remote, files, collection, meta):
     """单集任务的已选文件不是唯一的目标集时返回问题；无人共用的进行中下载先停下。"""
     selected = _selected_names(files)
     try:
-        season_pack.require_single_episode(
-            selected,
-            collection or {},
-            meta["link_target_keys"][0],
-            episode_offset=meta["episode_offset"],
-            release=row["title"],
-        )
+        require_episode_manifest(selected, meta, row["title"], collection=collection)
     except TransferError as exc:
         if _running_and_owned(row, remote):
             with db(root, mode) as conn:
@@ -1073,6 +1086,13 @@ def _release_after_checks(root, mode, row, qb, remote, status):
                     "DELETE FROM season_metadata_holds WHERE transfer_id=?",
                     (ident,),
                 )
+                # 已自动恢复的单集不再显示为手动暂停，否则到下次轮询前会丢失加速入口。
+                if status == "paused_remote" and row.get("link_role") == "episode":
+                    conn.execute(
+                        """UPDATE transfers SET status='downloading', message='清单已核对，已请求 qB 继续下载'
+                           WHERE id=? AND status='paused_remote'""",
+                        (ident,),
+                    )
     if remote.progress < 1:
         controls.resume_managed(root, mode, row, qb, remote.task)
 

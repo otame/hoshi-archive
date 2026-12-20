@@ -1,7 +1,22 @@
 import type { Data } from "../api/client";
 import { bytes } from "../lib/format";
 
-// OpenList 连接的设置卡在设置页「下载与字幕」里（settings/sections/DownloadSection.tsx），这里只剩片单页的 115 任务进度。
+export function DownloadMethod({ value, change, hint, className }: {
+  value: boolean;
+  change: (useCloud: boolean) => void;
+  hint: string;
+  className?: string;
+}) {
+  return (
+    <label className={className}>
+      下载方式
+      <select value={value ? "115" : "qb"} onChange={e => change(e.target.value === "115")}>
+        <option value="qb">qBittorrent</option>
+        <option value="115">115 云下载（{hint}）</option>
+      </select>
+    </label>
+  );
+}
 
 export function Cloud115Transfer({ task, disabled, connected, onAction }: {
   task: Data; disabled: boolean; connected: boolean; onAction: (command: string) => void;

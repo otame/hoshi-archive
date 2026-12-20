@@ -128,6 +128,7 @@ test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({
 
 test("WEB 连续编号可整季负偏移，也能把个别发布手动指定给缺集", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
   await page.route("**/api/work-searches", async route => {
     const response = await route.fetch();
     const result = await response.json();
@@ -186,6 +187,13 @@ test("WEB 连续编号可整季负偏移，也能把个别发布手动指定给�
     { target_key: "S01E02", release_id: "ep51" },
   ] });
   expect(data.picks[1].episode_offset).toBeUndefined();
+  const downloader = singles.getByLabel("下载方式");
+  await expect(downloader).toHaveValue("qb");
+  await downloader.selectOption("115");
+  const cloud = page.waitForRequest("**/api/searches/*/web-download");
+  await singles.getByRole("button", { name: "用 115 下载所选 2 集" }).click();
+  expect((await cloud).postDataJSON()).toEqual({ ...data, downloader: "115" });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await singles.getByRole("button", { name: "自动选齐" }).click();
   await expect(singles.getByRole("checkbox", { name: "S01E03" })).toBeChecked();
 });
