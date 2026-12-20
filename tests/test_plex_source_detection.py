@@ -874,6 +874,25 @@ def test_p1_1_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_pat
 
 
 @pytest.mark.integration
+def test_whole_season_does_not_rebind_a_rejected_or_reassigned_subject(tmp_path):
+    from backend import selection
+    from backend.catalog import matching
+
+    lib = create_app(tmp_path, "demo", start_worker=False).state.library
+    args = (lib.folder, lib.config(), 3303, "tmdb", "tv")
+    keys = [f"S01E{i:02d}" for i in range(1, 13)]
+    request = dict(work_ref=dict(provider="tmdb", kind="tv", source_id="900001"),
+                   order="aired", keys=keys, subject_id=3303)
+    matching.decide(*args, "900003", "aired", keys[:6], "confirm")
+    assert selection.resolve(lib, request)["link_source"] is None
+    matching.decide(*args, "900003", "aired", keys[:6], "reject")
+    matching.decide(*args, "900001", "aired", keys[:6], "reject")
+    assert selection.resolve(lib, request)["link_source"] is None
+    matching.decide(*args, "900001", "aired", keys, "confirm")
+    assert selection.resolve(lib, request)["link_source"] == 3303
+
+
+@pytest.mark.integration
 def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_path):
     """Whole-season collection created from Cour 1 detaches link_source; legacy bound full-S01 trims to Cour 1."""
     from backend import selection

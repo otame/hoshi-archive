@@ -13,7 +13,7 @@ from .. import plex
 from ..media.ledger import normalize_source_tier, summarize_tier
 from . import matching, metadata
 from .common import CatalogError, compact, db_at, fold, namespace
-from .scopes import subject_matches
+from .scopes import episode_keys, subject_matches, target_groups
 
 log = logging.getLogger(__name__)
 
@@ -598,6 +598,38 @@ def _resolve_unbounded_season_range(
     return None, None, True
 
 
+def _original_starts(card, targets):
+    """裁剪后只有能核实原始单季连续范围时，才允许按原始起点回写观看进度。"""
+    groups = target_groups(targets)
+    if len(groups) != 1:
+        return {}
+    (kind, _), group = next(iter(groups.items()))
+    if kind != "tv" or len(group) != len(targets):
+        return {}
+    keys, exact = episode_keys(group)
+    if not exact or not keys or len(keys) != card.get("episode_count"):
+        return {}
+    seasons = {int(t["season"]) for t in group}
+    if len(seasons) != 1:
+        return {}
+    start = min(int(t["episode"]) for t in group)
+    end = max(int(t.get("episodeEnd") or t["episode"]) for t in group)
+    if end - start + 1 != len(keys):
+        return {}
+    return {seasons.pop(): start}
+
+
+def _fallback_rejected(work, rows):
+    """同名回退只检查当前作品的播出集序。缺少 ID 时不能证明它与已排除的作品不同。"""
+    ids = set(work.get("ids") or ())
+    for row in rows:
+        if row["kind"] != work["kind"] or row["ordering"] != "aired":
+            continue
+        if not ids or f"{row['provider']}:{row['work_id']}" in ids:
+            return True
+    return False
+
+
 def annotate(root, config, cards, activity=None):
     status, works = plex.snapshot(root, config, with_works=True, activity=activity)
     if status["state"] != "ready":
@@ -617,10 +649,10 @@ def annotate(root, config, cards, activity=None):
         matching._update_background(root, config)
     peer_starts: dict[tuple[str, int], list[int]] = defaultdict(list)
     with db_at(root) as conn:
-        manual, community = subject_matches(conn, ns, [row["subject_id"] for row in cards])
+        matches = subject_matches(conn, ns, [row["subject_id"] for row in cards])
         if ns == "live":
-            for targets in community.values():
-                for t in targets:
+            for sid, targets in matches.targets.items():
+                for t in matches.originals.get(sid, targets):
                     if (
                         isinstance(t, dict)
                         and t.get("type") == "tv"
@@ -653,8 +685,8 @@ def annotate(root, config, cards, activity=None):
                 if season is not None:
                     season, episode = int(season), int(episode or 1)
                     starts[season] = min(starts.get(season, episode), episode)  # noqa: B023 — begins 只在本轮迭代内调用
-            confirmed = manual.get(sid)
-            proposals = community.get(sid)
+            confirmed = matches.confirmed.get(sid)
+            proposals = matches.targets.get(sid)
             if confirmed:
                 for row in confirmed:
                     _confirmed_matches(
@@ -747,7 +779,9 @@ def annotate(root, config, cards, activity=None):
                             slot_obs[slot].extend(
                                 _work_slot_observations(work, slot, section_tiers)
                             )
-            elif sid not in manual:
+                if sid in matches.originals:
+                    starts = _original_starts(card, matches.originals[sid])
+            else:
                 # A unique exact title, work type and premiere year can identify a movie
                 # or the first season. Deduplicate works sharing identical external IDs
                 # across overlapping Plex libraries while keeping anonymous duplicates ambiguous.
@@ -756,6 +790,8 @@ def annotate(root, config, cards, activity=None):
                 for name in (card.get("title"), card.get("original_title")):
                     if name:
                         for work in by_name.get((kind, fold(name), card["date"][:4]), ()):
+                            if _fallback_rejected(work, matches.rejections.get(sid, ())):
+                                continue
                             candidates[id(work)] = work
                 groups: dict[object, list[dict]] = defaultdict(list)
                 for work in candidates.values():

@@ -112,7 +112,7 @@ def _override_scopes(root, config, wanted, overrides, bound_slots, activity=None
                 scope |= {
                     s
                     for s in link["bound"]
-                    if inventory.slot_in_scope(s, local_scopes.get(sid))
+                    if inventory.slot_in_scope(s, inventory.bound_scope(local_scopes.get(sid)))
                 }
             if scope:
                 scopes[idx][sid] = scope
@@ -148,7 +148,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
     ns = namespace(config)
     sids = sorted(overrides)
     with db_at(root) as conn:
-        manual, community = subject_matches(conn, ns, sids)
+        matches = subject_matches(conn, ns, sids)
 
     links = [{} for _ in wanted]
 
@@ -160,7 +160,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
             if sid in overrides:
                 link(idx, sid)["bound"] |= slots
         for sid in sids:
-            confirmed = manual.get(sid)
+            confirmed = matches.confirmed.get(sid)
             if confirmed:
                 for r in confirmed:
                     saved = json_dict(r["work"])
@@ -175,7 +175,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
                         continue
                     exact.update(inventory.checked_slots(r["checked"]))
                 continue
-            for target in community.get(sid, ()):
+            for target in matches.targets.get(sid, ()):
                 if not isinstance(target, dict) or target.get("id") is None:
                     continue
                 ref = f"tmdb:{target['id']}"

@@ -21,7 +21,7 @@ from .common import (
     numeric_id,
     read_url,
 )
-from .scopes import episode_keys, rejected, target_groups
+from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
 
 _release = "https://github.com/open-ani/bangumi-tmdb/releases"
 _import_lock = threading.Lock()
@@ -319,15 +319,7 @@ def season_mapping(root, config, subject_id, provider, kind, source_id, order):
     ):
         return []
     keys = mapped["keys"]
-    with db_at(root) as con:
-        rows = _decisions(con, config, subject_id, provider, order)
-    confirmed = next((r for r in rows if r["action"] == "confirm"), None)
-    if confirmed:
-        if (confirmed["kind"], confirmed["work_id"], confirmed["scope"]) != (
-            kind, str(source_id), compact(keys)
-        ):
-            return []
-    elif rejected(rows, provider, order, kind, source_id, keys):
+    if selection_conflicts(root, config, subject_id, provider, kind, source_id, order, keys):
         return []
     return (
         keys if len(keys) > 1 and len({key.split("E")[0] for key in keys}) == 1 else []
@@ -383,6 +375,32 @@ def _decisions(con, config, subject_id, provider, order):
         "SELECT * FROM decisions WHERE namespace=? AND subject=? AND provider=? AND ordering=?",
         (namespace(config), subject_id, provider, order),
     ).fetchall()
+
+
+def selection_conflicts(root, config, subject_id, provider, kind, source_id, order, keys):
+    """对照为空也可能是用户明确排除了范围，或已确认其他作品。不得从旧页面重新绑定。"""
+    with db_at(root) as con:
+        rows = _decisions(con, config, subject_id, provider, order)
+    for row in rows:
+        if row["action"] == "confirm":
+            return (row["kind"], row["work_id"], row["scope"]) != (
+                kind, str(source_id), compact(sorted(keys))
+            )
+    return allowed_keys(rows, provider, order, kind, source_id, keys) != keys
+
+
+def _filter_candidate(item, rows, provider, order):
+    if not item:
+        return None
+    work = item["work"]
+    keys = allowed_keys(rows, provider, order, work["kind"], work["source_id"], item["keys"])
+    if keys is None:
+        return None
+    if keys != item["keys"]:
+        # 原有身份核验针对的是完整范围。剩余集段不能沿用核验结果或直接跳转。
+        item.update(keys=keys, status="suggested", identity_match=False)
+        item["evidence"] = ["已移除人工排除的集数，请核对剩余范围"]
+    return item
 
 
 def choices(
@@ -443,7 +461,7 @@ def choices(
                     )
                 except CatalogError:
                     continue
-                if proposed:
+                if _filter_candidate(proposed, rows, provider, order):
                     proposals.append(
                         {"work": proposed["work"], "keys": proposed["keys"]}
                     )
@@ -483,9 +501,7 @@ def choices(
                 ):
                     raise
                 continue
-            if item and not rejected(
-                rows, provider, order, target_kind, item["work"]["source_id"], item["keys"]
-            ):
+            if _filter_candidate(item, rows, provider, order):
                 candidates.append(item)
         if len(candidates) > 1:
             for item in candidates:
@@ -509,11 +525,10 @@ def choices(
                     continue
                 for work in metadata.search_works(config, provider, term, kind):
                     found[(work["kind"], work["source_id"])] = work
-        scope = [] if q or source_id else None
         for work in list(found.values())[:30]:
-            # 手输目标 ID 可以复核已排除的作品，但不恢复自动匹配。
-            excluded = rejected(rows, provider, order, work["kind"], work["source_id"], scope)
-            if excluded and not source_id:
+            # 按别名可另选其他集段，手输目标 ID 还可复核整部排除。两者都不恢复自动匹配。
+            blocked = excluded_keys(rows, provider, order, work["kind"], work["source_id"])
+            if not source_id and (blocked is None or (blocked and not q)):
                 continue
             if order == "dvd" and work["kind"] == "tv" and order not in work["orders"]:
                 work = metadata.get_work(
@@ -531,7 +546,7 @@ def choices(
             if work["date"] and subj["date"] and work["date"][:4] != subj["date"][:4]:
                 evidence.append("首播年份不同，请核对是否续季或重制")
             identity_match = (
-                not excluded
+                blocked is not None and not blocked
                 and bool(subj.get("original_title") and subj.get("date"))
                 and (work["kind"] == "movie") == (subj["type"] == "Movie")
                 and fold(work.get("original_title") or "")

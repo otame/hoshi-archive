@@ -2,10 +2,10 @@
 
 import json
 from collections import defaultdict
+from typing import NamedTuple
 
 from ..storage import json_dict
 from . import fixtures
-from .common import compact
 
 
 def target_groups(targets):
@@ -43,12 +43,9 @@ def episode_keys(targets, episodes=()):
     return sorted(keys), concrete
 
 
-def rejected(rows, provider, order, kind, source_id, keys, *, unbounded_season=None):
-    """空范围排除整部。电影只有一个范围，按名称召回时也应排除。
-
-    自动按名称回退时没有可核实的集段（None），不能拿同一部剧再次自动匹配。
-    用户主动按名称或 ID 查询仍可另选这部剧的其他集段。
-    """
+def excluded_keys(rows, provider, order, kind, source_id):
+    """同一来源、集序和作品累计排除的集号。None 表示排除整部。"""
+    blocked = set()
     for row in rows:
         if (
             row["action"] == "reject"
@@ -57,36 +54,69 @@ def rejected(rows, provider, order, kind, source_id, keys, *, unbounded_season=N
             and row["kind"] == kind
             and row["work_id"] == str(source_id)
         ):
-            if kind == "movie" or keys is None or row["scope"] in ("[]", compact(keys)):
-                return True
-            # 仅有季号时无法离线核实整季集表，不能把排除过的集段随整季重新认领。
-            if unbounded_season is not None:
-                prefix = f"S{int(unbounded_season):02}E"
-                if any(k.startswith(prefix) for k in json.loads(row["scope"])):
-                    return True
-    return False
+            if kind == "movie" or row["scope"] == "[]":
+                return None
+            blocked.update(json.loads(row["scope"]))
+    return blocked
+
+
+def allowed_keys(rows, provider, order, kind, source_id, keys):
+    """先按目标集序求交集。社区合并、拆分或扩展集段不应使已排除的集重新出现。"""
+    blocked = excluded_keys(rows, provider, order, kind, source_id)
+    if blocked is None or (blocked and not keys):
+        return None
+    if not blocked:
+        return keys
+    return [key for key in keys if key not in blocked] or None
 
 
 def _allowed_targets(rows, targets):
-    """社区对照按 TMDB 播出集序给出，同一作品的多段合起来才是候选范围。"""
-    allowed = []
-    for (kind, source_id), group in target_groups(targets).items():
-        if len(group) > 1:
-            keys, concrete = episode_keys(group)
-            if concrete and rejected(rows, "tmdb", "aired", kind, source_id, keys):
-                continue
-        for target in group:
-            keys, exact = episode_keys([target])
-            if not rejected(
-                rows, "tmdb", "aired", kind, source_id, keys,
-                unbounded_season=None if exact else target.get("season"),
-            ):
-                allowed.append(target)
-    return allowed
+    """离线对照只知道 TMDB 播出集序。剔除指定集后，仍按原集号输出连续的段。"""
+    for target in targets:
+        if not isinstance(target, dict) or target.get("id") is None or target.get("type") not in ("tv", "movie"):
+            continue
+        blocked = excluded_keys(rows, "tmdb", "aired", target["type"], target["id"])
+        if blocked is None:
+            continue
+        if not blocked:
+            yield target
+            continue
+        if target.get("season") is None:
+            continue
+        season = int(target["season"])
+        prefix = f"S{season:02}E"
+        if not any(key.startswith(prefix) for key in blocked):
+            yield target
+            continue
+        # 只有季号时缺少完整集表，不能把排除过的集段随整季重新认领。
+        if target.get("episode") is None:
+            continue
+        start = int(target["episode"])
+        end = int(target.get("episodeEnd") or start)
+        if end < start or end - start > 10000:
+            continue
+        first = start
+        for ep in range(start, end + 1):
+            if f"{prefix}{ep:02}" in blocked:
+                if first < ep:
+                    yield {**target, "episode": first, "episodeEnd": ep - 1}
+                first = ep + 1
+        if first == start:
+            yield target
+        elif first <= end:
+            yield {**target, "episode": first, "episodeEnd": end}
 
 
-def subject_matches(conn, ns, ids, *, excluded=None):
-    """批量读本地对照。保留只有排除记录的条目，避免 Plex 按同名再次认领。"""
+class SubjectMatches(NamedTuple):
+    confirmed: dict
+    targets: dict
+    rejections: dict
+    # 只有被裁剪过的条目才保存原对照，供已绑定的片单和观看集号定位使用。
+    originals: dict
+
+
+def subject_matches(conn, ns, ids):
+    """批量读本地对照。人工锁定优先，否则按作品与集序应用排除记录。"""
     manual = defaultdict(list)
     targets = {}
     for offset in range(0, len(ids), 400):
@@ -105,12 +135,13 @@ def subject_matches(conn, ns, ids, *, excluded=None):
                 f"SELECT subject, payload FROM community WHERE subject IN ({params})", chunk
             ):
                 targets[row["subject"]] = json_dict(row["payload"]).get("targets") or []
+    originals, rejections = {}, {}
     for sid, rows in manual.items():
         manual[sid] = [r for r in rows if r["action"] == "confirm"]
         if not manual[sid]:
-            original = targets.get(sid, ())
-            targets[sid] = _allowed_targets(rows, original)
-            if excluded is not None and not targets[sid]:
-                # 不再自动匹配，但已明确绑定的片单仍需按原集段裁剪。
-                excluded[sid] = original
-    return manual, targets
+            rejections[sid] = rows
+            original = targets.get(sid, [])
+            targets[sid] = list(_allowed_targets(rows, original))
+            if targets[sid] != original:
+                originals[sid] = original
+    return SubjectMatches(manual, targets, rejections, originals)

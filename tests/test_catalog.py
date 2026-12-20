@@ -365,6 +365,50 @@ def _wall_card(client, year, sid):
 
 
 @pytest.mark.integration
+def test_excluded_range_stays_out_when_community_adds_more_episodes(client, monkeypatch):
+    from backend.catalog import fixtures
+
+    path = "/api/discovery/3303/matches"
+    targets = [dict(type="tv", id=900001, season=1, episode=1, episodeEnd=3)]
+    original = fixtures.fixture_map
+    monkeypatch.setattr(fixtures, "fixture_map", lambda c: targets if c["subject_id"] == 3303 else original(c))
+    keys = client.get(path).json()["items"][0]["keys"]
+    body = dict(provider="tmdb", kind="tv", source_id="900001", order="aired", keys=keys, action="reject")
+    assert client.put(path, json=body).is_success
+    targets.append(dict(type="tv", id=900001, season=1, episode=4, episodeEnd=6))
+    remaining = ["S01E04", "S01E05", "S01E06"]
+    (candidate,) = client.get(path).json()["items"]
+    assert candidate["keys"] == remaining
+    assert candidate["status"] == "suggested" and not candidate["preselected_keys"]
+    assert not candidate["identity_match"]
+    episodes = "/api/works/tmdb/tv/900001/episodes"
+    links = client.get(episodes).json()["linked_subjects"]
+    assert next(r for r in links if r["subject_id"] == 3303)["keys"] == remaining
+    assert client.get(episodes, params={"subject_id": 3303}).json()["mapped_season_keys"] == []
+
+
+@pytest.mark.integration
+def test_wall_title_fallback_respects_work_and_order_of_rejection(client, tmp_path, monkeypatch):
+    from backend import plex
+
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    card = _wall_card(client, 2025, 3201)
+    work = dict(provider="tmdb", kind="tv", source_id="900003", title=card["title"], year=2025)
+    item = lib.create(work, "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
+    plex_work = dict(kind="tv", titles=[card["title"]], year="2025", ids=["tmdb:900003"], seasons={"1": [1]})
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [plex_work]))
+    path = "/api/discovery/3201/matches"
+    rejection = dict(provider="tvdb", kind="tv", source_id="810013", order="dvd", keys=[], action="reject")
+    assert client.put(path, json=rejection).is_success
+    visible = _wall_card(client, 2025, 3201)
+    assert visible["archive_badge"]["collection_id"] == item["id"] and visible["plex_downloaded"]
+    assert client.put(path, json={**rejection, "provider": "tmdb", "source_id": "900003", "order": "aired"}).is_success
+    hidden = _wall_card(client, 2025, 3201)
+    assert "archive_badge" not in hidden and not hidden["plex_downloaded"]
+
+
+@pytest.mark.integration
 def test_unbound_movie_badge_requires_unique_alias_and_year(client, tmp_path):
     lib = Library(tmp_path, "demo")
     client.app.state.library = lib
@@ -406,6 +450,28 @@ def test_rejected_cour_blocks_title_fallback_but_keeps_explicit_binding(client, 
     badge = _wall_card(client, 2023, 3303)["archive_badge"]
     assert badge["collection_id"] == bound["id"]
     assert (badge["published"], badge["total"], badge["source_tier"]) == (1, 6, "bd")
+
+
+@pytest.mark.integration
+def test_expanded_mapping_preserves_existing_bound_cour(client, tmp_path, monkeypatch):
+    from backend.catalog import fixtures
+
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    path = "/api/discovery/3303/matches"
+    match = client.get(path).json()["items"][0]
+    targets = [dict(key=key, season=1, episode=i) for i, key in enumerate(match["keys"], 1)]
+    bound = lib.create(match["work"], "aired", targets, {}, link_source=3303)
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(db, bound["id"], "S01E01", source="/dl/1.mkv", dest="/tv/1.mkv", tier="bdrip")
+    rejection = dict(provider="tmdb", kind="tv", source_id="900001", order="aired", keys=match["keys"], action="reject")
+    assert client.put(path, json=rejection).is_success
+    original = fixtures.fixture_map
+    expanded = [*original({"subject_id": 3303}), dict(type="tv", id=900001, season=1, episode=7, episodeEnd=12)]
+    monkeypatch.setattr(fixtures, "fixture_map", lambda c: expanded if c["subject_id"] == 3303 else original(c))
+    updated = _wall_card(client, 2023, 3303)["archive_badge"]
+    assert updated["collection_id"] == bound["id"]
+    assert (updated["published"], updated["total"], updated["source_tier"]) == (1, 6, "bd")
 
 
 @pytest.mark.integration

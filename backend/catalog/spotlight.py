@@ -24,14 +24,14 @@ def subject_works(root, config, cards):
     """Bangumi subject → the metadata work it belongs to, where that is known."""
     ids = [card["subject_id"] for card in cards]
     with db_at(root) as con:
-        manual, community = subject_matches(con, namespace(config), ids)
+        matches = subject_matches(con, namespace(config), ids)
     works, seasons = {}, {}
     for subject in ids:
-        if confirmed := manual.get(subject):
+        if confirmed := matches.confirmed.get(subject):
             row = min(confirmed, key=lambda r: r["provider"])
             works[subject] = (row["provider"], row["kind"], row["work_id"])
             continue
-        for target in community.get(subject, ()):
+        for target in matches.targets.get(subject, ()):
             if (
                 isinstance(target, dict)
                 and target.get("type") in ("tv", "movie")

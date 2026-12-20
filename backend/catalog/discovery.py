@@ -19,7 +19,7 @@ from ..storage import json_dict
 from . import archive as bundled
 from . import fixtures, inventory, metadata
 from .common import CatalogError, compact, db_at, fold, http_json, namespace
-from .scopes import episode_keys, rejected, target_groups
+from .scopes import allowed_keys, episode_keys, excluded_keys, target_groups
 
 _active = {}
 _refresh_locks = WeakValueDictionary()
@@ -528,7 +528,8 @@ def linked_subjects_for_work(
             if not declared:
                 return
             keys, _ = episode_keys(declared, items or ())
-            if keys and not rejected(rows, provider, order, kind, source_id, keys):
+            keys = allowed_keys(rows, provider, order, kind, source_id, keys)
+            if keys:
                 candidates[sid] = [k for k in keys if k in available] if available else keys
 
         cards = {}
@@ -804,9 +805,17 @@ def _match_card_collections(card: dict, scope, index: _CollectionIndex) -> list:
                 seen_cids.add(meta["id"])
                 matches.append((meta, True))
     year_str = str(card.get("date") or "")[:4]
-    if not (year_str and index.unbound_by_key) or (scope and scope.get("bound_only")):
+    if not (year_str and index.unbound_by_key):
         return matches
     fallback_pool = _fallback_candidates(card, year_str, index.unbound_by_key)
+    if scope and scope.get("rejections"):
+        for cid, meta in list(fallback_pool.items()):
+            provider, kind, work_id, order = meta["work_order_identity"]
+            blocked = excluded_keys(scope["rejections"], provider, order, kind, work_id)
+            # 只有同一作品已核实的剩余集段可以继续认领，不能凭同名恢复排除范围。
+            verified = scope.get("slots") and meta["work_order_identity"] in scope["works"]
+            if blocked is None or (blocked and not verified):
+                del fallback_pool[cid]
     # Different works sharing a title and year are ambiguous: none of them match.
     if len({m["work_identity"] for m in fallback_pool.values()}) != 1:
         return matches
@@ -906,7 +915,8 @@ def _card_local_inventory(matches, scope, summaries: dict, reports_by_cid: dict)
             "episode_tiers": {},
             "episode_dests": {},
         }
-        view = _scoped_collection_view(meta, is_direct, scope, summary)
+        effective = inventory.bound_scope(scope) if is_direct else scope
+        view = _scoped_collection_view(meta, is_direct, effective, summary)
         if view.episode_tiers:
             for key, tier in view.episode_tiers.items():
                 local_slot_entries.setdefault(inventory.key_to_slot(key), []).append(
@@ -917,7 +927,7 @@ def _card_local_inventory(matches, scope, summaries: dict, reports_by_cid: dict)
             if view.source_tier:
                 fallback_tiers.append(view.source_tier)
 
-        badge = _collection_badge(meta, view, scope, reports_by_cid)
+        badge = _collection_badge(meta, view, effective, reports_by_cid)
         if badge is not None:
             rank = (_LIFECYCLE_PRIORITY.get(badge["lifecycle"], 99), -badge["published"])
             if best_rank is None or rank < best_rank:

@@ -116,20 +116,14 @@ def checked_slots(checked):
 def card_episode_scopes(root, config, cards):
     """Resolve per-subject verified works, orderings, and episode scopes for scope trimming."""
     ns = namespace(config or {"mode": "demo"})
-    excluded = {}
     with db_at(root) as conn:
-        manual, community = subject_matches(
-            conn, ns, [card["subject_id"] for card in cards], excluded=excluded
-        )
+        matches = subject_matches(conn, ns, [card["subject_id"] for card in cards])
 
     scopes = {}
     for card in cards:
         sid = card["subject_id"]
-        scopes[sid] = {"restricted": False, "slots": None, "seasons": None, "works": set()}
-        if card.get("type") == "Movie":
-            continue
-        confirmed = manual.get(sid)
-        if confirmed:
+        confirmed = matches.confirmed.get(sid)
+        if confirmed and card.get("type") != "Movie":
             slots = set()
             works = set()
             for r in confirmed:
@@ -150,36 +144,42 @@ def card_episode_scopes(root, config, cards):
                     "works": works,
                 }
                 continue
-        proposals = community.get(sid) or excluded.get(sid)
-        if proposals:
-            slots = set()
-            seasons = set()
-            works = set()
-            for target in proposals:
-                if not isinstance(target, dict) or target.get("type") == "movie":
-                    continue
-                if target.get("id") is not None:
-                    works.add(("tmdb", "tv", str(target["id"]), "aired"))
-                season = target.get("season")
-                if season is None:
-                    continue
-                s_int = int(season)
-                seasons.add(s_int)
-                start = target.get("episode")
-                if start is not None:
-                    end = target.get("episodeEnd") or start
-                    for ep in range(int(start), int(end) + 1):
-                        slots.add((s_int, ep))
-            if slots or (seasons and seasons != {1}):
-                scopes[sid] = {
-                    "restricted": True,
-                    "slots": slots or None,
-                    "seasons": seasons,
-                    "works": works,
-                }
-    for sid in excluded:
-        scopes[sid]["bound_only"] = True
+        proposals = () if card.get("type") == "Movie" else matches.targets.get(sid, ())
+        scope = scopes[sid] = _community_scope(proposals)
+        if sid in matches.rejections:
+            scope["rejections"] = matches.rejections[sid]
+        if sid in matches.originals and card.get("type") != "Movie":
+            scope["bound"] = _community_scope(matches.originals[sid])
     return scopes
+
+
+def _community_scope(proposals):
+    slots, seasons, works = set(), set(), set()
+    for target in proposals:
+        if not isinstance(target, dict) or target.get("type") != "tv":
+            continue
+        if target.get("id") is not None:
+            works.add(("tmdb", "tv", str(target["id"]), "aired"))
+        if target.get("season") is None:
+            continue
+        season = int(target["season"])
+        seasons.add(season)
+        if target.get("episode") is not None:
+            start = int(target["episode"])
+            end = int(target.get("episodeEnd") or start)
+            if 0 <= end - start <= 10000:
+                slots.update((season, ep) for ep in range(start, end + 1))
+    return {
+        "restricted": bool(slots or (seasons and seasons != {1})),
+        "slots": slots or None,
+        "seasons": seasons or None,
+        "works": works,
+    }
+
+
+def bound_scope(scope):
+    """明确绑定的片单仍按原始集段统计，人工排除只裁剪自动匹配。"""
+    return scope.get("bound", scope) if scope else scope
 
 
 def slot_in_scope(slot, scope) -> bool:
