@@ -258,6 +258,7 @@ def test_split_loose_episode_saved_scope(app, split, monkeypatch):
     ).json()
     ep = next(i for i in result["items"] if "S02E01" in i["title"])
     assert ep["target_key"] == "S01E24"
+    submit(client, result, [{**pick(ep), "target_key": "S01E01", "episode_offset": 0}], 422)
     cid = submit(client, result, [pick(ep)], episode_offset=23)["collection_id"]
     lib = app.state.library
     (task,) = service.list_transfers(lib.folder, lib.config(), cid)
@@ -358,6 +359,7 @@ def test_web_movie_rechecks_search_results_and_rejects_episode_picks(app, monkey
         submit(client, result, [pick(item)], 422)
     submit(client, result, [{**pick(movie), "target_key": "movie"}], 422)
     submit(client, result, [pick(movie)], 422, episode_offset=1)
+    submit(client, result, [{**pick(movie), "episode_offset": 1}], 422)
     assert not app.state.library.store.one("SELECT 1 FROM collections")
     assert submit(client, result, [pick(movie)])["transfers"][0]["tier"] == "web"
 
@@ -455,13 +457,41 @@ def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch)
 
 
 @pytest.mark.integration
+def test_web_continuous_numbers_and_manual_pick_publish_together(app, monkeypatch):
+    def releases(collection, source, query, page):
+        items = []
+        for number in (50, 53):
+            title = f"【示例组】【星轨档案】【{number}】【GB_MP4】【1920X1080】"
+            h = hashlib.sha1(title.encode()).hexdigest()
+            item = sources.make_item(source, title, "/Home/Episode/" + h, "magnet:?xt=urn:btih:" + h)
+            items.append({**item, "_recipe": f"rss_ep:1:{number}:1"})
+        return items, False
+
+    monkeypatch.setattr(demo, "web_search", releases)
+    client, lib = TestClient(app), app.state.library
+    result = find(client, MIKAN)
+    episodes = {item["raw_episode"]: item for item in result["items"]}
+    assert all(item["target_key"] is None for item in episodes.values())
+    # 全局偏移将 50 对到第 1 集，单独把跳号的 53 对到第 2 集。
+    first = {**pick(episodes[50]), "target_key": KEYS[0]}
+    second = {**pick(episodes[53]), "target_key": KEYS[1], "episode_offset": -51}
+    accepted = submit(client, result, [second, first], episode_offset=-49)
+    lib._work_once()
+    rows = lib.collection(accepted["collection_id"])["report"]["rows"]
+    assert [row["key"] for row in rows if row.get("published")] == KEYS[:2]
+
+
+@pytest.mark.integration
 def test_partial_fill_and_validation(app):
     client, lib = TestClient(app), app.state.library
     result = find(client, {**MIKAN, "subgroup_id": "370"})
     assert all(i.get("web_role") == "episode" for i in result["items"])
     first = pick(next(i for i in result["items"] if i.get("target_key") == "S01E01"))
     submit(client, result, [first, first], 422)
+    submit(client, result, [first, {**first, "target_key": KEYS[1], "episode_offset": 1}], 422)
     submit(client, result, [first], 422, episode_offset=1)
+    submit(client, result, [{**first, "episode_offset": False}], 422)
+    submit(client, result, [{**first, "episode_offset": 1}], 422)
     submit(client, result, [first], 422, downloader="115")
     submit(client, result, [first], 422, subtitle_assumption="always")
     submit(client, result, [{**first, "origin_id": "forged"}], 422)

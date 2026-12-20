@@ -5240,6 +5240,11 @@ export interface components {
         };
         /** WebPick */
         WebPick: {
+            /**
+             * Episode Offset
+             * @description 手动匹配单集时可指定目标集号减发布集号，覆盖全局偏移。已核实的分段仍按分段换算。
+             */
+            episode_offset?: number | null;
             /** Origin Id */
             origin_id: string;
             /** Release Id */

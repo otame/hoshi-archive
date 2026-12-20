@@ -408,6 +408,10 @@ class WebPick(Shape):
     release_id: str
     origin_id: str
     target_key: str | None = Field(None, description="整包省略，单集填写目标集号")
+    episode_offset: int | None = Field(
+        None, ge=-999, le=999,
+        description="手动匹配单集时可指定目标集号减发布集号，覆盖全局偏移。已核实的分段仍按分段换算。",
+    )
 
 
 class WebDownload(JsonBody):

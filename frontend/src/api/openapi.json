@@ -9649,6 +9649,20 @@
       "WebPick": {
         "additionalProperties": true,
         "properties": {
+          "episode_offset": {
+            "anyOf": [
+              {
+                "maximum": 999.0,
+                "minimum": -999.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "手动匹配单集时可指定目标集号减发布集号，覆盖全局偏移。已核实的分段仍按分段换算。",
+            "title": "Episode Offset"
+          },
           "origin_id": {
             "title": "Origin Id",
             "type": "string"

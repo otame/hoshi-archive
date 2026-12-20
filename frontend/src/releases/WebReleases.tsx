@@ -1,16 +1,32 @@
 import { useState } from "react";
 import type { PackPart, ReleaseItem, SearchStart, WebDownload, WebPick } from "../api/types";
 import { Empty, Notice } from "../components/ui";
+import { EpisodeMatchSelect } from "../components/EpisodeMatchSelect";
 import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { bytes } from "../lib/format";
 import { Icon } from "../components/icons";
 import { SearchForm } from "./SearchForm";
 import { sourceNames, type SearchSource } from "./releaseLabels";
+import { manualOptions, matchEpisodes, validOffset, type WebTarget } from "./webEpisodes";
 import "./tracking-panel.css";
 
 export type Assumption = NonNullable<WebDownload["subtitle_assumption"]>;
-export type WebTarget = { key: string; episode: number; season: number };
+
+export function WebOffset({ label, value, change }: {
+  label: string;
+  value: string;
+  change: (value: string) => void;
+}) {
+  const valid = validOffset(value);
+  return (
+    <label>{label}
+      <input type="number" aria-label={label} min={-999} max={999} required value={value}
+        aria-invalid={!valid} onChange={e => change(e.target.value)} />
+      {!valid && <small role="alert">请输入 -999 到 999 的整数</small>}
+    </label>
+  );
+}
 
 export function partLabel(part: PackPart) {
   const range = `第 ${part.first}–${part.last} 集`;
@@ -164,7 +180,7 @@ export function SkippedReleases({ items }: { items: ReleaseItem[] }) {
 }
 
 export function WebMatches({ items, targets, occupied, disabled, assumption, change, choose, chosen,
-  clear, submit, offset, setOffset }: {
+  clear, submit, offset: offsetText, setOffset }: {
   items: ReleaseItem[];
   targets: WebTarget[];
   occupied: Set<string>;
@@ -175,15 +191,18 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
   chosen?: string;
   clear: () => void;
   submit: (picks: WebPick[]) => void;
-  offset: number;
-  setOffset: (v: number) => void;
+  offset: string;
+  setOffset: (v: string) => void;
 }) {
   const [group, setGroup] = useState("");
   const [resolution, setResolution] = useState("");
   const [include, setInclude] = useState("");
   const [exclude, setExclude] = useState("");
   const [overrides, setOverrides] = useState<Record<string, string>>({});
+  const [manual, setManual] = useState<Record<string, string>>({});
+  const [adjust, setAdjust] = useState("");
   const [omitted, setOmitted] = useState<Set<string>>(new Set());
+  const offset = Number(offsetText);
   const groups = [...new Set(items.flatMap(item => item.groups))];
   const available = items.filter(item =>
     (!group || item.groups.includes(group)) && (!resolution || item.resolution === resolution) &&
@@ -197,36 +216,27 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
       : { ...item, web_role: null, skip_reason: "集号偏移与分段不符" };
   });
   const packs = matches.filter(item => item.web_role === "pack");
-  const skipped = matches.filter(item => !item.web_role);
   const options = [...new Set(available.flatMap(item => item.pack_options?.map(p => p.first - 1) || []))];
-  const episodes = new Map<number, ReleaseItem[]>();
-  const numbers = new Set(targets.map(t => t.episode));
-  for (const item of available) {
-    if (item.web_role !== "episode" || item.raw_episode == null) continue;
-    const number = item.raw_episode + (item.fixed_offset ?? offset);
-    if (!numbers.has(number)) {
-      skipped.push({ ...item, skip_reason: "偏移后超出目标范围" });
-      continue;
-    }
-    const candidates = episodes.get(number) || [];
-    candidates.push(item);
-    episodes.set(number, candidates);
+  const { rows, picks, missing, skipped, singles, suggestion } =
+    matchEpisodes(matches, targets, occupied, offset, manual, overrides, omitted);
+
+  function changeOffset(value: string) {
+    clear();
+    setOverrides({});
+    setOffset(value);
   }
-  const picks: WebPick[] = [];
-  const missing: string[] = [];
-  const rows = targets.map(({ key, episode }) => {
-    const options = (episodes.get(episode) || []).sort((a, b) => (b.revision || 1) - (a.revision || 1));
-    const selected = options.find(o => o.id === overrides[key]) || options[0];
-    const installed = occupied.has(key);
-    const checked = !!selected && !installed && !omitted.has(key);
-    if (!installed && !selected) missing.push(key);
-    if (checked) picks.push({ target_key: key, release_id: selected.id, origin_id: selected.origins[0].id });
-    return { key, selected, installed, checked, options };
-  });
+
+  function toggle(key: string, checked: boolean) {
+    const next = new Set(omitted);
+    if (checked) next.delete(key); else next.add(key);
+    setOmitted(next);
+  }
 
   function reset() {
     clear();
     setOverrides({});
+    setManual({});
+    setAdjust("");
     setOmitted(new Set());
   }
 
@@ -247,15 +257,12 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
         </label>
         <label>标题包含<input value={include} placeholder="如 简体" onChange={e => { reset(); setInclude(e.target.value); }} /></label>
         <label>排除关键词<input value={exclude} placeholder="如 繁体" onChange={e => { reset(); setExclude(e.target.value); }} /></label>
-        <label>集号偏移<input type="number" min={-999} max={999} value={offset}
-          onChange={e => { reset(); setOffset(Number(e.target.value)); }} /></label>
       </div>
       {options.length > 0 && <div className="inline web-splits">
         <small>合集从 01 重新编号时，选择对应的起始集</small>
         {options.map(delta => <button key={delta} aria-pressed={offset === delta}
-          onClick={() => { reset(); setOffset(delta); }}>从第 {delta + 1} 集开始</button>)}
+          onClick={() => changeOffset(String(delta))}>从第 {delta + 1} 集开始</button>)}
       </div>}
-      {offset !== 0 && <small>发布集号 {offset > 0 ? "+" : "−"} {Math.abs(offset)} = 片库集号。标题已指明分段时自动换算，不重复叠加。</small>}
       <div className="sectionline release-tools">
         <h3>WEB 整季包 <span>{packs.length}</span></h3>
         <a className="link" href="#web-episodes" onClick={e => {
@@ -284,26 +291,50 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
             <button className="textbtn" onClick={() => setOmitted(new Set(targets.map(t => t.key)))}>清空</button>
           </div>
         </div>
+        <div className="web-offset">
+          <WebOffset label="集号偏移" value={offsetText} change={changeOffset} />
+          {suggestion && suggestion.delta !== offset && (
+            <button onClick={() => changeOffset(String(suggestion.delta))}>
+              套用第 {suggestion.start} 集 → {suggestion.key}（{suggestion.delta > 0 ? "+" : ""}{suggestion.delta}）
+            </button>
+          )}
+          {offsetText !== "0" && <button className="textbtn" onClick={() => changeOffset("0")}>归零</button>}
+          <small>发布集号 + 偏移 = 片库集号。已识别的分段和手动指定的单集不叠加偏移。</small>
+        </div>
         <Notice tone="warn">{missing.length ? "缺少 " + missing.join("、") : ""}</Notice>
-        <small>优先选择修订版。请核对片名和字幕组，已入库或已提交的集会跳过。字幕设置适用于本片单的 WEB 版。</small>
-        {rows.map(({ key, selected, installed, checked, options }) => (
+        <small>优先选择修订版，已入库或已提交的集会跳过。集号对不上时，点「手动匹配」从筛选后的单集里选择。请核对片名和字幕组，字幕设置适用于本片单的 WEB 版。</small>
+        {rows.map(({ key, episode, selected, installed, checked, options, pinned }) => (
           <div className="web-episode" key={key}>
             <label><input type="checkbox" checked={checked} disabled={disabled || installed || !selected}
-              onChange={e => {
-                const next = new Set(omitted);
-                if (e.target.checked) next.delete(key); else next.add(key);
-                setOmitted(next);
-              }} />{key}</label>
-            {installed ? <small>已入库或已提交</small> : !selected ? <small>暂无匹配</small> : (
+              onChange={e => toggle(key, e.target.checked)} />{key}</label>
+            {installed ? <small>已入库或已提交</small> : (
               <div className="release-main">
-                {options.length > 1 ? (
-                  <select aria-label={key + " 候选"} value={selected.id}
+                {adjust === key && (
+                  <EpisodeMatchSelect episode={key} label="单集发布" choices={manual}
+                    disabled={disabled} fallback="按集号自动匹配"
+                    items={manualOptions(singles, episode)}
+                    change={id => {
+                      clear();
+                      setManual({ ...manual, [key]: id });
+                      if (id) toggle(key, true);
+                    }} />
+                )}
+                {!selected ? <small>暂无匹配</small> : !pinned && adjust !== key && options.length > 1 ? (
+                  <select aria-label={key + " 候选"} value={selected.id} disabled={disabled}
                     onChange={e => setOverrides({ ...overrides, [key]: e.target.value })}>
                     {options.map(o => <option key={o.id} value={o.id}>{o.title}</option>)}
                   </select>
                 ) : <strong>{selected.title}</strong>}
-                {sourceInfo(selected)}
+                {pinned && <b className="web-range">已手动指定 · 第 {pinned.raw_episode} 集 → {key}</b>}
+                {selected && sourceInfo(selected)}
               </div>
+            )}
+            {!installed && singles.length > 0 && (
+              <button className="textbtn" disabled={disabled} aria-expanded={adjust === key}
+                aria-label={(adjust === key ? "收起 " : "手动匹配 ") + key}
+                onClick={() => setAdjust(adjust === key ? "" : key)}>
+                {adjust === key ? "收起" : "手动匹配"}
+              </button>
             )}
           </div>
         ))}
@@ -313,7 +344,7 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
             onClick={() => submit(picks)}>用 qB 下载所选 {picks.length} 集</button>
         </div>
       </section>
-      <SkippedReleases items={skipped} />
+      <SkippedReleases items={[...matches.filter(item => !item.web_role), ...skipped]} />
     </div>
   );
 }
