@@ -1995,7 +1995,7 @@ export interface components {
         CollectionCreate: {
             /**
              * Keys
-             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -3290,7 +3290,7 @@ export interface components {
             id: string;
             /**
              * Match Level
-             * @description BD 搜索的作品匹配程度，与整季覆盖检查相互独立
+             * @description BD 和 WEB 电影搜索的作品匹配程度，与整季覆盖检查相互独立
              */
             match_level?: ("exact" | "possible" | "uncertain" | "conflict") | null;
             /** Match Reason */
@@ -4366,7 +4366,7 @@ export interface components {
             feeds?: components["schemas"]["FeedSpec"][] | null;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -4449,7 +4449,7 @@ export interface components {
             feeds?: components["schemas"]["FeedSpec"][] | null;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**
@@ -4912,7 +4912,7 @@ export interface components {
             seed_ratio?: number;
             /**
              * Subtitle Assumption
-             * @description 手动导入 WEB 完结时指定
+             * @description 手动导入 WEB 电影或完结剧集时指定
              */
             subtitle_assumption?: ("hardsub_zh_hans" | "hardsub_zh_hant" | "detect") | null;
             /**
@@ -5224,7 +5224,7 @@ export interface components {
             episode_offset?: number;
             /**
              * Picks
-             * @description 一个整季包或多个单集
+             * @description 一部电影、一个整季包或多个单集
              */
             picks?: components["schemas"]["WebPick"][];
             /** Policy */
@@ -5319,7 +5319,7 @@ export interface components {
             episode_offset?: number;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
             keys?: string[] | null;
             /** Magnet */
@@ -5422,14 +5422,14 @@ export interface components {
         };
         /**
          * WorkSearchStart
-         * @description 下载前先搜片源：按作品选季（同 POST /api/collections），还没有片单。
+         * @description 在创建片单前搜索电影或所选季的片源，选择范围同 POST /api/collections。
          */
         WorkSearchStart: {
             /** Bangumi Id */
             bangumi_id?: string | null;
             /**
              * Keys
-             * @description 要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
             keys?: string[] | null;
             /**

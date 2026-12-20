@@ -73,7 +73,9 @@ def test_movie_draft_rejects_tv_episode_and_finds_movie_without_tracking(tmp_pat
         client.post("/api/work-searches", json={**body, "keys": ["S01E01"]}).status_code
         == 422
     )
-    assert client.post("/api/work-searches", json={**body, "keys": ["movie"]}).json()[
-        "items"
-    ]
+    result = client.post("/api/work-searches", json={**body, "keys": ["movie"]}).json()
+    # 默认的 BD 搜索也可直接选中同一轮搜到的公开 WEB 电影。
+    assert result["target"] == "bd" and result["items"][0]["type"] == "bdrip"
+    web = next(item for item in result["items"] if item["type"] == "web")
+    assert web["web_role"] == "pack"
     assert not client.get("/api/collections").json()["items"]

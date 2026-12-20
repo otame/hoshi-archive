@@ -31,16 +31,17 @@ export function WebSubtitles({ value, change }: { value: Assumption; change: (v:
 type Bangumi = { mikan_bangumi_id: string; title: string };
 type Subgroup = { subgroup_id: string; name: string; updated_at: string };
 
-export function WebSearch({ title, disabled, reset, find }: {
+export function WebSearch({ movie, title, disabled, reset, find }: {
+  movie: boolean;
   title: string;
   disabled: boolean;
   reset: () => void;
   find: (options: SearchStart) => void;
 }) {
-  const [mikan, setMikan] = useState(true);
+  const [mikan, setMikan] = useState(!movie);
   const [name, setName] = useState(title);
   const [query, setQuery] = useState("");
-  const [nyaa, setNyaa] = useState(false);
+  const [nyaa, setNyaa] = useState(movie);
   const [hits, setHits] = useState<Bangumi[]>([]);
   const [groups, setGroups] = useState<Subgroup[]>([]);
   const [bid, setBid] = useState("");
@@ -54,7 +55,7 @@ export function WebSearch({ title, disabled, reset, find }: {
     setGroups([]);
     setSid("");
     const data = await api<{ items: Subgroup[] }>("/tracking/mikan/" + encodeURIComponent(id) + "/subgroups");
-    if (!data.items.length) throw new Error("这部番剧还没有字幕组发布。");
+    if (!data.items.length) throw new Error("这部作品还没有字幕组发布。");
     setGroups(data.items);
   }
 
@@ -65,7 +66,7 @@ export function WebSearch({ title, disabled, reset, find }: {
     setGroups([]);
     setSid("");
     const data = await api<{ items: Bangumi[] }>("/tracking/mikan/search?q=" + encodeURIComponent(name.trim()));
-    if (!data.items.length) throw new Error("蜜柑没有找到这部番剧，换个片名试试。");
+    if (!data.items.length) throw new Error("蜜柑没有找到这部作品，换个片名试试。");
     setHits(data.items);
     if (data.items.length === 1) await loadGroups(data.items[0].mikan_bangumi_id);
   }
@@ -86,7 +87,7 @@ export function WebSearch({ title, disabled, reset, find }: {
             e.preventDefault();
             if (!busy && name.trim()) action.run(lookup);
           }}>
-            <input aria-label="搜索蜜柑番剧" placeholder="输入番剧名称" value={name}
+            <input aria-label={movie ? "搜索蜜柑电影" : "搜索蜜柑番剧"} placeholder={movie ? "输入电影名称" : "输入番剧名称"} value={name}
               disabled={busy} maxLength={200} onChange={e => {
                 setName(e.target.value); setHits([]); setGroups([]); reset();
               }} />
@@ -133,7 +134,7 @@ export function WebSearch({ title, disabled, reset, find }: {
             <label><input type="checkbox" checked={nyaa} disabled={busy}
               onChange={e => { setNyaa(e.target.checked); reset(); }} />同时搜 Nyaa</label>
           </div>
-          <input aria-label="自定义搜索词" placeholder="留空时自动使用片名、季号和合集" maxLength={200}
+          <input aria-label="自定义搜索词" placeholder={movie ? "留空时自动使用片名和别名" : "留空时自动使用片名、季号和合集"} maxLength={200}
             value={query} disabled={busy} onChange={e => { setQuery(e.target.value); reset(); }} />
           <button className="primary" disabled={busy}><Icon name="search" size={16} />搜索片源</button>
         </form>
@@ -152,6 +153,16 @@ function sourceInfo(item: ReleaseItem) {
         item.seeders != null && `做种 ${item.seeders}`].filter(Boolean).join(" · ")}
       {url && <> · <a className="link" href={url} target="_blank" rel="noreferrer">来源帖 ↗</a></>}
     </small>
+  );
+}
+
+export function SkippedReleases({ items }: { items: ReleaseItem[] }) {
+  if (!items.length) return null;
+  return (
+    <details>
+      <summary>未匹配的发布 · {items.length}</summary>
+      {items.map(item => <p key={item.id}>{item.title} · {item.skip_reason}</p>)}
+    </details>
   );
 }
 
@@ -305,10 +316,7 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
             onClick={() => submit(picks)}>用 qB 下载所选 {picks.length} 集</button>
         </div>
       </section>
-      {!!skipped.length && <details>
-        <summary>未匹配的发布 · {skipped.length}</summary>
-        {skipped.map(item => <p key={item.id}>{item.title} · {item.skip_reason}</p>)}
-      </details>}
+      <SkippedReleases items={skipped} />
     </div>
   );
 }

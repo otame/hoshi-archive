@@ -77,7 +77,7 @@ class _Selection(JsonBody):
     )
     keys: SkipValidation[list[str] | None] = Field(
         None,
-        description="要收的集，例如 S01E01。BD 可选多个整季，追番选单季，也支持海报条目已核实的播出季",
+        description="电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季",
     )
     targets: SkipValidation[list[str] | None] = Field(None, description="keys 的旧名")
     subject_id: SkipValidation[int | str | None] = Field(
@@ -391,7 +391,7 @@ class SearchMore(JsonBody):
 
 
 class WorkSearchStart(SearchStart, _Selection):
-    """下载前先搜片源：按作品选季（同 POST /api/collections），还没有片单。"""
+    """在创建片单前搜索电影或所选季的片源，选择范围同 POST /api/collections。"""
 
 
 class WorkSearchDownload(JsonBody):
@@ -411,7 +411,7 @@ class WebPick(Shape):
 
 
 class WebDownload(JsonBody):
-    picks: SkipValidation[list[WebPick]] = Field(default_factory=list, description="一个整季包或多个单集")
+    picks: SkipValidation[list[WebPick]] = Field(default_factory=list, description="一部电影、一个整季包或多个单集")
     episode_offset: SkipValidation[int] = 0
     downloader: SkipValidation[Literal["qb", "115"]] = "qb"
     subtitle_assumption: SkipValidation[WebSubtitles] = "hardsub_zh_hans"
@@ -428,7 +428,7 @@ class TransferSubmit(JsonBody):
     downloader: SkipValidation[Literal["qb", "115"]] = "qb"
     public_confirmed: SkipValidation[bool] = False
     role: SkipValidation[Literal["pack", "episode"]] = "pack"
-    subtitle_assumption: SkipValidation[WebSubtitles | None] = Field(None, description="手动导入 WEB 完结时指定")
+    subtitle_assumption: SkipValidation[WebSubtitles | None] = Field(None, description="手动导入 WEB 电影或完结剧集时指定")
     release_id: SkipValidation[str | None] = None
     origin_id: SkipValidation[str | None] = None
     magnet: SkipValidation[str | None] = None

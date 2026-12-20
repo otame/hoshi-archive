@@ -1,4 +1,4 @@
-"""BD 和字幕包手动搜索的相关性判断。只决定展示顺序，不作为自动下载依据。"""
+"""发行包和字幕包手动搜索的相关性判断。只决定展示顺序，不作为自动下载依据。"""
 
 import re
 
@@ -22,6 +22,7 @@ __all__ = ["ORDER", "Matcher", "has_part", "parts_in", "series_name"]
 
 ORDER = {"exact": 0, "possible": 1, "uncertain": 2, "conflict": 3}
 
+_WEB_TAG = re.compile(r"(?<![a-z0-9])web[- .]?(?:dl|rip)(?![a-z0-9])", re.I)
 _SPECIAL = re.compile(
     r"(?<![a-z])(?:ova|oad|recap|gaiden)(?![a-z])|[总總総]集[篇編编]|外[传傳]", re.I
 )
@@ -62,7 +63,9 @@ class Matcher:
 
     def _match_title(self, title, item):
         text = _text(title)
-        exact = names_work(text, self.work, patterns=self.patterns)
+        # 电影常直接写作「片名.年份.WEB-DL.1080p」，没有方括号分隔片名和片源。
+        name = _WEB_TAG.sub(" ", text) if self.movie else text
+        exact = names_work(name, self.work, patterns=self.patterns)
         if self.movie:
             level, reason = self._movie(text, exact)
         else:

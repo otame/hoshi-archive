@@ -1,10 +1,13 @@
-"""一次性获取已完结的 WEB 季，复用整季片单、下载器和媒体检查。"""
+"""一次性获取 WEB 电影或已完结的剧集，复用收藏片单、下载器和媒体检查。"""
 
 import re
 from pathlib import Path
 
+from ..bd_structure import bonus_material, seasons_in
 from ..media.ledger import classify_release_source
 from ..release_seasons import named_part, part_offset
+from ..release_titles import CHAPTER, film_marked, other_chapter, plain_text
+from ..settings import library_root_for
 from . import season_pack
 from .sources import classify, digest, merge_items
 from .store import db, dumps, load
@@ -17,17 +20,17 @@ def invalid(message):
 
 def require_archive(collection, config):
     if collection.get("kind", "archive") != "archive":
-        invalid("这季已有追更片单，不能将 WEB 完结下载添加到追更片单")
+        invalid("不能将 WEB 收藏下载添加到追更片单")
+    kind = collection["work"]["kind"]
+    root = collection.get("library_root")
+    if root and Path(root).resolve() != Path(library_root_for(config, kind)).resolve():
+        invalid("片单目录与当前媒体库不符，请从作品页重新选择")
+    if kind == "movie":
+        if [t["key"] for t in collection["targets"]] != ["movie"]:
+            invalid("WEB 电影只支持一部正片")
+        return
     seasons = {t.get("season") for t in collection["targets"]}
-    if (
-        collection["work"]["kind"] != "tv"
-        or len(seasons) != 1
-        or not next(iter(seasons))
-        or (
-            collection.get("library_root")
-            and Path(collection["library_root"]).resolve() != Path(config["tv_root"]).resolve()
-        )
-    ):
+    if kind != "tv" or len(seasons) != 1 or not next(iter(seasons)):
         invalid("WEB 完结仅支持剧集库中的单季收藏，请从作品页选择一季")
 
 
@@ -55,13 +58,38 @@ def _is_bd(title):
     )
 
 
+def _movie_conflict(title, work):
+    """WEB 单集常只写 [01]。有电影标记时可作章号，明确的 TV 季集号始终排除。"""
+    text = plain_text(title)
+    rest = CHAPTER.sub(" ", text)
+    if seasons_in(rest) or season_pack.has_episodes(rest, allow_chapter_numbers=film_marked(text)):
+        return "标注了剧集季号或集数"
+    if other_chapter(work, text):
+        return "电影章节不符"
+    if bonus_material(title, None, work):
+        return "预告或特典"
+    return None
+
+
 def analyze(item, collection, offset=0):
-    """搜索时给出原始集号，提交时按相同规则重新核对偏移和目标。"""
+    """搜索预览和提交下载按同一规则核对电影或剧集。"""
     from ..tracking.rules import evaluate_item, is_batch_title
 
     title = item["title"]
-    if item.get("type") in ("bdrip", "remux", "disc") or _is_bd(title):
+    movie = collection["work"]["kind"] == "movie"
+    # 同一种子合并后，WEB 标记可能只在另一站的标题里，明确冲突也不能被合并掉。
+    titles = [title, *item.get("_titles", [])] if movie else [title]
+    if item.get("type") in ("bdrip", "remux", "disc") or any(_is_bd(t) for t in titles):
         return {"skip_reason": "蓝光或原盘"}
+    if movie:
+        for name in titles:
+            if reason := _movie_conflict(name, collection["work"]):
+                return {"skip_reason": reason}
+        if item.get("type") != "web" and not any(
+            classify(t) == "web" or classify_release_source(t) == "web" for t in titles
+        ):
+            return {"skip_reason": "未识别到 WEB 片源标记"}
+        return {"web_role": "pack", "type": "web"}
     season = collection["targets"][0]["season"]
     parts = collection.get("parts") or []
     pointed, named = named_part(title, parts, season)
@@ -140,6 +168,8 @@ def _options(body):
 
 
 def _episode(collection, key, offset, downloader):
+    if collection["work"]["kind"] == "movie":
+        invalid("WEB 电影不支持单集下载")
     if not isinstance(key, str) or not any(t["key"] == key for t in collection["targets"]):
         invalid("请指定所选季内的目标集")
     if downloader != "qb":
@@ -151,7 +181,7 @@ def _choices(root, config, sid, owner, body):
     """只接受这次搜索的公开来源，忽略浏览器提供的标题、链接和版本号。"""
     picks = body.get("picks")
     if not isinstance(picks, list) or not 1 <= len(picks) <= len(owner["targets"]):
-        invalid("请选择一个整季包或要下载的单集")
+        invalid("请选择一个发行包或要下载的单集")
     with db(root, config["mode"]) as conn:
         rows = conn.execute(
             "SELECT items FROM results WHERE search_id=? ORDER BY source", (sid,)
@@ -186,7 +216,7 @@ def _choices(root, config, sid, owner, body):
         key = pick.get("target_key")
         if key is None:
             if len(picks) != 1 or match.get("web_role") != "pack":
-                invalid("请选择一个覆盖所选季的 WEB 整季包")
+                invalid(match.get("skip_reason") or "请选择一个匹配的 WEB 发行包")
             payload["episode_offset"] = offset
         else:
             payload.update(_episode(owner, key, match.get("fixed_offset", offset), downloader))
@@ -203,7 +233,10 @@ def _submit(library, context, body, choices):
 
     root, config = library.folder, library.config()
     require_archive(context, config)
-    assumption, _, _ = _options(body)
+    assumption, offset, _ = _options(body)
+    movie = context["work"]["kind"] == "movie"
+    if movie and offset:
+        invalid("WEB 电影不支持集号偏移")
     draft = not context.get("id") or context["id"].startswith("draft-")
     if draft:
         selected = work_search.with_policy(
@@ -215,7 +248,16 @@ def _submit(library, context, body, choices):
     for payload, resolved in choices:
         data = service.prepare(root, config, context, payload, resolved=resolved)
         torrent, _, _, title, _ = data
-        if payload["role"] == "pack":
+        if movie:
+            # 手动导入没有搜索标题。也要核对片源站返回的实际种子名称。
+            if reason := _movie_conflict(torrent.name, context["work"]):
+                invalid(reason)
+            if torrent.raw and not any(
+                not _is_bd(path) and not _movie_conflict(path, context["work"])
+                for path in torrent.video_paths
+            ):
+                invalid("种子文件清单中没有可用的 WEB 电影正片")
+        elif payload["role"] == "pack":
             context = season_pack.web_scope(context, title, payload["episode_offset"])
             if part := context.get("pack_part"):
                 payload["episode_offset"] = part["first"] - 1
@@ -309,7 +351,7 @@ def import_manual(library, context, body):
             invalid("单集下载请指定一个目标集")
         payload.update(_episode(context, keys[0], offset, downloader))
     elif body.get("role", "pack") != "pack":
-        invalid("请选择整季包或单集")
+        invalid("请选择发行包或单集")
     payload["idempotency_key"] = "web-import:" + digest(dumps(payload))
     result = _submit(library, context, body, [(payload, None)])
     return {"collection_id": result["collection_id"], "transfer": result["transfers"][0]}

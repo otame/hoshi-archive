@@ -1,8 +1,8 @@
-"""BD 作品匹配。所有发行标题和发布数据均为离线样例。"""
+"""发行包作品匹配。所有发行标题和发布数据均为离线样例。"""
 
 import pytest
 
-from backend.transfers import demo, search, sources
+from backend.transfers import demo, search, sources, web
 from backend.transfers.release_match import Matcher
 from backend.upgrade import rules
 
@@ -42,6 +42,11 @@ def test_precise_movie_names_are_not_eaten_by_the_series_or_the_colon():
         assert search.source_terms(source, MOVIE, "  Nijigasaki  ") == ["Nijigasaki"]
     # 同一条系列名既是别名也是英文名，罗马字里的章节仍有单独的搜索机会。
     assert "Dai 2 Shou" in search.source_terms("nyaa", {**MOVIE, "english_title": SERIES})[0]
+    web_nyaa = search.source_terms("nyaa", MOVIE, target="web")
+    web_dmhy = search.source_terms("dmhy", MOVIE, target="web")
+    assert web_nyaa[:2] == nyaa[:2] and SERIES + " WEB" in web_nyaa
+    assert web_dmhy[:2] == dmhy[:2] and SERIES + " WEB" in web_dmhy
+    assert not any("BDRip" in q or "合集" in q for q in web_nyaa + web_dmhy)
 
 
 def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
@@ -79,6 +84,8 @@ def test_dates_and_split_films_are_evidence_not_download_permissions():
     matcher = Matcher({**SCOPE, "work": film})
     assert matcher.match({"title": "星轨档案 前編"})[0] == "conflict"
     assert matcher.match({"title": "Orbit Archive Kouhen"})[0] == "exact"
+    assert "web_role" not in web.analyze({"title": "星轨档案 前編 [WEB-DL]"}, matcher.collection)
+    assert web.analyze({"title": "Orbit Archive Kouhen [WEB]"}, matcher.collection)["web_role"] == "pack"
     assert Matcher(SCOPE).match({"title": MOVIE["title"] + " [2006]"})[0] == "uncertain"
     assert Matcher(SCOPE).match({
         "title": MOVIE["title"], "published": "2024-10-12T00:00:00Z"

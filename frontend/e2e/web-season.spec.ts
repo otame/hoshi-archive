@@ -110,7 +110,31 @@ test("公开 WEB 包可选 115，切回多季合集后只搜 BD", async ({ page 
   await expect(page.getByRole("button", { name: "WEB 完结" })).toHaveCount(0);
   await expect(page.getByRole("group", { name: "片源站点" })).toBeVisible();
   await expect(page.getByRole("region", { name: "散装单集" })).toHaveCount(0);
+});
+
+test("剧场版默认 BD，可切到 WEB 下载电影正片并按所选字幕入库", async ({ page, request }) => {
   await page.goto("/#/work/tmdb/movie/900002");
   await expect(page.getByRole("group", { name: "片源站点" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "下载目标" })).toHaveCount(0);
+  const target = page.getByRole("group", { name: "下载目标" });
+  await expect(target.getByRole("button", { name: "BD 收藏" })).toHaveAttribute("aria-pressed", "true");
+  await target.getByRole("button", { name: "WEB 电影" }).click();
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  await page.getByRole("button", { name: "选择发行包" }).click();
+  await expect(page.getByRole("region", { name: "散装单集" })).toHaveCount(0);
+  await expect(page.getByLabel("集号偏移")).toHaveCount(0);
+  const dock = page.getByRole("region", { name: "确认发行包" });
+  await dock.getByLabel("WEB 字幕").selectOption("hardsub_zh_hant");
+  await dock.getByRole("button", { name: "确认下载" }).click();
+  await expect(page).toHaveURL(/collections\//);
+  const cid = page.url().split("/").pop();
+  await expect.poll(async () => {
+    const c = await (await request.get("/api/collections/" + cid)).json();
+    return [c.source_tier, c.progress.published, c.report?.rows?.[0].key, c.report?.rows?.[0].subtitle_assumed];
+  }, { timeout: 60000 }).toEqual(["web", 1, "movie", "hardsub_zh_hant"]);
+  await page.getByRole("button", { name: "片源与下载" }).click();
+  await target.getByRole("button", { name: "WEB 电影" }).click();
+  await page.getByText("手动导入磁力或种子", { exact: true }).click();
+  await expect(page.getByLabel("WEB 字幕")).toHaveValue("hardsub_zh_hant");
+  await expect(page.getByLabel("导入范围")).toHaveCount(0);
+  await expect(page.getByLabel("合集偏移")).toHaveCount(0);
 });

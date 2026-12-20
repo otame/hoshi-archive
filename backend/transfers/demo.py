@@ -152,19 +152,23 @@ def web_search(collection, source, query, page):
         group = "喵萌奶茶屋"
     targets = collection["targets"]
     season = targets[0]["season"]
-    numbers = sorted(t["episode"] for t in targets)
     rows = []
 
     def add(name, label, recipe, size):
-        release = f"[{name}] {title} S{season:02d} [{label}] [1080p][简体内嵌]"
+        prefix = f" S{season:02d}" if season is not None else ""
+        release = f"[{name}] {title}{prefix} [{label}] [1080p][简体内嵌]"
         ident = hashlib.sha1(release.encode()).hexdigest()
         detail = {"mikan": "/Home/Episode/", "dmhy": "/topics/view/", "nyaa": "/view/"}[source]
         item = make_item(
             source, release, detail + ident, "magnet:?xt=urn:btih:" + ident + "&dn=" + quote(release),
             size=size, seeds=12, published=release_date(collection),
         )
-        rows.append({**item, "_recipe": recipe, "_season": season})
+        rows.append({**item, "_recipe": recipe, "_season": season or 1})
 
+    if collection["work"]["kind"] == "movie":
+        add(group, "WEB-DL", "web_archive", 2 * 1024**3)
+        return rows, False
+    numbers = sorted(t["episode"] for t in targets)
     if group != "LoliHouse" and len(numbers) > 1:
         add(group, _span(numbers) + " 合集", "web_archive", len(numbers) * 480 * 1024**2)
     for ep in range(1, len(numbers) + 1):
@@ -247,12 +251,13 @@ def materialize(data_dir, row, collection):
     seasons = [int(s) for s in (season_text or "1").split(",")]
     season = seasons[0]
     if collection["work"]["kind"] == "movie":
+        source = "WEB-DL" if kind in ("web_archive", "web") else "BD"
         entries = [
             (
                 None,
                 "[Orbit] "
                 + re.sub(r"[^\w .-]", "_", collection["work"]["title"])
-                + " [BD 1080p]",
+                + f" [{source} 1080p]",
             )
         ]
     else:

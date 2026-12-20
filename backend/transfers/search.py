@@ -188,7 +188,10 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
     )
     # 日文原名：不少字幕组发到 Nyaa 的标题里带着它，只搜原名往往正好是那几个包。
     native = original if isinstance(original, str) and not latin_title(original) else None
-    movie = target == "bd" and work.get("kind") == "movie"
+    movie = work.get("kind") == "movie"
+    suffix = " BDRip"
+    if target == "web":
+        suffix = " WEB" if movie else (" WebRip" if source == "nyaa" else " 合集")
     if source == "nyaa":
         if not titles:
             return unique_terms([native and nyaa_plain(native)])
@@ -201,7 +204,6 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
             f"{base} (S{n}|S{n:02d})" if n < 10 else f"{base} S{n}" for n in later
         ]
         cores = title_cores(titles, partial=True)
-        suffix = " WebRip" if target == "web" else " BDRip"
         # _fetch 按顺序查询，逐次保存结果。完整片名和原名先出，后续宽搜即使有命中也照跑。
         if movie:
             numbered = [t for t in titles if release_match.has_part(t)]
@@ -219,7 +221,6 @@ def source_terms(source, work, query="", season=None, later=(), *, target="bd"):
         title = work["title"]
         focused = [f"{title} S{season:02d}"] if season is not None else []
         focused += [f"{title} 第{_CJK_ORDINALS[n]}季" for n in later if n <= 10]
-        suffix = " 合集" if target == "web" else " BDRip"
         # 字幕组的中文译名常常各不相同（「北海道辣妹贼拉可爱」「北海道辣妹金古锥」），
         # 标题里一般还跟着罗马字名，所以把罗马字的核心词也并进去。
         cores = title_cores(titles, partial=False)
@@ -290,7 +291,7 @@ def _fetch(
                     ).fetchone()["queries"]
                 )
                 saved[source] = queries
-                if target == "bd":
+                if target == "bd" or work.get("kind") == "movie":
                     # 老片单缺少英文名，轮询和翻页时也用搜索所依据的别名来核对标题。
                     saved["_names"] = {
                         key: current[key]
@@ -377,7 +378,7 @@ def _fetch(
 def start(root, config, collection, body):
     target = body.get("target", "bd")
     if target not in ("bd", "web"):
-        raise TransferError("INVALID_INPUT", "请选择 BD 收藏或 WEB 完结", 422)
+        raise TransferError("INVALID_INPUT", "请选择 BD 或 WEB 片源", 422)
     if target == "web":
         web.require_archive(collection, config)
     enabled = body.get("sources", ["dmhy"] if target == "web" else list(SOURCES))
@@ -461,9 +462,18 @@ def get(root, config, ident, collection=None):
     found = merge_items([x for r in rows for x in load(r["items"])])
     priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "web": 4}
     targets = (collection or {}).get("targets", [])
+    work = (collection or {}).get("work") or {}
+    movie = work.get("kind") == "movie"
     if is_web and collection:
         for item in found:
             item.update(web.preview(item, collection))
+    elif movie:
+        # BD 搜索也能命中公开 WEB 电影，可直接选字幕下载。
+        for item in found:
+            if item["type"] in ("web", "unknown") and item["sources"] != ["u2"]:
+                match = web.analyze(item, collection)
+                if match.get("web_role"):
+                    item.update(match)
     elif (collection or {}).get("policy", {}).get("season_pack"):
         for item in found:
             item["pack_status"] = season_pack.status(item["title"], collection)
@@ -505,9 +515,8 @@ def get(root, config, ident, collection=None):
 
     group = preferred_name(config.get("release_group", ""))
     matcher = None
-    if not is_web and collection and collection.get("work") and found:
+    if (not is_web or movie) and work and found:
         names = plans.get("_names", {}) if isinstance(plans, dict) else {}
-        work = collection["work"]
         if names:
             work = {**work, **names, "aliases": [*work.get("aliases", []), *names.get("aliases", [])]}
         matcher = release_match.Matcher({**collection, "work": work})
