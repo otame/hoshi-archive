@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 from backend.lan_certificate import provision
@@ -59,8 +59,8 @@ def test_verified_https_and_http_share_one_lifespan_and_port(tmp_path):
         deadline = time.monotonic() + 25
         https = f"https://{ip}:{port}"
         with (
-            httpx.Client(base_url=https, trust_env=False, verify=ctx) as browser,
-            httpx.Client(base_url=f"http://{ip}:{port}", trust_env=False) as plain,
+            httpx2.Client(base_url=https, trust_env=False, verify=ctx) as browser,
+            httpx2.Client(base_url=f"http://{ip}:{port}", trust_env=False) as plain,
         ):
             while True:
                 if process.poll() is not None:
@@ -68,7 +68,7 @@ def test_verified_https_and_http_share_one_lifespan_and_port(tmp_path):
                 try:
                     if browser.get("/healthz").status_code == 200:
                         break
-                except httpx.ConnectError:
+                except httpx2.ConnectError:
                     pass
                 assert time.monotonic() < deadline
                 time.sleep(0.1)

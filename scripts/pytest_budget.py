@@ -13,12 +13,20 @@ from pathlib import Path
 INITIAL_BUDGET = 1200
 
 
-def measure(root):
+def measure(root, *, isolated=False):
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    python = sys.executable
+    if isolated:
+        # 新版本可能已经移除了基线测试要导入的包。只在解压目录内同步依赖。
+        venv = root / ".venv"
+        env["UV_PROJECT_ENVIRONMENT"] = env["VIRTUAL_ENV"] = str(venv)
+        subprocess.run(["uv", "sync", "--locked", "--quiet"], cwd=root, env=env, check=True)
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     started = time.monotonic()
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+        [python, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
         cwd=root, stdout=subprocess.PIPE, text=True, encoding="utf-8",
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        env=env,
     )
     count = re.search(r"^(\d+) tests? collected\b", result.stdout, re.MULTILINE)
     if result.returncode or not count:
@@ -50,7 +58,9 @@ def main():
         )
         with zipfile.ZipFile(archive) as src:
             src.extractall(folder)
-        before, old_lines, old_time = measure(Path(folder))
+        baseline = Path(folder)
+        changed = (baseline / "uv.lock").read_bytes() != (root / "uv.lock").read_bytes()
+        before, old_lines, old_time = measure(baseline, isolated=changed)
     after, lines, elapsed = measure(root)
     growth = after - before
     report = (
