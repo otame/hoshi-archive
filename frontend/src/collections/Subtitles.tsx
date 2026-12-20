@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Notice, Pill } from "../components/ui";
+import { EpisodeMatchSelect } from "../components/EpisodeMatchSelect";
 import { api, apiForm, ApiError, Data, fileForm } from "../api/client";
 import { useAction } from "../api/load";
 import { Icon } from "../components/icons";
@@ -286,40 +287,16 @@ function Review({
               <div className="pack-match">
                 {adjust === row.key && !readonly ? (
                   <>
-                    <select
-                      autoFocus
-                      aria-label={row.key + " 的字幕文件"}
-                      value={choices[row.key] || ""}
-                      onChange={(e) =>
-                        setChoices({ ...choices, [row.key]: e.target.value })
-                      }
-                    >
-                      <option value="">
-                        {row.keep ? "保留已有选择" : "暂不指定"}
-                      </option>
-                      {draft.items.map((i: Data) => (
-                        <option
-                          key={i.id}
-                          value={i.id}
-                          disabled={
-                            !!i.unavailable ||
-                            !withinDuration(i, row) ||
-                            Object.entries(choices).some(
-                              ([k, v]) => k !== row.key && v === i.id,
-                            )
-                          }
-                        >
-                          {i.label}
-                          {i.unavailable
-                            ? " · " + i.unavailable
-                            : !withinDuration(i, row)
-                              ? " · 时间轴超长"
-                              : i.review_reason
-                                ? " · " + i.review_reason
-                                : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <EpisodeMatchSelect
+                      episode={row.key} label="字幕文件" choices={choices} disabled={busy}
+                      fallback={row.keep ? "保留已有选择" : "暂不指定"}
+                      change={id => setChoices({ ...choices, [row.key]: id })}
+                      items={draft.items.map((i: Data) => {
+                        const reason = i.unavailable || (!withinDuration(i, row) && "时间轴超长");
+                        const note = reason || i.review_reason;
+                        return { id: i.id, label: i.label + (note ? " · " + note : ""), disabled: !!reason };
+                      })}
+                    />
                     {chosen?.preview?.length > 0 && (
                       <details>
                         <summary>预览字幕文本</summary>

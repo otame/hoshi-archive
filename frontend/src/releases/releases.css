@@ -22,7 +22,7 @@
   color: var(--sel-ink);
 }
 .web-range {
-  color: var(--sel-ink);
+  color: var(--accent);
   font-size: 14px;
 }
 .transfer-head input[type="checkbox"] {
@@ -92,9 +92,27 @@
 #web-episodes {
   scroll-margin-top: 90px;
 }
+.web-offset,
+.web-offset label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.web-offset {
+  margin: 12px 0;
+  gap: 10px 16px;
+  font-size: 14px;
+}
+.web-offset input {
+  width: 6rem;
+}
+.web-offset [role="alert"] {
+  color: var(--warn);
+}
 .web-episode {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: 110px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   padding-block: 12px;
@@ -106,13 +124,25 @@
 .web-episode strong {
   font-size: 14px;
 }
+.web-episode > button {
+  font-size: 13px;
+  min-height: 34px;
+}
 .web-submit {
   justify-content: flex-end;
   gap: 14px;
   margin-bottom: 12px;
 }
 @media (max-width: 600px) {
-  .web-episode,
+  .web-episode {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .web-episode > button {
+    grid-area: 1 / 2;
+  }
+  .web-episode > .release-main {
+    grid-column: 1 / -1;
+  }
   .web-matches .release {
     grid-template-columns: minmax(0, 1fr);
   }

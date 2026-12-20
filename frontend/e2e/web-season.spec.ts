@@ -88,6 +88,70 @@ test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({
   expect(c.report.transfers).toHaveLength(12);
 });
 
+test("WEB 连续编号可整季负偏移，也能把个别发布手动指定给缺集", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/work-searches", async route => {
+    const response = await route.fetch();
+    const result = await response.json();
+    const source = result.items.find((item: { web_role: string }) => item.web_role === "episode");
+    result.occupied_keys = ["S01E12"];
+    result.items = Array.from({ length: 12 }, (_, i) => ({
+      ...source, id: "ep" + (50 + i), title: "【示例组】【星轨档案】【" + (50 + i) + "】【GB_MP4】【1920X1080】",
+      web_role: "episode", raw_episode: 50 + i, target_key: null,
+    })).reverse();
+    result.items.push({ ...source, id: "bd", web_role: null, skip_reason: "蓝光或原盘" });
+    result.items.push({ ...source, id: "alt50", title: "【示例组】【星轨档案】【50】【BIG5_MP4】", raw_episode: 50 });
+    await route.fulfill({ response, json: result });
+  });
+  await page.route("**/api/searches/*/web-download", route =>
+    route.fulfill({ status: 422, json: { detail: "演示拦截下载" } }));
+  await page.goto("/#/work/tmdb/tv/900001");
+  await page.getByRole("button", { name: "WEB 完结" }).click();
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  const singles = page.getByRole("region", { name: "散装单集" });
+  const offset = singles.getByLabel("集号偏移", { exact: true });
+  const first = singles.getByRole("checkbox", { name: "S01E01" });
+  await expect(first).toBeDisabled();
+  const adjustFirst = singles.getByRole("button", { name: "手动匹配 S01E01" });
+  await adjustFirst.click();
+  const manual = singles.getByLabel("S01E01 的单集发布");
+  await expect(manual.locator('option[value="bd"]')).toHaveCount(0);
+  await manual.selectOption("ep50");
+  await expect(singles.getByRole("button", { name: "用 qB 下载所选 1 集" })).toBeEnabled();
+  await manual.selectOption("");
+  await expect(first).toBeDisabled();
+  await singles.getByRole("button", { name: "收起 S01E01" }).click();
+  await singles.getByRole("button", { name: /第 50 集 → S01E01/ }).click();
+  await expect(offset).toHaveValue("-49");
+  await expect(singles.getByRole("button", { name: "用 qB 下载所选 11 集" })).toBeEnabled();
+  await offset.fill("-1000");
+  await expect(offset).toHaveAttribute("aria-invalid", "true");
+  await expect(singles.getByRole("button", { name: /用 qB 下载/ })).toBeDisabled();
+  await offset.clear();
+  await offset.pressSequentially("-49");
+  await expect(first).toBeChecked();
+  await expect(singles.getByRole("button", { name: "手动匹配 S01E12" })).toHaveCount(0);
+  await singles.getByRole("button", { name: "清空" }).click();
+  await adjustFirst.click();
+  await manual.selectOption("ep52");
+  await expect(first).toBeChecked();
+  await expect(singles.getByRole("checkbox", { name: "S01E03" })).toBeDisabled();
+  await singles.getByRole("button", { name: "手动匹配 S01E02" }).click();
+  await expect(singles.getByLabel("S01E02 的单集发布").locator('option[value="ep52"]')).toBeDisabled();
+  await singles.getByRole("checkbox", { name: "S01E02" }).check();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  const sent = page.waitForRequest("**/api/searches/*/web-download");
+  await singles.getByRole("button", { name: "用 qB 下载所选 2 集" }).click();
+  const data = (await sent).postDataJSON();
+  expect(data).toMatchObject({ episode_offset: -49, downloader: "qb", picks: [
+    { target_key: "S01E01", release_id: "ep52", episode_offset: -51 },
+    { target_key: "S01E02", release_id: "ep51" },
+  ] });
+  expect(data.picks[1].episode_offset).toBeUndefined();
+  await singles.getByRole("button", { name: "自动选齐" }).click();
+  await expect(singles.getByRole("checkbox", { name: "S01E03" })).toBeChecked();
+});
+
 test("BD 筛选没有命中时可以直接查看本次搜索的 WEB 包", async ({ page }) => {
   await page.route("**/api/work-searches", async route => {
     const response = await route.fetch();

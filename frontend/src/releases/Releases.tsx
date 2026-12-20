@@ -4,7 +4,8 @@ import { api, Data } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
 import { safeSessionGet, safeSessionRemove, safeSessionSet } from "../lib/session";
-import { WebMatches, WebSearch, type Assumption, type WebTarget } from "./WebReleases";
+import { WebMatches, WebSearch, type Assumption } from "./WebReleases";
+import { validOffset, type WebTarget } from "./webEpisodes";
 import "./releases.css";
 import { pollTimeout, usePollTick } from "../lib/polling";
 import type {
@@ -50,8 +51,10 @@ export default function Releases({
   const [assumption, setAssumption] = useState<Assumption>(
     collection.decisions?.web_subtitle_assumption || "hardsub_zh_hans",
   );
-  const [offset, setOffset] = useState(() => !movie && targets.length ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0);
-  const webOptions = { subtitle_assumption: assumption, ...(!movie && { episode_offset: offset }) };
+  // 保留输入中的空值，让用户可以先输入负号。
+  const [offset, setOffset] = useState(() => String(!movie && targets.length
+    ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0));
+  const webOptions = { subtitle_assumption: assumption, ...(!movie && { episode_offset: Number(offset) }) };
   const [manualKey, setManualKey] = useState("");
   const restoreSearch = useRef(true);
   const [draftOccupied, setDraftOccupied] = useState<string[]>([]);
@@ -349,7 +352,7 @@ export default function Releases({
             {web && !movie ? (
               result.items.length > 0 ? (
                 <WebMatches key={result.id} items={result.items} targets={targets} occupied={occupied}
-                  disabled={!!disabled} assumption={assumption} change={setAssumption}
+                  disabled={!!disabled || !validOffset(offset)} assumption={assumption} change={setAssumption}
                   choose={choose} chosen={chosen?.id} clear={() => setChosen(null)}
                   submit={picks => action.run(() => submitWeb(picks))}
                   offset={offset} setOffset={setOffset} />
@@ -368,7 +371,7 @@ export default function Releases({
           assumption={assumption} setAssumption={setAssumption}
           connected={connected} manualCloud={manualCloud} setManualCloud={setManualCloud}
           magnet={magnet} setMagnet={setMagnet} torrent={torrent} setTorrent={setTorrent} torrentInput={torrentInput}
-          disabled={!!disabled} run={action.run} submit={submit} />
+          disabled={!!disabled || (web && !validOffset(offset))} run={action.run} submit={submit} />
       )}
       {(transfers.size > 0 || batchState.batchNote) && (
         <TransferList tasks={[...transfers.values()]} removable={removable} prefix={prefix}

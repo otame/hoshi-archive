@@ -156,13 +156,17 @@ def preview(item, collection):
     return result
 
 
+def _episode_offset(offset):
+    if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) > 999:
+        invalid("集号偏移须为 -999 到 999 之间的整数")
+    return offset
+
+
 def _options(body):
     assumption = body.get("subtitle_assumption", "hardsub_zh_hans")
     if assumption not in ("hardsub_zh_hans", "hardsub_zh_hant", "detect"):
         invalid("请选择简中硬字幕、繁中硬字幕或实际检测")
-    offset = body.get("episode_offset", 0)
-    if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) > 999:
-        invalid("集号偏移须为 -999 到 999 之间的整数")
+    offset = _episode_offset(body.get("episode_offset", 0))
     downloader = body.get("downloader", "qb")
     if downloader not in ("qb", "115"):
         invalid("请选择有效的下载器")
@@ -194,7 +198,7 @@ def _choices(root, config, sid, owner, body):
         for origin in item["origins"]
         if origin["source"] in SOURCES
     }
-    _, offset, downloader = _options(body)
+    _, default_offset, downloader = _options(body)
     chosen = set()
     for pick in picks:
         if not isinstance(pick, dict):
@@ -207,6 +211,12 @@ def _choices(root, config, sid, owner, body):
         ):
             invalid("片源不属于本次搜索，请重新选择")
         item, source = lookup[release, origin]
+        key = pick.get("target_key")
+        offset = default_offset
+        if pick.get("episode_offset") is not None:
+            if key is None:
+                invalid("只有单集可以单独指定集号偏移")
+            offset = _episode_offset(pick["episode_offset"])
         match = analyze(item, owner, offset)
         payload = {
             "release_id": release,
@@ -215,7 +225,6 @@ def _choices(root, config, sid, owner, body):
             "downloader": downloader,
             "role": "pack",
         }
-        key = pick.get("target_key")
         if key is None:
             if len(picks) != 1 or match.get("web_role") != "pack":
                 invalid(match.get("skip_reason") or "请选择一个匹配的 WEB 发行包")

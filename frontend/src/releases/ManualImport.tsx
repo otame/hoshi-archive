@@ -1,7 +1,8 @@
 import type React from "react";
 import { file64 } from "../lib/format";
 import type { TransferSubmit, WorkSearchDownload } from "../api/types";
-import { WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
+import { WebOffset, WebSubtitles, type Assumption } from "./WebReleases";
+import type { WebTarget } from "./webEpisodes";
 
 /** 手动导入磁力或种子。WEB 可指定字幕假设，剧集可指定导入范围和集号偏移。 */
 export function ManualImport({
@@ -17,8 +18,8 @@ export function ManualImport({
   occupied: Set<string>;
   manualKey: string;
   setManualKey: (value: string) => void;
-  offset: number;
-  setOffset: (value: number) => void;
+  offset: string;
+  setOffset: (value: string) => void;
   assumption: Assumption;
   setAssumption: (value: Assumption) => void;
   connected: boolean;
@@ -45,8 +46,7 @@ export function ManualImport({
                 {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
               </select>
             </label>
-            <label>{manualKey ? "单集偏移" : "合集偏移"}<input type="number" min={-999} max={999} value={offset}
-              onChange={e => setOffset(Number(e.target.value))} /></label>
+            <WebOffset label={manualKey ? "单集偏移" : "合集偏移"} value={offset} change={setOffset} />
           </>}
           <WebSubtitles value={assumption} change={setAssumption} />
         </div>}
