@@ -328,6 +328,44 @@ def _watch_passes(monkeypatch, *workers):
     return wait_for
 
 
+def test_new_mapping_survives_an_inflight_manifest_commit(setup, monkeypatch):  # noqa: F811
+    from backend.transfers import review, service
+
+    lib, _, qb, add, _ = setup
+    cid, _ = add(preview=True)
+    lib.downloads.step()
+    worker = lib.downloads.review
+    wait_for = _watch_passes(monkeypatch, worker)
+    entered, release = threading.Event(), threading.Event()
+    files, db = qb.files, review.db
+    reads = []
+
+    def manifest(ident):
+        reads.append(threading.current_thread())
+        return files(ident)
+
+    def before_save(*args, **kwargs):
+        # 第一份清单已读完，正在等下载库写锁。这时修改同一个文件的对应。
+        if reads == [threading.current_thread()] and not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return db(*args, **kwargs)
+
+    monkeypatch.setattr(qb, "files", manifest)
+    monkeypatch.setattr(review, "db", before_save)
+    video = qb.members[0]["name"]
+    lib.decide(cid, "map", {"relative": video, "keys": ["S01E01"]})
+    worker.start()
+    try:
+        assert entered.wait(10)
+        latest = lib.decide(cid, "map", {"relative": video, "keys": []})
+    finally:
+        release.set()
+    # 时钟没有推进到下一次定期核对。新映射应立即得到可用清单。
+    assert wait_for(lambda: service.load_assets(lib.folder, lib.config(), latest)["assets"])
+    assert len(reads) == 2
+
+
 def _due_archives(lib):
     from backend.storage import dump
 

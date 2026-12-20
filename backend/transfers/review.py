@@ -183,16 +183,18 @@ def _review(worker, tid):
         link.update(status=status, version=version)
         fingerprint = service.review_fingerprint(cfg, link, scopes[cid])
         results[cid] = (fingerprint, issue, specials)
-    if worker.stopped.is_set() or lib.config() != cfg:
-        return
-    for link in rows:
-        cid = link["collection"]
-        if cid in results and (not lib.runnable(cid) or results[cid][0] !=
-                               service.review_fingerprint(cfg, link, lib.collection(cid))):
-            return
-    now = lib.now()
     with db(worker.root, worker.mode) as conn:
         conn.execute("BEGIN IMMEDIATE")
+        # 映射和设置先在片单库提交，再由 invalidate_reviews 写下载库。
+        # 拿到写锁后复核，才能看见新输入或让它的立即复核请求排在本次提交之后。
+        if worker.stopped.is_set() or lib.config() != cfg:
+            return
+        for link in rows:
+            cid = link["collection"]
+            if cid in results and (not lib.runnable(cid) or results[cid][0] !=
+                                   service.review_fingerprint(cfg, link, lib.collection(cid))):
+                return
+        now = lib.now()
         if before != _identity(service.linked_rows(conn, tid=tid, snapshot=True, compact=True)):
             return
         if direct and conn.execute(
