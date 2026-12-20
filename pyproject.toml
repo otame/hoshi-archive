@@ -1,0 +1,37 @@
+[project]
+name = "hoshi-archive"
+# 这是一个自托管应用，不发布到 PyPI，这里的版本号只是占位，不用跟着发版改。
+# 应用版本在 backend/__init__.py 的 __version__，发版时和 frontend/package.json 一起改。
+version = "0.0.0"
+description = "自托管的动画收藏与追番应用"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+    "SQLAlchemy>=2.0,<3",
+    "alembic>=1.13,<2",
+    "httpx>=0.27,<1",
+    "Jinja2>=3.1,<4",
+    "requests>=2.31,<3",
+    "beautifulsoup4>=4.12,<5",
+    "opencc-python-reimplemented>=0.1.7,<0.2",
+    "python-multipart>=0.0.20,<1",
+    "py7zr>=0.21,<2",
+    "unrar2-cffi>=0.5,<1",
+    "pyzipper>=0.4,<1",
+]
+
+[dependency-groups]
+# ruff 单独成组，CI 的 lint 作业只装它。0.x 的次版本之间规则会变，范围卡在一个次版本内；
+# 具体版本锁在 uv.lock，本地与 CI 的结果一致。
+lint = ["ruff>=0.17,<0.18"]
+dev = [
+    "pytest>=9.2,<10",
+    "playwright>=1.66,<2",
+    "Pillow>=13",
+    { include-group = "lint" },
+]
+
+[tool.uv]
+# 只装依赖，不把项目本身当成包来构建和安装：代码直接从仓库目录运行。
+package = false

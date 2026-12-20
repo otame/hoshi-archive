@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 解释器用 uv 自己管理的那份（版本取 .python-version），不用运行器镜像自带的，本地与 CI 一致。
+  UV_MANAGED_PYTHON: '1'
+
 # 同一个 PR 的新提交会取消仍在跑的旧检查；push 各自独立（run_id 保证互不排队）。
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -22,13 +26,11 @@ jobs:
       - uses: actions/checkout@v7
       # 索引走 Git LFS，按对象清单缓存，避免每次运行都消耗 LFS 流量。
       - uses: ./.github/actions/lfs-pull
-      - uses: actions/setup-python@v7
+      # Python 版本取 .python-version，依赖版本取 uv.lock。
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            constraints.txt
+          cache-dependency-glob: uv.lock
+          cache-python: true
       # FFmpeg 连同依赖要下六十多 MB。Azure 上的 Ubuntu 镜像有时只有一百多 KB/s，这一步曾经一等就是三到八分钟，
       # 所以下载过的 .deb 缓存起来，只从镜像取索引和有更新的包。
       - name: 恢复 apt 安装包缓存
@@ -43,13 +45,14 @@ jobs:
         with:
           key-prefix: apt-backend
           matched-key: ${{ steps.apt-cache.outputs.cache-matched-key }}
+      # --locked：uv.lock 和 pyproject.toml 对不上时直接失败，不悄悄重新解析。
       - name: 安装 Python 依赖
-        run: python -m pip install -r requirements-dev.txt -c constraints.txt
+        run: uv sync --locked
       # 真实浏览器用例需要 ANIMEBD_ACCEPTANCE_CHROME，在这里会跳过，由 e2e 作业负责。
       - name: pytest
         run: |
           trap 'echo "后端 pytest 耗时 ${SECONDS} 秒" >> "$GITHUB_STEP_SUMMARY"' EXIT
-          python -m pytest -q
+          uv run --no-sync pytest -q
 
   frontend:
     name: frontend
@@ -77,18 +80,16 @@ jobs:
     steps:
       # 只检查源码，用不到 LFS 里的索引。
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.12'
-      # 版本取 constraints.txt 里钉住的那个，与本地 requirements-dev.txt 装到的一致。
-      # 那一行不在就直接失败：pip install ruff -c 遇到没钉的包会悄悄装最新版，规则可能跟着变。
+          cache-dependency-glob: uv.lock
+          cache-python: true
+      # 只装 lint 组（ruff），版本取 uv.lock 里锁定的那个，与本地 uv sync 装到的一致。
       - name: 安装 ruff
-        run: |
-          pin="$(grep -E '^ruff==' constraints.txt)" || { echo "::error file=constraints.txt::constraints.txt 缺少 ruff== 钉版"; exit 1; }
-          python -m pip install "$pin"
+        run: uv sync --locked --only-group lint
       # 规则与检查范围见仓库根目录的 ruff.toml；只做 lint，不检查格式。
       - name: ruff check
-        run: ruff check
+        run: uv run --no-sync ruff check
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -146,23 +147,20 @@ jobs:
           echo $! > "$RUNNER_TEMP/apt.pid"
       # 索引走 Git LFS，按对象清单缓存，避免每次运行都消耗 LFS 流量。
       - uses: ./.github/actions/lfs-pull
-      - uses: actions/setup-python@v7
+      # Python 版本取 .python-version，依赖版本取 uv.lock。
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            constraints.txt
+          cache-dependency-glob: uv.lock
+          cache-python: true
       # 测试服务器只需运行时依赖；pytest 与 Python 版 Playwright 用于下面的真实浏览器用例。
+      # 装进仓库根目录的 .venv，前端脚本（scripts/gen-api.mjs、e2e/fixtures.ts）会自己找到它。
       - name: 安装 Python 依赖
         working-directory: .
-        run: python -m pip install -r requirements-dev.txt -c constraints.txt
+        run: uv sync --locked
       # 前端的接口类型由后端接口文档生成；后端模型改了而没有重新 npm run gen:api 时在这里失败。
       # 与分到哪份用例无关，只在第一份里查一次。
       - name: 接口类型与后端一致
         if: matrix.shard == 1
-        env:
-          PYTHON: python
         run: npm run check:api
       - name: 构建前端
         run: npm run build
@@ -206,7 +204,7 @@ jobs:
         run: |
           ANIMEBD_ACCEPTANCE_CHROME="$(node -p "require('playwright-core').chromium.executablePath()")"
           export ANIMEBD_ACCEPTANCE_CHROME
-          cd .. && python -m pytest -q \
+          cd .. && uv run --no-sync pytest -q \
             tests/test_acceptance_browser.py \
             tests/test_browser_sessions.py::test_chrome_login_deep_link_reload_and_logout
       # 三份装的包一样，只由第一份保存；用例失败也照样存，只要 apt 装成功了。

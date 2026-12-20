@@ -5,7 +5,7 @@
 //
 // 导出用 scripts/export_openapi.py（演示模式、临时状态目录，输出按键排序），
 // 同一份后端代码每次生成的结果完全相同。Python 解释器取环境变量 PYTHON；
-// 没有设置时用项目根目录的 .venv，再没有就用 PATH 里的 python3（CI 没有 .venv）。
+// 没有设置时用项目根目录的 .venv（uv sync 建的，CI 也是），再没有就用 PATH 里的 python3。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

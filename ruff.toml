@@ -1,5 +1,5 @@
 # Ruff 只做 lint，不做格式化：全仓 ruff format 会改写大半文件、淹没 git blame，CI 也不检查格式。
-# 版本钉在 requirements-dev.txt / constraints.txt，本地与 CI 的结果一致。
+# 版本范围写在 pyproject.toml 的 lint 组，具体版本锁在 uv.lock，本地与 CI 的结果一致。
 target-version = "py312"
 include = ["backend/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 # 没开 E501，行宽只影响 isort 什么时候把一行 import 折成括号多行；100 与现有代码最接近。

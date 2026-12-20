@@ -1,14 +1,14 @@
 # 每周检查一次依赖；同一生态的 minor/patch 更新合成一个 PR，大版本单独开 PR 方便逐个评估。
 version: 2
 updates:
-  # requirements*.txt 与 constraints.txt（镜像和 CI 用的精确版本）
-  - package-ecosystem: pip
+  # pyproject.toml 与 uv.lock（镜像、CI 和群晖套件用的精确版本）
+  - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
-      pip-minor-patch:
+      uv-minor-patch:
         patterns: ['*']
         update-types: [minor, patch]
 
@@ -43,6 +43,6 @@ updates:
         patterns: ['*']
         update-types: [minor, patch]
     ignore:
-      # Python 版本要和 CI 的 setup-python、constraints.txt 一起手动升级。
+      # Python 版本要和 .python-version、pyproject.toml 的 requires-python 一起手动升级。
       - dependency-name: python
         update-types: ['version-update:semver-major', 'version-update:semver-minor']
