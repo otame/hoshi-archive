@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 解释器用 uv 自己管理的那份（版本取 .python-version），与 checks.yml 一致。
+  UV_MANAGED_PYTHON: '1'
+
 concurrency:
   group: pytest-budget-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -21,12 +25,11 @@ jobs:
           # 合并候选的第一父提交是本次事件的 base SHA。
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      # Python 版本取 .python-version，依赖版本取 uv.lock。
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: |
-            requirements*.txt
-            constraints.txt
-      - run: python -m pip install -r requirements-dev.txt -c constraints.txt
-      - run: python scripts/pytest_budget.py
+          cache-dependency-glob: uv.lock
+          cache-python: true
+      - run: uv sync --locked
+      # 脚本用同一个解释器分别收集目标提交和合并候选，两边用的是同一套依赖。
+      - run: uv run --no-sync python scripts/pytest_budget.py

@@ -11,8 +11,8 @@ on:
   pull_request:
     paths:
       - packaging/synology/**
-      - requirements.txt
-      - constraints.txt
+      - pyproject.toml
+      - uv.lock
       - frontend/package.json
       - .github/workflows/synology.yml
   workflow_dispatch:
@@ -78,9 +78,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - uses: astral-sh/setup-uv@v10.4.2
         with:
-          cache-dependency-glob: |
-            requirements.txt
-            constraints.txt
+          cache-dependency-glob: uv.lock
       - name: 打包
         id: build
         env:

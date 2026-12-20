@@ -63,10 +63,13 @@ echo "==> 拷贝后端"
 (cd "${repo}" && find backend -name '__pycache__' -prune -o -type f -print | COPYFILE_DISABLE=1 tar cf - -T -) | tar xf - -C "${target}/app"
 
 echo "==> 下载 Python ${PYTHON_VERSION} / Linux x86_64 的依赖"
+# 版本取 uv.lock 里锁定的那一套，只要运行时依赖；锁文件和 pyproject.toml 对不上时直接失败。
+uv export --quiet --project "${repo}" --locked --no-dev --no-emit-project \
+    --output-file "${work}/requirements.txt"
 uv pip install --quiet --target "${target}/vendor" \
     --python-platform x86_64-manylinux_2_28 --python-version "${PYTHON_VERSION}" \
     --only-binary :all: --no-compile \
-    -r "${repo}/requirements.txt" -c "${repo}/constraints.txt"
+    -r "${work}/requirements.txt"
 rm -rf "${target}/vendor/bin"
 
 echo "==> 写入端口和目录"

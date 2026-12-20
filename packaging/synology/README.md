@@ -38,7 +38,7 @@ packaging/synology/build.sh
 
 - **推送 `v*` 标签**：用上表的默认值打包，冒烟测试通过后把 `.spk` 挂到同名的 GitHub Release（没有就新建，带 `-` 的标签建成预发布版）。
 - **手动运行**：Actions → Synology package → Run workflow，可以填端口和各个共享文件夹（追番目录清空表示和剧集库放一起）。`.spk` 在这次运行的 Artifacts 里，保留 30 天。
-- **PR 改了套件、`requirements.txt`、`constraints.txt` 或版本号**：只打包和冒烟测试。依赖升级后没有 Python 3.14 的 Linux 轮子之类的问题在这里就会失败。
+- **PR 改了套件、`pyproject.toml`、`uv.lock` 或版本号**：只打包和冒烟测试。依赖升级后没有 Python 3.14 的 Linux 轮子之类的问题在这里就会失败。
 
 冒烟测试是 [`smoke-test.sh`](smoke-test.sh)：在 Linux 上把套件解到 `/var/packages`，用套件自己的
 `postinst` 和 `start-stop-status` 启动到健康检查通过，再停掉。它查得出随包依赖导入失败、启动脚本出错、
