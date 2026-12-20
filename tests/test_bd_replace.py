@@ -326,6 +326,118 @@ def test_old_pack_still_seeding_never_takes_back_a_newer_installed_bd(lib):
     assert after["rows"][0]["status"] == "published"
 
 
+@pytest.fixture
+def merged_web(lib):
+    keys = ("S01E01", "S01E02")
+    web = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
+    name = "Hoshi Archive S01E01-E02"
+    assets = [
+        _file(lib, name + ".mkv", b"web", "web", "web", name),
+        _file(lib, name + ".chs.ass", ASS, "web", "web", name),
+    ]
+    plan, result, _, _ = _run(lib, web, assets)
+    assert not result["issues"] and result["published"] == list(keys)
+    merged = Path(plan["rows"][0]["destination"])
+    [subtitle] = merged.parent.glob("*.ass")
+    return web, assets, merged, subtitle
+
+
+def test_return_of_a_merged_download_does_not_downgrade_the_upgraded_episode(lib, merged_web):
+    c, old, merged, subtitle = merged_web
+    first = _bd(lib, "GroupA", "S01E01", b"bd1", "bd1")
+    plan, _, _, _ = _run(lib, c, first)
+    bd1 = Path(plan["rows"][0]["destination"])
+    # Only the original download is visible again. E02 still needs that source.
+    _, result, after, _ = _run(lib, c, old)
+    assert not result["issues"] and not result["replaced"]
+    assert [(r["tier"], r["destination"]) for r in after["rows"]] == [
+        ("bdrip", str(bd1)), ("web", str(merged))
+    ]
+    assert bd1.read_bytes() == b"bd1" and merged.read_bytes() == b"web" and subtitle.exists()
+    # A later full pack must still be able to replace the registered BD file.
+    new = _bd(lib, "GroupB", "S01E01", b"new1", "new") + _bd(
+        lib, "GroupB", "S01E02", b"new2", "new"
+    )
+    _, result, after, _ = _run(lib, c, new)
+    assert not result["issues"] and not after["issues"]
+    assert [Path(r["destination"]).read_bytes() for r in after["rows"]] == [b"new1", b"new2"]
+    assert not merged.exists() and not subtitle.exists()
+
+
+@pytest.mark.parametrize("interruption", ["pause", "stale_source", "first_write_failed"])
+def test_interrupted_split_keeps_merged_file_until_every_episode_is_installed(
+    lib, merged_web, interruption
+):
+    web, _, merged, subtitle = merged_web
+    keys = ("S01E01", "S01E02")
+    c = web if interruption == "pause" else lib.create(
+        WORK, "aired", _targets(*keys), {"preview": False, "pack": "bd"}
+    )
+    c = lib.collection(c["id"])
+    cfg = lib._config_for(c)
+    assets = _bd(lib, "GroupA", keys[0], b"one", "bd") + _bd(lib, "GroupA", keys[1], b"two", "bd")
+    plan = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
+    assert not plan["issues"]
+    first_failed = interruption == "first_write_failed"
+    if first_failed:
+        conflict = Path(plan["rows"][0]["destination"])
+        conflict.write_bytes(b"unrelated")
+    elif interruption == "stale_source":
+        Path(assets[1]["path"]).unlink()
+    proceed = iter([True, False, False]).__next__ if interruption == "pause" else None
+    result = publish.apply_plan(lib.folder, cfg, c, plan, proceed, clock=lib.clock)
+    assert result["published"] == [keys[1 if first_failed else 0]]
+    assert [i["code"] for i in result["issues"]] == {
+        "pause": [], "stale_source": ["STALE_PLAN"], "first_write_failed": ["TARGET_CONFLICT"]
+    }[interruption]
+    assert merged.read_bytes() == b"web" and subtitle.exists() and not result["replaced"]
+    assert ledger.active_versions(lib.folder, web["id"])[keys[0 if first_failed else 1]]["tier"] == "web"
+    if first_failed:
+        assert conflict.read_bytes() == b"unrelated"
+        conflict.unlink()
+    elif interruption == "stale_source":
+        Path(assets[1]["path"]).write_bytes(b"two")
+    _, result, after, _ = _run(lib, c, assets)
+    assert not result["issues"] and not after["issues"]
+    assert [Path(r["destination"]).read_bytes() for r in after["rows"]] == [b"one", b"two"]
+    assert not merged.exists() and not subtitle.exists()
+    if web["id"] != c["id"]:
+        assert {r["item"] for r in _replace_rows(lib) if r["collection"] == web["id"]} == set(keys)
+    _, again, _, _ = _run(lib, c, assets)
+    assert not again["issues"] and not again["written"] and not again["replaced"]
+
+
+def test_merged_bd_can_take_over_the_shared_web_path(lib, merged_web):
+    c, _, merged, subtitle = merged_web
+    assets = _bd(lib, "GroupA", "S01E01-E02", b"both", "bd")
+    _, result, after, _ = _run(lib, c, assets)
+    assert not result["issues"] and result["published"] == ["S01E01", "S01E02"]
+    assert merged.read_bytes() == b"both" and not subtitle.exists()
+    assert [(r["tier"], r["destination"]) for r in after["rows"]] == [("bdrip", str(merged))] * 2
+
+
+def test_a_second_registration_of_one_episode_cannot_release_a_shared_file(lib, merged_web):
+    from backend.media.adoption import adopt
+
+    web, _, merged, subtitle = merged_web
+    partial = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    adopt(lib.folder, lib._config_for(partial), partial, [
+        {"key": "S01E01", "path": merged, "tier": "web"}
+    ])
+    with lib.store.tx() as run:
+        run("UPDATE collections SET state='deleted' WHERE id=?", (partial["id"],))
+    single = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    first = _bd(lib, "GroupA", "S01E01", b"one", "bd")
+    _, result, _, _ = _run(lib, single, first)
+    assert not result["issues"] and not result["replaced"]
+    assert merged.read_bytes() == b"web" and subtitle.exists()
+    full = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False, "pack": "bd"})
+    _, result, _, _ = _run(lib, full, first + _bd(lib, "GroupA", "S01E02", b"two", "bd"))
+    assert not result["issues"] and not merged.exists() and not subtitle.exists()
+    assert not ledger.active_versions(lib.folder, web["id"])
+    assert not ledger.active_versions(lib.folder, partial["id"])
+
+
 def test_unmarked_file_never_deletes_an_installed_bd(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     plan, _, _, _ = _run(lib, c, _bd(lib, "GroupA", "S01E01", b"A", "tr_a"))

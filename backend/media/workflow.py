@@ -495,8 +495,7 @@ def _kept_destination(root, prior, key, keys, suffix):
     old = Path(previous["dest"])
     if not old.is_relative_to(root):
         return None
-    covered = {k for k, row in prior.items() if row["dest"] == previous["dest"]}
-    if covered != set(keys):
+    if previous["covered"] != set(keys):
         return None
     return old.with_suffix(suffix.lower())
 
@@ -509,12 +508,30 @@ def _plan_naming(data_dir, config, collection, root):
         return configured_naming(config)
 
 
-def _published_targets(data_dir, cid):
+def _publication_history(data_dir, cid):
+    """Keep the original span of a merged file even after some episodes move on."""
     with database(data_dir) as db:
-        return {
-            r["target"]: r
+        prior = {
+            r["target"]: dict(r)
             for r in db.execute("SELECT * FROM published WHERE collection=?", (cid,))
         }
+        retired = db.execute(
+            """SELECT target, source, dest FROM episode_versions
+               WHERE collection=? AND state IN ('superseded','replaced')""",
+            (cid,),
+        ).fetchall()
+    covered = defaultdict(set)
+    for row in prior.values():
+        covered[row["dest"]].add(row["target"])
+    # A source can still feed E02 after E01 was upgraded. Its original E01-E02
+    # name belongs to the merged file, never to a new, standalone E02 download.
+    current = {(row["source"], row["dest"]) for row in prior.values()}
+    for row in retired:
+        if (row["source"], row["dest"]) in current:
+            covered[row["dest"]].add(row["target"])
+    for row in prior.values():
+        row["covered"] = covered[row["dest"]]
+    return prior, {(row["target"], row["source"]) for row in retired}
 
 
 def _unknown_tier_transfers(data_dir, installed_versions):
@@ -527,20 +544,12 @@ def _unknown_tier_transfers(data_dir, installed_versions):
     return _load_transfer_metadata(data_dir, unknown_tids) if unknown_tids else {}
 
 
-def _without_retired_sources(data_dir, cid, found, installed_versions):
-    with database(data_dir) as db:
-        # Sources this collection already moved past never win a slot back, even when
-        # their download is the only one left (e.g. still seeding after a newer pack).
-        retired_sources = {
-            r["source"]
-            for r in db.execute(
-                """SELECT source FROM episode_versions
-                   WHERE collection=? AND state IN ('superseded','replaced')""",
-                (cid,),
-            )
-        } - {v.get("source") for v in installed_versions.values()}
+def _without_retired_sources(found, installed_versions, retired):
+    # Retiring one episode of a shared source must neither retire its neighbours
+    # nor let a still-seeding neighbour bring the old episode back.
+    retired = retired - {(k, v.get("source")) for k, v in installed_versions.items()}
     return {
-        k: [o for o in opts if str(o["path"]) not in retired_sources]
+        k: [o for o in opts if (k, str(o["path"])) not in retired]
         for k, opts in found.items()
     }
 
@@ -1468,14 +1477,14 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         assets, found, roots, collection, extra_videos=extra_videos
     )
     audio_index = indexed_audio(assets, found, roots, collection, extra_videos=extra_videos)
-    prior = _published_targets(data_dir, cid)
+    prior, retired = _publication_history(data_dir, cid)
     installed_versions = active_versions(data_dir, cid)
     transfer_meta = _unknown_tier_transfers(data_dir, installed_versions)
     # Items of this collection that a BD release (here or in another collection) replaced.
     swept = replaced_items(data_dir, cid)
     swept_episodes = {k: v for k, v in swept.items() if not k.startswith(EXTRA_PREFIX)}
     swept_extras = {v["source"] for k, v in swept.items() if k.startswith(EXTRA_PREFIX)}
-    found = _without_retired_sources(data_dir, cid, found, installed_versions)
+    found = _without_retired_sources(found, installed_versions, retired)
     transfer_keys, installed_by_transfer = _episodes_by_transfer(
         found, installed_versions
     )

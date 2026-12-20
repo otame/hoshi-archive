@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -432,6 +432,7 @@ def plan_version(plan):
                         [
                             r["version"],
                             r["files"],
+                            r.get("sharing"),
                             *([r["identities"]] if r.get("identities") else []),
                         ]
                         for r in f["replaces"]
@@ -649,9 +650,15 @@ class _ExtrasSweep:
         }
 
 
-def _begin_replacement(run, key, ops, video):
+def _begin_replacement(run, key, ops, video, covered):
     """Move the old version's files off the new paths. Returns the replacement job, or None."""
     from .replace import begin_episode
+
+    # Split replacements may be interrupted between episodes. Only the last
+    # successful write may retire their shared predecessor and its subtitles.
+    replaces = [r for r in video["replaces"] if set(r.get("sharing", ())) <= covered]
+    if not replaces:
+        return None
 
     # Never touch the old version unless the new file is still what was planned.
     # A BD already in place is its own library file.
@@ -668,7 +675,7 @@ def _begin_replacement(run, key, ops, video):
         run.config,
         run.collection,
         key,
-        video["replaces"],
+        replaces,
         ops=ops,
         tier=video.get("tier"),
         version_id=video.get("version_id"),
@@ -828,7 +835,7 @@ def _finish_replacement(run, key, job, extras, result):
         )
 
 
-def _apply_group(run, key, ops, extras, result):
+def _apply_group(run, key, ops, extras, result, video_keys):
     """Publish the files of one episode or extra. Failures become issues for `key`."""
     job = None
     try:
@@ -838,7 +845,10 @@ def _apply_group(run, key, ops, extras, result):
         video = next((f for f in ops if f["kind"] == "video"), None)
         mux_owner = str(run.collection["id"]) if video else None
         if video and video.get("replaces"):
-            job = _begin_replacement(run, key, ops, video)
+            # One merged video can cover several keys at once, including when
+            # it needs to move the old file off the very same destination.
+            incoming = video_keys[video["source"], video["destination"]]
+            job = _begin_replacement(run, key, ops, video, incoming.union(result["published"]))
         _check_group(run, key, ops, mux_owner)
         if extra := next((f for f in ops if f["kind"] == "extra"), None):
             _claim_extra(run.data_dir, extra)
@@ -929,11 +939,15 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
 
     # A replacement this collection left half done is finished or undone first.
     recover_jobs(data_dir, collection["id"], run.now)
-    for key in dict.fromkeys(f["key"] for f in plan["files"]):
+    groups, video_keys = defaultdict(list), defaultdict(set)
+    for f in plan["files"]:
+        groups[f["key"]].append(f)
+        if f["kind"] == "video":
+            video_keys[f["source"], f["destination"]].add(f["key"])
+    for key, ops in groups.items():
         if proceed is not None and not proceed():
             break
-        ops = [f for f in plan["files"] if f["key"] == key]
-        _apply_group(run, key, ops, extras, result)
+        _apply_group(run, key, ops, extras, result, video_keys)
     if proceed is None or proceed():
         try:
             if entry := extras.run():

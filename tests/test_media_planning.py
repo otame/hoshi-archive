@@ -372,8 +372,9 @@ def test_partial_bd_upgrade_keeps_the_other_episodes_video_and_subtitle(lib, mon
     assert [r["key"] for r in result["replaced"]] == ["S01E02"]
     videos = [Path(r["destination"]) for r in plan["rows"]]
     assert [video.read_bytes() for video in videos] == [b"bd1", b"bd2"]
+    assert videos[1].name == videos[0].name.replace("S01E01", "S01E02")
     assert set(merged.parent.glob("*.mkv")) == set(videos)
-    assert not subtitle.exists()
+    assert not merged.exists() and not subtitle.exists()
 
 
 @pytest.mark.integration

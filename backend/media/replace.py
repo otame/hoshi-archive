@@ -196,6 +196,39 @@ def _sidecars(db, video, recorded=(), listings=None):
     return sorted(p for p in found if p != video and owns_file(db, p))
 
 
+def _replacement_candidates(db, key, siblings, new_source, new_dest):
+    """Yield one version per owner, with every episode sharing the physical path.
+
+    Another collection may have adopted only one episode of the file. Consult
+    all owners together so that none of them releases it early or gets left
+    pointing at a removed file when the final replacement commits.
+    """
+    siblings = sorted(siblings)
+    marks = ",".join("?" for _ in siblings)
+    paths = db.execute(
+        f"""SELECT DISTINCT dest FROM episode_versions
+            WHERE state='installed' AND target=? AND collection IN ({marks}) AND dest<>''""",
+        [str(key), *siblings],
+    ).fetchall()
+    for (dest,) in paths:
+        path = Path(dest)
+        if path == new_dest and same_content(new_source, path):
+            continue
+        if not owns_file(db, path):
+            continue  # Gone or changed by hand: leave this whole group alone.
+        owners, sharing = {}, set()
+        for row in db.execute(
+            f"""SELECT * FROM episode_versions
+                WHERE state='installed' AND dest=? AND collection IN ({marks})""",
+            [dest, *siblings],
+        ):
+            sharing.add(row["target"])
+            if row["target"] == key or row["collection"] not in owners:
+                owners[row["collection"]] = row
+        for row in owners.values():
+            yield path, row, sorted(sharing)
+
+
 def plan_episode(data_dir, collection, key, new_source, new_dest, siblings, listings=None):
     """Old installed versions of ``key`` that the new BD file replaces.
 
@@ -204,36 +237,11 @@ def plan_episode(data_dir, collection, key, new_source, new_dest, siblings, list
     same old file; the caller drops the entry unless the plan brings all of them again.
     """
     cid = str(collection["id"])
-    new_dest = Path(new_dest)
-    marks = ",".join("?" for _ in siblings)
     old = []
     with database(data_dir) as db:
-        rows = db.execute(
-            f"""SELECT * FROM episode_versions
-                WHERE state='installed' AND target=? AND collection IN ({marks})""",
-            [str(key), *sorted(siblings)],
-        ).fetchall()
-        for row in rows:
-            if not row["dest"]:
-                continue
-            dest = Path(row["dest"])
-            if dest == new_dest and same_content(Path(new_source), dest):
-                continue
-            if not dest.is_file() or dest.is_symlink():
-                continue  # Nothing left to clear; a lost file is simply published again.
-            if not owns_file(db, dest):
-                continue  # Changed by hand or by another tool: leave it alone.
-            sharing = sorted(
-                {str(row["target"])}
-                | {
-                    str(s["target"])
-                    for s in db.execute(
-                        """SELECT target FROM episode_versions
-                           WHERE state='installed' AND collection=? AND dest=?""",
-                        (row["collection"], row["dest"]),
-                    )
-                }
-            )
+        for dest, row, sharing in _replacement_candidates(
+            db, key, siblings, Path(new_source), Path(new_dest)
+        ):
             try:
                 recorded = json.loads(row["sidecars"] or "[]")
             except (TypeError, ValueError):
