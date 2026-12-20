@@ -30,6 +30,8 @@ from backend.media.core import (
 from backend.media.release_assets import same_video_name
 from backend.media.subtitles import allowed, inspect_text
 
+pytestmark = pytest.mark.integration
+
 MOVIE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
 SRT = "1\n00:00:00,100 --> 00:00:01,600\n测试对白。\n".encode()
 
@@ -82,6 +84,7 @@ def library(tmp_path):
     return tmp_path, config, collection, video
 
 
+@pytest.mark.slow
 def test_a01_download_probe_subtitle_preview_publish_and_resume(library):
     data, config, coll, video = library
     assets = [
@@ -165,6 +168,7 @@ def _video_with_stereo(config, source):
     )
 
 
+@pytest.mark.slow
 def test_bd_movie_publishes_with_external_surround_audio(library):
     data, config, coll, _ = library
     title = coll["work"]["title"]
@@ -196,6 +200,7 @@ def test_bd_movie_publishes_with_external_surround_audio(library):
     assert resume["rows"][0]["audio_mux"] == {"channels": 6, "track": 2, "added": 1}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
 def test_extra_mux_upgrades_an_owned_copy_and_proves_cleanup(library, suffix):
     from backend.media.retirement import _proof
@@ -250,6 +255,7 @@ def test_extra_mux_upgrades_an_owned_copy_and_proves_cleanup(library, suffix):
     assert proof["covered"][sound["path"]] == stamp(sound["path"])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("suffix", [".mkv", ".mp4"])
 def test_late_audio_replaces_owned_library_copy_and_resumes(
     library, monkeypatch, suffix
@@ -336,6 +342,7 @@ def test_late_audio_replaces_owned_library_copy_and_resumes(
     )
 
 
+@pytest.mark.slow
 def test_audio_stale_manifest_and_foreign_files_are_preserved(library):
     data, config, coll, video = library
     entry = video(1)
@@ -363,6 +370,7 @@ def test_audio_stale_manifest_and_foreign_files_are_preserved(library):
     assert before == stamp(dest)
 
 
+@pytest.mark.slow
 def test_two_workers_install_only_one_remux(library, monkeypatch):
     from backend.media import mux_publish
 
@@ -411,6 +419,7 @@ def _crash_during_audio_install(data, config, coll, plan, old, point):
         apply_plan(data, config, coll, plan)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("point", ["linked", "retired"])
 def test_interrupt_after_output_install_recovers_staging_and_old_receipts(
     library, point

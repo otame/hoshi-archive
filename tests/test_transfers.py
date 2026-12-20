@@ -216,6 +216,7 @@ def test_dmhy_keywords_drop_the_hyphen_that_ends_a_word(monkeypatch):
     assert sources.query_source("dmhy", " - ", {}, 0) == ([], False) and len(asked) == 1
 
 
+@pytest.mark.integration
 def test_demo_gui_and_persistent_replay(tmp_path):
     config = {"mode": "demo"}
     app = FastAPI()
@@ -354,6 +355,7 @@ def qb_http(tmp_path):
         thread.join()
 
 
+@pytest.mark.integration
 def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
     tmp_path, qb_http
 ):
@@ -400,6 +402,7 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
         service.submit(tmp_path, config, C, {"magnet": "magnet:?xt=urn:btih:" + h})
 
 
+@pytest.mark.integration
 def test_private_external_task_requires_manual_binding(tmp_path, qb_http):
     state, config = qb_http
     p = torrent_payload(PRIVATE)
@@ -441,6 +444,7 @@ def test_windows_and_posix_mapping_boundaries(tmp_path):
             map_path(bad, conf)
 
 
+@pytest.mark.integration
 def test_qb5_login_accepts_status_only_success(qb_http):
     state, config = qb_http
     config.update(qb_username="local-test", qb_password="temporary-test-value")

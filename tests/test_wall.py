@@ -64,6 +64,7 @@ def test_regions_require_explicit_evidence_and_support_coproduction():
     ) == ["JP", "OTHER"]
 
 
+@pytest.mark.integration
 def test_live_first_page_preview_until_complete_deduplicates_and_caches(
     tmp_path, monkeypatch
 ):
@@ -121,6 +122,7 @@ def test_live_first_page_preview_until_complete_deduplicates_and_caches(
     assert calls == {0: 1, 100: 1, 200: 1, 300: 1}
 
 
+@pytest.mark.integration
 def test_legacy_cache_refreshes_even_when_fresh(tmp_path, monkeypatch):
     card = {**discovery.fixtures.cards(2026)[0], "date": "2020-01-13"}
     legacy = dict(card)
@@ -151,6 +153,7 @@ def test_legacy_cache_refreshes_even_when_fresh(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.integration
 def test_bundled_archive_filters_and_pages_on_first_request_without_network(
     tmp_path, monkeypatch
 ):
@@ -212,6 +215,7 @@ def test_bundled_archive_filters_and_pages_on_first_request_without_network(
     assert browse(tmp_path, types="TV")["total"] == 1
 
 
+@pytest.mark.integration
 def test_airing_wall_lists_recent_calendar_shows_and_filters_by_weekday(tmp_path):
     discovery._airing_cache.clear()
     app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
@@ -239,6 +243,7 @@ def test_airing_wall_lists_recent_calendar_shows_and_filters_by_weekday(tmp_path
     assert client.get("/api/discovery/airing?region=XX").status_code == 422
 
 
+@pytest.mark.integration
 def test_airing_drops_long_running_shows_and_enriches_from_snapshot(monkeypatch, tmp_path):
     discovery._airing_cache.clear()
     today = date.today()
@@ -270,6 +275,7 @@ def test_airing_drops_long_running_shows_and_enriches_from_snapshot(monkeypatch,
     discovery._airing_cache.clear()
 
 
+@pytest.mark.integration
 def test_an_outdated_calendar_is_served_while_a_fresh_one_is_fetched(monkeypatch, tmp_path):
     # The home page and 当季在播 read the calendar; neither should wait on Bangumi
     # each time the half-hour cache runs out.

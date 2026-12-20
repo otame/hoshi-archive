@@ -86,6 +86,7 @@ def state(tmp_path):
     return folder
 
 
+@pytest.mark.integration
 def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path, capsys):
     state = tmp_path / "state"
     version = _make_state(state)
@@ -194,6 +195,7 @@ def test_artwork_pool_naming_matches_the_upload_rule():
     assert backup.EXTRA_FILES["artwork"].pattern == artwork._UPLOAD_NAME.pattern
 
 
+@pytest.mark.integration
 def test_backup_skips_a_file_deleted_between_listing_and_copying(
     state, tmp_path, monkeypatch, capsys
 ):
@@ -224,6 +226,7 @@ def test_backup_skips_a_file_deleted_between_listing_and_copying(
     assert len([f for f in manifest["files"] if f["type"] == "sqlite"]) == 10
 
 
+@pytest.mark.integration
 def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
     dest = tmp_path / "backup"
     backup.backup(state, dest, log=lambda _: None)
@@ -239,6 +242,7 @@ def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
         assert conn.execute("SELECT value FROM meta WHERE key='k'").fetchone()[0] == "demo"
 
 
+@pytest.mark.integration
 def test_backup_accepts_an_existing_empty_folder(state, tmp_path):
     dest = tmp_path / "empty"
     dest.mkdir()
@@ -247,6 +251,7 @@ def test_backup_accepts_an_existing_empty_folder(state, tmp_path):
     assert len([f for f in manifest["files"] if f["type"] == "sqlite"]) == 10
 
 
+@pytest.mark.integration
 def test_backup_refuses_a_folder_that_is_not_empty(state, tmp_path):
     dest = tmp_path / "used"
     dest.mkdir()
@@ -263,6 +268,7 @@ def test_backup_refuses_a_folder_that_is_not_empty(state, tmp_path):
     assert exc.value.code == f"目标不是文件夹：{target}"
 
 
+@pytest.mark.integration
 def test_backup_refuses_to_write_inside_a_mode_folder(state):
     for dest in (state / "demo" / "backups", state / "live"):
         with pytest.raises(SystemExit) as exc:
@@ -271,6 +277,7 @@ def test_backup_refuses_to_write_inside_a_mode_folder(state):
     assert not (state / "demo" / "backups").exists()
 
 
+@pytest.mark.integration
 def test_backup_refuses_when_there_is_no_database(tmp_path):
     (tmp_path / "state" / "demo").mkdir(parents=True)
     with pytest.raises(SystemExit) as exc:
@@ -279,6 +286,7 @@ def test_backup_refuses_when_there_is_no_database(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("existing", [False, True])
 def test_failed_backup_removes_what_it_wrote(state, tmp_path, monkeypatch, existing):
     dest = tmp_path / "out"
@@ -303,6 +311,7 @@ def test_failed_backup_removes_what_it_wrote(state, tmp_path, monkeypatch, exist
         assert not dest.exists()
 
 
+@pytest.mark.integration
 def test_failed_integrity_check_exits_with_code_3(state, tmp_path, monkeypatch, capsys):
     real = backup.copy_database
 
@@ -324,6 +333,7 @@ def test_failed_integrity_check_exits_with_code_3(state, tmp_path, monkeypatch, 
     assert entry["integrity"].startswith("*** in database main ***")
 
 
+@pytest.mark.integration
 def test_module_entry_point_reads_animebd_state(state, tmp_path):
     dest = tmp_path / "cli"
     env = {**os.environ, "ANIMEBD_STATE": str(state)}

@@ -140,6 +140,7 @@ def test_group_package_does_not_match_a_sequel_by_partial_name():
 # ---- VCB 字幕论坛 ----
 
 
+@pytest.mark.integration
 def test_the_only_matching_forum_post_fills_the_season_once(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, searches, downloads = _forum(
@@ -170,6 +171,7 @@ def test_the_only_matching_forum_post_fills_the_season_once(tmp_path, monkeypatc
     assert len(searches) == 1
 
 
+@pytest.mark.integration
 def test_several_matching_posts_are_left_for_the_user(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, _, downloads = _forum(
@@ -182,6 +184,7 @@ def test_several_matching_posts_are_left_for_the_user(tmp_path, monkeypatch):
     assert run.notes == ["VCB 字幕论坛有 2 个对得上的字幕帖，请在「字幕」页选一个"]
 
 
+@pytest.mark.integration
 def test_a_forum_post_for_another_season_or_source_is_not_used(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, _, downloads = _forum(
@@ -210,6 +213,7 @@ def _nekomoe_pack():
     )
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(("tier", "expected"), [("bdrip", "BD"), ("web", "Web")])
 def test_a_group_package_named_for_this_season_and_source_is_used(
     tmp_path, monkeypatch, tier, expected
@@ -281,6 +285,7 @@ def _fake_fill(calls, matched=()):
     return fill
 
 
+@pytest.mark.integration
 def test_the_scanner_checks_a_collection_then_waits_until_something_changes(tmp_path):
     app, client, clock = _app(tmp_path)
     library, filler = app.state.library, app.state.subtitle_autofill
@@ -327,6 +332,7 @@ def test_the_scanner_checks_a_collection_then_waits_until_something_changes(tmp_
     assert filler.run_once()["state"] == "none" and len(calls) == 4
 
 
+@pytest.mark.integration
 def test_the_scanner_skips_what_it_cannot_or_need_not_fill(tmp_path):
     app, client, _ = _app(tmp_path)
     library, filler = app.state.library, app.state.subtitle_autofill
@@ -351,6 +357,7 @@ def test_the_scanner_skips_what_it_cannot_or_need_not_fill(tmp_path):
 # ---- 认领作品恢复补字幕 ----
 
 
+@pytest.mark.integration
 def test_waivers_written_at_adoption_are_lifted_once(tmp_path):
     app, client, _ = _app(tmp_path)
     library = app.state.library
@@ -382,6 +389,7 @@ def test_waivers_written_at_adoption_are_lifted_once(tmp_path):
     assert library.collection(cid)["decisions"]["waivers_v2"] == {"S01E01": ["adopted-1"]}
 
 
+@pytest.mark.integration
 def test_group_package_preview_still_works_with_season_matching(tmp_path, monkeypatch):
     """手动预览喵萌的包：现在也按这一季对集，结果和以前一样能直接确认。"""
     c = {**series(2), "id": "preview-group", "policy": {}, "decisions": {}, "report": {}}

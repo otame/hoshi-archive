@@ -17,7 +17,10 @@ from backend.clock import AdjustableClock, ManualClock, local_time, local_today
 from backend.tracking import poller
 from backend.tracking import service as tracking_service
 
-pytestmark = pytest.mark.skipif(not hasattr(time, "tzset"), reason="需要 time.tzset 切换进程时区")
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not hasattr(time, "tzset"), reason="需要 time.tzset 切换进程时区"),
+]
 
 # (TZ, 与 UTC 的时差（小时）, 当地时刻)。三个时刻的当地日期都和 UTC 日期不同。
 SCENES = [

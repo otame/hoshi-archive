@@ -12,6 +12,8 @@ from backend.media import ledger, publish, workflow
 from backend.media.core import media_executable, probe
 from backend.media.subtitles import database as operations_db
 
+pytestmark = pytest.mark.integration
+
 
 def _videos(folder):
     return sorted(p.name for p in Path(folder).iterdir() if p.suffix in {".mkv", ".mp4"})
@@ -215,6 +217,7 @@ def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
     assert dest.read_bytes() == b"B"
 
 
+@pytest.mark.slow
 def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     old = _file(lib, "Hoshi Archive S01E01.mp4", b"web", "tr_web", "web", "WEB-DL")

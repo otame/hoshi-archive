@@ -17,6 +17,8 @@ from backend.media.subtitles import database as operations_db
 from backend.storage import Storage
 from backend.transfers.store import db as transfer_db
 
+pytestmark = pytest.mark.integration
+
 WORK = {"provider": "tmdb", "kind": "tv", "source_id": "900001", "title": "星轨档案"}
 
 

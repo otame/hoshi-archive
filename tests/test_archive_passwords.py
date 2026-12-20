@@ -135,6 +135,7 @@ def test_callers_without_a_password_prompt_still_refuse_encrypted_members():
     assert caught.value.code == "ARCHIVE_UNSAFE"
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "filename, blob",
     [

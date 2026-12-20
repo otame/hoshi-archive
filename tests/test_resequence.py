@@ -3,6 +3,7 @@
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from test_acceptance import create, request, search, submit, wait_progress
 from test_bd_structure import YABAI_RELEASE, yabai_order, yabai_pack
@@ -43,6 +44,7 @@ def test_recorded_runs_can_be_forgotten_again():
     assert clear_mappings({}, ["t:a.mkv"]) == {}
 
 
+@pytest.mark.integration
 def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: F811
     """A pack counted from 01 whose name gives no hint that it is the later half."""
     data, cfg, c, video = library
@@ -123,6 +125,7 @@ def wait_for(client, cid, ready, timeout=25):
         time.sleep(0.2)
 
 
+@pytest.mark.integration
 def test_reels_filed_as_bonus_material_are_not_offered_for_resequencing(tmp_path):
     """A season with its special: the unnumbered videos in the pack's "SPs" folder are
     filed as bonus material, so they are not main videos to put in order."""
@@ -154,6 +157,8 @@ def test_reels_filed_as_bonus_material_are_not_offered_for_resequencing(tmp_path
     )
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_resequence_through_the_collection_page_action(tmp_path):
     with TestClient(create_app(tmp_path, "demo")) as client:
         keys = [f"S01E{n:02d}" for n in range(1, 14)]

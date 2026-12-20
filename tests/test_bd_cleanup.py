@@ -10,6 +10,8 @@ from backend.media import retirement
 from backend.transfers import controls, service
 from backend.transfers.torrents import TransferError
 
+pytestmark = pytest.mark.integration
+
 HASH = "aa" * 20
 SAMPLE = Path(__file__).parents[1] / "backend/media/fixtures/sample.mkv"
 

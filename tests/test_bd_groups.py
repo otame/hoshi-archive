@@ -124,6 +124,7 @@ def test_real_manifest_and_library_agree(sample):
 PUBLISHED = [s for s in SAMPLES if s["group"] in {"VCB-Studio", "EMBER", "DBD-Raws"}]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("sample", PUBLISHED, ids=[s["group"] for s in PUBLISHED])
 def test_automatic_plex_publication_with_group_filename(tmp_path, sample):
     # The listing supplies names. Our bundled video and Chinese sidecar supply bytes.

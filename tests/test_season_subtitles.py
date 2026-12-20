@@ -19,6 +19,8 @@ from backend.media import network
 from backend.media.subtitles import database, import_subtitles, pool
 from backend.media.workflow import _collect_candidates, _select
 
+pytestmark = pytest.mark.integration
+
 
 def series(season=1):
     return {

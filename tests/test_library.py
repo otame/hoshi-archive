@@ -4,6 +4,7 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from legacy_orders import seed_order
 
@@ -12,6 +13,8 @@ from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.media.subtitles import database as media_database
 from backend.transfers.store import db as transfer_database
+
+pytestmark = pytest.mark.integration
 
 
 def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
@@ -121,6 +124,7 @@ def test_playable_episode_is_published_while_online_lookup_waits(tmp_path, monke
         wait_for(client, c["id"], lambda c: c["report"].get("complete"))
 
 
+@pytest.mark.slow
 def test_worker_automatically_muxes_downloaded_audio(tmp_path, monkeypatch):
     from backend.media.core import probe
     from backend.transfers import demo

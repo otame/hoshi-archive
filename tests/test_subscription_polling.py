@@ -21,6 +21,8 @@ from backend.tracking import service as tracking_service
 from backend.transfers import service as transfer_service
 from backend.transfers.torrents import TransferError
 
+pytestmark = pytest.mark.integration
+
 NOW = 1_791_000_000.0
 STAMP = "2026-10-03T04:00:00+00:00"
 FEED_B = {

@@ -320,6 +320,7 @@ def test_release_tags(title, tags):
     assert feeds.release_tags(title) == tags
 
 
+@pytest.mark.integration
 def test_demo_subgroups_list_then_releases(tmp_path):
     app, _ = _make_demo_app(tmp_path)
     client = TestClient(app)

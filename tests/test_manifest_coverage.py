@@ -39,6 +39,7 @@ def torrent(title, paths, v2):
     return base64.b64encode(bencode({b"info": info})).decode()
 
 
+@pytest.mark.integration
 def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         order = api.post(
@@ -83,6 +84,7 @@ def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path):
         assert submit(unclear, True).status_code == 202
 
 
+@pytest.mark.integration
 def test_verified_split_cour_uses_local_numbering_only_after_review(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         selected = api.post(
@@ -131,6 +133,7 @@ def test_wrong_season_in_cjk_or_ordinal_title(title):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("legacy", [False, True])
 def test_contradictory_release_creates_no_transfer_or_empty_collection(
     tmp_path, legacy
@@ -214,6 +217,7 @@ class FakeDownloader:
         self.rows[0]["state"] = {"stop": "stoppedDL", "start": "downloading"}[command]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("owner", ["exclusive", "external", "shared"])
 def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
     tmp_path, monkeypatch, owner
@@ -266,6 +270,7 @@ def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
     assert q.calls == (["stop", "start"] if owner == "exclusive" else [])
 
 
+@pytest.mark.integration
 def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_overridden(
     tmp_path, monkeypatch
 ):
@@ -302,6 +307,7 @@ def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_over
     assert q.calls == ["start", "stop"]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "case", ["unknown", "complete", "external", "legacy_confirmed"]
 )

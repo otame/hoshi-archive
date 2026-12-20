@@ -14,6 +14,8 @@ from backend.media.subtitles import database as operations_db
 from backend.settings import defaults
 from backend.transfers.demo import _write_mkv_variant
 
+pytestmark = pytest.mark.integration
+
 SAMPLE_MKV = Path(__file__).resolve().parents[1] / "backend" / "media" / "fixtures" / "sample.mkv"
 SRT_A = "1\n00:00:00,100 --> 00:00:01,600\n第一版。\n".encode()
 SRT_B = "1\n00:00:00,100 --> 00:00:01,600\n第二版字幕。\n".encode()

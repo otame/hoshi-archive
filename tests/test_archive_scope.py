@@ -68,6 +68,8 @@ def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers():
     assert archive_scope.discover(c, batch) == found[1:]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_partial_special_review_reuses_pack_and_keeps_sidecars(tmp_path, monkeypatch):
     from backend.transfers import demo
 
@@ -135,6 +137,8 @@ def test_partial_special_review_reuses_pack_and_keeps_sidecars(tmp_path, monkeyp
         assert not any("Gamma" in x["relative"] for x in report["extras"])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_old_unassigned_conflict_can_be_reviewed_without_scope_hint(tmp_path, monkeypatch):
     from backend.transfers import demo
 
@@ -202,6 +206,7 @@ def test_regular_and_named_special_use_independent_evidence():
     assert [f["relative"] for f in found] == [paths[25]]
 
 
+@pytest.mark.integration
 def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, monkeypatch):
     config = {"mode": "live", "qb_url": "http://127.0.0.1:19876"}
     collection = {**yabai_order(), "id": "test", "decisions": {}}
@@ -237,6 +242,8 @@ def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, mon
     )
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras(tmp_path):
     c = yabai_order(specials=(1,))
     c["id"] = "yabai"
@@ -277,6 +284,7 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     assert not list((tmp_path / "TV").rglob("Subtitles/*.srt"))
 
 
+@pytest.mark.integration
 def test_specials_named_s00_in_a_season_pack_are_not_held_for_review(tmp_path):
     # As in [7³ACG] Sousou no Frieren S01 | 29-38+SPx11: the specials sit beside the
     # episodes in the season's folder, named S00E15 and so on.
@@ -323,6 +331,7 @@ def test_specials_named_s00_in_a_season_pack_are_not_held_for_review(tmp_path):
     assert [(f["season"], f["keys"]) for f in found] == [(0, ["S00E15"]), (0, ["S00E16"])]
 
 
+@pytest.mark.integration
 def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         c = api.post(
@@ -338,6 +347,8 @@ def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
         assert len(set(selected.values())) == 3
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_mixed_search_creation_and_same_number_across_seasons(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         body = {
@@ -375,6 +386,8 @@ def test_mixed_search_creation_and_same_number_across_seasons(tmp_path):
         assert all(r["key"] in r["destination"] for r in report["rows"])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
     from backend.transfers import demo
 
@@ -451,6 +464,7 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         assert api.get(url).status_code == 409
 
 
+@pytest.mark.integration
 def test_raw_manifest_review_and_dismissal(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         library = api.app.state.library

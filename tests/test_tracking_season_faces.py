@@ -84,6 +84,7 @@ def _card_of(client, cid):
     return next(c for c in cards if c["collection_id"] == cid)
 
 
+@pytest.mark.integration
 def test_the_dashboard_card_carries_the_season_face(calendar, tmp_path):
     client, cid = _subscribed(tmp_path)
     calendar["cards"] = [_card(7, "潮汐电台 第二季", "2026-10-03", 8.1)]
@@ -98,6 +99,7 @@ def test_the_dashboard_card_carries_the_season_face(calendar, tmp_path):
     assert card["title"] == "潮汐电台"
 
 
+@pytest.mark.integration
 def test_the_dashboard_still_answers_when_the_season_lookup_fails(calendar, tmp_path, monkeypatch):
     client, cid = _subscribed(tmp_path)
 
@@ -109,6 +111,7 @@ def test_the_dashboard_still_answers_when_the_season_lookup_fails(calendar, tmp_
     assert card["season_title"] == "" and card["score"] is None and card["title"] == "潮汐电台"
 
 
+@pytest.mark.integration
 def test_a_calendar_not_read_yet_is_fetched_in_the_background(tmp_path, monkeypatch):
     """订阅页每几秒刷新一次，不能为放送表等 Bangumi：没读过就后台去读，这次先不给。"""
     started = []

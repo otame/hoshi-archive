@@ -12,6 +12,7 @@ from backend.settings import defaults, validated
 from backend.transfers.torrents import TransferError
 
 
+@pytest.mark.integration
 def test_legacy_publish_mode_is_retired_on_existing_installations(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_PUBLISH_MODE", "hardlink")
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
@@ -30,6 +31,7 @@ def test_legacy_publish_mode_is_retired_on_existing_installations(tmp_path, monk
         assert "publish_mode" not in json.loads(saved["value"])
 
 
+@pytest.mark.integration
 def test_tmdb_draft_uses_correct_authentication_without_persisting(
     tmp_path, monkeypatch
 ):
@@ -70,6 +72,7 @@ def test_tmdb_draft_uses_correct_authentication_without_persisting(
     assert calls[0][3] <= 10 and calls[2][1]["api_key"] == v3
 
 
+@pytest.mark.integration
 def test_proxy_inherits_then_overrides_disables_and_redacts(tmp_path, monkeypatch):
     inherited = "http://private:deployment-password@host.example:8123"
     custom = "http://user:custom-password@proxy.example:8080"
@@ -151,6 +154,7 @@ def test_custom_proxy_targets_selected_metadata_hosts_only(monkeypatch):
     ]
 
 
+@pytest.mark.integration
 def test_qb_key_migration_preserves_previous_login_until_valid_key_saved(tmp_path):
     app = create_app(tmp_path, "live", start_worker=False)
     with TestClient(app) as client:
@@ -213,6 +217,7 @@ def test_site_check_reports_each_site_independently(monkeypatch, tmp_path):
     assert seen and set(seen) == {8}
 
 
+@pytest.mark.integration
 def test_settings_test_sites_endpoint_in_demo_mode(tmp_path):
     app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
     client = TestClient(app)
@@ -280,6 +285,7 @@ def test_settings_reject_overlapping_library_font_and_mapped_roots(tmp_path):
     assert exc2.value.metadata["index"] == 0
 
 
+@pytest.mark.integration
 def test_directory_probe_create_false_does_not_create_draft(tmp_path):
     draft = tmp_path / "unsaved" / "nested"
     res = directory_probe.probe_directory(draft, writable=True, create=False)

@@ -12,6 +12,8 @@ from legacy_orders import seed_order
 
 from backend.app import create_app
 
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 
 def test_archive_filters_failed_art_and_review_boundaries(tmp_path, monkeypatch):
     binary = os.environ.get("ANIMEBD_ACCEPTANCE_CHROME")

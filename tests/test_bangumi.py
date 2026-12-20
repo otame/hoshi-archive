@@ -14,6 +14,8 @@ from test_plex_watch import plex_server, settled
 from backend import bangumi
 from backend.app import create_app
 
+pytestmark = pytest.mark.integration
+
 TOKEN = "bgm-test-token"
 
 

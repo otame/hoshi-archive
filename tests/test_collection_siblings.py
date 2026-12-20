@@ -3,6 +3,7 @@
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 from legacy_orders import seed_order
 
@@ -19,6 +20,7 @@ def order(library, keys, source_id="900001", kind="tv"):
     )["id"]
 
 
+@pytest.mark.integration
 def test_a_collection_lists_every_collection_of_its_work_in_season_order(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         library = client.app.state.library
@@ -159,6 +161,7 @@ def _subscribe(library, cid):
         )
 
 
+@pytest.mark.integration
 def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tracking_one(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         library = client.app.state.library
@@ -222,6 +225,7 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         assert listed() == {web: None, bd: None, second: None}
 
 
+@pytest.mark.integration
 def test_a_merged_tracking_collection_no_longer_raises_the_library_badge(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         library = client.app.state.library

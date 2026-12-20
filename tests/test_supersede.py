@@ -19,6 +19,8 @@ from backend.media.core import MediaError, stamp, token
 from backend.media.subtitles import database as operations_db
 from backend.transfers.demo import _write_mkv_variant
 
+pytestmark = pytest.mark.integration
+
 
 def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path):
     clock = ManualClock(1_791_000_000.0)

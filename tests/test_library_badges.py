@@ -141,6 +141,7 @@ def _badge(cid, *, published, total, source_tier, kind="archive", lifecycle="col
     }
 
 
+@pytest.mark.integration
 def test_unbound_movie_matches_by_alias_and_year_but_not_tv_or_ambiguous(tmp_path, summaries):
     root = tmp_path / "data"
     lib = _library(
@@ -220,6 +221,7 @@ def test_unbound_movie_matches_by_alias_and_year_but_not_tv_or_ambiguous(tmp_pat
     ]
 
 
+@pytest.mark.integration
 def test_unbound_tv_fallback_respects_verified_scope_and_trims_episodes(tmp_path, summaries):
     root = tmp_path / "data"
     _confirm(root, 72001, "600", ["S01E01", "S01E02"])
@@ -292,6 +294,7 @@ def test_unbound_tv_fallback_respects_verified_scope_and_trims_episodes(tmp_path
     assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["t1", "u1"]
 
 
+@pytest.mark.integration
 def test_rejection_blocks_title_fallback_but_keeps_bound_cour(tmp_path, summaries):
     show = _tv("900001", "Split", "2023")
     film = {**show, "kind": "movie", "source_id": "900002", "title": "Film"}
@@ -317,6 +320,7 @@ def test_rejection_blocks_title_fallback_but_keeps_bound_cour(tmp_path, summarie
     assert first["archive_badge"] == _badge("bound", published=6, total=6, source_tier="bd")
 
 
+@pytest.mark.integration
 def test_bound_fallback_counts_plex_only_variants_and_manual_overrides(tmp_path, summaries):
     root = tmp_path / "data"
     _override(root, 73006, "web")
@@ -453,6 +457,7 @@ def test_bound_fallback_counts_plex_only_variants_and_manual_overrides(tmp_path,
     assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["f1", "f2", "f3", "j1", "l1"]
 
 
+@pytest.mark.integration
 def test_badge_ranking_cancelled_and_direct_bound_scope_trimming(tmp_path, summaries):
     root = tmp_path / "data"
     _confirm(root, 74001, "700", ["S01E01", "S01E02"])
@@ -533,6 +538,7 @@ def test_badge_ranking_cancelled_and_direct_bound_scope_trimming(tmp_path, summa
     assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["b1", "b2", "b3", "b4", "n1", "n2", "n3"]
 
 
+@pytest.mark.integration
 def test_scope_trimmed_badge_total_counts_only_in_scope_targets(tmp_path, summaries):
     root = tmp_path / "data"
     _confirm(root, 75001, "900", ["S01E02", "S01E03"])
@@ -615,6 +621,7 @@ def test_listed_rejects_invalid_filters_in_order_before_any_io(tmp_path, overrid
     assert not root.exists()
 
 
+@pytest.mark.integration
 def test_listed_filters_sorts_and_paginates_demo_year(tmp_path):
     params = {**_LISTED, "region": "jp", "types": " web , tv ", "months": "1,,9,10", "limit": 3}
     # 虚构目录中 3102、3104 同分同票，3105 暂无评分。

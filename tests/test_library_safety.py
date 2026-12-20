@@ -30,6 +30,8 @@ from backend.media.core import MediaError
 from backend.transfers import service, torrents
 from backend.transfers.store import db as transfer_db
 
+pytestmark = pytest.mark.integration
+
 WORK = {
     "title": "Show",
     "kind": "tv",
@@ -235,6 +237,7 @@ def stamped_modules():
     )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stored", ["current", "legacy"])
 def test_remuxed_episode_survives_a_new_device_number(setup, monkeypatch, stored):  # noqa: F811
     try:

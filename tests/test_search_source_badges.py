@@ -1,5 +1,6 @@
 """作品搜索结果携带已入库 BD/WEB 片源状态（Plex、本应用台账与手动标注）。"""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -7,6 +8,8 @@ from backend.library import Library
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
 from tests.test_plex import plex_server, settled
+
+pytestmark = pytest.mark.integration
 
 
 def _episode(n, path, season=1):

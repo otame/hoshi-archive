@@ -28,6 +28,8 @@ from backend.settings import library_root_for, validated
 from backend.tracking import feeds, poller
 from backend.tracking import service as tracking_service
 
+pytestmark = pytest.mark.integration
+
 
 def test_preview_feed_is_strictly_zero_side_effect(tmp_path):
     app, data_dir = _make_demo_app(tmp_path, clock=ManualClock(1_791_000_000.0))
@@ -61,6 +63,7 @@ def test_preview_feed_is_strictly_zero_side_effect(tmp_path):
         assert conn.execute("SELECT count(*) FROM feed_items").fetchone()[0] == 0
 
 
+@pytest.mark.slow
 def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_path):
     clock = ManualClock(1_791_000_000.0)
     app, data_dir = _make_demo_app(tmp_path, clock=clock)
@@ -283,6 +286,7 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
     assert badges_b["collections_issues"] == 1
 
 
+@pytest.mark.slow
 def test_completion_survives_worker_updates_and_hiatus_guard(tmp_path):
     """Rule 1 (7d grace) & Rule 3 (21d inactivity) fire even after worker refreshes collection.updated;
     hiatus guard prevents Rule 3 from stopping a show with upcoming air_dates."""

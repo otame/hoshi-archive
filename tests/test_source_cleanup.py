@@ -14,6 +14,8 @@ from backend.media import (
 )
 from backend.media.core import MediaError, classify
 
+pytestmark = pytest.mark.integration
+
 
 def member(qb, root, name, data=b"synthetic member"):
     path = root / name

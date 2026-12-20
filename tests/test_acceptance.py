@@ -25,6 +25,8 @@ from backend.transfers import search as release_search
 from backend.transfers import sources
 from backend.transfers.torrents import TransferError
 
+pytestmark = pytest.mark.integration
+
 SAMPLE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
 SRT = "1\n00:00:00,100 --> 00:00:01,010\n我们准备出发。\n".encode()
 
@@ -89,6 +91,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.slow
 def test_resume_after_restart_and_cancelled_tracking(tmp_path):
     # Submit just before shutdown; publish and verify after restarting the entire app.
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
@@ -125,6 +128,7 @@ def test_resume_after_restart_and_cancelled_tracking(tmp_path):
         assert sha(src) == sha(dst) == sha(SAMPLE)
 
 
+@pytest.mark.slow
 def test_thirteen_episode_main_and_supplement_keep_selected_version(tmp_path):
     with TestClient(create_app(tmp_path, "demo")) as client:
         keys = [f"S01E{n:02d}" for n in range(1, 14)]
@@ -695,6 +699,7 @@ def interrupted_publish(tmp_path, source, stage):
     apply_plan(tmp_path, config, collection, plan)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stage", ["mid-copy", "after-subtitle", "after-video"])
 def test_restart_reconciles_actual_interrupted_process(tmp_path, stage):
     src = one_video(tmp_path)

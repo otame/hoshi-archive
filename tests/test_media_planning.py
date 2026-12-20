@@ -271,6 +271,7 @@ def _video(plan, key="S01E01"):
     return next(f for f in plan["files"] if f["key"] == key and f["kind"] == "video")
 
 
+@pytest.mark.integration
 def test_two_files_for_one_episode_conflict(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     a = _file(lib, "[A] Hoshi Archive - 01 [1080p].mkv", b"a", "tr_a")
@@ -308,6 +309,7 @@ def test_two_files_for_one_episode_conflict(lib):
     ]
 
 
+@pytest.mark.integration
 def test_leftover_sp_keeps_its_external_audio(lib):
     c = lib.create(WORK, "aired", _targets("S00E01"), {"preview": False})
     special = _file(lib, "Hoshi Archive S00E01.mkv", b"episode", "tr")
@@ -319,6 +321,7 @@ def test_leftover_sp_keeps_its_external_audio(lib):
     assert extra["external_audio"] == [audio["relative"]]
 
 
+@pytest.mark.integration
 def test_specials_as_episodes_flag_maps_an_ova_named_file(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ova = _file(lib, "Hoshi Archive S01E01 OVA.mkv", b"ova", "tr")
@@ -332,6 +335,7 @@ def test_specials_as_episodes_flag_maps_an_ova_named_file(lib):
     assert _row(flagged)["status"] == "ready" and flagged["extras"] == []
 
 
+@pytest.mark.integration
 def test_unusable_show_naming_falls_back_to_the_configured_naming(lib, monkeypatch):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
@@ -356,6 +360,7 @@ def _zip(lib, transfer, relative, members):
     return _file(lib, relative, buffer.getvalue(), transfer)
 
 
+@pytest.mark.integration
 def test_only_bundled_subtitles_from_the_video_transfer_are_offered(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
@@ -388,6 +393,7 @@ def _episode_mux(lib, dest, source):
         )
 
 
+@pytest.mark.integration
 def test_remuxed_episode_without_its_audio_cannot_be_rebuilt(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
@@ -406,6 +412,7 @@ def test_remuxed_episode_without_its_audio_cannot_be_rebuilt(lib):
     assert row["destination"] == str(dest) and row["downloaded"]
 
 
+@pytest.mark.integration
 def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
     c = lib.create(WORK, "aired", _targets("S01E01", "S01E02", "S01E03"), {"preview": False})
     unknown = _file(lib, "Hoshi Archive - 01.mkv", b"a", "tr", tier="unknown")
@@ -435,6 +442,7 @@ def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
     ]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("suffix", [".mkv", ".mp4"])
 def test_bd_found_by_probe_replaces_its_own_version(lib, monkeypatch, suffix):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
@@ -454,6 +462,7 @@ def test_bd_found_by_probe_replaces_its_own_version(lib, monkeypatch, suffix):
     assert video["mode"] == "hardlink"
 
 
+@pytest.mark.integration
 def test_mkv_with_external_segments_is_held_back(lib, monkeypatch):
     from backend.media import matroska
 
@@ -487,6 +496,7 @@ def _v2_setup(lib):
     return c, old, v2
 
 
+@pytest.mark.integration
 def test_v2_swap_is_planned_for_the_installed_web_episode(lib):
     c, old, v2 = _v2_setup(lib)
     plan = _plan(lib, c, [v2], collection={"allow_v2_replace": True}, rss_v2_enabled=True)
@@ -514,6 +524,7 @@ def test_v2_swap_is_planned_for_the_installed_web_episode(lib):
     assert _row(_plan(lib, c, [v2]))["status"] == "target_conflict"
 
 
+@pytest.mark.integration
 def test_v2_swap_with_published_sidecars_is_refused(lib, monkeypatch):
     from backend.media import supersede
 
@@ -532,6 +543,7 @@ def test_v2_swap_with_published_sidecars_is_refused(lib, monkeypatch):
     assert plan["swaps"] == [] and "pending_swap" not in row
 
 
+@pytest.mark.integration
 def test_subtitle_replacement_requires_ownership_and_explicit_choice(lib, monkeypatch):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
@@ -570,6 +582,7 @@ def _fake_replace(dest, sharing):
     }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("shared", [False, True])
 def test_old_file_holding_more_episodes_than_the_plan_brings_stays(
     lib, monkeypatch, shared
@@ -591,6 +604,7 @@ def test_old_file_holding_more_episodes_than_the_plan_brings_stays(
         assert video["replaces"] == [_fake_replace(old, sharing)]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("target", "error", "expected"),
     [
@@ -642,6 +656,7 @@ def _with_extra(lib):
     return c, ep, op
 
 
+@pytest.mark.integration
 def test_extra_still_downloading_waits(lib):
     c, ep, op = _with_extra(lib)
     op["size"] += 1
@@ -658,6 +673,7 @@ def test_extra_still_downloading_waits(lib):
     ]
 
 
+@pytest.mark.integration
 def test_unregistered_file_at_the_extra_name_moves_the_extra_aside(lib):
     c, ep, op = _with_extra(lib)
     [info] = _plan(lib, c, [ep, op])["extras"]
@@ -673,6 +689,7 @@ def test_unregistered_file_at_the_extra_name_moves_the_extra_aside(lib):
     assert plan["issues"] == [] and info["published"] is False
 
 
+@pytest.mark.integration
 def test_changed_content_at_a_published_extra_conflicts(lib):
     c, ep, op = _with_extra(lib)
     [info] = _publish(lib, c, [ep, op])["extras"]
@@ -696,6 +713,7 @@ def test_changed_content_at_a_published_extra_conflicts(lib):
     assert [f["kind"] for f in plan["files"]] == ["video"]
 
 
+@pytest.mark.integration
 def test_loose_subtitle_is_renamed_when_its_name_is_taken(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
@@ -714,6 +732,7 @@ def test_loose_subtitle_is_renamed_when_its_name_is_taken(lib):
     assert plan["issues"] == [] and info["published"] is False
 
 
+@pytest.mark.integration
 def test_extra_published_in_two_other_seasons_conflicts(lib):
     from backend.media.subtitles import database
 
@@ -742,6 +761,7 @@ def test_extra_published_in_two_other_seasons_conflicts(lib):
     ]
 
 
+@pytest.mark.integration
 def test_only_active_unmatched_bundle_members_are_planned(lib):
     from types import SimpleNamespace
 

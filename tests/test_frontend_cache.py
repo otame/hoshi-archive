@@ -1,7 +1,10 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.app import FrontendFiles
+
+pytestmark = pytest.mark.integration
 
 
 def client(tmp_path):

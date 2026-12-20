@@ -157,6 +157,7 @@ def _published(data, cid, *dests):
         )
 
 
+@pytest.mark.integration
 def test_show_folder_already_in_use_is_kept(tmp_path):
     root = (tmp_path / "TV").resolve()
     config = {"tv_folder_format": "title", "tv_episode_template": DEFAULT_EPISODE_TEMPLATE}
@@ -181,6 +182,7 @@ def test_folder_named_with_the_provider_id_is_reused(tmp_path):
     assert naming.folder == "星轨档案 (2023) {tmdb-900001}"
 
 
+@pytest.mark.integration
 def test_same_title_of_another_work_gets_the_year_then_the_id(tmp_path):
     root = (tmp_path / "TV").resolve()
     remake = {**WORK, "source_id": "777", "year": 2019}
@@ -194,6 +196,7 @@ def test_same_title_of_another_work_gets_the_year_then_the_id(tmp_path):
     assert naming.folder == "星轨档案 (2019) {tmdb-777}"
 
 
+@pytest.mark.integration
 def test_published_episodes_keep_their_names_when_settings_change(library):  # noqa: F811 — library 是从 test_media 导入的夹具
     data, cfg, collection, video = library
     first = video(1, ".chs.srt")
@@ -221,6 +224,7 @@ def test_published_episodes_keep_their_names_when_settings_change(library):  # n
     ]
 
 
+@pytest.mark.integration
 def test_new_show_uses_the_configured_names(library):  # noqa: F811 — library 是从 test_media 导入的夹具
     data, cfg, collection, video = library
     cfg = {**cfg, "tv_folder_format": "title", "tv_episode_template": SCREENSHOT_STYLE}
@@ -231,6 +235,7 @@ def test_new_show_uses_the_configured_names(library):  # noqa: F811 — library 
     assert dest.is_file()
 
 
+@pytest.mark.integration
 def test_legacy_layout_migrates_to_the_configured_episode_name(saved):  # noqa: F811
     (data, cfg, collection), show, register = saved
     _, first = register("Season 01/Dr. Show (2024) - S01E01.mkv", "S01E01")
@@ -274,6 +279,7 @@ def test_unusable_movie_templates_are_rejected(template, message):
         preview_movie_naming("title", template)
 
 
+@pytest.mark.integration
 def test_movie_folder_reuse_and_collision_fallback(tmp_path):
     root = (tmp_path / "Movies").resolve()
     config = {"movie_folder_format": "title", "movie_file_template": DEFAULT_MOVIE_TEMPLATE}
@@ -367,6 +373,7 @@ def _movie_fixture(tmp_path):
     return tmp_path, config, collection, assets
 
 
+@pytest.mark.integration
 def test_new_movie_defaults_to_title_only_and_places_extras_together(tmp_path):
     data, cfg, collection, assets = _movie_fixture(tmp_path)
     cfg = {
@@ -383,6 +390,7 @@ def test_new_movie_defaults_to_title_only_and_places_extras_together(tmp_path):
     assert (movie_root / "星轨档案 剧场版/Other/Trailer.mkv").is_file()
 
 
+@pytest.mark.integration
 def test_published_movie_keeps_its_name_when_settings_change(tmp_path):
     data, cfg, collection, assets = _movie_fixture(tmp_path)
     # Publish first under legacy layout (no movie naming keys in config).
@@ -407,6 +415,7 @@ def test_published_movie_keeps_its_name_when_settings_change(tmp_path):
     assert (old.parent / "Other/Trailer.mkv").is_file()
 
 
+@pytest.mark.integration
 def test_settings_api_previews_and_saves_independent_tv_and_movie_names(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         body = client.get("/api/settings").json()

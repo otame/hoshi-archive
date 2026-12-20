@@ -30,14 +30,21 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 
 ## 测试与 CI
 
+开发时先跑改动附近的用例，快速检查规则和边界时可排除集成与耗时场景。省略 `-m` 会运行全套，CI 保持全量回归。
+
 ```sh
-python -m pytest -q
+python -m pytest -q -m "not slow and not integration"  # 快速检查
+python -m pytest -q -m integration                    # 跨模块集成
+python -m pytest -q -m slow                           # 耗时专项
+python -m pytest -q                                   # 全部用例
 ruff check                           # 后端 lint，规则见 ruff.toml，只检查不格式化
 npm --prefix frontend run lint       # 前端 ESLint，警告不算失败
 npm --prefix frontend run check:api  # 检查前端类型是否与 OpenAPI 文档一致
 npm --prefix frontend run build
 npm --prefix frontend run test:e2e   # 未装 Playwright 浏览器时用 CHROME_PATH 指定本机 Chrome
 ```
+
+测试联动数据库、媒体发布或服务时用 `@pytest.mark.integration`，实测耗时较长的场景可同时标 `@pytest.mark.slow`。两组有交集，可用 `-m "integration or slow"` 一次补跑快速检查以外的用例。模块内全部适用时用 `pytestmark`，混合模块按用例标记。
 
 - CI（[`.github/workflows/checks.yml`](../.github/workflows/checks.yml)）并行执行 lint、后端、前端、分片 E2E 和演示镜像健康检查。`ruff` 版本钉在 `constraints.txt`，升级时同步调整 `requirements-dev.txt` 范围。
 - E2E 为每个用例文件独立拉起临时演示后端（默认虚构库，主视觉和标题 Logo 用例使用 TRIGGER 演示库），每个 worker 从 `ANIMEBD_E2E_PORT`（默认 `18879`）起占两个端口，撞端口时可调整该变量。

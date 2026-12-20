@@ -316,6 +316,7 @@ def test_search_asks_for_the_later_seasons_by_name():
     ]
 
 
+@pytest.mark.integration
 def test_a_later_season_pack_is_accepted_for_a_merged_season(tmp_path, monkeypatch):
     episodes = [
         {

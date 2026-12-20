@@ -98,6 +98,7 @@ def test_server_shutdown_safe_before_serve_forever(monkeypatch):
     shutdown.assert_awaited_once()
 
 
+@pytest.mark.integration
 def test_strangers_cannot_lock_out_a_known_browser(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "owner-password")
     app = create_app(tmp_path, start_worker=False)
@@ -121,6 +122,7 @@ def test_strangers_cannot_lock_out_a_known_browser(tmp_path, monkeypatch):
         assert stranger.post("/api/auth/login", json=good).status_code == 429
 
 
+@pytest.mark.integration
 def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "bootstrap")
     login = {"username": "admin", "password": "bootstrap"}
@@ -139,6 +141,7 @@ def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
         assert client.post("/api/auth/login", json=login).status_code == 200
 
 
+@pytest.mark.integration
 def test_probe_program_cannot_be_chosen_from_the_web(tmp_path, monkeypatch):
     monkeypatch.setenv("FFPROBE_PATH", "/usr/bin/ffprobe")
     app = create_app(tmp_path, "live", start_worker=False)

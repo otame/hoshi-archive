@@ -17,6 +17,8 @@ from backend.media.subtitles import database as operations_db
 from tests.test_plex import settled
 from tests.test_upgrade import _app, _drain, _with_group_pack
 
+pytestmark = pytest.mark.integration
+
 SAMPLE = Path(__file__).resolve().parents[1] / "backend/media/fixtures/sample.mkv"
 SHOW = "星轨档案 (2023) {tmdb-900001}"
 
@@ -191,6 +193,7 @@ def _library(tmp_path):
     return app, client, clock, tv, movies, sections
 
 
+@pytest.mark.slow
 def test_adoption_lists_seasons_and_movies_and_leaves_every_file_alone(tmp_path):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
@@ -328,6 +331,7 @@ def test_plex_on_another_machine_reports_its_own_paths_for_the_same_files(tmp_pa
         assert {path: after[path] for path in before} == before
 
 
+@pytest.mark.slow
 def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
     tmp_path, monkeypatch
 ):
@@ -546,6 +550,7 @@ def test_units_that_cannot_be_adopted_say_why(tmp_path):
         assert client.post("/api/plex/import", json={"ids": ["nope"]}).status_code == 409
 
 
+@pytest.mark.slow
 def test_a_batch_can_be_adopted_without_joining_the_wash(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -741,6 +746,7 @@ def _history(client, cid):
     return [e["message"] for e in client.get(f"/api/collections/{cid}").json()["history"]]
 
 
+@pytest.mark.slow
 def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
     """整季下载只下了后半季，前半季 Plex 里早就有、却没认领过：片单把这几集原样登记进来，
     片库不再把它们算作未下载。Plex 那一份就是磁盘上的文件，一个都不动。"""

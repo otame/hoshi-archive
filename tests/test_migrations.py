@@ -17,6 +17,8 @@ from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
 from backend.transfers.store import db as transfer_db
 
+pytestmark = pytest.mark.integration
+
 
 def test_sqlite_schema_rechecks_version_and_requires_callable(tmp_path):
     conn = sqlite3.connect(tmp_path / "aux.sqlite3")

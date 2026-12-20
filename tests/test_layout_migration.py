@@ -12,6 +12,8 @@ from backend.media.core import MediaError, stamp, token
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def saved(tmp_path):

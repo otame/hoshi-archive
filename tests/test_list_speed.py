@@ -3,12 +3,15 @@
 
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 from legacy_orders import seed_order
 
 from backend.app import create_app
 from backend.clock import ManualClock
 from backend.library import Library
+
+pytestmark = pytest.mark.integration
 
 KEYS = [f"S01E{n:02}" for n in range(1, 7)]
 

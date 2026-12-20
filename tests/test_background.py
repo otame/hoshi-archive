@@ -241,6 +241,7 @@ def test_wake_received_while_busy_can_be_kept_for_the_next_idle_wait(services):
     assert not service.wake_event.is_set()
 
 
+@pytest.mark.integration
 def test_the_four_services_keep_their_own_timings(tmp_path, monkeypatch):
     library = Library(tmp_path / "state", "demo")
     try:
@@ -282,6 +283,7 @@ def test_the_four_services_keep_their_own_timings(tmp_path, monkeypatch):
         library.close()
 
 
+@pytest.mark.integration
 def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
     app = create_app(tmp_path, start_worker=False)
     with TestClient(app) as client:
@@ -312,6 +314,7 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
         assert client.get("/healthz").status_code == 200
 
 
+@pytest.mark.integration
 def test_worker_survives_a_locked_database_and_reports_failures(setup, monkeypatch):  # noqa: F811
     lib, *_ = setup
     original = lib.store.tx

@@ -526,6 +526,7 @@ def test_main_configures_logging_and_hands_uvicorn_no_log_config(monkeypatch):
     assert logging.getLogger("uvicorn.access").propagate is False
 
 
+@pytest.mark.integration
 def test_build_app_registers_the_library_settings_as_secret_source(monkeypatch, tmp_path):
     monkeypatch.setenv("ANIMEBD_STATE", str(tmp_path))
     monkeypatch.setenv("ANIMEBD_MODE", "demo")

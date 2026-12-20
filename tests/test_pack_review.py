@@ -4,12 +4,15 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.media import network, pack_review, pack_routes, pack_sources
 from backend.media.subtitles import pool
 from backend.media.workflow import _collect_candidates, _select
+
+pytestmark = pytest.mark.integration
 
 
 def client_and_order(folder):

@@ -13,6 +13,8 @@ from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.catalog.plex_matches import annotate
 
+pytestmark = pytest.mark.integration
+
 
 def episode(n, season=1, present=True):
     return {

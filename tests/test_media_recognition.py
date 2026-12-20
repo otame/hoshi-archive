@@ -55,6 +55,7 @@ def test_episodes_are_not_mistaken_for_extras(collection, pattern):
         assert source_keys(path, collection)[0] == [target["key"]]
 
 
+@pytest.mark.integration
 def test_ova_series_needs_one_confirmation_and_then_maps():
     assert classify("Show OVA [01].mkv", None, {"title": "Show"}) == "extra"
     c = order("Hellsing Ultimate", 1, 2, ["Hellsing"])
@@ -70,6 +71,7 @@ def test_ova_series_needs_one_confirmation_and_then_maps():
     assert season_pack.manifest_status(paths[:1], c) == "incompatible"
 
 
+@pytest.mark.integration
 def test_manual_assignment_unblocks_an_unrecognized_pack():
     c = order("Show", 1, 2)
     paths = ["Pack/Alpha.mkv", "Pack/S01E02 NCOP.mkv"]

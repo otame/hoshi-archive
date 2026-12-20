@@ -3,9 +3,13 @@
 import json
 import sqlite3
 
+import pytest
+
 from backend.db import TRANSFER
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
+
+pytestmark = pytest.mark.integration
 
 
 def _proof(db, collection, tid, result):

@@ -22,6 +22,8 @@ from backend.schemas import uploads
 from backend.schemas.base import JsonBody
 from backend.schemas.errors import describe, summary
 
+pytestmark = pytest.mark.integration
+
 ROOT = Path(__file__).resolve().parents[1]
 WORK = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
 KEYS = [f"S01E{i:02d}" for i in range(1, 13)]
@@ -388,6 +390,7 @@ def test_multipart_uploads_still_need_a_same_origin_page(seeded):
 # ---- 导出 OpenAPI ----
 
 
+@pytest.mark.slow
 def test_export_openapi_is_deterministic(tmp_path):
     script = ROOT / "scripts" / "export_openapi.py"
     target = tmp_path / "nested" / "openapi.json"

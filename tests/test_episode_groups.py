@@ -17,6 +17,8 @@ from backend.db import library_path
 from backend.media.source_files import _inferred_keys
 from backend.orders import follows_broadcast
 
+pytestmark = pytest.mark.integration
+
 SPLIT_ID = "6400000000000000000a0001"
 SPLIT = "group:" + SPLIT_ID
 WHOLE = "group:6400000000000000000a0002"

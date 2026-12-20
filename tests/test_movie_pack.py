@@ -120,6 +120,7 @@ def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
     assert film_query(FIRST + " (BD HEVC)[B31D6303]") == "ガールズバンドクライ 青春狂走曲"
 
 
+@pytest.mark.integration
 def test_small_unnamed_clips_are_reels_but_episodes_are_left_to_the_user(lib):
     c = order(lib, PART2)
     film = _file(lib, SECOND + ".mkv", b"f" * 4000, "tr", "bdrip", RELEASE)
@@ -142,6 +143,7 @@ def test_a_reel_follows_a_film_only_by_a_whole_word():
     assert shared in kept and theirs not in kept
 
 
+@pytest.mark.integration
 def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):
     second = order(lib, PART2)
     link(lib, second["id"])
@@ -204,6 +206,7 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):
     ]
 
 
+@pytest.mark.integration
 def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):
     c = order(lib, PART2)
     assets = pack(lib)

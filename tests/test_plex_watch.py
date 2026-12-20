@@ -129,6 +129,7 @@ def hook(client, event, rating_key=None, **metadata):
     )
 
 
+@pytest.mark.integration
 def test_a_sync_keeps_what_was_watched_and_where_it_stopped(connected):
     client, state, library = connected
     watch = seen(library)
@@ -146,6 +147,7 @@ def test_a_sync_keeps_what_was_watched_and_where_it_stopped(connected):
     )
 
 
+@pytest.mark.integration
 def test_a_webhook_only_prompts_a_fresh_read_from_plex(connected):
     client, state, library = connected
     state["episodes"][1] = episode(8, viewCount=1, lastViewedAt=1_700_009_000)
@@ -168,6 +170,7 @@ def test_a_webhook_only_prompts_a_fresh_read_from_plex(connected):
     assert seen(library)[(1, 9)]["progress"] == 0.5
 
 
+@pytest.mark.integration
 def test_new_items_and_unknown_keys_read_the_library_again(connected):
     client, state, library = connected
     state["episodes"].append(episode(10))
@@ -179,6 +182,7 @@ def test_new_items_and_unknown_keys_read_the_library_again(connected):
     assert settled(client)["counts"]["episodes"] == 5 and seen(library)[(1, 11)]["watched"]
 
 
+@pytest.mark.integration
 def test_the_webhook_address_is_its_only_credential(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "webhook-regression-secret")
     monkeypatch.setattr(plex.routes, "_spawn", lambda target, *args: target(*args))
@@ -341,6 +345,7 @@ def test_watch_state_tells_caught_up_from_finished():
     assert fresh["watch"]["state"] == "unwatched" and fresh["watch"]["next"] is None
 
 
+@pytest.mark.integration
 def test_collections_carry_their_readiness(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         made = client.post(
@@ -376,6 +381,7 @@ def test_the_link_opens_the_library_copy_that_holds_these_episodes():
     assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
 
 
+@pytest.mark.integration
 def test_links_can_point_at_the_servers_own_web_app(tmp_path):
     # app.plex.tv only reaches a server through the account it is claimed by.
     assert plex.open_url(MACHINE, "7") == (

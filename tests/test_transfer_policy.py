@@ -20,6 +20,8 @@ from backend.transfers.store import db as transfer_db
 from backend.transfers.store import dumps
 from backend.transfers.torrents import Payload, TransferError
 
+pytestmark = pytest.mark.integration
+
 
 def test_library_owner_key_reuse_release_and_decide_rejects_forged_version(tmp_path):
     clock = ManualClock(1767225600.0)

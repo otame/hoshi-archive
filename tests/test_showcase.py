@@ -47,6 +47,7 @@ def test_snapshot_holds_scraped_records_and_image_addresses_only():
     assert "api_key" not in text and not re.search(r"\b[a-f0-9]{32}\b", text)
 
 
+@pytest.mark.integration
 def test_the_fictional_records_stay_out_of_the_showcase(client, tmp_path):
     assert fixtures.pack() == "showcase"
     assert get(client, "/works", provider="tmdb", q="星轨档案")["items"] == []
@@ -55,6 +56,7 @@ def test_the_fictional_records_stay_out_of_the_showcase(client, tmp_path):
     assert (tmp_path / "showcase").is_dir() and not (tmp_path / "demo").exists()
 
 
+@pytest.mark.integration
 def test_wall_search_and_episodes_come_from_the_scrape(client):
     wall = get(client, "/discovery", year=2013, types="TV,Movie,OVA,WEB")["items"]
     klk = next(card for card in wall if card["title"] == "斩服少女")
@@ -74,6 +76,7 @@ def test_wall_search_and_episodes_come_from_the_scrape(client):
     assert all(row["title"] for row in regular)
 
 
+@pytest.mark.integration
 def test_wall_subjects_lead_to_their_tmdb_work(client):
     wall = get(client, "/discovery", year=2013, types="TV,Movie,OVA,WEB")["items"]
     klk = next(card for card in wall if card["title"] == "斩服少女")
@@ -107,6 +110,7 @@ def test_the_best_known_series_fill_this_seasons_calendar(today):
     assert {card["subject_id"] for card in lineup if card["subject_id"] >= 100_000_000} <= listed
 
 
+@pytest.mark.integration
 def test_airing_view_and_home_page_use_the_calendar(client):
     airing = get(client, "/discovery/airing", types="TV,WEB", region="ALL", limit=100)["items"]
     assert {"斩服少女", "DARLING in the FRANXX", "小魔女学园"} <= {c["title"] for c in airing}
@@ -147,6 +151,7 @@ def _wait(check, seconds=20):
     return False
 
 
+@pytest.mark.integration
 def test_home_page_says_where_each_show_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(fixtures, "PACK", "showcase")
     with TestClient(create_app(tmp_path, mode="demo", start_worker=True)) as client:

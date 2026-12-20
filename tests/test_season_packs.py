@@ -32,6 +32,7 @@ def test_season_title_evidence(title, expected):
     assert season_pack.status(title, scope) == expected
 
 
+@pytest.mark.integration
 def test_whole_season_and_verified_cour_are_accepted_from_both_new_entry_points(
     tmp_path,
 ):
@@ -76,6 +77,7 @@ def test_whole_season_and_verified_cour_are_accepted_from_both_new_entry_points(
         )
 
 
+@pytest.mark.integration
 def test_full_season_order_does_not_accept_single_episode_manual_payload(tmp_path):
     client = TestClient(create_app(tmp_path, "demo", start_worker=False))
     c = client.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()
@@ -100,6 +102,7 @@ def test_full_season_order_does_not_accept_single_episode_manual_payload(tmp_pat
     assert client.get(endpoint).json()["items"] == []
 
 
+@pytest.mark.integration
 def test_confirmed_unknown_pack_is_allowed_but_explicit_single_cannot_be_forced(
     tmp_path,
 ):

@@ -19,6 +19,8 @@ from backend.settings_ui import PANEL_FIELDS, SECTIONS, settings_metadata
 from backend.transfers.torrents import TransferError
 from backend.transfers.transport import Http
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(scope="module")
 def client(tmp_path_factory):

@@ -599,6 +599,8 @@ def _drain(library, rounds=6):
         library._work_once()
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize("separate_tracking_root", [False, True])
 def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
     tmp_path, monkeypatch, separate_tracking_root
@@ -745,6 +747,8 @@ def _bd_season(client, library):
     return cid
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_bd_is_replaced_by_the_named_group_and_then_left_alone(tmp_path, monkeypatch):
     app, client, clock = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -791,6 +795,8 @@ def test_bd_is_replaced_by_the_named_group_and_then_left_alone(tmp_path, monkeyp
     assert not any(r.get("searched") for r in scan.run_once(limit=5))
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_upgrade_overview_tracks_opt_out_queue_and_removal(tmp_path, monkeypatch):
     app, client, clock = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -849,6 +855,8 @@ def _set_status(library, tid, status, message=""):
         )
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_stuck_upgrade_download_waits_for_the_user_instead_of_doubling(
     tmp_path, monkeypatch
 ):
@@ -880,6 +888,8 @@ def test_a_stuck_upgrade_download_waits_for_the_user_instead_of_doubling(
     assert not any(r.get("submitted") for r in scan.run_once(limit=5))
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     app, client, clock = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -912,6 +922,8 @@ def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     assert scan._watch(cid)["state"] == "queued"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_opting_out_during_the_search_cancels_the_download(tmp_path, monkeypatch):
     app, client, _ = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -933,6 +945,7 @@ def test_opting_out_during_the_search_cancels_the_download(tmp_path, monkeypatch
     assert watch["disabled"] and watch["message"] == "自动洗版已关闭"
 
 
+@pytest.mark.integration
 def test_the_scanner_searches_and_downloads_with_the_parts_of_a_merged_season(
     tmp_path, monkeypatch
 ):
@@ -1067,6 +1080,8 @@ def _titles(library, scan, cid):
     return [t["title"] for t in service.list_transfers(library.folder, scan.config(), cid)]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_stuck_upgrade_download_is_swapped_for_the_next_pack(tmp_path, monkeypatch):
     app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -1122,6 +1137,8 @@ def test_a_stuck_upgrade_download_is_swapped_for_the_next_pack(tmp_path, monkeyp
     assert scan._watch(cid)["progress_mark"]["transfer"] == result["transfer_id"]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_stuck_download_is_kept_when_nothing_better_seeds_it(tmp_path, monkeypatch):
     # Moozzi2 的包和卡住的 VCB 包一样只有 7 个做种：换过去多半也一样，接着下这个。
     app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch, better=7)
@@ -1142,6 +1159,8 @@ def test_a_stuck_download_is_kept_when_nothing_better_seeds_it(tmp_path, monkeyp
     assert not scan.check(cid).get("searched")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_stuck_downloads_are_kept_when_the_setting_is_off(tmp_path, monkeypatch):
     app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
     scan = app.state.upgrade_scanner
@@ -1154,6 +1173,8 @@ def test_stuck_downloads_are_kept_when_the_setting_is_off(tmp_path, monkeypatch)
     assert bad.status_code == 422
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_download_started_by_hand_is_never_swapped(tmp_path, monkeypatch):
     app, client, clock = _app(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
@@ -1197,6 +1218,8 @@ def test_a_download_started_by_hand_is_never_swapped(tmp_path, monkeypatch):
     assert not [e for e in info["history"] if e["action"] == "upgrade_stalled"]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_stuck_upgrade_is_kept_while_a_hand_started_download_runs(tmp_path, monkeypatch):
     # 洗版的下载卡住时，用户又手动开始了一个下载：两个都不动，等人处理。
     app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
@@ -1469,6 +1492,8 @@ def _unverified_upgrade(tmp_path, monkeypatch, files, fallback=True):
     return app, client, clock, cid, hit, remote
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_unclear_pack_the_scanner_cannot_check_waits_for_the_user(tmp_path, monkeypatch):
     # 换了下载器（或者转到 115、和别的片单共用）：扫描器读不到它的文件清单，
     # 状态不能说在核对，照旧停着等人核对。
@@ -1496,6 +1521,8 @@ def _confirmed(library, tid):
     return bool(row and row[0])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_unclear_pack_whose_files_cover_the_season_is_confirmed_and_kept(
     tmp_path, monkeypatch
 ):
@@ -1518,6 +1545,8 @@ def test_an_unclear_pack_whose_files_cover_the_season_is_confirmed_and_kept(
     assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_unclear_pack_whose_files_miss_episodes_is_swapped_for_the_next_one(
     tmp_path, monkeypatch
 ):
@@ -1549,6 +1578,8 @@ def test_an_unclear_pack_whose_files_miss_episodes_is_swapped_for_the_next_one(
     assert "换成 [Moozzi2]" in entry["detail"]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_unclear_pack_whose_files_miss_episodes_is_dropped_when_nothing_else_fits(
     tmp_path, monkeypatch
 ):
@@ -1570,6 +1601,8 @@ def test_an_unclear_pack_whose_files_miss_episodes_is_dropped_when_nothing_else_
     assert any(e["action"] == "upgrade_mismatch" for e in history)
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize("episodes", [range(1, 13), range(1, 7)])
 def test_an_unclear_pack_with_a_torrent_file_is_checked_before_it_is_submitted(
     tmp_path, monkeypatch, episodes

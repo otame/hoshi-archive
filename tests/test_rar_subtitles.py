@@ -90,6 +90,7 @@ def test_damaged_rar_pack_is_reported_as_invalid():
         assert caught.value.code == "SUBTITLE_INVALID"
 
 
+@pytest.mark.integration
 def test_uploaded_rar_pack_previews_the_whole_season(tmp_path):
     client, base = order(tmp_path)
     upload = {
@@ -101,6 +102,7 @@ def test_uploaded_rar_pack_previews_the_whole_season(tmp_path):
     assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
 
 
+@pytest.mark.integration
 def test_nekomoe_rar_pack_is_listed_downloaded_and_previewed(tmp_path, monkeypatch):
     client, base = order(tmp_path)
     address = pack_sources.GROUP_PREFIX + "Show_BD_SC.rar"
@@ -145,6 +147,7 @@ def test_encrypted_rar_pack_opens_only_with_its_password(blob):
     assert members["简体/01.srt"] == srt("对白")
 
 
+@pytest.mark.integration
 def test_uploaded_encrypted_rar_asks_for_its_password(tmp_path):
     client, base = order(tmp_path)
     upload = {
@@ -184,6 +187,7 @@ def _kept(path):
         return b""
 
 
+@pytest.mark.integration
 def test_forum_pack_password_retry_downloads_again_and_is_never_stored(
     tmp_path, monkeypatch
 ):

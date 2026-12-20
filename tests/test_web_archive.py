@@ -118,6 +118,8 @@ def _split_items(collection, source, query, page):
     return rows, False
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize("lower_first", [True, False])
 def test_split_draft_search_publish_both_parts_after_restart(
     tmp_path, split, monkeypatch, lower_first
@@ -186,6 +188,7 @@ def test_split_draft_search_publish_both_parts_after_restart(
         assert lib.collection(cid)["progress"]["published"] == 46
 
 
+@pytest.mark.integration
 def test_bd_draft_preserves_parts_through_download(app, split, monkeypatch):
     def bd_items(collection, source, query, page):
         title = "星轨档案 S2 [01-23] [BDRip 1080p]"
@@ -217,6 +220,7 @@ def test_bd_draft_preserves_parts_through_download(app, split, monkeypatch):
     assert service._link_meta(row)["parts"] == split["parts"]
 
 
+@pytest.mark.integration
 def test_split_work_import_and_mapped_range(app, split, monkeypatch):
     client = TestClient(app)
     keys = [t["key"] for t in split["targets"]]
@@ -247,6 +251,7 @@ def test_split_work_import_and_mapped_range(app, split, monkeypatch):
     assert row["link_episode_offset"] == 23
 
 
+@pytest.mark.integration
 def test_split_loose_episode_saved_scope(app, split, monkeypatch):
     monkeypatch.setattr(demo, "web_search", _split_items)
     client = TestClient(app)
@@ -304,6 +309,8 @@ def submit(client, result, picks, status=202, **options):
     return response.json()
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize("source,loose", [(MIKAN, True), ({}, False)])
 def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch):
     client = TestClient(app)
@@ -377,6 +384,7 @@ def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch)
     assert not lib.store.one("SELECT 1 FROM collections WHERE id<>?", (cid,))
 
 
+@pytest.mark.integration
 def test_partial_fill_and_validation(app):
     client, lib = TestClient(app), app.state.library
     result = find(client, {**MIKAN, "subgroup_id": "370"})
@@ -414,6 +422,7 @@ def test_partial_fill_and_validation(app):
     assert client.post(url, json=manual).json()["tier"] == "web"
 
 
+@pytest.mark.integration
 def test_web_source_restrictions_and_cross_search(app):
     client = TestClient(app)
     for options in (

@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 
+import pytest
 from media_fixtures import WORK, _file, media_library  # noqa: F401
 
 from backend.media import workflow
@@ -44,6 +45,8 @@ def cycle(lib, c, assets, status="ready"):
     return report, done, state
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_collection_is_done_without_the_part_that_is_still_airing(lib):
     c = lib.create(WORK, "aired", TARGETS, {"preview": False})
     release = "[7ACG] Hoshi Archive S01 | 13-24 [BDRip 1080p]"
@@ -69,6 +72,7 @@ def test_a_collection_is_done_without_the_part_that_is_still_airing(lib):
     assert (state["total"], state["settled"], state["done"]) == (36, 26, False)
 
 
+@pytest.mark.integration
 def test_the_middle_part_alone_still_misses_the_first(lib):
     c = lib.create(WORK, "aired", TARGETS, {"preview": False})
     assets = [

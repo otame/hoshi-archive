@@ -2,6 +2,7 @@ import json
 from datetime import date
 from pathlib import PurePosixPath
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -10,6 +11,7 @@ from backend.catalog.common import db_at
 from backend.directory_probe import ephemeral_mount, probe_directory
 
 
+@pytest.mark.integration
 def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "local-art-fixture")
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
@@ -64,6 +66,7 @@ def test_login_artwork_comes_from_public_catalog(tmp_path, monkeypatch):
         }
 
 
+@pytest.mark.integration
 def test_directory_probe_distinguishes_missing_path_from_file(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
 
@@ -110,12 +113,14 @@ def test_ephemeral_mount_checks_directory_boundaries():
         assert not ephemeral_mount(PurePosixPath(mounted), mounts), mounted
 
 
+@pytest.mark.integration
 def test_library_probe_actually_writes_and_cleans_up(tmp_path):
     target = tmp_path / "library"
     assert probe_directory(target, writable=True)["ok"]
     assert target.is_dir() and list(target.iterdir()) == []
 
 
+@pytest.mark.integration
 def test_media_library_defaults_only_apply_to_new_orders(tmp_path):
     choices = [
         ("tv", "900001", [f"S01E{i:02}" for i in range(1, 13)]),

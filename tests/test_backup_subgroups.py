@@ -206,6 +206,7 @@ def _subscribe(client, feeds, **extra):
     )
 
 
+@pytest.mark.integration
 def test_subscription_keeps_backup_groups_and_needs_a_primary(env):
     app, client, library = env
     res = _subscribe(client, [BACKUP])
@@ -239,6 +240,7 @@ def test_subscription_keeps_backup_groups_and_needs_a_primary(env):
     assert listed["subscription"]["subgroup"] == "LoliHouse"
 
 
+@pytest.mark.integration
 def test_preview_reads_the_primary_and_backup_feeds_together(env, monkeypatch):
     app, client, library = env
     script = _FeedScript({"370": [(3, "")], "382": [(3, ""), (4, "")]})
@@ -317,6 +319,7 @@ def _row(client, cid, key):
     return next(r for r in rows if r["key"] == key)
 
 
+@pytest.mark.integration
 def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatch):
     app, client, library = env
     library: Library
@@ -371,6 +374,7 @@ def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatc
     assert len(_versions(library.folder, cid, "S01E01")) == 2
 
 
+@pytest.mark.integration
 def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY, BACKUP]).json()["collection"]["id"]
@@ -406,6 +410,7 @@ def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monke
     ]
 
 
+@pytest.mark.integration
 def test_both_released_in_one_round_only_the_primary_is_downloaded(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY, BACKUP, BACKUP_2]).json()["collection"]["id"]
@@ -430,6 +435,7 @@ def _transfer_ids(library, cid):
     return [t["id"] for t in transfer_service.list_transfers(library.folder, library.config(), cid)]
 
 
+@pytest.mark.integration
 def test_switching_the_primary_replaces_what_the_old_primary_downloaded(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY]).json()["collection"]["id"]
@@ -463,6 +469,7 @@ def test_switching_the_primary_replaces_what_the_old_primary_downloaded(env, mon
     assert _row(client, cid, "S01E01")["release_group"] == "喵萌奶茶屋"
 
 
+@pytest.mark.integration
 def test_stuck_backup_download_is_dropped_for_the_primary_release(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY, BACKUP]).json()["collection"]["id"]
@@ -566,6 +573,7 @@ def _targets(*keys):
     return [{"key": k, "season": 1, "episode": int(k[-2:]), "title": k} for k in keys]
 
 
+@pytest.mark.integration
 def test_unpublished_primary_download_wins_over_the_backup_one(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False}, kind="tracking")
     backup = _file(lib, "[B] Hoshi Archive - 01.mkv", b"backup", "tr_b", "B")
@@ -578,6 +586,7 @@ def test_unpublished_primary_download_wins_over_the_backup_one(lib):
     assert Path(plan["rows"][0]["destination"]).read_bytes() == b"primary"
 
 
+@pytest.mark.integration
 def test_backup_file_changed_by_hand_is_kept(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False}, kind="tracking")
     roles = {"tr_b": True, "tr_a": False}

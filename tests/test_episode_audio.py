@@ -240,6 +240,8 @@ def features(tmp_path, ff):
     return tmp_path / "source.mkv", tmp_path / "two.mka"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp_path):
     video, audio = features
     original = [digest(path) for path in features]
@@ -270,6 +272,8 @@ def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp
     assert digest(out) == before
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_path, ff):
     video, _ = features
     ff(
@@ -291,6 +295,8 @@ def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_pa
     assert not out.exists() and bad.read_bytes() == b"Invalid MKA"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_highest_channel_internal_default_beats_external_tracks(features, tmp_path, ff):
     video, two_tracks = features
     primary = tmp_path / "original-surround.mkv"
@@ -329,6 +335,8 @@ def test_highest_channel_internal_default_beats_external_tracks(features, tmp_pa
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path, ff):
     video, audio = features
     ff(
@@ -376,6 +384,8 @@ def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path
     assert coded_hash(out, "0:a:1") == coded_hash(delayed, "0:a:0")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypatch):
     def reject(*args):
         raise MediaError("AUDIO_MUX_VERIFY_FAILED", "验证失败")
@@ -389,6 +399,7 @@ def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypat
     assert originals == [digest(p) for p in features]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("mapping", "stem", "season", "episodes"),
     [

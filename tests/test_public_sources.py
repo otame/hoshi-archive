@@ -187,6 +187,7 @@ def test_tvdb_expanded_translation_is_usable_for_nyaa():
     assert search.source_terms("nyaa", row) == ["Frieren BDRip", "Frieren", "葬送のフリーレン"]
 
 
+@pytest.mark.integration
 def test_search_uses_english_nyaa_terms_and_chinese_dmhy_terms_including_legacy_work(
     tmp_path, monkeypatch
 ):
@@ -228,6 +229,7 @@ def test_search_uses_english_nyaa_terms_and_chinese_dmhy_terms_including_legacy_
     assert attempted["nyaa"][-1] == (2, "Custom Keyword")
 
 
+@pytest.mark.integration
 def test_poll_reports_terms_and_finished_state_from_same_snapshot(
     tmp_path, monkeypatch
 ):
@@ -276,6 +278,7 @@ def test_poll_reports_terms_and_finished_state_from_same_snapshot(
     )
 
 
+@pytest.mark.integration
 def test_first_feed_timeout_retries_same_page_without_restarting_other_sources(
     tmp_path, monkeypatch
 ):

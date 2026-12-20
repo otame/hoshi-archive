@@ -171,6 +171,8 @@ def _audit(library, cid, action):
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -223,6 +225,7 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     assert not report.get("issues")
 
 
+@pytest.mark.integration
 def test_switched_off_nothing_happens(tmp_path):
     client, library, clock = _app(tmp_path, enabled=False)
     cid = _finished_show(client, library)
@@ -233,6 +236,7 @@ def test_switched_off_nothing_happens(tmp_path):
     assert client.get("/api/tracking/season-end").json()["enabled"] is False
 
 
+@pytest.mark.integration
 def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     client, library, clock = _app(tmp_path)
     res = client.post("/api/subscriptions", json={**SEASON, "feeds": [FEED]})
@@ -247,6 +251,7 @@ def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     assert item["state"] == "unfinished" and item["missing"] == 4
 
 
+@pytest.mark.integration
 def test_without_a_separate_tracking_folder_only_the_subscription_goes(tmp_path):
     client, library, clock = _app(tmp_path, tracking=False)
     cid = _finished_show(client, library)
@@ -261,6 +266,8 @@ def test_without_a_separate_tracking_folder_only_the_subscription_goes(tmp_path)
     assert _audit(library, cid, "tracking_season_end") == ["季度完结处理：已取消订阅，文件本来就在剧集库目录"]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -283,6 +290,8 @@ def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
     assert all(r["published"] for r in report["rows"]) and not report.get("issues")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -318,6 +327,7 @@ def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"] is None
 
 
+@pytest.mark.integration
 def test_a_busy_collection_waits_for_the_next_check(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -338,6 +348,7 @@ def test_a_busy_collection_waits_for_the_next_check(tmp_path):
     assert len(_videos(Path(library.config()["tv_root"]))) == 6
 
 
+@pytest.mark.integration
 def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -352,6 +363,7 @@ def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     assert "文件没有移动" in detail and "已有这一季的片单" in detail
 
 
+@pytest.mark.integration
 def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
     client, library, clock = _app(tmp_path)
     _finished_show(client, library)
@@ -367,6 +379,7 @@ def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
     assert _folders(tmp_path / "Bangumi") == []
 
 
+@pytest.mark.integration
 def test_the_setting_is_a_switch(tmp_path):
     client, library, _ = _app(tmp_path, enabled=False)
     bad = client.put("/api/settings", json={"tracking_season_end": "yes"})

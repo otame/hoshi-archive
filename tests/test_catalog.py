@@ -25,6 +25,7 @@ def client(tmp_path):
     return TestClient(app)
 
 
+@pytest.mark.integration
 def test_dual_metadata_and_same_name(client):
     for provider, expected in (("tmdb", "900001"), ("tvdb", "810001")):
         response = client.get(
@@ -64,6 +65,7 @@ def test_dual_metadata_and_same_name(client):
     assert client.get("/api/works/tmdb/tv/900001/episodes?order=dvd").status_code == 422
 
 
+@pytest.mark.integration
 def test_download_season_suggestion_is_separate_from_verified_scope(client):
     path = "/api/works/tmdb/tv/900001/episodes"
     assert client.get(path).json()["suggested_season"] is None
@@ -156,6 +158,7 @@ def test_tvdb_auth_paging_real_schema(monkeypatch):
     assert err.value.status == 409
 
 
+@pytest.mark.integration
 def test_a18_a19_year_filter_vote_sort_and_cursor(client):
     p = {
         "year": 2026,
@@ -209,6 +212,7 @@ def test_a18_a19_year_filter_vote_sort_and_cursor(client):
     )
 
 
+@pytest.mark.integration
 def test_a20_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
     cfg = {"mode": "demo"}
     original = discovery.year_page
@@ -241,6 +245,7 @@ def test_a20_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
         assert not db.execute("SELECT * FROM imports").fetchall()
 
 
+@pytest.mark.integration
 def test_a21_a24_scoped_decisions_and_rejections(client):
     def get(s, **kwargs):
         r = client.get(f"/api/discovery/{s}/matches", params=kwargs)
@@ -326,6 +331,7 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
     assert 3301 not in works
 
 
+@pytest.mark.integration
 def test_crosswalk_checksums_are_atomic(tmp_path):
     # 直连不了 TMDB 的网络通常也直连不了 GitHub；对照表下不来，海报墙就对不上 TMDB 作品。
     from urllib.parse import urlsplit
@@ -369,6 +375,7 @@ def test_crosswalk_checksums_are_atomic(tmp_path):
         )
 
 
+@pytest.mark.integration
 def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkeypatch):
     from backend.catalog import fixtures
 
@@ -406,6 +413,7 @@ def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkey
     )
 
 
+@pytest.mark.integration
 def test_active_search_returns_usable_pagination(monkeypatch):
     def fake(config, path, **args):
         return {
@@ -550,6 +558,7 @@ def test_subject_rejects_oversized_id():
     assert exc.value.status == 422
 
 
+@pytest.mark.integration
 def test_bangumi_wiki_fields_and_bundled_index_clean():
     fields = build_bangumi_index._wiki_fields("|中文名=演示\n|别名={\n}\n|话数=12\n")
     alias = next(f for f in fields if f["key"] == "别名")

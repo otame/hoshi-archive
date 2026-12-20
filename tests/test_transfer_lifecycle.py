@@ -12,6 +12,8 @@ from backend.transfers.store import db as transfer_db
 from backend.transfers.store import load
 from backend.transfers.torrents import TransferError, magnet_payload
 
+pytestmark = pytest.mark.integration
+
 WORK = {"title": "Show", "original_title": "Show", "kind": "tv", "aliases": []}
 
 

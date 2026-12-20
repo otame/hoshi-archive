@@ -224,6 +224,7 @@ def plex_server(locations, listed=None):
         server.server_close()
 
 
+@pytest.mark.integration
 def test_scan_reports_a_token_without_rights_instead_of_failing_quietly():
     with plex_server({"tv": "/data/TV Shows", "movie": "/data/Movies"}) as (base, state):
         settings = {**config(), "plex_url": base, "plex_token": state["auth"]}
@@ -266,6 +267,7 @@ def publish_one_episode(client):
     return cid, Path(wait(published)["report"]["rows"][0]["destination"])
 
 
+@pytest.mark.integration
 def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
     tmp_path, monkeypatch
 ):
@@ -309,6 +311,7 @@ def test_publishing_asks_plex_to_scan_the_work_folder_then_reads_it_again(
         assert len(state["refreshes"]) == 1
 
 
+@pytest.mark.integration
 def test_plex_on_another_machine_is_asked_to_scan_only_the_work_folder(
     tmp_path, monkeypatch
 ):
@@ -356,6 +359,7 @@ def test_plex_on_another_machine_is_asked_to_scan_only_the_work_folder(
         assert "整个媒体库" not in note and work in note
 
 
+@pytest.mark.integration
 def test_turning_the_setting_off_leaves_plex_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(plex.scan, "_scan_debounce", 0)
     monkeypatch.setattr(plex.scan, "_scan_followups", ())

@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 from backend.catalog import artwork, fixtures, metadata, router, showcase
 from backend.catalog.common import CatalogError
 
+pytestmark = pytest.mark.integration
+
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 
 
