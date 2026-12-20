@@ -348,7 +348,7 @@ def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
         assert final["upgrade_watch"]["state"] == "done"
 
 
-def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path):
+def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
     show = {"work": {"provider": "tmdb", "kind": "tv", "source_id": "900001"}}
@@ -361,6 +361,16 @@ def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path):
         assert found and len({p.parent for p in found}) == len(found)
         assert {p.relative_to(tv).parts[0] for p in found} == {SHOW}
         assert plex_import.work_files(library, c) == [str(film)]
+        # 同一份文件列表在同步完成之前不能当作入库或替换的依据。
+        with monkeypatch.context() as syncing:
+            snapshot = plex_import.plex.snapshot
+
+            def in_progress(*args, **kwargs):
+                status, works = snapshot(*args, **kwargs)
+                return {**status, "state": "syncing"}, works
+
+            syncing.setattr(plex_import.plex, "snapshot", in_progress)
+            assert plex_import.work_files(library, c) == []
         assert plex_import.work_files(library, {"work": {**c["work"], "source_id": "1"}}) == []
         film.unlink()
         assert plex_import.work_files(library, c) == []

@@ -114,8 +114,8 @@ def check_shape(model, data):
     assert not found, f"响应里有文档没写的字段，请补进 backend/schemas/responses.py：{sorted(found)}"
 
 
-def documented_get(seeded, route, model, *, cid=None):
-    response = seeded.client.get(route.format(cid=cid))
+def documented_get(seeded, route, model, *, cid=None, params=None):
+    response = seeded.client.get(route.format(cid=cid), params=params)
     assert response.status_code == 200, response.text
     data = response.json()
     check_shape(model, data)
@@ -123,6 +123,27 @@ def documented_get(seeded, route, model, *, cid=None):
     schema = documented["content"]["application/json"]["schema"]
     assert schema == {"$ref": f"#/components/schemas/{model.__name__}"}
     return data
+
+
+def test_only_a_syncing_wall_page_can_have_an_unknown_page_count(seeded, monkeypatch):
+    from backend.catalog import discovery
+
+    wall = documented_get(seeded, "/api/discovery", rs.WallPage)
+    assert wall["items"] and wall["complete"] is True and wall["total_pages"] > 0
+    airing = documented_get(seeded, "/api/discovery/airing", rs.AiringPage)
+    assert airing["complete"] is True and isinstance(airing["total_pages"], int)
+
+    # 演示目录总是完整的；不让它同步，取一个还没有目录的年份，就是 live 首次打开时的样子。
+    monkeypatch.setattr(discovery, "refresh", lambda *args, **kwargs: None)
+    data = documented_get(seeded, "/api/discovery", rs.WallPage, params={"year": 1999})
+    assert data["complete"] is False and data["total_pages"] is None
+    assert data["status"] == "syncing"
+    schemas = seeded.app.openapi()["components"]["schemas"]
+    assert {"type": "null"} in schemas["WallPage"]["properties"]["total_pages"]["anyOf"]
+    # 当季在播总是完整的，文档里照旧是整数。
+    assert schemas["AiringPage"]["properties"]["total_pages"]["type"] == "integer"
+    with pytest.raises(ValueError):
+        rs.AiringPage.model_validate({**data, "today_weekday": 1})
 
 
 @pytest.mark.parametrize(
@@ -133,8 +154,6 @@ def documented_get(seeded, route, model, *, cid=None):
         ("/api/tracking/badges", rs.NavBadges, []),
         ("/api/tracking/season-end", rs.SeasonEndOverview, ["items"]),
         ("/api/activity", rs.ActivityPage, ["items"]),
-        ("/api/discovery", rs.WallPage, ["items"]),
-        ("/api/discovery/airing", rs.AiringPage, []),
         ("/api/spotlight", rs.Spotlight, ["shelves"]),
         ("/api/upgrade", rs.UpgradeOverview, ["items", "groups"]),
         ("/api/plex/status", rs.PlexStatus, []),
@@ -176,25 +195,6 @@ def test_documented_write_responses_match_real_ones(seeded):
     queued = client.post(upgrade + "/check")
     assert queued.status_code == 202, queued.text
     check_shape(rs.UpgradeWatch, queued.json())
-
-
-def test_wall_page_while_the_year_is_still_syncing(seeded, monkeypatch):
-    # 演示目录总是完整的；不让它同步，取一个还没有目录的年份，就是 live 首次打开时的样子。
-    from backend.catalog import discovery
-
-    monkeypatch.setattr(discovery, "refresh", lambda *args, **kwargs: None)
-    response = seeded.client.get("/api/discovery", params={"year": 1999})
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["complete"] is False and data["total_pages"] is None
-    assert data["status"] == "syncing"
-    check_shape(rs.WallPage, data)
-    schemas = seeded.app.openapi()["components"]["schemas"]
-    assert {"type": "null"} in schemas["WallPage"]["properties"]["total_pages"]["anyOf"]
-    # 当季在播总是完整的，文档里照旧是整数。
-    assert schemas["AiringPage"]["properties"]["total_pages"]["type"] == "integer"
-    with pytest.raises(ValueError):
-        rs.AiringPage.model_validate({**data, "today_weekday": 1})
 
 
 # ---- 请求体 ----

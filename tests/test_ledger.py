@@ -120,6 +120,17 @@ def test_summaries_ledger_rows_and_untrusted_report_rows(tmp_path):
             "INSERT INTO replaced(collection, item, tier) VALUES(?,?,?)",
             (cid, "extra:S01E99", "bdrip"),
         )
+        db.execute(
+            "INSERT INTO replaced(collection, item, tier) VALUES(?,?,?)",
+            (cid, "S01E01", "bdrip"),
+        )
+    versions = ledger.library_versions_by_collection(tmp_path, [cid, "empty"])
+    assert versions["empty"] == {}
+    assert {key: v["state"] for key, v in versions[cid].items()} == {
+        "S01E01": "installed", "S01E02": "installed", "S01E03": "installed", "S01E04": "replaced",
+    }
+    assert versions[cid]["S01E01"]["tier"] == "web"
+    assert versions[cid]["S01E04"]["tier"] == "bdrip"
     collection = {
         "id": cid,
         "kind": "tracking",

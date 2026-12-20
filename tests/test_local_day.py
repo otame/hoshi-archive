@@ -26,7 +26,7 @@ pytestmark = [
 SCENES = [
     # 东八区早上 7:30：UTC 还是前一天 23:30，正是原来海报墙会差一天的时段。
     pytest.param("CST-8", 8, datetime(2026, 12, 11, 7, 30), id="utc+8-early-morning"),
-    # 东十四区凌晨 1 点：UTC 前一天 11 点。差得够远，轮询的 ±12 小时窗口也会分出对错。
+    # 本地周五凌晨 1 点是 UTC 周四 11 点。按 UTC 算会差 13 小时，落在轮询窗口外。
     pytest.param("LINT-14", 14, datetime(2026, 12, 11, 1, 0), id="utc+14-past-midnight"),
     # 西八区晚上 8 点：UTC 已经是第二天，方向反过来。
     pytest.param("PST+8", -8, datetime(2026, 12, 10, 20, 0), id="utc-8-evening"),
@@ -86,14 +86,6 @@ def test_wall_tracking_and_poller_agree_on_the_local_day(host_tz, tmp_path, tz, 
     assert poller.next_poll_interval(today.weekday(), now) == poller.AIR_DAY_INTERVAL
     assert poller.next_poll_interval((today.weekday() + 3) % 7, now) == poller.OFF_DAY_INTERVAL
     discovery._airing_cache.clear()
-
-
-def test_utc_plus_14_poller_window_follows_the_local_air_day(host_tz):
-    # 本地周五凌晨 1 点 = UTC 周四 11 点。按 UTC 算，离周五开播还有 13 小时，会落在窗口外。
-    host_tz("LINT-14")
-    now = _epoch(datetime(2026, 12, 11, 1, 0), 14)
-    friday = 4
-    assert poller.next_poll_interval(friday, now) == poller.AIR_DAY_INTERVAL
 
 
 def test_demo_clock_moves_today_for_wall_and_tracking_together(host_tz, tmp_path):

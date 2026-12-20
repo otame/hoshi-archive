@@ -99,25 +99,24 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
     assert release_seasons.parts({"work": {"kind": "movie"}, "targets": MERGED}) == []
 
 
+def test_matching_episode_count_only_identifies_a_named_part():
+    collection = merged()
+    assert season_pack.title_evidence("Show 第二季 全10話", collection) == ("season", "part")
+    assert season_pack.title_evidence("Show 全10話", collection) == ("incompatible", "episodes")
+
+
 @pytest.mark.parametrize(
     "title, expected",
     [
-        ("Show 2nd Season [29-38] [BDRip]", ("season", "part")),
-        ("Show 第二季 全10話", ("season", "part")),
-        # 整季的判断不变。
-        ("Show S01 [01-38] [BDRip]", ("season", "episodes")),
         ("Show S1-S2 [BDRip]", ("review", "ambiguous")),
-        # 集数对不上、单集，都不收。
         ("Show S2 [01-10] + [11-12] [BDRip]", ("incompatible", "season")),
         ("Show 第二季 全12話", ("incompatible", "season")),
+        ("Show S2 Part 2 [01-10]", ("incompatible", "season")),
         # 「S2 - 02」会被读成季号范围，仍要认出它是单集。
         ("[G] Show S2 - 02v2 [1080p][E742BEDA].mkv", ("incompatible", "season")),
-        # 单卷 BD 和整季一样先收下，提交时按文件清单核对。
-        ("[G] Show S2 Vol.3 [BD 1920x1080 x264 FLAC]", ("review", "part")),
-        ("Show 全10話", ("incompatible", "episodes")),
     ],
 )
-def test_title_of_a_later_season_covers_its_part(title, expected):
+def test_ambiguous_or_incomplete_titles_do_not_confirm_a_part(title, expected):
     assert season_pack.title_evidence(title, merged()) == expected
 
 
@@ -125,17 +124,14 @@ def test_title_of_a_later_season_covers_its_part(title, expected):
     "title, expected",
     [
         ("[云光字幕组] 动物狂想曲 最终季 Part.2 BEASTARS Final Season [合集]", "review"),
-        ("Show 2nd Cour [01-12]", "season"),
         # 集号与段落矛盾或同时点名多段时不能自动接收。
         ("Show S03 Part 2 [01-10]", "incompatible"),
         ("Show S04 Part 2 [01-12]", "incompatible"),
         ("Show Part 1+2 [01-12]", "incompatible"),
-        ("Show S2 Part 2 [01-10]", "incompatible"),
     ],
 )
-def test_title_can_name_a_part_of_the_season(title, expected):
-    collection = merged() if "S2 Part" in title else halves()
-    assert season_pack.status(title, collection) == expected
+def test_unconfirmed_or_conflicting_part_titles(title, expected):
+    assert season_pack.status(title, halves()) == expected
 
 
 def test_a_named_part_is_the_only_one_its_files_can_cover():
@@ -143,6 +139,10 @@ def test_a_named_part_is_the_only_one_its_files_can_cover():
     later = [f"[{n:02d}].mkv" for n in range(13, 25)]
     collection = halves()
     # 「Part 2」的包从 01 数起：是后半，换算到 13–24。
+    title = "Show 2nd Cour [01-12]"
+    assert season_pack.status(title, collection) == "season"
+    assert season_pack.title_part(title, collection) == HALVES[1]
+    assert season_pack.manifest_status(local, collection, release=title) == "season"
     assert season_continuations(local, collection, "Show Part.2") == {3: (3, 12)}
     assert season_pack.manifest_status(local, collection, release="Show Part.2") == (
         "season"
@@ -193,21 +193,32 @@ def test_title_without_a_known_label_needs_the_parts_own_numbers():
 
 
 @pytest.mark.parametrize(
-    "release, paths, expected",
+    "title, first, evidence",
     [
-        ("Show", [f"[{n:02d}].mkv" for n in range(29, 39)], "season"),
-        ("Show", [f"[{n:02d}].mkv" for n in range(1, 39)], "season"),
-        # 少一集或只有一卷，都不算覆盖。
-        ("Show S2", [f"Show S2 [{n:02d}].mkv" for n in range(1, 10)], "incompatible"),
-        (
-            "[G] Show S2 Vol.3 [BD]",
-            [f"[G] Show S2 [{n:02d}][BD].mkv" for n in range(7, 11)],
-            "incompatible",
-        ),
+        ("Show 2nd Season [29-38] [BDRip]", 29, "part"),
+        ("Show S01 [01-38] [BDRip]", 1, "episodes"),
     ],
 )
-def test_manifest_of_a_later_season_covers_its_part(release, paths, expected):
-    assert season_pack.manifest_status(paths, merged(), release=release) == expected
+def test_absolute_numbers_agree_in_the_title_and_manifest(title, first, evidence):
+    collection = merged()
+    paths = [f"[{n:02d}].mkv" for n in range(first, 39)]
+    assert season_pack.title_evidence(title, collection) == ("season", evidence)
+    assert season_pack.manifest_status(paths, collection, release=title) == "season"
+    assert season_pack.manifest_status(paths, collection, release="Show") == "season"
+
+
+def test_a_single_volume_needs_review_and_its_files_cannot_cover_the_part():
+    collection = merged()
+    title = "[G] Show S2 Vol.3 [BD 1920x1080 x264 FLAC]"
+    paths = [f"[G] Show S2 [{n:02d}][BD].mkv" for n in range(7, 11)]
+    assert season_pack.title_evidence(title, collection) == ("review", "part")
+    assert season_pack.manifest_status(paths, collection, release=title) == "incompatible"
+    assert season_pack.manifest_status(paths, collection, release="[G] Show S2 Vol.3 [BD]") == "incompatible"
+
+
+def test_manifest_missing_the_last_episode_cannot_cover_the_part():
+    paths = [f"Show S2 [{n:02d}].mkv" for n in range(1, 10)]
+    assert season_pack.manifest_status(paths, merged(), release="Show S2") == "incompatible"
 
 
 def test_manifest_without_parts_still_needs_the_whole_season():

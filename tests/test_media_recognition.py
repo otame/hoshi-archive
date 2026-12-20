@@ -81,26 +81,27 @@ def test_manual_assignment_unblocks_an_unrecognized_pack():
     assert season_pack.manifest_status(paths, c, transfer_id="t2") != "season"
 
 
-@pytest.mark.parametrize(
-    "title",
-    [
-        "[G][Title][BD][Vol.1-6 Fin][1080p]",
-        "[G] Title 第1-6卷 BDRip",
-        "Title BD-BOX 1-2 [BDRip 1080p]",
-    ],
-)
-def test_volume_ranges_are_not_episode_ranges(title):
-    assert season_pack.status(title, order("Title", 1, 12)) != "incompatible"
-
-
-def test_season_pack_distinguishes_episode_ranges_from_volume_numbers():
+def test_volume_ranges_need_review_unless_the_episodes_are_known(subtests):
     c = order("Title", 1, 12)
-    assert season_pack.status("[G] Title Vol.1-3 [01-06] BDRip", c) == "incompatible"
-    assert season_pack.status("[G] Title Vol.1-6 [01-12] BDRip", c) == "season"
+    with subtests.test("英文卷号"):
+        assert season_pack.status("[G][Title][BD][Vol.1-6 Fin][1080p]", c) == "review"
+    with subtests.test("中文卷号"):
+        assert season_pack.status("[G] Title 第1-6卷 BDRip", c) == "review"
+    with subtests.test("套装编号"):
+        assert season_pack.status("Title BD-BOX 1-2 [BDRip 1080p]", c) == "review"
+    with subtests.test("部分集数"):
+        assert season_pack.status("[G] Title Vol.1-3 [01-06] BDRip", c) == "incompatible"
+    with subtests.test("完整集数"):
+        assert season_pack.status("[G] Title Vol.1-6 [01-12] BDRip", c) == "season"
+    with subtests.test("单集"):
+        assert season_pack.status("[G] Show Vol.1-6 - 01 [1080p]", c) == "incompatible"
+
+
+def test_pack_coverage_uses_episode_labels_and_ignores_aspect_ratios():
+    c = order("Title", 1, 12)
     assert season_pack.status("[G] Title [EP 01 - EP 12] [1080p]", c) == "season"
     assert season_pack.status("[G] Title [4x3] Complete [BDRip]", c) == "season"
     assert season_pack.status("[G] Title - 01 [1080p]", c) == "incompatible"
-    assert season_pack.status("[G] Show Vol.1-6 - 01 [1080p]", c) == "incompatible"
 
 
 def test_episode_titles_and_numbered_extras_are_distinguished():

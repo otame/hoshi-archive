@@ -62,7 +62,9 @@ export function useSettingsSave({
     );
     const before = saved;
     const newValues = await api<SettingsView>("/settings", "PUT", patch);
-    window.dispatchEvent(new Event("hoshi:settings-changed"));
+    window.dispatchEvent(
+      new CustomEvent<SettingsView>("hoshi:settings-changed", { detail: newValues }),
+    );
     const resync = PLEX_RESYNC_KEYS.some((k) => k in patch);
     if (resync || "plex_section_tiers" in patch) {
       window.dispatchEvent(new Event("plex-library-changed"));

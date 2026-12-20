@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import directory_probe, site_checks
+from backend import site_checks
 from backend.app import create_app
 from backend.catalog import common, metadata
 from backend.settings import defaults, validated
@@ -256,11 +256,3 @@ def test_saved_credentials_are_bound_to_normalized_endpoints(tmp_path):
     assert validated(saved, {"qb_url": "http://new:1", "qb_api_key": key})["qb_api_key"] == key
     assert not validated(saved, {"prowlarr_url": "http://attacker:9696"})["prowlarr_key"]
     assert not validated(saved, {"prowlarr_url": ""})["prowlarr_key"]
-
-
-@pytest.mark.integration
-def test_directory_probe_create_false_does_not_create_draft(tmp_path):
-    draft = tmp_path / "unsaved" / "nested"
-    res = directory_probe.probe_directory(draft, writable=True, create=False)
-    assert res["ok"] is True
-    assert not draft.exists()

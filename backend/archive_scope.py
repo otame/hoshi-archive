@@ -26,7 +26,7 @@ from .media.core import (
 )
 from .media.release_assets import SIDECARS, same_video_name
 from .orders import follows_broadcast
-from .storage import dump
+from .storage import compute_collection_identity, compute_owner_key, dump
 
 _sp_reel = re.compile(
     r"(?:^|[\W_])(?:events?(?:[ ._-]*\d+[a-z]?)?|compilations?|recaps?|ASMR)(?=$|[\W_])",
@@ -361,10 +361,10 @@ def expand(library, cid, body):
             targets.sort(key=lambda t: (t["season"], t["episode"]))
             decisions.pop("dismissed_scope", None)
 
-        identity, _ = library._collection_identity(
-            c["work"], c["order"], targets, c["policy"], c["library_root"]
+        identity = compute_collection_identity(
+            c["library_root"], c["work"], c["order"], targets, c["policy"]
         )
-        owner = library._owner_key(c["work"], c["order"], targets, c["library_root"])
+        owner = compute_owner_key(c["library_root"], c["work"], c["order"], targets)
         if not dismiss and library.store.one(
             "SELECT id FROM collections WHERE id<>? AND (identity=? OR owner_key=?) AND state<>'deleted'",
             (cid, identity, owner),

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type Data } from "./client";
 
 // 详情页读到的数据留在内存里：再次打开同一部作品先画出上次的结果，同时在后台刷新；
@@ -130,7 +130,15 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     };
     read();
   }, [path, tick, keep]);
-  return result;
+  // 写入接口已返回完整数据。丢弃写入前发出的读取，避免旧响应覆盖新值。
+  const replace = useCallback((data: T) => {
+    const current = job.current;
+    current.controller?.abort();
+    current.controller = null;
+    current.again = false;
+    setResult({ data, error: "", loading: false });
+  }, []);
+  return useMemo(() => ({ ...result, replace }), [result, replace]);
 }
 export function useAction() {
   const [busy, setBusy] = useState(false);

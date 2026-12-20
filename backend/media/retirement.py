@@ -417,6 +417,28 @@ def _manifest(config, row, remote, files, torrents, proofs):
                              pure_path(str(remote["save_path"])), selected, files, proofs)
 
 
+def _member_path(config, content, pack, save, name, single):
+    """把种子成员映射到已核对的下载范围，保留原始路径供调用方检查链接。"""
+    name = name.replace("\\", "/")
+    rel = PurePosixPath(name)
+    if (
+        not rel.parts
+        or rel.is_absolute()
+        or ".." in rel.parts
+        or any(":" in part for part in rel.parts)
+    ):
+        _flag("种子文件清单含有无效路径")
+    place = save.joinpath(*rel.parts)
+    if single and content.name == rel.name:
+        place = content
+    if not place.is_relative_to(content):
+        _flag("种子文件清单超出对应的下载目录")
+    path = map_path(str(place), config, lexical=True)
+    if path != pack.joinpath(*place.relative_to(content).parts):
+        _flag("清单路径与当前目录映射不符")
+    return name, path
+
+
 def _verified_members(config, content, base, pack, remote_hash, save, selected, files, proofs):
     for proof in proofs:
         library_root = Path(proof["library"]).resolve()
@@ -428,23 +450,7 @@ def _verified_members(config, content, base, pack, remote_hash, save, selected, 
     selected_names = {a["relative"]: a["path"] for a in selected}
     records = {}
     for item in files:
-        name = item["name"].replace("\\", "/")
-        rel = PurePosixPath(name)
-        if (
-            not rel.parts
-            or rel.is_absolute()
-            or ".." in rel.parts
-            or any(":" in part for part in rel.parts)
-        ):
-            _flag("种子文件清单含有无效路径")
-        place = save.joinpath(*rel.parts)
-        if len(files) == 1 and content.name == rel.name:
-            place = content
-        if not place.is_relative_to(content):
-            _flag("种子文件清单超出对应的下载目录")
-        path = map_path(str(place), config, lexical=True)
-        if path != pack.joinpath(*place.relative_to(content).parts):
-            _flag("清单路径与当前目录映射不符")
+        name, path = _member_path(config, content, pack, save, item["name"], len(files) == 1)
         if name not in selected_names:
             # Previous versions removed deselected collectibles. Never infer that
             # unrelated user data with the same filename is a torrent member.

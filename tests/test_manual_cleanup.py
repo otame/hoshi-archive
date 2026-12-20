@@ -139,6 +139,7 @@ def test_shared_download_needs_every_order_selected(cleaning):
         ("checking", "正在校验"),
         ("unowned", "不是由片库添加的"),
         ("missing", "找不到这个任务"),
+        ("invalid_member", "种子文件清单含有无效路径，已保留源文件"),
     ],
 )
 def test_downloads_that_cannot_be_attributed_are_kept(cleaning, case, reason):
@@ -150,6 +151,8 @@ def test_downloads_that_cannot_be_attributed_are_kept(cleaning, case, reason):
         qb.jobs[0].update(state="checkingUP")
     elif case == "unowned":
         qb.jobs[0].update(tags="external")
+    elif case == "invalid_member":
+        qb.members[0]["name"] = "Show/../Show/Show S01E01.mkv"
     else:
         qb.jobs.clear()
     preview = manual_cleanup.preview(lib, [cid])

@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from ..storage import compute_owner_key, json_dict
+from ..storage import compute_collection_identity, compute_owner_key, json_dict
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
 
@@ -153,8 +153,8 @@ class Folders:
                 (owner, cid),
             ).first():
                 owner = None
-            identity, _ = self._collection_identity(
-                c["work"], c["order"], c["targets"], c["policy"], text
+            identity = compute_collection_identity(
+                text, c["work"], c["order"], c["targets"], c["policy"]
             )
             if run("SELECT 1 FROM collections WHERE identity=? AND id<>?", (identity, cid)).first():
                 identity = run("SELECT identity FROM collections WHERE id=?", (cid,)).scalar()

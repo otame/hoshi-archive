@@ -4,6 +4,7 @@ import logging
 import sqlite3
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from .. import selection
 from ..catalog import spotlight
@@ -33,7 +34,7 @@ def tracking_dashboard(request: Request):
             log.warning("订阅卡片读取当季条目失败", exc_info=True)
             return {}
 
-    return service.dashboard(library, request.app.state.mode, faces=faces)
+    return JSONResponse(service.dashboard(library, config, faces=faces))
 
 
 @router.get("/tracking/season-end", responses=returns(rs.SeasonEndOverview))

@@ -58,6 +58,7 @@ from .schemas import responses as rs
 from .schemas.base import returns
 from .schemas.errors import SettingsError
 from .settings_ui import settings_path
+from .storage import compute_collection_identity
 from .upgrade import rules as upgrade_rules
 
 router = APIRouter()
@@ -809,7 +810,7 @@ class PlexImporter:
             for key, path in sorted(paths.items())
         ]
         with library.guard:
-            identity, _ = library._collection_identity(work, order, targets, policy, root)
+            identity = compute_collection_identity(root, work, order, targets, policy)
             if library.store.one("SELECT 1 FROM collections WHERE identity=?", (identity,)):
                 raise MediaError("ADOPT_TAKEN", "片库里已经有这张片单")
             collection = library.create(

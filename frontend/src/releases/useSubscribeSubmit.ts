@@ -40,15 +40,19 @@ export function useSubscribeSubmit({
   const { cancel: cancelPreview } = previewAction;
   const saveAction = useAction();
 
-  // 主字幕组和备用字幕组一起试拉，看得出哪集下哪组的。
-  const previewPayload: SubscriptionPreviewRequest = {
-    ...(collectionId ? { collection_id: collectionId } : selection),
-    feeds: allFeeds(),
+  const feeds = allFeeds();
+  const ruleFields = {
     rules: buildRules(),
     episode_offset: episodeOffset,
     start_episode: startEpisode,
     skip_specials: skipSpecials,
     allow_v2_replace: allowV2Replace,
+  };
+  // 主字幕组和备用字幕组一起试拉，看得出哪集下哪组的。
+  const previewPayload: SubscriptionPreviewRequest = {
+    ...(collectionId ? { collection_id: collectionId } : selection),
+    feeds,
+    ...ruleFields,
   };
   // 父页面轮询会重建对象，按内容判断草稿是否变了。字幕形态只在保存时发送。
   const previewKey = JSON.stringify([previewPayload, subtitleAssumption]);
@@ -66,13 +70,9 @@ export function useSubscribeSubmit({
   async function doSave() {
     setStatusMsg("");
     const payload: SubscriptionUpsert = {
-      feeds: [...allFeeds(), ...extraFeeds],
-      rules: buildRules(),
-      episode_offset: episodeOffset,
-      start_episode: startEpisode,
+      feeds: [...feeds, ...extraFeeds],
+      ...ruleFields,
       subtitle_assumption: subtitleAssumption,
-      allow_v2_replace: allowV2Replace,
-      skip_specials: skipSpecials,
       enabled,
     };
     if (collectionId) {

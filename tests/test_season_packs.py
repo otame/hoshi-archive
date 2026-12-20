@@ -9,24 +9,39 @@ from backend.transfers.store import db, dumps, load
 
 KEYS = [f"S01E{i:02d}" for i in range(1, 13)]
 REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
+SEASON = {
+    "policy": {"season_pack": True},
+    "targets": [{"season": 1, "episode": n} for n in range(1, 13)],
+}
 
 
 @pytest.mark.parametrize(
-    "title, expected",
+    "whole, single",
     [
-        ("名称 S01E01-E12 BDRip", "season"),
-        ("名称 第01至12话 BDRip", "season"),
-        ("名称 第十一集", "incompatible"),
-        ("名称 S01E03 (12 episodes) BDRip", "incompatible"),
-        ("Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1", "review"),
+        ("名称 S01E01-E12 BDRip", "名称 S01E03 (12 episodes) BDRip"),
+        ("名称 第01至12话 BDRip", "名称 第十一集"),
     ],
 )
-def test_season_title_evidence(title, expected):
-    scope = {
-        "policy": {"season_pack": True},
-        "targets": [{"season": 1, "episode": i} for i in range(1, 13)],
-    }
-    assert season_pack.status(title, scope) == expected
+def test_full_range_and_single_episode_are_distinct(whole, single, subtests):
+    with subtests.test(title=whole):
+        assert season_pack.status(whole, SEASON) == "season"
+    with subtests.test(title=single):
+        assert season_pack.status(single, SEASON) == "incompatible"
+
+
+def test_complete_pack_for_another_season_is_rejected_even_with_the_right_count(subtests):
+    wrong_season = ("incompatible", "season")
+    with subtests.test("大写数字"):
+        assert season_pack.title_evidence("アニメ 第弐期 全十二話", SEASON) == wrong_season
+    with subtests.test("复合数字"):
+        assert season_pack.title_evidence("アニメ 第十二期 全12話", SEASON) == wrong_season
+    with subtests.test("英文序数"):
+        assert season_pack.title_evidence("Show 2nd Season Complete", SEASON) == wrong_season
+
+
+def test_dates_and_encoding_details_are_not_episode_evidence():
+    title = "Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1"
+    assert season_pack.title_evidence(title, SEASON) == ("review", "vague")
 
 
 @pytest.mark.integration

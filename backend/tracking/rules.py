@@ -3,6 +3,7 @@
 import hashlib
 import re
 import unicodedata
+from functools import cached_property
 
 from ..bd_structure import bonus_material, episode_evidence, has_recap_marker
 from ..media.core import episode_key
@@ -66,8 +67,30 @@ def is_fin_title(title: str) -> bool:
     return bool(_FIN_MARKER.search(clean))
 
 
-def _compile_optional_regex(pattern: str):
-    return validate_safe_regex(pattern, max_len=500, flags=re.IGNORECASE)
+class _Batch:
+    """只在同一轮匹配中复用规则和片单范围，按原判断顺序延迟求值。"""
+
+    def __init__(self, collection):
+        self.targets = collection.get("targets") or []
+        self.patterns = {}
+
+    def regex(self, pattern):
+        text = str(pattern or "").strip()
+        if text not in self.patterns:
+            try:
+                self.patterns[text] = validate_safe_regex(text)
+            except (re.error, ValueError):
+                self.patterns[text] = False  # None 表示留空，False 表示无效。
+        return self.patterns[text]
+
+    @cached_property
+    def season(self):
+        seasons = [t.get("season") for t in self.targets if isinstance(t, dict)]
+        return min((int(n) for n in seasons if n not in (None, 0)), default=0 if 0 in seasons else 1)
+
+    @cached_property
+    def keys(self):
+        return {t["key"] for t in self.targets if isinstance(t, dict) and t.get("key")}
 
 
 def _primary_group(item: dict) -> str:
@@ -75,26 +98,6 @@ def _primary_group(item: dict) -> str:
         return str(item["group"]).strip()
     groups = item.get("groups") or credited_groups(item.get("title", ""))
     return str(groups[0]).strip() if groups else ""
-
-
-def _default_season(collection: dict) -> int:
-    seasons = sorted(
-        {
-            int(t["season"])
-            for t in (collection.get("targets") or [])
-            if isinstance(t, dict) and t.get("season") not in (None, 0)
-        }
-    )
-    if seasons:
-        return seasons[0]
-    any_seasons = sorted(
-        {
-            int(t["season"])
-            for t in (collection.get("targets") or [])
-            if isinstance(t, dict) and t.get("season") is not None
-        }
-    )
-    return any_seasons[0] if any_seasons else 1
 
 
 def evaluate_item(
@@ -107,6 +110,7 @@ def evaluate_item(
     seen_hashes: set[str] | None = None,
     global_exclude: str = "",
     allow_global_v2: bool = False,
+    _batch: _Batch | None = None,
 ) -> dict:
     """Pure decision function for one RSS item against subscription rules and library state.
 
@@ -137,24 +141,20 @@ def evaluate_item(
         return {"verdict": verdict, "reason": reason, "parsed": parsed}
 
     # 1. Global & subscription exclude regexes
-    try:
-        global_ex = _compile_optional_regex(global_exclude)
-    except (re.error, ValueError):
-        global_ex = None
+    batch = _batch or _Batch(collection)
+    global_ex = batch.regex(global_exclude)
     if global_ex and global_ex.search(title):
         return result("skipped_regex", "命中全局排除规则")
 
-    try:
-        sub_ex = _compile_optional_regex(rules.get("exclude_regex", ""))
-    except (re.error, ValueError):
+    sub_ex = batch.regex(rules.get("exclude_regex"))
+    if sub_ex is False:
         return result("skipped_regex", "订阅排除正则无效")
     if sub_ex and sub_ex.search(title):
         return result("skipped_regex", "命中订阅排除规则")
 
     # 2. Subscription include regex / resolution / release_group whitelist
-    try:
-        sub_in = _compile_optional_regex(rules.get("include_regex", ""))
-    except (re.error, ValueError):
+    sub_in = batch.regex(rules.get("include_regex"))
+    if sub_in is False:
         return result("skipped_regex", "订阅包含正则无效")
     if sub_in and not sub_in.search(title):
         return result("skipped_regex", "未命中订阅包含规则")
@@ -189,7 +189,7 @@ def evaluate_item(
 
     # 4. Episode evidence parsing (decimals always refused; recaps/SP/OVA honor skip_specials)
     work = collection.get("work") or {}
-    default_season = _default_season(collection)
+    default_season = batch.season
     evidence = episode_evidence(title, default_season=default_season, work=work)
     skip_specials = bool(sub.get("skip_specials", True))
     if evidence.is_decimal_or_recap:
@@ -222,10 +222,7 @@ def evaluate_item(
     parsed["target_key"] = target_key
 
     # 6. Target scope check
-    target_keys = {
-        t["key"] for t in (collection.get("targets") or []) if isinstance(t, dict) and t.get("key")
-    }
-    if target_key not in target_keys and collection.get("target_mode") != "dynamic":
+    if target_key not in batch.keys and collection.get("target_mode") != "dynamic":
         return result(
             "skipped_out_of_scope", f"目标集 {target_key} 不在当前季档案范围内"
         )
@@ -364,6 +361,7 @@ def evaluate_batch(
     """Evaluate a batch of RSS items and select at most ONE optimal candidate per target_key."""
     installed = installed_versions or {}
     flight = in_flight or {}
+    batch = _Batch(collection)
     decisions = [
         evaluate_item(
             item,
@@ -374,6 +372,7 @@ def evaluate_batch(
             seen_hashes=seen_hashes,
             global_exclude=global_exclude,
             allow_global_v2=allow_global_v2,
+            _batch=batch,
         )
         for item in items
     ]

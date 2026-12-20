@@ -1,6 +1,7 @@
 """设置校验的报错定位、优先级与规范化。"""
 
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,7 @@ def base(tmp_path):
 def _error_cases(base):
     """单项非法修改及其报错，按 validated 里的检查先后排列。"""
     dl, tv = base["download_root"], base["tv_root"]
+    tracking_overlap = "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同"
     return [
         ({"mode": "live"}, "未知或只读设置字段"),
         ({"ffprobe": "/bin/sh"}, "未知或只读设置字段"),
@@ -65,10 +67,9 @@ def _error_cases(base):
         ({"movie_root": tv + "/Movies"}, "剧集、电影、下载目录需彼此独立"),
         ({"tracking_root": "relative"}, "追番目录须为具体的绝对目录"),
         ({"tracking_root": "/"}, "追番目录须为具体的绝对目录"),
-        (
-            {"tracking_root": dl + "/track"},
-            "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同",
-        ),
+        ({"tracking_root": tv + "/track"}, tracking_overlap),
+        ({"tracking_root": str(Path(tv).parent)}, tracking_overlap),
+        ({"tracking_root": dl + "/track"}, tracking_overlap),
         ({"font_root": "fonts"}, "字体目录须为具体的绝对目录"),
         ({"font_root": ""}, "字体目录须为具体的绝对目录"),
         ({"font_root": "/"}, "字体目录须为具体的绝对目录"),
@@ -156,6 +157,9 @@ def test_validated_normalizes_and_returns_full_config(base, tmp_path):
 
 
 def test_validated_directory_rules(base, tmp_path):
+    # Windows 上无盘符的 / 和带盘符的本机根目录是两种输入。
+    if tmp_path.anchor != "/":
+        assert _detail(base, {"tracking_root": tmp_path.anchor}) == "追番目录须为具体的绝对目录"
     # 既有字体目录也要阻止剧集库迁入。
     with pytest.raises(SettingsError) as exc:
         validated(base, {"tv_root": base["font_root"]})
@@ -170,6 +174,7 @@ def test_validated_directory_rules(base, tmp_path):
     assert validated(no_fonts, {"path_mappings": mapping})["path_mappings"] == mapping
     # 追番目录参与字体目录和目录映射的重叠检查。
     track = str(tmp_path / "Track")
+    assert validated(base, {"tracking_root": track + " "})["tracking_root"] == track
     assert (
         _detail(base, {"tracking_root": track, "font_root": track + "/Fonts"})
         == "字体目录需独立于剧集库、电影库和追番目录"
