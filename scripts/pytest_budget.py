@@ -10,7 +10,7 @@ import time
 import zipfile
 from pathlib import Path
 
-INITIAL_BUDGET = 1428
+INITIAL_BUDGET = 1200
 
 
 def measure(root):
