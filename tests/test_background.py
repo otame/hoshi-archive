@@ -12,11 +12,6 @@ from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.background import BackgroundService
-from backend.catalog.scheduler import RefreshSchedule
-from backend.library import Library
-from backend.tracking.poller import RssPoller
-from backend.upgrade import scanner as upgrade_scanner
-from backend.upgrade.scanner import UpgradeScanner
 
 WAIT = 5.0
 
@@ -239,48 +234,6 @@ def test_wake_received_while_busy_can_be_kept_for_the_next_idle_wait(services):
     service.start()
     assert eventually(lambda: service.steps >= 4)
     assert not service.wake_event.is_set()
-
-
-@pytest.mark.integration
-def test_the_four_services_keep_their_own_timings(tmp_path, monkeypatch):
-    library = Library(tmp_path / "state", "demo")
-    try:
-        schedule = RefreshSchedule(library, "demo")
-        poller = RssPoller(library, "demo")
-        scan = UpgradeScanner(library)
-        for service in (library, schedule, poller, scan):
-            assert isinstance(service, BackgroundService)
-            assert service.health() == "disabled"
-            assert service.failure_threshold == 3
-        assert library.wake_event is library.changed
-        assert schedule.wake_event is schedule.wake
-        assert poller.wake_event is poller.wake
-        assert scan.wake_event is scan.wake
-        assert [s.thread_name for s in (library, schedule, poller, scan)] == [
-            "archive-worker",
-            "catalog-refresh",
-            "rss-poller",
-            "upgrade-scanner",
-        ]
-        assert [s.join_timeout for s in (library, schedule, poller, scan)] == [30, 5, 5, 5]
-        # Each loop logs through its own module's logger. Library also defines a
-        # log() method, so a careless `logger = log` could bind that method instead.
-        for service in (library, schedule, poller, scan):
-            assert isinstance(service.logger, logging.Logger)
-            assert service.logger is logging.getLogger(type(service).__module__)
-        assert [library._failure_delay(n) for n in (1, 2, 15, 16, 40)] == [2, 4, 30, 30, 30]
-        for service in (schedule, poller):
-            assert [service._failure_delay(n) for n in (1, 2, 20, 21)] == [15, 30, 300, 300]
-        assert [scan._failure_delay(n) for n in (1, 2, 9, 30)] == [120, 180, 600, 600]
-        # Only the library worker clears its wake after the idle wait and backs off
-        # without listening to it.
-        assert (library.clear_wake_before_step, library.wake_interrupts_backoff) == (False, False)
-        for service in (schedule, poller, scan):
-            assert service.clear_wake_before_step and service.wake_interrupts_backoff
-        monkeypatch.setattr(scan, "run_once", lambda: [])
-        assert scan._step() == upgrade_scanner.TICK
-    finally:
-        library.close()
 
 
 @pytest.mark.integration

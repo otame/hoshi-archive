@@ -2,6 +2,7 @@
 订阅页不必为了它提到的几张片单把整个片库读一遍。"""
 
 import time
+from copy import deepcopy
 
 import pytest
 from fastapi.testclient import TestClient
@@ -102,9 +103,11 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         once[0]["readiness"] = {"done": True}
         assert "readiness" not in library.listed()[0]
 
-        # 三个轮询的接口都走这条路。
+        # 三个轮询接口都复用缓存，不能改掉下一次读到的片单。
+        snapshot = deepcopy(again)
         for path in ("/collections", "/tracking/dashboard", "/tracking/badges"):
             get(client, path)
+        assert library.listed() == snapshot
         assert len(parsed) == 2
 
         # 只要这一行有任何变化（这里的写法并不更新 updated），就重新解析这一张。
@@ -114,35 +117,16 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         assert failures == {first: "磁盘已满", second: None}
         assert parsed[2:] == [first]
 
+        # 首页会独立加载片单，读完后列表缓存仍应原样保留。
+        snapshot = deepcopy(library.listed())
+        get(client, "/spotlight")
+        assert library.listed() == snapshot
+
         # 删掉的片单不留在内存里。
         with library.store.tx() as run:
             run("UPDATE collections SET state='deleted' WHERE id=?", (second,))
         assert [c["id"] for c in library.listed()] == [first]
         assert set(library._parsed) == {first}
-
-
-def test_list_views_only_read_what_they_share(tmp_path):
-    with TestClient(create_app(tmp_path, "demo")) as client:
-        library = client.app.state.library
-        filed(client, order(library))
-        order(library, "900022")
-        # 后台还在处理这两张片单，所以不和调用前比，而是和同一行现在重新解析出来的比：
-        # 记着的结果只要被哪个列表视图改过，就会对不上。后台也可能在读完列表之后
-        # 又改了每一行，这时一行都比不上，就再读一遍，直到至少有一行读完后没再变。
-        deadline = time.monotonic() + 10
-        while True:
-            for path in ("/collections", "/tracking/dashboard", "/tracking/badges", "/spotlight"):
-                assert client.get("/api" + path).status_code == 200, path
-            checked = 0
-            for row in library.store.all("SELECT * FROM collections"):
-                stamp, parsed = library._parsed[row["id"]]
-                if stamp == tuple(row.values()):
-                    assert parsed == Library.from_row(row)
-                    checked += 1
-            if checked:
-                break
-            assert time.monotonic() < deadline, "后台一直在改片单，没有一行可以比"
-            time.sleep(0.2)
 
 
 def test_the_tracking_page_gets_its_collections_with_the_dashboard(tmp_path):

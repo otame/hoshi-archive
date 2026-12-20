@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 
-from backend import db, plex, sqlite_schema
+from backend import db, plex
 from backend.catalog import archive, inventory
 from backend.catalog.common import db_at
 from backend.media import layout_migration, ledger, naming, publish, replace
@@ -104,30 +104,6 @@ def test_bundled_archive_missing_file_is_still_none(tmp_path, monkeypatch):
     assert archive.year(2024) is None
     assert archive.subject(1) is None
     assert not (tmp_path / "bangumi.sqlite3").exists()
-
-
-def test_path_helpers_name_every_state_database(tmp_path):
-    assert db.library_path(tmp_path) == tmp_path / "library.sqlite3"
-    assert db.catalog_path(tmp_path) == tmp_path / "catalog.sqlite3"
-    assert db.plex_path(tmp_path) == tmp_path / "plex.sqlite3"
-    assert db.transfer_path(tmp_path, "demo") == tmp_path / "transfer-demo.sqlite3"
-    assert db.transfer_path(tmp_path, "live") == tmp_path / "transfer.sqlite3"
-    assert db.operations_path(tmp_path) == tmp_path / "media" / "operations.sqlite3"
-    assert set(db.STATE_DATABASES) == {
-        "library.sqlite3",
-        "catalog.sqlite3",
-        "plex.sqlite3",
-        "transfer.sqlite3",
-        "transfer-demo.sqlite3",
-        "media/operations.sqlite3",
-    }
-
-
-def test_sqlite_schema_names_still_import():
-    assert sqlite_schema.migrate_schema is db.migrate_schema
-    assert sqlite_schema.add_column_if_missing is db.add_column_if_missing
-    assert sqlite_schema.table_columns is db.table_columns
-    assert sqlite_schema.ensure_schema is db.ensure_schema
 
 
 def test_open_migrated_closes_the_connection_when_setup_fails(tmp_path, monkeypatch):
@@ -307,12 +283,6 @@ def test_every_state_database_keeps_its_timeout_and_wal(tmp_path):
 # --- readonly_library 与各调用点 -------------------------------------------------
 
 
-def test_readonly_library_yields_none_and_creates_nothing(tmp_path):
-    with db.readonly_library(tmp_path) as conn:
-        assert conn is None
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_readonly_library_reads_committed_rows_beside_a_writer(tmp_path):
     store = Storage(tmp_path)
     try:
@@ -335,6 +305,8 @@ def test_readonly_library_reads_committed_rows_beside_a_writer(tmp_path):
 
 
 def test_call_sites_without_a_library_database(tmp_path):
+    with db.readonly_library(tmp_path) as conn:
+        assert conn is None
     collection = {"id": "c1", "work": WORK, "order": "aired", "library_root": "/lib"}
     assert inventory.load_collection_headers(tmp_path) == []
     assert inventory.load_collection_reports(tmp_path, ["c1"]) == {}

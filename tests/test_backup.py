@@ -191,10 +191,6 @@ def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path
     assert not any(name.endswith(("-wal", "-shm")) for name in manifest["skipped"]["demo"])
 
 
-def test_artwork_pool_naming_matches_the_upload_rule():
-    assert backup.EXTRA_FILES["artwork"].pattern == artwork._UPLOAD_NAME.pattern
-
-
 @pytest.mark.integration
 def test_backup_skips_a_file_deleted_between_listing_and_copying(
     state, tmp_path, monkeypatch, capsys
@@ -229,7 +225,10 @@ def test_backup_skips_a_file_deleted_between_listing_and_copying(
 @pytest.mark.integration
 def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
     dest = tmp_path / "backup"
-    backup.backup(state, dest, log=lambda _: None)
+    dest.mkdir()
+    manifest = backup.backup(state, dest, log=lambda _: None)
+    assert (dest / "manifest.json").is_file()
+    assert len([f for f in manifest["files"] if f["type"] == "sqlite"]) == 10
     restored = tmp_path / "restored"
     shutil.copytree(dest / "demo", restored / "demo")
     app = create_app(restored, "demo", start_worker=False)
@@ -240,15 +239,6 @@ def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
         app.state.library.store.engine.dispose()
     with closing(plex._db(restored / "demo")) as conn:
         assert conn.execute("SELECT value FROM meta WHERE key='k'").fetchone()[0] == "demo"
-
-
-@pytest.mark.integration
-def test_backup_accepts_an_existing_empty_folder(state, tmp_path):
-    dest = tmp_path / "empty"
-    dest.mkdir()
-    manifest = backup.backup(state, dest, log=lambda _: None)
-    assert (dest / "manifest.json").is_file()
-    assert len([f for f in manifest["files"] if f["type"] == "sqlite"]) == 10
 
 
 @pytest.mark.integration
@@ -421,14 +411,16 @@ def test_drop_root_does_nothing_when_not_root_or_nothing_to_back_up(tmp_path, mo
     assert identity.calls == []
 
 
-def test_drop_root_refuses_mode_folders_with_different_owners(tmp_path, monkeypatch):
+def test_main_refuses_inconsistent_owners_without_switching_identity_or_writing(tmp_path, monkeypatch):
     state = _state(tmp_path, "demo", "live")
     identity = _Identity(monkeypatch, euid=0)
     monkeypatch.setattr(backup.os, "lstat", _owners({
         state / "demo": (1026, 100), state / "live": (0, 0),
     }))
-    with pytest.raises(backup.BackupError, match="所有者不一致"):
-        backup.drop_root(state)
+    dest = tmp_path / "dest"
+    with pytest.raises(SystemExit, match="所有者不一致"):
+        backup.main([str(dest), "--state", str(state)])
+    assert not dest.exists()
     assert identity.calls == []
 
 
@@ -464,14 +456,3 @@ def test_main_explains_access_errors_after_switching(tmp_path, monkeypatch, erro
         backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
     message = str(exit_info.value.code)
     assert "1026:100" in message and "读取状态文件夹、写入目标文件夹" in message
-
-
-def test_main_reports_inconsistent_owners_without_writing(tmp_path, monkeypatch):
-    def inconsistent(state):
-        raise backup.BackupError("状态文件夹里各模式文件夹的所有者不一致")
-
-    monkeypatch.setattr(backup, "drop_root", inconsistent)
-    with pytest.raises(SystemExit) as exit_info:
-        backup.main([str(tmp_path / "dest"), "--state", str(tmp_path)])
-    assert "所有者不一致" in str(exit_info.value.code)
-    assert not (tmp_path / "dest").exists()

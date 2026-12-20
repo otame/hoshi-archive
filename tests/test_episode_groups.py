@@ -56,9 +56,10 @@ def test_groups_are_listed_for_tmdb_series_only(client):
 
 
 def test_group_order_numbers_episodes_the_way_plex_does(client):
-    aired = {
-        e["provider_episode_id"]: e for e in client.get(EPISODES).json()["items"]
-    }
+    original = client.get(EPISODES).json()
+    assert original["episode_group"] is None
+    assert "aired_key" not in original["items"][0]
+    aired = {e["provider_episode_id"]: e for e in original["items"]}
     data = client.get(EPISODES, params={"order": SPLIT}).json()
     assert data["episode_group"]["name"] == "分段放送"
     assert data["season_names"] == {"0": "特别篇", "1": "第一部分", "2": "第二部分", "3": "续篇"}
@@ -74,8 +75,9 @@ def test_group_order_numbers_episodes_the_way_plex_does(client):
     whole = client.get(EPISODES, params={"order": WHOLE}).json()["items"]
     assert [e["key"] for e in whole] == keys(1, 1, 14)
     assert whole[-1]["provider_episode_id"] == "900001-2-2"
-    # 播出集序不带剧集组的信息。
-    assert client.get(EPISODES).json()["episode_group"] is None
+    assert [rows[k]["aired_key"] for k in ("S00E01", "S01E06", "S02E01", "S03E02")] == [
+        "S00E01", "S01E06", "S01E07", "S02E02"
+    ]
 
 
 def test_group_orders_are_checked(client):
@@ -344,16 +346,6 @@ def grouped(*pairs, order=SPLIT):
             for k, a in pairs
         ],
     }
-
-
-def test_group_episodes_remember_their_aired_numbers(client):
-    rows = client.get(EPISODES, params={"order": SPLIT}).json()["items"]
-    aired = {r["key"]: r["aired_key"] for r in rows}
-    assert (aired["S00E01"], aired["S01E06"], aired["S02E01"], aired["S03E02"]) == (
-        "S00E01", "S01E06", "S01E07", "S02E02"
-    )
-    # 播出集序的集不带这一项。
-    assert "aired_key" not in client.get(EPISODES).json()["items"][0]
 
 
 def test_only_groups_keeping_broadcast_order_read_episode_numbers():

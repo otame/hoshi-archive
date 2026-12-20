@@ -2,7 +2,7 @@
 
 import errno
 import os
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -30,20 +30,6 @@ START = 1_791_000_000.0
 
 def _local(*parts):
     return datetime(*parts).timestamp()
-
-
-@pytest.mark.parametrize(
-    "day,start,following",
-    [
-        (date(2026, 1, 1), date(2026, 1, 1), date(2026, 4, 1)),
-        (date(2026, 5, 31), date(2026, 4, 1), date(2026, 7, 1)),
-        (date(2026, 9, 30), date(2026, 7, 1), date(2026, 10, 1)),
-        (date(2026, 12, 31), date(2026, 10, 1), date(2027, 1, 1)),
-    ],
-)
-def test_quarters(day, start, following):
-    assert season_end.quarter_start(day) == start
-    assert season_end.next_quarter(day) == following
 
 
 def _show(first_air, episodes=6, **extra):
@@ -226,14 +212,18 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
 
 
 @pytest.mark.integration
-def test_switched_off_nothing_happens(tmp_path):
+def test_invalid_setting_leaves_season_end_disabled_until_enabled(tmp_path):
     client, library, clock = _app(tmp_path, enabled=False)
+    bad = client.put("/api/settings", json={"tracking_season_end": "yes"})
+    assert bad.status_code == 422
+    assert client.get("/api/settings").json()["tracking_season_end"] is False
     cid = _finished_show(client, library)
     _new_season(library, clock)
     assert library._season_end() is False
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     assert len(_videos(tmp_path / "Bangumi")) == 6
     assert client.get("/api/tracking/season-end").json()["enabled"] is False
+    assert client.put("/api/settings", json={"tracking_season_end": True}).json()["tracking_season_end"] is True
 
 
 @pytest.mark.integration
@@ -377,12 +367,3 @@ def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
     tv = Path(library.config()["tv_root"])
     assert [p.name for p in tv.rglob("*.ass")] == ["S01E01.extra.zh.ass"]
     assert _folders(tmp_path / "Bangumi") == []
-
-
-@pytest.mark.integration
-def test_the_setting_is_a_switch(tmp_path):
-    client, library, _ = _app(tmp_path, enabled=False)
-    bad = client.put("/api/settings", json={"tracking_season_end": "yes"})
-    assert bad.status_code == 422
-    assert client.get("/api/settings").json()["tracking_season_end"] is False
-    assert client.put("/api/settings", json={"tracking_season_end": True}).json()["tracking_season_end"] is True

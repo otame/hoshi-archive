@@ -71,8 +71,9 @@ def test_a_path_plex_cannot_see_scans_every_section_of_that_kind():
     other_tv = {**TV, "key": "4", "locations": ["/elsewhere"]}
     targets = plex.scan_targets(
         config(),
-        ["/srv/media/TV Shows/星轨档案", "/data/TV Shows/另一部"],
-        [{**TV, "locations": ["/mnt/tv"]}, other_tv, MOVIES],
+        # A lookalike prefix is outside the library and forces a full scan.
+        ["/data/TV Shows 2/星轨档案", "/data/TV Shows/另一部"],
+        [TV, other_tv, MOVIES],
     )
     # Never a movie section for an episode; no partial scan beside a full one.
     assert targets == [("1", None), ("4", None)]
@@ -149,11 +150,6 @@ def test_many_folders_in_one_section_become_one_full_scan(monkeypatch):
     folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
     assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
     assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
-
-
-def test_a_lookalike_prefix_is_not_the_library():
-    targets = plex.scan_targets(config(), ["/data/TV Shows 2/星轨档案"], [TV])
-    assert targets == [("1", None)]
 
 
 @contextmanager
