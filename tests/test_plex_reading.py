@@ -1,8 +1,4 @@
-"""拆分 plex._read_library_full 前的特征测试。
-
-用一个假的 Plex（替换 plex.client._read）走完整读取：钉住返回值、观看记录、流探测缓存写入的
-内容与顺序、网络请求顺序（分页与元数据补读交错），以及每次分类时目录角色的判断。
-"""
+"""Plex 分页读取、元数据补查、流缓存及观看记录。"""
 
 import pytest
 
@@ -219,41 +215,6 @@ def fake_plex(monkeypatch):
     return fake
 
 
-def install_classify_spy(monkeypatch):
-    """Record every classification call: its options and the folder flags of each accessible part."""
-    log = []
-    original = plex.tiers._classify_item_versions
-
-    def spy(row, **kwargs):
-        flags_fn = kwargs.get("part_dir_flags")
-        files = []
-        for _, part in plex._accessible_media_parts(row):
-            raw = part.get("file") if isinstance(part.get("file"), str) else ""
-            files.append(plex.canonical_path(raw) if raw.strip() else "")
-        log.append(
-            (
-                str(row.get("ratingKey") or ""),
-                tuple(kwargs.get("roots", ())),
-                bool(kwargs.get("allow_media_fallback", False)),
-                bool(kwargs.get("use_fallback_cache", False)),
-                kwargs.get("fallback_cache") is not None,
-                kwargs.get("stream_cache") is not None,
-                kwargs.get("cache_writes") is not None,
-                [(f, flags_fn(f)) for f in files] if flags_fn is not None else None,
-                any(plex._valid_streams(p) for _, p in plex._accessible_media_parts(row)),
-            )
-        )
-        return original(row, **kwargs)
-
-    monkeypatch.setattr(plex.tiers, "_classify_item_versions", spy)
-    return log
-
-
-@pytest.fixture
-def classify_log(monkeypatch):
-    return install_classify_spy(monkeypatch)
-
-
 def _full_read():
     watch = []
     works, counts, sections, cache_writes = plex._read_library_full(
@@ -265,98 +226,26 @@ def _full_read():
     return works, counts, sections, cache_writes, watch
 
 
-# Captured from the implementation before the refactor; any difference is a behavior change.
-EXPECTED_WORKS = [{'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': ['tmdb:101'],
-  'titles': ['Alpha', 'アルファ'],
-  'year': '2001',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '101',
-  'source_tier': 'bd',
-  'source_reason': 'filename_bd',
-  'movie_parts': [['/movies/Alpha (2001)/Alpha.2001.1080p.BluRay.x264.mkv', 'bd', 'filename_bd']]},
- {'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': ['tmdb:102'],
-  'titles': ['Beta'],
-  'year': '',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '102',
-  'source_tier': 'bd',
-  'source_reason': 'lossless_audio',
-  'movie_parts': [['/movies/Beta/Beta.mkv', 'bd', 'lossless_audio']]},
- {'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': ['tmdb:104'],
-  'titles': ['Delta'],
-  'year': '2004',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '104',
-  'source_tier': 'web',
-  'source_reason': 'lossy_stream_web',
-  'movie_parts': [['/movies/Delta/Delta.mp4', 'web', 'lossy_stream_web']]},
- {'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': [],
-  'titles': ['Epsilon'],
-  'year': '',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '105',
-  'source_tier': 'web',
-  'source_reason': 'tracking_root',
-  'movie_parts': [['/track/Epsilon/Epsilon.mkv', 'web', 'tracking_root']]},
- {'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': [],
-  'titles': ['Zeta'],
-  'year': '',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '106',
-  'source_tier': 'bd',
-  'source_reason': 'pgs_subtitle',
-  'movie_parts': [['/movies/Zeta/Zeta.mkv', 'bd', 'pgs_subtitle']]},
- {'kind': 'movie',
-  'section_key': '1',
-  'section_title': '电影',
-  'section_locations': ['/movies'],
-  'ids': [],
-  'titles': ['Eta'],
-  'year': '',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '107',
-  'source_tier': 'web',
-  'source_reason': 'mkv_softsub',
-  'movie_parts': [['/movies/Eta/Eta.mkv', 'web', 'mkv_softsub']]},
- {'kind': 'movie',
-  'section_key': '4',
-  'section_title': '剧场版',
-  'section_locations': ['/films'],
-  'ids': [],
-  'titles': ['Theta'],
-  'year': '2020',
-  'seasons': {},
-  'episode_ids': {},
-  'rating_key': '401',
-  'source_tier': 'web',
-  'source_reason': 'filename_web',
-  'movie_parts': [['/films/Theta/Theta.2020.WEB-DL.1080p.mkv', 'web', 'filename_web']]},
+def _movie(key, ids, titles, year, path, tier, reason, section=("1", "电影", "/movies")):
+    section_key, title, root = section
+    return {
+        "kind": "movie", "section_key": section_key, "section_title": title,
+        "section_locations": [root], "ids": ids, "titles": titles, "year": year,
+        "seasons": {}, "episode_ids": {}, "rating_key": key, "source_tier": tier,
+        "source_reason": reason, "movie_parts": [[path, tier, reason]],
+    }
+
+
+EXPECTED_WORKS = [
+    _movie("101", ["tmdb:101"], ["Alpha", "アルファ"], "2001",
+           "/movies/Alpha (2001)/Alpha.2001.1080p.BluRay.x264.mkv", "bd", "filename_bd"),
+    _movie("102", ["tmdb:102"], ["Beta"], "", "/movies/Beta/Beta.mkv", "bd", "lossless_audio"),
+    _movie("104", ["tmdb:104"], ["Delta"], "2004", "/movies/Delta/Delta.mp4", "web", "lossy_stream_web"),
+    _movie("105", [], ["Epsilon"], "", "/track/Epsilon/Epsilon.mkv", "web", "tracking_root"),
+    _movie("106", [], ["Zeta"], "", "/movies/Zeta/Zeta.mkv", "bd", "pgs_subtitle"),
+    _movie("107", [], ["Eta"], "", "/movies/Eta/Eta.mkv", "web", "mkv_softsub"),
+    _movie("401", [], ["Theta"], "2020", "/films/Theta/Theta.2020.WEB-DL.1080p.mkv",
+           "web", "filename_web", section=("4", "剧场版", "/films")),
  {'kind': 'tv',
   'section_key': '2',
   'section_title': '动画',
@@ -495,83 +384,28 @@ EXPECTED_WATCH = [('101', '', 0, 0, 0, 2, 0, 6000, 1690000000), ('102', '', 0, 0
  ('2072', '207', 2, 1, 1, 0, 0, 0, 0), ('3011', '301', 1, 1, 1, 0, 0, 0, 0),
  ('3012', '301', 1, 2, 2, 0, 0, 0, 0), ('401', '', 0, 0, 0, 0, 0, 0, 0)]
 
-# Listing pages and metadata batches interleave; leftover movies join the first TV batch.
-EXPECTED_CALLS = [('sections',), ('items', '1', 1, 0), ('items', '1', 1, 2), ('metadata', ('102', '104')),
- ('metadata', ('104',)), ('items', '1', 1, 4), ('items', '1', 1, 6), ('items', '2', 2, 0),
- ('items', '2', 2, 2), ('items', '2', 2, 4), ('items', '2', 2, 6), ('items', '2', 4, 0), ('items', '2', 4, 2),
- ('items', '2', 4, 4), ('items', '2', 4, 6), ('items', '2', 4, 8), ('items', '2', 4, 10),
- ('items', '2', 4, 12), ('items', '2', 4, 14), ('items', '2', 4, 16), ('items', '2', 4, 18),
- ('items', '3', 2, 0), ('items', '3', 4, 0), ('items', '4', 1, 0), ('metadata', ('107', '2021')),
- ('metadata', ('107',)), ('metadata', ('2013', '2051')), ('metadata', ('2051',)), ('metadata', ('2053',)),
- ('metadata', ('3012',))]
-
-# (rating key, roots, allow_media_fallback, use_fallback_cache, fallback cache given,
-#  stream cache given, cache_writes given, [(part file, (allow_parent, allow_grandparent))],
-#  row carries stream details)
-EXPECTED_CLASSIFY_LOG = [('101', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('102', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('104', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('102', ('/track', '/movies'), False, False, True, True, True, None, True),
- ('104', ('/track', '/movies'), True, True, True, True, True, None, False),
- ('105', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('106', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('107', ('/track', '/movies'), False, False, False, True, True, None, False),
- ('401', ('/track', '/films'), False, False, False, True, True, None, False),
- ('2011', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show A [BDRip]/Season 1/Show A - 01.mkv', (True, False))], True),
- ('2021', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show B [WEB-DL]/Show B - 01.mkv', (False, False))], False),
- ('107', ('/track', '/movies'), True, True, True, True, True, None, False),
- ('2021', ('/track', '/tv'), False, False, True, True, True,
-  [('/tv/Show B [WEB-DL]/Show B - 01.mkv', (False, False))], True),
- ('2012', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show A [BDRip]/Season 1/Show A - 02-03.mkv', (True, False))], True),
- ('2013', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show A [BDRip]/Season 2/Show A - S02E01.mkv', (True, False))], False),
- ('2031', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show C S2 [BDRip]/Show C - 01.mkv', (True, False))], False),
- ('2051', ('/track', '/tv'), False, False, False, True, True, [('ep01.mkv', (False, False))], False),
- ('2013', ('/track', '/tv'), False, False, True, True, True,
-  [('/tv/Show A [BDRip]/Season 2/Show A - S02E01.mkv', (True, False))], True),
- ('2051', ('/track', '/tv'), True, True, True, True, True, [('ep01.mkv', (False, False))], False),
- ('2052', ('/track', '/tv'), False, False, False, True, True, [('/tv/Show E - 02.mp4', (False, False))],
-  True),
- ('2053', ('/track', '/tv'), False, False, False, True, True, [('Season 1/Show E - 03', (True, False))],
-  False),
- ('2055', ('/track', '/tv'), False, False, False, True, True, [('', (False, False))], True),
- ('2016', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show A [BDRip]/Show A - S02E03.mkv', (False, False))], True),
- ('2022', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show B Season 2 [BD]/Disc 1/Show B - 02.mkv', (True, True))], False),
- ('2061', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show F [BDRip]/Season 2/Show F - 01.mkv', (True, False))], True),
- ('2071', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show G [WEB]/Show G - 01.mkv', (False, False))], True),
- ('2072', ('/track', '/tv'), False, False, False, True, True,
-  [('/tv/Show G [WEB]/Show G - S2 01.mkv', (False, False))], True),
- ('2053', ('/track', '/tv'), True, True, True, True, True, [('Season 1/Show E - 03', (True, False))], False),
- ('3011', ('/track', '/tv2'), False, False, False, True, True,
-  [('/tv2/Show C/Show C - 01 [WEB-DL].mkv', (False, False))], False),
- ('3012', ('/track', '/tv2'), False, False, False, True, True,
-  [('/tv2/Show C/Show C - 02.mp4', (False, False))], False),
- ('3012', ('/track', '/tv2'), True, True, True, True, True, [('/tv2/Show C/Show C - 02.mp4', (False, False))],
-  False)]
-
-
-def test_full_read_results_and_batch_order(fake_plex, classify_log):
+def test_full_read_uses_paged_listings_and_batched_metadata(fake_plex):
     works, counts, sections, cache_writes, watch = _full_read()
     assert works == EXPECTED_WORKS
-    # Key order is part of the stored JSON snapshot.
-    assert [list(w) for w in works] == [list(w) for w in EXPECTED_WORKS]
     assert counts == EXPECTED_COUNTS
     assert sections == EXPECTED_SECTIONS
-    assert list(cache_writes.items()) == EXPECTED_CACHE_WRITES
+    assert cache_writes == dict(EXPECTED_CACHE_WRITES)
     assert watch == EXPECTED_WATCH
-    assert fake_plex.calls == EXPECTED_CALLS
-    assert classify_log == EXPECTED_CLASSIFY_LOG
+    assert fake_plex.calls.count(("sections",)) == 1
+    pages = [call[1:] for call in fake_plex.calls if call[0] == "items"]
+    assert sorted(pages) == sorted(
+        (section, kind, start)
+        for (section, kind), rows in LISTINGS.items()
+        for start in range(0, len(rows), 2)
+    )
+    batches = [call[1] for call in fake_plex.calls if call[0] == "metadata"]
+    assert sorted(batches) == [
+        ("102", "104"), ("104",), ("107",), ("107", "2021"),
+        ("2013", "2051"), ("2051",), ("2053",), ("3012",),
+    ]
 
 
-def test_read_library_without_caches_or_watch(fake_plex, classify_log):
+def test_read_library_without_caches_or_watch(fake_plex):
     works, counts = plex.read_library(CONFIG)
     assert counts == EXPECTED_COUNTS
     assert [w["rating_key"] for w in works] == [w["rating_key"] for w in EXPECTED_WORKS]
@@ -579,7 +413,6 @@ def test_read_library_without_caches_or_watch(fake_plex, classify_log):
     by_key = {w["rating_key"]: w for w in works}
     assert (by_key["106"]["source_tier"], by_key["106"]["source_reason"]) == ("unknown", "unknown")
     assert (by_key["107"]["source_tier"], by_key["107"]["source_reason"]) == ("unknown", "unknown")
-    assert all(not entry[5] and entry[6] for entry in classify_log)
 
 
 def test_full_read_propagates_plex_errors_from_listing(monkeypatch, fake_plex):

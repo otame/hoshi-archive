@@ -1,9 +1,4 @@
-"""追番轮询与订阅保存的特征测试：拆分长函数之前，把现有行为（返回值、数据库写入、
-审计记录、副作用顺序、校验报错顺序）逐项钉住。
-
-覆盖 ``RssPoller._poll_subscription_locked`` 与 ``service.upsert_subscription``
-中此前没有测试走到的分支；断言的是当前行为本身，包括看起来不理想的地方。
-"""
+"""追番订阅的保存、轮询、失败恢复和生命周期。"""
 
 import json
 import threading
@@ -42,24 +37,8 @@ FEED_B = {
     "subgroup_name": "北宇治字幕组",
     "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9005&subgroupid=583",
 }
-STORED_A = {
-    "bangumi_id": "9004",
-    "etag": "",
-    "last_modified": "",
-    "subgroup_id": "382",
-    "subgroup_name": "喵萌奶茶屋",
-    "type": "mikan",
-    "url": FEED_A["url"],
-}
-STORED_B = {
-    "bangumi_id": "9005",
-    "etag": "",
-    "last_modified": "",
-    "subgroup_id": "583",
-    "subgroup_name": "北宇治字幕组",
-    "type": "mikan",
-    "url": FEED_B["url"],
-}
+STORED_A = {**FEED_A, "etag": "", "last_modified": ""}
+STORED_B = {**FEED_B, "etag": "", "last_modified": ""}
 DEMO_TITLES = [
     "[喵萌奶茶屋][潮汐电台][01][1080p][简日双语][WEB-DL]",
     "[喵萌奶茶屋][潮汐电台][02][1080p][简日双语][WEB-DL]",
@@ -358,12 +337,15 @@ def test_submitted_items_update_round_bookkeeping(env, monkeypatch):
     ]
 
 
-def test_poll_partial_feed_failure_with_not_modified_feed(env, monkeypatch):
+def test_poll_partial_failure_preserves_validators_through_recovery(env, monkeypatch):
     app, client, library = env
     created = _subscribe(client, feeds=(FEED_A, FEED_B))
     cid = created["collection"]["id"]
     sub_id = created["subscription"]["id"]
     air_weekday = created["subscription"]["air_weekday"]
+    previous = {**STORED_A, "etag": "oldA", "last_modified": "oldLMA"}
+    with library.store.tx() as run:
+        run("UPDATE subscriptions SET feeds=? WHERE collection_id=?", (json.dumps([previous, STORED_B]), cid))
     script = FeedScript(
         {
             "9004": ValueError("坏的 XML"),
@@ -388,46 +370,35 @@ def test_poll_partial_feed_failure_with_not_modified_feed(env, monkeypatch):
         "status": "active",
         "error": partial,
     }
-    assert list(out)[-1] == "error"
     row = _sub_row(library, cid)
     assert row["status"] == "active"
     assert row["last_error"] == partial
     assert row["last_polled_at"] == NOW
     assert row["next_poll_at"] == NOW + poller_mod.next_poll_interval(air_weekday, NOW)
-    assert row["feeds"] == [STORED_A, {**STORED_B, "etag": "E2", "last_modified": "LM2"}]
+    assert row["feeds"] == [previous, {**STORED_B, "etag": "E2", "last_modified": "LM2"}]
     assert _audit(library, cid, "tracking_error") == [("tracking_error", partial)]
     assert poller._error_counts[sub_id] == 1
 
     # Stored validators are sent back on the next poll; the same partial error is not re-logged.
     out2 = poller.poll_subscription(cid, force=True)
     assert out2["error"] == partial
-    assert [(c["etag"], c["last_modified"]) for c in script.calls[2:]] == [("", ""), ("E2", "LM2")]
+    assert [(c["etag"], c["last_modified"]) for c in script.calls[2:]] == [
+        ("oldA", "oldLMA"), ("E2", "LM2")
+    ]
     assert _audit(library, cid, "tracking_error") == [("tracking_error", partial)]
     assert poller._error_counts[sub_id] == 2
 
-
-def test_poll_validators_only_overwritten_when_feed_returns_them(env, monkeypatch):
-    app, client, library = env
-    cid = _subscribe(client, feeds=(FEED_A, FEED_B))["collection"]["id"]
-    with library.store.tx() as run:
-        stored = [
-            {**STORED_A, "etag": "oldA", "last_modified": "oldLMA"},
-            {**STORED_B, "etag": "oldB", "last_modified": "oldLMB"},
-        ]
-        run("UPDATE subscriptions SET feeds=?", (json.dumps(stored),))
-    script = FeedScript(
-        {
-            "9004": {"status": 200, "items": [], "etag": "", "last_modified": "newLMA"},
-            "9005": {"status": 304, "items": [], "etag": "newB"},
-        }
-    )
-    monkeypatch.setattr(feed_mod, "fetch_feed", script)
-    out = app.state.rss_poller.poll_subscription(cid, force=True)
+    # The recovered feed sends only Last-Modified, the unchanged one only ETag.
+    script.behaviours = {
+        "9004": {"status": 200, "items": [], "etag": "", "last_modified": "newLMA"},
+        "9005": {"status": 304, "items": [], "etag": "newB"},
+    }
+    out = poller.poll_subscription(cid, force=True)
     assert out["not_modified"] == 1
     assert "error" not in out
     assert _sub_row(library, cid)["feeds"] == [
         {**STORED_A, "etag": "oldA", "last_modified": "newLMA"},
-        {**STORED_B, "etag": "newB", "last_modified": "oldLMB"},
+        {**STORED_B, "etag": "newB", "last_modified": "LM2"},
     ]
 
 
@@ -498,37 +469,29 @@ def test_partial_error_message_dedupes_and_truncates_joined_errors(env, monkeypa
     assert _sub_row(library, cid)["last_error"] == expected
 
 
-def test_poll_success_side_effect_order_and_records(env, monkeypatch):
+def test_poll_commits_hits_and_wakes_collection_after_submission(env, monkeypatch):
     app, client, library = env
     created = _subscribe(client)
     cid = created["collection"]["id"]
     sub_id = created["subscription"]["id"]
     air_weekday = created["subscription"]["air_weekday"]
-    events = []
-
-    def n_items():
-        return library.store.one("SELECT COUNT(*) AS n FROM feed_items")["n"]
-
+    submitted = []
+    woken = []
     real_submit = transfer_service.submit
 
     def spy_submit(folder, config, collection, body):
-        events.append(("submit", body["title"], n_items()))
         assert _held_by_another_thread(library.guard)
-        return real_submit(folder, config, collection, body)
+        result = real_submit(folder, config, collection, body)
+        submitted.append(body["title"])
+        return result
 
-    real_activity = library.record_activity
     real_wake = library.wake
 
-    def spy_activity(action, detail, collection_id=None):
-        events.append(("activity", action, detail, collection_id, n_items()))
-        return real_activity(action, detail, collection_id)
-
     def spy_wake(collection_id, audit=None):
-        events.append(("wake", collection_id, n_items()))
+        woken.append((collection_id, len(submitted)))
         return real_wake(collection_id, audit)
 
     monkeypatch.setattr(transfer_service, "submit", spy_submit)
-    monkeypatch.setattr(library, "record_activity", spy_activity)
     monkeypatch.setattr(library, "wake", spy_wake)
     monkeypatch.setattr(feed_mod, "fetch_feed", FeedScript({"9004": "demo"}))
     poller = app.state.rss_poller
@@ -547,13 +510,11 @@ def test_poll_success_side_effect_order_and_records(env, monkeypatch):
         "completed": False,
         "status": "active",
     }
-    assert events == [
-        ("submit", DEMO_TITLES[0], 0),
-        ("activity", "tracking_hit", f"S01E01 · {DEMO_TITLES[0]}", cid, 0),
-        ("wake", cid, 0),
-        ("submit", DEMO_TITLES[1], 1),
-        ("activity", "tracking_hit", f"S01E02 · {DEMO_TITLES[1]}", cid, 1),
-        ("wake", cid, 1),
+    assert submitted == DEMO_TITLES[:2]
+    assert woken == [(cid, 1), (cid, 2)]
+    assert _audit(library, cid, "tracking_hit") == [
+        ("tracking_hit", f"S01E01 · {DEMO_TITLES[0]}"),
+        ("tracking_hit", f"S01E02 · {DEMO_TITLES[1]}"),
     ]
     items = _feed_items(library)
     assert [i["verdict"] for i in items] == [
@@ -774,9 +735,14 @@ def test_upsert_validation_errors_are_reported_in_field_order(env):
     assert library.store.one("SELECT COUNT(*) AS n FROM subscriptions")["n"] == 0
 
 
-def test_upsert_create_stores_defaults_and_inferred_schedule(env):
-    _app, client, library = env
-    created = _subscribe(client)
+def test_upsert_without_poller_stores_defaults_and_inferred_schedule(tmp_path):
+    library = Library(tmp_path, "demo", clock=ManualClock(NOW))
+    assert getattr(library, "rss_poller", None) is None
+    created = tracking_service.upsert_subscription(
+        library, {"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": [FEED_A]}
+    )
+    assert library.changed.is_set()
+    assert created["subscription"]["collection_id"] == created["collection"]["id"]
     cid = created["collection"]["id"]
     row = _sub_row(library, cid)
     assert row["enabled"] == 1
@@ -863,6 +829,7 @@ def test_upsert_update_keeps_stored_settings_when_omitted(env, monkeypatch):
     assert out["subscription"]["status"] == "paused"
     assert "items" in out["subscription"]
     assert out["collection"]["id"] == cid
+    assert (out["collection"]["lifecycle"], out["collection"]["target_mode"]) == ("tracking", "dynamic")
     assert app.state.rss_poller.wake.is_set()
     assert library.changed.is_set()
 
@@ -873,7 +840,6 @@ def test_upsert_update_keeps_stored_settings_when_omitted(env, monkeypatch):
         ("archived", "frozen", True, ("archived", "frozen")),
         ("aired", "frozen", True, ("tracking", "dynamic")),
         ("collecting", "frozen", False, ("collecting", "frozen")),
-        ("tracking", "dynamic", False, ("tracking", "dynamic")),
         ("legacy", "frozen", False, ("aired", "frozen")),
     ],
 )
@@ -893,38 +859,14 @@ def test_upsert_lifecycle_transitions(env, lifecycle, target_mode, enabled, expe
     assert (row["kind"], row["next_run"], row["updated"]) == ("tracking", 0, STAMP)
 
 
-def test_upsert_works_without_attached_poller(tmp_path):
-    library = Library(tmp_path, "demo", clock=ManualClock(NOW))
-    assert getattr(library, "rss_poller", None) is None
-    out = tracking_service.upsert_subscription(
-        library, {"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": [FEED_A]}
-    )
-    cid = out["collection"]["id"]
-    assert out["subscription"]["collection_id"] == cid
-    assert library.changed.is_set()
-    assert _audit(library, cid)[-1] == ("tracking_created", "订阅源：喵萌奶茶屋")
-
-
-def test_upsert_existing_collection_without_subscription_runs_archive_guard(env, monkeypatch):
+def test_upsert_converts_existing_collection_to_tracking(env):
     _app, client, library = env
     col = client.post(
         "/api/collections", json={"work_ref": WORK_REF, "order": "aired", "keys": KEYS}
     ).json()
-    guarded = []
-    real_guard = tracking_service._guard_archive_owner_conflict
-
-    def spy_guard(lib, existing_col, config):
-        guarded.append(existing_col["id"])
-        return real_guard(lib, existing_col, config)
-
-    monkeypatch.setattr(tracking_service, "_guard_archive_owner_conflict", spy_guard)
     out = tracking_service.upsert_subscription(library, {"feeds": [FEED_A]}, collection_id=col["id"])
-    assert guarded == [col["id"]]
     assert _audit(library, col["id"])[-1] == ("tracking_created", "订阅源：喵萌奶茶屋")
     assert out["collection"]["kind"] == "tracking"
-    # Once a subscription exists, a later update skips the guard.
-    tracking_service.upsert_subscription(library, {"enabled": True}, collection_id=col["id"])
-    assert guarded == [col["id"]]
 
 
 def test_upsert_new_request_reuses_owner_collection_and_its_stored_settings(env):

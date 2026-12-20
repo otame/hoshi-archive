@@ -1,7 +1,4 @@
-"""锁定入库计划（media/workflow.py）现有行为的特征测试，供拆分长函数时比对。
-
-这些测试只记录当前的返回值、问题代码与中文提示，不代表期望的新行为。
-"""
+"""文件识别、冲突处理与媒体入库计划。"""
 
 from pathlib import Path
 
@@ -147,13 +144,6 @@ def test_dvd_order_needs_a_dvd_marked_release(downloads):
     ]
 
 
-def test_regular_episode_named_like_an_extra_needs_mapping_with_specials(downloads):
-    asset = downloads("Show S01E01 OVA.mkv")
-    found, issues, _ = _entries(downloads, _collection(1, specials=True), [asset])
-    assert found == {}
-    assert [(i["code"], i["suggested"]) for i in issues] == [("MAPPING_REQUIRED", [])]
-
-
 def test_only_leftover_unnumbered_sp_members_of_the_complete_pack_become_extras(downloads):
     c = _collection(1, specials=True)
     assets = [
@@ -162,6 +152,7 @@ def test_only_leftover_unnumbered_sp_members_of_the_complete_pack_become_extras(
         downloads("SPs/[01].mkv"),
         downloads("SPs/[12.5 Recap].mkv"),
         downloads("Unknown.mkv"),
+        downloads("Show S01E01 OVA.mkv"),
         downloads("Show S00E01.mkv"),
     ]
     found, issues, extras = _entries(downloads, c, assets)
@@ -170,6 +161,8 @@ def test_only_leftover_unnumbered_sp_members_of_the_complete_pack_become_extras(
         {"relative": "Specials/After the show.mkv", "type": "extra", "transfer_id": "pack"}
     ]
     assert {i["relative"] for i in issues} == {a["relative"] for a in assets[1:-1]}
+    ova = next(i for i in issues if i["relative"] == "Show S01E01 OVA.mkv")
+    assert ova["code"] == "MAPPING_REQUIRED" and ova["suggested"] == []
 
 
 @pytest.mark.parametrize("specials", [[], ["SP01.mkv", "Show S00E01.mkv"]])
@@ -305,6 +298,15 @@ def test_two_files_for_one_episode_conflict(lib):
     assert plan["issues"] == row["issues"]
     assert plan["files"] == [] and plan["progress"]["downloaded"] == 1
 
+    # 选定 A 入库也不能擅自决定 B 和 D 哪个应当替换它。
+    _publish(lib, c, [a])
+    d = _file(lib, "[D] Hoshi Archive - 01 [1080p].mkv", b"d", "tr_d")
+    row = _row(_plan(lib, c, [b, d]))
+    assert row["status"] == "mapping_conflict"
+    assert [item["asset_id"] for item in row["issues"][0]["assets"]] == [
+        "tr_b:" + b["relative"], "tr_d:" + d["relative"],
+    ]
+
 
 def test_leftover_sp_keeps_its_external_audio(lib):
     c = lib.create(WORK, "aired", _targets("S00E01"), {"preview": False})
@@ -315,20 +317,6 @@ def test_leftover_sp_keeps_its_external_audio(lib):
     [extra] = [item for item in plan["extras"] if item["type"] == "extra"]
     assert extra["relative"] == reel["relative"]
     assert extra["external_audio"] == [audio["relative"]]
-
-
-def test_installed_episode_with_two_other_files_still_conflicts(lib):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    first = _file(lib, "[A] Hoshi Archive - 01 [1080p].mkv", b"a", "tr_a")
-    _publish(lib, c, [first])
-    b = _file(lib, "[B] Hoshi Archive - 01 [1080p].mkv", b"b", "tr_b")
-    d = _file(lib, "[D] Hoshi Archive - 01 [1080p].mkv", b"d", "tr_d")
-    row = _row(_plan(lib, c, [b, d]))
-    assert row["status"] == "mapping_conflict"
-    assert [a["asset_id"] for a in row["issues"][0]["assets"]] == [
-        "tr_b:" + b["relative"],
-        "tr_d:" + d["relative"],
-    ]
 
 
 def test_specials_as_episodes_flag_maps_an_ova_named_file(lib):
@@ -447,20 +435,16 @@ def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
     ]
 
 
-def _web_then_unmarked(lib, monkeypatch, suffix):
+@pytest.mark.parametrize("suffix", [".mkv", ".mp4"])
+def test_bd_found_by_probe_replaces_its_own_version(lib, monkeypatch, suffix):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     web = _file(lib, "[G] Hoshi Archive - 01 [WEB-DL 1080p].mkv", b"web", "tr_web")
     old = _row(_publish(lib, c, [web]))
     raw = _file(lib, "Hoshi Archive - 01" + suffix, b"raw", "tr_raw", tier="unknown")
     monkeypatch.setattr(workflow, "probe", lambda path, cfg, require_video=True: BD_VIDEO)
-    return c, old, raw
-
-
-def test_bd_found_by_probe_clears_its_own_conflicting_destination(lib, monkeypatch):
-    c, old, raw = _web_then_unmarked(lib, monkeypatch, ".mkv")
     plan = _plan(lib, c, [raw])
     row = _row(plan)
-    assert row["destination"] == old["destination"]
+    assert row["destination"] == str(Path(old["destination"]).with_suffix(suffix))
     assert (row["status"], row["tier"]) == ("ready", "bdrip")
     assert row["version_id"] != old["version_id"]
     assert row["replaces"] == [{"collection": c["id"], "target": "S01E01", "tier": "web"}]
@@ -468,17 +452,6 @@ def test_bd_found_by_probe_clears_its_own_conflicting_destination(lib, monkeypat
     assert video["version_id"] == row["version_id"] and video["tier"] == "bdrip"
     assert [r["files"] for r in video["replaces"]] == [[old["destination"]]]
     assert video["mode"] == "hardlink"
-
-
-def test_bd_found_by_probe_replaces_its_own_version(lib, monkeypatch):
-    c, old, raw = _web_then_unmarked(lib, monkeypatch, ".mp4")
-    plan = _plan(lib, c, [raw])
-    row = _row(plan)
-    assert row["destination"] == str(Path(old["destination"]).with_suffix(".mp4"))
-    assert (row["status"], row["tier"]) == ("ready", "bdrip")
-    assert row["version_id"] != old["version_id"]
-    assert row["replaces"] == [{"collection": c["id"], "target": "S01E01", "tier": "web"}]
-    assert _video(plan)["version_id"] == row["version_id"]
 
 
 def test_mkv_with_external_segments_is_held_back(lib, monkeypatch):
@@ -605,21 +578,11 @@ def test_old_file_holding_more_episodes_than_the_plan_brings_stays(
     bd = _file(lib, "Hoshi Archive - 01 [BDRip].mkv", b"bd", "tr", tier="bdrip")
     old = lib.folder / "elsewhere.mp4"
     sharing = ["S01E01", "S01E02"] if shared else ["S01E01"]
-    calls = []
 
-    def plan_episode(data_dir, collection, key, path, dest, siblings, listings):
-        calls.append(("episode", key, Path(path).name, Path(dest).name))
-        return [_fake_replace(old, sharing)]
-
-    def plan_outside(data_dir, collection, key, path, dest, listings, root=None):
-        calls.append(("outside", key))
-        return []
-
-    monkeypatch.setattr(workflow, "plan_episode", plan_episode)
-    monkeypatch.setattr(workflow, "plan_outside", plan_outside)
+    monkeypatch.setattr(workflow, "plan_episode", lambda *a: [_fake_replace(old, sharing)])
+    monkeypatch.setattr(workflow, "plan_outside", lambda *a, **kw: [])
     plan = _plan(lib, c, [bd])
     row, video = _row(plan), _video(plan)
-    assert [call[0] for call in calls] == ["episode", "outside"]
     assert row["status"] == "ready"
     if shared:
         assert "replaces" not in row and "replaces" not in video

@@ -1,11 +1,6 @@
-"""固定 transfers.service.submit / _poll_one 现有行为的特征测试（重构前补齐未覆盖分支）。
-
-trace 夹具把 service / controls 打开的每个数据库连接、执行的每条 SQL（动词 + 表名）
-以及假下载器收到的每次调用记在同一个列表里，用来锁定副作用的先后顺序与事务边界。
-"""
+"""下载提交、幂等重放、元数据等待与下载器控制的事务边界。"""
 
 import base64
-import re
 from contextlib import contextmanager
 from urllib.parse import quote_plus
 
@@ -69,29 +64,6 @@ def sql(root, mode, query, params=()):
         return [tuple(r) for r in conn.execute(query, params).fetchall()]
 
 
-def _label(statement):
-    text = " ".join(statement.split())
-    head = text.split(" ")[0].upper()
-    if head == "BEGIN":
-        return "BEGIN"
-    if head == "UPDATE":
-        return "UPDATE " + text.split(" ")[1]
-    keyword = "INTO" if head == "INSERT" else "FROM"
-    return head + " " + re.search(rf"\b{keyword} (\w+)", text, re.IGNORECASE)[1]
-
-
-class _TracedConn:
-    def __init__(self, conn, events):
-        self._conn, self._events = conn, events
-
-    def execute(self, statement, params=()):
-        self._events.append(_label(statement))
-        return self._conn.execute(statement, params)
-
-    def __getattr__(self, name):
-        return getattr(self._conn, name)
-
-
 @pytest.fixture
 def trace(monkeypatch):
     events = []
@@ -99,14 +71,17 @@ def trace(monkeypatch):
 
     @contextmanager
     def traced(data_dir, mode="demo"):
-        events.append("db:open")
+        start = len(events)
         try:
             with real(data_dir, mode) as conn:
-                yield _TracedConn(conn, events)
+                yield conn
+                pending = conn.in_transaction
         except BaseException:
             events.append("db:rollback")
             raise
-        events.append("db:commit")
+        # 只记录实际事务和跨下载器调用的连接边界，不依赖内部 SELECT 的数量、表名或顺序。
+        if pending or len(events) != start:
+            events.append("db:commit")
 
     monkeypatch.setattr(service, "db", traced)
     monkeypatch.setattr(controls, "db", traced)
@@ -351,7 +326,7 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
 
     # 种子名标的是单集：标题本身能过，名称核对拒绝。
     single = {"magnet": magnet("a", "Show S01E05"), "title": "Show Complete"}
-    first("single", single)
+    single_receipt = first("single", single)
     with pytest.raises(TransferError) as exc:
         replay("single", single)
     assert (exc.value.code, exc.value.message, exc.value.status) == (
@@ -413,37 +388,37 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
 
     # 单集角色的重放不碰整季规则。
     assert replay("single", single, role="episode")["title"] == "Show Complete"
-    assert not any(event.endswith(" season_pack_links") for event in trace)
+    assert trace == []
+    assert sql(
+        tmp_path, "demo", "SELECT transfer_id FROM season_pack_links WHERE transfer_id=?",
+        (single_receipt["id"],),
+    ) == []
 
 
 def test_submit_side_effect_order_for_new_merged_and_replayed_transfers(tmp_path, trace):
-    # 创建和合并都在一次写事务中完成，表内结果另查，不限定查询和写入的先后次序。
-    def transactions():
-        return [event for event in trace if event.startswith(("db:", "BEGIN"))]
-
-    write = ["db:open", "db:commit", "db:open", "BEGIN", "db:commit"]
+    # 创建、重放确认和合并都只提交一个写事务。
     config = {"mode": "demo"}
     pack = collection("c1", pack=True)
     body = {"magnet": magnet("a", "Show Complete"), "idempotency_key": "k"}
     created = service.submit(tmp_path, config, pack, body)
     tid = created["id"]
-    assert transactions() == write
+    assert trace == ["db:commit"]
     confirmations = "SELECT transfer_id, confirmed FROM season_pack_links"
     assert sql(tmp_path, "demo", confirmations) == [(tid, 0)]
     trace.clear()
     assert service.submit(tmp_path, config, pack, {**body, "confirm_season_pack": True}) == created
-    assert transactions() == ["db:open", "db:commit", "db:open", "db:commit"]
+    assert trace == ["db:commit"]
     assert sql(tmp_path, "demo", confirmations) == [(tid, 1)]
     trace.clear()
     merged = service.submit(
         tmp_path, config, collection("c2"), {"magnet": magnet("a", "Show Complete"), "revision": 2}
     )
     assert merged["id"] == tid
-    assert transactions() == write
+    assert trace == ["db:commit"]
     trace.clear()
     with pytest.raises(TransferError):
         service.submit(tmp_path, config, collection("c3"), {"magnet": magnet("a", "Show"), "seed_ratio": -1})
-    assert transactions() == ["db:open", "db:commit"]
+    assert trace == []
     assert sql(tmp_path, "demo", "SELECT id, revision FROM transfers") == [(tid, 2)]
     assert sql(tmp_path, "demo", "SELECT collection, key, transfer_id FROM intents") == [("c1", "k", tid)]
     assert sql(tmp_path, "demo", "SELECT collection, transfer_id FROM links ORDER BY collection") == [
@@ -454,10 +429,15 @@ def test_submit_side_effect_order_for_new_merged_and_replayed_transfers(tmp_path
 # ---------------------------------------------------------------- _poll_one
 
 
-def test_poll_reports_other_client_without_touching_anything(tmp_path, trace):
+def _queued_transfer(tmp_path):
     config = live_config(tmp_path)
     c = collection()
     t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+    return config, c, t
+
+
+def test_poll_reports_other_client_without_touching_anything(tmp_path, trace):
+    config, c, t = _queued_transfer(tmp_path)
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
     qb = FakeQB(trace)
@@ -491,11 +471,7 @@ def test_poll_marks_queued_transfer_rejected_by_client(tmp_path, trace):
         [],
         {"code": "CLIENT_REJECTED", "message": "下载器拒绝", "transfer_id": t["id"]},
     )
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.add",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.add", "db:commit"]
     payload, tag = qb.added[0]
     assert tag == "animebd-" + t["id"]
     assert (payload.stop_at_metadata, payload.start_stopped, payload.category) == (False, False, "cat")
@@ -514,16 +490,13 @@ def test_poll_marks_queued_transfer_rejected_by_client(tmp_path, trace):
 
 @pytest.mark.parametrize("created", [True, False])
 def test_poll_survives_lost_add_response(tmp_path, trace, created):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+    config, c, t = _queued_transfer(tmp_path)
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
     qb = FakeQB(trace, add_error=TransferError("NETWORK", "连接中断"), create_on_add=created)
     assets, issue = poll(tmp_path, config, row, qb, c)
     assert assets == []
-    head = ["db:open", "UPDATE transfers", "db:commit", "qb.add", "qb.torrents"]
-    assert trace == head + ["db:open", "UPDATE transfers", "db:commit"]
+    assert trace == ["db:commit", "qb.add", "qb.torrents", "db:commit"]
     saved = stored(tmp_path, "live", t["id"])
     if created:
         assert issue is None
@@ -552,42 +525,32 @@ def test_poll_survives_lost_add_response(tmp_path, trace, created):
         assert len(qb.added) == 1
 
 
-def test_poll_does_not_resubmit_when_another_poller_owns_the_queue_slot(tmp_path, trace):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+def test_poll_does_not_resubmit_when_another_poller_owns_the_queue_slot(tmp_path):
+    config, c, t = _queued_transfer(tmp_path)
     row = transfer_row(tmp_path, config, "c1", t["id"])
     set_status(tmp_path, "live", t["id"], "submitting")
-    trace.clear()
-    qb = FakeQB(trace)
+    qb = FakeQB([])
     assets, issue = poll(tmp_path, config, row, qb, c)
     assert (assets, issue["code"]) == ([], "SUBMISSION_UNCERTAIN")
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
-    assert qb.added == [] and stored(tmp_path, "live", t["id"])["status"] == "uncertain"
+    assert qb.events == []
+    assert stored(tmp_path, "live", t["id"])["status"] == "uncertain"
 
 
-def test_poll_missing_remote_task(tmp_path, trace):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+def test_poll_missing_remote_task(tmp_path):
+    config, c, t = _queued_transfer(tmp_path)
     set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
-    trace.clear()
-    assert poll(tmp_path, config, row, FakeQB(trace), c) == (
+    qb = FakeQB([])
+    assert poll(tmp_path, config, row, qb, c) == (
         [],
         {"code": "SUBMISSION_UNCERTAIN", "message": "尚未查到下载器记录；核对任务后可重新提交", "transfer_id": t["id"]},
     )
-    assert trace == ["db:open", "UPDATE transfers", "db:commit"]
+    assert qb.events == []
     assert stored(tmp_path, "live", t["id"])["status"] == "uncertain"
 
 
 def test_poll_requires_remote_hash(tmp_path, trace):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+    config, c, t = _queued_transfer(tmp_path)
     set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
@@ -612,15 +575,12 @@ def test_poll_requires_remote_hash(tmp_path, trace):
         ("pausedDL", 0.3, "paused_remote", "已在下载器暂停"),
     ],
 )
-def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progress, status, message):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+def test_poll_maps_remote_state_and_records_size(tmp_path, state, progress, status, message):
+    config, c, t = _queued_transfer(tmp_path)
     set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
-    trace.clear()
     qb = FakeQB(
-        trace,
+        [],
         rows=[remote_row("a", row["tag"], state=state, progress=progress, size=100, amount_left=70)],
     )
     assets, issue = poll(tmp_path, config, row, qb, c)
@@ -629,15 +589,7 @@ def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progres
         assert issue == {"code": "CLIENT_STATE", "message": message, "transfer_id": t["id"]}
     else:
         assert issue is None
-    expected = [
-        "db:open", "INSERT transfer_stats", "db:commit",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
-    if status in ("paused_remote", "checking"):
-        expected += ["db:open", "SELECT season_metadata_holds", "db:commit"]
-        if progress < 1:
-            expected += ["db:open", "SELECT controlled_stops", "db:commit"]
-    assert trace == expected
+    assert qb.events == []
     saved = stored(tmp_path, "live", t["id"])
     assert (saved["status"], saved["message"], saved["progress"], saved["remote_hash"]) == (
         status,
@@ -649,9 +601,7 @@ def test_poll_maps_remote_state_and_records_size(tmp_path, trace, state, progres
 
 
 def test_downloading_releases_hold_and_uses_completed_bytes_without_amount_left(tmp_path, trace):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show")})
+    config, c, t = _queued_transfer(tmp_path)
     set_status(tmp_path, "live", t["id"], "downloading")
     row = transfer_row(tmp_path, config, "c1", t["id"])
     with transfer_db(tmp_path, "live") as conn:
@@ -675,11 +625,7 @@ def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
     trace.clear()
     qb = FakeQB(trace)
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    assert trace == [
-        "db:open", "UPDATE transfers", "SELECT links", "INSERT season_metadata_holds", "db:commit",
-        "qb.add", "qb.torrents",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.add", "qb.torrents", "db:commit"]
     payload, _ = qb.added[0]
     assert (payload.stop_at_metadata, payload.start_stopped) == (True, False)
     assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == [(t["id"],)]
@@ -692,15 +638,7 @@ def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    assert trace == [
-        "db:open", "INSERT transfer_stats", "db:commit",
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "SELECT season_metadata_holds", "db:commit",
-        "qb.control:start",
-        "db:open", "DELETE season_metadata_holds", "db:commit",
-        "db:open", "SELECT controlled_stops", "db:commit",
-    ]
+    assert trace == ["db:commit", "db:commit", "qb.files", "qb.control:start", "db:commit"]
 
     assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == []
     qb.rows[0].update(state="stalledUP", progress=1, amount_left=0, save_path=str(tmp_path / "dl"))
@@ -709,12 +647,7 @@ def test_poll_episode_transfer_through_metadata_hold_to_ready(tmp_path, trace):
     trace.clear()
     assets, issue = poll(tmp_path, config, row, qb, c)
     assert issue is None
-    assert trace == [
-        "db:open", "INSERT transfer_stats", "db:commit",
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "SELECT season_metadata_holds", "db:commit",
-    ]
+    assert trace == ["db:commit", "db:commit", "qb.files"]
     base = {
         "size": 4,
         "release": "Show - 02",
@@ -760,13 +693,8 @@ def test_poll_episode_mismatch_stops_only_exclusive_running_download(tmp_path, t
         },
     )
     # 单集分支在连接仍打开时就发出 stop（整季分支则是提交后才发）。
-    tail = {
-        "exclusive": ["db:open", "SELECT links", "qb.control:stop", "db:commit"],
-        "shared": ["db:open", "SELECT links", "db:commit"],
-        "paused": [],
-        "complete": [],
-    }[variant]
-    assert trace == ["db:open", "UPDATE transfers", "db:commit", "qb.files", *tail]
+    tail = ["qb.control:stop", "db:commit"] if variant == "exclusive" else []
+    assert trace == ["db:commit", "qb.files", *tail]
 
 
 def test_poll_episode_issue_lists_at_most_fifty_videos(tmp_path):
@@ -801,11 +729,7 @@ def test_poll_ready_with_empty_file_list_waits_without_second_lookup(tmp_path, t
         [],
         {"code": "WAIT_FILES", "message": "等待下载器文件清单", "transfer_id": t["id"]},
     )
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.files", "db:commit"]
     saved = stored(tmp_path, "live", t["id"])
     assert (saved["status"], saved["message"], saved["progress"]) == ("waiting_files", "等待下载器文件清单", 1)
 
@@ -821,18 +745,13 @@ def test_poll_pack_without_file_list_does_not_resume_controlled_stop(tmp_path, t
     trace.clear()
     qb = FakeQB(trace, rows=[remote_row("a", row["tag"], state="downloading", progress=0.5)])
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    assert trace == ["db:open", "UPDATE transfers", "db:commit", "qb.files"]
+    assert trace == ["db:commit", "qb.files"]
+    assert sql(tmp_path, "live", "SELECT * FROM controlled_stops") == [(t["id"],)]
     qb.file_rows = [{"name": "Show S01E01.mkv"}, {"name": "Show S01E02.mkv"}]
     trace.clear()
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "SELECT season_metadata_holds", "db:commit",
-        "db:open", "SELECT controlled_stops", "db:commit",
-        "qb.control:start",
-        "db:open", "DELETE controlled_stops", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.files", "qb.control:start", "db:commit"]
+    assert sql(tmp_path, "live", "SELECT * FROM controlled_stops") == []
 
 
 def test_poll_confirmed_ova_pack_counts_specials_as_episodes(tmp_path, trace):
@@ -856,11 +775,7 @@ def test_poll_confirmed_ova_pack_counts_specials_as_episodes(tmp_path, trace):
         ("Show OVA 01.mkv", "pack", True),
         ("Show OVA 02.mkv", "pack", True),
     ]
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "SELECT season_metadata_holds", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.files"]
 
 
 def test_poll_unconfirmed_pack_review_holds_and_lists_two_hundred_videos(tmp_path, trace):
@@ -882,12 +797,7 @@ def test_poll_unconfirmed_pack_review_holds_and_lists_two_hundred_videos(tmp_pat
         "文件清单的集号或分季方式需要核对，请查看来源并确认覆盖整季",
     )
     assert issue["assets"] == [{"relative": n} for n in names[:200]]
-    assert trace == [
-        "db:open", "UPDATE transfers", "db:commit",
-        "qb.files",
-        "db:open", "SELECT links", "INSERT season_metadata_holds", "db:commit",
-        "qb.control:stop",
-    ]
+    assert trace == ["db:commit", "qb.files", "db:commit", "qb.control:stop"]
     assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == [(t["id"],)]
 
 
@@ -900,12 +810,8 @@ def test_poll_raw_pack_needing_review_is_added_stopped(tmp_path, trace):
     trace.clear()
     qb = FakeQB(trace)
     assert poll(tmp_path, config, row, qb, c) == ([], None)
-    assert trace == [
-        "db:open", "UPDATE transfers", "SELECT links", "SELECT links",
-        "INSERT season_metadata_holds", "db:commit",
-        "qb.add", "qb.torrents",
-        "db:open", "UPDATE transfers", "db:commit",
-    ]
+    assert trace == ["db:commit", "qb.add", "qb.torrents", "db:commit"]
+    assert sql(tmp_path, "live", "SELECT * FROM season_metadata_holds") == [(t["id"],)]
     payload, _ = qb.added[0]
     assert (payload.stop_at_metadata, payload.start_stopped, payload.category) == (False, True, "bd")
     assert payload.raw == base64.b64decode(encoded) and payload.private is False

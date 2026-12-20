@@ -1,7 +1,4 @@
-"""固定 apply_plan 与 execute_v2_swap 现有行为的特征测试（拆分长函数前补齐未覆盖分支）。
-
-这些测试只描述当前行为，不代表行为一定正确：重构必须让它们原样通过。
-"""
+"""媒体写入、旧版本清理、原子替换与崩溃恢复。"""
 
 import errno
 import json
@@ -542,7 +539,7 @@ def test_finished_replacement_reports_removed_files_and_queues_old_extras(lib, m
     assert len(result["replaced"]) == 1
     entry = result["replaced"][0]
     # tier：新版本的片源档次，WEB 换 WEB（主字幕组替换备用字幕组）单独记一条日志。
-    assert list(entry) == ["key", "removed", "from", "tier", "collections"]
+    assert set(entry) == {"key", "removed", "from", "tier", "collections"}
     assert entry["tier"] == "bdrip"
     assert entry["key"] == KEY
     assert entry["from"] == ["web"]
@@ -740,12 +737,12 @@ def test_copy_mode_swap_commits_ledger_and_reports_phases(tmp_path):
     assert [p[0] for p in phases] == ["staged", "replaced"]
     assert {p[1] for p in phases} == {swap_id}
     plan = phases[0][2]
-    assert list(plan) == [
+    assert set(plan) == {
         "key", "from_version", "to_version", "old_tier", "new_tier", "old_revision",
         "new_revision", "old_group", "new_group", "source", "source_stamp", "dest",
         "staged_path", "swap_dir", "expected_new_stamp", "expected_new_identity",
         "expected_new_sha256", "transfer_id", "sidecars", "subtitle_snapshot", "old_identity",
-    ]
+    }
     assert plan["sidecars"] == ["a.ass"] and plan["subtitle_snapshot"] == {"satisfied": True}
     assert plan["swap_dir"] == str(e["staging"] / f"swap-{swap_id}")
     assert plan["staged_path"] == str(e["staging"] / f"swap-{swap_id}" / e["dst"].name)

@@ -1,13 +1,12 @@
-"""拆分海报墙长函数前的特征测试：钉住 _attach_library_state 与 listed 的现有行为。"""
+"""海报墙的入库匹配、徽章范围和筛选分页。"""
 
 import json
-import re
 import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
-from backend.catalog import discovery, fixtures, matching
+from backend.catalog import discovery, matching
 from backend.catalog.common import CatalogError, db_at
 from backend.media import ledger
 
@@ -56,7 +55,7 @@ def _library(folder, collections):
     queries = []
 
     def all_rows(sql, args=()):
-        queries.append((" ".join(sql.split()), tuple(args)))
+        queries.append(tuple(args))
         return con.execute(sql, args).fetchall()
 
     return SimpleNamespace(folder=folder, store=SimpleNamespace(all=all_rows), queries=queries)
@@ -141,13 +140,6 @@ def _badge(cid, *, published, total, source_tier, kind="archive", lifecycle="col
     }
 
 
-def test_empty_cards_short_circuit(tmp_path, summaries):
-    lib = _library(tmp_path / "lib", [])
-    assert discovery._attach_library_state(tmp_path / "data", [], DEMO, lib) == []
-    assert lib.queries == []
-    assert summaries.calls == []
-
-
 def test_unbound_movie_matches_by_alias_and_year_but_not_tv_or_ambiguous(tmp_path, summaries):
     root = tmp_path / "data"
     lib = _library(
@@ -186,6 +178,10 @@ def test_unbound_movie_matches_by_alias_and_year_but_not_tv_or_ambiguous(tmp_pat
             },
         ],
     )
+    assert discovery._attach_library_state(root, [], DEMO, lib) == []
+    assert lib.queries == []
+    assert summaries.calls == []
+
     summaries.table["m1"] = _summary({"movie": "bd"}, source_tier="bd", dests={"movie": "/lib/movies/Star.mkv"})
     summaries.table["m2"] = _summary({"movie": "web"}, source_tier="web")
     cards = [
@@ -211,11 +207,7 @@ def test_unbound_movie_matches_by_alias_and_year_but_not_tv_or_ambiguous(tmp_pat
         _state(cards[2]),
         _state(cards[3]),
     ]
-    assert [q[0].split(" FROM ")[0] for q in lib.queries] == [
-        "SELECT id, kind, lifecycle, state, cancelled, link_source, work, ordering, targets, library_root",
-        "SELECT id, report",
-    ]
-    assert lib.queries[1][1] == ("m1",)
+    assert lib.queries == [(), ("m1",)]
     assert summaries.calls == [
         {
             "data_dir": tmp_path / "lib",
@@ -295,7 +287,7 @@ def test_unbound_tv_fallback_respects_verified_scope_and_trims_episodes(tmp_path
         ),
         _state(cards[2]),
     ]
-    assert lib.queries[1][1] == ("t1", "u1")
+    assert lib.queries == [(), ("t1", "u1")]
     assert [c["id"] for c in summaries.calls[0]["collections"]] == ["t1", "u1"]
 
 
@@ -624,21 +616,8 @@ def test_listed_rejects_invalid_filters_in_order_before_any_io(tmp_path, overrid
 
 def test_listed_filters_sorts_and_paginates_demo_year(tmp_path):
     params = {**_LISTED, "region": "jp", "types": " web , tv ", "months": "1,,9,10", "limit": 3}
-    expected = [
-        c["subject_id"]
-        for c in sorted(
-            (
-                c
-                for c in fixtures.cards(2026)
-                if re.match(r"^\d{4}-\d{2}", c["date"])
-                and int(c["date"][5:7]) in {1, 9, 10}
-                and c["type"].lower() in {"tv", "web"}
-                and "JP" in c.get("regions", [])
-            ),
-            key=lambda c: (c["score"] is None, -(c["score"] or 0), -c["votes"], c["subject_id"]),
-        )
-    ]
-    assert len(expected) > 6
+    # 虚构目录中 3102、3104 同分同票，3105 暂无评分。
+    expected = [3107, 3103, 3102, 3104, 3101, 3108, 3106, 3105]
 
     first = discovery.listed(tmp_path, DEMO, **params)
     assert [i["subject_id"] for i in first["items"]] == expected[:3]
