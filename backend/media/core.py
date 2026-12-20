@@ -73,6 +73,20 @@ def stamp(path):
     return [0, st.st_ino, st.st_size, st.st_mtime_ns]
 
 
+def source_matches(row):
+    """Check a report row against the same asset and file identity used by the planner."""
+    if not row.get("source") or not row.get("source_identity"):
+        return False
+    asset = (
+        "library:" + row["key"] if row.get("mapping") == "previous"
+        else row["transfer_id"] + ":" + row["relative"]
+    )
+    try:
+        return token([asset, row["source"], stamp(row["source"])]) == row["source_identity"]
+    except OSError:
+        return False
+
+
 def stable_stamp(signature):
     """Normalize a signature stored by an earlier version, which kept the device number."""
     return [0, *signature[1:]]
@@ -681,6 +695,8 @@ def _cached_probe(path, signature, exe):
         value = json.loads(result.stdout)
         if not value["streams"]:
             raise ValueError("missing streams")
-        return value
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         raise MediaError("PROBE_FAILED", "ffprobe 未能读取媒体轨道") from exc
+    if tuple(stamp(path)) != signature:
+        raise MediaError("SOURCE_CHANGED", "探测期间源文件已变化")
+    return value

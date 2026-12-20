@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from test_bd_cleanup import setup  # noqa: F401
+from test_bd_cleanup import clutter, setup  # noqa: F401
 
 from backend.media import (
     core,
@@ -72,6 +72,8 @@ def test_unidentified_members_keep_the_whole_download(setup, name):  # noqa: F81
 
 def test_extras_are_published_and_collectibles_removed_from_the_same_download(setup, tmp_path):  # noqa: F811
     _, root, qb, add, refresh = setup
+    clutter(root)
+    (root / "keep.txt").unlink()
     path = member(qb, root, OLDER_CONTAINERS[0])
     scan = member(qb, root, "Scans/booklet.pdf")
     album = member(qb, root, "CDs/OST Vol.1/01.flac")
@@ -81,6 +83,7 @@ def test_extras_are_published_and_collectibles_removed_from_the_same_download(se
     published = list((tmp_path / "tv").rglob("Other/*" + path.suffix))
     assert len(published) == 1 and published[0].read_bytes() == b"synthetic member"
     assert not path.exists() and not scan.exists() and not album.exists()
+    assert not root.exists() and root.parent.is_dir()
 
 
 def test_unidentified_archive_members_are_protected(setup):  # noqa: F811
@@ -249,39 +252,3 @@ def test_font_root_rejects_library_and_download_overlap(tmp_path):
     }
     with pytest.raises(MediaError):
         fonts.font_root(config)
-
-
-def test_retirement_archive_covered_normalizes_backslashes(tmp_path):
-    zip_path = tmp_path / "subs.zip"
-    with zipfile.ZipFile(zip_path, "w") as z:
-        z.writestr(r"Sub\01.chs.srt", "1\n00:00:01,000 --> 00:00:02,000\nhi\n")
-    asset = {"path": str(zip_path), "relative": "subs.zip", "transfer_id": "t1"}
-    col = {"id": "c1"}
-    # Register a done bundle receipt for the zip so _archive_covered checks normalized member paths.
-    from backend.media.cleanup import _receipt
-
-    _receipt(
-        tmp_path,
-        "c1",
-        "bundle-v2:" + core.token([str(zip_path), core.stamp(zip_path), "t1"]),
-        {"items": [{"label": "Sub/01.chs.srt", "path": str(tmp_path / "x.srt")}], "issues": []},
-        "done",
-    )
-    dst_sub = tmp_path / "x.srt"
-    dst_sub.write_text("hi", encoding="utf-8")
-    plan = {
-        "files": [
-            {
-                "source": str(dst_sub),
-                "destination": str(dst_sub),
-                "kind": "subtitle",
-                "mode": "existing",
-            }
-        ]
-    }
-    assert (
-        retirement._archive_covered(
-            tmp_path, col, "t1", asset, plan, {"covered": {}, "outputs": {}}
-        )
-        == core.stamp(zip_path)
-    )

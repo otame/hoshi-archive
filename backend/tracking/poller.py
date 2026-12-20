@@ -513,10 +513,9 @@ class RssPoller(BackgroundService):
             ):
                 continue
             try:
-                with self.library.guard:
-                    title, note = transfer_controls.remove(
-                        self.library, poll.collection_id, tid
-                    )
+                title, note = transfer_controls.remove(
+                    self.library, poll.collection_id, tid
+                )
             except TransferError as exc:
                 log.info("删除被主字幕组取代的下载 %s 暂未成功：%s", tid, exc.message)
                 continue

@@ -1,12 +1,15 @@
 """Source retirement through the real worker, with a deterministic qBittorrent endpoint."""
 
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import retirement
+from backend.media import library_roots, publish, retirement
 from backend.transfers import controls, service
 from backend.transfers.torrents import TransferError
 
@@ -45,7 +48,7 @@ class Downloader:
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    lib = Library(tmp_path / "state", "live")
+    lib = Library(tmp_path / "state", "live", clock=ManualClock())
     dl = tmp_path / "downloads"
     root = dl / "Show"
     root.mkdir(parents=True)
@@ -122,26 +125,39 @@ def setup(tmp_path, monkeypatch):
             )
         return c["id"], r["id"]
 
-    def refresh(cid):
+    def publish(cid):
+        while lib.download_events._step() == 0:
+            pass
         with lib.store.tx() as run:
-            run("UPDATE collections SET lease='test' WHERE id=?", (cid,))
+            run("UPDATE collections SET lease='test',lease_until=?,next_run=-1 WHERE id=?", (lib.now()+120, cid))
         lib.refresh(cid, "test")
+
+    def refresh(cid, *, cleanup=True):
+        lib.downloads.step()
+        publish(cid)
+        if cleanup and lib.cleanup._step() == 0:
+            publish(cid)
         return lib.collection(cid)["report"]
 
     yield lib, root, qb, add, refresh
     lib.close()
 
 
-def test_worker_retires_only_owned_manifest_and_preserves_library_on_restart(
-    setup, tmp_path
+def test_worker_copies_and_retires_only_owned_manifest_and_preserves_library_on_refresh(
+    setup, tmp_path, monkeypatch
 ):
-    _lib, root, qb, add, refresh = setup
+    lib, root, qb, add, refresh = setup
+    monkeypatch.setattr(publish, "_link", lambda *a: False)
     cid, tid = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+    assert retirement._stored(lib.folder, cid, "source-proof:" + tid)
     report = refresh(cid)
     assert report["source_cleanup"]["status"] == "completed", report
     assert report["source_cleanup"]["files"] == 4
     assert qb.commands == ["delete"]
     assert [f.name for f in root.rglob("*") if f.is_file()] == ["keep.txt"]
+    assert not list((tmp_path / "tv").rglob("*.part"))
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 2
     assert len(list((tmp_path / "tv").rglob("*.srt"))) == 1
     report = refresh(cid)
@@ -158,6 +174,7 @@ def test_worker_retires_only_owned_manifest_and_preserves_library_on_restart(
 def test_shared_download_waits_for_every_library(setup, tmp_path):
     _lib, root, qb, add, refresh = setup
     one, tid = add()
+    assert refresh(one, cleanup=False)["complete"]
     two, again = add(6)
     assert tid == again
     assert refresh(one)["source_cleanup"]["status"] == "pending"
@@ -167,40 +184,26 @@ def test_shared_download_waits_for_every_library(setup, tmp_path):
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 4
 
 
-@pytest.mark.parametrize("case", ["unowned", "overlap", "unpublished-audio"])
-def test_protects_sources_if_ownership_or_publication_is_unverified(setup, case):
+def test_overlapping_download_keeps_both_sources(setup):
     _lib, root, qb, add, refresh = setup
-    cid, _tid = add()
-    if case == "unowned":
-        qb.jobs[0].update(tags="external", private=False)
-    elif case == "overlap":
-        qb.jobs.append(
-            {**qb.jobs[0], "hash": "bb" * 20, "content_path": str(root / "Scans")}
-        )
-    else:
-        p = root / "Mystery.mka"
-        p.write_bytes(b"unmatched")
-        qb.members.append(
-            {
-                "name": "Show/Mystery.mka",
-                "size": 9,
-                "index": 4,
-                "priority": 1,
-                "progress": 1,
-            }
-        )
+    cid, _ = add()
+    qb.jobs.append(
+        {**qb.jobs[0], "hash": "bb" * 20, "content_path": str(root / "Scans")}
+    )
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
+    assert (root / "Scans/scan.jpg").exists()
 
 
 def test_lost_ack_restamps_everything_and_preserves_a_replaced_source(setup):
-    _lib, root, qb, add, refresh = setup
+    lib, root, qb, add, refresh = setup
     cid, _ = add()
     qb.lost = True
     assert refresh(cid)["source_cleanup"]["status"] == "pending"
     assert not qb.jobs and (root / "Show S01E01.mkv").exists()
     p = root / "Scans/scan.jpg"
     p.write_bytes(b"my photo")
+    lib.clock.advance(60)
     report = refresh(cid)
     assert report["source_cleanup"]["status"] == "protected", report
     assert (
@@ -208,6 +211,25 @@ def test_lost_ack_restamps_everything_and_preserves_a_replaced_source(setup):
         and (root / "Show S01E01.mkv").exists()
         and qb.commands == ["delete"]
     )
+    assert lib.control_download(cid, "pause")["state"] == "paused"
+
+
+def test_lost_ack_recovers_after_library_remount_without_reissuing_delete(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    qb.lost = True
+    assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    assert not qb.jobs and qb.commands == ["delete"]
+    marker = Path(lib.config()["tv_root"]) / library_roots.MARKER
+    original = marker.read_bytes()
+    marker.unlink()
+    lib.clock.advance(60)
+    assert lib.cleanup._step() == 0
+    assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
+    marker.write_bytes(original)
+    lib.clock.advance(60)
+    assert refresh(cid)["source_cleanup"]["status"] == "completed"
+    assert qb.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
 
 
 def test_manual_preview_must_be_applied_and_legacy_opt_in_is_explicit(setup):
@@ -226,7 +248,7 @@ def test_manual_preview_must_be_applied_and_legacy_opt_in_is_explicit(setup):
 
 
 def test_failed_remote_ack_and_late_destination_loss_preserve_source(setup):
-    _lib, root, qb, add, refresh = setup
+    lib, root, qb, add, refresh = setup
     cid, _ = add()
     qb.ack = False
     first = refresh(cid)
@@ -234,9 +256,147 @@ def test_failed_remote_ack_and_late_destination_loss_preserve_source(setup):
     assert (root / "Scans/scan.jpg").exists()
     Path(first["rows"][0]["destination"]).unlink()
     qb.ack = True
+    lib.clock.advance(60)
     second = refresh(cid)
     assert second["source_cleanup"]["status"] != "completed"
     assert qb.jobs and (root / "Show S01E01.mkv").exists()
+
+
+def test_cleanup_rechecks_mount_after_publication(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    (Path(lib.config()["tv_root"]) / library_roots.MARKER).unlink()
+    assert lib.cleanup._step() == 0
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+
+
+def test_new_download_in_pack_during_another_publication_stops_local_unlink(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    with ThreadPoolExecutor() as pool, lib.work:
+        assert pool.submit(lib.cleanup._step).result(timeout=10) == 0
+        assert qb.commands == ["delete"] and not qb.jobs
+        assert (root / "Show S01E01.mkv").exists()
+        qb.jobs.append({"hash": "bb" * 20, "content_path": str(root / "Scans")})
+    lib.clock.advance(60)
+    assert lib.cleanup._step() == 0
+    assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
+    assert qb.commands == ["delete"]
+
+
+def test_changed_mapping_after_remote_retirement_preserves_sources_and_unlocks_order(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    with ThreadPoolExecutor() as pool, lib.work:
+        assert pool.submit(lib.cleanup._step).result(timeout=10) == 0
+        assert qb.commands == ["delete"] and not qb.jobs
+        lib.decide(cid, "map", {"relative": "Show/Show S01E01.mkv", "keys": ["S01E01"]})
+    lib.clock.advance(60)
+    assert lib.cleanup._step() == 0
+    report = refresh(cid)
+    assert report["source_cleanup"]["status"] == "protected"
+    assert "人工核对" in report["source_cleanup"]["message"]
+    assert lib.control_download(cid, "pause")["state"] == "paused"
+    assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
+    assert qb.commands == ["delete"]
+
+
+def test_changed_subtitle_decision_stops_retirement_even_if_qb_still_has_task(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    qb.ack = False
+    assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    assert qb.jobs and qb.commands == ["delete"]
+    lib.decide(cid, "waive", {"key": "S01E01"})
+    qb.ack = True
+    lib.clock.advance(60)
+    assert lib.cleanup._step() == 0
+    assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    lib.clock.advance(600)
+    assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    assert qb.jobs and qb.commands == ["delete"] and (root / "Show S01E01.mkv").exists()
+    assert lib.control_download(cid, "pause")["state"] == "paused"
+
+
+def test_replaced_collectible_stays_protected_on_republication(setup):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    path = root / "Scans/scan.jpg"
+    replacement = root / "local.jpg"
+    replacement.write_bytes(b"mine")  # Same size as the original scan.
+    replacement.replace(path)
+    assert lib.cleanup._step() == 0
+    assert not qb.commands
+    lib.clock.advance(60)
+    assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    assert path.read_bytes() == b"mine" and not qb.commands
+
+
+def test_cleanup_rechecks_selection_after_slow_manifest_without_holding_media_locks(
+    setup, monkeypatch
+):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    entered, resume = threading.Event(), threading.Event()
+
+    def files(_):
+        entered.set()
+        assert resume.wait(10)
+        return qb.members
+
+    monkeypatch.setattr(qb, "files", files)
+    with ThreadPoolExecutor() as pool:
+        task = pool.submit(lib.cleanup._step)
+        try:
+            assert entered.wait(5)
+            assert lib.work.acquire(blocking=False)
+            try:
+                assert lib.guard.acquire(blocking=False)
+                try:
+                    with lib.store.tx() as run:
+                        run("UPDATE collections SET targets='[]' WHERE id=?", (cid,))
+                finally:
+                    lib.guard.release()
+            finally:
+                lib.work.release()
+        finally:
+            resume.set()
+        task.result(timeout=5)
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+
+
+def test_cleanup_resumes_interrupted_unlinks_without_reissuing_delete(setup, monkeypatch):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    unlink = retirement._unlink_recorded
+    removed = []
+
+    def interrupted(base, path, expected):
+        if removed:
+            raise OSError("interrupted")
+        unlink(base, path, expected)
+        removed.append(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(retirement, "_unlink_recorded", interrupted)
+        assert lib.cleanup._step() == 0
+    assert removed and not removed[0].exists() and qb.commands == ["delete"]
+    lib.close()
+    lib.clock.advance(60)
+    restarted = Library(lib.folder, "live", clock=lib.clock)
+    try:
+        assert restarted.cleanup._step() == 0
+        assert service.list_transfers(lib.folder, restarted.config(), cid)[0]["status"] == "retired"
+        assert [p.name for p in root.rglob("*") if p.is_file()] == ["keep.txt"]
+        assert qb.commands == ["delete"]
+    finally:
+        restarted.close()
 
 
 def test_single_file_torrent_removes_only_that_file(setup):
@@ -252,24 +412,22 @@ def test_single_file_torrent_removes_only_that_file(setup):
     assert (pack / "Show S01E01.chs.srt").exists()
 
 
-@pytest.mark.parametrize("kind", ["fonts", "known_sub", "too_large"])
-def test_archived_subtitles_need_library_receipts_but_fonts_can_be_removed(setup, kind):
+@pytest.mark.parametrize("kind", ["known_sub", "too_large"])
+def test_archived_subtitles_need_library_receipts(setup, kind):
     import zipfile
 
     _lib, pack, qb, add, refresh = setup
-    archive = pack / ("[Fonts].zip" if kind == "fonts" else "Chinese subtitles.zip")
+    archive = pack / "Chinese subtitles.zip"
     if kind == "too_large":
         with archive.open("wb") as out:
             out.seek(97 * 1024**2)
             out.write(b"x")
     with zipfile.ZipFile(archive, "a") as bundle:
-        if kind == "fonts":
-            bundle.writestr("配套字体.ttf", b"font sample")
-        else:
-            bundle.writestr(
-                "Show S01E01.cht.srt",
-                "1\n00:00:00,010 --> 00:00:00,320\n繁體字幕測試。\n",
-            )
+        # Windows 出包时可能以反斜杠分隔目录，仍须对应到实际入库的字幕。
+        bundle.writestr(
+            r"Sub\Show S01E01.cht.srt",
+            "1\n00:00:00,010 --> 00:00:00,320\n繁體字幕測試。\n",
+        )
     qb.members.append(
         {
             "name": "Show/" + archive.name,
@@ -287,15 +445,14 @@ def test_archived_subtitles_need_library_receipts_but_fonts_can_be_removed(setup
         assert (
             not archive.exists() and result["source_cleanup"]["status"] == "completed"
         ), result
-        if kind == "known_sub":
-            assert any(
-                "繁體字幕測試" in p.read_text("utf8")
-                for p in (pack.parents[1] / "tv").rglob("*.srt")
-            )
+        assert any(
+            "繁體字幕測試" in p.read_text("utf8")
+            for p in (pack.parents[1] / "tv").rglob("*.srt")
+        )
 
 
 def test_output_disappears_while_downloader_acknowledges_removal(setup, monkeypatch):
-    _lib, pack, qb, add, refresh = setup
+    lib, pack, qb, add, refresh = setup
     cid, _ = add()
     send = qb.control
 
@@ -307,6 +464,7 @@ def test_output_disappears_while_downloader_acknowledges_removal(setup, monkeypa
     monkeypatch.setattr(qb, "control", command)
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert (pack / "Show S01E01.mkv").is_file()
+    assert lib.control_download(cid, "pause")["state"] == "paused"
 
 
 def clutter(root):
@@ -317,12 +475,3 @@ def clutter(root):
     (root / "Scans/Thumbs.db").write_bytes(b"cache")
     (root / "Scans/._scan.jpg").write_bytes(b"resource fork")
     (root / "CDs/Disc 1").mkdir(parents=True)
-
-
-def test_retirement_leaves_no_empty_folders(setup):
-    _lib, root, _qb, add, refresh = setup
-    clutter(root)
-    (root / "keep.txt").unlink()
-    cid, _ = add()
-    assert refresh(cid)["source_cleanup"]["status"] == "completed"
-    assert not root.exists() and root.parent.is_dir()

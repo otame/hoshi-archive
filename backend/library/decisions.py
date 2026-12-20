@@ -154,4 +154,6 @@ class Decisions:
                     now=stamp,
                 )
             self.changed.set()
+        if action in ("map", "resequence"):
+            self.invalidate_reviews(cid)
         return self.collection(cid)

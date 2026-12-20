@@ -1,4 +1,4 @@
-"""后台 worker 的一轮：领一张到期的片单，入库、补字幕、清理下载源，再定下一次什么时候看。"""
+"""串行规划和发布。文件就绪、编辑或恢复时领取片单，向独立服务交付处理结果。"""
 
 import logging
 import uuid
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..activity import log_changes
 from ..storage import dump, fingerprint
-from .planning import Interrupted
+from .planning import LEASE_SECONDS, Interrupted
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
 
@@ -18,20 +18,7 @@ SETTLED_REFRESH = 6 * 3600
 SEASON_END_INTERVAL = 600
 # A pass that changes nothing waits twice as long as the one before, up to these (see `_pace`).
 QUIET_REFRESH = 1800
-QUIET_DOWNLOAD = 60  # While a download is on its way: its progress comes from these passes.
-# Transfer states that change only when the user or this app acts (or, while retiring,
-# when seeding ends). Any other state is a download on its way.
-_SETTLED_TRANSFERS = {
-    "ready",
-    "retiring",
-    "retired",
-    "conflict",
-    "rejected",
-    "blocked",
-    "demo_manual",
-    "pack_review",
-    "pack_incomplete",
-}
+QUIET_DOWNLOAD = 60  # 远端已就绪但本地还看不到文件时的重试上限。
 
 
 def waits_for_rss(report, needs_search=False):
@@ -55,7 +42,7 @@ def _manual_mappings(report):
 
 
 class Worker:
-    def _show_manual_matches(self, c, token, batch, plan, issues):
+    def _show_manual_matches(self, c, lease, batch, plan, issues):
         """Show the verified matches while a large file is still being copied or muxed."""
         if not plan.get("swaps") and all(f.get("mode") == "existing" for f in plan["files"]):
             return
@@ -68,39 +55,32 @@ class Worker:
         for field in ("extras", "source_cleanup", "fonts"):
             if field in previous:
                 report[field] = previous[field]
-        with self.store.tx() as run:
-            updated = run(
-                """UPDATE collections SET report=?,updated=?
-                   WHERE id=? AND lease=? AND next_run<>0""",
-                (dump(report), self.utcnow(), c["id"], token),
+        with lease.write() as run:
+            run(
+                "UPDATE collections SET report=?,updated=? WHERE id=?",
+                (dump(report), self.utcnow(), c["id"]),
             )
-            if not updated.rowcount:
-                # A new decision during planning takes precedence. Release only our lease.
-                run(
-                    "UPDATE collections SET lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                    (c["id"], token),
-                )
-        if not updated.rowcount:
-            raise Interrupted
 
-    def _publish_ready(self, c, config, batch, plan, issues, *, token=None):
+    def _publish_ready(self, c, config, batch, plan, issues, *, lease=None):
         from ..media import apply_plan, build_plan
 
         cid = c["id"]
+        proceed = lease.current if lease else lambda: self.runnable(cid)
         preview_only = bool(c["policy"].get("preview"))
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
         if not preview_only and not order_conflict:
-            if token is not None:
-                self._show_manual_matches(c, token, batch, plan, issues)
+            if lease:
+                self._show_manual_matches(c, lease, batch, plan, issues)
+                lease.check()
             result = apply_plan(
                 self.folder,
                 config,
                 c,
                 plan,
-                lambda: self.runnable(cid),
+                proceed,
                 clock=self.clock,
             )
-            if not self.runnable(cid):
+            if not proceed():
                 raise Interrupted
             issues.extend(result.get("issues", []))
             self._note_replaced(c, result)
@@ -119,11 +99,13 @@ class Worker:
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
             from ..media.fonts import collect
-            from ..media.retirement import process, restore_report
+            from ..media.retirement import prepare, restore_report
 
             assets = batch.get("assets", [])
             restore_report(self.folder, cid, report)
             fonts = None
+            if not proceed():
+                raise Interrupted
             if not order_conflict and (report["complete"] or not preview_only):
                 fonts = collect(self.folder, config, c, assets)
                 if fonts["covered"] or fonts["problems"]:
@@ -135,26 +117,26 @@ class Worker:
                     self.record_activity(
                         "fonts", f"已收集 {fonts['added']} 个字体到字体目录", cid
                     )
-            with self.guard:
-                # Removing sources must not overlap pausing, deleting or a new download.
-                if not self.runnable(cid):
-                    raise Interrupted
-                cleanup = process(self, config, c, assets, plan, report, fonts)
+            if not proceed():
+                raise Interrupted
+            cleanup = prepare(self, config, c, assets, plan, report, fonts, lease)
             if cleanup:
                 report["source_cleanup"] = cleanup
             done = report["complete"]
         return report, done
 
-    def _fill_from_plex(self, c, batch, report):
+    def _fill_from_plex(self, c, batch, report, *, lease=None):
         """Register in place the episodes Plex already has and this order has no file for
         (see `plex_import.fill`). Returns whether any were registered."""
         try:
-            return self._plex_fill(c, batch, report)
+            return self._plex_fill(c, batch, report, lease=lease)
+        except Interrupted:
+            raise
         except Exception:  # A hint from Plex must never undo a finished publish.
             log.exception("未能登记 Plex 里已有的集")
             return False
 
-    def _plex_fill(self, c, batch, report):
+    def _plex_fill(self, c, batch, report, *, lease=None):
         from .. import plex
         from ..media import MediaError
         from ..plex_import import _span, fill
@@ -190,6 +172,8 @@ class Worker:
         if last and last[:2] == seen:
             return False
         with self.guard:
+            if lease:
+                lease.check()
             if not self.runnable(cid):
                 return False
             try:
@@ -250,31 +234,42 @@ class Worker:
 
     def refresh(self, cid, token):
         try:
-            self._refresh(cid, token)
+            with self._media_session(cid, token) as (c, lease):
+                try:
+                    self._refresh(c, lease)
+                except Interrupted:
+                    raise
+                except Exception as exc:
+                    # 错误原文可能包含凭据，只保存领域错误码或异常类型。
+                    reason = str(getattr(exc, "code", None) or type(exc).__name__)
+                    self.record_error(reason)
+                    with lease.write() as run:
+                        run(
+                            "UPDATE collections SET failure=?,next_run=? WHERE id=?",
+                            (reason, self.now() + 20, cid),
+                        )
+                        if c["failure"] != reason:
+                            self.log(run, cid, "worker_error", "后台处理未完成，稍后会重试")
+            if self.default["mode"] == "live":
+                self.cleanup.wake_event.set()
         except Interrupted:
-            pass  # The command that changed the state has already released the lease.
+            pass  # 唤醒、停止或租约失效。保留当前排期。
 
-    def _refresh(self, cid, token):
-        from ..media import MediaError, search_online
-        from ..media.library_roots import ensure_root
+    def _refresh(self, c, lease):
+        from ..media import MediaError
 
+        cid = c["id"]
+        previous_report = c["report"]
         with self.work:
-            with self.guard:
-                c = self.collection(cid)
-                previous_report = c["report"]
-                if c["state"] in {"pausing", "resuming", "deleting"}:
-                    self._finish_control(cid, c["state"])
-                    return
-                if c["cancelled"] or c["state"] != "active":
-                    return
+            lease.check()
             try:
-                c = self._settle_library(c)
+                self._settle_library(c, lease)
             except MediaError as exc:
                 # Keep the last verified rows visible and withhold new writes until the
                 # existing files can be reconciled without a collision.
                 self._withhold(
                     cid,
-                    token,
+                    lease,
                     previous_report,
                     exc,
                     stage="storage" if exc.code == "LIBRARY_UNMOUNTED" else "layout",
@@ -283,58 +278,9 @@ class Worker:
                 )
                 return
             config, batch, plan, issues = self.compute(c)
-            report, done = self._publish_ready(c, config, batch, plan, issues, token=token)
-            needs_search = self._wants_subtitle_search(c, config, report)
-            if needs_search and dump(report) != dump(previous_report):
-                # Publish playable episodes and expose progress before contacting subtitle providers.
-                with self.store.tx() as run:
-                    run(
-                        "UPDATE collections SET report=?,updated=? WHERE id=? AND lease=?",
-                        (dump(report), self.utcnow(), cid, token),
-                    )
-        if needs_search:
-            from ..media.network import online_routes
-
-            with online_routes(config):
-                found = search_online(
-                    self.folder,
-                    config,
-                    c,
-                    [a for a in batch.get("assets", []) if Path(a["path"]).is_file()],
-                    c["decisions"],
-                )
-        with self.work:
-            if needs_search:
-                row = self.store.one("SELECT * FROM collections WHERE id=?", (cid,))
-                if not row or row["state"] != "active" or row["cancelled"]:
-                    return
-                c = self.from_row(row)
-                try:
-                    ensure_root(
-                        self.folder,
-                        c["library_root"],
-                        demo=self._config_for(c)["mode"] == "demo",
-                        register=False,
-                    )
-                except MediaError as exc:
-                    self._withhold(
-                        cid, token, previous_report, exc, stage="storage", replaces={"storage"}
-                    )
-                    return
-                config, batch, plan, issues = self.compute(c)
-                issues.extend(found.get("issues", []))
-                report, done = self._publish_ready(c, config, batch, plan, issues, token=token)
-            filled = self._fill_from_plex(c, batch, report)
-            next_run = None
-            if filled:
-                next_run = self.now()  # Plan again at once with the episodes just registered.
-            elif c.get("kind") == "tracking" and waits_for_rss(report, needs_search):
-                # Counting finished downloads and unaired episodes, the rules below
-                # took a mid-season subscription for a running download and checked
-                # it every 5 seconds until the season ended.
-                next_run = UNTIL_WOKEN
-            else:
-                delay = self._refresh_delay(config, batch, report, done)
+            report, done = self._publish_ready(c, config, batch, plan, issues, lease=lease)
+            lease.check()
+            filled = self._fill_from_plex(c, batch, report, lease=lease)
             next_lifecycle = c.get("lifecycle", "collecting")
             if c.get("kind", "archive") == "archive" and next_lifecycle in {
                 "collecting",
@@ -346,30 +292,23 @@ class Worker:
                 and next_lifecycle == c.get("lifecycle")
                 and dump(report) == dump(previous_report)
             )
-            if next_run is None:
-                moving = any(
-                    t.get("status") not in _SETTLED_TRANSFERS for t in batch.get("transfers") or ()
-                )
-                next_run = self.now() + self._pace(cid, delay, quiet, moving)
-            else:
-                self._quiet.pop(cid, None)
-            self._save_refresh(
-                cid, token, report, previous_report, next_lifecycle, next_run, quiet
-            )
+            next_run = self._next_media_run(c, batch, report, done, quiet, filled)
+            self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
+            self.online.wake_event.set()
+        self.inspection.schedule(c, report, lease)
 
-    def _settle_library(self, c):
+    def _settle_library(self, c, lease):
         """Put the files already in the library where this pass expects them, before planning.
 
-        Returns the collection as it stands afterwards. Raises MediaError when the library
-        folder is away or the existing files cannot be reconciled.
+        Raises MediaError when the library folder is away or the existing files cannot
+        be reconciled. A resumed relocation may itself change the inputs and wake us.
         """
         from ..media import MediaError
         from ..media.layout_migration import migrate_layout
         from ..media.library_roots import ensure_root
 
-        if self._resume_relocation(c):
-            # Finished an interrupted move to another library folder (see relocate).
-            c = self.collection(c["id"])
+        self._resume_relocation(c)
+        lease.check()
         preview_only = bool(c["policy"].get("preview"))
         config = self._config_for(c)
         # Check the volume first: on an unmounted library every published file
@@ -380,22 +319,27 @@ class Worker:
             demo=config["mode"] == "demo",
             register=False,
         )
+        lease.check()
         self._follow_film(c, config)
         if not preview_only:
+            lease.check()
             self._reunite_film(c, config)
+            lease.check()
             self._rename_film(c, config)
+        lease.check()
         layout = migrate_layout(self.folder, config, c, apply=not preview_only)
         if layout.get("resumed_previous") and not preview_only:
             # Finish an interrupted earlier upgrade before planning the season extras.
+            lease.check()
             layout = migrate_layout(self.folder, config, c, apply=True)
         if layout["count"] and preview_only:
             raise MediaError(
                 "LAYOUT_PREVIEW",
                 f"有 {layout['count']} 个已入库文件可更新命名，请在入库预览中确认。",
             )
-        return c
+        lease.check()
 
-    def _withhold(self, cid, token, previous_report, exc, *, stage, replaces, announce=False):
+    def _withhold(self, cid, lease, previous_report, exc, *, stage, replaces, announce=False):
         """Keep the last verified report, note what stopped this pass, and look again in a minute."""
         issue = exc.issue(stage=stage)
         issue["id"] = cid + "." + fingerprint(issue)[:16]
@@ -405,87 +349,60 @@ class Worker:
             "complete": False,
             "issues": [*other, issue],
         }
-        with self.store.tx() as run:
-            updated = run(
-                "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                (dump(report), self.utcnow(), self.now() + 60, cid, token),
+        with lease.write() as run:
+            run(
+                "UPDATE collections SET report=?,updated=?,failure=NULL,next_run=? WHERE id=?",
+                (dump(report), self.utcnow(), self.now() + 60, cid),
             )
-            if announce and updated.rowcount and issue not in previous_report.get("issues", []):
+            if announce and issue not in previous_report.get("issues", []):
                 self.log(run, cid, "issue", exc.message, now=self.utcnow())
 
-    @staticmethod
-    def _wants_subtitle_search(c, config, report):
-        """Whether a target still lacks a subtitle that an online search could bring."""
-        is_tracking = c.get("kind") == "tracking"
-        needs_search = any(
-            r.get("source")
-            and not (is_tracking and r.get("tier") == "web")
-            and not (r["subtitle_satisfied"] or r["waived"])
-            for r in report["rows"]
-        )
-        return needs_search and (
-            config["mode"] == "demo" or bool(config.get("opensubtitles_key"))
-        )
+    def _next_media_run(self, c, batch, report, done, quiet, filled):
+        """下载中的文件等待持久通知。已到达但暂时无法读取的文件由入库独立重试。"""
+        cid = c["id"]
+        states = {t["status"] for t in batch.get("transfers") or ()}
+        if filled:
+            self._quiet.pop(cid, None)
+            return self.now()
+        if "waiting_files" in states:
+            return self.now() + self._pace(cid, 5, quiet, True)
+        if (c.get("kind") == "tracking" and waits_for_rss(report)) or (
+            states - {"ready", "retiring", "retired"} and not report.get("issues")
+        ):
+            self._quiet.pop(cid, None)
+            return UNTIL_WOKEN
+        if done and (report.get("source_cleanup") or {}).get("status") in {"completed", "legacy"}:
+            delay = 1800
+        elif done and not states:
+            delay = SETTLED_REFRESH
+        elif not done and batch.get("assets") and not c["policy"].get("preview"):
+            delay = 60
+        else:
+            delay = 300
+        return self.now() + self._pace(cid, delay, quiet, False)
 
-    @staticmethod
-    def _refresh_delay(config, batch, report, done):
-        """Seconds until the next pass, before _pace stretches it for a collection at rest."""
-        if done and (report.get("source_cleanup") or {}).get("status") in {
-            "completed",
-            "legacy",
-        }:
-            return 1800  # Only watches for library files that disappear later.
-        if done and not batch.get("transfers"):
-            # Complete with nothing downloading, as adopted Plex seasons are from
-            # the start. A library of several thousand such episodes re-probed
-            # every five minutes would never let the disks rest.
-            return SETTLED_REFRESH
-        if done or not batch.get("transfers"):
-            return 300
-        if report["progress"]["downloaded"] == report["progress"]["total"]:
-            return 60
-        return 5 if config["mode"] == "live" else 2
-
-    def _save_refresh(self, cid, token, report, previous_report, lifecycle, next_run, quiet):
-        """Release the lease with the outcome of this pass and log what changed."""
-        with self.store.tx() as run:
+    def _save_refresh(self, c, config, lease, report, previous_report, lifecycle, next_run, quiet):
+        """Save the outcome of this pass and log what changed."""
+        cid = lease.cid
+        with lease.write() as run:
+            self.online.schedule(c, report, lease, run, config)
             if quiet:
                 # Nothing to show: leave the report, and the time it last changed, alone.
                 run(
-                    """UPDATE collections SET failure=NULL,
-                           next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
-                           lease_until=0 WHERE id=? AND lease=?""",
-                    (next_run, cid, token),
+                    "UPDATE collections SET failure=NULL,next_run=? WHERE id=?",
+                    (next_run, cid),
                 )
                 return
-            updated = run(
-                """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,
-                       next_run=CASE WHEN next_run=0 THEN 0 ELSE ? END,lease=NULL,
-                       lease_until=0 WHERE id=? AND lease=?""",
-                (
-                    dump(report),
-                    lifecycle,
-                    self.utcnow(),
-                    next_run,
-                    cid,
-                    token,
-                ),
+            run(
+                """UPDATE collections SET report=?,lifecycle=?,updated=?,failure=NULL,next_run=?
+                   WHERE id=?""",
+                (dump(report), lifecycle, self.utcnow(), next_run, cid),
             )
-            if updated.rowcount:
-                log_changes(self.log, run, cid, previous_report, report)
+            log_changes(self.log, run, cid, previous_report, report)
 
-    def _pace(self, cid, delay, quiet, moving):
-        """Seconds until the next pass of an order. A pass that changed nothing waits twice as
-        long as the one before, up to half an hour; a running download is still looked at
-        every minute, since its progress comes from these passes. Any change, or the user
-        waking the order, starts again from `delay`.
-
-        An order that is not complete and has nothing on its way (the last episodes of a
-        season pack nobody is downloading, a season pack waiting to be confirmed) used to be
-        planned again every five seconds: the downloader asked, every file looked at and the
-        whole report written back, around the clock, with nothing ever changing.
-        """
-        cap = QUIET_DOWNLOAD if moving else QUIET_REFRESH
+    def _pace(self, cid, delay, quiet, waiting_files):
+        """没有变化就延长本地复核间隔，收到新的输入或人工请求时从头计时。"""
+        cap = QUIET_DOWNLOAD if waiting_files else QUIET_REFRESH
         if not quiet or delay >= cap:
             self._quiet.pop(cid, None)
             return delay
@@ -497,16 +414,16 @@ class Worker:
         now = self.now()
         with self.store.tx() as run:
             due = run(
-                """SELECT id,next_run FROM collections WHERE ((NOT cancelled AND state='active')
-                OR state IN ('pausing','resuming','deleting')) AND next_run<=? AND lease_until<?
-                ORDER BY next_run LIMIT 1""",
+                """SELECT id,next_run FROM collections WHERE cancelled=0 AND state='active'
+                AND next_run<=? AND lease_until<=?
+                ORDER BY next_run>0, lifecycle='archived', next_run, rowid LIMIT 1""",
                 (now, now),
             ).first()
             if due is None:
                 return None
             run(
                 "UPDATE collections SET lease=?,lease_until=?,next_run=-1 WHERE id=?",
-                (token, now + 120, due[0]),
+                (token, now + LEASE_SECONDS, due[0]),
             )
         if due[1] <= 0:
             self._quiet.pop(due[0], None)  # Woken (see `wake`): start again from the shortest wait.
@@ -514,41 +431,16 @@ class Worker:
 
     def _work_once(self):
         """Process one due order. Returns whether there was anything to do."""
+        if self.thread is None:
+            self.downloads.step()
+            while self.download_events._step() == 0:
+                pass
         token = uuid.uuid4().hex
         cid = self._claim(token)
         if not cid:
             return False
-        try:
-            self.refresh(cid, token)
-        except Exception as exc:
-            # Only domain codes and exception types are safe to persist; network exceptions can contain tokens.
-            reason = getattr(exc, "code", None) or type(exc).__name__
-            with self.store.tx() as run:
-                previous_failure = run(
-                    "SELECT failure FROM collections WHERE id=? AND lease=?",
-                    (cid, token),
-                ).scalar()
-                updated = run(
-                    "UPDATE collections SET failure=?,next_run=?,lease=NULL,lease_until=0 WHERE id=? AND lease=?",
-                    (str(reason), self.now() + 20, cid, token),
-                )
-                if updated.rowcount and previous_failure != str(reason):
-                    self.log(
-                        run,
-                        cid,
-                        "worker_error",
-                        "后台处理未完成，稍后会重试",
-                        now=self.utcnow(),
-                    )
+        self.refresh(cid, token)
         return True
-
-    def _maintain(self):
-        if self.clock.monotonic() < self.maintained:
-            return
-        from ..maintenance import prune
-
-        prune(self.folder, self.store, self.default["mode"])
-        self.maintained = self.clock.monotonic() + 24 * 3600
 
     def _season_end(self):
         """Hand one finished subscription to 季度完结处理 when it is due (at most every 10 minutes)."""
@@ -556,20 +448,13 @@ class Worker:
             return False
         from ..tracking import season_end
 
-        try:
-            done = season_end.step(self)
-        except Exception as exc:
-            log.error("季度完结处理检查失败：%s", type(exc).__name__)
-            done = False
+        done = season_end.step(self)
         if not done:
             self.season_checked = self.clock.monotonic() + SEASON_END_INTERVAL
         return done
 
     def _step(self):
-        busy = self._work_once() or self._season_end()
-        if not busy:
-            self._maintain()
-        return 0 if busy else 0.6
+        return 0 if self._work_once() else 0.6
 
     def _failure_delay(self, failures):
         # A locked or full database must not end the only worker thread. The
@@ -589,6 +474,12 @@ class Worker:
             log.error("无法写入启动记录：%s", type(exc).__name__)
 
     def close(self, timeout=None):
+        workers = (*self.services, self)
+        for worker in workers:
+            worker.stopped.set()
+            worker.wake_event.set()
+        for service in self.services:
+            service.close(timeout)
         # 线程真的停了才释放数据库连接；还在处理文件时交给进程退出收尾。
-        if super().close(timeout):
+        if super().close(timeout) and all(w.thread is None or not w.thread.is_alive() for w in workers):
             self.store.engine.dispose()

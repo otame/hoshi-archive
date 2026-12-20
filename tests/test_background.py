@@ -1,4 +1,4 @@
-"""BackgroundService：四个后台线程共用的启动、停止、健康状态和退避。"""
+"""后台线程的启动、停止、健康状态、退避和调度诊断。"""
 
 import logging
 import sqlite3
@@ -12,6 +12,7 @@ from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.background import BackgroundService
+from backend.transfers.torrents import TransferError
 
 WAIT = 5.0
 
@@ -95,12 +96,6 @@ def test_close_wakes_the_idle_wait_and_start_after_close_does_nothing(services):
     assert service.thread is thread and service.started == 1
 
 
-def test_close_without_start_reports_stopped_and_keeps_disabled():
-    service = Scripted()
-    assert service.close() is True
-    assert service.health() == "disabled"
-
-
 def test_close_reports_a_thread_that_did_not_stop_in_time(services):
     release = threading.Event()
 
@@ -121,18 +116,35 @@ def test_close_reports_a_thread_that_did_not_stop_in_time(services):
     assert service.health() == "stopped"
 
 
-def test_failures_are_counted_reset_and_reported_through_health(services, caplog):
+def test_health_and_error_counts_through_failure_and_recovery(services, caplog):
     secret = "https://example.invalid/rss?token=SECRET"
-    service = Scripted([ValueError(secret)] * 4, idle=600)
+    service = Scripted([600, ValueError(secret), *[OSError(secret)] * 3], idle=600, backoff=600)
     services.append(service)
+
+    def advance(failures):
+        service.wake_event.set()
+        assert eventually(lambda: service.failures == failures)
+        return service.diagnostics()
+
     with caplog.at_level(logging.ERROR, logger="backend.background"):
         service.start()
-        assert eventually(lambda: service.steps >= 5 and service.failures == 0)
+        assert service.stepped.wait(WAIT) and service.health() == "running"
+        assert advance(1)["error_code"] == "INVALID_DATA"
+        assert service.steps == 2
+        assert advance(2)["status"] == "running"
+        assert advance(3)["status"] == service.health() == "failing"
+        failed = advance(4)
+        assert failed["status"] == "failing" and failed["error_code"] == "IO_ERROR"
+        stats = advance(0)
         assert service.health() == "running"
     lines = [r.getMessage() for r in caplog.records if r.name == "backend.background"]
-    assert lines == ["测试线程出错：ValueError"] * 4
+    assert lines == ["测试线程出错：ValueError"] + ["测试线程出错：OSError"] * 3
     assert all(r.exc_info is None for r in caplog.records)
     assert "SECRET" not in caplog.text
+    assert stats["last_success_at"] > 0 and stats["last_duration_ms"] >= 0
+    assert stats["errors"] == failed["errors"] == {"INVALID_DATA": 1, "IO_ERROR": 3}
+    assert stats["error_code"] is None
+    assert "SECRET" not in str(stats)
 
 
 def test_debug_level_keeps_the_full_traceback_and_it_is_redacted(services, caplog):
@@ -156,31 +168,6 @@ def test_debug_level_keeps_the_full_traceback_and_it_is_redacted(services, caplo
     assert "SECRET" not in text
 
 
-def test_health_turns_failing_at_the_threshold_and_recovers(services):
-    gate = threading.Event()
-    failing = threading.Event()
-
-    class Flaky(Scripted):
-        def _step(self):
-            self.steps += 1
-            if failing.is_set():
-                raise OSError("down")
-            gate.set()
-            return 0.01
-
-    service = Flaky()
-    services.append(service)
-    service.start()
-    assert gate.wait(WAIT) and service.health() == "running"
-    failing.set()
-    assert eventually(lambda: service.failures >= 1)
-    assert eventually(lambda: service.health() == "failing")
-    assert service.failures >= service.failure_threshold == 3
-    failing.clear()
-    assert eventually(lambda: service.health() == "running")
-    assert service.failures == 0
-
-
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_health_reports_a_dead_thread_and_start_revives_it(services):
     # SystemExit is not an Exception: it ends the thread like an unexpected crash would.
@@ -194,16 +181,6 @@ def test_health_reports_a_dead_thread_and_start_revives_it(services):
     assert service.thread is not dead and service.started == 2
     assert eventually(lambda: service.steps >= 2)
     assert service.health() == "running"
-
-
-def test_wake_cuts_the_idle_wait_short(services):
-    service = Scripted(idle=600)
-    services.append(service)
-    service.start()
-    assert eventually(lambda: service.steps == 1)
-    service.stepped.clear()
-    service.wake_event.set()
-    assert service.stepped.wait(WAIT) and service.steps == 2
 
 
 def test_backoff_can_ignore_wake_until_close(services):
@@ -265,6 +242,120 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
             assert client.get("/healthz").json() == {"status": "error"}
             monkeypatch.undo()
         assert client.get("/healthz").status_code == 200
+        sync = app.state.downloads.sync
+        monkeypatch.setattr(sync, "health", lambda: "stopped")
+        assert client.get("/healthz").json() == {"status": "error"}
+        assert client.get("/api/health").status_code == 503
+        assert client.get("/api/health").json()["worker"] == "stopped"
+        detail = client.get("/api/health/scheduling").json()
+        assert detail["services"]["download_sync"]["status"] == "stopped"
+        assert detail["services"]["worker"]["status"] == "disabled"
+    # 应用退出时也要安全关闭从未启动过的调度服务。
+    inspection = app.state.library.inspection
+    assert inspection.stopped.is_set() and inspection.close() is True
+    assert inspection.health() == "disabled" and inspection.thread is None
+
+
+@pytest.mark.integration
+def test_schedule_diagnostics_use_existing_auth_and_only_expose_fixed_codes(tmp_path, monkeypatch):
+    secret = "NOT_A_PUBLIC_ERROR"
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", secret)
+    app = create_app(tmp_path, start_worker=False)
+    with TestClient(app) as client:
+        path = "/api/health/scheduling"
+        assert client.get(path).status_code == 401
+        assert client.get("/healthz").json() == {"status": "ok"}
+        app.state.library.inspection.record_error(secret)
+        response = client.get(path, auth=("admin", secret))
+        assert response.status_code == 200 and secret not in response.text
+        services = response.json()["services"]
+        assert services["archive_inspection"]["errors"] == {"UNKNOWN": 1}
+        assert {k: v["status"] for k, v in services.items()} == dict.fromkeys(
+            ("worker", "scheduler", "rss_poller", "upgrade_scanner", "cloud_worker",
+             "subtitle_autofill", "bangumi", "download_events", "download_sync",
+             "download_commands", "download_review", "source_cleanup", "online_subtitles",
+             "season_end", "maintenance", "archive_inspection"), "disabled"
+        )
+
+
+@pytest.mark.integration
+def test_unreadable_download_queue_keeps_thread_diagnostics_and_probes_available(tmp_path):
+    from backend.db import transfer_path
+
+    app = create_app(tmp_path, start_worker=False)
+    with TestClient(app) as client:
+        # 辅助库按需初始化。运维查询不能创建、更换、修复或泄露读不到的文件。
+        store = transfer_path(app.state.library.folder, "demo")
+        path = "/api/health/scheduling"
+        assert client.get(path).json()["queues"]["qb"]["status"] == "idle"
+        assert not store.exists()
+        store.write_bytes(b"SECRET: unreadable")
+        response = client.get(path)
+        assert response.status_code == 200 and "SECRET" not in response.text
+        assert response.json()["queues"] == {"error_code": "DATABASE_ERROR"}
+        assert response.json()["services"]["download_review"]["status"] == "disabled"
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert client.get("/api/health").json()["status"] == "ok"
+        assert store.read_bytes() == b"SECRET: unreadable"
+
+
+@pytest.mark.integration
+def test_scheduling_separates_qb_outage_from_manifest_files_and_media_waits(setup, monkeypatch):  # noqa: F811
+    from backend.library.diagnostics import queues
+
+    lib, root, qb, add, _ = setup
+    add(preview=True)
+    lib.downloads.commands.run(manual=True)
+    lib.downloads.sync._step()
+    before = queues(lib)
+    assert before["waiting"]["manifest"] == 1
+    assert before["qb"]["status"] == "ok"
+    (root / "Show S01E01.mkv").rename(root / "copying")
+    assert lib._work_once()
+    lib.clock.advance(25)
+
+    def offline():
+        raise TransferError("UPSTREAM_TIMEOUT", "https://example.invalid?token=SECRET")
+
+    monkeypatch.setattr(qb, "torrents", offline)
+    sync = lib.downloads.sync
+    sync.start()
+    assert eventually(lambda: sync.diagnostics()["last_duration_ms"] is not None)
+    assert sync.diagnostics()["error_code"] == "UPSTREAM_TIMEOUT"
+    assert sync.health() == "running" and sync.diagnostics()["last_success_at"] is None
+    result = queues(lib)
+    assert result["qb"]["status"] == "unavailable"
+    assert result["qb"]["errors"] == {"UPSTREAM_TIMEOUT": 1}
+    assert result["transfers"] == {"ready": 1}
+    assert result["waiting"] == {"qb": 1, "manifest": 0, "files": 1, "publication": 1}
+    assert result["worker"]["oldest_wait_seconds"] == 20
+    assert "SECRET" not in str(result) and "Show" not in str(result)
+
+
+@pytest.mark.integration
+def test_maintenance_runs_while_publication_and_season_checks_are_busy(tmp_path, monkeypatch):
+    lib = create_app(tmp_path, start_worker=False).state.library
+    media = threading.Event()
+    season = threading.Event()
+    pruned = threading.Event()
+    release = threading.Event()
+
+    def block(entered):
+        entered.set()
+        release.wait(WAIT * 2)
+        return False
+
+    monkeypatch.setattr(lib, "_work_once", lambda: block(media))
+    monkeypatch.setattr("backend.tracking.season_end.step", lambda _: block(season))
+    monkeypatch.setattr("backend.maintenance.prune", lambda *_: pruned.set())
+    lib.start()
+    try:
+        assert media.wait(WAIT)
+        assert season.wait(WAIT)
+        assert pruned.wait(WAIT)
+    finally:
+        release.set()
+        lib.close()
 
 
 @pytest.mark.integration

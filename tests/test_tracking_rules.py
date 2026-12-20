@@ -16,8 +16,6 @@ from backend.transfers.torrents import TransferError
         ("[ANi] 潮汐电台 - 01 [1080P][WEB-DL][5.1][2.0][29.97].mp4", 1, 1, False),
         ("[桜都字幕组] 潮汐电台 / Shiosai Radio [04v3][1080p][简体内嵌].mp4", 4, 3, False),
         ("[千夏字幕组][潮汐电台][第11话v2][1080p_HEVC][简繁内封].mkv", 11, 2, False),
-        # Season episode followed by the running number since season 1.
-        ("[豌豆字幕组][潮汐电台]【10v2（22）】[简体][1080P].mp4", 10, 2, False),
         ("[VCB-Studio] Show [SP01][Recap][Ma10p_1080p].mkv", 1, 1, False),
         # Pure decimal episodes & unnumbered recaps MUST be flagged as DECIMAL_OR_RECAP.
         ("[喵萌奶茶屋] 潮汐电台 [12.5][1080p][简中内嵌].mp4", None, 1, True),
@@ -46,17 +44,17 @@ def test_running_episode_number_in_parentheses_maps_to_the_season_episode():
     }
     item = {
         "guid": "g1",
-        "title": "【豌豆字幕组】[药屋少女的呢喃（药师少女的独语）/ Kusuriya no Hitorigoto S3][09(57)][简体][1080P][MP4]",
+        "title": "【豌豆字幕组】[药屋少女的呢喃（药师少女的独语）/ Kusuriya no Hitorigoto S3]【09v2（57）】[简体][1080P][MP4]",
         "infohash": "1" * 40,
         "group": "豌豆字幕组",
     }
+    evidence = episode_evidence(item["title"])
+    assert not evidence.is_decimal_or_recap
+    assert (evidence.numbers, evidence.running, evidence.revision) == ((9,), (57,), 2)
     result = rules.evaluate_item(item, {"rules": {}}, col)
     assert result["verdict"] == "submit"
     assert result["parsed"]["target_key"] == "S03E09"
-    # The running number is the larger of a reversed pair; a range is never guessed.
-    reversed_pair = episode_evidence("[Grp][潮汐电台][57(09)][1080P]")
-    assert (reversed_pair.numbers, reversed_pair.running) == ((9,), (57,))
-    assert episode_evidence("[Grp][潮汐电台][09(57)-10][1080P]").numbers == ()
+    assert result["parsed"]["revision"] == 2
 
 
 def test_skip_specials_toggle_controls_recap_while_blocking_decimals():

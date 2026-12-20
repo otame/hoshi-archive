@@ -9,10 +9,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.transfers import controls, router, search, service, sources
+from backend.transfers import router, search, service, sources
 from backend.transfers.client import map_path
 from backend.transfers.torrents import TransferError, magnet_payload, torrent_payload
 from tests.http_fixtures import serve_http
+from tests.transfer_fixtures import advance_downloads
 
 
 def bencode(value):
@@ -94,11 +95,14 @@ def test_feed_types_mirror_dedup_and_history():
     h = "a" * 40
     nyaa = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item>
     <title>[Orbit] Test [01-12] BDRip</title><nyaa:infoHash>{h}</nyaa:infoHash><link>https://nyaa.si/download/7.torrent</link>
-    <guid>https://nyaa.si/view/7</guid><nyaa:size>1.5 GiB</nyaa:size><nyaa:seeders>7</nyaa:seeders></item></channel></rss>""".encode()
+    <guid>https://nyaa.si/view/7</guid><nyaa:size>1.5 GiB</nyaa:size><nyaa:seeders>7</nyaa:seeders>
+    <nyaa:comments>2</nyaa:comments></item></channel></rss>""".encode()
     dmhy = f"""<rss><channel><item><title>Test BDRip</title><link>https://share.dmhy.org/topics/view/7.html</link>
     <enclosure url="magnet:?xt=urn:btih:{h}" /></item></channel></rss>""".encode()
     a = sources.parse_feed(nyaa, "nyaa", {})
     b = sources.parse_feed(dmhy, "dmhy", {})
+    # 评论数不能覆盖来源帖地址，同一帖从 RSS 和搜索页命中只保留一次。
+    assert a[0]["origins"][0]["detail_url"] == "https://nyaa.si/view/7"
     merged = sources.merge_items(a + b)
     assert len(merged) == 1 and merged[0]["size_bytes"] == 1610612736
     assert merged[0]["sources"] == ["dmhy", "nyaa"] and merged[0]["coverage"] == "1–12"
@@ -108,28 +112,14 @@ def test_feed_types_mirror_dedup_and_history():
     assert [
         sources.classify(s) for s in ("[RAW] AV1 1080p", "BDISO", "BD Remux", "WEB-DL")
     ] == ["unknown", "disc", "remux", "web"]
-    page = f"""<table class="torrent-list"><tr><td></td><td><a href="/view/8">Historical BD Remux</a></td>
+    page = f"""<table class="torrent-list"><tr><td></td><td><a href="/view/7">{a[0]["title"]}</a></td>
+    <td><a href="magnet:?xt=urn:btih:{h}">magnet</a></td></tr>
+    <tr><td></td><td><a href="/view/8">Historical BD Remux</a></td>
     <td><a href="magnet:?xt=urn:btih:{"b" * 40}">magnet</a></td></tr></table><a rel="next" href="?p=2">Next</a>"""
     items, has_more = sources.parse_history(page.encode(), "nyaa", {})
-    assert has_more and items[0]["type"] == "remux"
-
-
-NYAA_RSS = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0"><channel><item>
-<title>[Moozzi2] Mashle (BD 1920x1080 x265-10Bit Flac)</title>
-<link>https://nyaa.si/download/1831630.torrent</link>
-<guid isPermaLink="true">https://nyaa.si/view/1831630</guid>
-<nyaa:infoHash>{"c" * 40}</nyaa:infoHash><nyaa:size>18.5 GiB</nyaa:size>
-<nyaa:comments>2</nyaa:comments></item></channel></rss>""".encode()
-
-
-def test_nyaa_comment_count_is_not_taken_for_the_post_link():
-    item = sources.parse_feed(NYAA_RSS, "nyaa", {})[0]
-    assert item["origins"][0]["detail_url"] == "https://nyaa.si/view/1831630"
-    # The RSS and the search-page origin of one post merge into one 查看来源帖 entry.
-    page = f"""<table class="torrent-list"><tr><td></td><td><a href="/view/1831630">{item["title"]}</a></td>
-    <td><a href="magnet:?xt=urn:btih:{"c" * 40}">magnet</a></td></tr></table>"""
-    history, _ = sources.parse_history(page.encode(), "nyaa", {})
-    assert len(sources.merge_items([item, *history])[0]["origins"]) == 1
+    assert has_more and items[1]["type"] == "remux"
+    same, other = sources.merge_items(a + items)
+    assert len(same["origins"]) == 1 and other["type"] == "remux"
 
 
 URUSEI = "[异域-11番小队][福星小子 Urusei Yatsura][1-218][BDRIP][X264_AAC][960x720]"
@@ -237,7 +227,7 @@ def test_demo_gui_and_persistent_replay(tmp_path):
     assert first.status_code == 202
     assert client.post(url, json=body).json()["id"] == first.json()["id"]
     assert client.post(url, json={**body, "release_id": "other"}).status_code == 409
-    b = service.poll_assets(tmp_path, config, C)
+    b = advance_downloads(tmp_path, config, C)
     assert len([a for a in b["assets"] if "S01E" in a["relative"]]) == 24
     assert any(a["relative"] == "NCOP01.mkv" for a in b["assets"])
     videos = [
@@ -254,11 +244,11 @@ def test_demo_gui_and_persistent_replay(tmp_path):
     ).json()
     more = next(i for i in page["items"] if i["type"] == "remux")
     client.post(url, json={"release_id": more["id"]})
-    b = service.poll_assets(tmp_path, config, C)
+    b = advance_downloads(tmp_path, config, C)
     assert len(b["transfers"]) == 2 and any(
         "S01E13" in f["relative"] for f in b["assets"]
     )
-    assert not service.poll_assets(tmp_path, config, {**C, "cancelled": True})["assets"]
+    assert not advance_downloads(tmp_path, config, {**C, "cancelled": True})["assets"]
 
 
 @pytest.fixture
@@ -361,7 +351,7 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
             pool.submit(service.submit, tmp_path, config, C, body) for _ in range(2)
         ]
         assert len({f.result()["id"] for f in futures}) == 1
-    first = service.poll_assets(tmp_path, config, C)
+    first = advance_downloads(tmp_path, config, C)
     assert (
         state["adds"] == 1
         and PRIVATE in state["sent"]
@@ -369,14 +359,14 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
     )
     assert not first["assets"] and "test-secret-passkey" not in str(first)
     state["rows"][0]["state"] = "stalledUP"
-    wrong = service.poll_assets(tmp_path, config, C)
+    wrong = advance_downloads(tmp_path, config, C)
     assert not wrong["assets"] and wrong["issues"][0]["code"] == "PATH_UNMAPPED"
     folder = tmp_path / "data"
     folder.mkdir()
     config["path_mappings"] = [{"remote": "/downloads", "local": str(folder)}]
-    assert service.poll_assets(tmp_path, config, C)["issues"][0]["code"] == "WAIT_FILES"
+    assert advance_downloads(tmp_path, config, C)["issues"][0]["code"] == "WAIT_FILES"
     (folder / "episode.mkv").write_bytes(b"test")
-    final = service.poll_assets(tmp_path, config, C)
+    final = advance_downloads(tmp_path, config, C)
     assert final["assets"][0]["path"] == str(folder / "episode.mkv")
     assert state["adds"] == 1 and service.test_connection(config, "qb")["ok"]
     h = torrent_payload(PRIVATE).hashes[0]
@@ -385,7 +375,7 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
 
     # Losing sight of the confirmed task must not trigger an automatic resubmit.
     state["rows"].clear()
-    missing = service.poll_assets(tmp_path, config, C)
+    missing = advance_downloads(tmp_path, config, C)
     assert missing["issues"][0]["code"] == "SUBMISSION_UNCERTAIN"
     assert missing["transfers"][0]["status"] == "uncertain" and state["adds"] == 1
 
@@ -406,13 +396,13 @@ def test_private_external_task_requires_manual_binding(tmp_path, qb_http):
     row = service.submit(
         tmp_path, config, C, {"torrent_base64": base64.b64encode(PRIVATE).decode()}
     )
-    report = service.poll_assets(tmp_path, config, C)
+    report = advance_downloads(tmp_path, config, C)
     assert (
         report["issues"][0]["code"] == "PRIVATE_SCOPE_CONFLICT" and state["adds"] == 0
     )
     service.reconcile(tmp_path, config, C, row["id"], p.hashes[0], False)
     assert (
-        service.poll_assets(tmp_path, config, C)["transfers"][0]["status"] == "metadata"
+        advance_downloads(tmp_path, config, C)["transfers"][0]["status"] == "metadata"
     )
     assert state["adds"] == 0
 
@@ -449,15 +439,3 @@ def test_magnet_rejects_newline_injection():
     with pytest.raises(TransferError) as exc:
         magnet_payload(bad)
     assert exc.value.code == "INVALID_MAGNET"
-
-
-def test_controls_summary_excludes_retired_when_active_exists():
-    result = controls.summary(
-        [
-            {"status": "retired", "completed": 1000, "total": 1000},
-            {"status": "downloading", "completed": 400, "total": 1000},
-        ]
-    )
-    assert result["count"] == 1
-    assert result["completed_bytes"] == 400
-    assert result["fraction"] == pytest.approx(0.4)

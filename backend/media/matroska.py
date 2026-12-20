@@ -2,6 +2,17 @@
 
 from functools import lru_cache
 
+from .core import MediaError, stamp
+
+_SEGMENT, _TRACKS, _TRACK_ENTRY, _CLUSTER = 0x18538067, 0x1654AE6B, 0xAE, 0x1F43B675
+
+
+def _verified(path, signature, result):
+    # lru_cache must not store a result under the identity of an earlier file.
+    if tuple(stamp(path)) != signature:
+        raise MediaError("SOURCE_CHANGED", "读取 MKV 期间源文件已变化")
+    return result
+
 
 def _vint(stream, element_id=False):
     first = stream.read(1)
@@ -27,12 +38,16 @@ def external_segments(path, signature):
 
     def scan(stream, end, depth=0):
         nonlocal remaining
-        if depth > 12:
-            return
-        while stream.tell() < end and remaining > 0:
+        while stream.tell() < end:
+            if depth > 12 or not remaining:
+                raise MediaError("PROBE_FAILED", "MKV 元数据超过核验上限")
             remaining -= 1
             element = _vint(stream, True)
             length = _vint(stream)
+            if element == _CLUSTER and length is None:
+                # An unknown-sized cluster ends at its next sibling. Walk its
+                # children by length, so trailing Chapters remain visible.
+                continue
             limit = end if length is None else stream.tell() + length
             if limit > end:
                 raise ValueError
@@ -40,23 +55,25 @@ def external_segments(path, signature):
                 uid = stream.read(16)
                 if len(uid) == 16:
                     dependencies.append(uid.hex())
-            elif element in (0x18538067, 0x1549A966, 0x1043A770, 0x45B9, 0xB6):
+            elif element in (_SEGMENT, 0x1549A966, 0x1043A770, 0x45B9, 0xB6):
                 scan(stream, limit, depth + 1)
             stream.seek(limit)
 
     try:
-        with open(path, "rb") as stream:
-            if stream.read(4) != bytes.fromhex("1a45dfa3"):
-                return ()
-            stream.seek(0)
-            scan(stream, signature[2])
-    except (ValueError, OSError):
+        # Cluster headers need at most 12 bytes. The default filesystem-sized
+        # buffer reads many KiB of video on every seek to the next cluster.
+        with open(path, "rb", buffering=128) as stream:
+            if stream.read(4) == bytes.fromhex("1a45dfa3"):
+                stream.seek(0)
+                scan(stream, signature[2])
+    except MediaError:
+        raise
+    except ValueError:
         # ffprobe performs the primary container validity check.
         pass
-    return tuple(dict.fromkeys(dependencies))
+    return _verified(path, signature, tuple(dict.fromkeys(dependencies)))
 
 
-_SEGMENT, _TRACKS, _TRACK_ENTRY, _CLUSTER = 0x18538067, 0x1654AE6B, 0xAE, 0x1F43B675
 _TRACK_TYPE, _LANGUAGE, _LANGUAGE_BCP47 = 0x83, 0x22B59C, 0x22B59D
 _SUBTITLE_TRACK = 0x11
 
@@ -123,10 +140,9 @@ def subtitle_languages(path, signature):
 
     try:
         with open(path, "rb") as stream:
-            if stream.read(4) != bytes.fromhex("1a45dfa3"):
-                return ()
-            stream.seek(0)
-            scan(stream, signature[2])
-    except (ValueError, OSError):
-        return ()
-    return tuple(tracks)
+            if stream.read(4) == bytes.fromhex("1a45dfa3"):
+                stream.seek(0)
+                scan(stream, signature[2])
+    except ValueError:
+        tracks.clear()
+    return _verified(path, signature, tuple(tracks))

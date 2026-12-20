@@ -1,15 +1,19 @@
-"""片单没有变化时，后台处理一次比一次隔得久（最长半小时），也不再把报告整份重写一遍。
+"""下载通知、本地文件重试、归档巡检和媒体写入的独立调度。"""
 
-下载都完成了、却还缺集的收藏片单（整季包只下了后半季），以前每 5 秒处理一遍：问下载器、
-看一遍所有文件、把整份报告写回数据库，什么都不会变，却一直不停。
-"""
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from media_fixtures import ASS, _file, _run, _targets, media_library  # noqa: F401
+from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.clock import ManualClock
-from backend.library import QUIET_DOWNLOAD, QUIET_REFRESH, SETTLED_REFRESH
+from backend.library import SETTLED_REFRESH, UNTIL_WOKEN
+from backend.media import MediaError
 
 pytestmark = pytest.mark.integration
 
@@ -19,25 +23,6 @@ WORK = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
 
 def _row(library, cid):
     return library.store.one("SELECT next_run, updated, report FROM collections WHERE id=?", (cid,))
-
-
-def test_quiet_passes_wait_longer_each_time_up_to_half_an_hour(tmp_path):
-    clock = ManualClock(1_791_000_000.0)
-    app = create_app(data_dir=tmp_path, mode="demo", start_worker=False, clock=clock)
-    library = app.state.library
-    # 5 秒一轮的片单：没有变化就翻倍，到半小时为止。
-    waits = [library._pace("a", 5, True, False) for _ in range(11)]
-    assert waits == [5, 10, 20, 40, 80, 160, 320, 640, 1280, 1800, 1800]
-    assert QUIET_REFRESH == 1800
-    # 有了变化就回到原来的间隔，之后重新翻倍。
-    assert library._pace("a", 5, False, False) == 5
-    assert library._pace("a", 5, True, False) == 5
-    assert library._pace("a", 5, True, False) == 10
-    # 正在下载的，进度靠这几轮带回来：最多隔一分钟。
-    waits = [library._pace("b", 5, True, True) for _ in range(6)]
-    assert waits == [5, 10, 20, 40, QUIET_DOWNLOAD, QUIET_DOWNLOAD]
-    # 本来就隔得更久的（已完成、没有下载的片单）不会被缩短。
-    assert library._pace("c", SETTLED_REFRESH, True, False) == SETTLED_REFRESH
 
 
 def test_a_collection_with_nothing_on_its_way_is_left_alone_until_something_changes(tmp_path):
@@ -64,13 +49,428 @@ def test_a_collection_with_nothing_on_its_way_is_left_alone_until_something_chan
     later = _row(library, cid)
     assert (later["report"], later["updated"]) == (first["report"], first["updated"])
 
-    # 用户一动（这里是暂停再继续），下一次马上处理，间隔也从头算起。
-    assert client.post(f"/api/collections/{cid}/pause").status_code == 200
+    # 空片单也能暂停、继续和删除。继续后立即处理，退避从头开始。
+    url = f"/api/collections/{cid}"
+    paused = client.post(url + "/pause")
+    assert paused.status_code == 200 and paused.json()["state"] == "paused"
     while library._work_once():
         pass
-    assert client.post(f"/api/collections/{cid}/resume").status_code == 200
+    resumed = client.post(url + "/resume")
+    assert resumed.status_code == 200 and resumed.json()["state"] == "active"
     assert _row(library, cid)["next_run"] == 0
     assert library._work_once()
     assert _row(library, cid)["next_run"] - clock.now() == 300
     assert [next_pass() for _ in range(3)] == [600, 1200, 1800]
     assert not library._work_once()  # 还没到时间。
+    assert client.delete(url).json()["state"] == "deleted"
+    assert not client.get("/api/collections").json()["items"]
+
+
+def test_progress_waits_for_a_notification_but_late_files_retry_locally(setup):  # noqa: F811
+    lib, root, qb, add, _ = setup
+    clock = lib.clock
+    cid, _ = add(preview=True)
+    qb.jobs[0].update(state="downloading", progress=0.2, amount_left=80)
+    assert lib._work_once()
+    assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
+    assert lib.store.one("SELECT inspect_at FROM collections WHERE id=?", (cid,))["inspect_at"] is None
+    clock.advance(3600)
+    qb.jobs[0].update(progress=0.21, amount_left=79)
+    assert not lib._work_once()
+
+    video = root / "Show S01E01.mkv"
+    pending = video.rename(root / "copying")
+    qb.jobs[0].update(state="stoppedUP", progress=1, amount_left=0)
+    assert lib._work_once()
+    assert lib.collection(cid)["report"]["transfers"][0]["status"] == "waiting_files"
+
+    # 远端完成但尚未落盘，实际重试间隔逐步延长，最多一分钟。
+    def retry():
+        delay = _row(lib, cid)["next_run"] - clock.now()
+        clock.advance(delay)
+        assert lib._work_once()
+        return delay
+
+    assert [retry() for _ in range(6)] == [5, 5, 10, 20, 40, 60]
+    pending.rename(video)
+    assert retry() == 60
+    assert lib.collection(cid)["progress"]["downloaded"] == 1
+
+
+@pytest.mark.parametrize("retention", ["legacy", "keep_seeding"])
+def test_inspection_watches_source_folders_of_retained_downloads(setup, retention):  # noqa: F811
+    from backend.transfers.store import db
+
+    lib, root, qb, add, refresh = setup
+    cid, tid = add()
+    if retention == "legacy":
+        with lib.store.tx() as run:
+            run("INSERT INTO retained_downloads VALUES(?)", (cid,))
+    else:
+        with db(lib.folder, "live") as conn:
+            conn.execute("UPDATE transfers SET retention_mode=? WHERE id=?", (retention, tid))
+    assert refresh(cid)["complete"] and not qb.commands
+    assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
+    (root / "Show S01E01.cht.ass").write_text(ASS, encoding="utf8")
+    lib.clock.advance(SETTLED_REFRESH)
+    lib.inspection._step()
+    assert _row(lib, cid)["next_run"] == lib.now()
+
+
+@pytest.fixture
+def archived(lib):
+    c = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", _targets("S01E01"), {})
+    video = _file(lib, "Show S01E01.mkv", b"video", "tr", "web", "Show")
+    sub = _file(lib, "Show S01E01.chs.ass", ASS, "tr", "web", "Show")
+    _run(lib, c, [video, sub])
+    assert lib._work_once()
+    report = lib.collection(c["id"])["report"]
+    assert report["complete"]
+    yield c["id"], Path(report["rows"][0]["destination"])
+    lib.close()
+
+
+def test_inspection_checks_for_new_subtitles_without_replanning(lib, archived, monkeypatch):
+    cid, video = archived
+    first = _row(lib, cid)
+    assert first["next_run"] == UNTIL_WOKEN
+    inspection = lib.store.one("SELECT inspect_at FROM collections WHERE id=?", (cid,))
+    assert inspection["inspect_at"] == lib.now() + 6 * 3600
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.media.build_plan", lambda *a: pytest.fail("巡检不能解包或规划"))
+        lib.clock.advance(SETTLED_REFRESH)
+        lib.inspection._step()
+        assert _row(lib, cid) == first
+        subs = video.parent / "Subs"
+        subs.mkdir()
+        (subs / f"{video.stem}.cht.ass").write_text(ASS, encoding="utf8")
+        lib.clock.advance(SETTLED_REFRESH)
+        lib.inspection._step()
+        assert _row(lib, cid) == {**first, "next_run": lib.now()}
+    assert lib._work_once()
+    candidates = lib.collection(cid)["report"]["rows"][0]["candidates"]
+    assert any(c["label"].endswith(".cht.ass") for c in candidates)
+
+
+@pytest.mark.parametrize("change", ["volume", "replacement", "foreign"])
+def test_archive_changes_wake_media_without_editing_the_report(lib, archived, change):
+    from backend.media.library_roots import MARKER
+
+    cid, video = archived
+    first = _row(lib, cid)
+    if change == "volume":
+        (Path(lib.collection(cid)["library_root"]) / MARKER).write_text("other", encoding="ascii")
+    elif change == "replacement":
+        original = video.stat()
+        replacement = video.with_suffix(".tmp")
+        replacement.write_bytes(b"other")
+        os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+        replacement.replace(video)
+    else:
+        video.with_name("Show S01E01 WEB.mkv").write_bytes(b"foreign")
+    lib.clock.advance(SETTLED_REFRESH)
+    lib.inspection._step()
+    assert _row(lib, cid) == {**first, "next_run": lib.now()}
+    if change == "volume":
+        assert lib._work_once()
+        assert lib.collection(cid)["report"]["issues"][0]["code"] == "LIBRARY_UNMOUNTED"
+
+
+def test_deep_inspection_waits_behind_an_explicit_media_request(lib, archived):
+    cid, _ = archived
+    lib.clock.advance(7 * 86400)
+    lib.inspection._step()
+    assert _row(lib, cid)["next_run"] == lib.now()
+    other = lib.create({**WORK, "title": "Other", "year": 2026}, "aired", [], {})["id"]
+    assert lib._work_once()
+    assert lib.collection(other)["report"]
+    assert _row(lib, cid)["next_run"] == lib.now()
+    assert lib._work_once()
+    assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
+
+
+def test_late_inspection_cannot_postpone_a_new_media_request(lib, archived, monkeypatch):
+    cid, _ = archived
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_mount(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        raise OSError("mount unavailable")
+
+    lib.clock.advance(SETTLED_REFRESH)
+    monkeypatch.setattr("backend.library.inspection.ensure_root", slow_mount)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(lib.inspection._step)
+        try:
+            assert entered.wait(10)
+            lib.wake(cid)
+            current = _row(lib, cid)
+            assert current["next_run"] == 0
+        finally:
+            release.set()
+        pending.result(timeout=10)
+    assert _row(lib, cid) == current
+
+
+@pytest.mark.parametrize("error", [MediaError("LIBRARY_UNMOUNTED", "未挂载"), OSError()])
+def test_late_error_cannot_supersede_a_new_request(tmp_path, monkeypatch, error):
+    lib = create_app(tmp_path, "demo", start_worker=False).state.library
+    cid = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", [], {})["id"]
+    original = _row(lib, cid)
+
+    def interrupted(*args):
+        lib.wake(cid)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "_settle_library", interrupted)
+        assert lib._work_once()
+    assert _row(lib, cid) == original
+    assert lib.collection(cid)["failure"] is None
+    assert lib._work_once()
+
+
+def test_expired_media_lease_cannot_commit_a_report(tmp_path, monkeypatch):
+    clock = ManualClock()
+    lib = create_app(tmp_path, "demo", start_worker=False, clock=clock).state.library
+    cid = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", [], {})["id"]
+    compute = lib.compute
+
+    def slow(c):
+        result = compute(c)
+        clock.advance(121)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "compute", slow)
+        assert lib._work_once()
+    assert not lib.collection(cid)["report"]
+    assert lib._work_once()
+    assert lib.collection(cid)["report"]
+
+
+def _watch_passes(monkeypatch, *workers):
+    """在真实后台轮次提交后唤醒断言，避免按固定时间猜测进度。"""
+    changed = threading.Condition()
+
+    def watch(step):
+        def run():
+            delay = step()
+            with changed:
+                changed.notify_all()
+            return delay
+
+        return run
+
+    for worker in workers:
+        monkeypatch.setattr(worker, "_step", watch(worker._step))
+
+    def wait_for(predicate):
+        with changed:
+            return changed.wait_for(predicate, timeout=15)
+
+    return wait_for
+
+
+def _due_archives(lib):
+    from backend.storage import dump
+
+    # 旧片已在库中，所有巡检同时到达完整复核时间。
+    for number in range(56):
+        work = {**WORK, "source_id": str(100 + number), "title": f"Old {number}", "year": 2020}
+        c = lib.create(work, "aired", _targets("S01E01"), {}, lifecycle="archived")
+        path = Path(c["library_root"]) / work["title"] / "S01E01.mkv"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"old")
+        row = {"key": "S01E01", "destination": str(path), "published": True}
+        with lib.store.tx() as run:
+            run("UPDATE collections SET report=? WHERE id=?",
+                (dump({"complete": True, "rows": [row]}), c["id"]))
+    with lib.store.tx() as run:
+        updated = run(
+            """UPDATE collections SET next_run=?,inspect_at=?,inspect_snapshot=?
+               WHERE lifecycle='archived'""",
+            (UNTIL_WOKEN, lib.now(), dump({"deep": lib.now()})),
+        )
+        assert updated.rowcount == 56
+
+
+def _web_batch(lib):
+    from test_web_archive import pick
+
+    from backend.transfers import sources, store, web
+
+    keys = [*KEYS, "S01E13"]
+    c = lib.create({**WORK, "title": "Series", "year": 2026}, "aired", _targets(*keys),
+                   {"season_pack": True})
+    items = [
+        sources.make_item("mikan", f"[Group] Series [{n}]", f"/Home/Episode/{n}",
+                          f"magnet:?xt=urn:btih:{n:040x}")
+        for n in range(50, 63)
+    ]
+    with store.db(lib.folder, "live") as conn:
+        conn.execute("INSERT INTO results VALUES('web','mikan',?,'ok','',0,0,0)", (store.dumps(items),))
+    picks = [{**pick(item), "target_key": k} for item, k in zip(items, keys, strict=True)]
+    accepted = web.download(lib, "web", c, {"episode_offset": -49, "picks": picks})
+    assert [t["target_keys"] for t in accepted["transfers"]] == [[key] for key in keys]
+    return c["id"]
+
+
+def test_web_batch_runs_during_archive_backlog_and_publication(setup, monkeypatch):  # noqa: F811
+    from unittest.mock import Mock
+
+    from test_bd_cleanup import HASH
+    from test_download_controls import DownloadClient
+
+    from backend import media
+    from backend.listing import current_transfers
+    from backend.media import publish
+    from backend.transfers import controls, service, store
+
+    lib, root, original, add, _ = setup
+    publishing, _ = add()
+    lib.downloads.step()
+    while lib.download_events._step() == 0:
+        pass
+    _due_archives(lib)
+    copying, release_copy = threading.Event(), threading.Event()
+    reading, release_manifest = threading.Event(), threading.Event()
+    copy = publish.copy_to_staging
+
+    def slow_copy(src, tmp):
+        if src == root / "Show S01E01.mkv":
+            copying.set()
+            assert release_copy.wait(60)
+        copy(src, tmp)
+
+    class Episodes(DownloadClient):
+        def torrents(self):
+            return [dict(r) for r in self.rows]
+
+        def add(self, payload, tag):
+            assert payload.stop_at_metadata
+            submitted.append(payload.hashes[0])
+            self.rows.append(dict(hash=payload.hashes[0], tags=tag, state="stoppedDL",
+                                  progress=0, size=100, amount_left=100, private=False))
+
+        def files(self, ident):
+            if ident == HASH:
+                return original.files(ident)
+            number = int(ident, 16)
+            if number == 50:
+                reading.set()
+                assert release_manifest.wait(45)
+            return [{"name": f"Series [{number}].mkv", "size": 100, "progress": 0}]
+
+        def control(self, cmd, ident):
+            super().control(cmd, ident)
+            if cmd == "start":
+                next(r for r in self.rows if r["hash"] == ident).update(progress=0.2, amount_left=80)
+
+    submitted = []
+    qb = Episodes()
+    qb.rows = original.torrents()
+    for mod in (service, controls):
+        monkeypatch.setattr(mod, "QBittorrent", lambda cfg: qb)
+    monkeypatch.setattr(publish, "_link", lambda *a: False)
+    monkeypatch.setattr(publish, "copy_to_staging", slow_copy)
+    plan = Mock(wraps=media.build_plan)
+    monkeypatch.setattr(media, "build_plan", plan)
+    wait_for = _watch_passes(monkeypatch, lib, lib.inspection, lib.downloads.sync, lib.download_events)
+    hashes = [f"{n:040x}" for n in range(50, 63)]
+
+    def commands(action):
+        return sorted(h for cmd, h in qb.calls if cmd == action)
+
+    def progress():
+        return {t["target_keys"][0]: (t["status"], t["progress"])
+                for t in current_transfers(lib, lib.config(), lib.collection(cid))}
+
+    def media_state():
+        return lib.store.one("SELECT media_revision,download_seq FROM collections WHERE id=?", (cid,))
+
+    lib.start()
+    try:
+        assert copying.wait(15), lib.collection(publishing)
+        assert wait_for(lambda: lib.store.one(
+            "SELECT 1 FROM collections WHERE lifecycle='archived' AND next_run=?", (lib.now(),)
+        ))
+        cid = _web_batch(lib)
+        assert reading.wait(15)
+        expected = {f"S01E{n:02d}": ("downloading", 0.2) for n in range(2, 14)}
+        expected["S01E01"] = ("paused_remote", 0)
+        assert wait_for(lambda: progress() == expected and not store.pending_events(lib.folder, "live"))
+        assert sorted(submitted) == hashes
+        assert commands("start") == hashes[1:]
+
+        # 第一集清单仍未返回，第二轮批量进度也必须已持久化。
+        previous = media_state()
+        plans = plan.call_count
+        assert plans > 0
+        for row in qb.rows:
+            if row["hash"] in hashes[1:]:
+                row.update(progress=0.21, amount_left=79)
+        lib.downloads.sync.wake_event.set()
+        assert wait_for(lambda: controls.summaries(lib.folder, "live", cid)[cid]["completed_bytes"] == 12 * 21)
+        assert not store.pending_events(lib.folder, "live")
+        assert media_state() == previous and plan.call_count == plans
+        release_manifest.set()
+        assert wait_for(lambda: progress()["S01E01"] == ("downloading", 0.2))
+        assert commands("start") == hashes
+        assert lib.control_download(cid, "pause")["state"] == "paused"
+        assert commands("stop") == hashes
+        assert lib.control_download(cid, "delete")["state"] == "deleted"
+        assert commands("delete") == hashes
+        assert not service.list_transfers(lib.folder, lib.config(), cid)
+        assert lib.collection(publishing)["progress"]["published"] == 0
+    finally:
+        release_manifest.set()
+        release_copy.set()
+    assert wait_for(lambda: lib.collection(publishing)["progress"]["published"] == 1)
+
+
+def test_list_timeout_allows_verified_media_but_defers_deletion(setup, monkeypatch):  # noqa: F811
+    from backend.media import retirement
+    from backend.transfers import service
+    from backend.transfers.torrents import TransferError
+
+    lib, root, qb, add, _ = setup
+    cid, tid = add()
+    other = lib.create({**WORK, "title": "Other", "year": 2026}, "aired", _targets("S01E01"), {})
+    other_task = service.submit(
+        lib.folder, lib.config(), other, {"magnet": "magnet:?xt=urn:btih:" + "b" * 40}
+    )
+    qb.jobs.append({"hash": "b" * 40, "tags": "animebd-" + other_task["id"], "state": "metaDL"})
+    lib.downloads.step()
+    while lib.download_events._step() == 0:
+        pass
+    entered, release = threading.Event(), threading.Event()
+    wait_for = _watch_passes(monkeypatch, lib, lib.downloads.sync, lib.cleanup)
+
+    def unavailable():
+        if threading.current_thread() is lib.downloads.sync.thread:
+            entered.set()
+            assert release.wait(40)
+        raise TransferError("TIMEOUT", "列表超时", 503)
+
+    def deferred():
+        schedule = retirement._stored(lib.folder, "source-schedule", tid) or {}
+        return schedule.get("result", {}).get("message") == "列表超时"
+
+    monkeypatch.setattr(qb, "torrents", unavailable)
+    lib.downloads.sync.start()
+    try:
+        assert entered.wait(10)
+        lib.start()
+        assert wait_for(lambda: lib.collection(cid)["progress"]["published"] == 1)
+        report = lib.collection(cid)["report"]
+        assert report["complete"] and Path(report["rows"][0]["destination"]).is_file()
+        assert wait_for(deferred)
+    finally:
+        release.set()
+    assert wait_for(lambda: service.list_transfers(
+        lib.folder, lib.config(), other["id"]
+    )[0]["sync_error"] == "TIMEOUT")
+    assert not qb.commands and (root / "Show S01E01.mkv").is_file()
+    assert service.list_transfers(lib.folder, lib.config(), cid)[0]["status"] == "ready"

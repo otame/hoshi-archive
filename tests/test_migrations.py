@@ -143,7 +143,7 @@ def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
         assert row["submitted"] == 0
@@ -330,8 +330,28 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0010"
+        assert ver == "0011"
     engine2.dispose()
+
+
+def test_upgrade_keeps_pending_control_retries_separate_from_media(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'library.sqlite3'}")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations"))
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0010")
+        conn.exec_driver_sql(
+            """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                      created,updated,state,next_run)
+               VALUES(?,?,'{}','aired','[]','{}','/tv','2026','2026',?,?)""",
+            [("a", "1", "active", 15), ("b", "2", "deleting", 20)],
+        )
+        command.upgrade(cfg, "head")
+        assert conn.exec_driver_sql(
+            "SELECT id,control_due,media_revision,download_seq FROM collections ORDER BY id"
+        ).all() == [("a", 0, 0, 0), ("b", 20, 0, 0)]
+    engine.dispose()
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
@@ -372,7 +392,7 @@ def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
             """
         )
     with transfer_db(mig_root, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
         trow = conn.execute("SELECT revision, release_group FROM transfers WHERE id='t_old'").fetchone()
         assert trow["revision"] == 1
         assert trow["release_group"] == ""

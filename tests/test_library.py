@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 import wave
@@ -21,7 +22,7 @@ def test_simultaneous_first_connections_initialize_all_databases(tmp_path):
     stores = [
         (db_at, "years", 5),
         (media_database, "episode_mux", 5),
-        (transfer_database, "searches", 10),
+        (transfer_database, "searches", 11),
     ]
     for index in range(3):
         root = tmp_path / str(index)
@@ -71,6 +72,35 @@ def wait_for(client, cid, predicate):
     raise AssertionError(state)
 
 
+def test_progress_and_review_do_not_wait_for_the_next_media_report(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        lib = client.app.state.library
+        cid = create(client)["id"]
+        acquire(client, cid)
+        url = f"/api/collections/{cid}"
+        tid = client.get(url + "/transfers").json()["items"][0]["id"]
+        old = {"transfers": [{"id": tid, "status": "submitting", "verified_keys": ["S01E01"]}]}
+        with lib.store.tx() as run:
+            run("UPDATE collections SET report=? WHERE id=?", (json.dumps(old), cid))
+        with transfer_database(lib.folder) as conn:
+            conn.execute("UPDATE transfers SET status='downloading',progress=0.5 WHERE id=?", (tid,))
+        task, = client.get(url).json()["report"]["transfers"]
+        assert (task["status"], task["progress"], task["verified_keys"]) == ("downloading", 0.5, ["S01E01"])
+        issue = {"code": "CHECK_SEASON_PACK", "message": "请核对"}
+        with transfer_database(lib.folder) as conn:
+            conn.execute(
+                "INSERT INTO transfer_reviews(collection,transfer_id,fingerprint,issue,specials) VALUES(?,?,?,?,0)",
+                (cid, tid, "fake", json.dumps(issue)),
+            )
+        assert client.get(url).json()["report"]["transfers"][0]["status"] == "pack_review"
+        assert client.get(url + "/transfers").json()["items"][0]["status"] == "pack_review"
+        assert client.get("/api/collections").json()["items"][0]["download_progress"]["statuses"] == ["pack_review"]
+        with transfer_database(lib.folder) as conn:
+            conn.execute("DELETE FROM links WHERE collection=?", (cid,))
+        assert client.get(url).json()["report"]["transfers"] == []
+        assert lib.collection(cid)["report"] == old
+
+
 def test_order_diff_and_frozen_snapshots(tmp_path):
     with TestClient(create_app(tmp_path, start_worker=False)) as c:
         col = create(c, "810001", "tvdb", keys=["S01E03"])
@@ -102,14 +132,14 @@ def test_overlap_is_scoped_to_work_order_and_library(tmp_path):
 
 def test_playable_episode_is_published_while_online_lookup_waits(tmp_path, monkeypatch):
     entered, resume = threading.Event(), threading.Event()
-    original = media.search_online
+    original = media.network.search_episode
 
-    def wait_for_provider(*args):
+    def wait_for_provider(*args, **kwargs):
         entered.set()
-        assert resume.wait(10)
-        return original(*args)
+        assert resume.wait(40)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(media, "search_online", wait_for_provider)
+    monkeypatch.setattr(media.network, "search_episode", wait_for_provider)
     with TestClient(create_app(tmp_path)) as client:
         c = create(client, keys=["S01E01", "S01E11"])
         acquire(client, c["id"])
@@ -119,9 +149,14 @@ def test_playable_episode_is_published_while_online_lookup_waits(tmp_path, monke
             assert interim["progress"]["published"] == 2
             assert interim["report"]["subtitles_pending"] == ["S01E11"]
             assert all(Path(r["destination"]).is_file() for r in interim["report"]["rows"])
+            other = create(client, keys=["S02E01"])
+            acquire(client, other["id"])
+            ready = wait_for(client, other["id"], lambda c: c["progress"]["published"] == 1)
+            assert Path(ready["report"]["rows"][0]["destination"]).is_file()
         finally:
             resume.set()
-        wait_for(client, c["id"], lambda c: c["report"].get("complete"))
+        final = wait_for(client, c["id"], lambda c: c["progress"]["subtitled"] == 2)
+        assert final["report"]["complete"] and not final["report"]["subtitles_pending"]
 
 
 @pytest.mark.slow

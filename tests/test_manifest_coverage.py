@@ -11,6 +11,7 @@ from backend.transfers import service
 from backend.transfers.client import QBittorrent
 from backend.transfers.store import db, dumps, load
 from backend.transfers.torrents import torrent_payload
+from tests.transfer_fixtures import advance_downloads
 
 REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
 KEYS = [f"S01E{n:02d}" for n in range(1, 13)]
@@ -229,11 +230,11 @@ def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
             {"id": "other", "policy": {}, "targets": scope["targets"][:1]},
             payload,
         )
-    assert not service.poll_assets(tmp_path, config, scope)["assets"]
+    assert not advance_downloads(tmp_path, config, scope)["assets"]
     assert q.holds == {"exclusive": [True], "external": [], "shared": [False]}[owner]
     q.rows[0]["state"] = "downloading"
     q.paths = [("Show S01E01.mkv", 1), ("NCOP.mkv", 1), ("Show S01E02-E03.mkv", 0)]
-    invalid = service.poll_assets(tmp_path, config, scope)
+    invalid = advance_downloads(tmp_path, config, scope)
     assert (
         invalid["assets"] == []
         and invalid["transfers"][0]["status"] == "pack_incomplete"
@@ -241,11 +242,11 @@ def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
     assert q.calls == (["stop"] if owner == "exclusive" else [])
     q.rows[0]["state"] = "stoppedDL"
     q.paths = [("Show S01E01-E03.mkv", 1)]
-    service.poll_assets(tmp_path, config, scope)
+    advance_downloads(tmp_path, config, scope)
     assert q.calls == (["stop", "start"] if owner == "exclusive" else [])
     # After passing the metadata hold, a manual pause stays paused.
     q.rows[0]["state"] = "stoppedDL"
-    service.poll_assets(tmp_path, config, scope)
+    advance_downloads(tmp_path, config, scope)
     assert q.calls == (["stop", "start"] if owner == "exclusive" else [])
 
 
@@ -267,23 +268,34 @@ def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_over
         scope,
         {"magnet": "magnet:?xt=urn:btih:" + "e" * 40 + "&dn=Show+Complete"},
     )
-    service.poll_assets(tmp_path, config, scope)
+    advance_downloads(tmp_path, config, scope)
     q.rows[0]["state"] = "stoppedDL"
-    q.paths = [("Feature A.mkv", 1), ("Feature B.mkv", 1)]
-    assert (
-        service.poll_assets(tmp_path, config, scope)["transfers"][0]["status"]
-        == "pack_review"
+    names = [f"Feature {n:03d}.mkv" for n in range(250)]
+    q.paths = [(name, 1) for name in names]
+    pending = advance_downloads(tmp_path, config, scope)
+    assert pending["transfers"][0]["status"] == "pack_review"
+    issue, = pending["issues"]
+    assert (issue["code"], issue["message"]) == (
+        "CHECK_SEASON_PACK",
+        "文件清单的集号或分季方式需要核对，请查看来源并确认覆盖整季",
     )
+    assert issue["assets"] == [{"relative": n} for n in names[:200]]
     assert q.calls == []
+    # 核对期间 qB 意外开始下载，必须先停下，等人工确认后才能启动。
+    q.rows[0]["state"] = "downloading"
+    assert advance_downloads(tmp_path, config, scope)["issues"] == [issue]
+    assert q.calls == ["stop"]
+    with db(tmp_path, "live") as conn:
+        assert conn.execute("SELECT transfer_id FROM season_metadata_holds").fetchone()[0] == t["id"]
     service.confirm_manifest(tmp_path, config, scope, t["id"])
-    service.poll_assets(tmp_path, config, scope)
-    assert q.calls == ["start"]
+    advance_downloads(tmp_path, config, scope)
+    assert q.calls == ["stop", "start"]
     q.paths = [("E01.mkv", 1), ("Ending.mkv", 1)]
     assert (
-        service.poll_assets(tmp_path, config, scope)["transfers"][0]["status"]
+        advance_downloads(tmp_path, config, scope)["transfers"][0]["status"]
         == "pack_incomplete"
     )
-    assert q.calls == ["start", "stop"]
+    assert q.calls == ["stop", "start", "stop"]
 
 
 @pytest.mark.integration
@@ -340,7 +352,7 @@ def test_raw_torrent_first_add_and_review(tmp_path, monkeypatch, case):
     if case == "legacy_confirmed":
         body["confirm_season_pack"] = True
     receipt = service.submit(tmp_path, config, selection, body)
-    report = service.poll_assets(tmp_path, config, selection)
+    report = advance_downloads(tmp_path, config, selection)
     if case == "external":
         assert sent == []
     else:
@@ -355,12 +367,12 @@ def test_raw_torrent_first_add_and_review(tmp_path, monkeypatch, case):
         ]
         assert service.submit(tmp_path, config, selection, body)["id"] == receipt["id"]
         assert (
-            service.poll_assets(tmp_path, config, selection)["transfers"][0]["status"]
+            advance_downloads(tmp_path, config, selection)["transfers"][0]["status"]
             == "pack_review"
         )
         service.confirm_manifest(tmp_path, config, selection, receipt["id"])
-        service.poll_assets(tmp_path, config, selection)
-        service.poll_assets(tmp_path, config, selection)
+        advance_downloads(tmp_path, config, selection)
+        advance_downloads(tmp_path, config, selection)
         assert q.calls == (["start"] if case == "unknown" else [])
         assert q.rows[0]["state"] == (
             "downloading" if case == "unknown" else "stoppedDL"

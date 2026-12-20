@@ -266,70 +266,6 @@ def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_pa
         assert client.put("/api/settings", json={"bd_tracking_enabled": True}).status_code == 422
 
 
-def test_transfer_submit_rejects_upgrade_role(tmp_path):
-    lib = Library(tmp_path, "demo")
-    c = lib.create(_work("900001"), "aired", _targets(1, 1), {"preview": True})
-    magnet = f"magnet:?xt=urn:btih:{'a' * 40}&dn=Show+Complete"
-    with pytest.raises(TransferError) as exc:
-        transfer_service.submit(tmp_path, lib.config(), c, {"magnet": magnet, "role": "upgrade"})
-    assert exc.value.status == 422
-
-
-def test_tracking_dashboard_summary_and_completion_log_clean(tmp_path):
-    from backend.tracking import service as tracking_service
-
-    clock = ManualClock(1_798_000_000.0)
-    app = create_app(tmp_path, "demo", start_worker=False, clock=clock)
-    client = TestClient(app)
-    lib: Library = app.state.library
-
-    res = client.post(
-        "/api/subscriptions",
-        json={
-            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
-            "order": "aired",
-            "keys": ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"],
-            "subject_id": "3103",
-            "feeds": [
-                {
-                    "type": "mikan",
-                    "bangumi_id": "9004",
-                    "subgroup_id": "382",
-                    "subgroup_name": "喵萌奶茶屋",
-                    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
-                }
-            ],
-        },
-    )
-    assert res.status_code == 200, res.text
-    cid = res.json()["collection"]["id"]
-    with operations_db(lib.folder) as db:
-        for n in range(1, 7):
-            key = f"S01E{n:02d}"
-            ledger.record_installed_version(
-                db,
-                cid,
-                key,
-                source=f"/dl/{key}.mp4",
-                dest=f"/tv/{key}.mp4",
-                tier="web",
-                now=clock.now() - 8 * 86400,
-            )
-    sub = tracking_service.get_subscription(lib, cid, include_items=False)
-    comp = tracking_service.evaluate_completion(lib, sub, lib.collection(cid))
-    assert comp["completed"] is True
-    assert "蓝光" not in comp["reason"]
-
-    dash = client.get("/api/tracking/dashboard").json()
-    assert "bd_radar" not in dash
-    summary = dash["tracking_summary"]
-    assert summary["aired_count"] == 1
-    assert summary["aired_items"][0]["collection_id"] == cid
-    assert summary["aired_items"][0]["lifecycle"] == "aired"
-    badges = client.get("/api/tracking/badges").json()
-    assert badges == {"tracking_decisions": 0, "collections_issues": 0}
-
-
 # ---------------------------------------------------------------------------
 # Task 2: Source tier classification (app ledger + Plex) and discovery filters
 # ---------------------------------------------------------------------------
@@ -691,67 +627,6 @@ def test_discovery_and_airing_source_tier_filter_without_plex_and_cursor_signatu
     assert stale_after_local_change.status_code == 409
 
 
-def test_app_ledger_source_tier_overrides_plex_unknown(tmp_path):
-    """When Plex only has standard renamed files (no BD/WEB tags), the app ledger's BD tier wins."""
-    with (
-        plex_server() as (base, state),
-        TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,
-    ):
-        # Plex reports standard renamed file with no BD/WEB tag -> plex_source_tier='unknown'
-        state["episodes"] = [
-            {
-                "ratingKey": "17",
-                "grandparentRatingKey": "1",
-                "parentIndex": 1,
-                "index": 7,
-                "Media": [{"Part": [{"exists": 1, "file": "/tv/Hoshi Archive (2023)/Season 01/Hoshi Archive - S01E07.mkv"}]}],
-            }
-        ]
-        client.put(
-            "/api/settings", json={"plex_url": base, "plex_token": state["auth"]}
-        ).raise_for_status()
-        assert settled(client)["state"] == "ready"
-
-        lib: Library = client.app.state.library
-        c = lib.create(
-            _work("900001", "tv", "星轨档案", "2023"),
-            "aired",
-            _targets(1, 1),
-            {},
-            link_source="3301",
-            kind="archive",
-            lifecycle="archived",
-        )
-        with operations_db(lib.folder) as db:
-            ledger.record_installed_version(
-                db, c["id"], "S01E01", source="/dl/vcb.mkv", dest="/tv/e1.mkv", tier="bdrip"
-            )
-        with lib.store.tx() as run:
-            run(
-                "UPDATE collections SET report=? WHERE id=?",
-                (
-                    json.dumps(
-                        {
-                            "progress": {"total": 1, "downloaded": 1, "subtitled": 1, "published": 1, "waived": 0},
-                            "rows": [{"key": "S01E01", "published": True, "tier": "bdrip"}],
-                            "complete": True,
-                        }
-                    ),
-                    c["id"],
-                ),
-            )
-
-        cards = {
-            x["subject_id"]: x
-            for x in client.get("/api/discovery?year=2023").json()["items"]
-        }
-        assert cards[3301]["plex_downloaded"] is True
-        assert cards[3301]["plex_source_tier"] == "unknown"
-        assert cards[3301]["archive_badge"]["source_tier"] == "bd"
-        assert cards[3301]["library_source"] == "bd"
-        assert cards[3301]["in_library"] is True
-
-
 # ---------------------------------------------------------------------------
 # Audit counter-example regression suite (P1-1 ~ P1-13 & P2-1 ~ P2-5)
 # ---------------------------------------------------------------------------
@@ -1009,8 +884,8 @@ def test_p1_2_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_rep
 
     monkeypatch.setattr(transfer_service, "QBittorrent", FakeQB)
 
-    # Opening via poll_assets triggers v7 migration: exclusive upgrade never hits qB, shared pack remains intact.
-    res_a = transfer_service.poll_assets(tmp_path, cfg, col_a)
+    # Opening via load_assets triggers v7 migration: exclusive upgrade never hits qB, shared pack remains intact.
+    res_a = transfer_service.load_assets(tmp_path, cfg, col_a)
     assert res_a["transfers"] == []
     assert qb_calls == []
 
@@ -1027,10 +902,15 @@ def test_p1_2_transfer_v7_retires_legacy_upgrade_links_and_blocks_idempotent_rep
         assert check_conn.execute("SELECT COUNT(*) FROM identities WHERE transfer_id='t_excl'").fetchone()[0] == 0
         assert check_conn.execute("SELECT COUNT(*) FROM identities WHERE transfer_id='t_shared'").fetchone()[0] == 1
 
-    # Idempotent replay changing role to 'upgrade' MUST fail with 422 before idempotency lookup
+    # Both new requests and idempotent replays must reject the removed upgrade role.
     lib_demo = Library(tmp_path / "demo_sub", "demo")
     c_demo = lib_demo.create(_work("900001"), "aired", _targets(1, 1), {})
     magnet = f"magnet:?xt=urn:btih:{'c' * 40}&dn=Show+Complete"
+    with pytest.raises(TransferError) as invalid:
+        transfer_service.submit(
+            lib_demo.folder, lib_demo.config(), c_demo, {"magnet": magnet, "role": "upgrade"}
+        )
+    assert invalid.value.status == 422
     first = transfer_service.submit(
         lib_demo.folder,
         lib_demo.config(),
@@ -1133,7 +1013,7 @@ def test_p1_3_and_p1_4_real_0007_startup_api_and_archive_completion(tmp_path):
         assert after["lifecycle"] == "archived"
 
 
-def test_p1_6_per_episode_evidence_isolation_with_real_poll_assets(tmp_path):
+def test_per_episode_evidence_isolation_with_download_snapshot(tmp_path):
     lib = Library(tmp_path, "demo")
     cfg = lib.config()
     col = lib.create(_work("900001"), "aired", _targets(1, 2), {})
@@ -1163,7 +1043,8 @@ def test_p1_6_per_episode_evidence_isolation_with_real_poll_assets(tmp_path):
             "tier": "bdrip",
         },
     )
-    batch = transfer_service.poll_assets(tmp_path, cfg, col)
+    lib.downloads.step()
+    batch = transfer_service.load_assets(tmp_path, cfg, col)
     # public_transfer now exposes tier
     by_tid = {t["id"]: t for t in batch["transfers"]}
     assert by_tid[t1["id"]]["tier"] == "unknown"
@@ -1448,6 +1329,10 @@ def test_p1_9_multi_collection_and_plex_inventory_aggregation(tmp_path):
             for x in client.get("/api/discovery", params={"year": 2023}).json()["items"]
         }
         assert cards_unproven[3301]["plex_count"] == 12
+        assert cards_unproven[3301]["plex_downloaded"] is True
+        assert cards_unproven[3301]["plex_source_tier"] == "unknown"
+        assert cards_unproven[3301]["archive_badge"]["source_tier"] == "bd"
+        assert cards_unproven[3301]["in_library"] is True
         assert cards_unproven[3301]["library_source"] == "bd"
         assert cards_unproven[3301]["library_source_count"] is None
 

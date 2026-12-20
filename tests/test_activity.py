@@ -89,7 +89,14 @@ def test_user_recheck_has_one_chinese_event_but_worker_wake_does_not(tmp_path):
         )
 
 
-def test_identical_worker_reports_do_not_repeat_activity():
+def test_identical_worker_reports_do_not_repeat_activity(tmp_path):
+    from backend.transfers import store
+
+    lib = create_app(tmp_path, "live", start_worker=False).state.library
+    cid = lib.create(
+        {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+        "aired", [{"key": "S01E01"}], {},
+    )["id"]
     recorded = []
     report = {
         "transfers": [{"id": "abc", "status": "checking"}],
@@ -100,14 +107,68 @@ def test_identical_worker_reports_do_not_repeat_activity():
     def log(run, cid, action, detail):
         recorded.append((action, detail))
 
-    log_changes(log, None, "test", {}, report)
+    with store.db(lib.folder, "live") as conn:
+        conn.execute(
+            "INSERT INTO transfer_events(collection,transfer_id,kind,status) VALUES(?, 'abc', 'status', 'checking')",
+            (cid,),
+        )
+    lib.download_events._step()
+    lib.download_events._step()
+    recorded.extend((r["action"], r["detail"]) for r in lib.store.all(
+        "SELECT action,detail FROM audit WHERE collection_id=? AND action='transfer'", (cid,)
+    ))
+    assert recorded == [("transfer", "正在校验文件")]
+    lib.close()
+    log_changes(log, None, cid, {}, report)
     assert [r[0] for r in recorded] == ["transfer", "issue", "progress"]
-    log_changes(log, None, "test", report, report)
+    log_changes(log, None, cid, report, report)
     assert len(recorded) == 3
     pending = {**report, "scope_candidates": [{"asset_id": "pack:a"}]}
-    log_changes(log, None, "test", report, pending)
-    log_changes(log, None, "test", pending, pending)
+    log_changes(log, None, cid, report, pending)
+    log_changes(log, None, cid, pending, pending)
     assert [action for action, _ in recorded[3:]] == ["scope_review"]
+
+
+def test_download_notification_replay_after_failed_ack_keeps_one_wake_and_event(tmp_path, monkeypatch):
+    from backend.transfers import store
+
+    lib = create_app(tmp_path, "live", start_worker=False).state.library
+    cid = lib.create(
+        {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+        "aired", [{"key": "S01E01"}], {},
+    )["id"]
+    sql = "SELECT next_run,media_revision FROM collections WHERE id=?"
+    with lib.store.tx() as run:
+        run("UPDATE collections SET next_run=999 WHERE id=?", (cid,))
+    batch = [
+        dict(seq=1, collection=cid, transfer_id="a", kind="status", status="downloading",
+             message="", created=1_700_000_000, media=0),
+    ]
+    monkeypatch.setattr(store, "pending_events", lambda *args: batch)
+    acked = []
+    monkeypatch.setattr(store, "ack_events", lambda root, mode, seq: acked.append(seq))
+    lib.download_events._step()
+    assert tuple(lib.store.one(sql, (cid,)).values()) == (999, 0)
+
+    batch[:] = [dict(batch[0], seq=2, status="ready", media=1)]
+    with monkeypatch.context() as interrupted:
+        def fail(*args):
+            raise OSError("ack interrupted")
+        interrupted.setattr(store, "ack_events", fail)
+        with pytest.raises(OSError):
+            lib.download_events._step()
+    assert tuple(lib.store.one(sql, (cid,)).values()) == (0, 1)
+    lib.close()
+    restarted = create_app(tmp_path, "live", start_worker=False).state.library
+    restarted.download_events._step()
+    assert acked == [1, 2]
+    assert tuple(restarted.store.one(sql, (cid,)).values()) == (0, 1)
+    history = restarted.store.all(
+        "SELECT time,detail FROM audit WHERE action='transfer' AND collection_id=? ORDER BY seq", (cid,)
+    )
+    assert [row["detail"] for row in history] == ["正在下载", "下载完成，可整理"]
+    assert history[0]["time"] == "2023-11-14T22:13:20+00:00"
+    restarted.close()
 
 
 def _attention(client):

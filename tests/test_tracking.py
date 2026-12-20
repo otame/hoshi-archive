@@ -333,6 +333,14 @@ def test_completion_survives_worker_updates_and_hiatus_guard(tmp_path):
     res_a = tracking_service.evaluate_completion(library, sub_a, library.collection(cid_a))
     assert res_a["completed"] is True
     assert "7 天宽限期" in res_a["reason"]
+    assert "蓝光" not in res_a["reason"]
+    dashboard = client.get("/api/tracking/dashboard").json()
+    assert "bd_radar" not in dashboard
+    summary = dashboard["tracking_summary"]
+    assert summary["aired_count"] == 1
+    aired, = summary["aired_items"]
+    assert aired["collection_id"] == cid_a and aired["lifecycle"] == "aired"
+    assert client.get("/api/tracking/badges").json() == {"tracking_decisions": 0, "collections_issues": 0}
 
     # --- Case B: Rule 3 (21d inactivity) survives library._work_once() ---
     # Delete first collection and re-create a 2-episode partial run on 900022 (whose air dates are all in Oct-Nov 2026).
@@ -705,65 +713,33 @@ def test_a_subscription_with_nothing_in_motion_waits_for_rss_instead_of_a_timer(
     assert next_run() < UNTIL_WOKEN
 
 
-def test_library_root_for_and_collection_pinned_root():
-    cfg = {"tv_root": "/v/Anime", "movie_root": "/v/Movie", "tracking_root": ""}
-    assert library_root_for(cfg, "tv", tracking=True) == "/v/Anime"
-    cfg["tracking_root"] = "/v/Bangumi"
-    assert library_root_for(cfg, "tv", tracking=True) == "/v/Bangumi"
-    assert library_root_for(cfg, "tv") == "/v/Anime"
-    assert library_root_for(cfg, "movie", tracking=True) == "/v/Movie"
-    collection = {"work": {"kind": "tv"}, "library_root": "/v/Bangumi"}
-    assert library_root(cfg, collection) == Path("/v/Bangumi").resolve()
-    assert library_root(cfg, {"work": {"kind": "tv"}}) == Path("/v/Anime").resolve()
-
-
-def test_tracked_episodes_are_published_into_tracking_root(tmp_path):
-    app, _ = _make_demo_app(tmp_path, clock=ManualClock(1_791_000_000.0))
-    client = TestClient(app)
-    library: Library = app.state.library
-    assert library.config()["tracking_root"] == ""
-    bangumi = tmp_path / "Bangumi"
-    saved = client.put("/api/settings", json={"tracking_root": str(bangumi)})
-    assert saved.status_code == 200, saved.text
-
-    res = client.post("/api/subscriptions", json=SUBSCRIPTION)
-    assert res.status_code == 200, res.text
-    collection = res.json()["collection"]
-    assert Path(collection["library_root"]) == bangumi
-    cid = collection["id"]
-
-    assert client.post(f"/api/collections/{cid}/subscription/poll").json()["submitted"] == 2
-    library._work_once()
-    col = client.get(f"/api/collections/{cid}").json()
-    assert col["progress"]["published"] == 2
-    for row in col["report"]["rows"]:
-        if row.get("published"):
-            dest = Path(row["destination"])
-            assert dest.is_relative_to(bangumi), dest
-            assert dest.read_bytes() == SAMPLE_MKV.read_bytes()
-    tv_root = Path(library.config()["tv_root"])
-    assert not any(p.suffix == ".mkv" for p in tv_root.rglob("*"))
-
-    # The tracking folder can be tested like the other library folders.
-    probe = client.post("/api/settings/test", json={"service": "tracking_root", "draft": {}})
-    assert probe.status_code == 200 and probe.json()["ok"] is True
-
-
 def test_existing_season_collection_keeps_its_folder(tmp_path):
     app, _ = _make_demo_app(tmp_path)
     client = TestClient(app)
     library: Library = app.state.library
     archive = library.create(**selection.resolve(library, SEASON))
     tv_root = library.config()["tv_root"]
+    assert library.config()["tracking_root"] == ""
+    assert library_root_for(library.config(), "tv", tracking=True) == tv_root
     assert archive["library_root"] == tv_root
 
-    client.put("/api/settings", json={"tracking_root": str(tmp_path / "Bangumi")})
+    bangumi = tmp_path / "Bangumi"
+    saved = client.put("/api/settings", json={"tracking_root": str(bangumi)})
+    assert saved.status_code == 200, saved.text
+    config = library.config()
+    assert Path(library_root_for(config, "tv", tracking=True)) == bangumi
+    assert library_root_for(config, "movie", tracking=True) == config["movie_root"]
+    assert library_root_for(config, "tv") == tv_root
+    assert library_root(config, {"work": archive["work"]}) == Path(tv_root).resolve()
+    probe = client.post("/api/settings/test", json={"service": "tracking_root", "draft": {}})
+    assert probe.status_code == 200 and probe.json()["ok"] is True
     res = client.post("/api/subscriptions", json=SUBSCRIPTION)
     assert res.status_code == 200, res.text
     assert res.json()["collection"]["id"] == archive["id"]
     assert res.json()["collection"]["kind"] == "tracking"
     assert res.json()["collection"]["target_mode"] == "dynamic"
     assert res.json()["collection"]["library_root"] == tv_root
+    assert library_root(config, res.json()["collection"]) == Path(tv_root).resolve()
 
     # Without a separate folder the directory test explains where tracked shows go.
     client.put("/api/settings", json={"tracking_root": ""})

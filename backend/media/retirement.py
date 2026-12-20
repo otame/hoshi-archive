@@ -4,12 +4,13 @@ import logging
 import zipfile
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
-from ..transfers import cloud_jobs, controls
+from ..transfers import cloud_jobs, controls, review, service
 from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
-from ..transfers.store import load
+from ..transfers.store import dumps, load
 from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
@@ -41,6 +42,7 @@ DISPOSABLE = frozenset(
     ".log .cue .md5 .sfv .sha1 .sha256 .crc .ffp .accurip .m3u .m3u8 .torrent".split()
 )
 DISPOSABLE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
+MANUAL_REVIEW = "清理凭据已失效，已保留剩余源文件，请人工核对"
 
 
 def archive_part(name):
@@ -68,7 +70,7 @@ def include_existing(library, ids):
             if not order["report"].get("complete"):
                 raise MediaError("CLEANUP_PENDING", "旧片单尚未完成入库")
             run("DELETE FROM retained_downloads WHERE collection=?", (cid,))
-            run("UPDATE collections SET next_run=0 WHERE id=?", (cid,))
+            run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE id=?", (cid,))
     library.changed.set()
 
 
@@ -357,7 +359,7 @@ def _check_outputs(proofs):
     for proof in proofs:
         for name, identity in proof["outputs"].items():
             if not same_stamp(_snapshot(Path(name)), identity):
-                _flag("已入库成品发生变化，下载源文件已保留")
+                _flag("已入库成品发生变化，下载源文件已保留", "CLEANUP_CHANGED")
 
 
 def _check_member_outputs(proofs, source):
@@ -366,7 +368,7 @@ def _check_member_outputs(proofs, source):
         if targets:
             for name in targets:
                 if not same_stamp(_snapshot(Path(name)), proof["outputs"][name]):
-                    _flag("对应的入库成品已变化，已保留下载源文件")
+                    _flag("对应的入库成品已变化，已保留下载源文件", "CLEANUP_CHANGED")
         elif Path(source).suffix.lower() in SIDECARS | FONT_SUFFIXES or archive_part(
             source
         ):
@@ -513,66 +515,52 @@ def _owners(folder, tid):
         )
 
 
-def _remove(library, cfg, row, qb, torrents, proofs, journal):
+def _member_version(records):
+    return token({name: stable_stamp(sig) for name, sig in records.items()})
+
+
+def _check_sources(cfg, torrents, journal, proofs):
+    """Also called after remote removal and on restart, before the first local unlink."""
+    base, pack = _check_scope(cfg, pure_path(journal["content"]), journal["remote_hash"], torrents)
+    if str(base) != journal["base"] or str(pack) != journal["pack"]:
+        _flag("下载目录映射发生变化")
+    members = _member_version(journal["records"])
+    for proof in proofs:
+        root = Path(proof["library"]).resolve()
+        if root.is_relative_to(pack) or pack.is_relative_to(root):
+            _flag("下载包与媒体库重叠，已保留所有文件")
+        if proof.get("members") and proof["members"] != members:
+            _flag("下载文件与入库清单不一致，已保留下载源文件", "CLEANUP_CHANGED")
+    for name, sig in journal["records"].items():
+        path = Path(name)
+        if not path.is_relative_to(pack) or path.is_symlink() or path.resolve() != path:
+            _flag("下载源路径发生变化", "CLEANUP_CHANGED")
+        if path.exists() and not same_stamp(_snapshot(path), sig):
+            _flag("下载文件在入库后被替换，已保留更改后的文件", "CLEANUP_CHANGED")
+    return base, pack
+
+
+def _remove(library, cfg, row, torrents, proofs, journal):
+    """Only under the media writer lock. No downloader calls in this section."""
     tid = row["id"]
-    h = journal["remote_hash"]
-    current = lookup(torrents, load(row["hashes"]), row["tag"])
-    started = current is None
-    try:
-        if row["client"] != cloud_jobs.DIRECT and row["client"] != client_key(cfg):
-            _flag("下载器连接已更改")
-        base, pack = _check_scope(cfg, pure_path(journal["content"]), h, torrents)
-        if str(base) != journal["base"] or str(pack) != journal["pack"]:
-            _flag("下载目录映射发生变化")
-        _check_outputs(proofs)
-        # Reject a changed member before removing any files, including after retries.
-        for name, sig in journal["records"].items():
-            path = Path(name)
-            if not path.is_relative_to(pack) or path.is_symlink() or path.resolve() != path:
-                _flag("下载源路径发生变化")
-            if path.exists() and not same_stamp(_snapshot(path), sig):
-                _flag("下载文件在入库后被替换，已保留更改后的文件")
-        if current:
-            if not controls.owned_remote(row, [current]) or current["hash"] != h:
-                _flag("下载器中的任务所有者已变化")
-            if _manifest(cfg, row, current, qb.files(h), torrents, proofs) != journal:
-                _flag("当前种子清单与入库核验时不一致")
-            started = True
-            # Remove the torrent only. Local unlink uses exactly the verified inode
-            # list and cannot remove files the user placed beside their download.
-            qb.control("delete", h)
-            torrents = qb.torrents()
-            if lookup(torrents, load(row["hashes"]), row["tag"]):
-                _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
-            _check_scope(cfg, pure_path(journal["content"]), h, torrents)
-        _check_outputs(proofs)
-    except MediaError as exc:
-        if (
-            not started
-            and exc.code in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
-            and all(Path(name).exists() for name in journal["records"])
-        ):
-            # Nothing has been deleted yet; release `retiring` so pause/delete are not deadlocked.
-            with transfer_db(library.folder, "live") as db:
-                db.execute(
-                    "UPDATE transfers SET status='ready',message='文件已可读取' WHERE id=? AND status='retiring'",
-                    (tid,),
-                )
-        raise
+    base, pack = _check_sources(cfg, torrents, journal, proofs)
+    _check_mounts(library, proofs)
     for name, sig in journal["records"].items():
         _check_member_outputs(proofs, name)
         try:
             _unlink_recorded(base, Path(name), sig)
         except FileNotFoundError:
             pass
-    # Folders with a user's own file stay; empty ones and system metadata go.
     prune(pack)
     with transfer_db(library.folder, "live") as db:
-        db.execute(
-            "UPDATE transfers SET status='retired',progress=1,message='已入库并清理下载源文件' WHERE id=?",
-            (tid,),
+        changed = db.execute(
+            """UPDATE transfers SET status='retired',progress=1,message='已入库并清理下载源文件'
+               WHERE id=? AND status='retiring'""", (tid,),
         )
-        db.execute("DELETE FROM identities WHERE transfer_id=?", (tid,))
+        if not changed.rowcount:
+            _flag("下载任务状态已变化")
+        for table in ("identities", "controlled_stops", "season_metadata_holds"):
+            db.execute(f"DELETE FROM {table} WHERE transfer_id=?", (tid,))
     if row.get("cloud_kind") == "direct":
         cloud_jobs.cleanup_finished(library.folder, cfg, tid)
 
@@ -674,117 +662,317 @@ def _apply_share_limits(qb, row, remote):
         log.warning("下发保种分享限制失败（%s）：%s", row["id"], exc.code)
 
 
-def process(library, config, collection, assets, plan, report, fonts=None):
-    if library.store.one(
-        "SELECT 1 FROM retained_downloads WHERE collection=?", (collection["id"],)
-    ):
+def failure_result(exc):
+    protected = getattr(exc, "code", "") in {
+        "CLEANUP_PROTECTED", "CLEANUP_CHANGED", "LIBRARY_UNMOUNTED",
+    }
+    return _result(
+        "protected" if protected else "pending",
+        getattr(exc, "message", "请检查下载目录及文件的写入权限"),
+    )
+
+
+def _binding(config, row, collection):
+    # A retiring task keeps its last ready review. Its own status event can
+    # advance media_revision but must not change this input fingerprint.
+    current = service.review_fingerprint(config, {**row, "status": "ready"}, collection)
+    if row["review_issue"] or not row["version"] or row["fingerprint"] != current:
+        # The review worker cannot replace an invalidated fingerprint while retiring.
+        if row["status"] == "retiring":
+            _flag("清理期间下载清单或选集已变化", "CLEANUP_CHANGED")
+        _flag("等待重新核对下载文件清单", "CLEANUP_PENDING")
+    return token([
+        current, row["info"], row["hashes"], row["tag"], row["retention_mode"],
+        row["seed_hours"], row["seed_ratio"], collection["order"], collection["policy"],
+        collection["decisions"], collection["kind"], collection["library_root"],
+    ])
+
+
+def _save_proof(library, cid, tid, proof, lease):
+    # The queue holds only the task id, a generation and retry information.
+    # A concurrent completion cannot postpone a newer wake.
+    key = "source-proof:" + tid
+    if lease:
+        lease.check()
+    with database(library.folder) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(
+            "SELECT 1 FROM requests WHERE collection='source-schedule' AND id=? AND state='manual'",
+            (tid,),
+        ).fetchone():
+            _flag(MANUAL_REVIEW)
+        previous = db.execute(
+            "SELECT result FROM requests WHERE collection=? AND id=?", (cid, key)
+        ).fetchone()
+        if previous:
+            old = load(previous[0])
+            if old == proof:
+                return
+            # A repeated publication must not bless a user's same-size replacement.
+            # This includes disposable scans that don't have a published counterpart.
+            if old.get("manifest") == proof["manifest"] and old.get("members") != proof["members"]:
+                _flag("下载文件在入库后被替换，已保留更改后的文件")
+        now = library.now()
+        db.execute("INSERT OR REPLACE INTO requests VALUES(?,?,?,?,?)",
+                   (cid, key, "done", dumps(proof), now))
+        db.execute("INSERT OR REPLACE INTO requests VALUES('source-schedule',?,?,?,?)",
+                   (tid, uuid4().hex, "{}", now))
+
+
+def prepare(library, config, collection, assets, plan, report, fonts=None, lease=None):
+    """Publication records evidence only. No remote calls or source removal here."""
+    cid = collection["id"]
+    if library.store.one("SELECT 1 FROM retained_downloads WHERE collection=?", (cid,)):
         return _result("legacy", "已保留升级前完成的下载任务")
+    with transfer_db(library.folder, "live") as db:
+        rows = service.linked_rows(db, cid=cid, snapshot=True)
+    if not rows:
+        return None
+    with database(library.folder) as db:
+        manual = {r[0] for r in db.execute(
+            "SELECT id FROM requests WHERE collection='source-schedule' AND state='manual'"
+        )}
     results = []
-    qb = None
-    for row in list_transfers(library.folder, config, collection["id"]):
+    for row in rows:
         tid = row["id"]
         try:
             if row["status"] == "retired":
                 results.append(retired_result(library.folder, tid))
                 continue
-            journal = _stored(library.folder, "source-cleanup", tid)
-            if row["status"] not in {"retiring", "ready"} or (
-                row["status"] != "retiring"
-                and not _transfer_ready(collection, row, report, library.folder)
-            ):
-                pending = len(report.get("scope_candidates") or [])
-                message = f"还有 {pending} 个视频待核对，已保留下载源文件" if pending else "等待本单所有成品入库"
-                results.append(_result("pending", message))
+            if tid in manual:
+                results.insert(0, _result("protected", MANUAL_REVIEW))
                 continue
-            retention_mode = row.get("retention_mode") or "retire_on_publish"
-            if row["status"] != "retiring" and retention_mode == "keep_seeding":
-                results.append(_result("seeding", "已入库，按保种设置保留下载器做种"))
-                continue
-            owners = _owners(library.folder, tid)
             if row["status"] != "retiring":
+                if row["status"] != "ready" or not _transfer_ready(
+                    collection, row, report, library.folder
+                ):
+                    pending = len(report.get("scope_candidates") or [])
+                    message = f"还有 {pending} 个视频待核对，已保留下载源文件" if pending else "等待本单所有成品入库"
+                    results.append(_result("pending", message))
+                    continue
+                if row["retention_mode"] == "keep_seeding":
+                    results.append(_result("seeding", "已入库，按保种设置保留下载器做种"))
+                    continue
+                binding = _binding(config, row, collection)
                 proof = _superseded_proof(library.folder, collection, assets, tid)
                 if not proof:
-                    proof = _proof(
-                        library.folder, collection, plan, assets, tid, fonts, config
-                    )
+                    proof = _proof(library.folder, collection, plan, assets, tid, fonts, config)
                 if not proof:
                     _flag("等待本单文件清单", "CLEANUP_PENDING")
-                _receipt(
-                    library.folder,
-                    collection["id"],
-                    "source-proof:" + tid,
-                    proof,
-                    "done",
-                )
-            proofs = [
-                _stored(library.folder, cid, "source-proof:" + tid)
-                for cid in owners
-            ]
-            if not all(proofs):
-                _flag("等待共用种子的片单全部完成入库", "CLEANUP_PENDING")
-            direct = row["client"] == cloud_jobs.DIRECT
-            torrents = []
-            if not direct:
-                if qb is None:
-                    qb = QBittorrent(config)
-                torrents = qb.torrents()
-            if row["status"] != "retiring" and direct:
-                pack, files = cloud_jobs.direct_files(cloud_jobs.job_for(library.folder, tid), config)
-                base, local = _check_scope(config, pack, "", [])
-                if local != pack:
-                    _flag("115 本地下载目录与路径映射冲突")
-                selected = [{"relative": f["name"], "path": str(pack / f["name"])} for f in files]
-                _check_outputs(proofs)
-                journal = _verified_members(config, pack, base, pack, "", pack, selected, files, proofs)
-            elif row["status"] != "retiring":
-                remote = controls.owned_remote(row, torrents)
-                if not remote:
-                    _flag("此种子由其他工具管理或已手动移除")
-                _check_outputs(proofs)
-                if not _seeding_satisfied(row, remote):
-                    if retention_mode == "seed_until":
-                        _apply_share_limits(qb, row, remote)
-                    results.append(_result("seeding", "正在保种，达标后自动清理"))
-                    continue
-                journal = _manifest(
-                    config, row, remote, qb.files(remote["hash"]), torrents, proofs
-                )
-            if row["status"] != "retiring":
-                with transfer_db(library.folder, "live") as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    current = sorted(
-                        r[0]
-                        for r in db.execute(
-                            "SELECT collection FROM links WHERE transfer_id=?", (tid,)
-                        )
-                    )
-                    if owners != current:
-                        _flag("种子的关联片单发生变化", "CLEANUP_PENDING")
-                    _receipt(library.folder, "source-cleanup", tid, journal)
-                    db.execute(
-                        "UPDATE transfers SET status='retiring',message='正在清理下载源文件' WHERE id=?",
-                        (tid,),
-                    )
-            if not isinstance(journal, dict) or "records" not in journal:
-                _flag("缺少下载源文件清理清单")
-            _remove(library, config, row, qb, torrents, proofs, journal)
-            for transfer in report["transfers"]:
-                if transfer["id"] == tid:
-                    transfer.update(status="retired", message="已入库并清理下载源文件")
-            results.append(_result("completed", records=journal["records"]))
+                members = {
+                    a["path"]: _snapshot(Path(a["path"]))
+                    for a in assets if a.get("transfer_id") == tid
+                }
+                revision = lease.revision if lease else library.store.one(
+                    "SELECT media_revision FROM collections WHERE id=?", (cid,)
+                )["media_revision"]
+                proof.update(binding=binding, revision=revision, plan=report["plan_version"],
+                             manifest=row["version"], members=_member_version(members))
+                if fonts and any(name in members for name in fonts["covered"]):
+                    proof["font_root"] = config.get("font_root")
+                _save_proof(library, cid, tid, proof, lease)
+            _, last = _receipt(library.folder, "source-schedule", tid)
+            results.append((last or {}).get("result") or _result("pending", "等待核对下载源文件"))
         except (OSError, TransferError, MediaError) as exc:
-            status = (
-                "protected"
-                if getattr(exc, "code", "") in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
-                else "pending"
-            )
-            results.append(
-                _result(
-                    status, getattr(exc, "message", "请检查下载目录及文件的写入权限")
-                )
-            )
+            results.append(failure_result(exc))
     if results:
         return summarize(results)
+
+
+def _check_roots(library, proofs):
+    for proof in proofs:
+        ensure_root(library.folder, proof["library"], register=False)
+        if proof.get("font_root"):
+            ensure_root(library.folder, proof["font_root"], register=False)
+
+
+def _check_mounts(library, proofs):
+    _check_roots(library, proofs)
+    try:
+        _check_outputs(proofs)
+    except (MediaError, FileNotFoundError):
+        # A share may have disappeared between checking its marker and the output.
+        # Keep retrying in that case. A missing output on a mounted volume invalidates the proof.
+        _check_roots(library, proofs)
+        _flag("已入库成品缺失或发生变化，已保留下载源文件", "CLEANUP_CHANGED")
+
+
+def _current(library, cfg, tid, status):
+    """Re-read every link, including inactive orders. Never infer ownership from a report."""
+    with transfer_db(library.folder, "live") as db:
+        rows = service.linked_rows(db, tid=tid, snapshot=True)
+        owners = {r[0] for r in db.execute("SELECT collection FROM links WHERE transfer_id=?", (tid,))}
+    if not rows or owners != {r["collection"] for r in rows} or rows[0]["status"] != status:
+        _flag("种子的关联片单或状态发生变化", "CLEANUP_PENDING")
+    row = rows[0]
+    if row["client"] != cloud_jobs.DIRECT and row["client"] != client_key(cfg):
+        _flag("下载器连接已更改", "CLEANUP_CHANGED")
+    if row["cloud_phase"] in cloud_jobs.LOCKED or row["sync_error"]:
+        _flag("等待下载器同步和文件交接", "CLEANUP_PENDING")
+    if row["retention_mode"] == "keep_seeding":
+        _flag("已按保种设置保留下载任务")
+    proofs = {}
+    for link in rows:
+        cid = link["collection"]
+        saved = library.store.one(
+            """SELECT * FROM collections WHERE id=? AND state='active' AND cancelled=0
+               AND NOT EXISTS (SELECT 1 FROM retained_downloads WHERE collection=?)""",
+            (cid, cid),
+        )
+        proof = _stored(library.folder, cid, "source-proof:" + tid)
+        if not proof and status == "retiring":
+            _flag("清理期间入库凭据已丢失", "CLEANUP_CHANGED")
+        if not saved or not proof:
+            _flag("等待共用种子的片单全部完成入库", "CLEANUP_PENDING")
+        collection = library.from_row(saved)
+        if proof["library"] != collection["library_root"] or (
+            proof.get("font_root") and proof["font_root"] != cfg.get("font_root")
+        ):
+            _flag("成品或字体目录发生变化", "CLEANUP_CHANGED")
+        if status == "ready":
+            report = collection["report"]
+            if (proof.get("revision") != saved["media_revision"] or saved["lease"]
+                    or proof.get("plan") != report.get("plan_version")
+                    or not _transfer_ready(collection, link, report, library.folder)):
+                _flag("等待片单重新核验入库", "CLEANUP_PENDING")
+        # Only in-progress journals from earlier versions lack the new binding.
+        if status == "ready" or "binding" in proof:
+            if proof.get("binding") != _binding(cfg, link, collection):
+                _flag("片单或选集已变化，请重新核对", "CLEANUP_CHANGED")
+        proofs[cid] = proof
+    if cfg != library.config():
+        _flag("下载器或目录设置发生变化", "CLEANUP_PENDING")
+    return row, list(proofs.values()), token(proofs)
+
+
+def _direct_manifest(library, cfg, row, proofs):
+    pack, files = cloud_jobs.direct_files(cloud_jobs.job_for(library.folder, row["id"]), cfg)
+    base, local = _check_scope(cfg, pack, "", [])
+    if local != pack:
+        _flag("115 本地下载目录与路径映射冲突")
+    selected = [{"relative": f["name"], "path": str(pack / f["name"])} for f in files]
+    return _verified_members(cfg, pack, base, pack, "", pack, selected, files, proofs)
+
+
+def _start(library, cfg, tid, journal, version):
+    """The durable journal must precede the conditional claim in the transfer DB."""
+    with library.guard:
+        row, _, check = _current(library, cfg, tid, "ready")
+        if check != version:
+            _flag("入库凭据发生变化", "CLEANUP_PENDING")
+        _receipt(library.folder, "source-cleanup", tid, {**journal, "proofs": version})
+        with transfer_db(library.folder, "live") as db:
+            changed = db.execute(
+                """UPDATE transfers SET status='retiring',message='正在清理下载源文件'
+                   WHERE id=? AND status='ready' AND client=? AND remote_hash IS ?
+                     AND EXISTS (SELECT 1 FROM transfer_observations WHERE transfer_id=?
+                                 AND sync_error IS NULL AND version=? AND info=?)""",
+                (tid, row["client"], row["remote_hash"], tid, row["version"], row["info"]),
+            )
+            if not changed.rowcount:
+                _flag("下载任务发生变化", "CLEANUP_PENDING")
+
+
+def protect_remaining(library, tid):
+    """Keep the journal and the files. Persist the stop before unlocking user controls."""
+    # The command lock excludes another retirement. A ready download can still
+    # receive a fresh proof, so only freeze a cleanup that has already started.
+    with transfer_db(library.folder, "live") as db:
+        if not db.execute(
+            "SELECT 1 FROM transfers WHERE id=? AND status='retiring'", (tid,)
+        ).fetchone():
+            return False
+    _receipt(library.folder, "source-schedule", tid, {}, "manual")
+    with transfer_db(library.folder, "live") as db:
+        changed = db.execute(
+            "UPDATE transfers SET status='blocked',message=? WHERE id=? AND status='retiring'",
+            (MANUAL_REVIEW, tid),
+        )
+        if changed.rowcount:
+            db.execute(
+                "UPDATE transfer_observations SET action=NULL,review_due=0 WHERE transfer_id=?", (tid,)
+            )
+            db.execute(
+                """INSERT INTO transfer_events(collection,transfer_id,kind,media)
+                   SELECT collection,transfer_id,'input',1 FROM links WHERE transfer_id=?""", (tid,)
+            )
+    library.download_events.wake_event.set()
+    return True
+
+
+def retire(library, tid, status):
+    """One attempt under the task command lock, including a fresh remote inspection."""
+    cfg = library.config()
+    row, proofs, version = _current(library, cfg, tid, status)
+    recovering = status == "retiring"
+    journal = _stored(library.folder, "source-cleanup", tid) if recovering else None
+    if recovering and (not isinstance(journal, dict) or not journal.get("records")
+                       or journal.get("proofs", version) != version):
+        _flag("清理日志缺失或入库凭据已变化", "CLEANUP_CHANGED")
+    direct = row["client"] == cloud_jobs.DIRECT
+    qb = None if direct else QBittorrent(cfg)
+    torrents = [] if direct else qb.torrents()
+    current = lookup(torrents, load(row["hashes"]), row["tag"])
+    try:
+        _check_mounts(library, proofs)
+        if direct:
+            if not recovering:
+                journal = _direct_manifest(library, cfg, row, proofs)
+        elif current:
+            if not controls.owned_remote(row, [current]) or current["hash"] != row["remote_hash"]:
+                _flag("下载器中的任务所有者已变化")
+            if not _seeding_satisfied(row, current):
+                if _current(library, cfg, tid, status)[2] != version:
+                    _flag("入库凭据发生变化", "CLEANUP_PENDING")
+                _apply_share_limits(qb, row, current)
+                return _result("seeding", "正在保种，达标后自动清理")
+            files = qb.files(current["hash"])
+            if row["manifest"] and review._manifest(files, ready=True) != load(row["manifest"]):
+                _flag("当前种子清单与入库核验时不一致")
+            torrents = qb.torrents()
+            remote = controls.owned_remote(row, torrents)
+            if not remote or remote["hash"] != current["hash"] or not _seeding_satisfied(row, remote):
+                _flag("下载器中的任务或保种条件已变化")
+            manifest = _manifest(cfg, row, remote, files, torrents, proofs)
+            if recovering and manifest != {k: v for k, v in journal.items() if k != "proofs"}:
+                _flag("当前种子清单与清理日志不一致")
+            journal = manifest
+        elif not recovering:
+            _flag("此种子由其他工具管理或已手动移除")
+        _check_sources(cfg, torrents, journal, proofs)
+        _check_mounts(library, proofs)
+        if recovering:
+            if _current(library, cfg, tid, status)[2] != version:
+                _flag("入库凭据发生变化")
+        else:
+            _start(library, cfg, tid, journal, version)
+    except MediaError as exc:
+        if (recovering and current and exc.code in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
+                and all(Path(name).exists() for name in journal["records"])):
+            # Remote still exists and no unlink has started. Allow user controls again.
+            with transfer_db(library.folder, "live") as db:
+                db.execute(
+                    """UPDATE transfers SET status='ready',message='文件已可读取'
+                       WHERE id=? AND status='retiring'""", (tid,),
+                )
+        raise
+    if current:
+        # Never ask qB to delete files, even for an exclusive download.
+        qb.control("delete", current["hash"])
+        torrents = qb.torrents()
+        if lookup(torrents, load(row["hashes"]), row["tag"]):
+            _flag("正在等待下载器移除任务", "CLEANUP_PENDING")
+    # A long publication must not leave us relying on a stale directory listing
+    # or holding a command lock while waiting. Retry with a fresh qB list.
+    if not library.work.acquire(blocking=False):
+        _flag("等待媒体文件操作完成", "CLEANUP_BUSY")
+    try:
+        if _current(library, cfg, tid, "retiring")[2] != version:
+            _flag("入库凭据发生变化，已保留源文件")
+        _remove(library, cfg, row, torrents, proofs, journal)
+    finally:
+        library.work.release()
+    return _result("completed", records=journal["records"])
 
 
 def retired_result(folder, tid):
@@ -824,17 +1012,34 @@ def restore_report(folder, cid, report):
         if extra.get("source"):
             return extra["source"] in swept_sources
         return extra["destination"] in swept_dests
+
+    fonts = set()
     for transfer in report["transfers"]:
         if transfer["status"] not in {"retired", "retiring"}:
             continue
         _, proof = _receipt(folder, cid, "source-proof:" + transfer["id"])
         if not proof:
             continue
+        if proof.get("font_root"):
+            fonts.update(
+                name for name in proof["outputs"]
+                if Path(name).is_relative_to(proof["font_root"]) and Path(name).is_file()
+            )
         transfer["verified_keys"] = proof["keys"]
         for key in proof["keys"]:
             row = next((row for row in report["rows"] if row["key"] == key), None)
             if row and transfer["id"] not in row["covering_transfers"]:
                 row["covering_transfers"].append(transfer["id"])
+            # Once the source is gone the planner sees a library file only. Recover
+            # the actual publisher only for the same, still-installed output.
+            if row and row.get("published") and not row.get("transfer_id") and not proof.get("superseded"):
+                target = row.get("destination")
+                if target and any(target in values for values in proof["destinations"].values()):
+                    try:
+                        if same_stamp(stamp(target), proof["outputs"].get(target)):
+                            row["transfer_id"] = transfer["id"]
+                    except OSError:
+                        pass
         known = {item.get("destination") for item in report["extras"]}
         for extra in proof["extras"]:
             if swept(extra):
@@ -845,6 +1050,8 @@ def restore_report(folder, cid, report):
                 )
                 if not report["extras"][-1]["published"]:
                     report["complete"] = False
+    if fonts:
+        report["fonts"] = {"files": len(fonts), "problems": []}
 
 
 def preview_existing(library, ids):

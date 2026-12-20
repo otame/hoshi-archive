@@ -985,6 +985,7 @@ def adopt_appended_targets(library, collection: dict, *, available: list[dict] |
         added_keys = [t["key"] for t in additions]
     if added_keys:
         library.changed.set()
+        library.invalidate_reviews(cid)
     return added_keys
 
 

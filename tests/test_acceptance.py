@@ -20,6 +20,7 @@ from backend.app import create_app
 from backend.catalog import discovery, matching, metadata
 from backend.catalog.common import CatalogError
 from backend.media import apply_plan, build_plan, network, publish
+from backend.media.core import infer_keys
 from backend.transfers import search as release_search
 from backend.transfers import sources
 from backend.transfers.torrents import TransferError
@@ -719,9 +720,9 @@ def test_competing_collections_never_overwrite(tmp_path, different, monkeypatch)
 
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(save, [left, right]))
-    assert sum(bool(r["published"]) for r in results) == (1 if different else 2)
-    assert {i["code"] for r in results for i in r["issues"]} == (
-        {"TARGET_CONFLICT"} if different else set()
+    assert sorted(len(r["published"]) for r in results) == ([0, 1] if different else [1, 1])
+    assert [i["code"] for r in results for i in r["issues"]] == (
+        ["TARGET_CONFLICT"] if different else []
     )
     dst = Path(left[2]["rows"][0]["destination"])
     assert sha(dst) in {sha(a), sha(b)} and len(list(dst.parent.iterdir())) == 2
@@ -733,12 +734,14 @@ def test_copy_space_retry_and_late_sidecar_leave_video_unchanged(tmp_path, monke
     asset = {"path": str(src), "relative": src.name}
     allow = {"waivers": ["S01E03"]}
     waived = build_plan(tmp_path, cfg, c, [asset], allow)
+    assert waived["required_bytes"] == src.stat().st_size and waived["files"][0]["mode"] == "copy"
+    dst = Path(plan["rows"][0]["destination"])
     usage = shutil.disk_usage(tmp_path)
     with monkeypatch.context() as m:
         m.setattr(shutil, "disk_usage", lambda _: usage._replace(free=0))
         assert apply_plan(tmp_path, cfg, c, waived)["issues"][0]["code"] == "NO_SPACE"
+        assert not dst.exists()
     assert apply_plan(tmp_path, cfg, c, waived)["published"] == ["S01E03"]
-    dst = Path(plan["rows"][0]["destination"])
     video = (sha(dst), dst.stat().st_ino, dst.stat().st_mtime_ns)
     src.with_suffix(".chs.full.srt").write_bytes(SRT)
     src.with_suffix(".cht.full.srt").write_bytes(
@@ -789,6 +792,7 @@ def test_online_hash_identity_and_dvd_query_boundaries(tmp_path, monkeypatch):
 
     monkeypatch.setattr(network, "_os_json", candidates)
     rows = network._os_candidates({}, {"work": ref}, record, target)
+    assert queries[-1]["parent_tmdb_id"] == "17"
     assert [(r["file_id"], r["trusted"]) for r in rows] == [(1, True), (3, False)]
     result = network._os_candidates(
         {}, {"work": {**ref, "provider": "tvdb"}, "order": "dvd"}, record, target
@@ -881,13 +885,14 @@ def test_episode_mapping_out_of_sequence_with_numbered_and_unassigned_specials(
         "Season 02/星轨 [03].mkv",
         "NCED01.mkv",
         "disc/BDMV/STREAM/003.m2ts",
-        "OVA S00E02.mkv",
+        "星轨 S00E02 OVA.mkv",
         "OVA.mkv",
         "Vol.02/video.mkv",
         "Season 01/星轨 [01].mkv",
     ]
-    # Numbered special has a matching work name and an explicit metadata season.
-    files[3] = "星轨 S00E02 OVA.mkv"
+    assert infer_keys(files[0])[0] == ["S02E03"]
+    assert infer_keys("Season 02/星轨 S01E03.mkv")[1] == "MAPPING_CONFLICT"
+    assert infer_keys("Vol.02/raw [01].mkv")[0] == []
     assets = []
     for rel in files:
         f = tmp_path / "downloads" / "Inputs" / rel

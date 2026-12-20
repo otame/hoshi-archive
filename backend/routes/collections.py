@@ -129,6 +129,9 @@ def detail(request: Request, cid: str):
     upgrade_scanner = request.app.state.upgrade_scanner
     c = library.collection(cid)
     cfg = library.config()
+    transfers = listing.current_transfers(library, cfg, c)
+    if transfers or "transfers" in c["report"]:
+        c["report"]["transfers"] = transfers
     known_roots = known_media_roots(cfg)
     c["source_tier"] = collection_source_tiers(
         library.folder, [c], roots=known_roots

@@ -9,10 +9,27 @@ import json
 from . import readiness
 from .media.ledger import collection_source_tiers
 from .settings import known_media_roots
-from .transfers import controls
+from .transfers import controls, service
+from .transfers.store import public_transfer
 
 # 列表不画逐集明细：这几项按集、按文件或按任务展开，占了片单数据的大半，只在详情里给。
 _DETAIL_ONLY_REPORT = ("rows", "transfers", "extras", "videos")
+
+
+def current_transfers(library, cfg, collection):
+    """下载状态来自当前关联，只有本地核验结论来自入库报告。"""
+    reported = {t["id"]: t for t in collection["report"].get("transfers", [])}
+    rows = service.list_transfers(library.folder, cfg, collection["id"], compact=True)
+    tasks = []
+    for row in rows:
+        task = public_transfer(row)
+        previous = reported.get(task["id"], {})
+        if "verified_keys" in previous:
+            task["verified_keys"] = previous["verified_keys"]
+        if task["status"] == "ready" and previous.get("status") == "waiting_files":
+            task.update(status="waiting_files", message=previous.get("message", "等待文件"))
+        tasks.append(task)
+    return tasks
 
 
 def _awaiting_preview(col):

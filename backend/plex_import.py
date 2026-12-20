@@ -837,7 +837,7 @@ class PlexImporter:
             # OpenSubtitles（见 subtitle_autofill.py），也可以在「字幕」页手动补。
             stamp = library.utcnow()
             with library.store.tx() as run:
-                run("UPDATE collections SET next_run=0,updated=? WHERE id=?", (stamp, cid))
+                run("UPDATE collections SET next_run=0,media_revision=media_revision+1,updated=? WHERE id=?", (stamp, cid))
                 library.log(
                     run,
                     cid,

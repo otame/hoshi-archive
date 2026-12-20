@@ -173,12 +173,12 @@ class QBittorrent:
         fields = [
             ('form-data; name="tags"', tag.encode()),
             ('form-data; name="useDownloadPath"', b"false"),
+            # qB 可默认暂停新任务。磁力必须先取得元数据，再由 stopCondition 暂扣。
+            ('form-data; name="stopped"', b"true" if payload.start_stopped else b"false"),
         ]
         effective_category = (category or getattr(payload, "category", "") or "").strip()
         if effective_category:
             fields.append(('form-data; name="category"', effective_category.encode()))
-        if payload.start_stopped:
-            fields.append(('form-data; name="stopped"', b"true"))
         if payload.raw:
             fields.append(
                 ('form-data; name="torrents"; filename="original.torrent"', payload.raw)

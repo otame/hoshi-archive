@@ -1,6 +1,6 @@
 """后台守护线程的公共生命周期：启动、停止、健康状态和出错后的退避。
 
-片库 worker、海报墙定时更新、RSS 追番轮询和自动洗版各跑一个守护线程，都用这里的
+片库调度、海报墙定时更新、RSS 追番轮询和自动洗版等守护线程都用这里的
 ``start`` / ``close`` / ``health`` 和主循环。各自的节奏通过三处表达：
 
 - ``_step()`` 做一轮工作，返回下一轮之前空闲等待的秒数；
@@ -9,12 +9,42 @@
 """
 
 import logging
+import sqlite3
 import threading
+import time
+from collections import Counter
+
+from sqlalchemy.exc import SQLAlchemyError
 
 log = logging.getLogger(__name__)
 
 #: health() 的这两种状态都算健康：线程在跑，或者这次进程根本没启动它。
 HEALTHY = frozenset({"running", "disabled"})
+
+# 诊断只暴露约定的错误码。即使上游把响应原文塞进 code 也不能带到接口中。
+_CODES = frozenset({
+    "AUTH_REQUIRED", "CLIENT_CHANGED", "CLIENT_REJECTED", "CLIENT_VERSION",
+    "CONFIG_REQUIRED", "INVALID_KEY", "INVALID_RESPONSE", "RATE_LIMITED",
+    "RESPONSE_LIMIT", "UPSTREAM_HTTP", "UPSTREAM_REDIRECT", "UPSTREAM_TIMEOUT",
+    "UPSTREAM_UNAVAILABLE", "WAIT_FILES", "PATH_UNMAPPED", "LIBRARY_UNMOUNTED",
+    "DATABASE_ERROR", "IO_ERROR", "INVALID_DATA", "CLEANUP_BUSY",
+})
+
+
+def error_code(code):
+    return code if isinstance(code, str) and code in _CODES else "UNKNOWN"
+
+
+def _exception_code(exc):
+    if isinstance(exc, (sqlite3.Error, SQLAlchemyError)):
+        return "DATABASE_ERROR"
+    if hasattr(exc, "code"):
+        return exc.code
+    if isinstance(exc, OSError):
+        return "IO_ERROR"
+    if isinstance(exc, (ValueError, TypeError, KeyError)):
+        return "INVALID_DATA"
+    return "UNKNOWN"
 
 
 class BackgroundService:
@@ -42,6 +72,10 @@ class BackgroundService:
         self.thread = None
         self.failures = 0
         self._lifecycle = threading.Lock()
+        self._metrics = threading.Lock()
+        self._errors = Counter()
+        self._error_code = self._step_error = None
+        self._last_success_at = self._last_duration_ms = self._started_at = None
 
     # ---- 子类实现 ----
 
@@ -87,22 +121,53 @@ class BackgroundService:
             return "stopped"
         return "failing" if self.failures >= self.failure_threshold else "running"
 
+    def record_error(self, code):
+        """记录本轮已处理的错误。外部服务不可用不等于本线程崩溃。"""
+        with self._metrics:
+            self._step_error = self._error_code = error_code(code)
+            self._errors[self._error_code] += 1
+
+    def diagnostics(self):
+        with self._metrics:
+            status = self.health()
+            active = self._started_at is not None and status in ("running", "failing")
+            return {
+                "status": status,
+                "failures": self.failures,
+                "last_success_at": self._last_success_at,
+                "last_duration_ms": self._last_duration_ms,
+                "active_ms": round(1000 * (time.monotonic() - self._started_at), 2) if active else None,
+                "error_code": self._error_code,
+                "errors": dict(self._errors),
+            }
+
     def _run(self):
         while not self.stopped.is_set():
             if self.clear_wake_before_step:
                 self.wake_event.clear()
+            with self._metrics:
+                self._started_at = time.monotonic()
+                self._step_error = None
             try:
                 delay = self._step()
-                self.failures = 0
+                failures = 0
             except Exception as exc:
                 # 出错不能结束这个唯一的线程：记下次数，退避之后再试。
-                self.failures += 1
+                self.record_error(_exception_code(exc))
+                failures = self.failures + 1
                 self.logger.error("%s：%s", self.failure_message, type(exc).__name__)
                 self.logger.debug("%s，详细信息：", self.failure_message, exc_info=True)
-                delay = self._failure_delay(self.failures)
-                if not self.wake_interrupts_backoff:
-                    self.stopped.wait(delay)
-                    continue
+                delay = self._failure_delay(failures)
+            with self._metrics:
+                self.failures = failures
+                self._last_duration_ms = round(1000 * (time.monotonic() - self._started_at), 2)
+                self._started_at = None
+                if self._step_error is None:
+                    self._error_code = None
+                    self._last_success_at = time.time()
+            if self.failures and not self.wake_interrupts_backoff:
+                self.stopped.wait(delay)
+                continue
             if delay > 0:
                 self.wake_event.wait(delay)
                 if not self.clear_wake_before_step:
