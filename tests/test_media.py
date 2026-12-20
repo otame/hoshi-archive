@@ -211,6 +211,9 @@ def test_extra_mux_upgrades_an_owned_copy_and_proves_cleanup(library, suffix):
     extra_path = Path(config["download_root"]) / ("NCOP01" + suffix)
     _video_with_stereo(config, extra_path)
     extra = {**feature, "relative": extra_path.name, "path": str(extra_path)}
+    partial = build_plan(data, config, coll, [feature, {**extra, "complete": False}])
+    assert [(i["code"], i["relative"]) for i in partial["issues"]] == [("FILE_UNAVAILABLE", extra_path.name)]
+    assert [f["kind"] for f in partial["files"]] == ["video"]
     plain = build_plan(data, config, coll, [feature, extra])
     assert not apply_plan(data, config, coll, plain)["issues"]
     old = Path(next(f["destination"] for f in plain["files"] if f["kind"] == "extra"))
@@ -340,6 +343,14 @@ def test_late_audio_replaces_owned_library_copy_and_resumes(
     assert (
         build_plan(data, config, coll, assets)["rows"][0]["audio_mux"]["channels"] == 8
     )
+
+    # 成品丢失后，只有原视频不能重建已经封入外挂音轨的版本。
+    dest.unlink()
+    Path(audio["path"]).unlink()
+    missing = build_plan(data, config, coll, [entry])
+    assert missing["rows"][0]["status"] == "audio_file_unavailable"
+    assert [issue["code"] for issue in missing["issues"]] == ["AUDIO_FILE_UNAVAILABLE"]
+    assert not missing["files"]
 
 
 @pytest.mark.slow
@@ -833,12 +844,18 @@ def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
         z.writestr("SC/01.srt", SRT)
         z.writestr("TC/01.srt", SRT)
         z.writestr("English/different.srt", SRT)
+    unrelated = archive.with_name("Other.zip")
+    with zipfile.ZipFile(unrelated, "w") as z:
+        z.writestr("01.en.srt", SRT)
     assets = [
         feature,
         {"path": str(archive), "relative": archive.name, "transfer_id": "torrent"},
+        {"path": str(unrelated), "relative": unrelated.name, "transfer_id": "unrelated"},
     ]
     plan = build_plan(data, cfg, c, assets)
-    assert plan["rows"][0]["local_simplified"]
+    row = plan["rows"][0]
+    assert row["local_simplified"]
+    assert {item["label"] for item in row["candidates"]} == {"SC/01.srt", "TC/01.srt"}
     assert apply_plan(data, cfg, c, plan)["issues"] == []
     dst = Path(plan["rows"][0]["destination"])
     assert (
@@ -1166,6 +1183,16 @@ def test_a14_stale_and_recovery(library, monkeypatch):
     a = video(1, ".chs.srt")
     cfg["publish_mode"] = "copy"
     p = build_plan(data, cfg, c, [a])
+    dest = Path(p["rows"][0]["destination"])
+    with pytest.raises(MediaError) as wrong_collection:
+        apply_plan(data, cfg, {**c, "id": "other"}, p)
+    assert wrong_collection.value.code == "STALE_PLAN"
+    with pytest.raises(MediaError) as changed_settings:
+        apply_plan(data, {**cfg, "publish_mode": "auto"}, c, p)
+    assert changed_settings.value.code == "STALE_PLAN"
+    with pytest.raises(MediaError) as invalid_plan:
+        apply_plan(data, cfg, c, {**p, "plan_version": "invalid"})
+    assert invalid_plan.value.code == "STALE_PLAN" and not dest.exists()
     raw = publish._write
 
     def stop_at_video(data_dir, config, root, src, dst, expected, mode):
@@ -1174,8 +1201,7 @@ def test_a14_stale_and_recovery(library, monkeypatch):
         return raw(data_dir, config, root, src, dst, expected, mode)
 
     monkeypatch.setattr(publish, "_write", stop_at_video)
-    assert apply_plan(data, cfg, c, p)["issues"]
-    dest = Path(p["rows"][0]["destination"])
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
     assert not dest.exists() and dest.with_suffix(".zh.srt").exists()
     monkeypatch.setattr(publish, "_write", raw)
     assert apply_plan(data, cfg, c, p)["published"]

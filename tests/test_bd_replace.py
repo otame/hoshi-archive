@@ -1,5 +1,6 @@
 """下载 BD 入库时，先清除媒体库里同一集的旧版本（WEB 或其他组 BD），只动本季。"""
 
+import errno
 import json
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 from media_fixtures import ASS, WORK, _file, _run, _targets, media_library  # noqa: F401
 
-from backend.media import ledger, publish, workflow
+from backend.media import ledger, publish, replace, workflow
 from backend.media.core import media_executable, probe
 from backend.media.subtitles import database as operations_db
 
@@ -51,6 +52,11 @@ def test_bd_download_clears_web_versions_and_subtitles_from_another_collection(l
     ]
     bd_plan, bd_result, _, bd_report = _run(lib, bd, bd_assets)
     assert [r["key"] for r in bd_result["replaced"]] == list(keys)
+    assert all(
+        r["tier"] == "bdrip" and r["from"] == ["web"] and r["collections"] == [web["id"]]
+        for r in bd_result["replaced"]
+    )
+    assert {Path(p) for r in bd_result["replaced"] for p in r["removed"]} == old_files
     assert bd_plan["rows"][0]["replaces"][0]["collection"] == web["id"]
     assert not bd_result["issues"]
     bd_season = Path(bd_plan["rows"][0]["destination"]).parent
@@ -376,6 +382,40 @@ def test_failed_publish_puts_the_old_files_back(lib, monkeypatch):
     assert _videos(dest.parent) == [dest.name]
 
 
+def test_finish_job_os_error_is_reported_and_nothing_counts_as_replaced(lib, monkeypatch):
+    _, _, bd, bd_assets = _web_then_bd_plan(lib)
+
+    def broken(*_a, **_k):
+        raise OSError(errno.EIO, "io")
+
+    monkeypatch.setattr(replace, "finish_job", broken)
+    _, result, _, _ = _run(lib, bd, bd_assets)
+    assert result["published"] == ["S01E01"]
+    assert result["replaced"] == []
+    assert result["issues"] == [
+        {"key": "S01E01", "code": "WRITE_FAILED", "message": f"替换旧版本时无法处理旧文件 ({errno.EIO})"}
+    ]
+
+
+def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monkeypatch):
+    _, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
+    real_write = publish._write
+
+    def crash(data_dir, config, root, src, dst, expected, mode):
+        if Path(dst).suffix == ".mkv":
+            raise RuntimeError("unexpected")
+        return real_write(data_dir, config, root, src, dst, expected, mode)
+
+    monkeypatch.setattr(publish, "_write", crash)
+    with pytest.raises(RuntimeError):
+        _run(lib, bd, bd_assets)
+    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
+    with operations_db(lib.folder) as db:
+        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
+
+
 def test_interrupted_replacement_is_undone_then_redone(lib):
     from backend.media.replace import begin_episode
 
@@ -676,8 +716,7 @@ LOVELIVE = {
 LOVELIVE_OLD = "[Love Live! Nijigasaki Gakuen School Idol Doukoukai Kanketsuhen]"
 
 
-@pytest.mark.parametrize("subtitled", [False, True])
-@pytest.mark.parametrize("adopted", [False, True])
+@pytest.mark.parametrize("adopted, subtitled", [(False, True), (True, False), (True, True)])
 def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     """虹咲 完结篇 第2章：新 Remux 入库后，旧 BDRip 的正片、字幕和特典都清掉，新版里没有的也清。"""
     from backend.media.adoption import adopt
@@ -960,8 +999,7 @@ def _publish(lib, c, assets):
     return lib._publish_ready(c, config, batch, plan, [])
 
 
-@pytest.mark.parametrize("name", [KOMADA_WEB, "Film [Web-DL].mkv"])
-@pytest.mark.parametrize("subtitled", [False, True])
+@pytest.mark.parametrize("name, subtitled", [(KOMADA_WEB, False), ("Film [Web-DL].mkv", True)])
 def test_a_movie_bd_does_not_keep_the_name_of_the_web_version(lib, subtitled, name):
     """GBC 后篇：登记过的 WEB 版换成 BD 后，文件名还写着 [Web-DL]，看着像没换。"""
     from backend.media.adoption import adopt

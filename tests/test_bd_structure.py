@@ -165,6 +165,8 @@ def test_same_named_special_subtitle_never_claims_the_main_episode():
     main, extra = Path("Main/01.mkv"), Path("SPs/01.mkv")
     videos = [(main, "S01E01", main.as_posix())]
     assert association("SPs/01.chs.srt", videos, c) is None
+    # An explicit assignment of the special to a main episode keeps its own sidecar.
+    assert association("SPs/01.chs.srt", [(extra, "S01E01", extra.as_posix())], c) == extra
     videos.append((extra, None, extra.as_posix()))
     assert association("SPs/01.chs.srt", videos, c) == extra
     assert association("Subs/01.chs.srt", videos, c) == main
@@ -234,7 +236,8 @@ def test_running_number_pairs_name_the_season_episode_either_way_round():
     assert episode_evidence("[Group] Show [09(57)-10].mkv").numbers == ()
 
 
-@pytest.mark.parametrize("style", SECOND_COUR)
+# The restarted numbering is also exercised by the full publication in test_media.py.
+@pytest.mark.parametrize("style", ["running", "local(running)"])
 def test_second_cour_labelled_as_a_season_joins_the_long_season(style):
     c, paths = komi_order(), komi_pack(SECOND_COUR[style])
     videos = [p for p in paths if "/SPs/" not in p]

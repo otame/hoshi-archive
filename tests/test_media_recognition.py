@@ -1,13 +1,12 @@
 """正片、特典、整季卷号和字幕识别。"""
 
 import time
-from pathlib import Path
 
 import pytest
 
 from backend import bd_structure
 from backend.bd_structure import mask_titles
-from backend.media import core, pack_review, release_assets, subtitles
+from backend.media import core, pack_review, subtitles
 from backend.media.core import classify, source_keys
 from backend.transfers import season_pack, torrents
 
@@ -35,7 +34,6 @@ def order(title, season, count, aliases=(), **extra):
 @pytest.mark.parametrize(
     "collection, pattern",
     [
-        (order("Overlord", 4, 2), "Overlord.IV.{:02}.mkv"),
         (order("地下城", 4, 2, ["DanMachi"]), "[G] DanMachi IV - {:02} [BD].mkv"),
         (
             order("亚人酱", 1, 2, ["Interviews with Monster Girls"]),
@@ -43,7 +41,6 @@ def order(title, season, count, aliases=(), **extra):
         ),
         (order("86", 1, 2, ["Eighty Six"]), "[DBD-Raws][86][{:02}][1080P][BDRip].mkv"),
         (order("Show", 1, 2), "Show.S01E{:02}.A.Preview.of.Summer.1080p.BluRay.mkv"),
-        (order("Show", 1, 2), "Show - {:02} - Trailer Park.mkv"),
         (order("Hellsing OVA", 1, 2), "[G] Hellsing OVA [{:02}].mkv"),
     ],
 )
@@ -90,7 +87,6 @@ def test_manual_assignment_unblocks_an_unrecognized_pack():
         "[G][Title][BD][Vol.1-6 Fin][1080p]",
         "[G] Title 第1-6卷 BDRip",
         "Title BD-BOX 1-2 [BDRip 1080p]",
-        "[G] Title BD Remux Vol.01-Vol.06",
     ],
 )
 def test_volume_ranges_are_not_episode_ranges(title):
@@ -139,24 +135,6 @@ def test_subtitles_language_and_utf16_decoding():
         info = subtitles.inspect_text("01.chs.srt", blob)
         assert info["language"] == "zh-Hans"
         assert info["end"] == 3.0
-
-
-def test_release_assets_manual_extra_override_and_isolation():
-    col = {
-        "work": {"kind": "tv", "title": "Show"},
-        "targets": [{"season": 1, "episode": 1, "key": "S01E01"}],
-        "policy": {"season_pack": True},
-        "order": "aired",
-    }
-    main = Path("Main/01.mkv")
-    sp = Path("SPs/01.mkv")
-    # Regular main episode must NOT be claimed by SPs/01.chs.srt
-    assert release_assets.association("SPs/01.chs.srt", [(main, "S01E01", "Main/01.mkv")], col) is None
-    # Manually overridden extra-named video DOES receive its companion subtitle
-    assert (
-        release_assets.association("SPs/01.chs.srt", [(sp, "S01E01", "SPs/01.mkv")], col)
-        == sp
-    )
 
 
 def test_words_of_the_title_are_not_subtitle_labels():

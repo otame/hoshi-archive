@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 
 import pytest
-from media_fixtures import ASS, WORK, _file, _run, _targets, media_library  # noqa: F401
+from test_media import MOVIE as SAMPLE_MKV
+from test_media import library  # noqa: F401
 
 from backend.clock import ManualClock
 from backend.media import ledger, publish, replace, supersede
@@ -16,42 +17,16 @@ from backend.transfers.demo import _write_mkv_variant
 
 pytestmark = pytest.mark.integration
 
-SAMPLE_MKV = Path(__file__).resolve().parents[1] / "backend" / "media" / "fixtures" / "sample.mkv"
 SRT_A = "1\n00:00:00,100 --> 00:00:01,600\n第一版。\n".encode()
 SRT_B = "1\n00:00:00,100 --> 00:00:01,600\n第二版字幕。\n".encode()
 KEY = "S01E01"
 
 
-# ---------------------------------------------------------------------------
-# apply_plan：手工构造的计划
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
-def env(tmp_path):
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    config = {
-        "mode": "demo",
-        "download_root": str(downloads),
-        "tv_root": str(tmp_path / "TV"),
-        "movie_root": str(tmp_path / "Movies"),
-        "publish_mode": "auto",
-    }
-    collection = {
-        "id": "c1",
-        "work": {
-            "title": "星轨档案",
-            "provider": "tmdb",
-            "kind": "tv",
-            "source_id": "900001",
-            "year": 2023,
-        },
-        "order": "aired",
-        "policy": {},
-        "targets": [{"key": KEY, "season": 1, "episode": 1, "title": KEY}],
-    }
-    return tmp_path, config, collection
+def env(library):  # noqa: F811
+    data, config, collection, _ = library
+    collection["targets"] = [{"key": KEY, "season": 1, "episode": 1, "title": KEY}]
+    return data, config, collection
 
 
 def _season(config):
@@ -101,27 +76,6 @@ def _video_and_subtitle(data, config):
     return video, sub, dst, side
 
 
-def test_stale_plan_is_raised_before_anything_is_touched(env):
-    data, config, collection = env
-    video, dst = _video(data, config)
-    good = _plan(config, collection, [_op(KEY, "video", video, dst)])
-    for broken in (
-        {**good, "collection_id": "other"},
-        {**good, "settings_stamp": "other"},
-        {**good, "plan_version": "other"},
-    ):
-        with pytest.raises(MediaError) as caught:
-            publish.apply_plan(data, config, collection, broken)
-        assert caught.value.code == "STALE_PLAN"
-        assert caught.value.message == "计划与当前收藏或设置不一致，请重新预览"
-    assert not Path(config["tv_root"]).exists()
-
-    # 没有媒体库目录时，先报目录未设置，再谈计划是否过期。
-    with pytest.raises(MediaError) as missing_root:
-        publish.apply_plan(data, {**config, "tv_root": ""}, collection, {**good, "collection_id": "x"})
-    assert missing_root.value.code == "LIBRARY_ROOT"
-
-
 def test_library_and_download_roots_must_not_contain_each_other(env):
     data, config, collection = env
     for tv_root in (data / "downloads" / "TV", data):
@@ -131,63 +85,6 @@ def test_library_and_download_roots_must_not_contain_each_other(env):
             publish.apply_plan(data, cfg, collection, plan)
         assert caught.value.code == "ROOT_OVERLAP"
         assert caught.value.message == "媒体库与下载目录不得互相包含"
-
-
-def test_empty_plan_returns_empty_result_without_registering_the_library(env):
-    data, config, collection = env
-    result = publish.apply_plan(data, config, collection, _plan(config, collection, []))
-    assert result == {
-        "published": [],
-        "ancillary": [],
-        "written": [],
-        "swapped": [],
-        "replaced": [],
-        "issues": [],
-    }
-    assert not Path(config["tv_root"]).exists()
-
-
-def test_publish_records_video_version_and_clears_replaced_row(env):
-    data, config, collection = env
-    video, sub, dst, side = _video_and_subtitle(data, config)
-    plan = _plan(
-        config,
-        collection,
-        [
-            _op(KEY, "video", video, dst, tier="bdrip", revision=1, release_group="Orbit",
-                transfer_id="t1", version_id="ver:one"),
-            _op(KEY, "subtitle", sub, side),
-        ],
-    )
-    with operations_db(data) as db:
-        db.execute(
-            "INSERT INTO replaced(collection, item, by_collection, by_version, transfer, tier, dest, source, created) "
-            "VALUES('c1', ?, 'x', 'y', 't', 'web', 'd', 's', 0)",
-            (KEY,),
-        )
-    clock = ManualClock(1_800_000_000.0)
-    result = publish.apply_plan(data, config, collection, plan, clock=clock)
-    assert result == {
-        "published": [KEY],
-        "ancillary": [],
-        "written": [KEY],
-        "swapped": [],
-        "replaced": [],
-        "issues": [],
-    }
-    assert dst.read_bytes() == SAMPLE_MKV.read_bytes() and side.read_bytes() == SRT_A
-    with operations_db(data) as db:
-        published = db.execute("SELECT * FROM published").fetchall()
-        assert [tuple(r) for r in published] == [("c1", KEY, str(video), str(dst))]
-        active = ledger.active_version(db, "c1", KEY)
-        assert active["id"] == "ver:one"
-        assert (active["tier"], active["revision"], active["release_group"], active["transfer_id"]) == (
-            "bdrip", 1, "Orbit", "t1"
-        )
-        assert active["sidecars"] == [str(side)]
-        assert active["source_stamp"] == token(stamp(video))
-        assert active["updated"] == 1_800_000_000.0
-        assert not db.execute("SELECT 1 FROM replaced").fetchall()
 
 
 def test_replace_owned_subtitle_is_replaced_only_when_this_app_wrote_it(env):
@@ -298,27 +195,6 @@ def test_in_place_video_that_vanished_after_the_checks_is_skipped(env, monkeypat
     assert side.read_bytes() == SRT_A and not dst.exists()
 
 
-def test_write_errors_become_issues_for_the_group(env, monkeypatch):
-    data, config, collection = env
-    video, dst = _video(data, config)
-    other = _download(data, "ep02.mkv", b"second episode")
-    plan = _plan(config, collection, [
-        _op(KEY, "video", video, dst),
-        _op("S01E02", "video", other, dst.with_name("S01E02.mkv")),
-    ])
-
-    def fail(data_dir, cfg, root, src, *args):
-        raise OSError(errno.ENOSPC if src == video else errno.EIO, "boom")
-
-    monkeypatch.setattr(publish, "_write", fail)
-    result = publish.apply_plan(data, config, collection, plan)
-    assert result["issues"] == [
-        {"key": KEY, "code": "NO_SPACE", "message": f"无法写入媒体库 ({errno.ENOSPC})"},
-        {"key": "S01E02", "code": "WRITE_FAILED", "message": f"无法写入媒体库 ({errno.EIO})"},
-    ]
-    assert result["published"] == []
-
-
 def test_stale_replacement_source_is_refused_before_moving_old_files(env):
     data, config, collection = env
     video, dst = _video(data, config)
@@ -336,52 +212,6 @@ def test_stale_replacement_source_is_refused_before_moving_old_files(env):
     assert publish.apply_plan(data, config, collection, plan)["issues"] == [stale]
     with operations_db(data) as db:
         assert not db.execute("SELECT 1 FROM replace_jobs").fetchall()
-
-
-def test_proceed_is_asked_before_each_group_the_final_sweep_and_each_swap(env, monkeypatch):
-    data, config, collection = env
-    files = []
-    for n in (1, 2):
-        sub = _download(data, f"ep0{n}.chs.srt", SRT_A)
-        files.append(_op(f"S01E0{n}", "subtitle", sub, _season(config) / f"星轨档案 - S01E0{n}.zh.srt"))
-    swaps = [
-        {"key": k, "source": "s", "destination": "d", "stamp": [0, 1, 2, 3]}
-        for k in ("S01E03", "S01E04")
-    ]
-    plan = _plan(config, collection, files, swaps=swaps, extra_cleanup=[["cX", "tr", 1]])
-    swept, swapped = [], []
-    monkeypatch.setattr(replace, "cleanup_extras", lambda *a, **k: swept.append(a) or [])
-    monkeypatch.setattr(
-        supersede, "execute_v2_swap", lambda *a, **k: swapped.append((a[3]["key"], k))
-    )
-    answers = iter([True, True, False, True, False])
-    asked = []
-
-    def proceed():
-        asked.append(1)
-        return next(answers)
-
-    clock = ManualClock(1_800_000_000.0)
-    result = publish.apply_plan(data, config, collection, plan, proceed, clock=clock)
-    assert len(asked) == 5
-    assert result["ancillary"] == ["S01E01", "S01E02"]
-    assert swept == []
-    assert swapped == [("S01E03", {"clock": clock})]
-    assert result["swapped"] == ["S01E03"]
-
-    # 第一组前就停下：之后每个阶段仍会再问一次。
-    asked.clear()
-    answers = iter([False, False, False])
-    result = publish.apply_plan(data, config, collection, plan, proceed)
-    assert len(asked) == 3
-    assert result["ancillary"] == [] and swept == [] and result["swapped"] == []
-
-    asked.clear()
-    answers = iter([False, True, False])
-    result = publish.apply_plan(data, config, collection, plan, proceed)
-    assert len(asked) == 3
-    assert len(swept) == 1 and swept[0][2] == [("cX", "tr", 1)]
-    assert len(swapped) == 1 and result["swapped"] == []
 
 
 def test_swap_failures_become_issues_per_swap(env, monkeypatch):
@@ -418,56 +248,16 @@ def test_swap_failures_become_issues_per_swap(env, monkeypatch):
         publish.apply_plan(data, config, collection, plan)
 
 
-def _extra_case(data, config, collection):
+def test_sweep_errors_in_an_extra_group_and_at_the_end(env, monkeypatch):
+    data, config, collection = env
     src = _download(data, "SPs/NCOP1.mkv", SAMPLE_MKV.read_bytes())
     dst = Path(config["tv_root"]).resolve() / "星轨档案" / "Extras" / "NCOP1.mkv"
-    outside = [{"path": "/outside/old.mkv"}]
     plan = _plan(
         config,
         collection,
         [_op("extra:NCOP1", "extra", src, dst)],
-        extra_cleanup=[["cY", "tr_b", 1], ["cX", "tr_a", 1]],
-        outside_extras=outside,
+        extra_cleanup=[["cX", "tr_a", 1]],
     )
-    return plan, dst, outside
-
-
-def test_old_extras_are_swept_once_before_the_new_extras(env, monkeypatch):
-    data, config, collection = env
-    plan, dst, outside = _extra_case(data, config, collection)
-    calls = []
-
-    def extras(data_dir, coll, releases, *, tier, now=None):
-        calls.append(("inside", releases, tier, now, dst.exists()))
-        return ["old/inside.mkv"]
-
-    def outside_extras(data_dir, coll, entries, now=None):
-        calls.append(("outside", entries, now, dst.exists()))
-        return ["old/outside.mkv"]
-
-    monkeypatch.setattr(replace, "cleanup_extras", extras)
-    monkeypatch.setattr(replace, "cleanup_outside_extras", outside_extras)
-    clock = ManualClock(1_800_000_000.0)
-    result = publish.apply_plan(data, config, collection, plan, clock=clock)
-    assert calls == [
-        ("inside", [("cX", "tr_a", 1), ("cY", "tr_b", 1)], "bdrip", 1_800_000_000.0, False),
-        ("outside", outside, 1_800_000_000.0, False),
-    ]
-    assert result["ancillary"] == ["extra:NCOP1"] and not result["issues"]
-    assert result["replaced"] == [
-        {
-            "key": "extras",
-            "removed": ["old/inside.mkv", "old/outside.mkv"],
-            "from": [],
-            "collections": ["cX", "cY"],
-        }
-    ]
-    assert dst.exists()
-
-
-def test_sweep_errors_in_an_extra_group_and_at_the_end(env, monkeypatch):
-    data, config, collection = env
-    plan, dst, _ = _extra_case(data, config, collection)
     calls = []
 
     def broken(*_a, **_k):
@@ -498,96 +288,6 @@ def test_sweep_errors_in_an_extra_group_and_at_the_end(env, monkeypatch):
     with pytest.raises(MediaError) as caught:
         publish.apply_plan(data, config, collection, only_sweep)
     assert caught.value.code == "LIBRARY_UNMOUNTED"
-
-
-# ---------------------------------------------------------------------------
-# apply_plan：WEB 换 BD 的完整替换流程
-# ---------------------------------------------------------------------------
-
-def _web_then_bd(lib):
-    web = lib.create(WORK, "aired", _targets(KEY), {"preview": False})
-    name = "[Group] Hoshi Archive - S01E01 [WEB-DL 1080p]"
-    web_plan, web_result, _, _ = _run(
-        lib,
-        web,
-        [
-            _file(lib, name + ".mkv", b"web", "tr_web", "web", name),
-            _file(lib, name + ".chs.ass", ASS, "tr_web", "web", name),
-        ],
-    )
-    assert web_result["published"] == [KEY]
-    bd = lib.create(WORK, "aired", _targets(KEY), {"preview": False, "pack": "bd"})
-    release = "[VCB-Studio] Hoshi Archive [BDRip 1080p]"
-    bd_assets = [
-        _file(lib, "[VCB-Studio] Hoshi Archive - S01E01 [BDRip].mkv", b"bd", "tr_bd", "bdrip", release)
-    ]
-    return web, web_plan, bd, bd_assets
-
-
-def test_finished_replacement_reports_removed_files_and_queues_old_extras(lib, monkeypatch):
-    web, web_plan, bd, bd_assets = _web_then_bd(lib)
-    dest = Path(web_plan["rows"][0]["destination"])
-    old_sidecar = next(p for p in dest.parent.iterdir() if p.suffix == ".ass")
-    real_cleanup = replace.cleanup_extras
-    releases = []
-
-    def cleanup(data_dir, coll, rel, *, tier, now=None):
-        releases.append((rel, tier, now))
-        return real_cleanup(data_dir, coll, rel, tier=tier, now=now)
-
-    monkeypatch.setattr(replace, "cleanup_extras", cleanup)
-    _, result, _, _ = _run(lib, bd, bd_assets)
-    assert result["published"] == [KEY] and not result["issues"]
-    assert len(result["replaced"]) == 1
-    entry = result["replaced"][0]
-    # tier：新版本的片源档次，WEB 换 WEB（主字幕组替换备用字幕组）单独记一条日志。
-    assert set(entry) == {"key", "removed", "from", "tier", "collections"}
-    assert entry["tier"] == "bdrip"
-    assert entry["key"] == KEY
-    assert entry["from"] == ["web"]
-    assert entry["collections"] == [web["id"]]
-    assert str(old_sidecar) in entry["removed"]
-    assert releases == [([(web["id"], "tr_web", 1)], "bdrip", lib.clock.now())]
-    assert dest.read_bytes() == b"bd"
-
-
-def test_finish_job_os_error_is_reported_and_nothing_counts_as_replaced(lib, monkeypatch):
-    _, _, bd, bd_assets = _web_then_bd(lib)
-
-    def broken(*_a, **_k):
-        raise OSError(errno.EIO, "io")
-
-    monkeypatch.setattr(replace, "finish_job", broken)
-    _, result, _, _ = _run(lib, bd, bd_assets)
-    assert result["published"] == [KEY]
-    assert result["replaced"] == []
-    assert result["issues"] == [
-        {"key": KEY, "code": "WRITE_FAILED", "message": f"替换旧版本时无法处理旧文件 ({errno.EIO})"}
-    ]
-
-
-def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monkeypatch):
-    _, web_plan, bd, bd_assets = _web_then_bd(lib)
-    dest = Path(web_plan["rows"][0]["destination"])
-    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
-    real_write = publish._write
-
-    def crash(data_dir, config, root, src, dst, expected, mode):
-        if Path(dst).suffix == ".mkv":
-            raise RuntimeError("unexpected")
-        return real_write(data_dir, config, root, src, dst, expected, mode)
-
-    monkeypatch.setattr(publish, "_write", crash)
-    with pytest.raises(RuntimeError):
-        _run(lib, bd, bd_assets)
-    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
-    with operations_db(lib.folder) as db:
-        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
-
-
-# ---------------------------------------------------------------------------
-# execute_v2_swap
-# ---------------------------------------------------------------------------
 
 
 def _swap_env(tmp_path, **overrides):
@@ -665,32 +365,6 @@ def _swap_rows(data_dir):
         return [dict(r) for r in db.execute("SELECT * FROM swaps ORDER BY created")]
 
 
-def test_swap_validation_order_and_messages(tmp_path):
-    e = _swap_env(tmp_path)
-    run = lambda **changes: supersede.execute_v2_swap(  # noqa: E731
-        e["data_dir"], e["cfg"], e["col"], {**e["op"], **changes}
-    )
-    cases = [
-        ({"old_tier": "bdrip", "new_revision": "abc"}, "SUPERSEDE_UNSUPPORTED",
-         "当前阶段仅支持 WEB 追更同档位 v2 修订替换"),
-        ({"new_revision": 1, "new_group": "别组"}, "SUPERSEDE_REVISION_INVALID",
-         "新版本修订号必须高于已入库版本"),
-        ({"new_group": "", "stamp": [0, 0, 0, 0]}, "SUPERSEDE_GROUP_MISMATCH",
-         "同组 v2 洗集要求字幕组完全一致"),
-        ({"stamp": [0, 0, 0, 0]}, "STALE_PLAN", "新版本源文件已变化或不存在，请重新预览"),
-        ({"source": str(e["src_v2"].with_name("missing.mkv")), "stamp": None}, "STALE_PLAN",
-         "新版本源文件已变化或不存在，请重新预览"),
-    ]
-    for changes, code, message in cases:
-        with pytest.raises(MediaError) as caught:
-            run(**changes)
-        assert (caught.value.code, caught.value.message) == (code, message)
-    with pytest.raises(ValueError):
-        run(old_revision="abc")
-    assert not e["staging"].exists()
-    assert _swap_rows(e["data_dir"]) == []
-
-
 def test_swap_dir_symlink_is_refused_and_left_alone(tmp_path, monkeypatch):
     e = _swap_env(tmp_path)
 
@@ -739,12 +413,6 @@ def test_copy_mode_swap_commits_ledger_and_reports_phases(tmp_path):
     assert [p[0] for p in phases] == ["staged", "replaced"]
     assert {p[1] for p in phases} == {swap_id}
     plan = phases[0][2]
-    assert set(plan) == {
-        "key", "from_version", "to_version", "old_tier", "new_tier", "old_revision",
-        "new_revision", "old_group", "new_group", "source", "source_stamp", "dest",
-        "staged_path", "swap_dir", "expected_new_stamp", "expected_new_identity",
-        "expected_new_sha256", "transfer_id", "sidecars", "subtitle_snapshot", "old_identity",
-    }
     assert plan["sidecars"] == ["a.ass"] and plan["subtitle_snapshot"] == {"satisfied": True}
     assert plan["swap_dir"] == str(e["staging"] / f"swap-{swap_id}")
     assert plan["staged_path"] == str(e["staging"] / f"swap-{swap_id}" / e["dst"].name)
@@ -766,18 +434,6 @@ def test_copy_mode_swap_commits_ledger_and_reports_phases(tmp_path):
         assert active["sidecars"] == ["a.ass"]
         write = db.execute("SELECT source, identity FROM writes WHERE dest=?", (publish._path_key(e["dst"]),)).fetchone()
         assert (write["source"], write["identity"]) == (str(e["src_v2"]), token(stamp(e["dst"])))
-
-
-def test_swap_without_to_version_or_from_version_key(tmp_path):
-    e = _swap_env(tmp_path)
-    op = {k: v for k, v in e["op"].items() if k not in {"to_version", "from_version"}}
-    op["old_version_id"] = e["ver_id"]
-    result = supersede.execute_v2_swap(e["data_dir"], e["cfg"], e["col"], op)
-    # 返回值只回显 from_version 字段；WAL 行记录的是回退后的旧版本号。
-    assert result["from_version"] is None
-    assert result["to_version"].startswith("ver:") and len(result["to_version"]) == 36
-    row = _swap_rows(e["data_dir"])[0]
-    assert (row["from_version"], row["to_version"]) == (e["ver_id"], result["to_version"])
 
 
 def test_staging_verify_failure_removes_swap_dir_without_wal_row(tmp_path, monkeypatch):

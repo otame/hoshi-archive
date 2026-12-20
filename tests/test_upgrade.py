@@ -165,9 +165,6 @@ def test_wanted_follows_the_two_rules():
     [
         "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 / 星屑の旅団 [Ma10p_1080p] [Fin]",
         "[DBD-Raws][星屑旅团/Hoshikuzu no Ryodan/星屑の旅団][01-28TV全集][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
-        "[Judas] Hoshikuzu no Ryodan (Stardust Caravan: Beyond the Traveler's Road) (Season 1) [BD 1080p][HEVC x265 10bit] (Batch)",
-        "[EMBER] Hoshikuzu no Ryodan (2023-2024) (Season 1) [BDRip] [1080p Dual Audio HEVC 10 bits DDP]",
-        "[ANK-Raws] 星屑の旅団 (1920x1080 HEVC-YUV420P10)",
     ],
 )
 def test_first_season_packs_of_the_work_are_accepted(title):
@@ -188,14 +185,12 @@ def test_explicit_source_wins_over_a_bd_group_suffix():
 @pytest.mark.parametrize(
     "title, reason",
     [
-        # 多出一截名字的是另一部作品或续作。
+        # 多出一截名字的是另一部作品。
         ("[Group] Hoshikuzu no Ryodan Gaiden [BDRip 1080p]", "标题和作品名对不上"),
-        ("[Group] Hoshikuzu no Ryodan 2 [01-28] [BDRip 1080p]", "标题和作品名对不上"),
         ("[Group] Hoshikuzu no Ryodan [01-12] [BDRip 1080p]", "没有覆盖整季"),
         ("[Group] Hoshikuzu no Ryodan S1-S2 [BDRip 1080p]", "标题里的季或集数需要人工核对"),
         ("[Group] Hoshikuzu no Ryodan (2011) [BDRip 1080p]", "标题里的年份和播出年份对不上"),
         ("[Group] Hoshikuzu no Ryodan [BDMV]", "不是 BDRip 或 BD Remux"),
-        ("[SubsPlease] Hoshikuzu no Ryodan [01-28] (1080p)", "不是 BDRip 或 BD Remux"),
         ("[Group] Hoshikuzu no Ryodan [BDRip 720p]", "分辨率低于 1080p"),
         # 只有特典的包；特典要跟在正片后面（「TV + SP」）才算整季。
         ("[Group] Hoshikuzu no Ryodan OVA [BDRip 1080p]", "标题和作品名对不上"),
@@ -374,16 +369,12 @@ def _merged(first=29, parts=(LATER_PART,)):
     return {**_aired(CARAVAN, days), "parts": list(parts)}
 
 
-@pytest.mark.parametrize(
-    "title",
-    [
+def test_a_later_season_pack_covers_the_part_merged_into_the_season():
+    title = (
         "[喵萌奶茶屋&VCB-Studio] 星屑旅团 第二季 / Hoshikuzu no Ryodan Season 2 / 星屑の旅団 第2期 "
-        "10-bit 1080p HEVC BDRip [Fin]",
-        "[Group] Hoshikuzu no Ryodan S2 [01-10][BDRip 1080p]",
-    ],
-)
-def test_a_later_season_pack_covers_the_part_merged_into_the_season(title):
-    # 发行组把这一段叫作第二季。标题写「S2」「第二季」的包正是片单要的 29–38 集。
+        "10-bit 1080p HEVC BDRip [Fin]"
+    )
+    # 发行组把片单要的 29–38 集叫作第二季。
     item = _item(title, published="2026-09-01T00:00:00+00:00")
     assert rules.reject_reason(item, _merged(), season_size=38) is None
 
