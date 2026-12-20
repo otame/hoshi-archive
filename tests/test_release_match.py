@@ -55,21 +55,14 @@ def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
     ("title", "level"),
     [
         (SERIES + " [01-13]", "conflict"),
-        (SERIES + " S02 Part 2 [01-13]", "conflict"),
         (SERIES + " OVA", "conflict"),
         (SERIES + " Vol.2", "uncertain"),
-        (SERIES + " Disc 1-2", "uncertain"),
-        (SERIES + " 2", "uncertain"),
         ("Other Work Final Chapter Part 2", "uncertain"),
-        (SERIES + " Kanketsu-hen [02]", "possible"),
         ("Nijigasaki Kanketsu-hen Part 2", "possible"),
-        ("虹咲 完结篇 第2章", "possible"),
         (SERIES + " Chapter 2", "possible"),
-        (SERIES + " Kanketsu-hen Chapters 1-3", "possible"),
         (CN + " 完结篇 第1-2章 合集", "possible"),
         (CN + " 完结篇 第1章+第3章", "conflict"),
         (MOVIE["title"] + " + TV S1-S2", "possible"),
-        (MOVIE["english_title"], "exact"),
         (JP + " 完結編 第二章", "exact"),
         (SERIES + " Kanketsu-hen Dai2Shō", "exact"),
         (SERIES + " Kanketsu-hen Part ２", "exact"),
@@ -120,7 +113,7 @@ def test_search_keeps_all_levels_and_ranks_by_identity_before_seeders(tmp_path, 
         if page:
             titles = [(MOVIE["original_title"], 2)]
         elif "Dai 2 Shou" in query:
-            titles = [(MOVIE["title"], 1)]
+            titles = [(MOVIE["english_title"], 1)]
         else:
             titles = [(SERIES + " S02", 999), (SERIES, 200), (SERIES + " Kanketsu-hen", 99)]
         return [

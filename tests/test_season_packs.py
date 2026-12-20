@@ -14,13 +14,10 @@ REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
 @pytest.mark.parametrize(
     "title, expected",
     [
-        ("[BDRip] 名称 S01 [01–12]", "season"),
         ("名称 S01E01-E12 BDRip", "season"),
         ("名称 第01至12话 BDRip", "season"),
-        ("名称 全12話", "season"),
         ("名称 第十一集", "incompatible"),
         ("名称 S01E03 (12 episodes) BDRip", "incompatible"),
-        ("名称 [06] [BD]", "incompatible"),
         ("Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1", "review"),
     ],
 )

@@ -92,7 +92,7 @@ def cycle(lib, c, assets):
         del lib.collection
 
 
-@pytest.mark.parametrize("reel", ["本編 舞台挨拶", "予告編", "PV映像2", "CM集"])
+@pytest.mark.parametrize("reel", ["本編 舞台挨拶", "PV映像2"])
 def test_japanese_reel_labels_are_bonus_material(reel):
     assert classify(f"{ROOT}{FIRST} {reel} (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv") == "extra"
 

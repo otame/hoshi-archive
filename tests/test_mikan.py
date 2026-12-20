@@ -181,7 +181,7 @@ GROUP_ROWS = {
         _row("冰之城墙「氷の城壁」The Ramparts of Ice S02E09 1080p 日英双语-多国字幕", "909.4MB", "2026/11/27 00:00", "2" * 40),
     ],
     "357": [
-        _row("[SweetSub][冰之城墙][Koori no Jouheki][23][WebRip][1080P][AVC 8bit][简日双语]", "333.8MB", "2026/11/28 02:29", "d" * 40),
+        _row("[SweetSub][冰之城墙][Koori no Jouheki][23][WebRip][4K][AVC 8bit][简日双语]", "333.8MB", "2026/11/28 02:29", "d" * 40),
         _row("[SweetSub][冰之城墙][Koori no Jouheki][22.5][WebRip][1080P][AVC 8bit][简日双语]", "120MB", "2026/11/25 02:29", "a" * 40),
         *(
             _row(f"[SweetSub][冰之城墙][Koori no Jouheki][{n:02d}][WebRip][1080P][AVC 8bit][简日双语]", "330MB", f"2026/{1 + n // 3:02d}/01 02:29", f"{n:040x}")
@@ -241,10 +241,10 @@ def test_mikan_subgroup_releases_come_from_the_expand_table_one_group_at_a_time(
     sweet = _releases("357")
     assert [r["episode"] for r in sweet["releases"]][:3] == [23, None, 22]
     assert len(sweet["releases"]) == 15 and sweet["more"] is True
-    assert sweet["latest_episode"] == 23
+    assert sweet["latest_episode"] == 23 and sweet["tags"] == ["4K", "简", "日"]
     empty = _releases("999")
     assert empty["releases"] == [] and empty["latest_episode"] is None
-    assert empty["updated_at"] == "" and empty["more"] is False
+    assert empty["updated_at"] == "" and empty["more"] is False and empty["tags"] == []
 
 
 def test_mikan_subgroup_ids_must_be_numbers():
@@ -312,8 +312,6 @@ def test_mikan_search_without_bangumi_stops_at_the_torrent_table():
     [
         ("[桜都字幕组] 冰之城墙 [22][1080P][繁体内嵌]", ["1080p", "繁", "内嵌"]),
         ("[ToonsHub] Show - 01 [1080P][DUAL][CHS&CHT&JP&EN][MKV]", ["1080p", "简", "繁", "日", "英"]),
-        ("[喵萌奶茶屋] 日常 - 01 [4K][简日双语]", ["4K", "简", "日"]),
-        ("Show without tags", []),
     ],
 )
 def test_release_tags(title, tags):

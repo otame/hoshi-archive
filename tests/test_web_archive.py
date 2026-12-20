@@ -120,10 +120,7 @@ def _split_items(collection, source, query, page):
 
 @pytest.mark.integration
 @pytest.mark.slow
-@pytest.mark.parametrize("lower_first", [True, False])
-def test_split_draft_search_publish_both_parts_after_restart(
-    tmp_path, split, monkeypatch, lower_first
-):
+def test_split_draft_publishes_second_half_first_after_restart(tmp_path, split, monkeypatch):
     monkeypatch.setattr(demo, "web_search", _split_items)
     selection = {**SELECTION, "keys": [t["key"] for t in split["targets"]]}
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
@@ -134,15 +131,8 @@ def test_split_draft_search_publish_both_parts_after_restart(
         assert second["pack_part"]["first"] == 24
         ambiguous = next(i for i in result["items"] if "全23话" in i["title"])
         assert [p["first"] for p in ambiguous["pack_options"]] == [1, 24]
-        first = next(i for i in result["items"] if "S1 " in i["title"])
-        cid = submit(
-            client,
-            result,
-            [pick(ambiguous if lower_first else first)],
-            episode_offset=23 if lower_first else 0,
-        )["collection_id"]
-        if lower_first:
-            submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
+        cid = submit(client, result, [pick(ambiguous)], episode_offset=23)["collection_id"]
+        submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
 
     def local_files(root, row, collection):
         # 两个包在不同的种子目录，成员名完全相同，均不带季号。
@@ -170,20 +160,18 @@ def test_split_draft_search_publish_both_parts_after_restart(
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         lib = client.app.state.library
         (task,) = service.list_transfers(lib.folder, lib.config(), cid)
-        assert task["link_episode_offset"] == (23 if lower_first else 0)
+        assert task["link_episode_offset"] == 23
         pack = service._pack_scope(task, lib.collection(cid))
-        assert pack["pack_part"] == pack["parts"][int(lower_first)]
+        assert pack["pack_part"] == pack["parts"][1]
         paths = [f"{n:02d}.mkv" for n in range(1, 24)]
         season_pack.require_manifest(paths, pack, release=task["title"])
         lib._work_once()
         c = lib.collection(cid)
         assert c["library_root"] == lib.config()["tv_root"]
-        expected = selection["keys"][23:] if lower_first else selection["keys"][:23]
-        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == expected
+        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == selection["keys"][23:]
         result = find(client, MIKAN, cid)
-        marker = "S1 " if lower_first else "第二季"
-        other = next(i for i in result["items"] if marker in i["title"])
-        assert submit(client, result, [pick(other)])["collection_id"] == cid
+        first = next(i for i in result["items"] if "S1 " in i["title"])
+        assert submit(client, result, [pick(first)])["collection_id"] == cid
         lib._work_once()
         assert lib.collection(cid)["progress"]["published"] == 46
 

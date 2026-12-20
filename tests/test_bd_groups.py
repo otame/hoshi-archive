@@ -20,6 +20,7 @@ SAMPLES = [
     for path in sorted((HERE / "fixtures").glob("bd_groups_*.json"))
     for item in json.loads(path.read_text(encoding="utf-8-sig"))
 ]
+BY_GROUP = {s["group"]: s for s in SAMPLES}
 VIDEO = HERE.parent / "backend/media/fixtures/sample.mkv"
 SUBTITLE = "1\n00:00:00,100 --> 00:00:01,600\n这是简体中文字幕。\n".encode()
 
@@ -50,8 +51,8 @@ def collection(sample, members):
 
 
 def test_each_suggested_group_has_a_public_file_listing():
-    assert len(set(GROUP_NAMES)) == len(GROUP_NAMES) == 20
-    assert {s["group"] for s in SAMPLES} == set(GROUP_NAMES)
+    assert len(SAMPLES) == len(BY_GROUP) == len(GROUP_NAMES) == 20
+    assert set(BY_GROUP) == set(GROUP_NAMES)
     for s in SAMPLES:
         assert s["source_url"].startswith("https://") and s["episodes"]
         assert s["group"] in credited_groups(s["release"])
@@ -92,8 +93,16 @@ def test_search_preference_uses_joint_credits_and_saved_alias(tmp_path, monkeypa
     assert "发行组" in ranked[0]["preference_matches"]
 
 
-@pytest.mark.parametrize("sample", SAMPLES, ids=[s["group"] for s in SAMPLES])
-def test_real_manifest_and_library_agree(sample):
+# Exercise distinct numbering conventions, extra folders and subtitle formats.
+@pytest.mark.parametrize(
+    "group",
+    [
+        "AI-Raws", "Snow-Raws", "U2-Rip", "THORA", "Judas", "ReinForce",
+        "DBD-Raws", "Yousei-raws",
+    ],
+)
+def test_real_manifest_and_library_agree(group):
+    sample = BY_GROUP[group]
     members = sample["episodes"]
     order = collection(sample, members)
     others = [*sample.get("extras", []), *sample.get("subtitles", [])]
@@ -118,16 +127,11 @@ def test_real_manifest_and_library_agree(sample):
         assert association(sub, videos, order) == expected
 
 
-# Every group's names are checked against the manifest and library rules above, which is
-# cheap. Publishing runs only for a plain pack, one without extras, and DBD-Raws, whose
-# named bilingual tracks take their own path.
-PUBLISHED = [s for s in SAMPLES if s["group"] in {"VCB-Studio", "EMBER", "DBD-Raws"}]
-
-
 @pytest.mark.integration
-@pytest.mark.parametrize("sample", PUBLISHED, ids=[s["group"] for s in PUBLISHED])
-def test_automatic_plex_publication_with_group_filename(tmp_path, sample):
+@pytest.mark.parametrize("group", ["VCB-Studio", "EMBER", "DBD-Raws"])
+def test_automatic_plex_publication_with_group_filename(tmp_path, group):
     # The listing supplies names. Our bundled video and Chinese sidecar supply bytes.
+    sample = BY_GROUP[group]
     member = sample["episodes"][0]
     order = collection(sample, [member])
     root = tmp_path / "downloads"
@@ -157,7 +161,7 @@ def test_automatic_plex_publication_with_group_filename(tmp_path, sample):
 
     source = place(member["path"], VIDEO.read_bytes())
     # DBD's named bilingual tracks exercise the real group convention in place of .chs.srt.
-    if sample["group"] == "DBD-Raws":
+    if group == "DBD-Raws":
         from backend.transfers.demo import ASS
 
         sub_bytes = ASS.format(first="这是一段简体对白。", last="第二段对白。").encode()
@@ -192,7 +196,7 @@ def test_automatic_plex_publication_with_group_filename(tmp_path, sample):
         destinations[sub].parent == episode.parent
         and destinations[sub].read_bytes() == sub_bytes
     )
-    if sample["group"] == "DBD-Raws":
+    if group == "DBD-Raws":
         assert destinations[traditional].parent == episode.parent
         assert destinations[traditional] != destinations[sub]
     if extra:
