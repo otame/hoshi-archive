@@ -17,7 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from ..bd_structure import titles_of
-from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
+from ..rate_limit import DOMAIN_LIMITER
 from ..settings import proxy_address
 from ..settings_ui import settings_path
 from .core import MediaError, stamp, token
@@ -133,10 +133,7 @@ def _read_response(session, url, hosts, limit, allowed_types):
             if response.status_code in (401, 403):
                 raise MediaError("SUBTITLE_AUTH", "来源要求登录，请打开原帖或上传字幕")
             if response.status_code == 429:
-                delay = parse_retry_after(
-                    response.headers.get("Retry-After"), clock=DOMAIN_LIMITER._clock
-                )
-                DOMAIN_LIMITER.note_retry_after(target, delay)
+                delay = DOMAIN_LIMITER.note_retry_after(target, response.headers.get("Retry-After"))
                 error = MediaError(
                     "SUBTITLE_QUOTA", f"字幕站点暂时限流，请在 {math.ceil(delay)} 秒后重试"
                 )

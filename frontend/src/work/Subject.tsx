@@ -3,7 +3,6 @@ import { Back, Backdrop, Cover, Empty, Notice, Pill } from "../components/ui";
 import { api, Data } from "../api/client";
 import { prefetch, useAction, useLoad } from "../api/load";
 import { go, params } from "../lib/navigation";
-import { invalidateWallPages } from "../home/Wall";
 import { DetailPlaceholder, prefetchArtwork } from "./artwork";
 import { SourceTierControl } from "./SourceTierControl";
 import { workPaths } from "./workPaths";
@@ -17,22 +16,22 @@ export function Subject({
   provider: string;
   review: boolean;
 }) {
-  const [p, P] = useState(provider),
-    [order, O] = useState("aired"),
-    [tick, T] = useState(0),
-    [q, Q] = useState(""),
-    [manual, M] = useState(""),
-    [kind, K] = useState("tv"),
-    [query, X] = useState("");
+  const [selectedProvider, setProvider] = useState(provider);
+  const [order, setOrder] = useState("aired");
+  const [tick, setTick] = useState(0);
+  const [q, setSearch] = useState("");
+  const [manual, setManual] = useState("");
+  const [kind, setKind] = useState("tv");
+  const [query, setQuery] = useState("");
   const s = useLoad("/discovery/" + id, tick);
   const matches = useLoad(
-    "/discovery/" + id + "/matches?" + params({ provider: p, order }) + query,
+    "/discovery/" + id + "/matches?" + params({ provider: selectedProvider, order }) + query,
     tick,
   );
   const action = useAction();
   const v = s.data?.subject ?? s.data;
   const workPath = (m: Data) => {
-    const targetProvider = m.work.provider || p;
+    const targetProvider = m.work.provider || selectedProvider;
     const targetOrder = m.order || order;
     return (
       "/work/" +
@@ -62,10 +61,11 @@ export function Subject({
     !query &&
     !items.some((item: Data) => item.status === "review") &&
     matched.length === 1 &&
-    matched[0].work?.provider === p &&
+    matched[0].work?.provider === selectedProvider &&
     (matched[0].order || "aired") === order
       ? matched[0]
       : null;
+  const destination = target && workPath(target);
   const [browsing, setBrowsing] = useState(review);
   useEffect(() => {
     if (!matches.loading && !target) setBrowsing(true);
@@ -73,7 +73,7 @@ export function Subject({
   useEffect(() => {
     if (!target) return;
     // 作品页要读的东西先要上，再原地换过去。
-    const work = { ...target.work, provider: target.work.provider || p };
+    const work = { ...target.work, provider: target.work.provider || selectedProvider };
     const paths = workPaths(
       work.provider,
       work.kind,
@@ -85,8 +85,8 @@ export function Subject({
     prefetch(paths.scopes);
     if (paths.groups) prefetch(paths.groups);
     prefetchArtwork(work);
-    location.replace("#" + workPath(target));
-  }, [target]);
+    location.replace("#" + destination);
+  }, [target, destination, selectedProvider, order, id]);
   if (!browsing) return <DetailPlaceholder />;
   return (
     <>
@@ -134,11 +134,11 @@ export function Subject({
               来源
               <select
                 aria-label="来源"
-                value={p}
+                value={selectedProvider}
                 onChange={(e) => {
-                  P(e.target.value);
-                  O("aired");
-                  X("");
+                  setProvider(e.target.value);
+                  setOrder("aired");
+                  setQuery("");
                 }}
               >
                 <option value="tmdb">TMDB</option>
@@ -147,9 +147,9 @@ export function Subject({
             </label>
             <label>
               集序
-              <select value={order} onChange={(e) => O(e.target.value)}>
+              <select value={order} onChange={(e) => setOrder(e.target.value)}>
                 <option value="aired">Aired</option>
-                {p === "tvdb" && <option value="dvd">DVD</option>}
+                {selectedProvider === "tvdb" && <option value="dvd">DVD</option>}
               </select>
             </label>
           </div>
@@ -164,7 +164,7 @@ export function Subject({
             <article
               className="match"
               key={[
-                m.work.provider || p,
+                m.work.provider || selectedProvider,
                 m.work.kind,
                 m.work.source_id,
                 m.order || order,
@@ -179,7 +179,7 @@ export function Subject({
                     m.work.original_title,
                     m.work.year,
                     m.work.kind === "movie" ? "电影" : "剧集",
-                    p.toUpperCase() + " #" + m.work.source_id,
+                    selectedProvider.toUpperCase() + " #" + m.work.source_id,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -224,16 +224,15 @@ export function Subject({
                   onClick={() =>
                     action.run(async () => {
                       await api("/discovery/" + id + "/matches", "PUT", {
-                        provider: p,
+                        provider: selectedProvider,
                         kind: m.work.kind,
                         source_id: m.work.source_id,
                         order,
                         keys: m.keys || [],
                         action: "reject",
                       });
-                      invalidateWallPages();
                       window.dispatchEvent(new Event("hoshi:tracking-changed"));
-                      T((x) => x + 1);
+                      setTick((x) => x + 1);
                     })
                   }
                 >
@@ -250,22 +249,22 @@ export function Subject({
           <div className="inline">
             <label>
               别名
-              <input value={q} onChange={(e) => Q(e.target.value)} />
+              <input value={q} onChange={(e) => setSearch(e.target.value)} />
             </label>
             <label>
               目标 ID
-              <input value={manual} onChange={(e) => M(e.target.value)} />
+              <input value={manual} onChange={(e) => setManual(e.target.value)} />
             </label>
             <select
               aria-label="作品类型"
               value={kind}
-              onChange={(e) => K(e.target.value)}
+              onChange={(e) => setKind(e.target.value)}
             >
               <option value="tv">剧集</option>
               <option value="movie">电影</option>
             </select>
             <button
-              onClick={() => X("&" + params({ q, source_id: manual, kind }))}
+              onClick={() => setQuery("&" + params({ q, source_id: manual, kind }))}
             >
               查找候选
             </button>

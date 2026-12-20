@@ -2,7 +2,6 @@
 
 import os
 import re
-import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -16,6 +15,7 @@ from .core import (
     classify_in,
     clean_segment,
     confined,
+    folded_path,
     issue,
     stamp,
     token,
@@ -68,7 +68,7 @@ def _extra_names(db, folder):
         for path in folder.iterdir():
             owner = written.get(_path_key(path))
             if path.suffix.lower() in VIDEO_SUFFIXES:
-                owners[unicodedata.normalize("NFC", path.stem).casefold()] = owner
+                owners[folded_path(path.stem)] = owner
             if owner is not None and not path.is_symlink() and path.is_file():
                 previous[owner] = path
         loose = folder / "Subtitles"
@@ -200,9 +200,7 @@ class _ExtrasPlanner:
                 for path in self.doomed:
                     gone = Path(path)
                     if gone.parent == folder:
-                        owners.pop(
-                            unicodedata.normalize("NFC", gone.stem).casefold(), None
-                        )
+                        owners.pop(folded_path(gone.stem), None)
             self.folders[season] = (folder, owners, previous)
             for source in self.folders[season][2]:
                 self.published_seasons[source].add(season)

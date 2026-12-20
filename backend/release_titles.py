@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from .bd_structure import (
     NUMERAL,
@@ -13,6 +13,7 @@ from .bd_structure import (
     titles_of,
     work_names,
 )
+from .release_seasons import air_date
 
 _BRACKETS = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）")
 _BILINGUAL = re.compile(r"\s*[/／|｜]\s*")
@@ -288,20 +289,12 @@ def year_conflicts(title, collection):
     return not any(low <= year <= high for year in found)
 
 
-def _day(value):
-    try:
-        return date.fromisoformat(str(value or "")[:10])
-    except ValueError:
-        return None
-
-
 def _last_aired(collection):
     """片单里最晚播出的一集是哪天；集都没有日期时退到作品的首播日。"""
-    days = [
-        _day(t.get("date") or t.get("air_date")) for t in collection.get("targets") or []
-    ]
-    days = [d for d in days if d]
-    return max(days) if days else _day((collection.get("work") or {}).get("date"))
+    days = (
+        air_date(t.get("date") or t.get("air_date")) for t in collection.get("targets") or []
+    )
+    return max(filter(None, days), default=None) or air_date((collection.get("work") or {}).get("date"))
 
 
 def published_before_airing(item, collection):

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cover, Empty, Notice } from "../components/ui";
 import type { Data } from "../api/client";
 import { useLoad } from "../api/load";

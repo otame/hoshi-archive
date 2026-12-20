@@ -12,7 +12,6 @@ works and files organized afterwards.
 import json
 import os
 import re
-import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -24,7 +23,7 @@ from jinja2.filters import FILTERS
 from jinja2.sandbox import SandboxedEnvironment
 
 from ..db import readonly_library
-from .core import MediaError, clean_segment, episode_key, provider_tag
+from .core import MediaError, clean_segment, episode_key, folded_path, provider_tag
 
 FOLDER_FORMATS = ("title", "title_year", "title_year_id")
 DEFAULT_FOLDER_FORMAT = "title"
@@ -418,10 +417,6 @@ def preview_movie_naming(folder_format, template):
 # --- Folder already used in the library --------------------------------------
 
 
-def _fold(name):
-    return unicodedata.normalize("NFC", name).casefold()
-
-
 def _collection_works(data_dir, ids):
     if not ids:
         return {}
@@ -462,7 +457,7 @@ def _plex_folder(collection, root, taken):
         if len(parts) < 2 or (kind == "tv" and len(parts) > 3):
             continue
         folder = _work_folder(parts, kind)
-        if _fold(folder) in taken or _fold(parts[0]) in taken or not (root / folder).is_dir():
+        if folded_path(folder) in taken or folded_path(parts[0]) in taken or not (root / folder).is_dir():
             continue
         named = False
         if kind == "movie":
@@ -520,7 +515,7 @@ def show_naming(data_dir, config, collection, root):
         ):
             kin_rows[folder] += 1
         else:
-            taken.update((_fold(folder), _fold(folder.split(os.sep)[0])))
+            taken.update((folded_path(folder), folded_path(folder.split(os.sep)[0])))
     for counts in (own_rows, kin_rows):
         if counts:
             return replace(naming, folder=counts.most_common(1)[0][0])
@@ -535,6 +530,6 @@ def show_naming(data_dir, config, collection, root):
     start = FOLDER_FORMATS.index(base_format)
     for folder_format in FOLDER_FORMATS[start:]:
         name = show_folder(work, folder_format)
-        if _fold(name) not in taken:
+        if folded_path(name) not in taken:
             return replace(naming, folder=name)
     return replace(naming, folder=show_folder(work, "title_year_id"))

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { Notice, Tone } from "../components/ui";
 import { api, Data } from "../api/client";
 import { forgetKept, useAction, useLoad } from "../api/load";
@@ -171,12 +171,16 @@ export function CleanupConfirm({
   const [preview, setPreview] = useState<Data | null>(null);
   const [error, setError] = useState("");
   const action = useAction();
-  const key = ids.join(",");
+  // 轮询会重建数组，只在实际选中的片单变化时重读预览。
+  const key = JSON.stringify(ids);
+  const readPreview = useEffectEvent((signal: AbortSignal) =>
+    api("/source-cleanup/preview", "POST", { ids } satisfies SourceCleanupPreview, signal),
+  );
   useEffect(() => {
     const abort = new AbortController();
     setPreview(null);
     setError("");
-    api("/source-cleanup/preview", "POST", { ids } satisfies SourceCleanupPreview, abort.signal)
+    readPreview(abort.signal)
       .then(setPreview)
       .catch((e) => {
         if (!abort.signal.aborted) setError((e as Error).message);

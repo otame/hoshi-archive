@@ -1,4 +1,4 @@
-import NamingSettings from "../NamingSettings";
+import { NamingGroup } from "../NamingSettings";
 import { Card, Field, type FieldSpec, type Form, Jump, TestButton } from "../fields";
 
 // ---------------------------------------------------------------- 目录与入库
@@ -115,18 +115,8 @@ export function LibrarySection({ form }: { form: Form }) {
         title="整理命名"
         about="剧集与电影入库时的文件夹和文件名，只对之后整理的作品生效：已入库的文件保留原名，同一部作品的新文件继续放进原来的文件夹。"
       >
-        <NamingSettings
-          folderFormat={form.value("tv_folder_format")}
-          template={form.value("tv_episode_template")}
-          defaultTemplate={form.saved.default_episode_template ?? ""}
-          movieFolderFormat={form.value("movie_folder_format")}
-          movieTemplate={form.value("movie_file_template")}
-          defaultMovieTemplate={form.saved.default_movie_template ?? ""}
-          onChange={form.edit}
-          open={form.naming.open}
-          onToggle={form.naming.toggle}
-          invalid={form.invalid?.field}
-        />
+        <NamingGroup form={form} kind="tv" />
+        <NamingGroup form={form} kind="movie" />
       </Card>
 
       <Card panel="cleanup" title="入库后的清理" about="入库并校验后会删除下载源文件，规则如下。">

@@ -40,7 +40,7 @@ from ..bd_structure import (
 )
 from ..db import readonly_library
 from ..release_titles import same_film
-from .core import VIDEO_SUFFIXES, classify_in, episode_key, source_keys, stamp, token
+from .core import VIDEO_SUFFIXES, classify_in, episode_key, folded_path, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
     _path_key,
@@ -167,17 +167,13 @@ def _listing(folder, listings):
     return listings[key]
 
 
-def _folded(text):
-    return unicodedata.normalize("NFC", text).casefold()
-
-
 def is_sidecar_name(video_stem, name):
     """Whether ``name`` is one of the subtitle names written for a video with this stem."""
     suffix = Path(name).suffix
     if suffix.lower() not in SIDECARS:
         return False
-    folded_name = _folded(name)
-    head = _folded(video_stem) + "."
+    folded_name = folded_path(name)
+    head = folded_path(video_stem) + "."
     if not folded_name.startswith(head):
         return False
     return bool(
@@ -355,16 +351,16 @@ def _outside_videos(db, folder, collection, listings):
 def _outside_subtitles(db, video, folder_videos, listings):
     """Outside subtitles named after an outside video, never another video's."""
     stems = sorted(
-        (_folded(Path(n).stem) for n in folder_videos), key=len, reverse=True
+        (folded_path(Path(n).stem) for n in folder_videos), key=len, reverse=True
     )
-    video_stem = _folded(video.stem)
+    video_stem = folded_path(video.stem)
     found = []
     for folder in (video.parent, video.parent / "Subs", video.parent / "Subtitles"):
         for name in _listing(folder, listings):
             suffix = Path(name).suffix.lower()
             if suffix not in SIDECARS:
                 continue
-            folded_name = _folded(name)
+            folded_name = folded_path(name)
             owner = next(
                 (s for s in stems if folded_name.startswith(s + ".")),
                 None,

@@ -20,13 +20,13 @@ import errno
 import json
 import os
 import shutil
-import unicodedata
 from pathlib import Path
 
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
     confined,
+    folded_path,
     same_stamp,
     stamp,
     stamp_tokens,
@@ -37,10 +37,10 @@ from .library_roots import ensure_root
 from .naming import configured_naming, movie_stem, show_naming
 from .publish import (
     _copy_lock,
-    _folded,
     _path_key,
     _rename_new,
     _validate_destination,
+    copy_to_staging,
     library_root,
     order_allowed,
     same_content,
@@ -101,17 +101,13 @@ def clear(data_dir, cid):
             db.execute(f"DELETE FROM {JOURNAL} WHERE collection=?", (str(cid),))
 
 
-def _lexical(path):
-    return unicodedata.normalize("NFC", str(path)).casefold()
-
-
 def _under(path, folder):
     """Whether the recorded `path` lies in the resolved `folder`.
 
     Ledger paths were written from resolved library folders, so comparing the text is
     enough; resolving each of a large library's paths would be slow on a network share.
     """
-    return _lexical(path).startswith(_lexical(folder) + os.sep)
+    return folded_path(path).startswith(folded_path(folder) + os.sep)
 
 
 def _season(collection):
@@ -281,10 +277,7 @@ def _copy(config, root, old, new):
             _conflict("暂存路径含有符号链接")
         try:
             tmp.unlink(missing_ok=True)
-            with tmp.open("xb") as out, old.open("rb") as source:
-                shutil.copyfileobj(source, out, 1024 * 1024)
-                out.flush()
-                os.fsync(out.fileno())
+            copy_to_staging(old, tmp)
             if not same_content(old, tmp):
                 raise MediaError("COPY_VERIFY", "复制后校验失败")
             st = old.stat()
@@ -639,13 +632,13 @@ def inherited_name(data_dir, config, collection):
 def rename_film(data_dir, config, collection, film, stem, *, demo=False):
     """Give a movie its own file name, along with the subtitles named after it."""
     videos = [
-        _folded(p.stem) for p in film.parent.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES
+        folded_path(p.stem) for p in film.parent.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES
     ]
-    own = _folded(film.stem)
+    own = folded_path(film.stem)
     names = {film: film.with_name(stem + film.suffix)}
     for folder in (film.parent, film.parent / "Subs", film.parent / "Subtitles"):
         for path in sorted(folder.iterdir()) if folder.is_dir() else ():
-            name = _folded(path.name)
+            name = folded_path(path.name)
             if path.suffix.lower() in SIDECARS and path.is_file() and not path.is_symlink():
                 # "Film 2.zh.ass" belongs to "Film 2", not to "Film".
                 owner = max((v for v in videos if name.startswith(v + ".")), key=len, default="")

@@ -142,11 +142,11 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     const box = (await row.boundingBox())!;
     const y = box.y + box.height / 2;
     const url = page.url();
-    await page.mouse.move(box.x + box.width * 0.7, y);
+    const x = box.x + box.width * 0.7;
+    await page.mouse.move(x, y);
     await page.mouse.down();
-    for (let step = 1; step <= 8; step++) {
-      await page.mouse.move(box.x + box.width * 0.7 - step * 50, y);
-    }
+    // 同样拖动 400px，分小步移动，避免惯性直接甩到最右端而测不到中途吸附。
+    await page.mouse.move(x - 400, y, { steps: 40 });
     await expect(row).toHaveClass(/is-dragging/);
     expect(await row.evaluate((e) => e.scrollLeft)).toBeGreaterThan(200);
     await page.mouse.up();

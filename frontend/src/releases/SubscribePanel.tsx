@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import { Icon } from "../components/icons";

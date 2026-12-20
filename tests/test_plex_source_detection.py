@@ -2,9 +2,7 @@
 
 import json
 import sqlite3
-import threading
 from contextlib import closing, contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -15,7 +13,8 @@ from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.media import ledger
 from backend.settings import known_media_roots
-from tests.test_plex import settled
+from tests.http_fixtures import serve_http
+from tests.plex_fixtures import PlexHandler, settled
 
 
 @contextmanager
@@ -54,10 +53,7 @@ def rich_plex_server():
         "metadata_calls": [],
     }
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(PlexHandler):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
@@ -88,33 +84,14 @@ def rich_plex_server():
                 else:
                     self.send_error(404)
                     return
-                start = int(query.get("X-Plex-Container-Start", ["0"])[0])
-                size = int(query.get("X-Plex-Container-Size", ["200"])[0])
-                selected = rows[start : start + size]
-                body = {
-                    "size": len(selected),
-                    "offset": start,
-                    "totalSize": len(rows),
-                    "Metadata": selected,
-                }
+                return self.send_page(rows, query, default_size=200)
             else:
                 self.send_error(404)
                 return
+            self.send_container(body)
 
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"MediaContainer": body}).encode())
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with serve_http(Handler) as base:
+        yield base, state
 
 
 def test_enhanced_group_and_encode_signature_classification():

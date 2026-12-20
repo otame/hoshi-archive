@@ -105,6 +105,11 @@ def confined(path, roots):
     return resolved
 
 
+def folded_path(path: str | Path) -> str:
+    """Compare stored names without resolving symlinks that may have changed since publication."""
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
 def clean_segment(name, limit=170):
     name = unicodedata.normalize("NFC", str(name))
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip().rstrip(". ")

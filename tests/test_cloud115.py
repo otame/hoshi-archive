@@ -2,9 +2,8 @@
 
 import hashlib
 import json
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +19,7 @@ from backend.transfers.client import QBittorrent
 from backend.transfers.cloud_worker import CloudWorker
 from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
+from tests.http_fixtures import serve_http
 
 pytestmark = pytest.mark.integration
 
@@ -1059,17 +1059,11 @@ def test_http_openlist_subpath_and_proxy_only_authenticate_api():
             self.end_headers()
             self.wfile.write(b"cde")
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            base = f"http://127.0.0.1:{server.server_port}/ol"
-            client = openlist.Client({**CONFIG, "url": base})
-            url = client.download_url("/115/番剧", item)
-            assert b"".join(openlist.stream(url, 2, 5, base=base)) == b"cde"
-        finally:
-            server.shutdown()
-            thread.join()
+    with serve_http(Handler) as host:
+        base = host + "/ol"
+        client = openlist.Client({**CONFIG, "url": base})
+        url = client.download_url("/115/番剧", item)
+        assert b"".join(openlist.stream(url, 2, 5, base=base)) == b"cde"
     api, download = requests
     assert api[0] == "/ol/api/fs/get" and api[2] == {"path": "/115/番剧/Show/01.mkv"}
     assert api[1]["Authorization"] == CONFIG["token"]

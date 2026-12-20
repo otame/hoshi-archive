@@ -5,7 +5,6 @@ import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
 import Releases from "../releases/Releases";
 import SubscribePanel from "../releases/SubscribePanel";
-import { invalidateWallPages } from "../home/Wall";
 import { DetailPlaceholder, WorkBanner } from "./artwork";
 import { SourceTierControl } from "./SourceTierControl";
 import { workPaths } from "./workPaths";
@@ -155,7 +154,6 @@ function SeasonSourcePage({
         action: "confirm",
       });
       setRemembered("已把所选整季记为这部动画的本番对应范围");
-      invalidateWallPages();
       window.dispatchEvent(new Event("hoshi:tracking-changed"));
       setLoadTick((n) => n + 1);
     });

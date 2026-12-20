@@ -4,7 +4,6 @@ import errno
 import json
 import os
 import re
-import unicodedata
 from pathlib import Path
 
 from ..bd_structure import seasons_in
@@ -12,6 +11,7 @@ from ..db import operations_path, readonly_library
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
+    folded_path,
     same_stamp,
     stamp,
     stamp_tokens,
@@ -34,19 +34,14 @@ def _conflict(path, message):
     raise MediaError("LAYOUT_CONFLICT", f"媒体库命名迁移遇到冲突，{message}：{path}")
 
 
-def _lexical_key(path):
-    # Keep a substituted symlink from hiding entries that were recorded before it existed.
-    return unicodedata.normalize("NFC", str(path)).casefold()
-
-
 def _real_path(base, folded, cached):
     # Older writes keys are NFC/case-folded even on a case-sensitive NAS.
-    for key in Path(folded).relative_to(_lexical_key(base)).parts:
+    for key in Path(folded).relative_to(folded_path(base)).parts:
         if base not in cached:
             names = {}
             if base.is_dir() and not base.is_symlink():
                 for child in base.iterdir():
-                    name = unicodedata.normalize("NFC", child.name).casefold()
+                    name = folded_path(child.name)
                     if name in names:
                         names[name] = None
                     else:
@@ -138,7 +133,7 @@ def _report_seasons(order, prefix):
             )
     seasons = {}
     for entry in report.get("extras", ()):
-        path = _lexical_key(entry.get("destination") or "")
+        path = folded_path(entry.get("destination") or "")
         if entry.get("published") and path.startswith(prefix):
             if "extra_season" in entry:
                 season = entry["extra_season"]
@@ -167,7 +162,7 @@ def _show_extras(
 ):
     """Move known show-level extras only when the collection and season are established."""
     other = show / "Other"
-    prefix = _lexical_key(other) + os.sep
+    prefix = folded_path(other) + os.sep
     rows = db.execute(
         "SELECT dest,source,identity,phase FROM writes WHERE dest>=? AND dest<? ORDER BY dest",
         (prefix, prefix + "\U0010ffff"),
@@ -178,10 +173,10 @@ def _show_extras(
     if "layout_moves" in journals:
         retired = (
             {
-                _lexical_key(row[0])
+                folded_path(row[0])
                 for row in db.execute(
                     "SELECT old FROM season_layout_moves WHERE show_root=? AND done=1",
-                    (_lexical_key(show),),
+                    (folded_path(show),),
                 )
             }
             if "season_layout_moves" in journals
@@ -189,9 +184,9 @@ def _show_extras(
         )
         for prior in db.execute(
             "SELECT collection,old,new,signature FROM layout_moves WHERE show_root=? AND done=1",
-            (_lexical_key(show),),
+            (folded_path(show),),
         ):
-            if _lexical_key(prior["new"]) in retired:
+            if folded_path(prior["new"]) in retired:
                 continue  # A later release can occupy a vacated show-level name.
             rel = Path(prior["old"]).relative_to(show).parts
             if (
@@ -199,7 +194,7 @@ def _show_extras(
                 and rel[1] == "Other"
                 and (m := re.fullmatch(r"Season (\d+)", rel[0]))
             ):
-                history[_lexical_key(prior["new"])] = (
+                history[folded_path(prior["new"])] = (
                     prior["collection"],
                     int(m[1]),
                     json.loads(prior["signature"]),
@@ -302,19 +297,19 @@ def _legacy_files(
     episodes = {}
     cached = {}
     published = {
-        _lexical_key(row["dest"])
+        folded_path(row["dest"])
         for row in db.execute(
             "SELECT dest FROM published WHERE collection=?", (str(collection["id"]),)
         )
     }
     report = {
-        _lexical_key(row["destination"])
+        folded_path(row["destination"])
         for row in (collection.get("report") or {}).get("extras", ())
         if row.get("destination") and row.get("published")
     }
     for season in sorted({int(t["season"]) for t in targets}):
         old_season = show / f"Season {season:02d}"
-        prefix = _lexical_key(old_season) + os.sep
+        prefix = folded_path(old_season) + os.sep
         missing = {dest for dest in published if dest.startswith(prefix)}
         rows = db.execute(
             "SELECT dest,source,identity,phase FROM writes WHERE dest>=? AND dest<? ORDER BY dest",
@@ -386,7 +381,7 @@ def _extra_targets(extra_videos, other_files):
         if folder not in reserved:
             reserved[folder] = (
                 {
-                    _lexical_key(p.stem)
+                    folded_path(p.stem)
                     for p in folder.iterdir()
                     if p.suffix.lower() in VIDEO_SUFFIXES
                 }
@@ -394,11 +389,11 @@ def _extra_targets(extra_videos, other_files):
                 else set()
             )
         stems = reserved[folder]
-        if _lexical_key(new.stem) in stems:
+        if folded_path(new.stem) in stems:
             new = colliding_extra_path(new, season, Path(row["source"]))
-            if _lexical_key(new.stem) in stems:
+            if folded_path(new.stem) in stems:
                 _conflict(new, "特典的备用名已被占用")
-        stems.add(_lexical_key(new.stem))
+        stems.add(folded_path(new.stem))
         moves[old] = (new, row)
         chosen[old] = new
     taken = set()
@@ -415,10 +410,10 @@ def _extra_targets(extra_videos, other_files):
                 new = new.with_name(chosen[video].stem + old.name[len(video.stem) :])
                 break
         else:
-            if new.exists() or _lexical_key(new) in taken:
+            if new.exists() or folded_path(new) in taken:
                 variant = token(str(Path(row["source"]).with_suffix("")))[:10]
                 new = new.with_name(f"{new.stem}-{variant}{new.suffix}")
-        taken.add(_lexical_key(new))
+        taken.add(folded_path(new))
         moves[old] = (new, row)
     return moves
 
@@ -645,7 +640,7 @@ def _run(data_dir, config, collection, apply, reverse):
             if not reverse:
                 other = db.execute(
                     f"SELECT old FROM {journal} WHERE show_root=? AND done=0 AND collection<>? LIMIT 1",
-                    (_lexical_key(show), cid),
+                    (folded_path(show), cid),
                 ).fetchone()
                 if other:
                     _conflict(other["old"], "这部作品的其他片单正在迁移")
@@ -737,7 +732,7 @@ def _run(data_dir, config, collection, apply, reverse):
             db.executemany(
                 "INSERT INTO season_layout_moves(old,new,collection,show_root,signature) VALUES(?,?,?,?,?)",
                 [
-                    (str(old), str(new), cid, _lexical_key(show), json.dumps(sig))
+                    (str(old), str(new), cid, folded_path(show), json.dumps(sig))
                     for old, new, sig in rows
                 ],
             )

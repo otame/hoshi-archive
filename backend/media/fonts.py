@@ -20,8 +20,9 @@ from .subtitles import (
     _safe_members,
     check_7z_bounds,
     database,
-    decoded_name,
+    seven_zip_members,
     stream_zip_bounded,
+    zip_members,
 )
 
 ARCHIVES = {".zip", ".7z", ".rar"}
@@ -108,11 +109,11 @@ def _store(data_dir, root, name, temporary, sha):
     return candidate, created
 
 
-def _copy_chunks(chunks, target, limit=LIMIT_FONT, budget=None):
+def _copy_chunks(chunks, target, budget=None):
     checksum, size = hashlib.sha256(), 0
     for chunk in chunks:
         size += len(chunk)
-        if size > limit:
+        if size > LIMIT_FONT:
             raise MediaError("FONT_LIMIT", "单个字体超过大小限制")
         if budget is not None:
             budget[0] -= len(chunk)
@@ -121,14 +122,6 @@ def _copy_chunks(chunks, target, limit=LIMIT_FONT, budget=None):
         checksum.update(chunk)
         target.write(chunk)
     return checksum.hexdigest(), size
-
-
-def _copy(source, target, limit=LIMIT_FONT, budget=None):
-    def _iter():
-        while chunk := source.read(1024 * 1024):
-            yield chunk
-
-    return _copy_chunks(_iter(), target, limit=limit, budget=budget)
 
 
 def _add_chunks(data_dir, root, name, chunks, *, budget=None):
@@ -151,13 +144,10 @@ def _add_chunks(data_dir, root, name, chunks, *, budget=None):
         temporary.unlink(missing_ok=True)
 
 
-def _add(data_dir, root, name, open_source, *, budget=None):
-    with open_source() as source:
-        def _iter():
-            while chunk := source.read(1024 * 1024):
-                yield chunk
-
-        return _add_chunks(data_dir, root, name, _iter(), budget=budget)
+def _add_file(data_dir, root, name, path, *, budget=None):
+    with path.open("rb") as source:
+        chunks = iter(lambda: source.read(1024 * 1024), b"")
+        return _add_chunks(data_dir, root, name, chunks, budget=budget)
 
 
 def archive_fonts(path):
@@ -176,15 +166,10 @@ def archive_fonts(path):
 def _from_archive(data_dir, root, path):
     files, added = {}, 0
     budget = [LIMIT_TOTAL]
+    limits = dict(limit_file=LIMIT_FONT, limit_total=LIMIT_TOTAL, nested=True)
     if path.suffix.lower() == ".rar":
         # Later volumes are read from beside the first one.
-        chosen = _safe_members(
-            rar.listing(path),
-            FONT_SUFFIXES,
-            limit_file=LIMIT_FONT,
-            limit_total=LIMIT_TOTAL,
-            nested=True,
-        )
+        chosen = _safe_members(rar.listing(path), FONT_SUFFIXES, **limits)
         # One font at a time is held in memory, at most LIMIT_FONT.
         found = rar.members(path, chosen, LIMIT_FONT, LIMIT_TOTAL, volumes=True)
         with closing(found):
@@ -195,32 +180,13 @@ def _from_archive(data_dir, root, path):
         return files, added
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive:
-            members = {}
-            raw_seen = set()
-            for member in archive.infolist():
-                if member.filename in raw_seen:
-                    raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
-                raw_seen.add(member.filename)
-                decoded = decoded_name(member)
-                if decoded in members:
-                    raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
-                members[decoded] = member
-            chosen = _safe_members(
-                [
-                    (name, m.file_size, m.is_dir(), (m.external_attr >> 16) & 0o170000 == 0o120000)
-                    for name, m in members.items()
-                ],
-                FONT_SUFFIXES,
-                limit_file=LIMIT_FONT,
-                limit_total=LIMIT_TOTAL,
-                nested=True,
-            )
-            for name in chosen:
+            members = zip_members(archive, FONT_SUFFIXES, **limits)
+            for name, member in members.items():
                 sha, dest, created = _add_chunks(
                     data_dir,
                     root,
                     name,
-                    stream_zip_bounded(archive, members[name], LIMIT_FONT, budget=budget),
+                    stream_zip_bounded(archive, member, LIMIT_FONT, budget=budget),
                 )
                 files[sha] = str(dest)
                 added += int(created)
@@ -229,16 +195,7 @@ def _from_archive(data_dir, root, path):
 
     with py7zr.SevenZipFile(path) as archive:
         unpacked_total = check_7z_bounds(archive, LIMIT_TOTAL)
-        chosen = _safe_members(
-            [
-                (m.filename, m.uncompressed or 0, m.is_directory, m.is_symlink or m.is_junction or m.is_socket)
-                for m in archive.files
-            ],
-            FONT_SUFFIXES,
-            limit_file=LIMIT_FONT,
-            limit_total=LIMIT_TOTAL,
-            nested=True,
-        )
+        chosen = seven_zip_members(archive, FONT_SUFFIXES, **limits)
         if not chosen:
             return files, added
         if shutil.disk_usage(root).free < unpacked_total + 64 * 1024**2:
@@ -256,13 +213,7 @@ def _from_archive(data_dir, root, path):
                     raise MediaError("ARCHIVE_UNSAFE", "压缩包展开后验证失败")
                 if member.stat().st_size > LIMIT_FONT:
                     raise MediaError("FONT_LIMIT", "单个字体超过大小限制")
-                sha, dest, created = _add(
-                    data_dir,
-                    root,
-                    name,
-                    lambda p=member: p.open("rb"),
-                    budget=budget,
-                )
+                sha, dest, created = _add_file(data_dir, root, name, member, budget=budget)
                 files[sha] = str(dest)
                 added += int(created)
     return files, added
@@ -347,9 +298,7 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
                 if suffix in ARCHIVES:
                     files, newly_added = _from_archive(data_dir, root, path)
                 else:
-                    sha, dest, created = _add(
-                        data_dir, root, path.name, lambda p=path: p.open("rb")
-                    )
+                    sha, dest, created = _add_file(data_dir, root, path.name, path)
                     files = {sha: str(dest)}
                     newly_added = int(created)
                 if stamp(path) != signature:

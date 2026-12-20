@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { Cover, Empty, Frame, Notice, Pill, Tone } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";

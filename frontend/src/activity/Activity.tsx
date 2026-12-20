@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { Empty, Frame, Notice } from "../components/ui";
 import { useLoad } from "../api/load";
 import { Icon } from "../components/icons";

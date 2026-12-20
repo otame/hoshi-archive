@@ -127,19 +127,18 @@ export function warmCollection(id: string, work?: Partial<WorkRef> | null) {
   };
 }
 
+function cachedArtwork(key: string) {
+  return { key, art: seen.get(key) ?? null, settled: !key || seen.has(key) };
+}
+
 /** `settled`：这一次的请求已经有了结果（取不到也算），主视觉不必再等它。 */
 function useArtwork(work?: WorkRef | null) {
   const key = work ? address(work) : "";
-  const fromMemory = () => ({
-    key,
-    art: (key && seen.get(key)) || null,
-    settled: !key || seen.has(key),
-  });
-  const [state, setState] = useState(fromMemory);
+  const [state, setState] = useState(() => cachedArtwork(key));
   // 换了作品的那一次渲染里，上一部作品的结果不能算数。
-  const current = state.key === key ? state : fromMemory();
+  const current = state.key === key ? state : cachedArtwork(key);
   useEffect(() => {
-    setState(fromMemory());
+    setState(cachedArtwork(key));
     if (!key) return;
     let live = true;
     askArtwork(key).then(
@@ -161,23 +160,21 @@ function useArtwork(work?: WorkRef | null) {
 // Logo 解码完、明暗也量好了才算到齐，免得先露出空白或先黑后白地变一次。
 const readyLogos = new Set<string>();
 function useLogoReady(url: string | null) {
-  const known = () => !url || readyLogos.has(url);
-  const [state, setState] = useState(() => ({ url, ready: known() }));
+  const [loaded, setLoaded] = useState<string | null>(null);
   useEffect(() => {
-    setState({ url, ready: known() });
-    if (known()) return;
+    if (!url || readyLogos.has(url)) return;
     let live = true;
     const image = new Image();
-    image.src = url!;
-    Promise.allSettled([image.decode(), logoTone(url!)]).then(() => {
-      readyLogos.add(url!);
-      if (live) setState({ url, ready: true });
+    image.src = url;
+    Promise.allSettled([image.decode(), logoTone(url)]).then(() => {
+      readyLogos.add(url);
+      if (live) setLoaded(url);
     });
     return () => {
       live = false;
     };
   }, [url]);
-  return state.url === url ? state.ready : known();
+  return !url || loaded === url || readyLogos.has(url);
 }
 
 /** 作品页主视觉要用的图：横幅、Logo，以及它们是否已经可以一次画全。 */
@@ -315,12 +312,13 @@ function TitleStyleDialog({
   const [busy, setBusy] = useState(false);
   // 从某一季的片单页打开时，选择可以用在整部作品上，也可以只用在这一季。
   const bySeason = seasonal(work);
+  const detailPath = address(work, true);
   const [onlySeason, setOnlySeason] = useState(false);
   useEffect(() => {
     const element = dialog.current;
     if (element && !element.open) element.showModal();
     let alive = true;
-    api<Artwork>(address(work, true))
+    api<Artwork>(detailPath)
       .then((fresh) => {
         if (!alive) return;
         setDetail(fresh);
@@ -330,14 +328,14 @@ function TitleStyleDialog({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [detailPath]);
   const run = async (job: () => Promise<Data>) => {
     setBusy(true);
     setError("");
     try {
       let fresh = (await job()) as unknown as Artwork;
       // 改的是整部作品时，回的也是整部作品的样子；这一页要的是这一季的。
-      if (bySeason) fresh = await api<Artwork>(address(work, true));
+      if (bySeason) fresh = await api<Artwork>(detailPath);
       forgetOthers(work, address(work));
       setDetail(fresh);
       onChange(fresh);

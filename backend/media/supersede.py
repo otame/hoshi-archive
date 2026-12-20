@@ -19,6 +19,7 @@ from .publish import (
     _link,
     _path_key,
     _validate_destination,
+    copy_to_staging,
     library_root,
     owns_file,
     same_content,
@@ -214,10 +215,7 @@ def _stage_new_file(
     linked = mode != "copy" and _link(src, staged_file, mode)
     if not linked:
         staging_directory(dst, root, config, expected_stamp[2])
-        with staged_file.open("xb") as out, src.open("rb") as inp:
-            shutil.copyfileobj(inp, out, 1024 * 1024)
-            out.flush()
-            os.fsync(out.fileno())
+        copy_to_staging(src, staged_file)
     if not same_content(src, staged_file):
         raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
     staged_stamp = stamp(staged_file)

@@ -350,9 +350,6 @@
 .settings-entry input:focus {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
 }
-.settings-entry input.masked-secret {
-  -webkit-text-security: disc;
-}
 .settings-entry .key-visibility {
   position: absolute;
   right: 4px;
@@ -505,6 +502,9 @@
 .settings-test [role="status"] {
   font-size: 13.5px;
 }
+.site-check-bar button,
+.plex-index button,
+.plex-import button,
 .settings-test button:not(.primary),
 .settings-panel .refresh-entry button:not(.primary) {
   min-height: 32px;
@@ -516,23 +516,16 @@
   border: 0;
   border-radius: 999px;
   box-shadow: none;
+}
+.settings-test button:not(.primary),
+.settings-panel .refresh-entry button:not(.primary) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+.site-check-bar button:hover:not(:disabled),
 .settings-test button:not(.primary):hover:not(:disabled),
 .settings-panel .refresh-entry button:not(.primary):hover:not(:disabled) {
   background: rgba(120, 120, 128, 0.24);
-}
-.settings-tests {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  padding: 12px 20px;
-  border-top: 0.5px solid var(--group-line);
-}
-.settings-tests .settings-test {
-  padding: 0;
-  border-top: 0;
 }
 .probe-ok {
   color: var(--ok);
@@ -566,18 +559,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 0 16px;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink);
-  background: var(--raised);
-  border: 0;
-  border-radius: 999px;
-  box-shadow: none;
-}
-.site-check-bar button:hover:not(:disabled) {
-  background: rgba(120, 120, 128, 0.24);
 }
 .site-check-list {
   display: grid;
@@ -804,17 +785,6 @@
 .plex-index .notice {
   margin: 0;
 }
-.plex-index button {
-  min-height: 32px;
-  padding: 0 16px;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink);
-  background: var(--raised);
-  border: 0;
-  border-radius: 999px;
-  box-shadow: none;
-}
 .plex-sections {
   display: grid;
   gap: 10px;
@@ -906,17 +876,6 @@
 }
 .plex-import .notice {
   margin: 0;
-}
-.plex-import button {
-  min-height: 32px;
-  padding: 0 16px;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink);
-  background: var(--raised);
-  border: 0;
-  border-radius: 999px;
-  box-shadow: none;
 }
 .plex-import button.quiet {
   padding: 0 10px;

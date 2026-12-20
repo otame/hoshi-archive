@@ -1,58 +1,56 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { NamingPreviewRequest } from "../api/types";
+import type { Form } from "./fields";
 
-const TV_FOLDER_FORMATS = [
-  { value: "title", label: "只有名称", example: "星轨档案" },
-  { value: "title_year", label: "名称 + 年份", example: "星轨档案 (2023)" },
-  {
-    value: "title_year_id",
-    label: "名称 + 年份 + TMDB ID",
-    example: "星轨档案 (2023) {tmdb-900001}",
+const NAMING = {
+  tv: {
+    title: "剧集",
+    folderKey: "tv_folder_format",
+    templateKey: "tv_episode_template",
+    defaultKey: "default_episode_template",
+    fileLabel: "单集文件名",
+    example: "星轨档案",
+    year: 2023,
+    tmdb: 900001,
+    hint: "须包含季集编号；季文件夹固定为 S01，扩展名自动添加。",
   },
-];
-
-const MOVIE_FOLDER_FORMATS = [
-  { value: "title", label: "只有名称", example: "星轨档案 剧场版" },
-  { value: "title_year", label: "名称 + 年份", example: "星轨档案 剧场版 (2025)" },
-  {
-    value: "title_year_id",
-    label: "名称 + 年份 + TMDB ID",
-    example: "星轨档案 剧场版 (2025) {tmdb-900002}",
+  movie: {
+    title: "电影",
+    folderKey: "movie_folder_format",
+    templateKey: "movie_file_template",
+    defaultKey: "default_movie_template",
+    fileLabel: "电影文件名",
+    example: "星轨档案 剧场版",
+    year: 2025,
+    tmdb: 900002,
+    hint: "默认仅使用作品标题，扩展名自动添加。",
   },
-];
+} as const;
 
-const TV_VARIABLES: [string, string][] = [
-  ["title", "作品标题"],
-  ["season_episode", "季集编号，如 S01E03"],
-  ["year", "年份，没有时为空"],
-  ["episode_title", "单集标题，没有时为空"],
-  ["season", "季号（数字）"],
-  ["episode", "集号（数字），合并集为第一集"],
-  ["end_episode", "合并集的最后一集"],
-  ["original_title", "原名"],
-  ["tmdbid", "TMDB ID，没有时为空"],
-];
-
-const MOVIE_VARIABLES: [string, string][] = [
-  ["title", "作品标题"],
-  ["year", "年份，没有时为空"],
-  ["original_title", "原名"],
-  ["tmdbid", "TMDB ID，没有时为空"],
-];
-
+export type NamingKind = keyof typeof NAMING;
 type Preview = { ok: boolean; message: string; examples: string[] };
-type NamingKey =
-  | "tv_folder_format"
-  | "tv_episode_template"
-  | "movie_folder_format"
-  | "movie_file_template";
 
-function useNamingPreview(payload: NamingPreviewRequest, deps: unknown[]) {
+const VARIABLES = [
+  ["title", "作品标题"],
+  ["season_episode", "季集编号，如 S01E03", "tv"],
+  ["year", "年份，没有时为空"],
+  ["episode_title", "单集标题，没有时为空", "tv"],
+  ["season", "季号（数字）", "tv"],
+  ["episode", "集号（数字），合并集为第一集", "tv"],
+  ["end_episode", "合并集的最后一集", "tv"],
+  ["original_title", "原名"],
+  ["tmdbid", "TMDB ID，没有时为空"],
+] as const;
+
+function useNamingPreview(kind: NamingKind, folder: string, template: string) {
   const [preview, setPreview] = useState<Preview | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
+      const payload: NamingPreviewRequest = kind === "movie"
+        ? { kind, movie_folder_format: folder, movie_file_template: template }
+        : { tv_folder_format: folder, tv_episode_template: template };
       try {
         const result = await api<Preview>(
           "/settings/naming-preview",
@@ -70,13 +68,10 @@ function useNamingPreview(payload: NamingPreviewRequest, deps: unknown[]) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, deps);
+  }, [kind, folder, template]);
   return preview;
 }
 
-export type NamingKind = "tv" | "movie";
-
-/** 折叠时也看得到的当前命名：取预览的第一条，模板有错时显示错误。 */
 function Peek({ preview }: { preview: Preview | null }) {
   if (!preview) return <p className="naming-peek muted">正在生成预览…</p>;
   return preview.ok ? (
@@ -88,283 +83,127 @@ function Peek({ preview }: { preview: Preview | null }) {
   );
 }
 
-function GroupHead({
-  kind,
-  title,
-  open,
-  onToggle,
-}: {
-  kind: NamingKind;
-  title: string;
-  open: boolean;
-  onToggle: (kind: NamingKind) => void;
-}) {
+function Paths({ title, preview }: { title: string; preview: Preview | null }) {
+  if (!preview) return null;
+  if (!preview.ok) return <p role="alert" className="probe-failed">{preview.message}</p>;
   return (
-    <div className="naming-group-head">
-      <h3>{title}</h3>
-      <button
-        type="button"
-        className="textbtn"
-        aria-expanded={open}
-        aria-controls={"naming-" + kind}
-        aria-label={(open ? "收起" : "展开") + title + "命名"}
-        onClick={() => onToggle(kind)}
-      >
-        {open ? "收起" : "展开"}
-      </button>
-    </div>
+    <>
+      <span>预览</span>
+      <ul aria-label={title + "命名预览"}>
+        {preview.examples.map((path) => (
+          <li key={path}>
+            <code>{path}</code>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
-// 剧集、电影两组默认折叠，折叠时仍显示按当前草稿生成的路径预览；带 panel=naming 或命名字段出错时展开。
-export default function NamingSettings({
-  folderFormat,
-  template,
-  defaultTemplate,
-  movieFolderFormat,
-  movieTemplate,
-  defaultMovieTemplate,
-  onChange,
-  open,
-  onToggle,
-  invalid,
-}: {
-  folderFormat: string;
-  template: string;
-  defaultTemplate: string;
-  movieFolderFormat: string;
-  movieTemplate: string;
-  defaultMovieTemplate: string;
-  onChange: (key: NamingKey, value: string) => void;
-  open: Record<NamingKind, boolean>;
-  onToggle: (kind: NamingKind) => void;
-  /** 保存时后端指出的出错字段。 */
-  invalid?: string;
-}) {
-  const tvInput = useRef<HTMLTextAreaElement | null>(null);
-  const movieInput = useRef<HTMLTextAreaElement | null>(null);
+// 每组独立预览，折叠时也按当前草稿显示第一条路径或模板错误。
+export function NamingGroup({ form, kind }: { form: Form; kind: NamingKind }) {
+  const { title, folderKey, templateKey, defaultKey, fileLabel, example, year, tmdb, hint } = NAMING[kind];
+  const folder: string = form.value(folderKey);
+  const template: string = form.value(templateKey);
+  const defaultTemplate = form.saved[defaultKey] ?? "";
+  const open = form.naming.open[kind];
+  const input = useRef<HTMLTextAreaElement>(null);
+  const preview = useNamingPreview(kind, folder, template);
 
-  const tvPreview = useNamingPreview(
-    { tv_folder_format: folderFormat, tv_episode_template: template },
-    [folderFormat, template],
-  );
-  const moviePreview = useNamingPreview(
-    {
-      kind: "movie",
-      movie_folder_format: movieFolderFormat,
-      movie_file_template: movieTemplate,
-    },
-    [movieFolderFormat, movieTemplate],
-  );
-
-  function insert(
-    key: "tv_episode_template" | "movie_file_template",
-    current: string,
-    ref: React.RefObject<HTMLTextAreaElement | null>,
-    name: string,
-  ) {
+  function insert(name: string) {
     const text = `{{${name}}}`;
-    const box = ref.current;
-    const start = box?.selectionStart ?? current.length;
-    const end = box?.selectionEnd ?? current.length;
-    onChange(key, current.slice(0, start) + text + current.slice(end));
+    const box = input.current;
+    const start = box?.selectionStart ?? template.length;
+    const end = box?.selectionEnd ?? template.length;
+    form.edit(templateKey, template.slice(0, start) + text + template.slice(end));
     requestAnimationFrame(() => {
       box?.focus();
       box?.setSelectionRange(start + text.length, start + text.length);
     });
   }
 
-  const bad = (key: NamingKey) => (invalid === key ? true : undefined);
   return (
-    <>
-      <div className="naming-group" role="group" aria-label="剧集命名">
-        <GroupHead kind="tv" title="剧集" open={open.tv} onToggle={onToggle} />
-        {!open.tv && <Peek preview={tvPreview} />}
-        {open.tv && (
-          <div className="settings-fields" id="naming-tv">
-            <div className="settings-field settings-field-top">
-              <label htmlFor="setting-tv_folder_format" className="settings-field-label">
-                剧集文件夹
-              </label>
-              <div className="naming-template">
-                <select
-                  id="setting-tv_folder_format"
-                  aria-invalid={bad("tv_folder_format")}
-                  value={folderFormat}
-                  onChange={(e) => onChange("tv_folder_format", e.target.value)}
-                >
-                  {TV_FOLDER_FORMATS.map((f) => (
-                    <option key={f.value} value={f.value}>
-                      {f.label}（{f.example}）
-                    </option>
-                  ))}
-                </select>
-                <small>与媒体库中其他作品重名时，会自动加上年份或 ID 区分。</small>
-              </div>
+    <div className="naming-group" role="group" aria-label={title + "命名"}>
+      <div className="naming-group-head">
+        <h3>{title}</h3>
+        <button
+          type="button"
+          className="textbtn"
+          aria-expanded={open}
+          aria-controls={"naming-" + kind}
+          aria-label={(open ? "收起" : "展开") + title + "命名"}
+          onClick={() => form.naming.toggle(kind)}
+        >
+          {open ? "收起" : "展开"}
+        </button>
+      </div>
+      {!open ? <Peek preview={preview} /> : (
+        <div className="settings-fields" id={"naming-" + kind}>
+          <div className="settings-field settings-field-top">
+            <label htmlFor={"setting-" + folderKey} className="settings-field-label">
+              {title}文件夹
+            </label>
+            <div className="naming-template">
+              <select
+                id={"setting-" + folderKey}
+                aria-invalid={form.invalid?.field === folderKey || undefined}
+                value={folder}
+                onChange={(e) => form.edit(folderKey, e.target.value)}
+              >
+                <option value="title">只有名称（{example}）</option>
+                <option value="title_year">名称 + 年份（{example} ({year})）</option>
+                <option value="title_year_id">
+                  名称 + 年份 + TMDB ID（{example} ({year}) {`{tmdb-${tmdb}}`}）
+                </option>
+              </select>
+              <small>与媒体库中其他{kind === "movie" ? "电影" : "作品"}重名时，会自动加上年份或 ID 区分。</small>
             </div>
-            <div className="settings-field settings-field-top">
-              <label htmlFor="setting-tv_episode_template" className="settings-field-label">
-                单集文件名
-              </label>
-              <div className="naming-template">
-                <textarea
-                  id="setting-tv_episode_template"
-                  aria-invalid={bad("tv_episode_template")}
-                  ref={tvInput}
-                  rows={2}
-                  spellCheck={false}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  value={template}
-                  onChange={(e) => onChange("tv_episode_template", e.target.value)}
-                />
-                <div className="naming-tools">
-                  <small>
-                    Jinja2 语法，支持变量、过滤器和 if 条件。须包含季集编号；季文件夹固定为 S01，扩展名自动添加。
-                  </small>
-                  <button
-                    type="button"
-                    className="textbtn"
-                    aria-label="恢复默认单集文件名"
-                    disabled={template === defaultTemplate}
-                    onClick={() => onChange("tv_episode_template", defaultTemplate)}
-                  >
-                    恢复默认
-                  </button>
-                </div>
-                <ul className="naming-vars" aria-label="剧集可用变量">
-                  {TV_VARIABLES.map(([name, about]) => (
-                    <li key={name}>
-                      <button
-                        type="button"
-                        title={"插入 " + about}
-                        onClick={() => insert("tv_episode_template", template, tvInput, name)}
-                      >
-                        <code>{`{{${name}}}`}</code>
-                      </button>
-                      <span>{about}</span>
-                    </li>
-                  ))}
-                </ul>
-                <div className="naming-preview" aria-live="polite">
-                  {tvPreview &&
-                    (tvPreview.ok ? (
-                      <>
-                        <span>预览</span>
-                        <ul aria-label="剧集命名预览">
-                          {tvPreview.examples.map((path) => (
-                            <li key={path}>
-                              <code>{path}</code>
-                            </li>
-                          ))}
-                        </ul>
-                      </>
-                    ) : (
-                      <p role="alert" className="probe-failed">
-                        {tvPreview.message}
-                      </p>
-                    ))}
-                </div>
+          </div>
+          <div className="settings-field settings-field-top">
+            <label htmlFor={"setting-" + templateKey} className="settings-field-label">
+              {fileLabel}
+            </label>
+            <div className="naming-template">
+              <textarea
+                id={"setting-" + templateKey}
+                aria-invalid={form.invalid?.field === templateKey || undefined}
+                ref={input}
+                rows={2}
+                spellCheck={false}
+                autoComplete="off"
+                autoCapitalize="none"
+                value={template}
+                onChange={(e) => form.edit(templateKey, e.target.value)}
+              />
+              <div className="naming-tools">
+                <small>Jinja2 语法，支持变量、过滤器和 if 条件。{hint}</small>
+                <button
+                  type="button"
+                  className="textbtn"
+                  aria-label={"恢复默认" + fileLabel}
+                  disabled={template === defaultTemplate}
+                  onClick={() => form.edit(templateKey, defaultTemplate)}
+                >
+                  恢复默认
+                </button>
+              </div>
+              <ul className="naming-vars" aria-label={title + "可用变量"}>
+                {VARIABLES.filter(([, , only]) => !only || only === kind).map(([name, about]) => (
+                  <li key={name}>
+                    <button type="button" title={"插入 " + about} onClick={() => insert(name)}>
+                      <code>{`{{${name}}}`}</code>
+                    </button>
+                    <span>{about}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="naming-preview" aria-live="polite">
+                <Paths title={title} preview={preview} />
               </div>
             </div>
           </div>
-        )}
-      </div>
-      <div className="naming-group" role="group" aria-label="电影命名">
-        <GroupHead kind="movie" title="电影" open={open.movie} onToggle={onToggle} />
-        {!open.movie && <Peek preview={moviePreview} />}
-        {open.movie && (
-          <div className="settings-fields" id="naming-movie">
-            <div className="settings-field settings-field-top">
-              <label htmlFor="setting-movie_folder_format" className="settings-field-label">
-                电影文件夹
-              </label>
-              <div className="naming-template">
-                <select
-                  id="setting-movie_folder_format"
-                  aria-invalid={bad("movie_folder_format")}
-                  value={movieFolderFormat}
-                  onChange={(e) => onChange("movie_folder_format", e.target.value)}
-                >
-                  {MOVIE_FOLDER_FORMATS.map((f) => (
-                    <option key={f.value} value={f.value}>
-                      {f.label}（{f.example}）
-                    </option>
-                  ))}
-                </select>
-                <small>与媒体库中其他电影重名时，会自动加上年份或 ID 区分。</small>
-              </div>
-            </div>
-            <div className="settings-field settings-field-top">
-              <label htmlFor="setting-movie_file_template" className="settings-field-label">
-                电影文件名
-              </label>
-              <div className="naming-template">
-                <textarea
-                  id="setting-movie_file_template"
-                  aria-invalid={bad("movie_file_template")}
-                  ref={movieInput}
-                  rows={2}
-                  spellCheck={false}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  value={movieTemplate}
-                  onChange={(e) => onChange("movie_file_template", e.target.value)}
-                />
-                <div className="naming-tools">
-                  <small>
-                    Jinja2 语法，支持变量、过滤器和 if 条件。默认仅使用作品标题，扩展名自动添加。
-                  </small>
-                  <button
-                    type="button"
-                    className="textbtn"
-                    aria-label="恢复默认电影文件名"
-                    disabled={movieTemplate === defaultMovieTemplate}
-                    onClick={() => onChange("movie_file_template", defaultMovieTemplate)}
-                  >
-                    恢复默认
-                  </button>
-                </div>
-                <ul className="naming-vars" aria-label="电影可用变量">
-                  {MOVIE_VARIABLES.map(([name, about]) => (
-                    <li key={name}>
-                      <button
-                        type="button"
-                        title={"插入 " + about}
-                        onClick={() =>
-                          insert("movie_file_template", movieTemplate, movieInput, name)
-                        }
-                      >
-                        <code>{`{{${name}}}`}</code>
-                      </button>
-                      <span>{about}</span>
-                    </li>
-                  ))}
-                </ul>
-                <div className="naming-preview" aria-live="polite">
-                  {moviePreview &&
-                    (moviePreview.ok ? (
-                      <>
-                        <span>预览</span>
-                        <ul aria-label="电影命名预览">
-                          {moviePreview.examples.map((path) => (
-                            <li key={path}>
-                              <code>{path}</code>
-                            </li>
-                          ))}
-                        </ul>
-                      </>
-                    ) : (
-                      <p role="alert" className="probe-failed">
-                        {moviePreview.message}
-                      </p>
-                    ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </>
+        </div>
+      )}
+    </div>
   );
 }

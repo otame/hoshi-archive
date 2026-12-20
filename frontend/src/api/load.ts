@@ -63,60 +63,43 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
   // A poll must never discard the answer it is still waiting for, or a server that is
   // slower than the polling interval would leave the page empty forever.
   const job = useRef<{
-    seq: number;
     path: string;
-    busy: boolean;
     again: boolean;
-    mounted: boolean;
     controller: AbortController | null;
-  }>({ seq: 0, path: "", busy: false, again: false, mounted: false, controller: null });
+  }>({ path: "", again: false, controller: null });
   useEffect(() => {
-    job.current.mounted = true;
+    const current = job.current;
     return () => {
-      job.current.mounted = false;
-      job.current.seq++;
-      job.current.controller?.abort();
-      job.current.controller = null;
-      job.current.path = "";
+      current.controller?.abort();
+      current.controller = null;
+      current.path = "";
     };
   }, []);
   useEffect(() => {
     const current = job.current;
-    if (!path) {
-      current.seq++;
-      current.controller?.abort();
-      current.controller = null;
-      current.path = "";
-      current.busy = false;
-      current.again = false;
-      setResult({ data: null, error: "", loading: false });
-      return;
-    }
-    const refreshing = current.path === path;
-    if (refreshing && current.busy) {
+    const refreshing = !!path && current.path === path;
+    if (refreshing && current.controller) {
       current.again = true;
       return;
     }
-    if (!refreshing) {
-      current.controller?.abort();
-      current.controller = null;
-      current.busy = false;
-      current.again = false;
-    }
+    current.controller?.abort();
+    current.controller = null;
     current.path = path;
+    if (!path) {
+      setResult({ data: null, error: "", loading: false });
+      return;
+    }
     setResult((old) =>
       refreshing
-        ? { ...old, loading: true, error: old.error }
+        ? { ...old, loading: true }
         : { data: keep ? peekKept<T>(path) : null, error: "", loading: true },
     );
     let loaded = false;
     const read = () => {
-      const id = ++current.seq;
       const controller = new AbortController();
       current.controller = controller;
-      current.busy = true;
       current.again = false;
-      const mine = () => current.mounted && current.seq === id;
+      const mine = () => current.controller === controller;
       // 第一次读可以接上已经在路上的预取；刷新必须重新问一遍。
       (keep
         ? keptGet<T>(path, refreshing || loaded)
@@ -126,7 +109,7 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
           if (mine()) setResult({ data, error: "", loading: false });
         })
         .catch((e) => {
-          if (!mine() || controller.signal.aborted) return;
+          if (!mine()) return;
           // Keep what is on screen when a refresh fails: forms and search results in
           // the page would otherwise be lost to a single dropped request.
           // 先画出来的旧结果（keep）只在没连上时留着：服务端答了「没有」，就不该再摆着它。
@@ -141,7 +124,6 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
         .finally(() => {
           if (!mine()) return;
           loaded = true;
-          current.busy = false;
           current.controller = null;
           if (current.again) read();
         });
@@ -151,21 +133,21 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
   return result;
 }
 export function useAction() {
-  const [busy, b] = useState(false),
-    [message, m] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
   return {
     busy,
     message,
-    clear: () => m(""),
+    clear: () => setMessage(""),
     run: async (fn: () => Promise<void>) => {
-      b(true);
-      m("");
+      setBusy(true);
+      setMessage("");
       try {
         await fn();
       } catch (e) {
-        m((e as Error).message);
+        setMessage((e as Error).message);
       } finally {
-        b(false);
+        setBusy(false);
       }
     },
   };
