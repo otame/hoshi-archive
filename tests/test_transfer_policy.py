@@ -296,6 +296,9 @@ def test_submit_validation_and_shared_torrent_category_update(tmp_path):
         {"magnet": magnet, "seed_hours": 8761},
         {"magnet": magnet, "qb_category": 123},
         {"magnet": magnet, "qb_category": "x" * 65},
+        {"magnet": magnet, "revision": 0},
+        {"magnet": magnet, "revision": True},
+        {"magnet": magnet, "retention_mode": "forever"},
     ]:
         with pytest.raises(TransferError) as exc:
             transfer_service.submit(tmp_path, cfg, c1, bad_body)
@@ -304,7 +307,7 @@ def test_submit_validation_and_shared_torrent_category_update(tmp_path):
     # First collection submits with empty category; second collection reuses same torrent and sets category.
     t1 = transfer_service.submit(tmp_path, cfg, c1, {"magnet": magnet, "qb_category": ""})
     t2 = transfer_service.submit(
-        tmp_path, cfg, c2, {"magnet": magnet, "qb_category": "hoshi-bd"}
+        tmp_path, cfg, c2, {"magnet": magnet, "qb_category": "  hoshi-bd  "}
     )
     assert t1["id"] == t2["id"]
     with transfer_db(tmp_path, "demo") as conn:
@@ -776,3 +779,14 @@ def test_episode_transfer_requires_single_target_and_integer_offset(tmp_path):
         )
     assert exc_off.value.code == "INVALID_INPUT"
     assert exc_off.value.status == 422
+
+    # A cached preparation cannot bypass the same checks at submit time.
+    body = {"magnet": magnet, "role": "episode", "target_keys": ["S01E01"]}
+    prepared = transfer_service.prepare(tmp_path, cfg, col, body)
+    with pytest.raises(TransferError) as null_offset:
+        transfer_service.submit(tmp_path, cfg, col, {**body, "episode_offset": None}, prepared=prepared)
+    assert (null_offset.value.code, null_offset.value.status) == ("INVALID_INPUT", 422)
+    with pytest.raises(TransferError) as no_target:
+        transfer_service.submit(tmp_path, cfg, col, {**body, "target_keys": []}, prepared=prepared)
+    assert (no_target.value.code, no_target.value.status) == ("INVALID_INPUT", 422)
+    assert not transfer_service.list_transfers(tmp_path, cfg, col["id"])

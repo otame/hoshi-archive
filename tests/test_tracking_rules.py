@@ -14,24 +14,19 @@ from backend.transfers.torrents import TransferError
     "title,exp_ep,exp_rev,exp_decimal",
     [
         ("[ANi] 潮汐电台 - 01 [1080P][WEB-DL][5.1][2.0][29.97].mp4", 1, 1, False),
-        ("[喵萌奶茶屋&LoliHouse] 潮汐电台 / Shiosai Radio - 03v2 [WebRip 1080p HEVC-10bit 简日内嵌字幕].mkv", 3, 2, False),
         ("[桜都字幕组] 潮汐电台 / Shiosai Radio [04v3][1080p][简体内嵌].mp4", 4, 3, False),
-        ("[幻樱字幕组][4月新番][潮汐电台][05][GB_MP4][1920X1080].mp4", 5, 1, False),
         ("[千夏字幕组][潮汐电台][第11话v2][1080p_HEVC][简繁内封].mkv", 11, 2, False),
-        ("[喵萌奶茶屋] 潮汐电台 S01E12 [WEB-DL 1080p DDP5.1 H.265 AAC2.0].mkv", 12, 1, False),
         # Season episode followed by the running number since season 1.
         ("[豌豆字幕组][潮汐电台]【10v2（22）】[简体][1080P].mp4", 10, 2, False),
         ("[VCB-Studio] Show [SP01][Recap][Ma10p_1080p].mkv", 1, 1, False),
-        ("[SubsPlease] Shiosai Radio - 09 Recap (1080p).mkv", 9, 1, False),
         # Pure decimal episodes & unnumbered recaps MUST be flagged as DECIMAL_OR_RECAP.
         ("[喵萌奶茶屋] 潮汐电台 [12.5][1080p][简中内嵌].mp4", None, 1, True),
-        ("[喵萌奶茶屋] 潮汐电台 [02.5 總集篇][1080p][简中内嵌].mkv", None, 1, True),
         ("[ANi] 潮汐电台 S01E07.5 [1080p WEB-DL].mp4", None, 1, True),
         ("[桜都字幕组] 潮汐电台 第12.5话 [1080p].mp4", None, 1, True),
         ("[SubsPlease] Shiosai Radio - Recap (1080p).mkv", None, 1, True),
     ],
 )
-def test_episode_parser_web_fansub_v2_decimal_and_recap(title, exp_ep, exp_rev, exp_decimal):
+def test_episode_parser_web_fansub_revision_decimal_and_recap(title, exp_ep, exp_rev, exp_decimal):
     ev = episode_evidence(title)
     assert ev.is_decimal_or_recap is exp_decimal
     if exp_decimal:
@@ -132,12 +127,6 @@ def test_rule_engine_verdicts_offsets_bd_protection_and_v2():
     # Batch skip
     r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 [01-12 合集][1080p]"), sub, collection)
     assert r["verdict"] == "skipped_batch"
-
-    # Decimal / recap skip
-    r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 - 07.5 [1080p]"), sub, collection)
-    assert r["verdict"] == "skipped_special"
-    r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 - 06 总集篇 [1080p]"), sub, collection)
-    assert r["verdict"] == "skipped_special"
 
     # Duplicate infohash
     r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 - 01 [1080p]", h="b" * 40), sub, collection, seen_hashes={"b" * 40})

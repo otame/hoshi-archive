@@ -18,7 +18,7 @@ from tracking_fixtures import (
     _make_demo_app,
 )
 
-from backend import selection
+from backend import catalog, selection
 from backend.clock import ManualClock
 from backend.library import Library
 from backend.media import ledger, retirement
@@ -64,7 +64,7 @@ def test_preview_feed_is_strictly_zero_side_effect(tmp_path):
 
 
 @pytest.mark.slow
-def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_path):
+def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_path, monkeypatch):
     clock = ManualClock(1_791_000_000.0)
     app, data_dir = _make_demo_app(tmp_path, clock=clock)
     client = TestClient(app)
@@ -86,12 +86,16 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
     assert created["collection"]["kind"] == "tracking"
     assert created["collection"]["lifecycle"] == "tracking"
     assert created["subscription"]["subtitle_assumption"] == "hardsub_zh_hans"
+    assert created["subscription"]["expected_total"] == 6
+    assert created["subscription"]["air_weekday"] == 5
 
     # Re-submitting for the same season MUST reuse the exact same collection via owner_key!
-    res2 = client.post("/api/subscriptions", json=sub_payload)
+    res2 = client.post("/api/subscriptions", json=SEASON)
     assert res2.status_code == 200
     assert res2.json()["collection"]["id"] == cid
     assert res2.json()["collection"]["owner_key"] == owner_key
+    assert res2.json()["subscription"]["id"] == created["subscription"]["id"]
+    assert res2.json()["subscription"]["feeds"] == created["subscription"]["feeds"]
 
     # Poll RSS -> submits E01 and E02; skips decimal/recap, 720p, and batch.
     poll = client.post(f"/api/collections/{cid}/subscription/poll").json()
@@ -126,15 +130,14 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
         assert retirement._transfer_ready(library.collection(cid), trow, col["report"], data_dir) is True
 
     # Dynamic append: adopt S01E07 & S01E08 (cour extension) without changing owner_key.
-    appended = tracking_service.adopt_appended_targets(
-        library,
-        library.collection(cid),
-        available=[
-            {"key": "S01E07", "season": 1, "episode": 7, "title": "航海日志 07", "date": "2026-11-14"},
-            {"key": "S01E08", "season": 1, "episode": 8, "title": "航海日志 08", "date": "2026-11-21"},
-        ],
-    )
-    assert appended == ["S01E07", "S01E08"]
+    appended = [
+        {"key": "S01E07", "season": 1, "episode": 7, "title": "航海日志 07", "date": "2026-11-14"},
+        {"key": "S01E08", "season": 1, "episode": 8, "title": "航海日志 08", "date": "2026-11-21"},
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(catalog, "get_episodes", lambda *args: appended)
+        assert app.state.rss_poller.poll_subscription(cid)["polled"]
+    assert tracking_service.get_subscription(library, cid)["expected_total"] == 8
     after_append = library.collection(cid)
     assert after_append["owner_key"] == owner_key
     assert [t["key"] for t in after_append["targets"]] == [
@@ -170,6 +173,9 @@ def test_full_tracking_loop_demo_ingest_retirement_append_and_completion(tmp_pat
     final_sub = client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     assert final_sub["status"] == "completed"
     assert final_sub["enabled"] is False
+    assert not tracking_service.adopt_appended_targets(
+        library, final_col, available=[{"key": "S01E09", "season": 1, "episode": 9}]
+    )
 
 
 def test_rss_poller_never_acquires_library_work_lock(tmp_path):
@@ -459,6 +465,9 @@ def test_subscription_token_never_leaked_and_preserved_on_put(tmp_path):
         json={
             **SEASON,
             "feeds": [{**FEED, "url": secret_url}],
+            "episode_offset": 12,
+            "skip_specials": False,
+            "auto_complete_days": 30,
         },
     )
     assert res.status_code == 200
@@ -493,6 +502,10 @@ def test_subscription_token_never_leaked_and_preserved_on_put(tmp_path):
         library, cid, include_items=False, include_secrets=True
     )
     assert internal["feeds"][0]["url"] == secret_url
+    assert internal["episode_offset"] == 12
+    assert not internal["skip_specials"]
+    assert internal["auto_complete_days"] == 30
+    assert secret not in str(library.store.all("SELECT detail FROM audit WHERE collection_id=?", (cid,)))
 
     # Sending an empty URL on edit also preserves the stored secret URL.
     put_blank = client.put(
@@ -786,6 +799,8 @@ def test_existing_season_collection_keeps_its_folder(tmp_path):
     res = client.post("/api/subscriptions", json=SUBSCRIPTION)
     assert res.status_code == 200, res.text
     assert res.json()["collection"]["id"] == archive["id"]
+    assert res.json()["collection"]["kind"] == "tracking"
+    assert res.json()["collection"]["target_mode"] == "dynamic"
     assert res.json()["collection"]["library_root"] == tv_root
 
     # Without a separate folder the directory test explains where tracked shows go.

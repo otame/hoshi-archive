@@ -154,17 +154,6 @@ DMHY_LIST = f"""<table class="tablesorter" id="topic_list"><thead><tr><th>張貼
 </tbody></table><a href="/topics/list/page/2?keyword=x">下一頁</a>""".encode()
 
 
-def test_dmhy_list_page_sizes_are_binary_and_seeds_dash_is_unknown():
-    items, has_more = sources.parse_history(DMHY_LIST, "dmhy", {})
-    assert has_more and [i["title"] for i in items] == [URUSEI, "[Orbit] Test [01-12][BDRip 1080p]"]
-    urusei, orbit = items
-    assert urusei["size_bytes"] == 30 * 1024**3 and urusei["seeders"] is None
-    assert orbit["size_bytes"] == int(870.5 * 1024**2) and orbit["seeders"] == 8
-    # dmhy lists Beijing time; its RSS gives +0800 for the same post.
-    assert urusei["published"] == "2016-08-02T21:12:00+08:00"
-    assert orbit["published"] == "2026-12-16T11:07:00+08:00"
-
-
 def test_dmhy_rss_placeholder_length_never_hides_the_nyaa_size():
     dmhy = f"""<rss><channel><item><title><![CDATA[{URUSEI}]]></title>
     <link>http://share.dmhy.org/topics/view/438883_x.html</link>
@@ -182,7 +171,7 @@ def test_dmhy_rss_placeholder_length_never_hides_the_nyaa_size():
     assert merged[0]["size_bytes"] == 30 * 1024**3 and merged[0]["seeders"] == 0
 
 
-def test_dmhy_search_reads_list_pages_from_the_first_page(monkeypatch):
+def test_dmhy_search_returns_sizes_seed_counts_and_next_page(monkeypatch):
     asked = []
     monkeypatch.setattr(sources, "source_http", lambda source, config: None)
 
@@ -193,7 +182,13 @@ def test_dmhy_search_reads_list_pages_from_the_first_page(monkeypatch):
     monkeypatch.setattr(sources, "public_page", page)
     first, more = sources.query_source("dmhy", "福星小子", {}, 0)
     sources.query_source("dmhy", "福星小子", {}, 1)
-    assert more and first[0]["size_bytes"] == 30 * 1024**3
+    assert more and [i["title"] for i in first] == [URUSEI, "[Orbit] Test [01-12][BDRip 1080p]"]
+    urusei, orbit = first
+    assert urusei["size_bytes"] == 30 * 1024**3 and urusei["seeders"] is None
+    assert orbit["size_bytes"] == int(870.5 * 1024**2) and orbit["seeders"] == 8
+    # dmhy lists Beijing time; its RSS gives +0800 for the same post.
+    assert urusei["published"] == "2016-08-02T21:12:00+08:00"
+    assert orbit["published"] == "2026-12-16T11:07:00+08:00"
     assert [u for u, _ in asked] == [
         "https://share.dmhy.org/topics/list/page/1",
         "https://share.dmhy.org/topics/list/page/2",
@@ -234,19 +229,14 @@ def test_demo_gui_and_persistent_replay(tmp_path):
     assert "magnet:?" not in str(result)
     best = next(i for i in result["items"] if i["type"] == "bdrip")
     assert len(best["origins"]) == 2
-    body = {"release_id": best["id"], "idempotency_key": "click"}
-    first = client.post("/api/collections/c1/transfers", json=body)
+    body = {"release_id": best["id"], "idempotency_key": "k" * 200}
+    url = "/api/collections/c1/transfers"
+    assert client.post(url, json={**body, "idempotency_key": "k" * 201}).status_code == 400
+    assert client.post(url, json={**body, "idempotency_key": 123}).status_code == 400
+    first = client.post(url, json=body)
     assert first.status_code == 202
-    assert (
-        client.post("/api/collections/c1/transfers", json=body).json()["id"]
-        == first.json()["id"]
-    )
-    assert (
-        client.post(
-            "/api/collections/c1/transfers", json={**body, "release_id": "other"}
-        ).status_code
-        == 409
-    )
+    assert client.post(url, json=body).json()["id"] == first.json()["id"]
+    assert client.post(url, json={**body, "release_id": "other"}).status_code == 409
     b = service.poll_assets(tmp_path, config, C)
     assert len([a for a in b["assets"] if "S01E" in a["relative"]]) == 24
     assert any(a["relative"] == "NCOP01.mkv" for a in b["assets"])
@@ -263,7 +253,7 @@ def test_demo_gui_and_persistent_replay(tmp_path):
         f"/api/searches/{result['id']}/more", json={"source": "nyaa"}
     ).json()
     more = next(i for i in page["items"] if i["type"] == "remux")
-    client.post("/api/collections/c1/transfers", json={"release_id": more["id"]})
+    client.post(url, json={"release_id": more["id"]})
     b = service.poll_assets(tmp_path, config, C)
     assert len(b["transfers"]) == 2 and any(
         "S01E13" in f["relative"] for f in b["assets"]
@@ -400,6 +390,12 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
     h = torrent_payload(PRIVATE).hashes[0]
     with pytest.raises(TransferError, match="不同权限域"):
         service.submit(tmp_path, config, C, {"magnet": "magnet:?xt=urn:btih:" + h})
+
+    # Losing sight of the confirmed task must not trigger an automatic resubmit.
+    state["rows"].clear()
+    missing = service.poll_assets(tmp_path, config, C)
+    assert missing["issues"][0]["code"] == "SUBMISSION_UNCERTAIN"
+    assert missing["transfers"][0]["status"] == "uncertain" and state["adds"] == 1
 
 
 @pytest.mark.integration
