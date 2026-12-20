@@ -9,7 +9,7 @@ RUN npm run build
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 # 在和最终镜像相同的基础镜像里，按 uv.lock 把运行时依赖装进 /app/.venv。
-FROM python:3.12-slim-bookworm AS deps
+FROM python:3.14-slim-bookworm AS deps
 # 用镜像自带的 Python，不让 uv 另外下载解释器；装的时候顺便编译字节码（运行时不写 .pyc）。
 ENV UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
@@ -23,7 +23,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
 
-FROM python:3.12-slim-bookworm
+FROM python:3.14-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ANIMEBD_STATE=/state ANIMEBD_MEDIA_DIR=/data
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app

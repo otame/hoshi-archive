@@ -4,7 +4,7 @@ name = "hoshi-archive"
 # 应用版本在 backend/__init__.py 的 __version__，发版时和 frontend/package.json 一起改。
 version = "0.0.0"
 description = "自托管的动画收藏与追番应用"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",
