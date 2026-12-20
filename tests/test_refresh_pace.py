@@ -97,6 +97,42 @@ def test_progress_waits_for_a_notification_but_late_files_retry_locally(setup): 
     assert lib.collection(cid)["progress"]["downloaded"] == 1
 
 
+def test_recheck_of_an_unchanged_manifest_wakes_publication(setup):  # noqa: F811
+    lib, _, qb, add, _ = setup
+    cid, _ = add()
+    lib.downloads.step()
+    while lib.download_events._step() == 0:
+        pass
+    # 首次通知已到，但片单尚在排队。轮到入库时下载器正在重新校验。
+    qb.jobs[0]["state"] = "checkingUP"
+    assert lib._work_once()
+    assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
+    assert lib.collection(cid)["progress"]["published"] == 0
+    qb.jobs[0]["state"] = "stoppedUP"
+    assert lib._work_once()
+    assert lib.collection(cid)["progress"]["published"] == 1
+
+
+def test_download_error_and_recovery_update_outstanding_issues(setup):  # noqa: F811
+    from backend.activity import unresolved
+
+    lib, _, qb, add, _ = setup
+    cid, tid = add()
+    qb.jobs[0].update(state="downloading", progress=0.2, amount_left=80)
+    assert lib._work_once()
+    assert _row(lib, cid)["next_run"] == UNTIL_WOKEN
+    qb.jobs[0]["state"] = "error"
+    assert lib._work_once()
+    [issue] = lib.collection(cid)["report"]["issues"]
+    assert (issue["code"], issue["transfer_id"]) == ("CLIENT_STATE", tid)
+    rows = lib.store.all("SELECT * FROM audit WHERE collection_id=? AND action='issue'", (cid,))
+    assert len(rows) == 1 and unresolved(lib.store, rows) == {rows[0]["seq"]}
+    assert not lib._work_once()
+    qb.jobs[0]["state"] = "metaDL"
+    assert lib._work_once()
+    assert not lib.collection(cid)["report"]["issues"] and not unresolved(lib.store, rows)
+
+
 @pytest.mark.parametrize("retention", ["legacy", "keep_seeding"])
 def test_inspection_watches_source_folders_of_retained_downloads(setup, retention):  # noqa: F811
     from backend.transfers.store import db

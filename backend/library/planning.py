@@ -68,6 +68,8 @@ class Planning:
     @contextmanager
     def _media_session(self, cid, token=None):
         """后台使用已领的租约。人工操作只借用租约，不改动原有入库时间。"""
+        from ..transfers.commands import publication_slot
+
         manual = token is None
         if manual:
             token = uuid.uuid4().hex
@@ -91,8 +93,16 @@ class Planning:
         keeper = threading.Thread(target=lease.renew, args=(stop,), name="media-lease", daemon=True)
         try:
             keeper.start()
-            lease.check()
-            yield self.from_row(row), lease
+            with publication_slot(self, cid) as available:
+                if not available:
+                    if manual:
+                        raise HTTPException(409, "正在移除下载，请稍后再试")
+                    with lease.write() as run:
+                        run("UPDATE collections SET next_run=? WHERE id=? AND next_run=-1",
+                            (self.now() + 2, cid))
+                    raise Interrupted
+                lease.check()
+                yield self.from_row(row), lease
         except Interrupted:
             if manual:
                 raise HTTPException(409, "片单状态已变化，请重新预览") from None
@@ -388,12 +398,19 @@ class Planning:
                     lease.current,
                     clock=self.clock,
                 )
-                lease.check()
-                self._note_replaced(c, result)
-                self._rename_film(c, config)
-                self._ask_plex_to_scan(c, config, plan, result)
+                self._after_publish(c, config, plan, result, lease.current)
             self.wake(cid, lease=lease)
             return result
+
+    def _after_publish(self, c, config, plan, result, proceed):
+        # 复制或替换期间租约可能已失效。通知已经落盘的变更，下一轮复用成品时不会再写。
+        try:
+            self._note_replaced(c, result)
+            if not proceed():
+                raise Interrupted
+            self._rename_film(c, config)
+        finally:
+            self._ask_plex_to_scan(c, config, plan, result)
 
     def _note_replaced(self, c, result):
         """Log BD replacements and refresh the collections that lost episodes.

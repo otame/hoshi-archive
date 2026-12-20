@@ -284,6 +284,10 @@ def test_new_download_in_pack_during_another_publication_stops_local_unlink(setu
     assert lib.cleanup._step() == 0
     assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
     assert qb.commands == ["delete"]
+    assert "人工核对" in refresh(cid)["source_cleanup"]["message"]
+    assert lib.control_download(cid, "pause")["state"] == "paused"
+    assert lib.control_download(cid, "delete")["state"] == "deleted"
+    assert qb.commands == ["delete"] and (root / "Scans/scan.jpg").exists()
 
 
 def test_changed_mapping_after_remote_retirement_preserves_sources_and_unlocks_order(setup):
@@ -304,6 +308,34 @@ def test_changed_mapping_after_remote_retirement_preserves_sources_and_unlocks_o
     assert qb.commands == ["delete"]
 
 
+def test_mapping_saved_during_final_source_check_stops_unlink(setup, monkeypatch):
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    entered, resume = threading.Event(), threading.Event()
+    check = retirement._check_sources
+
+    def check_sources(*args):
+        if not qb.jobs:
+            entered.set()
+            assert resume.wait(10)
+        return check(*args)
+
+    monkeypatch.setattr(retirement, "_check_sources", check_sources)
+    with ThreadPoolExecutor() as pool:
+        task = pool.submit(lib.cleanup._step)
+        try:
+            assert entered.wait(5)
+            lib.decide(cid, "map", {"relative": "Show/Show S01E01.mkv", "keys": []})
+        finally:
+            resume.set()
+        task.result(timeout=5)
+    assert qb.commands == ["delete"]
+    assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
+    assert "人工核对" in refresh(cid)["source_cleanup"]["message"]
+    assert lib.control_download(cid, "pause")["state"] == "paused"
+
+
 def test_changed_subtitle_decision_stops_retirement_even_if_qb_still_has_task(setup):
     lib, root, qb, add, refresh = setup
     cid, _ = add()
@@ -321,15 +353,22 @@ def test_changed_subtitle_decision_stops_retirement_even_if_qb_still_has_task(se
     assert lib.control_download(cid, "pause")["state"] == "paused"
 
 
-def test_replaced_collectible_stays_protected_on_republication(setup):
+@pytest.mark.parametrize("change", ["none", "priority", "save_path"])
+def test_replaced_collectible_stays_protected_on_republication(setup, change):
     lib, root, qb, add, refresh = setup
     cid, _ = add()
     assert refresh(cid, cleanup=False)["complete"]
+    if change == "save_path":
+        root = Path(shutil.copytree(root, root.parent / "other" / "Show"))
+        qb.jobs[0].update(save_path=str(root.parent), content_path=str(root))
     path = root / "Scans/scan.jpg"
     replacement = root / "local.jpg"
     replacement.write_bytes(b"mine")  # Same size as the original scan.
     replacement.replace(path)
-    assert lib.cleanup._step() == 0
+    if change == "priority":
+        qb.members[0]["priority"] = 6
+    elif change == "none":
+        assert lib.cleanup._step() == 0
     assert not qb.commands
     lib.clock.advance(60)
     assert refresh(cid)["source_cleanup"]["status"] == "protected"

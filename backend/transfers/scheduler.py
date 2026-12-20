@@ -68,7 +68,16 @@ class Commands(_Worker):
     thread_name = "download-commands"
     failure_message = "执行下载指令失败"
 
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.starting = {}
+
     def _step(self):
+        for tid, future in list(self.starting.items()):
+            if future.done():
+                del self.starting[tid]
+                if code := future.result():
+                    self.record_error(code)
         return self.run()
 
     def run(self, *, manual=False, controls_only=False):
@@ -78,7 +87,7 @@ class Commands(_Worker):
             return self.library.control_delay()
         with db(self.root, self.mode) as conn:
             rows = conn.execute("""
-                SELECT t.id,t.status,t.client,l.collection,o.action
+                SELECT t.id,t.status,t.client,t.remote_hash,l.collection,o.action
                 FROM transfers t JOIN links l ON l.transfer_id=t.id
                 LEFT JOIN transfer_observations o ON o.transfer_id=t.id
                 LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
@@ -91,10 +100,28 @@ class Commands(_Worker):
         cfg = self.library.config()
         active = self.active()
         pending = {r["id"]: r for r in rows if r["collection"] in active
-                   and (not controls_only or r["action"]) and r["client"] == service.client_key(cfg)}
+                   and (not controls_only or r["action"])}
         if not pending:
             return self.library.control_delay()
         try:
+            client = service.client_key(cfg)
+            pending = {tid: r for tid, r in pending.items() if r["client"] == client}
+            # 放行前需再查已选文件。共用清单线程池，慢请求不能挡住其他集的提交和放行。
+            for tid, row in list(pending.items()):
+                if row["action"] != "start" or row["status"] == "queued":
+                    continue
+                del pending[tid]
+                if self.stopped.is_set():
+                    break
+                if manual:
+                    if code := self._release(tid, cfg, row["remote_hash"]):
+                        self.record_error(code)
+                elif tid not in self.starting and len(self.starting) < self.owner.review.parallelism:
+                    future = self.owner.review.pool.submit(self._release, tid, cfg, row["remote_hash"])
+                    self.starting[tid] = future
+                    future.add_done_callback(lambda _: self.wake_event.set())
+            if not pending:
+                return self.library.control_delay()
             qb = service.QBittorrent(cfg)
             torrents = qb.torrents()
         except TransferError as exc:
@@ -119,7 +146,24 @@ class Commands(_Worker):
         self.notify()
         return 0 if len(pending) > len(batch) else min(5, self.library.control_delay())
 
-    def _execute(self, tid, cfg, qb, torrents):
+    def _release(self, tid, cfg, remote_hash):
+        from .review import _manifest
+
+        try:
+            if self.stopped.is_set() or cfg != self.library.config():
+                return
+            qb = service.QBittorrent(cfg)
+            files = _manifest(qb.files(remote_hash), ready=False)
+            with command(self.library, tid), protect_links(self.library, tid):
+                self._execute(tid, cfg, qb, qb.torrents(), selection=(remote_hash, files))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            self._clear_action(tid, retry=True)
+            return exc.code if isinstance(exc, TransferError) else "INVALID_RESPONSE"
+        finally:
+            self.owner.sync.wake_event.set()
+            self.notify()
+
+    def _execute(self, tid, cfg, qb, torrents, *, selection=None):
         if cfg != self.library.config() or self.stopped.is_set():
             return
         with db(self.root, self.mode) as conn:
@@ -130,6 +174,9 @@ class Commands(_Worker):
         row = next((r for r in rows if self.library.runnable(r["collection"])), None)
         if not row or row["client"] != service.client_key(cfg) or row["cloud_phase"] in cloud_jobs.LOCKED:
             return
+        releasing = row["status"] != "queued" and action is not None and action[0] == "start"
+        if releasing != (selection is not None):
+            return  # 排队期间指令已变，留给下一轮。
         collection = self.library.collection(row["collection"])
         if row["status"] == "queued":
             hashes = load(row["hashes"])
@@ -165,7 +212,16 @@ class Commands(_Worker):
             if not retained and cfg.get("stop_completed", True) and service._stops_when_complete(
                 {**cfg, "stop_completed": True}, row, found, True, status
             ):
+                # 无论响应是否丢失，只有后续观测到停止才算成功。
+                with db(self.root, self.mode) as conn:
+                    claimed = conn.execute("""UPDATE transfer_observations SET action=NULL,
+                        stop_due=?+min(300,5 << min(stop_attempts,6)),stop_attempts=stop_attempts+1
+                        WHERE transfer_id=? AND action='stop_ready' AND stop_due<=?""",
+                        (self.library.now(), tid, self.library.now()))
+                if not claimed.rowcount:
+                    return
                 qb.control("stop", found.hash)
+                return
         elif row["fingerprint"] != service.review_fingerprint(cfg, row, collection):
             self._clear_action(tid, retry=True)
             return
@@ -174,6 +230,15 @@ class Commands(_Worker):
                 conn.execute("INSERT OR IGNORE INTO season_metadata_holds VALUES(?)", (tid,))
             qb.control("stop", found.hash)
         elif action[0] == "start" and not row["review_issue"] and status == "paused_remote":
+            from .observations import remote_info
+
+            if (remote_info(row, remote) != load(row["info"])
+                    or selection != (found.hash, load(row["manifest"]))):
+                with db(self.root, self.mode) as conn:
+                    conn.execute("""UPDATE transfer_observations SET action=NULL,review_due=0
+                                  WHERE transfer_id=? AND action='start' AND version=?""",
+                                 (tid, row["version"]))
+                return
             with db(self.root, self.mode) as conn:
                 held = conn.execute(
                     "SELECT 1 FROM season_metadata_holds WHERE transfer_id=? "

@@ -127,15 +127,18 @@ def assess(config: dict, collection: dict, sub: dict, installed: dict, now: floa
     return item
 
 
-def _subscribed(library) -> list[tuple[dict, dict]]:
+def _subscribed(library, cid=None) -> list[tuple[dict, dict]]:
     """还挂着订阅、没有停止跟踪的剧集片单和它们的订阅。"""
     rows = library.store.all(
-        """SELECT c.*, s.created AS subscribed, s.last_item_at, s.expected_total, s.enabled
+        """SELECT c.*, s.id AS sub_id, s.created AS subscribed, s.last_item_at, s.expected_total, s.enabled
            FROM subscriptions s JOIN collections c ON c.id=s.collection_id
-           WHERE c.cancelled=0 AND c.state='active' ORDER BY s.collection_id"""
+           WHERE c.cancelled=0 AND c.state='active' AND (? IS NULL OR c.id=?) ORDER BY s.collection_id""",
+        (cid, cid),
     )
     return [
         (collection, {
+            "id": row["sub_id"],
+            "revision": row["media_revision"],
             "created": row["subscribed"],
             "last_item_at": row["last_item_at"],
             "expected_total": row["expected_total"],
@@ -179,26 +182,44 @@ def step(library) -> bool:
         if item["state"] != "due":
             continue
         try:
-            if _process(library, config, collection, sub):
+            if _process(library, collection, sub):
                 return True
         except Exception:  # noqa: BLE001 — 一部出错不能挡住其他的，下一轮再试。
             log.exception("季度完结处理失败：%s", collection["id"])
     return False
 
 
-def _process(library, config: dict, collection: dict, sub: dict) -> bool:
+def _process(library, collection: dict, sub: dict) -> bool:
     cid = collection["id"]
     if collection.get("target_mode") == "dynamic" and sub.get("enabled"):
         # 订阅还开着：先看元数据里这一季有没有新列出的集，有就是还没播完。
         if service.adopt_appended_targets(library, collection):
             return False
-    detail, folders = _move(library, config, library.collection(cid))
-    if detail is None:
-        return False
-    service.delete_subscription(library, cid, action="tracking_season_end", detail=detail)
+    # 获取元数据期间不占用文件锁。等到可以移动时，RSS 或用户可能已经改了片单。
+    with library.work:
+        config = library.config()
+        current = _subscribed(library, cid)
+        if not config.get(SETTING) or not current:
+            return False
+        collection, fresh_sub = current[0]
+        if fresh_sub != sub:
+            return False
+        installed = library_versions(library.folder, cid)
+        if assess(config, collection, sub, installed, library.clock.now())["state"] != "due":
+            return False
+        detail, folders = _move(library, config, collection)
+        if detail is None:
+            return False
+        # 迁移自己只改一次 library_root。其余版本变更都应保留订阅，下一轮再评估。
+        root = library.store.one("SELECT library_root FROM collections WHERE id=?", (cid,))
+        moved = root is not None and root["library_root"] != collection["library_root"]
+        result = service.delete_subscription(
+            library, cid, action="tracking_season_end", detail=detail,
+            expected=(sub["id"], sub["revision"] + int(moved)),
+        )
     if folders:
         plex.request_scan(library.folder, library.config(), folders, library.record_activity)
-    return True
+    return result["deleted"]
 
 
 def _move(library, config: dict, collection: dict) -> tuple[str | None, list[str]]:

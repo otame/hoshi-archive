@@ -58,7 +58,8 @@ class Cleanup(BackgroundService):
                 try:
                     result = retirement.retire(lib, tid, active[tid])
                 except MediaError as exc:
-                    if exc.code != "CLEANUP_CHANGED" or not retirement.protect_remaining(lib, tid):
+                    if (exc.code not in {"CLEANUP_CHANGED", "CLEANUP_OVERLAP"}
+                            or not retirement.protect_remaining(lib, tid)):
                         raise
                     return 0
             delay, attempts = 60, 0

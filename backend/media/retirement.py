@@ -386,12 +386,10 @@ def _check_scope(config, content, remote_hash, torrents):
         other = pure_path(
             str(remote.get("content_path") or remote.get("save_path") or "")
         )
-        if (
-            not other.is_absolute()
-            or other.is_relative_to(content)
-            or content.is_relative_to(other)
-        ):
-            _flag("另一下载任务也在使用此目录")
+        if not other.is_absolute():
+            _flag("无法确认另一下载任务的目录")
+        if other.is_relative_to(content) or content.is_relative_to(other):
+            _flag("另一下载任务也在使用此目录", "CLEANUP_OVERLAP")
         try:
             local = map_path(str(other), config)
         except TransferError as exc:
@@ -399,7 +397,7 @@ def _check_scope(config, content, remote_hash, torrents):
                 raise
         else:
             if pack.is_relative_to(local) or local.is_relative_to(pack):
-                _flag("另一下载任务映射到相同目录")
+                _flag("另一下载任务映射到相同目录", "CLEANUP_OVERLAP")
     return base, pack
 
 
@@ -540,17 +538,30 @@ def _check_sources(cfg, torrents, journal, proofs):
     return base, pack
 
 
-def _remove(library, cfg, row, torrents, proofs, journal):
+def _remove(library, cfg, row, torrents, proofs, journal, version):
     """Only under the media writer lock. No downloader calls in this section."""
     tid = row["id"]
     base, pack = _check_sources(cfg, torrents, journal, proofs)
     _check_mounts(library, proofs)
+    owners = _owners(library.folder, tid)
+    checked = None
     for name, sig in journal["records"].items():
         _check_member_outputs(proofs, name)
-        try:
-            _unlink_recorded(base, Path(name), sig)
-        except FileNotFoundError:
-            pass
+        # Decisions take guard, not work. Recheck after the slow filesystem checks,
+        # and again on edits between unlinks. A retiring notification may itself
+        # advance the revision without changing any of the bound inputs.
+        with library.guard:
+            revisions = tuple(library.store.one(
+                "SELECT media_revision FROM collections WHERE id=?", (cid,)
+            ) for cid in owners)
+            if checked != revisions:
+                if _current(library, cfg, tid, "retiring")[2] != version:
+                    _flag("入库凭据发生变化，已保留源文件", "CLEANUP_CHANGED")
+                checked = revisions
+            try:
+                _unlink_recorded(base, Path(name), sig)
+            except FileNotFoundError:
+                pass
     prune(pack)
     with transfer_db(library.folder, "live") as db:
         changed = db.execute(
@@ -664,7 +675,7 @@ def _apply_share_limits(qb, row, remote):
 
 def failure_result(exc):
     protected = getattr(exc, "code", "") in {
-        "CLEANUP_PROTECTED", "CLEANUP_CHANGED", "LIBRARY_UNMOUNTED",
+        "CLEANUP_PROTECTED", "CLEANUP_CHANGED", "CLEANUP_OVERLAP", "LIBRARY_UNMOUNTED",
     }
     return _result(
         "protected" if protected else "pending",
@@ -704,19 +715,33 @@ def _save_proof(library, cid, tid, proof, lease):
         previous = db.execute(
             "SELECT result FROM requests WHERE collection=? AND id=?", (cid, key)
         ).fetchone()
+        changed = False
         if previous:
             old = load(previous[0])
+            # Retain the identities of temporarily deselected files too. Changing
+            # priority, order or selection cannot establish ownership of a replacement.
+            known = old.get("member_stamps", old.get("covered", {}))
+            current = proof["member_stamps"]
+            common = known.keys() & current.keys()
+            changed = any(not same_stamp(known[p], current[p]) for p in common)
+            # A matching manifest must still point at the same local files.
+            # When the whole directory moves, or an older receipt lacks individual
+            # stamps, the aggregate is the only available evidence of ownership.
+            if not old.get("members"):
+                changed |= not current.keys() <= known.keys()
+            elif not common or "member_stamps" not in old or old.get("manifest") == proof["manifest"]:
+                changed |= old["members"] != proof["members"]
+            proof["member_stamps"] = {**known, **current}
             if old == proof:
                 return
-            # A repeated publication must not bless a user's same-size replacement.
-            # This includes disposable scans that don't have a published counterpart.
-            if old.get("manifest") == proof["manifest"] and old.get("members") != proof["members"]:
-                _flag("下载文件在入库后被替换，已保留更改后的文件")
         now = library.now()
-        db.execute("INSERT OR REPLACE INTO requests VALUES(?,?,?,?,?)",
-                   (cid, key, "done", dumps(proof), now))
+        if not changed:
+            db.execute("INSERT OR REPLACE INTO requests VALUES(?,?,?,?,?)",
+                       (cid, key, "done", dumps(proof), now))
         db.execute("INSERT OR REPLACE INTO requests VALUES('source-schedule',?,?,?,?)",
-                   (tid, uuid4().hex, "{}", now))
+                   (tid, "manual" if changed else uuid4().hex, "{}", now))
+    if changed:
+        _flag(MANUAL_REVIEW)
 
 
 def prepare(library, config, collection, assets, plan, report, fonts=None, lease=None):
@@ -767,7 +792,8 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
                     "SELECT media_revision FROM collections WHERE id=?", (cid,)
                 )["media_revision"]
                 proof.update(binding=binding, revision=revision, plan=report["plan_version"],
-                             manifest=row["version"], members=_member_version(members))
+                             manifest=row["version"], members=_member_version(members),
+                             member_stamps=members)
                 if fonts and any(name in members for name in fonts["covered"]):
                     proof["font_root"] = config.get("font_root")
                 _save_proof(library, cid, tid, proof, lease)
@@ -947,7 +973,8 @@ def retire(library, tid, status):
         else:
             _start(library, cfg, tid, journal, version)
     except MediaError as exc:
-        if (recovering and current and exc.code in {"CLEANUP_PROTECTED", "LIBRARY_UNMOUNTED"}
+        if (recovering and current
+                and exc.code in {"CLEANUP_PROTECTED", "CLEANUP_OVERLAP", "LIBRARY_UNMOUNTED"}
                 and all(Path(name).exists() for name in journal["records"])):
             # Remote still exists and no unlink has started. Allow user controls again.
             with transfer_db(library.folder, "live") as db:
@@ -967,9 +994,7 @@ def retire(library, tid, status):
     if not library.work.acquire(blocking=False):
         _flag("等待媒体文件操作完成", "CLEANUP_BUSY")
     try:
-        if _current(library, cfg, tid, "retiring")[2] != version:
-            _flag("入库凭据发生变化，已保留源文件")
-        _remove(library, cfg, row, torrents, proofs, journal)
+        _remove(library, cfg, row, torrents, proofs, journal, version)
     finally:
         library.work.release()
     return _result("completed", records=journal["records"])

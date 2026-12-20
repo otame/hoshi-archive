@@ -155,6 +155,29 @@ def _migrate_transfer_v11(conn):
         END""")
 
 
+def _migrate_transfer_v12(conn):
+    """恢复旧队列漏发的入库请求，保留原有关联、暂扣和主动暂停。"""
+    conn.execute("CREATE TABLE pending_removals(transfer_id TEXT PRIMARY KEY)")
+    add_column_if_missing(conn, "cloud_jobs", "verify_local", "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfer_observations", "stop_due", "REAL NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfer_observations", "stop_attempts", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute("DROP TRIGGER transfer_status")
+    conn.execute("""CREATE TRIGGER transfer_status AFTER UPDATE OF status ON transfers
+        WHEN NEW.status IS NOT OLD.status BEGIN
+            INSERT INTO transfer_events(collection,transfer_id,kind,status,message,media)
+            SELECT collection,NEW.id,'status',NEW.status,NEW.message,
+                   OLD.status IN ('ready','blocked','conflict','rejected','uncertain')
+                   OR NEW.status IN ('retired','retiring','blocked','conflict','rejected','uncertain')
+            FROM links WHERE transfer_id=NEW.id;
+        END""")
+    # v11 进入校验时未撤销 ready 的核对结果，重新就绪时可能没有第二次通知。
+    conn.execute("""DELETE FROM transfer_reviews WHERE transfer_id IN
+                    (SELECT id FROM transfers WHERE status='checking')""")
+    conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,media)
+        SELECT l.collection,t.id,'input',1 FROM transfers t JOIN links l ON l.transfer_id=t.id
+        WHERE t.status IN ('ready','checking','blocked','conflict','rejected','uncertain')""")
+
+
 def pending_events(root, mode, limit=256):
     with db(root, mode) as conn:
         return [dict(r) for r in conn.execute(
@@ -183,6 +206,7 @@ def db(data_dir, mode="demo"):
             9: _migrate_transfer_v9,
             10: _migrate_transfer_v10,
             11: _migrate_transfer_v11,
+            12: _migrate_transfer_v12,
         },
         base_version=4,
         timeout=20,

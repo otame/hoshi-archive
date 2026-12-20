@@ -190,6 +190,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         library_ = client.app.state.library
         assert not library_.collection(cid)["decisions"].get("mappings")
 
+        cursor = library_.store.one("SELECT MAX(seq) AS seq FROM audit")["seq"]
         assert resolve(files=[last["asset_id"]], start="S01E13").status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == {
             last["asset_id"]: ["S01E13"]
@@ -203,8 +204,11 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         assert moved["report"]["videos"][-1]["keys"] == ["S01E13"]
         row = next(r for r in moved["report"]["rows"] if r["key"] == "S01E13")
         assert row["relative"] == last["relative"] and row["mapping"] == "manual"
-        # 记到片单记录里，和单个文件的映射用同一个名目。
-        assert "map" in [entry["action"] for entry in moved["history"][:3]]
+        # 进度等异步记录可以先于页面刷新到达。只核对这次操作的新增记录。
+        [saved] = library_.store.all(
+            "SELECT time FROM audit WHERE collection_id=? AND seq>? AND action='map'", (cid, cursor)
+        )
+        assert any(entry["action"] == "map" and entry["time"] == saved["time"] for entry in moved["history"])
 
         # 不给起始集就是恢复自动识别；按相对路径存的旧式对应一并清掉。
         library_.decide(

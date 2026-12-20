@@ -300,6 +300,34 @@ def test_unreadable_download_queue_keeps_thread_diagnostics_and_probes_available
 
 
 @pytest.mark.integration
+def test_queued_download_survives_a_cleared_client_address(tmp_path, monkeypatch):
+    from test_download_controls import DownloadClient
+
+    from backend.transfers import service
+
+    qb = DownloadClient()
+    monkeypatch.setattr(service, "QBittorrent", lambda _: qb)
+    app = create_app(tmp_path, "live", start_worker=False)
+    with TestClient(app) as client:
+        lib = app.state.library
+        cfg = lib.configure({"qb_url": "http://localhost:18912"})
+        c = lib.create({"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "1"},
+                       "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
+        service.submit(lib.folder, cfg, c, {"magnet": "magnet:?xt=urn:btih:" + "a" * 40})
+        lib.configure({"qb_url": ""})
+        worker = lib.downloads.commands
+        worker.start()
+        for count in range(1, 4):
+            worker.wake_event.set()
+            assert eventually(lambda n=count: worker.diagnostics()["errors"].get("CONFIG_REQUIRED", 0) >= n)
+        assert worker.health() == "running" and client.get("/healthz").status_code == 200
+        assert not qb.rows
+        lib.configure({"qb_url": cfg["qb_url"]})
+        assert eventually(lambda: len(qb.rows) == 1 and worker.diagnostics()["last_success_at"])
+        assert client.get("/healthz").status_code == 200
+
+
+@pytest.mark.integration
 def test_scheduling_separates_qb_outage_from_manifest_files_and_media_waits(setup, monkeypatch):  # noqa: F811
     from backend.library.diagnostics import queues
 

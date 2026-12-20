@@ -287,6 +287,18 @@ def cleanup_finished(root, config, tid):
         log.warning("115 暂存清理未完成，已保留剩余文件：%s", tid)
 
 
+def request_local_check(library, tids):
+    """只有后台入库提交复核请求，预览不改变下载状态。重复请求保留掉盘时的退避。"""
+    with db(library.folder, "live") as con:
+        con.executemany(
+            """UPDATE cloud_jobs SET verify_local=1,due=0
+               WHERE transfer_id=? AND kind='direct' AND phase='ready' AND verify_local=0""",
+            [(tid,) for tid in tids],
+        )
+    if library.downloads.cloud_worker:
+        library.downloads.cloud_worker.wake_event.set()
+
+
 def direct_files(job, config):
     if not job or job["root"] != destination(config):
         fail(f"115 下载目录已变更，请在{settings_path('download_root')}恢复原目录", field="download_root")
@@ -294,7 +306,13 @@ def direct_files(job, config):
     files = []
     for index, f in enumerate(load(job["manifest"])):
         path = local_path(job, "files/" + f["name"])
-        if not path.is_file() or stamp(path) != f.get("stamp"):
+        try:
+            actual = stamp(path)
+        except FileNotFoundError:
+            actual = None
+        except OSError:
+            fail("暂时无法读取 115 本地文件，将稍后重试", "WAIT_FILES")
+        if not actual or actual != f.get("stamp") or not path.is_file():
             fail("115 本地文件不足或已变化，请重新核对")
         files.append({"name": f["name"], "size": f["size"], "index": index, "progress": 1})
     if not files:

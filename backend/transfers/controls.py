@@ -143,18 +143,30 @@ def resume_managed(library, row, qb, remote):
     root, mode = library.folder, library.default["mode"]
     with db(root, mode) as con:
         stopped = con.execute(
-            """SELECT 1 FROM controlled_stops s WHERE s.transfer_id=?
-               AND NOT EXISTS (SELECT 1 FROM season_metadata_holds h
-                               WHERE h.transfer_id=s.transfer_id)""",
+            """SELECT h.transfer_id AS held
+               FROM controlled_stops s
+               LEFT JOIN season_metadata_holds h ON h.transfer_id=s.transfer_id
+               WHERE s.transfer_id=?""",
             (row["id"],),
         ).fetchone()
     if stopped and owned_remote(row, [remote]):
+        if stopped["held"]:
+            # 旧版可能已向 qB 发送 stop，原 MetadataReceived 条件随之失效。
+            # 禁止直接 start 或自动重投。已有清单交给核对线程。
+            if (row["magnet"] and _paused(remote) and not float(remote.get("progress", 0))
+                    and not qb.files(remote["hash"])):
+                return "个磁力在元数据到达前已停止，请核对后移除并重新提交"
+            return
         if float(remote.get("progress", 0)) < 1:
             request_start(library, row, qb, remote["hash"])
         with db(root, mode) as con:
             con.execute(
                 "DELETE FROM controlled_stops WHERE transfer_id=?", (row["id"],)
             )
+
+
+def _paused(remote):
+    return str(remote.get("state", "")).startswith(("stopped", "paused"))
 
 
 def _check_intent(library, cid, state, version):
@@ -248,13 +260,19 @@ def apply(library, cid, state, version):
                     continue
                 notes["个 qB 任务已移除"] += 1
             elif remote and state == "resuming":
-                resume_managed(library, row, qb, remote)
-            elif remote and (
-                row["requested"] is not None
-                or not str(remote.get("state", "")).startswith(("stopped", "paused"))
-            ):
+                if note := resume_managed(library, row, qb, remote):
+                    notes[note] += 1
+            elif remote and (row["requested"] is not None or not _paused(remote)):
                 # Record intent before the request so a lost response can be retried.
                 with db(root, mode) as con:
+                    # qB 收到 stop 会清除 MetadataReceived。保留它，只暂停片单放行，
+                    # 让 qB 在元数据到达时自行停止，恢复后仍须核对清单。
+                    if (state == "pausing" and row["requested"] is None and row["magnet"]
+                            and remote.get("state") in ("metaDL", "forcedMetaDL")
+                            and con.execute("SELECT 1 FROM season_metadata_holds WHERE transfer_id=?",
+                                            (ident,)).fetchone()):
+                        notes["个磁力继续获取元数据，拿到清单后自动暂停，恢复片单前不会放行"] += 1
+                        continue
                     con.execute(
                         "INSERT OR IGNORE INTO controlled_stops VALUES(?)", (ident,)
                     )
@@ -362,8 +380,36 @@ def task_ids(tids):
 
 def _remove(library, cid, tids, *, single=False):
     """先核实归属和保护条件，再删除，确认后才摘掉记录。"""
+    from .commands import publication_slot
+
     with command(library, *tids), protect_links(library, *tids):
-        return _remove_locked(library, cid, tids, single)
+        with publication_slot(library, cid) as available:
+            if not available:
+                raise TransferError("PUBLICATION_BUSY", "正在整理这张片单，请稍后再移除下载", 409)
+            return _remove_locked(library, cid, tids, single)
+
+
+def _finish_removals(con, tids):
+    """已摘关联的任务没有后续动作。结果未知的任务需重新观测和核对后才可入库。"""
+    for tid in tids:
+        con.execute("DELETE FROM pending_removals WHERE transfer_id=?", (tid,))
+        con.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
+        con.execute("""UPDATE transfer_observations
+                       SET action=NULL,review_due=0,sync_error='REMOVAL_PENDING'
+                       WHERE transfer_id=?""", (tid,))
+        con.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,media)
+                       SELECT collection,transfer_id,'input',1 FROM links WHERE transfer_id=?""",
+                    (tid,))
+
+
+def recover_removals(folder):
+    """启动时先撤销可能已经被 qB 删除的快照，绝不自动重发删除。"""
+    from ..db import transfer_path
+
+    if not transfer_path(folder, "live").is_file():
+        return
+    with db(folder, "live") as con:
+        _finish_removals(con, [r[0] for r in con.execute("SELECT transfer_id FROM pending_removals")])
 
 
 def _remove_locked(library, cid, tids, single):
@@ -431,6 +477,9 @@ def _remove_locked(library, cid, tids, single):
                 skip(tid, exc)
                 del remote[tid]
     if remote:
+        with db(root, mode) as con:
+            con.executemany("INSERT OR IGNORE INTO pending_removals VALUES(?)",
+                            [(tid,) for tid in remote])
         try:
             if single:
                 tid, h = next(iter(remote.items()))
@@ -447,12 +496,17 @@ def _remove_locked(library, cid, tids, single):
                 for tid, h in remote.items():
                     if h in pending:
                         skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
-        except TransferError as exc:
+        except Exception as exc:
+            if single or not isinstance(exc, TransferError):
+                with db(root, mode) as con:
+                    _finish_removals(con, remote)
+                raise
             for tid in remote:
                 skip(tid, exc)
     with db(root, mode) as con:
         for tid in notes:
             _forget(con, cid, tid, shared=tid in shared)
+        _finish_removals(con, remote)
     if single:
         return rows[tids[0]]["title"] or "", notes[tids[0]]
     summary = [f"已移除 {len(notes)} 个下载，跳过 {len(skipped)} 个"]

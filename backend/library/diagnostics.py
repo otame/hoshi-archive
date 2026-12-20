@@ -42,7 +42,7 @@ def _due(conn, now, sql):
 def _downloads(conn, now, mode, result):
     # 同一种子关联多张片单时，应只计一次远端任务。未核对的关联仍需要清单。
     rows = conn.execute("""
-        SELECT t.status,t.client=? AS direct,j.phase,j.due,o.observed,o.sync_error,
+        SELECT t.status,t.client=? AS direct,j.phase,j.due,j.verify_local,o.observed,o.sync_error,
                o.review_due,o.action IS NOT NULL AS command,min(r.fingerprint IS NOT NULL) AS reviewed
         FROM downloads.links l JOIN collections c ON c.id=l.collection
         JOIN downloads.transfers t ON t.id=l.transfer_id
@@ -56,7 +56,9 @@ def _downloads(conn, now, mode, result):
     for row in rows:
         phase, status = row["phase"], row["status"]
         result["transfers"][status if status in TRANSFER_STATES else "unknown"] += 1
-        if phase and phase not in (*FINISHED, "review") and status != "ready":
+        if (phase and phase not in (*FINISHED, "review") and status != "ready") or (
+            row["direct"] and phase == status == "ready" and row["verify_local"]
+        ):
             _add(result["cloud_worker"], now, row["due"])
         if phase in LOCKED:
             continue

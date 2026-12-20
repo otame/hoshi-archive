@@ -55,18 +55,77 @@ class CloudWorker(BackgroundService):
             rows = con.execute(
                 """SELECT j.transfer_id, l.collection FROM cloud_jobs j
                 JOIN links l ON j.transfer_id=l.transfer_id JOIN transfers t ON t.id=j.transfer_id
-                WHERE j.phase NOT IN ('failed','ready','cancelled','review') AND j.due<=?
-                AND t.status NOT IN ('retired','retiring','ready')
+                WHERE j.due<=? AND (
+                    (j.phase NOT IN ('failed','ready','cancelled','review')
+                     AND t.status NOT IN ('retired','retiring','ready'))
+                    OR (j.kind='direct' AND j.phase='ready' AND j.verify_local=1 AND t.status='ready'))
                 ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due, j.rowid""",
                 (time.time(),),
             ).fetchall()
         for found in rows:
             if self.library.runnable(found["collection"]):
                 job = job_for(self.root, found["transfer_id"])
-                if job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
+                if job and job["phase"] == "ready" and job["verify_local"]:
+                    self._verify_local({**job, "collection": found["collection"]})
+                elif job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
                     self.run_one({**job, "collection": found["collection"]})
                 return 0.3
         return 3
+
+    def _verify_local(self, job):
+        """复查入库发现的暂存文件异常。磁盘检查不占用下载指令锁或写事务。"""
+        from ..media.subtitles import database
+
+        tid = job["transfer_id"]
+        cfg = self.library.config()
+        with db(self.root, "live") as con:
+            con.execute(
+                """UPDATE cloud_jobs SET due=? WHERE transfer_id=? AND phase='ready' AND verify_local=1""",
+                (time.time() + 60, tid),
+            )
+        error = None
+        try:
+            # 挂载消失后可能只剩空的下载根目录，不能认定文件已丢失。
+            if not (Path(job["root"]) / ".hoshi115").is_dir():
+                return
+            cloud_jobs.direct_files(job, cfg)
+        except OSError:
+            return
+        except TransferError as exc:
+            if exc.code != "CLOUD115" or exc.field:
+                return
+            error = exc.message
+
+        with command(self.library, tid):
+            if (
+                self.stopped.is_set()
+                or cfg != self.library.config()
+                or not self.library.runnable(job["collection"])
+            ):
+                return
+            if not self.library.work.acquire(blocking=False):
+                return
+            try:
+                if error:
+                    with database(self.root) as operations:
+                        if operations.execute(
+                            "SELECT 1 FROM episode_versions WHERE transfer_id=? AND state='installed' LIMIT 1",
+                            (tid,),
+                        ).fetchone():
+                            return  # 已发布的硬链接或副本不能交给重试、切换下载器处理。
+                with db(self.root, "live") as con:
+                    changed = con.execute(
+                        """UPDATE cloud_jobs SET verify_local=0,phase=?,message=?
+                           WHERE transfer_id=? AND phase='ready' AND verify_local=1 AND manifest=?
+                             AND EXISTS (SELECT 1 FROM transfers WHERE id=? AND status='ready' AND client=?)""",
+                        ("failed" if error else "ready", error or job["message"], tid,
+                         job["manifest"], tid, cloud_jobs.DIRECT),
+                    )
+                    if error and changed.rowcount:
+                        con.execute("UPDATE transfers SET status='blocked',message=? WHERE id=?", (error, tid))
+            finally:
+                self.library.work.release()
+        self._wake(job)
 
     def _alive(self, job):
         with db(self.root, "live") as con:

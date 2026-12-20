@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_bd_cleanup import HASH, setup  # noqa: F401
 
+from backend import plex
 from backend.app import create_app
 from backend.library import Library
 from backend.maintenance import prune
@@ -99,12 +100,20 @@ def test_snapshot_preview_and_confirmation_reject_superseded_inputs(setup, monke
     assert lib.apply(current["id"], current["plan_version"])["published"] == ["S01E01"]
 
 
+@pytest.mark.parametrize("manual", [False, True])
 def test_new_decision_during_copy_keeps_the_wake_and_reuses_installed_files(
-    setup, monkeypatch  # noqa: F811
+    setup, monkeypatch, manual  # noqa: F811
 ):
     lib, root, qb, add, _ = setup
     lib.default["publish_mode"] = "copy"
-    cid, _ = add()
+    scans = []
+    monkeypatch.setattr(plex, "request_scan", lambda folder, cfg, paths, log: scans.append(paths))
+    cid, _ = add(preview=manual)
+    if manual:
+        qb.members = qb.members[:1]  # Only one video, so the second pass has no new files to publish.
+        assert lib._work_once()
+        preview = lib.preview(cid)
+    before = lib.collection(cid)["report"] if manual else {}
     copying = threading.Event()
     resume = threading.Event()
     copy = publish.copy_to_staging
@@ -119,17 +128,29 @@ def test_new_decision_during_copy_keeps_the_wake_and_reuses_installed_files(
 
     monkeypatch.setattr(publish, "copy_to_staging", paused)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        task = pool.submit(lib._work_once)
+        if manual:
+            task = pool.submit(lib.apply, preview["id"], preview["plan_version"])
+        else:
+            task = pool.submit(lib._work_once)
         try:
             assert copying.wait(10)
             lib.decide(cid, "waive", {"key": "S01E01"})
         finally:
             resume.set()
-        assert task.result(timeout=10)
-    assert not lib.collection(cid)["report"] and not qb.commands
+        if manual:
+            with pytest.raises(HTTPException) as stale:
+                task.result(timeout=10)
+            assert stale.value.status_code == 409
+        else:
+            assert task.result(timeout=10)
+    assert lib.collection(cid)["report"] == before and not qb.commands
+    assert len(scans) == 1
     assert lib._work_once()
     assert lib.collection(cid)["progress"]["published"] == 1
     assert len(videos) == 1
+    if manual:
+        dest = Path(lib.collection(cid)["report"]["rows"][0]["destination"])
+        assert scans == [[str(dest.parent.parent)]]
 
 
 def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811

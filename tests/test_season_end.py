@@ -2,6 +2,8 @@
 
 import errno
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from backend.library import Library
 from backend.media import relocation
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
-from backend.tracking import season_end
+from backend.tracking import season_end, service
 
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
 START = 1_791_000_000.0
@@ -245,6 +247,51 @@ def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     [item] = client.get("/api/tracking/season-end").json()["items"]
     assert item["state"] == "unfinished" and item["missing"] == 4 and item["due"] is None
+
+
+@pytest.mark.integration
+def test_new_episode_while_waiting_for_the_library_keeps_the_show_in_tracking(tmp_path, monkeypatch):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    _new_season(library, clock)
+    checked = threading.Event()
+    adopt = service.adopt_appended_targets
+
+    def check_catalog(*args):
+        added = adopt(*args)
+        checked.set()
+        return added
+
+    monkeypatch.setattr(service, "adopt_appended_targets", check_catalog)
+    with ThreadPoolExecutor(1) as pool:
+        with library.work:
+            task = pool.submit(library._season_end)
+            assert checked.wait(10)
+            episode = {"key": "S01E07", "season": 1, "episode": 7}
+            assert adopt(library, library.collection(cid), available=[episode]) == ["S01E07"]
+        assert not task.result(timeout=10)
+    [item] = season_end.overview(library)["items"]
+    assert item["missing"] == 1 and item["state"] == "unfinished"
+    assert len(_videos(tmp_path / "Bangumi")) == 6 and not _videos(library.config()["tv_root"])
+
+
+@pytest.mark.integration
+def test_subscription_edited_during_relocation_survives_the_move(tmp_path, monkeypatch):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    _new_season(library, clock)
+    relocate = library.relocate
+    url = f"/api/collections/{cid}/subscription"
+
+    def edit_and_move(*args):
+        assert client.put(url, json={"expected_total": 7}).status_code == 200
+        return relocate(*args)
+
+    monkeypatch.setattr(library, "relocate", edit_and_move)
+    assert not library._season_end()
+    assert len(_videos(library.config()["tv_root"])) == 6
+    assert client.get(url).json()["subscription"]["expected_total"] == 7
+    assert not _audit(library, cid, "tracking_season_end")
 
 
 @pytest.mark.integration

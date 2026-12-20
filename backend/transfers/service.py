@@ -1066,7 +1066,7 @@ def load_assets(root, config, collection):
     """入库和预览只读同一事务看到的快照。退出事务后再检查当前映射和磁盘。"""
     with db(root, config["mode"]) as conn:
         rows = linked_rows(conn, cid=collection["id"], snapshot=True, compact=True)
-    assets, issues = [], []
+    assets, issues, verify_local = [], [], []
     if not collection.get("cancelled") and collection.get("state", "active") == "active":
         for row in rows:
             if row["status"] in ("retiring", "retired"):
@@ -1078,6 +1078,8 @@ def load_assets(root, config, collection):
                     issues.append(issue)
             except TransferError as exc:
                 if row["status"] == "ready":
+                    if row["client"] == cloud_jobs.DIRECT and exc.code == "CLOUD115" and not exc.field:
+                        verify_local.append(row["id"])
                     row.update(status="waiting_files", message=exc.message)
                 issues.append(_issue(exc.code, exc.message, row["id"], field=exc.field))
     transfers = [public_transfer(r) for r in rows]
@@ -1086,6 +1088,8 @@ def load_assets(root, config, collection):
         "transfers": transfers,
         "issues": issues,
     }
+    if verify_local:
+        batch["verify_local"] = verify_local
     manifests = {
         (r["id"], r["title"]): r["manifest_names"]
         for r in rows if r.get("manifest_names")

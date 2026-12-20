@@ -5,6 +5,7 @@ from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
+from test_bd_cleanup import setup as completed_download  # noqa: F401
 
 from backend.app import create_app
 from backend.clock import ManualClock
@@ -312,6 +313,99 @@ def test_removing_a_wrong_download_deletes_its_task_and_files(setup):
     assert logged and logged["detail"].startswith("Season One：")
     again = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
     assert again.status_code == 404
+
+
+def test_wrong_download_cannot_be_published_while_qb_removes_it(
+    completed_download, monkeypatch, tmp_path  # noqa: F811
+):
+    lib, root, qb, add, _ = completed_download
+    cid, tid = add()
+    lib.downloads.step()
+    lib.download_events._step()
+    assert service.load_assets(lib.folder, lib.config(), lib.collection(cid))["assets"]
+    entered, resume = Event(), Event()
+    send = qb.control
+
+    def delete(action, ident, *, delete_files):
+        assert action == "delete" and delete_files
+        entered.set()
+        assert resume.wait(10)
+        for item in qb.members:
+            (root.parent / item["name"]).unlink()
+        send(action, ident)
+
+    monkeypatch.setattr(qb, "control", delete)
+    with ThreadPoolExecutor() as pool:
+        removing = pool.submit(controls.remove, lib, cid, tid)
+        try:
+            assert entered.wait(5)
+            pool.submit(lib._work_once).result(timeout=5)
+        finally:
+            resume.set()
+        removing.result(timeout=5)
+    lib._work_once()
+    assert not service.list_transfers(lib.folder, lib.config(), cid)
+    assert qb.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
+    assert not ledger.active_versions(lib.folder, cid)
+    assert not list((tmp_path / "tv").rglob("*.mkv"))
+
+
+def test_removal_refuses_a_download_during_publication(completed_download, monkeypatch):  # noqa: F811
+    from backend.media import publish
+
+    lib, root, qb, add, _ = completed_download
+    cid, tid = add()
+    entered, resume = Event(), Event()
+    write = publish._write
+
+    def publishing(*args):
+        entered.set()
+        assert resume.wait(10)
+        return write(*args)
+
+    monkeypatch.setattr(publish, "_write", publishing)
+    send = qb.control
+    monkeypatch.setattr(qb, "control", lambda action, h, **kw: send(action, h))
+    with ThreadPoolExecutor() as pool:
+        task = pool.submit(lib._work_once)
+        try:
+            assert entered.wait(5)
+            with pytest.raises(TransferError) as refused:
+                controls.remove(lib, cid, tid)
+            assert refused.value.status == 409
+        finally:
+            resume.set()
+        task.result(timeout=5)
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+    assert ledger.active_versions(lib.folder, cid)["S01E01"]["transfer_id"] == tid
+
+
+def test_restart_after_interrupted_removal_requires_fresh_qb_confirmation(
+    completed_download, monkeypatch  # noqa: F811
+):
+    from backend.library import Library
+
+    lib, _, qb, add, _ = completed_download
+    cid, tid = add()
+    lib.downloads.step()
+    assert service.load_assets(lib.folder, lib.config(), lib.collection(cid))["assets"]
+
+    def interrupted(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(qb, "control", interrupted)
+        with pytest.raises(SystemExit):
+            controls.remove(lib, cid, tid)
+    lib.close()
+    restarted = Library(lib.folder, "live", clock=lib.clock)
+    try:
+        collection = restarted.collection(cid)
+        assert not service.load_assets(lib.folder, restarted.config(), collection)["assets"]
+        restarted.downloads.step()
+        assert service.load_assets(lib.folder, restarted.config(), collection)["assets"]
+    finally:
+        restarted.close()
 
 
 def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):

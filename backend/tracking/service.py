@@ -841,9 +841,11 @@ def upsert_subscription(library, body: dict, *, collection_id: str | None = None
     with library.guard, library.store.tx() as run:
         created_new = _write_subscription_row(run, cid, settings, stamp)
         next_lifecycle, next_target_mode = _tracking_lifecycle(collection, settings.enabled)
+        # 字幕假设、替换许可和字幕组顺序保存在订阅表，片单触发器看不到这些变更。
         run(
             """UPDATE collections
-               SET kind='tracking', lifecycle=?, target_mode=?, next_run=0, updated=?
+               SET kind='tracking', lifecycle=?, target_mode=?, next_run=0, updated=?,
+                   media_revision=media_revision+1
                WHERE id=?""",
             (next_lifecycle, next_target_mode, stamp, cid),
         )
@@ -870,6 +872,7 @@ def delete_subscription(
     *,
     action: str = "tracking_deleted",
     detail: str = "已手动取消追番订阅",
+    expected: tuple[str, int] | None = None,
 ) -> dict:
     """取消订阅：删掉订阅规则和抓取记录，片单留着（播完的可以洗版）。"""
     stamp = library.utcnow()
@@ -878,14 +881,19 @@ def delete_subscription(
             "SELECT * FROM collections WHERE id=? AND state<>'deleted'",
             (collection_id,),
         ).mappings().first()
-        if not col_row:
-            raise HTTPException(404, "找不到片单")
-        collection = library.from_row(col_row)
         row = run(
             "SELECT id FROM subscriptions WHERE collection_id=?", (collection_id,)
         ).mappings().first()
+        if expected is not None and (
+            not col_row or col_row["state"] != "active" or col_row["cancelled"] or not row
+            or (row["id"], col_row["media_revision"]) != expected
+        ):
+            return {"deleted": False, "collection_id": collection_id}
+        if not col_row:
+            raise HTTPException(404, "找不到片单")
         if not row:
             raise HTTPException(404, "该片单未配置追番订阅")
+        collection = library.from_row(col_row)
         run("DELETE FROM feed_items WHERE subscription_id=?", (row["id"],))
         run("DELETE FROM subscriptions WHERE id=?", (row["id"],))
         published = int(collection.get("progress", {}).get("published", 0))
@@ -895,10 +903,12 @@ def delete_subscription(
         else:
             next_lifecycle = "aired" if published > 0 else "collecting"
         run(
-            "UPDATE collections SET lifecycle=?, target_mode='frozen', updated=? WHERE id=?",
+            """UPDATE collections SET lifecycle=?, target_mode='frozen', updated=?,
+                      media_revision=media_revision+1, next_run=0 WHERE id=?""",
             (next_lifecycle, stamp, collection_id),
         )
         library.log(run, collection_id, action, detail, now=stamp)
+    library.changed.set()
     return {"deleted": True, "collection_id": collection_id}
 
 

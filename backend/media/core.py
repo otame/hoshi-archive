@@ -113,7 +113,13 @@ def digest(path):
 
 
 def confined(path, roots):
-    resolved = Path(path).resolve()
+    path = Path(path)
+    resolved = path.resolve()
+    # During a concurrent rename Windows can return an extended-length path
+    # for an ordinary drive path. Resolve the original name again and subject
+    # the fresh result to the same containment check, including symlinks.
+    if os.name == "nt" and resolved.drive.startswith("\\\\?\\") and not path.drive.startswith("\\\\?\\"):
+        resolved = path.resolve()
     if not any(resolved.is_relative_to(Path(r).resolve()) for r in roots if r):
         raise MediaError("PATH_ESCAPE", "文件位于已配置的目录之外")
     return resolved

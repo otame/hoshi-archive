@@ -309,6 +309,69 @@ def test_direct_gallery_and_unconfirmed_video(setup, tmp_path, gallery_video):
     assert not (tmp_path / "downloads" / ".hoshi115" / tid).exists()
 
 
+def _ready_direct(lib, c):
+    tid = direct(lib, c)
+    assert step(lib, tid)["phase"] == "review"
+    poll(lib, c)
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    return tid, Path(poll(lib, c)["assets"][0]["path"])
+
+
+def test_lost_direct_video_is_rechecked_only_after_background_refresh_and_can_retry(setup):
+    from backend.library.diagnostics import queues
+
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    path.rename(path.with_suffix(".bak"))
+    before = cloud_jobs.job_for(lib.folder, tid)
+    assert lib.preview(c["id"])["issues"][0]["code"] == "CLOUD115"
+    assert cloud_jobs.job_for(lib.folder, tid) == before
+    assert queues(lib)["cloud_worker"]["due"] == 0
+    assert lib._work_once()
+    assert queues(lib)["cloud_worker"]["due"] == 1
+    assert step(lib, tid)["phase"] == "failed"
+    assert queues(lib)["cloud_worker"]["due"] == 0
+    assert poll(lib, c)["transfers"][0]["status"] == "blocked"
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    poll(lib, c)
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    assert path.read_bytes() == VIDEO and path.with_suffix(".bak").read_bytes() == VIDEO
+
+
+def test_direct_recheck_waits_for_mount_then_protects_replaced_video(setup, tmp_path):
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    root = tmp_path / "downloads"
+    away = root.rename(tmp_path / "away")
+    root.mkdir()
+    assert lib._work_once()
+    assert step(lib, tid)["phase"] == "ready"
+    root.rmdir()
+    away.rename(root)
+    path.write_bytes(b"replacement")
+    assert step(lib, tid)["phase"] == "failed"
+    assert path.read_bytes() == b"replacement"
+
+
+def test_direct_recheck_never_reopens_an_installed_video(setup):
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    assert lib._work_once()
+    dest = Path(lib.collection(c["id"])["report"]["rows"][0]["destination"])
+    path.rename(path.with_suffix(".bak"))
+    lib.wake(c["id"])
+    assert lib._work_once()
+    assert step(lib, tid)["phase"] == "ready"
+    with pytest.raises(TransferError, match="已完成"):
+        cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert dest.read_bytes() == VIDEO
+
+
 def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, monkeypatch):
     lib, c, task, _ = setup
     tid = direct(lib, c)

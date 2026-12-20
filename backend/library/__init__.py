@@ -77,6 +77,10 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.clock = clock or SystemClock()
         self.store = Storage(self.folder)
         self.default = defaults(self.folder, mode)
+        if mode == "live":
+            from ..transfers.controls import recover_removals
+
+            recover_removals(self.folder)
         if mode == "demo":
             for k in ("download_root", "tv_root", "movie_root"):
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)

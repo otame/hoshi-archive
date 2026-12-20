@@ -80,12 +80,8 @@ class Worker:
                 proceed,
                 clock=self.clock,
             )
-            if not proceed():
-                raise Interrupted
+            self._after_publish(c, config, plan, result, proceed)
             issues.extend(result.get("issues", []))
-            self._note_replaced(c, result)
-            self._rename_film(c, config)
-            self._ask_plex_to_scan(c, config, plan, result)
             if (
                 result.get("published")
                 or result.get("ancillary")
@@ -295,6 +291,10 @@ class Worker:
             next_run = self._next_media_run(c, batch, report, done, quiet, filled)
             self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
             self.online.wake_event.set()
+        if batch.get("verify_local"):
+            from ..transfers import cloud_jobs
+
+            cloud_jobs.request_local_check(self, batch["verify_local"])
         self.inspection.schedule(c, report, lease)
 
     def _settle_library(self, c, lease):

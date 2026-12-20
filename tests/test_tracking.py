@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -711,6 +712,41 @@ def test_a_subscription_with_nothing_in_motion_waits_for_rss_instead_of_a_timer(
     assert library._work_once()
     assert client.get(f"/api/collections/{cid}").json()["progress"]["published"] >= 3
     assert next_run() < UNTIL_WOKEN
+
+
+def test_subtitle_setting_changed_during_refresh_replans_retired_downloads(tmp_path, monkeypatch):
+    from backend.transfers.store import db as transfer_db
+
+    app, data_dir = _make_demo_app(tmp_path, clock=ManualClock(1_791_000_000.0))
+    library = app.state.library
+    client = TestClient(app)
+    cid = client.post("/api/subscriptions", json=SUBSCRIPTION).json()["collection"]["id"]
+    url = f"/api/collections/{cid}/subscription"
+    assert client.post(url + "/poll").json()["submitted"] == 2
+    assert library._work_once()
+    assert library.collection(cid)["report"]["rows"][0]["subtitle_assumed"] == "hardsub_zh_hans"
+    with transfer_db(data_dir, "demo") as conn:
+        conn.execute("UPDATE transfers SET status='retired'")
+    library.wake(cid)
+    save = library._save_refresh
+    ready, resume = threading.Event(), threading.Event()
+
+    def before_save(*args):
+        ready.set()
+        assert resume.wait(10)
+        save(*args)
+
+    monkeypatch.setattr(library, "_save_refresh", before_save)
+    with ThreadPoolExecutor(1) as pool:
+        task = pool.submit(library._work_once)
+        try:
+            assert ready.wait(10)
+            assert client.put(url, json={"subtitle_assumption": "detect"}).status_code == 200
+        finally:
+            resume.set()
+        assert task.result(timeout=10)
+    assert library._work_once()
+    assert not library.collection(cid)["report"]["rows"][0].get("subtitle_assumed")
 
 
 def test_existing_season_collection_keeps_its_folder(tmp_path):

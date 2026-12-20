@@ -30,6 +30,18 @@ def command(library, *transfer_ids):
         yield
 
 
+@contextmanager
+def publication_slot(library, cid):
+    """发布和移除错片互斥。双方均不等待，避免拿着 work 或下载任务锁互等。"""
+    lock = library.download_commands.lock(("publication", cid))
+    acquired = lock.acquire(blocking=False)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            lock.release()
+
+
 # 添加关联的入口只拿到下载库连接，不能在写事务里等指令锁。下载 ID 是全局 UUID。
 _protected = set()
 _guard = threading.Lock()

@@ -703,6 +703,21 @@ def test_competing_collections_never_overwrite(tmp_path, different, monkeypatch)
     left = publishing_case(tmp_path, a, "left")
     right = publishing_case(tmp_path, b, "right")
     barrier = Barrier(2)
+    dst = Path(left[2]["rows"][0]["destination"])
+    if different and os.name == "nt":
+        # Windows can briefly report the extended absolute path while the competing
+        # writer creates the subtitle. A fresh lookup must still verify containment.
+        original = Path.resolve
+        once = Event()
+
+        def resolve(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if path == dst.with_suffix(".zh.srt") and not once.is_set():
+                once.set()
+                return Path("\\\\?\\" + str(result))
+            return result
+
+        monkeypatch.setattr(Path, "resolve", resolve)
     if not different:
         # 两边都确认目标尚不存在后再竞争复制锁，后到的一方必须复用刚写好的文件。
         copy = publish._publish_copy
@@ -724,7 +739,6 @@ def test_competing_collections_never_overwrite(tmp_path, different, monkeypatch)
     assert [i["code"] for r in results for i in r["issues"]] == (
         ["TARGET_CONFLICT"] if different else []
     )
-    dst = Path(left[2]["rows"][0]["destination"])
     assert sha(dst) in {sha(a), sha(b)} and len(list(dst.parent.iterdir())) == 2
 
 

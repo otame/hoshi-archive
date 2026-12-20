@@ -51,7 +51,13 @@ def _classify(row, index, now):
     return *service._classify_state(remote.state, remote.progress), remote
 
 
-def _observe(conn, row, status, message, remote, now, cfg):
+def remote_info(row, task):
+    info = {k: task[k] for k in ("save_path", "content_path", "size") if k in task}
+    info["owned"] = bool(controls.owned_remote(row, [task]))
+    return info
+
+
+def _observe(conn, row, status, message, remote, now, cfg, retained):
     tid = row["id"]
     changed = conn.execute("""UPDATE transfers SET status=?,message=?,
         progress=COALESCE(?,progress),remote_hash=COALESCE(?,remote_hash)
@@ -64,8 +70,7 @@ def _observe(conn, row, status, message, remote, now, cfg):
         return
     info = {}
     if remote:
-        info = {k: remote.task[k] for k in ("save_path", "content_path", "size") if k in remote.task}
-        info["owned"] = bool(controls.owned_remote(row, [remote.task]))
+        info = remote_info(row, remote.task)
         completed, total = service._byte_counts(remote.task)
         if isinstance(total, int) and total > 0 and isinstance(completed, int):
             conn.execute("INSERT OR REPLACE INTO transfer_stats VALUES(?,?,?)",
@@ -73,7 +78,7 @@ def _observe(conn, row, status, message, remote, now, cfg):
     info = dumps(info)
     # 进度和字节数不改变清单。下载器完成、迁移保存路径或文件选择变化时再复核。
     refresh = row["status"] != status or row["info"] != info or row["sync_error"]
-    stop = remote and service._stops_when_complete(
+    stop = remote and row["exclusive"] and row["collection"] not in retained and service._stops_when_complete(
         {"stop_completed": cfg.get("stop_completed", True)}, row, remote, True, status
     )
     if row["requested"] is not None and status in ("downloading", "ready"):
@@ -86,9 +91,14 @@ def _observe(conn, row, status, message, remote, now, cfg):
         observed=excluded.observed, info=excluded.info,sync_error=NULL,
         review_due=CASE WHEN ? THEN 0 ELSE review_due END,
         requested=CASE WHEN ?='paused_remote' OR requested IS NOT ? THEN requested END,
-        action=CASE WHEN ? THEN excluded.action ELSE action END""",
-        (tid, now, info, "stop_ready" if stop else None, refresh, status, row["requested"], refresh))
-    if row["info"] != info or status in ("metadata", "blocked", "conflict", "uncertain"):
+        action=CASE WHEN excluded.action='stop_ready' THEN
+                        CASE WHEN stop_due<=? THEN 'stop_ready' END
+                    WHEN ? OR action='stop_ready' THEN NULL ELSE action END,
+        stop_due=CASE WHEN excluded.action IS NULL THEN 0 ELSE stop_due END,
+        stop_attempts=CASE WHEN excluded.action IS NULL THEN 0 ELSE stop_attempts END""",
+        (tid, now, info, "stop_ready" if stop else None, refresh, status, row["requested"], now, refresh))
+    if (row["info"] != info or (row["status"] == "ready" and status != "ready")
+            or status in ("metadata", "blocked", "conflict", "uncertain")):
         conn.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
 
 
@@ -96,7 +106,9 @@ def sync(worker):
     active = worker.active()
     with db(worker.root, "live") as conn:
         rows = conn.execute("""SELECT t.id,t.status,t.client,t.tag,t.hashes,t.submitted,
-            t.scope,t.remote_hash,t.message,t.retention_mode,l.collection,o.info,o.sync_error,o.requested
+            t.scope,t.remote_hash,t.message,t.retention_mode,l.collection,o.info,o.sync_error,o.requested,
+            NOT EXISTS (SELECT 1 FROM links other WHERE other.transfer_id=t.id
+                        AND other.collection<>l.collection) AS exclusive
             FROM transfers t JOIN links l ON t.id=l.transfer_id
             LEFT JOIN transfer_observations o ON t.id=o.transfer_id
             LEFT JOIN cloud_jobs j ON t.id=j.transfer_id
@@ -137,10 +149,11 @@ def sync(worker):
             errors[tid] = "INVALID_RESPONSE"
     if errors:
         worker.record_error("INVALID_RESPONSE")
+    retained = {r["collection"] for r in worker.library.store.all("SELECT collection FROM retained_downloads")}
     # 一次提交后才通知核对，慢任务不能延迟同批其他任务的进度。
     with db(worker.root, "live") as conn:
         for tid, result in results.items():
-            _observe(conn, linked[tid], *result, now, cfg)
+            _observe(conn, linked[tid], *result, now, cfg, retained)
         for tid, code in errors.items():
             _failed(conn, tid, code)
         pending = conn.execute(

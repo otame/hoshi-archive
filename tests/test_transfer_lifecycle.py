@@ -464,7 +464,7 @@ def test_poll_pack_without_file_list_does_not_resume_controlled_stop(tmp_path, t
     trace.clear()
     assert poll(tmp_path, config, row, qb, c) == ([], None)
     assert [e for e in trace if e.startswith("qb.")] == [
-        "qb.torrents", "qb.files", "qb.torrents", "qb.control:start",
+        "qb.torrents", "qb.files", "qb.files", "qb.torrents", "qb.control:start",
     ]
     assert trace.index("qb.files") < trace.index("db:commit", trace.index("qb.files")) < trace.index("qb.control:start")
     assert trace[-1] == "db:commit"
@@ -508,6 +508,111 @@ def scheduled(tmp_path, monkeypatch):
     lib.close()
 
 
+def test_resume_during_metadata_fetch_keeps_the_body_on_hold(scheduled, monkeypatch):
+    lib, c, qb = scheduled
+    monkeypatch.setattr(controls, "QBittorrent", lambda _: qb)
+    qb.create_on_add = True
+    tid = service.submit(lib.folder, lib.config(), c, {
+        "magnet": magnet("a", "Show - 02"), "role": "episode", "target_keys": ["S01E02"],
+    })["id"]
+    lib.downloads.step()
+    assert qb.added[0][0].stop_at_metadata and qb.rows[0]["state"] == "metaDL"
+    paused = lib.control_download(c["id"], "pause")
+    assert paused["state"] == "paused" and "元数据" in paused["note"]
+    assert "qb.control:stop" not in qb.events
+    # qB 在元数据到达后自行停下，片单仍处于暂停状态。
+    qb.rows[0]["state"] = "stoppedDL"
+    qb.file_rows = [{"name": "Show - 02.mkv"}]
+    lib.downloads.step()
+    assert "qb.control:start" not in qb.events
+    assert sql(lib.folder, "live", "SELECT * FROM season_metadata_holds") == [(tid,)]
+    # 错集仍受暂扣保护，直到选中的文件与目标相符。
+    qb.file_rows = [{"name": "Show - 01.mkv"}]
+    lib.control_download(c["id"], "resume")
+    lib.downloads.step()
+    assert service.load_assets(lib.folder, lib.config(), c)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+    assert "qb.control:start" not in qb.events
+    qb.file_rows = [{"name": "Show - 02.mkv"}]
+    lib.clock.advance(30)
+    lib.downloads.step()
+    assert qb.events.count("qb.control:start") == 1
+    assert not sql(lib.folder, "live", "SELECT * FROM season_metadata_holds")
+    assert not sql(lib.folder, "live", "SELECT * FROM controlled_stops")
+
+
+def test_resume_of_a_legacy_stopped_magnet_explains_how_to_recover(scheduled, monkeypatch):
+    lib, c, qb = scheduled
+    monkeypatch.setattr(controls, "QBittorrent", lambda _: qb)
+    qb.create_on_add = True
+    tid = service.submit(lib.folder, lib.config(), c, {
+        "magnet": magnet("a", "Show - 02"), "role": "episode", "target_keys": ["S01E02"],
+    })["id"]
+    lib.downloads.step()
+    lib.control_download(c["id"], "pause")
+    qb.rows[0]["state"] = "stoppedDL"
+    sql(lib.folder, "live", "INSERT OR IGNORE INTO controlled_stops VALUES(?)", (tid,))
+    result = lib.control_download(c["id"], "resume")
+    lib.downloads.step()
+    assert "重新提交" in result["note"]
+    assert "qb.control:start" not in qb.events and len(qb.added) == 1
+
+
+@pytest.mark.parametrize("change", ["equal_size", "path"])
+def test_release_checks_the_current_selection_and_path(scheduled, change):
+    lib, c, qb = scheduled
+    service.submit(lib.folder, lib.config(), c, {
+        "magnet": magnet("a", "Show - 02"), "role": "episode", "target_keys": ["S01E02"],
+    })
+    lib.downloads.step()
+    qb.rows = [remote_row("a", qb.added[0][1], state="stoppedDL", progress=0, size=4, save_path="/a")]
+    qb.file_rows = [{"name": "Show - 02.mkv", "size": 4}, {"name": "Show - 01.mkv", "size": 4, "priority": 0}]
+    lib.downloads.sync._step()
+    lib.downloads.review.run(manual=True)
+    if change == "equal_size":
+        qb.file_rows[0]["priority"], qb.file_rows[1]["priority"] = 0, 1
+    else:
+        qb.rows[0]["save_path"] = "/b"
+    lib.downloads.commands.run(manual=True)
+    assert "qb.control:start" not in qb.events
+    if change == "equal_size":
+        lib.downloads.step()
+        assert service.load_assets(lib.folder, lib.config(), c)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+        assert "qb.control:start" not in qb.events
+
+
+def test_stop_completed_retries_until_the_downloader_confirms(scheduled, monkeypatch):
+    lib, c, qb = scheduled
+    service.submit(lib.folder, lib.config(), c, {"magnet": magnet("a", "Show Complete")})
+    lib.downloads.step()
+    qb.rows = [remote_row("a", qb.added[0][1], state="uploading", progress=1)]
+    attempts = []
+
+    def stop(cmd, ident):
+        assert (cmd, ident) == ("stop", "a" * 40)
+        attempts.append(lib.now())
+        if len(attempts) == 1:
+            raise TransferError("UPSTREAM_TIMEOUT", "timeout")
+
+    monkeypatch.setattr(qb, "control", stop)
+    lib.downloads.step()
+    lib.downloads.step()
+    assert len(attempts) == 1
+    lib.clock.advance(5)
+    lib.downloads.step()
+    assert len(attempts) == 2
+    # 请求已返回，但下载器仍在上传。重试间隔应延长。
+    lib.clock.advance(5)
+    lib.downloads.step()
+    assert len(attempts) == 2
+    lib.clock.advance(5)
+    lib.downloads.step()
+    assert len(attempts) == 3
+    qb.rows[0]["state"] = "stoppedUP"
+    lib.clock.advance(120)
+    lib.downloads.step()
+    assert len(attempts) == 3
+
+
 def test_scheduled_release_waits_for_the_manifest_and_remote_confirmation(scheduled, tmp_path, trace):
     lib, c, qb = scheduled
     cfg = lib.config()
@@ -533,7 +638,7 @@ def test_scheduled_release_waits_for_the_manifest_and_remote_confirmation(schedu
     lib.downloads.step()
     assert len(qb.added) == 1
     assert [e for e in trace if e.startswith("qb.")] == [
-        "qb.torrents", "qb.files", "qb.torrents", "qb.control:start",
+        "qb.torrents", "qb.files", "qb.files", "qb.torrents", "qb.control:start",
     ]
     assert trace.index("qb.files") < trace.index("db:commit", trace.index("qb.files")) < trace.index("qb.control:start")
     assert trace[-1] == "db:commit"
