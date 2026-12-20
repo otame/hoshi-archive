@@ -57,12 +57,14 @@ def files_in(folder):
     return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
 
-def test_protected_download_is_removed_after_the_user_confirms(cleaning, tmp_path):
+def test_protected_download_is_removed_on_confirmation_even_while_paused(cleaning, tmp_path):
     lib, root, qb, add, refresh = cleaning
     member(qb, root, "Mystery.mka", b"unmatched")
-    cid, tid = add()
+    cid, _ = add()
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
+    lib.control_download(cid, "pause")
     preview = manual_cleanup.preview(lib, [cid])
     item = preview["items"][0]
     assert preview["files"] == item["files"] == 5 and item["ready"] == 1
@@ -76,11 +78,14 @@ def test_protected_download_is_removed_after_the_user_confirms(cleaning, tmp_pat
     assert not (root / "SPs").exists() and not (root / "Scans").exists()
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 2
 
-    stored = lib.collection(cid)["report"]
+    order = lib.collection(cid)
+    assert order["state"] == "paused"
+    stored = order["report"]
     assert stored["source_cleanup"]["status"] == "completed"
     assert stored["source_cleanup"]["files"] == 5
     assert stored["transfers"][0]["status"] == "retired"
     # The worker reaches the same state and does not log the cleanup a second time.
+    lib.control_download(cid, "resume")
     report = refresh(cid)
     assert report["complete"] and report["source_cleanup"] == stored["source_cleanup"]
     assert report["transfers"][0]["status"] == "retired"
@@ -110,8 +115,9 @@ def test_unpublished_videos_are_named_and_a_changed_file_needs_a_new_preview(cle
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
 
-def test_shared_download_needs_every_order_selected(cleaning):
+def test_shared_download_needs_every_order_selected(cleaning, tmp_path):
     lib, root, qb, add, _refresh = cleaning
+    member(qb, root, "Fonts/Example.ttf", b"font sample")
     one, tid = add(preview=True)
     two, again = add(6, preview=True)
     assert tid == again
@@ -121,15 +127,20 @@ def test_shared_download_needs_every_order_selected(cleaning):
     assert "《Show》也在使用这个下载" in alone["items"][0]["skipped"][0]["reason"]
     with pytest.raises(HTTPException):
         manual_cleanup.run(lib, [one], alone["token"])
-    assert not qb.commands
+    assert not qb.commands and not list((tmp_path / "fonts").rglob("*.ttf"))
 
     both = manual_cleanup.preview(lib, [one, two])
-    assert both["transfers"] == 1 and both["files"] == 4
+    assert both["transfers"] == 1 and both["files"] == 5
     assert [i["ready"] for i in both["items"]] == [1, 1]
+    assert [i["fonts"] for i in both["items"]] == [1, 1]
     result = manual_cleanup.run(lib, [one, two], both["token"])
-    assert result["files"] == 4 and qb.commands == ["delete"]
+    assert result["files"] == 5 and qb.commands == ["delete"]
+    assert [p.read_bytes() for p in (tmp_path / "fonts").rglob("*.ttf")] == [b"font sample"]
     assert files_in(root) == ["keep.txt"]
-    assert all(cleanup_log(lib, cid) for cid in (one, two))
+    for cid in (one, two):
+        assert cleanup_log(lib, cid)
+        [transfer] = service.list_transfers(lib.folder, lib.config(), cid)
+        assert transfer["status"] == "retired"
 
 
 @pytest.mark.parametrize(
@@ -181,31 +192,22 @@ def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     assert transfer["status"] == "retired"
 
 
-@pytest.mark.parametrize("collectable", [True, False])
-def test_fonts_are_collected_before_their_download_is_removed(
-    cleaning, tmp_path, monkeypatch, collectable
-):
+def test_uncollected_fonts_survive_manual_cleanup(cleaning, tmp_path, monkeypatch):
     lib, root, qb, add, _refresh = cleaning
     member(qb, root, "Fonts/Example.ttf", b"font sample")
     cid, _ = add(preview=True)
-    if not collectable:
 
-        def missing(config):
-            raise MediaError("FONT_ROOT", "请在“设置 → 目录与入库”填写字体目录")
+    def missing(config):
+        raise MediaError("FONT_ROOT", "请在“设置 → 目录与入库”填写字体目录")
 
-        monkeypatch.setattr(fonts, "font_root", missing)
+    monkeypatch.setattr(fonts, "font_root", missing)
     preview = manual_cleanup.preview(lib, [cid])
     assert preview["items"][0]["fonts"] == 1
     result = manual_cleanup.run(lib, [cid], preview["token"])
-    collected = [p.read_bytes() for p in (tmp_path / "fonts").rglob("*.ttf")]
-    if collectable:
-        assert collected == [b"font sample"]
-        assert result["files"] == 5 and files_in(root) == ["keep.txt"]
-    else:
-        assert not collected and result["files"] == 4
-        assert files_in(root) == ["Fonts/Example.ttf", "keep.txt"]
-        kept = result["items"][0]["kept"]
-        assert kept[0]["name"] == "Example.ttf" and "字体未能收集" in kept[0]["reason"]
+    assert not list((tmp_path / "fonts").rglob("*.ttf")) and result["files"] == 4
+    assert files_in(root) == ["Fonts/Example.ttf", "keep.txt"]
+    kept = result["items"][0]["kept"]
+    assert kept[0]["name"] == "Example.ttf" and "字体未能收集" in kept[0]["reason"]
     transfer = service.list_transfers(lib.folder, lib.config(), cid)[0]
     assert transfer["status"] == "retired"
 
@@ -229,20 +231,6 @@ def test_cleanup_leaves_no_empty_folders(cleaning, own_files):
         assert not root.exists() and root.parent.is_dir()
 
 
-def test_paused_order_report_is_updated_without_the_worker(cleaning):
-    lib, root, qb, add, refresh = cleaning
-    member(qb, root, "Mystery.mka", b"unmatched")
-    cid, _ = add()
-    refresh(cid)
-    lib.control_download(cid, "pause")
-    preview = manual_cleanup.preview(lib, [cid])
-    manual_cleanup.run(lib, [cid], preview["token"])
-    c = lib.collection(cid)
-    assert c["state"] == "paused"
-    assert c["report"]["source_cleanup"]["status"] == "completed"
-    assert files_in(root) == ["keep.txt"]
-
-
 def test_demo_orders_can_be_cleaned_through_the_api(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         library = api.app.state.library
@@ -260,7 +248,7 @@ def test_demo_orders_can_be_cleaned_through_the_api(tmp_path):
         assert api.post(
             f"/api/collections/{cid}/transfers", json={"release_id": release["id"]}
         ).is_success
-        service.poll_assets(library.folder, library.config(), library.collection(cid))
+        library.downloads.step()
         downloads = library.folder / "downloads"
         assert files_in(downloads)
 
@@ -276,21 +264,25 @@ def test_demo_orders_can_be_cleaned_through_the_api(tmp_path):
         transfer = service.list_transfers(library.folder, library.config(), cid)[0]
         assert transfer["status"] == "retired"
         # A retired demo download is not written again.
-        service.poll_assets(library.folder, library.config(), library.collection(cid))
+        library.downloads.step()
         assert not files_in(downloads)
 
 
 def test_only_finished_downloads_count_as_cleanable():
     from backend.transfers import controls
 
-    def finished(*rows):
+    def summary(*rows):
         return controls.summary(
             [{"status": s, "completed": c, "total": t} for s, c, t in rows]
-        )["finished"]
+        )
 
-    assert finished(("downloading", 40, 100), ("metadata", None, None)) == 0
-    assert finished(("downloading", 40, 100), ("ready", 100, 100)) == 1
+    assert summary(("downloading", 40, 100), ("metadata", None, None))["finished"] == 0
+    assert summary(("downloading", 40, 100), ("ready", 100, 100))["finished"] == 1
     # A paused download keeps its byte counts; a finished one stays cleanable.
-    assert finished(("paused_remote", 100, 100), ("paused_remote", 60, 100)) == 1
-    assert finished(("retiring", 100, 100), ("retired", 100, 100)) == 0
-    assert finished(("retired", 100, 100)) == 0
+    assert summary(("paused_remote", 100, 100), ("paused_remote", 60, 100))["finished"] == 1
+    assert summary(("retiring", 100, 100), ("retired", 100, 100))["finished"] == 0
+    assert summary(("retired", 100, 100))["finished"] == 0
+    active = summary(("retired", 1000, 1000), ("downloading", 400, 1000))
+    assert active["count"] == 1 and active["finished"] == 0
+    assert active["completed_bytes"] == 400
+    assert active["fraction"] == pytest.approx(0.4)

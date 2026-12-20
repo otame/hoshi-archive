@@ -7,19 +7,34 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..background import HEALTHY
+from ..background import HEALTHY, BackgroundService
+from ..library.diagnostics import queues
 
 router = APIRouter()
 
 
-def component_states(state):
-    """四个后台服务各自的状态，/api/health 和 /healthz 共用。"""
+def _services(state):
     return {
-        "worker": state.library.health(),
-        "scheduler": state.catalog_schedule.health(),
-        "rss_poller": state.rss_poller.health(),
-        "upgrade_scanner": state.upgrade_scanner.health(),
+        "worker": state.library,
+        "scheduler": state.catalog_schedule,
+        "rss_poller": state.rss_poller,
+        "upgrade_scanner": state.upgrade_scanner,
+        "subtitle_autofill": state.subtitle_autofill,
+        "bangumi": state.bangumi,
+        "cloud_worker": state.cloud_worker,
+        **{s.thread_name.replace("-", "_"): s for s in state.library.services},
     }
+
+
+def component_states(state):
+    """两个探针只检查进程内线程状态，保留原四个字段。"""
+    states = {name: service.health() for name, service in _services(state).items()}
+    components = {k: states.pop(k) for k in ("worker", "scheduler", "rss_poller", "upgrade_scanner")}
+    for status in ("stopped", "failing"):
+        if status in states.values() or components["worker"] == status:
+            components["worker"] = status
+            break
+    return components
 
 
 def healthy(components):
@@ -56,6 +71,20 @@ def healthz(request: Request):
     if healthy(component_states(request.app.state)):
         return {"status": "ok"}
     return JSONResponse({"status": "error"}, 503)
+
+
+@router.get("/api/health/scheduling", include_in_schema=False)
+def scheduling(request: Request):
+    """运维诊断沿用 /api 的认证，积压和上游故障不触发容器重启。"""
+    state = request.app.state
+    return {
+        "services": {
+            name: service.diagnostics() if isinstance(service, BackgroundService)
+            else {"status": service.health()}
+            for name, service in _services(state).items()
+        },
+        "queues": queues(state.library),
+    }
 
 
 @router.get("/tls/ca.crt", include_in_schema=False)

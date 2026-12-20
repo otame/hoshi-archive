@@ -109,11 +109,10 @@ def _with_track_languages(streams, path):
         return streams
     from .matroska import subtitle_languages
 
-    try:
-        tracks = subtitle_languages(str(path), tuple(stamp(path)))
-    except OSError:
-        return streams
     subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
+    if not subtitles:
+        return streams
+    tracks = subtitle_languages(str(path), tuple(stamp(path)))
     if not any(bcp47 for _, bcp47 in tracks) or len(tracks) != len(subtitles):
         return streams
     for stream, (legacy, _) in zip(subtitles, tracks):
@@ -175,15 +174,23 @@ def _collect_candidates(
     indexed=None,
     published_db=None,
     version_id=None,
+    source_identity=None,
 ):
     work_titles = titles_of(collection["work"])
+    embedded = media.get("embedded")
+    if embedded is None:
+        embedded = _embedded(_with_track_languages(media["streams"], path), work_titles)
     options = [
-        *_embedded(_with_track_languages(media["streams"], path), work_titles),
+        *embedded,
         *nearby_subtitles(path, roots, indexed, published_db, work_titles),
     ]
     seen = {o["id"] for o in options}
     selected_sub = chosen_subtitle_id(decisions, key, version_id=version_id)
     for original in loaded:
+        if original["source"] in {"demo-online", "opensubtitles"} and (
+            not source_identity or original.get("online_video") != [source_identity, version_id]
+        ):
+            continue
         if original["source"] == "bundled" and "bundle_transfer" in original:
             original = {**original, "trusted": True, "key": key}
             if original["purpose"] == "unknown" and (
@@ -229,6 +236,7 @@ def _collect_candidates(
         if original["id"] in seen:
             continue
         item = dict(original)
+        item.pop("online_video", None)
         if item.get("remote_id"):
             options = [o for o in options if o["id"] != item["remote_id"]]
         elif any(o.get("remote_id") == item["id"] for o in options):
@@ -594,6 +602,7 @@ class _PlanContext:
     naming: object
     decisions: dict
     prior: dict
+    reported: dict
     installed_versions: dict
     transfer_meta: dict
     swept_episodes: dict
@@ -655,6 +664,7 @@ class _Episode:
     key: str
     item: dict
     path: Path
+    signature: list
     installed: object
     previous: object
     retired: bool
@@ -876,6 +886,7 @@ def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap, group_swa
         key=key,
         item=item,
         path=path,
+        signature=stamp(path),
         installed=installed,
         previous=previous,
         retired=retired,
@@ -897,7 +908,7 @@ def _chosen_episode(ctx, row, key, item, installed, previous, v2_swap, group_swa
         source=str(path),
         relative=item["relative"],
         mapping=item["reason"],
-        source_identity=token([item["asset_id"], str(path), stamp(path)]),
+        source_identity=token([item["asset_id"], str(path), ep.signature]),
     )
     return ep
 
@@ -1064,11 +1075,11 @@ def _check_existing_destination(ctx, row, ep):
     return False, media
 
 
-def _reject_external_segments(row, path):
-    if path.suffix.lower() == ".mkv":
+def _reject_external_segments(row, ep):
+    if ep.path.suffix.lower() == ".mkv":
         from .matroska import external_segments
 
-        linked = external_segments(str(path), tuple(stamp(path)))
+        linked = external_segments(str(ep.path), tuple(ep.signature))
         if linked:
             row["dependencies"] = [
                 {"kind": "matroska_segment", "uid": uid} for uid in linked
@@ -1079,6 +1090,30 @@ def _reject_external_segments(row, path):
             )
 
 
+def _verified_mkv(ctx, row, ep):
+    """Reuse only immutable probe results. Sidecars and subtitle selection stay live."""
+    previous = ctx.reported.get(ep.key)
+    if (
+        ep.path.suffix.lower() != ".mkv"
+        or not previous
+        or previous.get("status") != "published"
+        or not previous.get("published")
+        or previous.get("issues")
+        or previous.get("dependencies")
+        or previous.get("source_identity") != row["source_identity"]
+        or previous.get("source") != str(ep.path)
+        or previous.get("version_id") != ep.version_id
+        or previous.get("tier") != ep.effective_tier
+        or "duration_seconds" not in previous
+        or not isinstance(previous.get("candidates"), list)
+    ):
+        return None
+    return {
+        "format": {"duration": previous["duration_seconds"]},
+        "embedded": [dict(o) for o in previous["candidates"] if o.get("source") == "embedded"],
+    }
+
+
 class _Subtitles(NamedTuple):
     options: list
     chosen: object
@@ -1086,7 +1121,7 @@ class _Subtitles(NamedTuple):
     implicit_web_sub: bool
 
 
-def _subtitle_candidates(ctx, ep, media):
+def _subtitle_candidates(ctx, ep, media, source_identity):
     with database(ctx.data_dir) if ep.retired else nullcontext() as provenance:
         return _collect_candidates(
             ep.key,
@@ -1100,6 +1135,7 @@ def _subtitle_candidates(ctx, ep, media):
             ctx.indexed.get(ep.path),
             provenance,
             version_id=ep.version_id,
+            source_identity=source_identity,
         )
 
 
@@ -1116,7 +1152,7 @@ def _local_simplified(options):
 
 def _plan_subtitles(ctx, row, ep, media):
     """Choose the episode's subtitle and record on the row whether it is satisfied."""
-    options = _subtitle_candidates(ctx, ep, media)
+    options = _subtitle_candidates(ctx, ep, media, row["source_identity"])
     row["duration_seconds"] = media.get("format", {}).get("duration")
     chosen = _select(
         options,
@@ -1188,7 +1224,7 @@ def _v2_swap(ctx, row, ep, subs):
         "new_group": ep.item_group,
         "source": str(ep.path),
         "destination": str(ep.dest),
-        "stamp": stamp(ep.path),
+        "stamp": ep.signature,
         "transfer_id": str((ep.item["asset"] or {}).get("transfer_id") or ""),
         "subtitle_snapshot": {
             "assumption": subs.assumption if subs.implicit_web_sub else "",
@@ -1247,7 +1283,7 @@ def _video_file(row, ep, audio, mux, prior_video):
         "kind": "video",
         "source": str(ep.path),
         "destination": str(ep.dest),
-        "stamp": stamp(ep.path),
+        "stamp": ep.signature,
         "tier": row["tier"],
         "revision": ep.item_rev,
         "release_group": ep.item_group,
@@ -1287,12 +1323,18 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         _check_mux_destination(ctx, row, ep, audio, prior_video)
     elif ep.dest.exists():
         need_v2_swap, media = _check_existing_destination(ctx, row, ep)
-    if media is None:
-        media = probe(ep.path, ctx.config)
-    if ep.effective_tier == "unknown" and _media_is_bd(media):
-        _treat_as_bd(ctx, row, ep)
-    _reject_external_segments(row, ep.path)
+    verified = _verified_mkv(ctx, row, ep) if media is None else None
+    if verified is None:
+        if media is None:
+            media = probe(ep.path, ctx.config)
+        if ep.effective_tier == "unknown" and _media_is_bd(media):
+            _treat_as_bd(ctx, row, ep)
+        _reject_external_segments(row, ep)
+    else:
+        media = verified
     subs = _plan_subtitles(ctx, row, ep, media)
+    if stamp(ep.path) != ep.signature:
+        raise MediaError("SOURCE_CHANGED", "核验期间源文件已变化")
     if not row["subtitle_satisfied"] and any(r.get("subtitle") for r in ep.replaces or ()):
         # The old subtitle may be the only one in Chinese: it stays with the new film.
         ep.replaces = [r for r in ep.replaces if not r.get("subtitle")]
@@ -1506,6 +1548,10 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         naming=naming,
         decisions=decisions,
         prior=prior,
+        reported={
+            r["key"]: r for r in (collection.get("report") or {}).get("rows") or ()
+            if isinstance(r, dict) and r.get("key")
+        },
         installed_versions=installed_versions,
         transfer_meta=transfer_meta,
         swept_episodes=swept_episodes,

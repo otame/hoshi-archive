@@ -418,4 +418,5 @@ def expand(library, cid, body):
                 now=stamp,
             )
         library.changed.set()
+    library.invalidate_reviews(cid)
     return {"accepted": True}

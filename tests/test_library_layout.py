@@ -44,9 +44,8 @@ def old_episode(library, preview):
 
 
 def refresh(library, cid):
-    with library.store.tx() as run:
-        run("UPDATE collections SET lease='layout-test' WHERE id=?", (cid,))
-    library.refresh(cid, "layout-test")
+    library.wake(cid)
+    assert library._work_once()
     return library.collection(cid)["report"]
 
 
@@ -96,7 +95,7 @@ def test_existing_user_file_blocks_migration_and_normal_publication(tmp_path):
 def test_current_order_relocates_root_extra_then_reconciles(
     tmp_path, monkeypatch, preview
 ):
-    from backend import transfers
+    from backend.transfers import service
 
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         lib = api.app.state.library
@@ -163,7 +162,7 @@ def test_current_order_relocates_root_extra_then_reconciles(
                 },
             ]
         }
-        monkeypatch.setattr(transfers, "poll_assets", lambda *_: batch)
+        monkeypatch.setattr(service, "load_assets", lambda *_: batch)
 
         def check_report(report):
             (extra,) = (row for row in report["extras"] if row["type"] == "extra")

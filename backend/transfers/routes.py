@@ -11,7 +11,7 @@ from ..schemas import responses as rs
 from ..schemas.base import returns
 from ..schemas.errors import SettingsError
 from . import cloud_jobs, controls, openlist, search, service, web, work_search
-from .store import public_transfer
+from .commands import command
 from .torrents import TransferError
 
 router = APIRouter()
@@ -79,17 +79,15 @@ def disconnect_openlist(request: Request):
 def cloud_boost_many(request: Request, payload: rq.CloudBoostMany):
     if request.app.state.mode != "live":
         raise HTTPException(409, "演示模式不连接 OpenList")
-    with transfer_guard(request):
-        result = call(cloud_jobs.boost_many, request.app.state.library, payload.raw().get("ids"))
-        request.app.state.cloud_worker.wake_event.set()
+    result = call(cloud_jobs.boost_many, request.app.state.library, payload.raw().get("ids"))
+    request.app.state.cloud_worker.wake_event.set()
     return result
 
 
 @router.post("/collections/{cid}/transfers/{tid}/openlist", status_code=202)
 def cloud_action(cid: str, tid: str, request: Request, payload: rq.CloudDownloadAction):
-    with transfer_guard(request):
-        call(cloud_jobs.action, request.app.state.library, cid, tid, payload.action)
-        request.app.state.cloud_worker.wake_event.set()
+    call(cloud_jobs.action, request.app.state.library, cid, tid, payload.action)
+    request.app.state.cloud_worker.wake_event.set()
     return {"ok": True}
 
 
@@ -158,8 +156,7 @@ def search_before_download(request: Request, payload: rq.WorkSearchStart):
 
 @router.post("/work-transfers", status_code=202)
 def import_from_work(request: Request, payload: rq.WorkImport):
-    with transfer_guard(request):
-        return call(work_search.import_pack, request.app.state.library, payload.raw())
+    return call(work_search.import_pack, request.app.state.library, payload.raw())
 
 
 @router.post("/searches/{sid}/web-download", status_code=202, responses={202: {"model": rs.WebAccepted}})
@@ -172,10 +169,7 @@ def download_web(sid: str, request: Request, payload: rq.WebDownload):
 
 @router.post("/work-searches/{sid}/download", status_code=202)
 def download_from_work(sid: str, request: Request, payload: rq.WorkSearchDownload):
-    with transfer_guard(request):
-        return call(
-            work_search.download, request.app.state.library, sid, payload.raw()
-        )
+    return call(work_search.download, request.app.state.library, sid, payload.raw())
 
 
 # 种子文件仍以 torrent_base64 放在这份 JSON 里：它和幂等键、发行包选择是同一次提交，
@@ -188,28 +182,23 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
     if "subtitle_assumption" in payload:
         collection = with_parts(request, request.app.state.collection(cid))
         return call(web.import_manual, request.app.state.library, collection, payload)["transfer"]
-    # 分段要读作品的集表，可能联网：先在锁外读一次，锁里再读时已有缓存。
-    with_parts(request, request.app.state.collection(cid))
-    with transfer_guard(request):
-        row = call(
-            service.submit,
-            *context(request),
-            with_parts(request, request.app.state.collection(cid)),
-            payload,
-        )
-        request.app.state.wake_collection(cid)
-        return row
+    row = call(
+        service.submit,
+        *context(request),
+        with_parts(request, request.app.state.collection(cid)),
+        payload,
+        library=getattr(request.app.state, "library", None),
+    )
+    request.app.state.wake_collection(cid)
+    return row
 
 
 @router.get("/collections/{cid}/transfers")
 def show_transfers(cid: str, request: Request):
-    request.app.state.collection(cid)
-    return {
-        "items": [
-            public_transfer(t)
-            for t in call(service.list_transfers, *context(request), cid)
-        ]
-    }
+    from ..listing import current_transfers
+
+    state = request.app.state
+    return {"items": current_transfers(state.library, state.config(), state.collection(cid))}
 
 
 @router.post("/collections/{cid}/transfers/{tid}/reconcile")
@@ -217,7 +206,8 @@ def manual_reconcile(
     cid: str, tid: str, request: Request, payload: rq.TransferReconcile
 ):
     body = payload.raw()
-    with transfer_guard(request):
+    library = getattr(request.app.state, "library", None)
+    with command(library, tid) if library else nullcontext():
         c = request.app.state.collection(cid)
         if c.get("state", "active") != "active":
             raise HTTPException(409, "请先恢复片单")
@@ -229,7 +219,6 @@ def manual_reconcile(
             body.get("remote_hash"),
             body.get("confirm_resubmit") is True,
         )
-        library = getattr(request.app.state, "library", None)
         if library:
             library.wake(cid, audit=("reconcile", message))
         else:
@@ -239,34 +228,29 @@ def manual_reconcile(
 
 @router.post("/collections/{cid}/transfers/remove", responses=returns(rs.TransferRemoval))
 def remove_transfers(cid: str, request: Request, payload: rq.TransferBatch):
-    with transfer_guard(request):
-        request.app.state.collection(cid)
-        return call(controls.remove_many, request.app.state.library, cid, payload.raw().get("ids"))
+    request.app.state.collection(cid)
+    return call(controls.remove_many, request.app.state.library, cid, payload.raw().get("ids"))
 
 
 @router.post("/collections/{cid}/transfers/boost", status_code=202, responses={202: {"model": rs.TransferBoost}})
 def boost_transfers(cid: str, request: Request, payload: rq.TransferBatch):
     if request.app.state.mode != "live":
         raise HTTPException(409, "演示模式不连接 OpenList")
-    with transfer_guard(request):
-        request.app.state.collection(cid)
-        tids = call(controls.task_ids, payload.raw().get("ids"))
-        result = call(cloud_jobs.boost_many, request.app.state.library, [cid], tids)
-        request.app.state.cloud_worker.wake_event.set()
-        return result
+    request.app.state.collection(cid)
+    tids = call(controls.task_ids, payload.raw().get("ids"))
+    result = call(cloud_jobs.boost_many, request.app.state.library, [cid], tids)
+    request.app.state.cloud_worker.wake_event.set()
+    return result
 
 
 @router.delete("/collections/{cid}/transfers/{tid}")
 def remove_transfer(cid: str, tid: str, request: Request):
     """移除下错的下载：删掉 qB 里的任务和下载的文件，片单里不再有这个下载。"""
-    with transfer_guard(request):
-        request.app.state.collection(cid)
-        title, message = call(
-            controls.remove, request.app.state.library, cid, tid
-        )
-        request.app.state.library.wake(
-            cid, audit=("transfer_removed", f"{title}：{message}" if title else message)
-        )
+    request.app.state.collection(cid)
+    title, message = call(controls.remove, request.app.state.library, cid, tid)
+    request.app.state.library.wake(
+        cid, audit=("transfer_removed", f"{title}：{message}" if title else message)
+    )
     return {"ok": True, "message": message}
 
 

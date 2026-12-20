@@ -626,7 +626,7 @@ class UpgradeScanner(BackgroundService):
         return result["items"], len(failed) == len(result["sources"])
 
     def _submit(self, collection, selection, context, item, config, replace=None):
-        """提交一个发行包。``replace`` 是要换掉的卡住的洗版下载：在同一把锁里先删掉它。
+        """提交一个发行包。若需替换卡住的洗版下载，删除前后各核对一次片单。
 
         ``replace["removed"]`` 记着删没删：删掉之后提交失败，下一个候选不用再删。
         """
@@ -654,7 +654,10 @@ class UpgradeScanner(BackgroundService):
             # 文件清单核对过了：替人确认整季，下载器拿到种子后不用再停下等人。
             payload["confirm_season_pack"] = True
             item["files_checked"] = True
-        with self.library.guard:
+
+        swap = replace if replace and not replace["removed"] else None
+
+        def checked_target():
             fresh = self.library.collection(cid)
             if fresh.get("cancelled") or fresh.get("state") != "active":
                 raise _Stop("片单已停止或暂停")
@@ -662,7 +665,6 @@ class UpgradeScanner(BackgroundService):
             watch = self._watch(cid)
             if watch["disabled"] or not rules.enabled(self.config()):
                 raise _Stop("自动洗版已关闭")
-            swap = replace if replace and not replace["removed"] else None
             if swap and (
                 watch["state"] != "submitted" or watch["transfer_id"] != swap["id"]
             ):
@@ -674,8 +676,14 @@ class UpgradeScanner(BackgroundService):
                 transfers.pop(swap["id"], None)
             if self._pending(transfers, self._coverage(owners)[1]):
                 raise _Stop("已有下载任务在进行或等待处理")
-            if swap:
-                self._remove(swap)
+            return target
+
+        if swap:
+            with self.library.guard:
+                checked_target()
+            self._remove(swap)
+        with self.library.guard:
+            target = checked_target()
             if not target:
                 target = self.library.create(**selection)
             transfer = service.submit(
@@ -685,7 +693,7 @@ class UpgradeScanner(BackgroundService):
         return target, transfer
 
     def _remove(self, bad):
-        """删掉要换掉的洗版下载。调用方持有 ``Library.guard``，并已核对过洗版状态。"""
+        """已核对洗版状态。等待下载器时让出片库锁。"""
         try:
             controls.remove(self.library, bad["target"], bad["id"])
         except TransferError as exc:
@@ -701,7 +709,7 @@ class UpgradeScanner(BackgroundService):
                 raise _Stop("自动洗版已关闭")
             if watch["state"] != "submitted" or watch["transfer_id"] != bad["id"]:
                 raise _Stop("洗版状态已经变了")
-            self._remove(bad)
+        self._remove(bad)
 
     @staticmethod
     def _mark(transfer, item, **extra):

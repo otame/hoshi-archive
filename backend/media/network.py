@@ -1087,100 +1087,128 @@ def renew_subtitle(data_dir, collection, candidate_id):
     return {"items": [], "issues": [], "renewed": True}
 
 
+SEARCH_TTL = 6 * 3600
+
+
+def _matching_subtitle(options, collection, row):
+    from .decisions import chosen_subtitle_id
+
+    chosen = chosen_subtitle_id(
+        collection.get("decisions"), row["key"], version_id=row.get("version_id")
+    )
+    matching = [opt for opt in options if opt["id"] == chosen]
+    if not matching:
+        eligible = [
+            opt for opt in options
+            if opt["trusted"] and allowed(opt, collection.get("policy", {}))
+        ]
+        if eligible:
+            def priority(opt):
+                return {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(opt["language"], 3)
+
+            rank = min(map(priority, eligible))
+            matching = [opt for opt in eligible if priority(opt) == rank]
+    return matching[0] if len(matching) == 1 else None
+
+
+def search_episode(data_dir, config, collection, row, *, current=None):
+    """只读已核验的一行。附件先进入私有缓存，调用者核对版本后才加入可选字幕。"""
+    key = row["key"]
+    result = {"items": [], "issues": []}
+    staged = {**collection, "subtitle_preview": True}
+    try:
+        if config.get("mode") == "demo":
+            if key not in ("S01E11", "S01E12"):
+                return result
+            exact = key == "S01E11"
+            return import_subtitles(
+                data_dir,
+                staged,
+                f"{key}.{'BD' if exact else 'TV'}.chs.srt",
+                "1\n00:00:00,100 --> 00:00:02,000\n演示对白。\n".encode(),
+                "demo-online",
+                {
+                    "key": key,
+                    "trusted": exact,
+                    "purpose": "dialogue",
+                    "edition": "BD" if exact else "TV",
+                    "attribution": "演示字幕组",
+                },
+            )
+        if not config.get("opensubtitles_key"):
+            raise MediaError(
+                "SUBTITLE_AUTH", f"请在{settings_path('opensubtitles_key')}填写 OpenSubtitles 应用密钥",
+                field="opensubtitles_key",
+            )
+        target = next(t for t in collection["targets"] if t["key"] == key)
+        search_id = "search:" + token(
+            [
+                row["source"],
+                stamp(row["source"]),
+                key,
+                collection["order"],
+                config["opensubtitles_key"],
+                row["source_identity"],
+                row["version_id"],
+            ]
+        )
+        options = _once(
+            data_dir,
+            collection,
+            search_id,
+            lambda: _os_candidates(config, collection, row, target),
+            ttl=SEARCH_TTL,
+        )
+        result["items"] = options
+        opt = _matching_subtitle(options, collection, row)
+        if opt and (current is None or current()):
+            part = _once(
+                data_dir,
+                collection,
+                "download:" + opt["id"],
+                lambda: _os_download(config, data_dir, staged, opt),
+            )
+            # 同一附件的付费回执可复用，匹配证据必须来自本次视频查询。
+            result["downloaded"] = [
+                {**item, "key": key, "trusted": opt["trusted"]} for item in part["items"]
+            ]
+            result["issues"].extend(part["issues"])
+    except (MediaError, requests.RequestException, ValueError, OSError) as exc:
+        result["issues"].append(_issue(exc, key=key))
+        if hasattr(exc, "delay"):
+            result["retry_after"] = exc.delay
+    return result
+
+
+def save_episode(data_dir, collection, row, result):
+    """把候选与下载内容一起绑定本次视频，旧回执本身不能用于选字幕。"""
+    video = [row["source_identity"], row["version_id"]]
+    with database(data_dir) as db:
+        db.executemany(
+            "INSERT OR REPLACE INTO subtitles VALUES(?,?,?)",
+            [
+                (
+                    str(collection["id"]), item["id"],
+                    json.dumps({**item, "online_video": video}, ensure_ascii=False),
+                )
+                for item in [*result["items"], *result.get("downloaded", [])]
+            ],
+        )
+
+
 def search_online(data_dir, config, collection, assets, decisions=None):
+    """手工查询维持原有整批接口。后台直接使用已保存的报告行。"""
     from .workflow import build_plan
 
     decisions = decisions or {}
     rows = build_plan(data_dir, config, collection, assets, decisions)["rows"]
-    targets = {t["key"]: t for t in collection["targets"]}
     result = {"items": [], "issues": []}
-    pending = [
-        r for r in rows
-        if r.get("source") and not (r["subtitle_satisfied"] or r["waived"])
-    ]
-    for row in pending:
-        key = row["key"]
-        try:
-            if config.get("mode") == "demo":
-                if key not in ("S01E11", "S01E12"):
-                    continue
-                exact = key == "S01E11"
-                name = f"{key}.{'BD' if exact else 'TV'}.chs.srt"
-                part = import_subtitles(
-                    data_dir,
-                    collection,
-                    name,
-                    "1\n00:00:00,100 --> 00:00:02,000\n演示对白。\n".encode(),
-                    "demo-online",
-                    {
-                        "key": key,
-                        "trusted": exact,
-                        "purpose": "dialogue",
-                        "edition": "BD" if exact else "TV",
-                        "attribution": "演示字幕组",
-                    },
-                )
-                result["items"].extend(part["items"])
-                continue
-            if not config.get("opensubtitles_key"):
-                raise MediaError(
-                    "SUBTITLE_AUTH", f"请在{settings_path('opensubtitles_key')}填写 OpenSubtitles 应用密钥",
-                    field="opensubtitles_key",
-                )
-            search_id = "search:" + token(
-                [
-                    row["source"],
-                    stamp(row["source"]),
-                    key,
-                    collection["order"],
-                    config["opensubtitles_key"],
-                ]
-            )
-            options = _once(
-                data_dir,
-                collection,
-                search_id,
-                lambda: _os_candidates(config, collection, row, targets[key]),  # noqa: B023 — _once 在本轮迭代内同步调用 run
-                ttl=21600,
-            )
-            result["items"].extend(options)
-            with database(data_dir) as db:
-                for opt in options:
-                    db.execute(
-                        "INSERT OR REPLACE INTO subtitles VALUES(?,?,?)",
-                        (
-                            str(collection["id"]),
-                            opt["id"],
-                            json.dumps(opt, ensure_ascii=False),
-                        ),
-                    )
-            eligible = [
-                opt
-                for opt in options
-                if opt["trusted"] and allowed(opt, collection.get("policy", {}))
-            ]
-            from .decisions import chosen_subtitle_id
-
-            chosen = chosen_subtitle_id(
-                decisions, key, version_id=row.get("version_id")
-            )
-            matching = [opt for opt in options if opt["id"] == chosen]
-            if not matching and eligible:
-
-                def priority(opt):
-                    return {"zh-Hans": 0, "zh-Hant": 1, "zh": 2}.get(opt["language"], 3)
-
-                rank = min(map(priority, eligible))
-                matching = [opt for opt in eligible if priority(opt) == rank]
-            if len(matching) == 1:
-                opt = matching[0]
-                part = _once(
-                    data_dir,
-                    collection,
-                    "download:" + opt["id"],
-                    lambda: _os_download(config, data_dir, collection, opt),  # noqa: B023 — _once 在本轮迭代内同步调用 run
-                )
-                result["issues"].extend(part["issues"])
-        except (MediaError, requests.RequestException, ValueError, OSError) as exc:
-            result["issues"].append(_issue(exc, key=key))
+    for row in rows:
+        if not row.get("source") or row["subtitle_satisfied"] or row["waived"]:
+            continue
+        part = search_episode(data_dir, config, {**collection, "decisions": decisions}, row)
+        if part["items"]:
+            save_episode(data_dir, collection, row, part)
+        result["items"].extend(part["items"])
+        result["issues"].extend(part["issues"])
     return result

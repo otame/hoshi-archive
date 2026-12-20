@@ -73,6 +73,7 @@ Prowlarr（U2）、OpenList（115 云下载）、OpenSubtitles、Bangumi 账号�
 | [部署与运维](docs/deployment.md) | 网络代理、局域网访问与 HTTPS、权限与安全、日志、备份与恢复、重置密码 |
 | [群晖套件](packaging/synology/README.md) | 打包、安装和装完后的设置 |
 | [开发与测试](docs/development.md) | 本地启动、项目约定、测试与 CI、更新内置数据 |
+| [下载、入库与巡检的独立调度](docs/11-scheduling.md) | 任务流转、调度诊断和中断恢复 |
 
 ## 免责声明
 

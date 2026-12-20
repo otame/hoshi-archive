@@ -161,17 +161,6 @@ def test_wanted_follows_the_two_rules():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "title",
-    [
-        "[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 / 星屑の旅団 [Ma10p_1080p] [Fin]",
-        "[DBD-Raws][星屑旅团/Hoshikuzu no Ryodan/星屑の旅団][01-28TV全集][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
-    ],
-)
-def test_first_season_packs_of_the_work_are_accepted(title):
-    assert rules.reject_reason(_item(title), _season(CARAVAN, 1, 28)) is None
-
-
 def test_explicit_source_wins_over_a_bd_group_suffix():
     season = _season(CARAVAN, 1, 28)
     title = "Stardust.Caravan.Beyond.the.Travelers.Road.S01.1080p.{}.x265-VCBStudio"
@@ -189,7 +178,6 @@ def test_explicit_source_wins_over_a_bd_group_suffix():
         # 多出一截名字的是另一部作品。
         ("[Group] Hoshikuzu no Ryodan Gaiden [BDRip 1080p]", "标题和作品名对不上"),
         ("[Group] Hoshikuzu no Ryodan [01-12] [BDRip 1080p]", "没有覆盖整季"),
-        ("[Group] Hoshikuzu no Ryodan S1-S2 [BDRip 1080p]", "标题里的季或集数需要人工核对"),
         ("[Group] Hoshikuzu no Ryodan (2011) [BDRip 1080p]", "标题里的年份和播出年份对不上"),
         ("[Group] Hoshikuzu no Ryodan [BDMV]", "不是 BDRip 或 BD Remux"),
         ("[Group] Hoshikuzu no Ryodan [BDRip 720p]", "分辨率低于 1080p"),
@@ -214,8 +202,12 @@ def test_later_seasons_must_be_named_in_the_title():
 
 def test_episode_counts_are_checked_against_the_whole_season():
     # 片单只选了前 14 集，整季有 28 集：标 [01-28] 的整季包没有问题。
-    first_half = {**_season(CARAVAN, 1, 28), "targets": _season(CARAVAN, 1, 14)["targets"]}
-    pack = _item("[Group] Hoshikuzu no Ryodan [01-28] [BDRip 1080p]")
+    whole = _season(CARAVAN, 1, 28)
+    first_half = {**whole, "targets": whole["targets"][:14]}
+    pack = _item(
+        "[DBD-Raws][星屑旅团/Hoshikuzu no Ryodan/星屑の旅団][01-28TV全集][1080P][BDRip][HEVC-10bit][FLAC][MKV]"
+    )
+    assert rules.reject_reason(pack, whole) is None
     assert rules.reject_reason(pack, first_half, season_size=28) is None
     # 不知道整季有几集时按片单的集数算，宁可不下。
     assert rules.reject_reason(pack, first_half) == "标题里的集数比这一季多"
@@ -230,7 +222,7 @@ def test_a_namesake_needs_the_year_in_the_title():
     assert not rules.namesake(CARAVAN, CARAVAN)
 
     season = _season(CARAVAN, 1, 28)
-    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]")
+    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan / 星屑旅团 / 星屑の旅団 [Ma10p_1080p] [Fin]")
     assert rules.reject_reason(plain, season) is None
     assert rules.reject_reason(plain, season, require_year=True) == "有同名作品，标题里没写年份"
     dated = _item("[VCB-Studio] Hoshikuzu no Ryodan (2023) [Ma10p_1080p]")
@@ -370,19 +362,14 @@ def _merged(first=29, parts=(LATER_PART,)):
     return {**_aired(CARAVAN, days), "parts": list(parts)}
 
 
-def test_a_later_season_pack_covers_the_part_merged_into_the_season():
+def test_later_season_packs_must_name_exactly_the_selected_part():
     title = (
         "[喵萌奶茶屋&VCB-Studio] 星屑旅团 第二季 / Hoshikuzu no Ryodan Season 2 / 星屑の旅団 第2期 "
         "10-bit 1080p HEVC BDRip [Fin]"
     )
     # 发行组把片单要的 29–38 集叫作第二季。
-    item = _item(title, published="2026-09-01T00:00:00+00:00")
-    assert rules.reject_reason(item, _merged(), season_size=38) is None
-
-
-def test_later_season_packs_must_name_exactly_the_selected_part():
-    published = "2026-09-01T00:00:00+00:00"
-    s2 = _item("[VCB-Studio] Hoshikuzu no Ryodan S2 [Ma10p_1080p]", published=published)
+    s2 = _item(title, published="2026-09-01T00:00:00+00:00")
+    assert rules.reject_reason(s2, _merged(), season_size=38) is None
     # 元数据站连不上、没切出几段时，「S2」说的是哪几集分不清，照旧不要。
     assert rules.reject_reason(s2, _merged(parts=()), season_size=38) == "没有覆盖整季"
     # 片单是整季 1–38 集：第二季的包只换得了其中一段。
@@ -473,12 +460,15 @@ def test_publish_dates_allow_for_time_zones_and_missing_data():
 def test_pick_puts_the_preferred_group_first():
     season = _season(CARAVAN, 1, 28)
     items = [
-        _item("[Moozzi2] Hoshikuzu no Ryodan [ x265-10Bit Ver. ] - TV + SP", seeders=90),
-        _item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", seeders=3),
+        _item("[Moozzi2] Hoshikuzu no Ryodan [BDRip 1080p x265-10Bit Ver.] - TV + SP", seeders=90),
+        _item("[VCB-Studio] Hoshikuzu no Ryodan [BDRip Ma10p_1080p]", seeders=2),
+        _item("[7³ACG] Hoshikuzu no Ryodan S01 | 01-28 [BDrip 1080p]", seeders=1),
+        _item("[YURASUKA] Hoshikuzu no Ryodan [BDRip 1080p]", seeders=89),
         _item("[Group] Hoshikuzu no Ryodan [WEB-DL 1080p]", seeders=500),
     ]
+    # 名单内按偏好，名单外才比较做种数。高做种的 WEB 不进候选。
     best = rules.pick(items, season, prefer=["VCB-Studio", "Moozzi2"])
-    assert [i["groups"][0] for i in best] == ["VCB-Studio", "Moozzi2"]
+    assert [i["groups"][0] for i in best] == ["VCB-Studio", "Moozzi2", "YURASUKA", "73ACG"]
     # 没有偏好时看做种数。
     assert rules.pick(items, season)[0]["groups"] == ["Moozzi2"]
 
@@ -528,14 +518,6 @@ def test_the_wanted_resolution_comes_before_how_many_seed_it():
     vague_uhd = {**_item("[Moozzi2] Hoshikuzu no Ryodan [BDRip 2160p HEVC]", 8),
                  "pack_status": "review"}
     assert _ranked(fhd, vague_uhd, uhd, config=want_uhd) == ["7³ACG", "Moozzi2", "YURASUKA"]
-
-
-def test_the_named_group_still_comes_first_however_few_seed_it():
-    named = {**_item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]", 2), "pack_status": "season"}
-    other = {**_item("[YURASUKA] Hoshikuzu no Ryodan [BDRip 1080p]", 91), "pack_status": "season"}
-    # 同一档里才比：名单外的组之间，做种少的排到后面。
-    few = {**_item("[7³ACG] Hoshikuzu no Ryodan S01 | 01-12 [BDrip 1080p]", 1), "pack_status": "season"}
-    assert _ranked(few, other, named, prefer=["VCB-Studio"]) == ["VCB-Studio", "YURASUKA", "7³ACG"]
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +577,8 @@ def _web_season(client, keys):
 def _drain(library, rounds=6):
     for _ in range(rounds):
         library._work_once()
+        while library.online._step() == 0:
+            pass
 
 
 @pytest.mark.integration

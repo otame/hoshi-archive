@@ -177,7 +177,7 @@ def test_config(request: Request, payload: rq.ConnectionTest):
             if accepted:
                 if accepted.get("ok"):
                     with library.store.tx() as run:
-                        run("UPDATE collections SET next_run=0 WHERE cancelled=0")
+                        run("UPDATE collections SET next_run=0,media_revision=media_revision+1 WHERE cancelled=0")
                     library.changed.set()
                 return accepted
         return result

@@ -51,20 +51,19 @@ def split(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "label,offset,first",
+    "label,first",
     [
-        ("S2 [01-23 合集]", 0, 24),
-        ("Part 2 [01-23]", 0, 1),
-        ("[全23话]", 23, 1),
-        ("[24-46 合集]", 0, 24),
+        ("S2 [01-23 合集]", 24),
+        ("Part 2 [01-23]", 1),
+        ("[24-46 合集]", 24),
     ],
 )
-def test_web_part_uses_local_or_absolute_numbers(split, label, offset, first):
+def test_web_part_uses_local_or_absolute_numbers(split, label, first):
     title = "福星小子 " + label
-    item = web.analyze({"title": title}, split, offset)
+    item = web.analyze({"title": title}, split)
     assert item["web_role"] == "pack" and item["pack_status"] == "season"
     assert item["pack_part"] == {"first": 24, "last": 46, "label": 2}
-    scope = season_pack.web_scope(split, title, offset)
+    scope = season_pack.web_scope(split, title)
     season_pack.require(title, scope)
     paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
     season_pack.require_manifest(paths, scope, release=title)
@@ -136,7 +135,9 @@ def test_split_draft_publishes_second_half_first_after_restart(tmp_path, split, 
         second = next(i for i in result["items"] if "第二季" in i["title"])
         assert second["pack_part"]["first"] == 24
         ambiguous = next(i for i in result["items"] if "全23话" in i["title"])
+        assert ambiguous["web_role"] == "pack" and ambiguous["pack_status"] == "season"
         assert [p["first"] for p in ambiguous["pack_options"]] == [1, 24]
+        assert ambiguous["pack_options"][1] == {"first": 24, "last": 46, "label": 2}
         cid = submit(client, result, [pick(ambiguous)], episode_offset=23)["collection_id"]
         submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
 
@@ -171,10 +172,14 @@ def test_split_draft_publishes_second_half_first_after_restart(tmp_path, split, 
         assert pack["pack_part"] == pack["parts"][1]
         paths = [f"{n:02d}.mkv" for n in range(1, 24)]
         season_pack.require_manifest(paths, pack, release=task["title"])
+        with pytest.raises(TransferError, match="未覆盖"):
+            season_pack.require_manifest(paths[:-1], pack, release=task["title"])
         lib._work_once()
         c = lib.collection(cid)
         assert c["library_root"] == lib.config()["tv_root"]
-        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == selection["keys"][23:]
+        assert [(r["key"], r["relative"]) for r in c["report"]["rows"] if r.get("published")] == list(
+            zip(selection["keys"][23:], paths, strict=True)
+        )
         result = find(client, MIKAN, cid)
         first = next(i for i in result["items"] if "S1 " in i["title"])
         assert submit(client, result, [pick(first)])["collection_id"] == cid
@@ -422,8 +427,9 @@ def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch)
     if loose:
         assert tasks[0]["revision"] == 2
     with monkeypatch.context() as patch:
-        patch.setattr("backend.media.search_online", lambda *a: pytest.fail("硬字幕无需联网查找"))
+        patch.setattr("backend.media.network.search_episode", lambda *a, **kw: pytest.fail("硬字幕无需联网查找"))
         lib._work_once()
+        assert lib.online._step() > 0
     archive = client.get(f"/api/collections/{cid}").json()
     assert archive["source_tier"] == "web", archive["report"].get("issues")
     assert archive["progress"]["published"] == 12
@@ -601,7 +607,8 @@ def test_web_cloud_episodes_keep_individual_offsets_and_jobs(web_cloud_search):
             lib.folder, job["transfer_id"], phase="review",
             manifest=json.dumps([{"name": f"Show [{number}].mkv"}]),
         )
-    batch = service.poll_assets(lib.folder, lib.config(), c)
+    lib.downloads.step()
+    batch = service.load_assets(lib.folder, lib.config(), c)
     assert not batch["issues"] and "pack_manifests" not in batch
     assert [t["cloud"]["phase"] for t in batch["transfers"]] == ["sync", "sync"]
     assert not any(t["boostable"] for t in batch["transfers"])

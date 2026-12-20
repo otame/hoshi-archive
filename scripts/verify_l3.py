@@ -24,9 +24,10 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 # 脚本直接以 python scripts/verify_l3.py 运行，要先把仓库根目录放进 sys.path 才能导入 backend。
+from backend.db import release_connections  # noqa: E402
 from backend.library import Library  # noqa: E402
 from backend.media import apply_plan, build_plan  # noqa: E402
-from backend.transfers import poll_assets, service  # noqa: E402
+from backend.transfers import service  # noqa: E402
 from backend.transfers.client import QBittorrent  # noqa: E402
 from backend.transfers.torrents import TransferError, torrent_payload  # noqa: E402
 
@@ -281,7 +282,7 @@ def transfer(exe, scratch, second_volume):
             lib.folder, lib.config(), order,
             {"torrent_base64": base64.b64encode(torrent).decode()},
         )
-        poll_assets(lib.folder, lib.config(), order)
+        lib.downloads.step()
         wait_for(
             lambda: any(t["hash"] == payload.hashes[0] for t in leech.torrents()),
             "leech accepted application submission",
@@ -300,7 +301,8 @@ def transfer(exe, scratch, second_volume):
         peers(seed, p4)
 
         def finished():
-            result = poll_assets(lib.folder, lib.config(), order)
+            lib.downloads.step()
+            result = service.load_assets(lib.folder, lib.config(), order)
             return result["assets"]
 
         assets = wait_for(finished, "BitTorrent peer transfer", timeout=50)
@@ -336,6 +338,7 @@ def transfer(exe, scratch, second_volume):
                     "sha256": hashlib.sha256(raw).hexdigest()}
         finally:
             lib.close()
+            release_connections()
 
 
 if __name__ == "__main__":

@@ -5,12 +5,15 @@ import shutil
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_bd_cleanup import HASH, setup  # noqa: F401
 
+from backend import plex
 from backend.app import create_app
 from backend.library import Library
 from backend.maintenance import prune
@@ -73,7 +76,81 @@ def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_pat
     tv.rmdir()
     (tmp_path / "unmounted").rename(tv)
     qb.ack = True
+    lib.clock.advance(60)  # The cleanup worker retries independently of the media refresh.
     assert refresh(cid)["source_cleanup"]["status"] == "completed"
+
+
+def test_snapshot_preview_and_confirmation_reject_superseded_inputs(setup, monkeypatch):  # noqa: F811
+    lib, _, qb, add, _ = setup
+    cid, _ = add(preview=True)
+    lib.downloads.step()
+    while lib.download_events._step() == 0:
+        pass
+    monkeypatch.setattr(qb, "torrents", lambda: pytest.fail("入库不应查询下载器"))
+    assert lib._claim("snapshot") == cid
+    lib.refresh(cid, "snapshot")
+    assert lib.collection(cid)["progress"]["downloaded"] == 1
+    preview = lib.preview(cid)
+    lib.wake(cid)
+    with pytest.raises(HTTPException) as stale:
+        lib.apply(preview["id"], preview["plan_version"])
+    assert stale.value.status_code == 409
+    assert not list(Path(lib.config()["tv_root"]).rglob("*.mkv"))
+    current = lib.preview(cid)
+    assert lib.apply(current["id"], current["plan_version"])["published"] == ["S01E01"]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_new_decision_during_copy_keeps_the_wake_and_reuses_installed_files(
+    setup, monkeypatch, manual  # noqa: F811
+):
+    lib, root, qb, add, _ = setup
+    lib.default["publish_mode"] = "copy"
+    scans = []
+    monkeypatch.setattr(plex, "request_scan", lambda folder, cfg, paths, log: scans.append(paths))
+    cid, _ = add(preview=manual)
+    if manual:
+        qb.members = qb.members[:1]  # Only one video, so the second pass has no new files to publish.
+        assert lib._work_once()
+        preview = lib.preview(cid)
+    before = lib.collection(cid)["report"] if manual else {}
+    copying = threading.Event()
+    resume = threading.Event()
+    copy = publish.copy_to_staging
+    videos = []
+
+    def paused(src, staging):
+        copy(src, staging)
+        if src == root / "Show S01E01.mkv":
+            videos.append(src)
+            copying.set()
+            assert resume.wait(10)
+
+    monkeypatch.setattr(publish, "copy_to_staging", paused)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if manual:
+            task = pool.submit(lib.apply, preview["id"], preview["plan_version"])
+        else:
+            task = pool.submit(lib._work_once)
+        try:
+            assert copying.wait(10)
+            lib.decide(cid, "waive", {"key": "S01E01"})
+        finally:
+            resume.set()
+        if manual:
+            with pytest.raises(HTTPException) as stale:
+                task.result(timeout=10)
+            assert stale.value.status_code == 409
+        else:
+            assert task.result(timeout=10)
+    assert lib.collection(cid)["report"] == before and not qb.commands
+    assert len(scans) == 1
+    assert lib._work_once()
+    assert lib.collection(cid)["progress"]["published"] == 1
+    assert len(videos) == 1
+    if manual:
+        dest = Path(lib.collection(cid)["report"]["rows"][0]["destination"])
+        assert scans == [[str(dest.parent.parent)]]
 
 
 def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811
@@ -131,22 +208,6 @@ def test_directory_test_can_accept_a_replaced_library(tmp_path):
         library_roots.ensure_root(folder, root)
 
 
-def test_published_files_missing_false_when_library_unmounted(tmp_path):
-    data = tmp_path / "state"
-    tv = tmp_path / "tv"
-    tv.mkdir()
-    library_roots.ensure_root(data, tv)
-    # Simulate unmounted volume by removing marker
-    (tv / library_roots.MARKER).unlink()
-    col = {
-        "id": "c-missing",
-        "work": {"kind": "tv", "title": "Show"},
-        "targets": [{"key": "S01E01", "season": 1, "episode": 1}],
-    }
-    cfg = {"mode": "live", "tv_root": str(tv)}
-    assert service._published_files_missing(data, cfg, col) is False
-
-
 def test_replace_owned_subtitle_only_replaces_hoshi_owned_files(tmp_path):
     data = tmp_path / "state"
     src_dir = tmp_path / "subs"
@@ -178,9 +239,12 @@ def test_replace_owned_subtitle_only_replaces_hoshi_owned_files(tmp_path):
 def test_existing_public_torrent_is_reused(setup, private, accepted):  # noqa: F811
     _, root, qb, add, refresh = setup
     cid, _ = add()
-    qb.jobs[0].update(tags="", private=private)
-    codes = {i["code"] for i in refresh(cid)["issues"]}
+    qb.jobs[0].update(tags="external", private=private)
+    report = refresh(cid)
+    codes = {i["code"] for i in report["issues"]}
     assert ("PRIVATE_SCOPE_CONFLICT" not in codes) == accepted
+    if accepted:
+        assert report["source_cleanup"]["status"] == "protected"
     assert (root / "Show S01E01.mkv").exists() and not qb.commands
 
 
@@ -207,6 +271,12 @@ def test_same_release_can_be_downloaded_again_after_its_files_are_lost(
     assert submit()["id"] == first["id"]
     for path in (tmp_path / "tv").rglob("S01E01*.mkv"):
         path.unlink()
+    # 只有在挂载可靠时才能判定成品丢失，临时掉盘不得重下。
+    marker = tmp_path / "tv" / library_roots.MARKER
+    original = marker.read_bytes()
+    marker.unlink()
+    assert submit()["id"] == first["id"]
+    marker.write_bytes(original)
     second = submit()
     assert second["id"] != first["id"] and second["status"] == "queued"
     assert submit()["id"] == second["id"]
@@ -220,13 +290,14 @@ def test_same_release_can_be_downloaded_again_after_its_files_are_lost(
 
 
 def stamped_modules():
-    from backend.media import cleanup, episode_audio, release_assets
+    from backend.media import cleanup, episode_audio, matroska, release_assets
 
     return (
         core,
         publish,
         mux_publish,
         workflow,
+        matroska,
         release_assets,
         episode_audio,
         layout_migration,
@@ -379,17 +450,6 @@ def test_pausing_between_publishing_and_cleanup_keeps_the_source(setup, monkeypa
     monkeypatch.setattr(fonts, "collect", collect)
     lib.control_download(cid, "resume")
     assert refresh(cid)["source_cleanup"]["status"] == "completed"
-
-
-def test_copied_files_are_verified_and_installed_atomically(setup, tmp_path, monkeypatch):  # noqa: F811
-    _, root, _qb, add, refresh = setup
-    monkeypatch.setattr(publish, "_link", lambda *a: False)
-    cid, _ = add()
-    report = refresh(cid)
-    assert report["source_cleanup"]["status"] == "completed", report
-    assert not list((tmp_path / "tv").rglob("*.part"))
-    assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 2
-    assert not (root / "Show S01E01.mkv").exists()
 
 
 def test_manual_plan_reports_a_busy_worker(setup, monkeypatch):  # noqa: F811

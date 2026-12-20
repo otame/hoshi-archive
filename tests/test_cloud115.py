@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend import archive_scope
 from backend.app import create_app
+from backend.clock import ManualClock
 from backend.library import Library
 from backend.transfers import acceleration, cloud_jobs, controls, openlist, service, web
 from backend.transfers.client import QBittorrent
@@ -208,7 +209,18 @@ def step(lib, tid):
 
 
 def poll(lib, c):
-    return service.poll_assets(lib.folder, lib.config(), c)
+    lib.downloads.step()
+    return service.load_assets(lib.folder, lib.config(), c)
+
+
+def refresh(lib, c):
+    lib.downloads.step()
+    while lib.download_events._step() == 0:
+        pass
+    assert lib._claim("test") == c["id"]
+    lib.refresh(c["id"], "test")
+    if lib.cleanup._step() == 0:
+        assert lib._work_once()
 
 
 def test_direct_saved_part_applies_before_local_files_arrive(setup):
@@ -217,6 +229,8 @@ def test_direct_saved_part_applies_before_local_files_arrive(setup):
     c = {**c, "targets": [
         {"season": 1, "episode": n, "key": f"S01E{n}"} for n in range(26, 51)
     ]}
+    with lib.store.tx() as run:
+        run("UPDATE collections SET targets=? WHERE id=?", (json.dumps(c["targets"]), c["id"]))
     tid = service.submit(
         lib.folder, lib.config(), c,
         {**BODY, "downloader": "115", "title": "Show S2 [01-25]"},
@@ -237,18 +251,24 @@ def test_direct_web_episode_stops_on_wrong_manifest_and_can_retry(setup):
     tid = web.import_manual(lib, c, body)["transfer"]["id"]
     assert step(lib, tid)["phase"] == "review"
     cloud_jobs.update(lib.folder, tid, manifest=json.dumps([{"name": "Show S01E02.mkv"}]))
-    assert poll(lib, c)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+    lib.downloads.step()
+    assert service.load_assets(lib.folder, lib.config(), c)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
     assert cloud_jobs.job_for(lib.folder, tid)["phase"] == "failed"
     cloud_jobs.action(lib, c["id"], tid, "retry")
     assert step(lib, tid)["phase"] == "review"
-    assert not poll(lib, c)["issues"]
+    lib.downloads.step()
+    assert cloud_jobs.job_for(lib.folder, tid)["phase"] == "sync"
+    assert not service.load_assets(lib.folder, lib.config(), c)["issues"]
     for _ in FILES:
         step(lib, tid)
     assert step(lib, tid)["phase"] == "ready"
-    assets = poll(lib, c)["assets"]
+    lib.downloads.step()
+    assets = service.load_assets(lib.folder, lib.config(), c)["assets"]
     assert len(assets) == len(FILES)
     assert all(a["link_role"] == "episode" and a["link_target_keys"] == ["S01E01"] for a in assets)
     lib._work_once()
+    assert lib.cleanup._step() == 0
+    assert lib._work_once()
     report = lib.collection(c["id"])["report"]
     assert report["rows"][0]["published"] and report["rows"][0]["transfer_id"] == tid
     assert report["source_cleanup"]["status"] == "completed"
@@ -274,9 +294,7 @@ def test_direct_gallery_and_unconfirmed_video(setup, tmp_path, gallery_video):
     })
     cloud_jobs.update(lib.folder, tid, manifest=json.dumps(manifest))
     assert step(lib, tid)["phase"] == "ready"
-    with lib.store.tx() as run:
-        run("UPDATE collections SET lease='test' WHERE id=?", (c["id"],))
-    lib.refresh(c["id"], "test")
+    refresh(lib, c)
     report = lib.collection(c["id"])["report"]
     if not gallery_video:
         assert len(report["scope_candidates"]) == 1
@@ -289,6 +307,69 @@ def test_direct_gallery_and_unconfirmed_video(setup, tmp_path, gallery_video):
     assert report["source_cleanup"]["status"] == "completed", report
     assert next((tmp_path / "tv").rglob("Other/*.mkv")).read_bytes() == VIDEO
     assert not (tmp_path / "downloads" / ".hoshi115" / tid).exists()
+
+
+def _ready_direct(lib, c):
+    tid = direct(lib, c)
+    assert step(lib, tid)["phase"] == "review"
+    poll(lib, c)
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    return tid, Path(poll(lib, c)["assets"][0]["path"])
+
+
+def test_lost_direct_video_is_rechecked_only_after_background_refresh_and_can_retry(setup):
+    from backend.library.diagnostics import queues
+
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    path.rename(path.with_suffix(".bak"))
+    before = cloud_jobs.job_for(lib.folder, tid)
+    assert lib.preview(c["id"])["issues"][0]["code"] == "CLOUD115"
+    assert cloud_jobs.job_for(lib.folder, tid) == before
+    assert queues(lib)["cloud_worker"]["due"] == 0
+    assert lib._work_once()
+    assert queues(lib)["cloud_worker"]["due"] == 1
+    assert step(lib, tid)["phase"] == "failed"
+    assert queues(lib)["cloud_worker"]["due"] == 0
+    assert poll(lib, c)["transfers"][0]["status"] == "blocked"
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
+    poll(lib, c)
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    assert path.read_bytes() == VIDEO and path.with_suffix(".bak").read_bytes() == VIDEO
+
+
+def test_direct_recheck_waits_for_mount_then_protects_replaced_video(setup, tmp_path):
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    root = tmp_path / "downloads"
+    away = root.rename(tmp_path / "away")
+    root.mkdir()
+    assert lib._work_once()
+    assert step(lib, tid)["phase"] == "ready"
+    root.rmdir()
+    away.rename(root)
+    path.write_bytes(b"replacement")
+    assert step(lib, tid)["phase"] == "failed"
+    assert path.read_bytes() == b"replacement"
+
+
+def test_direct_recheck_never_reopens_an_installed_video(setup):
+    lib, c, _, _ = setup
+    tid, path = _ready_direct(lib, c)
+    assert lib._work_once()
+    dest = Path(lib.collection(c["id"])["report"]["rows"][0]["destination"])
+    path.rename(path.with_suffix(".bak"))
+    lib.wake(c["id"])
+    assert lib._work_once()
+    assert step(lib, tid)["phase"] == "ready"
+    with pytest.raises(TransferError, match="已完成"):
+        cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert dest.read_bytes() == VIDEO
 
 
 def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, monkeypatch):
@@ -323,9 +404,7 @@ def test_direct_resume_verify_publish_and_cleanup_without_qb(setup, tmp_path, mo
     assert batch["transfers"][0]["status"] == "ready"
     directory = Path(batch["assets"][0]["path"]).parent
     (directory / "unrelated").write_text("keep")
-    with lib.store.tx() as run:
-        run("UPDATE collections SET lease='test' WHERE id=?", (c["id"],))
-    lib.refresh(c["id"], "test")
+    refresh(lib, c)
     report = lib.collection(c["id"])["report"]
     assert report["source_cleanup"]["status"] == "completed", report
     assert report["transfers"][0]["status"] == "retired"
@@ -376,7 +455,7 @@ def test_worker_reclaims_only_completed_boost_staging(setup):
     assert not staged.exists() and not part.exists()
     assert changed.read_bytes() == b"edited"
     assert unknown.read_bytes() == b"keep" and backup.read_bytes() == b"backup"
-    assert not service.poll_assets(lib.folder, lib.config(), c)["assets"]
+    assert not poll(lib, c)["assets"]
 
 
 def test_rejected_private_unconfirmed_and_pure_v2(setup):
@@ -697,10 +776,10 @@ def test_single_file_boost_with_sibling_and_rollback(setup, monkeypatch, valid):
     assert sibling.read_bytes() == b"untouched"
 
 
-@pytest.mark.parametrize("source", ["manual", "mikan", "dmhy", "nyaa"])
-def test_public_episode_boost_and_web_direct(setup, source):
+def test_public_episode_boost_and_web_direct(setup):
     lib, *_ = setup
-    args = (lib.folder, lib.config(), source)
+    # 公开索引共用同一校验。手动添加的额外确认由 WEB 导入用例覆盖。
+    args = (lib.folder, lib.config(), "nyaa")
     assert (
         cloud_jobs.check(*args, "public", [HASH, "b" * 64], "episode", True, kind="boost")[0]
         == HASH
@@ -728,6 +807,7 @@ def test_web_episode_boost_waits_for_public_qb_metadata(setup, monkeypatch):
         "progress": 0, "save_path": str(base), "content_path": str(base / "Show"),
     }
     torrents = []
+    starts = []
 
     class QB:
         def add(self, payload, tag):
@@ -739,7 +819,7 @@ def test_web_episode_boost_waits_for_public_qb_metadata(setup, monkeypatch):
 
         def control(self, command, h):
             assert (command, h) == ("start", HASH)
-            remote["state"] = "queuedDL"
+            starts.append(h)
 
         def files(self, h):
             return [{"name": "Show/Show S01E01.mkv", "size": len(VIDEO), "progress": 0}]
@@ -752,7 +832,15 @@ def test_web_episode_boost_waits_for_public_qb_metadata(setup, monkeypatch):
     assert "等待 qB" in cloud_jobs.job_for(lib.folder, tid)["message"]
     job = step(lib, tid)
     assert job["phase"] == "queued" and not job["attempts"] and not calls
-    remote.update(state="stoppedDL", private=True)
+    # 暂扣等待清单和已发出启动请求等待 qB 确认时，都不应消耗加速重试次数。
+    remote.update(state="stoppedDL", private=False)
+    lib.downloads.sync._step()
+    job = step(lib, tid)
+    assert job["phase"] == "queued" and not job["attempts"] and not calls and not starts
+    poll(lib, c)
+    job = step(lib, tid)
+    assert job["phase"] == "queued" and not job["attempts"] and not calls and starts == [HASH]
+    remote.update(state="queuedDL", private=True)
     poll(lib, c)
     assert step(lib, tid)["phase"] == "failed" and not calls
     remote.update(private=False)
@@ -878,7 +966,14 @@ def test_qb_adds_without_incomplete_folder_and_can_release_it(monkeypatch):
         start_stopped=False, raw=b"", magnet=MAGNET, stop_at_metadata=False, category=""
     )
     qb.add(payload, "animebd-x")
-    assert b'name="useDownloadPath"\r\n\r\nfalse' in sent.pop()[1]
+    body = sent.pop()[1]
+    assert b'name="useDownloadPath"\r\n\r\nfalse' in body
+    assert b'name="stopped"\r\n\r\nfalse' in body
+    payload.stop_at_metadata = True
+    qb.add(payload, "animebd-x")
+    body = sent.pop()[1]
+    assert b'name="stopped"\r\n\r\nfalse' in body
+    assert b'name="stopCondition"\r\n\r\nMetadataReceived' in body
     qb.release_download_path(HASH, automatic=True)
     qb.release_download_path(HASH, automatic=False)
     assert sent == [
@@ -913,14 +1008,15 @@ def test_delete_collection_waits_for_openlist_submission_and_cancellation(setup)
 
     task["name"] = name
     with pytest.raises(HTTPException, match="正在取消") as cancelling:
-        lib.refresh(c["id"], "retry")
+        lib.control_download(c["id"], "delete")
     assert cancelling.value.status_code == 409 and task["state"] == 3
     assert cloud_jobs.job_for(lib.folder, tid)["remote_id"] == job["remote_id"]
     # 取消中的任务已从 /undone 消失，按编号复核，不能重复取消或提前解绑。
     with pytest.raises(HTTPException, match="正在取消"):
-        lib.refresh(c["id"], "retry")
+        lib.control_download(c["id"], "delete")
     task["state"] = 4
-    lib.refresh(c["id"], "retry")
+    lib.clock = ManualClock(lib.now() + 20)
+    assert lib.retry_control()
     assert not cloud_jobs.job_for(lib.folder, tid)
     assert [kw["params"] for url, kw in calls if url.endswith("/cancel")] == [
         {"tid": job["remote_id"]}

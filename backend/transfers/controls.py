@@ -1,11 +1,12 @@
 """User-requested controls for linked downloads and qBittorrent byte counters."""
 
 from collections import Counter
-from time import sleep, time
+from time import sleep
 
 from ..settings_ui import settings_path
 from .client import QBittorrent, lookup, torrent_identity
-from .store import boostable, db, load
+from .commands import command, protect_links
+from .store import boostable, db, load, review_status
 from .torrents import TransferError
 
 
@@ -24,8 +25,9 @@ def summaries(root, mode, cid=None):
         query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source, t.tier,
                    t.hashes, s.completed, s.total, j.kind AS cloud_kind, j.phase AS cloud_phase,
                    j.message AS cloud_message, j.cloud_progress, j.done AS cloud_done,
-                   j.total AS cloud_total
+                   j.total AS cloud_total, r.issue AS review_issue
                    FROM links l JOIN transfers t ON t.id=l.transfer_id
+                   LEFT JOIN transfer_reviews r ON r.collection=l.collection AND r.transfer_id=t.id
                    LEFT JOIN transfer_stats s ON s.transfer_id=t.id
                    LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
                    WHERE l.role IN ('pack', 'episode')"""
@@ -34,6 +36,8 @@ def summaries(root, mode, cid=None):
         ).fetchall()
     groups = {}
     for row in rows:
+        if row["review_issue"] and row["status"] not in ("retired", "retiring"):
+            row = {**row, "status": review_status(load(row["review_issue"]))}
         groups.setdefault(row["collection"], []).append(row)
     found = {}
     for key, items in groups.items():
@@ -115,29 +119,76 @@ def owned_remote(row, torrents):
     )
 
 
-def _awaiting_qb(row):
+def _awaiting_qb(row, now):
     from .service import SUBMIT_GRACE
 
     # qB 接收后可能还没列出任务，这时删掉关联会让随后的下载无人管理。
-    return row["status"] == "submitting" and row["submitted"] > time() - SUBMIT_GRACE
+    return row["status"] == "submitting" and row["submitted"] > now - SUBMIT_GRACE
 
 
-def resume_managed(root, mode, row, qb, remote):
+def request_start(library, row, qb, remote_hash):
+    """qB 列表可能滞后，响应也可能丢失。暂停需要知道是否已有启动请求在途。"""
+    now = library.now()
+    with db(library.folder, library.default["mode"]) as con:
+        con.execute(
+            """INSERT INTO transfer_observations(transfer_id,requested) VALUES(?,?)
+               ON CONFLICT(transfer_id) DO UPDATE SET requested=excluded.requested""",
+            (row["id"], now),
+        )
+    qb.control("start", remote_hash)
+    return now
+
+
+def resume_managed(library, row, qb, remote):
+    root, mode = library.folder, library.default["mode"]
     with db(root, mode) as con:
         stopped = con.execute(
-            "SELECT 1 FROM controlled_stops WHERE transfer_id=?", (row["id"],)
+            """SELECT h.transfer_id AS held
+               FROM controlled_stops s
+               LEFT JOIN season_metadata_holds h ON h.transfer_id=s.transfer_id
+               WHERE s.transfer_id=?""",
+            (row["id"],),
         ).fetchone()
     if stopped and owned_remote(row, [remote]):
+        if stopped["held"]:
+            # 旧版可能已向 qB 发送 stop，原 MetadataReceived 条件随之失效。
+            # 禁止直接 start 或自动重投。已有清单交给核对线程。
+            if (row["magnet"] and _paused(remote) and not float(remote.get("progress", 0))
+                    and not qb.files(remote["hash"])):
+                return "个磁力在元数据到达前已停止，请核对后移除并重新提交"
+            return
         if float(remote.get("progress", 0)) < 1:
-            qb.control("start", remote["hash"])
+            request_start(library, row, qb, remote["hash"])
         with db(root, mode) as con:
             con.execute(
                 "DELETE FROM controlled_stops WHERE transfer_id=?", (row["id"],)
             )
 
 
-def apply(library, cid, state):
-    """Caller holds the library guard across polling, linking and remote commands."""
+def _paused(remote):
+    return str(remote.get("state", "")).startswith(("stopped", "paused"))
+
+
+def _check_intent(library, cid, state, version):
+    if not library.store.one(
+        "SELECT 1 FROM collections WHERE id=? AND state=? AND control_version=?",
+        (cid, state, version),
+    ):
+        raise TransferError("SUPERSEDED", "片单已有新的控制操作", 409)
+
+
+def _active_owner(library, others):
+    if not others:
+        return False
+    states = {
+        r["id"]: ("paused" if r["cancelled"] else r["state"])
+        for r in library.store.all("SELECT id,state,cancelled FROM collections")
+    }
+    return any(states.get(owner, "active") in {"active", "resuming"} for owner in others)
+
+
+def apply(library, cid, state, version):
+    """调用者持有本批任务的指令锁，等待下载器期间可以登记新意图。"""
     from . import cloud_jobs
     from .service import client_key, list_transfers
 
@@ -147,11 +198,8 @@ def apply(library, cid, state):
     notes = Counter()
     # 尚待下载器确认的任务保留关联，先把本片单其余下载处理完。
     pending = None
-    states = {
-        r["id"]: ("paused" if r["cancelled"] else r["state"])
-        for r in library.store.all("SELECT id,state,cancelled FROM collections")
-    }
     for row in list_transfers(root, config, cid):
+        _check_intent(library, cid, state, version)
         ident = row["id"]
         with db(root, mode) as con:
             others = [
@@ -161,9 +209,7 @@ def apply(library, cid, state):
                     (ident, cid),
                 )
             ]
-        active_other = any(
-            states.get(other, "active") in {"active", "resuming"} for other in others
-        )
+        active_other = _active_owner(library, others)
         remove_remote = state == "deleting" and not others
         needs_remote = (
             (state == "resuming" or not active_other)
@@ -193,8 +239,13 @@ def apply(library, cid, state):
             if qb is None:
                 qb = QBittorrent(config)
                 torrents = qb.torrents()
+            _check_intent(library, cid, state, version)
+            if row["client"] != client_key(library.config()):
+                raise TransferError("CLIENT_CHANGED", "下载器连接已变更，请重新核对", 409)
             remote = owned_remote(row, torrents)
-            if remote and remove_remote:
+            if state != "resuming" and _active_owner(library, others):
+                notes["个共享种子由其他片单继续使用"] += 1
+            elif remote and remove_remote:
                 qb.control("delete", remote["hash"])
                 for delay in (0, 0.1, 0.2, 0.4, 0.6):
                     if delay:
@@ -209,23 +260,35 @@ def apply(library, cid, state):
                     continue
                 notes["个 qB 任务已移除"] += 1
             elif remote and state == "resuming":
-                resume_managed(root, mode, row, qb, remote)
-            elif remote and not str(remote.get("state", "")).startswith(
-                ("stopped", "paused")
-            ):
+                if note := resume_managed(library, row, qb, remote):
+                    notes[note] += 1
+            elif remote and (row["requested"] is not None or not _paused(remote)):
                 # Record intent before the request so a lost response can be retried.
                 with db(root, mode) as con:
+                    # qB 收到 stop 会清除 MetadataReceived。保留它，只暂停片单放行，
+                    # 让 qB 在元数据到达时自行停止，恢复后仍须核对清单。
+                    if (state == "pausing" and row["requested"] is None and row["magnet"]
+                            and remote.get("state") in ("metaDL", "forcedMetaDL")
+                            and con.execute("SELECT 1 FROM season_metadata_holds WHERE transfer_id=?",
+                                            (ident,)).fetchone()):
+                        notes["个磁力继续获取元数据，拿到清单后自动暂停，恢复片单前不会放行"] += 1
+                        continue
                     con.execute(
                         "INSERT OR IGNORE INTO controlled_stops VALUES(?)", (ident,)
                     )
                 qb.control("stop", remote["hash"])
+                with db(root, mode) as con:
+                    con.execute(
+                        "UPDATE transfer_observations SET requested=NULL WHERE transfer_id=?",
+                        (ident,),
+                    )
                 notes["个种子已在下载器暂停"] += 1
             elif remote and state == "pausing":
                 notes["个种子原已在下载器暂停"] += 1
             elif not remote:
-                if remove_remote and _awaiting_qb(row):
+                if state != "resuming" and _awaiting_qb(row, library.now()):
                     pending = TransferError(
-                        "SUBMIT_PENDING", "等待 qB 列出刚提交的任务，片库会自动重试删除", 409
+                        "SUBMIT_PENDING", "等待 qB 列出刚提交的任务，片库会自动重试", 409
                     )
                     continue
                 if lookup(torrents, load(row["hashes"]), row["tag"]):
@@ -233,6 +296,7 @@ def apply(library, cid, state):
                 else:
                     notes["个任务在下载器中已不存在"] += 1
         if remove_remote and mode == "live" and row.get("cloud_phase"):
+            _check_intent(library, cid, state, version)
             try:
                 note = cloud_jobs.cancel_download(root, ident)
             except TransferError as exc:
@@ -269,7 +333,7 @@ def _forget(con, cid, ident, *, shared):
     con.execute("DELETE FROM transfers WHERE id=?", (ident,))
 
 
-def _removal(row, config, published, shared, snapshot):
+def _removal(row, config, published, shared, snapshot, now):
     """单条和批量共用保护条件。仅返回确属本片单的 qB 哈希。"""
     from .cloud_jobs import DIRECT, LOCKED
     from .service import client_key
@@ -299,7 +363,7 @@ def _removal(row, config, published, shared, snapshot):
             # 种子是星轨添加的（带着这个下载的标签），它下载的文件只属于这个任务。入库是
             # 硬链接或复制，不会挪走下载里的文件，所以连文件一起删不会碰到片库。
             return remote["hash"], "已删除 qB 里的任务和下载的文件"
-        elif _awaiting_qb(row):
+        elif _awaiting_qb(row, now):
             raise TransferError("SUBMIT_PENDING", "下载刚交给 qB，稍等一会儿再移除", 409)
         elif lookup(torrents, load(row["hashes"]), row["tag"]):
             note = "qB 里的同一个种子不是星轨添加的，没有删除"
@@ -315,7 +379,40 @@ def task_ids(tids):
 
 
 def _remove(library, cid, tids, *, single=False):
-    """调用方持有片库锁。先核实归属和保护条件，再删除，确认后才摘掉记录。"""
+    """先核实归属和保护条件，再删除，确认后才摘掉记录。"""
+    from .commands import publication_slot
+
+    with command(library, *tids), protect_links(library, *tids):
+        with publication_slot(library, cid) as available:
+            if not available:
+                raise TransferError("PUBLICATION_BUSY", "正在整理这张片单，请稍后再移除下载", 409)
+            return _remove_locked(library, cid, tids, single)
+
+
+def _finish_removals(con, tids):
+    """已摘关联的任务没有后续动作。结果未知的任务需重新观测和核对后才可入库。"""
+    for tid in tids:
+        con.execute("DELETE FROM pending_removals WHERE transfer_id=?", (tid,))
+        con.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
+        con.execute("""UPDATE transfer_observations
+                       SET action=NULL,review_due=0,sync_error='REMOVAL_PENDING'
+                       WHERE transfer_id=?""", (tid,))
+        con.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,media)
+                       SELECT collection,transfer_id,'input',1 FROM links WHERE transfer_id=?""",
+                    (tid,))
+
+
+def recover_removals(folder):
+    """启动时先撤销可能已经被 qB 删除的快照，绝不自动重发删除。"""
+    from ..db import transfer_path
+
+    if not transfer_path(folder, "live").is_file():
+        return
+    with db(folder, "live") as con:
+        _finish_removals(con, [r[0] for r in con.execute("SELECT transfer_id FROM pending_removals")])
+
+
+def _remove_locked(library, cid, tids, single):
     from ..media.ledger import active_versions
     from .service import list_transfers
 
@@ -353,13 +450,36 @@ def _remove(library, cid, tids, *, single=False):
 
     for tid in tids:
         try:
-            h, notes[tid] = _removal(rows.get(tid), config, published, tid in shared, snapshot)
+            h, notes[tid] = _removal(
+                rows.get(tid), config, published, tid in shared, snapshot, library.now()
+            )
             if h:
                 remote[tid] = h
         except TransferError as exc:
             skip(tid, exc)
 
     if remote:
+        # 列表请求可能很慢。期间整单删除、已经发布或刚进入清理的下载不能连文件一起删。
+        current = {r["id"]: r for r in list_transfers(root, config, cid)}
+        published = {v.get("transfer_id") for v in active_versions(root, cid).values()}
+        fresh = library.config()
+        deleting = library.store.one(
+            "SELECT 1 FROM collections WHERE id=? AND state IN ('deleting','deleted')", (cid,)
+        )
+        for tid in list(remote):
+            try:
+                if deleting:
+                    raise TransferError("CONTROL_PENDING", "片单正在删除，保留下载文件", 409)
+                h, _ = _removal(current.get(tid), fresh, published, False, snapshot, library.now())
+                if h != remote[tid]:
+                    raise TransferError("CLIENT_CHANGED", "下载任务已变更，请重新核对", 409)
+            except TransferError as exc:
+                skip(tid, exc)
+                del remote[tid]
+    if remote:
+        with db(root, mode) as con:
+            con.executemany("INSERT OR IGNORE INTO pending_removals VALUES(?)",
+                            [(tid,) for tid in remote])
         try:
             if single:
                 tid, h = next(iter(remote.items()))
@@ -376,12 +496,17 @@ def _remove(library, cid, tids, *, single=False):
                 for tid, h in remote.items():
                     if h in pending:
                         skip(tid, TransferError("DELETE_PENDING", "qB 正在删除这个任务，请稍后再试", 409))
-        except TransferError as exc:
+        except Exception as exc:
+            if single or not isinstance(exc, TransferError):
+                with db(root, mode) as con:
+                    _finish_removals(con, remote)
+                raise
             for tid in remote:
                 skip(tid, exc)
     with db(root, mode) as con:
         for tid in notes:
             _forget(con, cid, tid, shared=tid in shared)
+        _finish_removals(con, remote)
     if single:
         return rows[tids[0]]["title"] or "", notes[tids[0]]
     summary = [f"已移除 {len(notes)} 个下载，跳过 {len(skipped)} 个"]

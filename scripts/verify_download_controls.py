@@ -10,7 +10,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
-from backend.transfers import poll_assets, service
+from backend.db import release_connections
+from backend.transfers import service
 from backend.transfers.torrents import torrent_payload
 from scripts.verify_l3 import COLLECTION, ROOT, bencode, instance, ports, wait_for
 
@@ -57,7 +58,7 @@ def verify(exe, directory):
             return next((t for t in qb.torrents() if t["hash"] == digest), {})
 
         def observed():
-            poll_assets(lib.folder, lib.config(), c)
+            lib.downloads.step()
             res = client.get(prefix)
             res.raise_for_status()
             progress = res.json()["download_progress"]
@@ -106,4 +107,7 @@ if __name__ == "__main__":
     base = ROOT / ".work/qb-live"
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="controls-", dir=base) as tmp:
-        print(json.dumps(verify(exe, Path(tmp)), ensure_ascii=True))
+        try:
+            print(json.dumps(verify(exe, Path(tmp)), ensure_ascii=True))
+        finally:
+            release_connections()

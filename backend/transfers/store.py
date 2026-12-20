@@ -106,6 +106,91 @@ def _migrate_transfer_v10(conn):
     add_column_if_missing(conn, "cloud_jobs", "remote_id", "TEXT NOT NULL DEFAULT ''")
 
 
+def _migrate_transfer_v11(conn):
+    """一份下载器观测，按关联保存核对结论。通知与产生它的写入共用事务。"""
+    conn.execute("CREATE INDEX IF NOT EXISTS links_by_task ON links(transfer_id)")
+    conn.execute("""CREATE TABLE transfer_observations(
+        transfer_id TEXT PRIMARY KEY, observed REAL, info TEXT NOT NULL DEFAULT '{}',
+        sync_error TEXT, manifest TEXT NOT NULL DEFAULT '[]', version TEXT,
+        review_due REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+        requested REAL, action TEXT)""")
+    conn.execute("""CREATE TABLE transfer_reviews(
+        collection TEXT, transfer_id TEXT, fingerprint TEXT NOT NULL, issue TEXT,
+        specials INTEGER NOT NULL, PRIMARY KEY(collection,transfer_id))""")
+    conn.execute("""CREATE TABLE transfer_events(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT NOT NULL, transfer_id TEXT NOT NULL,
+        kind TEXT NOT NULL, status TEXT, message TEXT, media INTEGER NOT NULL DEFAULT 0,
+        created REAL NOT NULL DEFAULT ((julianday('now')-2440587.5)*86400))""")
+    conn.execute("""CREATE TRIGGER transfer_status AFTER UPDATE OF status ON transfers
+        WHEN NEW.status IS NOT OLD.status BEGIN
+            INSERT INTO transfer_events(collection,transfer_id,kind,status,message,media)
+            SELECT collection,NEW.id,'status',NEW.status,NEW.message,
+                   OLD.status='ready' OR NEW.status IN ('retired','retiring')
+            FROM links WHERE transfer_id=NEW.id;
+        END""")
+    # 删除最后一条关联也必须唤醒原片单。更换关联或确认整季立即使旧核对失效。
+    for name, change, ref, condition in (
+        ("linked", "INSERT ON links", "NEW", ""),
+        ("unlinked", "DELETE ON links", "OLD", ""),
+        ("selection", "UPDATE ON links", "NEW", ""),
+        ("pack_added", "INSERT ON season_pack_links", "NEW", ""),
+        ("pack_changed", "UPDATE ON season_pack_links", "NEW",
+         "WHEN NEW.confirmed<>OLD.confirmed OR NEW.selection<>OLD.selection"),
+    ):
+        conn.execute(f"""CREATE TRIGGER {name} AFTER {change} {condition} BEGIN
+            DELETE FROM transfer_reviews WHERE transfer_id={ref}.transfer_id
+                AND collection={ref}.collection;
+            UPDATE transfer_observations SET review_due=0,action=NULL
+                WHERE transfer_id={ref}.transfer_id;
+            INSERT INTO transfer_events(collection,transfer_id,kind,media)
+                VALUES({ref}.collection,{ref}.transfer_id,'input',1);
+        END""")
+    for name, change in (
+        ("forgotten", "DELETE ON transfers"),
+        ("reassigned", "UPDATE OF client ON transfers WHEN OLD.client<>NEW.client"),
+    ):
+        conn.execute(f"""CREATE TRIGGER {name} AFTER {change} BEGIN
+            DELETE FROM transfer_observations WHERE transfer_id=OLD.id;
+            DELETE FROM transfer_reviews WHERE transfer_id=OLD.id;
+        END""")
+
+
+def _migrate_transfer_v12(conn):
+    """恢复旧队列漏发的入库请求，保留原有关联、暂扣和主动暂停。"""
+    conn.execute("CREATE TABLE pending_removals(transfer_id TEXT PRIMARY KEY)")
+    add_column_if_missing(conn, "cloud_jobs", "verify_local", "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfer_observations", "stop_due", "REAL NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "transfer_observations", "stop_attempts", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute("DROP TRIGGER transfer_status")
+    conn.execute("""CREATE TRIGGER transfer_status AFTER UPDATE OF status ON transfers
+        WHEN NEW.status IS NOT OLD.status BEGIN
+            INSERT INTO transfer_events(collection,transfer_id,kind,status,message,media)
+            SELECT collection,NEW.id,'status',NEW.status,NEW.message,
+                   OLD.status IN ('ready','blocked','conflict','rejected','uncertain')
+                   OR NEW.status IN ('retired','retiring','blocked','conflict','rejected','uncertain')
+            FROM links WHERE transfer_id=NEW.id;
+        END""")
+    # v11 进入校验时未撤销 ready 的核对结果，重新就绪时可能没有第二次通知。
+    conn.execute("""DELETE FROM transfer_reviews WHERE transfer_id IN
+                    (SELECT id FROM transfers WHERE status='checking')""")
+    conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,media)
+        SELECT l.collection,t.id,'input',1 FROM transfers t JOIN links l ON l.transfer_id=t.id
+        WHERE t.status IN ('ready','checking','blocked','conflict','rejected','uncertain')""")
+
+
+def pending_events(root, mode, limit=256):
+    with db(root, mode) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM transfer_events ORDER BY seq LIMIT ?", (limit,)
+        )]
+
+
+def ack_events(root, mode, seq):
+    """单一接收者按序提交后确认，不能吞掉投递期间追加的事件。"""
+    with db(root, mode) as conn:
+        conn.execute("DELETE FROM transfer_events WHERE seq<=?", (seq,))
+
+
 def db(data_dir, mode="demo"):
     """下载库上的一次事务（见 backend.db.transaction）。"""
     folder = Path(data_dir)
@@ -120,6 +205,8 @@ def db(data_dir, mode="demo"):
             8: _migrate_transfer_v8,
             9: _migrate_transfer_v9,
             10: _migrate_transfer_v10,
+            11: _migrate_transfer_v11,
+            12: _migrate_transfer_v12,
         },
         base_version=4,
         timeout=20,
@@ -168,6 +255,13 @@ def boostable(row):
     return accelerable(row) and row["cloud_phase"] in (None, "failed", "cancelled")
 
 
+def review_status(issue):
+    return {
+        "CHECK_SEASON_PACK": "pack_review",
+        "NOT_SEASON_PACK": "pack_incomplete",
+    }.get(issue["code"], "blocked")
+
+
 def public_transfer(row):
     data = {
         key: row[key]
@@ -183,4 +277,14 @@ def public_transfer(row):
             data["cloud"] = {
                 k: row["cloud_" + k] for k in ("kind", "phase", "message", "progress", "done", "total")
             }
+    if "review_issue" in row.keys() and data["status"] not in ("retired", "retiring"):
+        if row["review_issue"]:
+            issue = load(row["review_issue"])
+            data["status"] = review_status(issue)
+            data["boostable"] = False
+            data["message"] = issue["message"]
+        elif row["requested"] and data["status"] == "paused_remote":
+            data["message"] = "清单已核对，已请求 qB 继续下载"
+        if row["sync_error"]:
+            data["message"] += "（下载器同步延迟）"
     return data

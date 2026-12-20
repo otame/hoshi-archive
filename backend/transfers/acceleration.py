@@ -44,8 +44,11 @@ def _eligible(root, cfg, row, stopped, batch=None):
             fail("多个片单共用的任务暂不支持加速")
     if row["client"] != client_key(cfg) or row["scope"] != "public":
         fail("请核对下载器和种子来源")
-    # 轮询可能刚写回 downloading，尚未释放磁力任务的清单暂扣。
-    checking_episode = held and row["link_role"] == "episode" and row["status"] == "downloading"
+    # 同步与清单核对独立运行，暂扣中的单集可能已经显示为暂停。
+    checking_episode = (
+        held and row["link_role"] == "episode" and not row.get("review_issue")
+        and row["status"] in ("downloading", "paused_remote")
+    )
     if not stopped and (awaiting_episode_metadata(row) or checking_episode):
         raise TransferError("CLOUD_WAIT", "等待 qB 确认公开种子和单集文件清单", 503)
     if held:
@@ -61,10 +64,11 @@ def _eligible(root, cfg, row, stopped, batch=None):
     if task["state"] == "moving":
         raise TransferError("CLOUD_WAIT", MOVING, 503)
     paused = ("stoppedDL", "pausedDL")
-    # 清单通过后 qB 可能尚未处理恢复命令。只等待已经登记的单集加速，
-    # 若下轮轮询确认仍为暂停状态，按正常的暂停规则停止加速。
+    # 清单通过后 qB 可能尚未处理恢复命令。只等待已登记加速的单集，
+    # 没有启动凭据的远端暂停仍按人工暂停处理。
     if (
-        not stopped and task["state"] in paused and row["status"] == "downloading"
+        not stopped and task["state"] in paused
+        and (row["status"] == "downloading" or row.get("requested") is not None)
         and row["link_role"] == "episode" and row["cloud_phase"] == "queued"
     ):
         raise TransferError("CLOUD_WAIT", "等待 qB 恢复单集下载", 503)
@@ -203,10 +207,9 @@ def match(files, selected):
     fail("115 与 qB 的相对路径或文件大小不一致，原任务继续下载")
 
 
-def install(root, cfg, row, job, files):
-    qb, _ = inspect(root, cfg, row)
+def install(root, cfg, row, job, files, qb):
+    """调用者已核实远端身份，并将本次交接登记为 installing。"""
     tid, h = row["id"], row["remote_hash"]
-    update(root, tid, phase="installing", message="正在暂停 qB 并核对文件")
     qb.control("stop", h)
     for _ in range(20):
         if _remote(qb, row)[0]["state"].startswith(("stopped", "paused")):

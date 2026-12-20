@@ -92,18 +92,6 @@ def cycle(lib, c, assets):
         del lib.collection
 
 
-@pytest.mark.parametrize("reel", ["本編 舞台挨拶", "PV映像2"])
-def test_japanese_reel_labels_are_bonus_material(reel):
-    assert classify(f"{ROOT}{FIRST} {reel} (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv") == "extra"
-
-
-@pytest.mark.parametrize(
-    "name", ["作品名 - 05 殺人予告", "作品名 - 05 予告された未来"]
-)
-def test_episode_titles_that_only_contain_such_words_stay_episodes(name):
-    assert classify(name + ".mkv") == "video"
-
-
 def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
     for work, own, other in ((PART1, FIRST, SECOND), (PART2, SECOND, FIRST)):
         assert film_matches(work, own + ".mkv")
@@ -139,8 +127,14 @@ def test_a_reel_follows_a_film_only_by_a_whole_word():
     c = {"work": {"kind": "movie", "title": "Zeta Story"}, "targets": TARGETS}
     films = [asset("Zeta Story.mkv", 4000), asset("Alpha.mkv", 4000)]
     shared, theirs = asset("Audio Commentary.mkv", 10), asset("Alpha PV.mkv", 10)
-    kept = sort_files(c, [*films, shared, theirs], {}).assets
+    # 两个大文件都超过按大小识别花絮的上限，必须按日文标签认出并留给 Alpha。
+    greeting = asset("Alpha 本編 舞台挨拶 (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv", 2000)
+    trailer = asset("Alpha PV映像2 (BD HEVC 1920x1080 FLAC)[5D8C79D5].mkv", 2000)
+    assert classify(greeting["relative"]) == "extra"
+    assert classify(trailer["relative"]) == "extra"
+    kept = sort_files(c, [*films, shared, theirs, greeting, trailer], {}).assets
     assert shared in kept and theirs not in kept
+    assert greeting not in kept and trailer not in kept
 
 
 @pytest.mark.integration
@@ -210,7 +204,7 @@ def _manual_movie(lib, monkeypatch):
     cid = order(lib, PART2)["id"]
     lib.set_web_subtitles(cid, "hardsub_zh_hans")
     video = _file(lib, "Unlabelled.mkv", b"movie", "tr", "web", "Unlabelled")
-    monkeypatch.setattr("backend.transfers.poll_assets", lambda *a: {"assets": [video]})
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": [video]})
     assert lib._work_once()
     report = lib.collection(cid)["report"]
     assert [issue["code"] for issue in report["issues"]] == ["MAPPING_REQUIRED"]

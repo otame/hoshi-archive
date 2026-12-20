@@ -16,6 +16,7 @@ from backend.media.subtitles import database as operations_db
 from backend.sqlite_schema import migrate_schema
 from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
+from backend.transfers import store as transfer_store
 from backend.transfers.store import db as transfer_db
 
 pytestmark = pytest.mark.integration
@@ -121,6 +122,38 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
         assert ledger.active_version(db, "c1", "S01E01")["id"] == "ver:bd01"
 
 
+def test_transfer_upgrade_recovers_missed_media_changes_without_releasing_holds(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "transfer.sqlite3")) as conn, conn:
+        migrate_schema(conn, transfer_store._TRANSFER_BASE_SCHEMA, {
+            5: transfer_store._migrate_transfer_v5,
+            6: transfer_store._migrate_transfer_v6,
+            7: transfer_store._migrate_transfer_v7,
+            8: transfer_store._migrate_transfer_v8,
+            9: transfer_store._migrate_transfer_v9,
+            10: transfer_store._migrate_transfer_v10,
+            11: transfer_store._migrate_transfer_v11,
+        }, base_version=4)
+        conn.executescript("""
+            INSERT INTO transfers(id,status) VALUES
+                ('a','checking'),('b','blocked'),('c','ready'),('d','retired'),('e','paused_remote');
+            INSERT INTO links(collection,transfer_id) SELECT 'show',id FROM transfers;
+            INSERT INTO links(collection,transfer_id) VALUES('other','c');
+            INSERT INTO transfer_reviews VALUES('show','a','old',NULL,0);
+            INSERT INTO controlled_stops VALUES('e');
+            INSERT INTO season_metadata_holds VALUES('e');
+            DELETE FROM transfer_events;
+        """)
+    with transfer_db(tmp_path, "live") as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert not conn.execute("SELECT 1 FROM transfer_reviews WHERE transfer_id='a'").fetchone()
+        assert conn.execute("SELECT 1 FROM controlled_stops WHERE transfer_id='e'").fetchone()
+        assert conn.execute("SELECT 1 FROM season_metadata_holds WHERE transfer_id='e'").fetchone()
+    events = transfer_store.pending_events(tmp_path, "live")
+    assert sorted((e["collection"], e["transfer_id"]) for e in events if e["media"]) == [
+        ("other", "c"), ("show", "a"), ("show", "b"), ("show", "c"),
+    ]
+
+
 def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
     with closing(sqlite3.connect(tmp_path / "transfer.sqlite3")) as conn, conn:
         conn.executescript(
@@ -143,7 +176,7 @@ def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
         assert row["submitted"] == 0
@@ -330,8 +363,28 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0010"
+        assert ver == "0011"
     engine2.dispose()
+
+
+def test_upgrade_keeps_pending_control_retries_separate_from_media(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'library.sqlite3'}")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations"))
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0010")
+        conn.exec_driver_sql(
+            """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                      created,updated,state,next_run)
+               VALUES(?,?,'{}','aired','[]','{}','/tv','2026','2026',?,?)""",
+            [("a", "1", "active", 15), ("b", "2", "deleting", 20)],
+        )
+        command.upgrade(cfg, "head")
+        assert conn.exec_driver_sql(
+            "SELECT id,control_due,media_revision,download_seq FROM collections ORDER BY id"
+        ).all() == [("a", 0, 0, 0), ("b", 20, 0, 0)]
+    engine.dispose()
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
@@ -372,7 +425,7 @@ def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
             """
         )
     with transfer_db(mig_root, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
         trow = conn.execute("SELECT revision, release_group FROM transfers WHERE id='t_old'").fetchone()
         assert trow["revision"] == 1
         assert trow["release_group"] == ""

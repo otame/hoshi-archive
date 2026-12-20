@@ -35,15 +35,6 @@ def test_a_run_follows_the_provider_order_from_its_first_episode():
     assert sequence_from([{"key": "movie", "season": None, "episode": None}], "movie") is None
 
 
-def test_recorded_runs_can_be_forgotten_again():
-    decisions = record_sequence({}, ["t:a.mkv", "t:b.mkv"], ["S01E07", "S01E08", "S01E09"])
-    assert decisions["mappings"] == {"t:a.mkv": ["S01E07"], "t:b.mkv": ["S01E08"]}
-    decisions["mappings"]["a.mkv"] = ["S01E01"]
-    clear_mappings(decisions, ["t:a.mkv", "a.mkv", "t:missing.mkv"])
-    assert decisions["mappings"] == {"t:b.mkv": ["S01E08"]}
-    assert clear_mappings({}, ["t:a.mkv"]) == {}
-
-
 @pytest.mark.integration
 def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: F811
     """A pack counted from 01 whose name gives no hint that it is the later half."""
@@ -51,7 +42,7 @@ def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: 
     c["work"]["romanized_titles"] = ["Hoshi Kiroku"]
     c["targets"] += [
         {"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"S01E{n:02d}"}
-        for n in range(1, 7)
+        for n in (*range(1, 7), 11)  # 集序长于文件清单，多出的目标不应写入映射。
     ]
     release = "[Orbit] Hoshi Kiroku [BDRip 1080p]"
     root = Path(cfg["download_root"])
@@ -92,6 +83,8 @@ def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: 
     )
     files = [v["asset_id"] for v in automatic["videos"]]
     decisions = record_sequence({}, files, sequence_from(c["targets"], "S01E07"))
+    mappings = {file: [f"S01E{n:02d}"] for n, file in enumerate(files, 7)}
+    assert decisions["mappings"] == mappings
     plan = build_plan(data, cfg, c, assets, decisions)
     wanted = {f"S01E{n:02d}": stem for n, stem in enumerate(stems, 7)}
     assert placed(plan, "video") == {k: v + ".mkv" for k, v in wanted.items()}
@@ -109,19 +102,31 @@ def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: 
         [],
         "manual",
     )
+    # 只恢复第一个文件时，连同它的旧式相对路径一起清除，不影响其他文件。
+    relative = automatic["videos"][0]["relative"]
+    decisions["mappings"][relative] = ["S01E01"]
+    clear_mappings(decisions, [files[0], relative, "torrent:missing.mkv"])
+    assert decisions["mappings"] == {file: mappings[file] for file in files[1:]}
+    assert clear_mappings({}, files) == {}
     restored = build_plan(data, cfg, c, assets, clear_mappings(decisions, files))
     assert [v["keys"] for v in restored["videos"]] == [
         [f"S01E{n:02d}"] for n in range(1, 5)
     ]
 
 
-def wait_for(client, cid, ready, timeout=25):
+def wait_for_mapping(client, cid, asset_ids, mapping, last_keys, timeout=25):
     deadline = time.monotonic() + timeout
     while True:
         item = request(client, "GET", "/collections/" + cid)
-        if ready(item):
+        videos = item["report"].get("videos") or []
+        # 下载清单重新核对期间可能暂时为空。等同一批文件全部返回，再核对末集。
+        if (
+            [v["asset_id"] for v in videos] == asset_ids
+            and videos[-1]["mapping"] == mapping
+            and videos[-1]["keys"] == last_keys
+        ):
             return item
-        assert time.monotonic() < deadline, item["report"].get("videos")
+        assert time.monotonic() < deadline, videos
         time.sleep(0.2)
 
 
@@ -169,6 +174,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         videos = wait_progress(client, cid, (12, 12, 12))["report"]["videos"]
         assert [v["keys"] for v in videos] == [[key] for key in keys[:12]]
         last = videos[-1]
+        assert last["mapping"] and last["mapping"] != "manual"
 
         def resolve(**body):
             return client.post(
@@ -190,21 +196,20 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         library_ = client.app.state.library
         assert not library_.collection(cid)["decisions"].get("mappings")
 
+        cursor = library_.store.one("SELECT MAX(seq) AS seq FROM audit")["seq"]
         assert resolve(files=[last["asset_id"]], start="S01E13").status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == {
             last["asset_id"]: ["S01E13"]
         }
-        moved = wait_for(
-            client,
-            cid,
-            lambda item: (item["report"].get("videos") or [{}])[-1].get("mapping")
-            == "manual",
-        )
+        moved = wait_for_mapping(client, cid, every, "manual", ["S01E13"])
         assert moved["report"]["videos"][-1]["keys"] == ["S01E13"]
         row = next(r for r in moved["report"]["rows"] if r["key"] == "S01E13")
         assert row["relative"] == last["relative"] and row["mapping"] == "manual"
-        # 记到片单记录里，和单个文件的映射用同一个名目。
-        assert "map" in [entry["action"] for entry in moved["history"][:3]]
+        # 进度等异步记录可以先于页面刷新到达。只核对这次操作的新增记录。
+        [saved] = library_.store.all(
+            "SELECT time FROM audit WHERE collection_id=? AND seq>? AND action='map'", (cid, cursor)
+        )
+        assert any(entry["action"] == "map" and entry["time"] == saved["time"] for entry in moved["history"])
 
         # 不给起始集就是恢复自动识别；按相对路径存的旧式对应一并清掉。
         library_.decide(
@@ -212,12 +217,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         )
         assert resolve(files=[last["asset_id"]]).status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == {}
-        restored = wait_for(
-            client,
-            cid,
-            lambda item: (item["report"].get("videos") or [{}])[-1].get("mapping")
-            != "manual",
-        )
+        restored = wait_for_mapping(client, cid, every, last["mapping"], last["keys"])
         videos = restored["report"]["videos"]
         assert [v["keys"] for v in videos] == [[key] for key in keys[:12]]
 
@@ -237,12 +237,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         wanted = {first: ["S01E02"], second: ["S01E01"], last: []}
         assert resolve(mappings=wanted).status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == wanted
-        placed = wait_for(
-            client,
-            cid,
-            lambda item: (item["report"].get("videos") or [{}])[-1].get("mapping")
-            == "manual",
-        )
+        placed = wait_for_mapping(client, cid, every, "manual", [])
         listed = {v["asset_id"]: v for v in placed["report"]["videos"]}
         assert {name: listed[name]["keys"] for name in wanted} == wanted
         assert all(listed[name]["mapping"] == "manual" for name in wanted)

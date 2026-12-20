@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 
 from ..settings_ui import settings_path
 from . import openlist
+from .commands import command as download_command
+from .commands import protect_links
 from .openlist import fail
 from .store import PUBLIC_SOURCES, boostable, db, load, v1_hash
 from .torrents import TransferError
@@ -55,6 +57,10 @@ def create(conn, tid, kind, checked, *, message=None):
            VALUES(?,?,?,?,?,?,?)""",
         (tid, kind, btih, account, folder, root, message or "等待提交至 115"),
     )
+    if kind == "direct":
+        # 同一个任务重试可能很快又进入 review，不能沿用上次失败的结论和定时。
+        conn.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
+        conn.execute("DELETE FROM transfer_observations WHERE transfer_id=?", (tid,))
 
 
 def update(root, tid, **values):
@@ -99,14 +105,18 @@ def cancel_download(root, tid):
     return "个 115 云下载任务已取消"
 
 
-def action(library, cid, tid, command, *, row=None, batch=None):
+def action(library, cid, tid, command, *, batch=None):
+    with download_command(library, tid), protect_links(library, tid):
+        _action(library, cid, tid, command, batch)
+
+
+def _action(library, cid, tid, command, batch):
     from . import acceleration, service
 
     root, cfg = library.folder, library.config()
     if cfg["mode"] != "live" or not library.runnable(cid):
         fail("仅可操作真实模式的活动片单")
-    if row is None:
-        row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
+    row = next((r for r in service.list_transfers(root, cfg, cid) if r["id"] == tid), None)
     if not row or row["status"] in ("retiring", "retired", "ready"):
         fail("下载任务已完成或不存在")
     job = job_for(root, tid)
@@ -146,6 +156,8 @@ def action(library, cid, tid, command, *, row=None, batch=None):
         )
         message = None
         if kind == "boost":
+            if batch is not None and batch.setdefault("client", row["client"]) != row["client"]:
+                fail("下载器连接已变更，请重新核对")
             try:
                 if not acceleration.release(root, cfg, row, batch=batch):
                     acceleration.inspect(root, cfg, row, batch=batch)
@@ -153,6 +165,8 @@ def action(library, cid, tid, command, *, row=None, batch=None):
                 if exc.code != "CLOUD_WAIT":
                     raise
                 message = exc.message
+        if not library.runnable(cid) or cfg != library.config():
+            fail("片单或下载器配置已变更，请重新核对")
         with db(root, "live") as con:
             if job:
                 con.execute("DELETE FROM cloud_jobs WHERE transfer_id=?", (tid,))
@@ -191,7 +205,7 @@ def boost_many(library, ids, tids=None):
                     skipped.append({"collection": cid, "title": row["title"], "reason": "当前任务不可加速"})
                 continue
             try:
-                action(library, cid, row["id"], "boost", row=row, batch=batch)
+                action(library, cid, row["id"], "boost", batch=batch)
                 boosted += 1
             except TransferError as exc:
                 skipped.append({"collection": cid, "title": row["title"], "reason": exc.message})
@@ -224,7 +238,7 @@ def local_path(job, name):
 
 
 def cleanup_finished(root, config, tid):
-    """Caller holds the library guard. Only the cloud worker cleans boost files,
+    """Caller holds the task lock. Only the cloud worker cleans boost files,
     between streams. Direct downloads are unlinked exclusively by retirement.
     """
     from ..media.cleanup import _unlink_recorded
@@ -273,6 +287,18 @@ def cleanup_finished(root, config, tid):
         log.warning("115 暂存清理未完成，已保留剩余文件：%s", tid)
 
 
+def request_local_check(library, tids):
+    """只有后台入库提交复核请求，预览不改变下载状态。重复请求保留掉盘时的退避。"""
+    with db(library.folder, "live") as con:
+        con.executemany(
+            """UPDATE cloud_jobs SET verify_local=1,due=0
+               WHERE transfer_id=? AND kind='direct' AND phase='ready' AND verify_local=0""",
+            [(tid,) for tid in tids],
+        )
+    if library.downloads.cloud_worker:
+        library.downloads.cloud_worker.wake_event.set()
+
+
 def direct_files(job, config):
     if not job or job["root"] != destination(config):
         fail(f"115 下载目录已变更，请在{settings_path('download_root')}恢复原目录", field="download_root")
@@ -280,7 +306,13 @@ def direct_files(job, config):
     files = []
     for index, f in enumerate(load(job["manifest"])):
         path = local_path(job, "files/" + f["name"])
-        if not path.is_file() or stamp(path) != f.get("stamp"):
+        try:
+            actual = stamp(path)
+        except FileNotFoundError:
+            actual = None
+        except OSError:
+            fail("暂时无法读取 115 本地文件，将稍后重试", "WAIT_FILES")
+        if not actual or actual != f.get("stamp") or not path.is_file():
             fail("115 本地文件不足或已变化，请重新核对")
         files.append({"name": f["name"], "size": f["size"], "index": index, "progress": 1})
     if not files:
@@ -293,70 +325,20 @@ def stamp(path):
     return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
 
 
-def direct_poll(root, config, row, collection):
-    from . import service
+def direct_assets(row, directory, files, specials):
+    from .service import _link_meta
 
-    job = job_for(root, row["id"])
-    if not job:
-        fail("缺少 115 任务记录")
-    tid = row["id"]
-    phase = job["phase"]
-    if phase == "failed":
-        service._state(root, "live", tid, "blocked", job["message"])
-        return [], service._issue("CLOUD115", job["message"], tid)
-    manifest = load(job["manifest"])
-    pack = service._pack_scope(row, collection)
-    meta = service._link_meta(row)
-    specials = False
-    if meta["link_role"] == "episode":
-        # 完结片单可能同时有整季包和散集。每份单集清单只核对自己绑定的那一集。
-        if manifest or phase in ("review", "sync", "ready"):
-            names = [f["name"] for f in manifest]
-            try:
-                service.require_episode_manifest(names, meta, row["title"], collection=pack)
-            except TransferError as exc:
-                with db(root, "live") as conn:
-                    exclusive = service._exclusive(conn, tid)
-                if exclusive:
-                    update(root, tid, phase="failed", message=exc.message)
-                    service._state(root, "live", tid, "blocked", exc.message)
-                return [], service._file_issue(exc, tid, names, 50)
-    elif manifest and (pack.get("policy") or {}).get("season_pack"):
-        names = [f["name"] for f in manifest]
-        row["manifest_names"] = names
-        try:
-            service.season_pack.require_manifest(
-                names, pack, bool(row.get("pack_confirmed")), release=row["title"], transfer_id=tid
-            )
-        except TransferError as exc:
-            return [], service._file_issue(exc, tid, names, 200)
-        specials = bool(row.get("pack_confirmed")) and service.season_pack.needs_specials(
-            names, pack, release=row["title"], transfer_id=tid
-        )
-    if phase == "review":
-        update(root, tid, phase="sync", message="清单已核对，等待回传")
-    if phase != "ready":
-        progress = job["done"] / max(1, job["total"])
-        service._state(root, "live", tid, "downloading", job["message"], progress)
-        return [], None
-    try:
-        directory, files = direct_files(job, config)
-    except TransferError as exc:
-        update(root, tid, phase="failed", message=exc.message)
-        service._state(root, "live", tid, "blocked", exc.message)
-        raise
-    assets = [
+    meta = _link_meta(row)
+    return [
         {
             "path": str(directory / item["name"]),
             "relative": item["name"],
             "size": item["size"],
             "release": row["title"],
-            "transfer_id": tid,
+            "transfer_id": row["id"],
             "index": item["index"],
             **meta,
             "specials_as_episodes": specials,
         }
         for item in files
     ]
-    service._state(root, "live", tid, "ready", "115 文件已回传并校验", 1)
-    return assets, None

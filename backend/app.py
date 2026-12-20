@@ -72,6 +72,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     subtitle_filler = subtitle_autofill.SubtitleAutofill(library)
     bangumi_worker = bangumi.BangumiWorker(library)
     cloud_worker = CloudWorker(library)
+    library.downloads.cloud_worker = cloud_worker
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -111,6 +112,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.collection = library.collection
     app.state.wake_collection = library.wake
     app.state.library = library
+    app.state.downloads = library.downloads
+    app.state.download_events = library.download_events
     app.state.catalog_schedule = schedule
     app.state.rss_poller = rss_poller
     app.state.upgrade_scanner = upgrade_scanner

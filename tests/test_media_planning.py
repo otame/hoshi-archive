@@ -1,9 +1,10 @@
 """文件识别、冲突处理与媒体入库计划。"""
 
+import os
 from pathlib import Path
 
 import pytest
-from media_fixtures import ASS, WORK, _targets, media_library  # noqa: F401
+from media_fixtures import ASS, WORK, _run, _targets, media_library  # noqa: F401
 from media_fixtures import _file as media_file
 
 from backend.media import publish, source_files, workflow
@@ -283,13 +284,36 @@ def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
 
 
 @pytest.mark.integration
-def test_mkv_with_external_segments_is_held_back(lib, monkeypatch):
+def test_only_unchanged_mkv_reuses_tracks_and_external_segment_check(lib, monkeypatch):
     from backend.media import matroska
 
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    c = lib.create(WORK, "aired", _targets("S01E01"), {})
     ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
+    streams = [
+        {"codec_type": "video"},
+        {"codec_type": "subtitle", "index": 1, "tags": {"language": "zh-Hant"}},
+    ]
+    monkeypatch.setattr(workflow, "probe", lambda *a: {"streams": streams, "format": {"duration": "60"}})
+    _, _, _, report = _run(lib, c, [ep])
+    assert _row(report)["published"] and _row(report)["subtitle"]["id"] == "track:1"
+    sub = _file(lib, "Hoshi Archive - 01.chs.ass", ASS, "tr")
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow, "probe", lambda *a: pytest.fail("未变化的视频不再探测"))
+        patch.setattr(matroska, "external_segments", lambda *a: pytest.fail("不再扫 MKV"))
+        patch.setattr(matroska, "subtitle_languages", lambda *a: pytest.fail("不再读轨道"))
+        row = _row(_plan(lib, c, [ep, sub]))
+    assert row["duration_seconds"] == "60"
+    assert row["subtitle"]["source"] == "sidecar"
+    assert row["candidates"][0] == _row(report)["subtitle"]
+
+    path = Path(ep["path"])
+    replacement = path.with_suffix(".tmp")
+    replacement.write_bytes(b"ep")
+    st = path.stat()
+    os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+    replacement.replace(path)
     monkeypatch.setattr(matroska, "external_segments", lambda path, identity: ("u1", "u2"))
-    plan = _plan(lib, c, [ep])
+    plan = _plan(lib, c, [ep, sub])
     row = _row(plan)
     assert row["status"] == "external_segments"
     assert row["dependencies"] == [
@@ -304,6 +328,23 @@ def test_mkv_with_external_segments_is_held_back(lib, monkeypatch):
         }
     ]
     assert plan["files"] == []
+
+
+@pytest.mark.integration
+def test_mkv_that_changes_during_probe_cannot_be_published(lib, monkeypatch):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {})
+    ep = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
+    probe = workflow.probe
+
+    def changing(path, cfg):
+        media = probe(path, cfg)
+        Path(path).write_bytes(b"new content")
+        return media
+
+    monkeypatch.setattr(workflow, "probe", changing)
+    plan = _plan(lib, c, [ep])
+    assert _row(plan)["status"] == "source_changed"
+    assert not plan["files"]
 
 
 @pytest.mark.integration
@@ -337,7 +378,7 @@ def test_partial_bd_upgrade_keeps_the_other_episodes_video_and_subtitle(lib, mon
     keys = ["S01E01", "S01E02"]
     c = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
     batch = {}
-    monkeypatch.setattr("backend.transfers.poll_assets", lambda *a: batch)
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: batch)
 
     def install(*assets):
         batch["assets"] = list(assets)
@@ -352,6 +393,10 @@ def test_partial_bd_upgrade_keeps_the_other_episodes_video_and_subtitle(lib, mon
         _file(lib, name + ".chs.ass", ASS, "web"),
     )
     merged = Path(_row(plan)["destination"])
+    assert [row["mapping"] for row in plan["rows"]] == ["explicit", "explicit"]
+    assert {Path(f["destination"]).name for f in plan["files"] if f["kind"] == "video"} == {
+        "S01E01-E02 - Hoshi Archive (2023).mkv"
+    }
     assert _row(plan, "S01E02")["destination"] == str(merged)
     [subtitle] = merged.parent.glob("*.ass")
 

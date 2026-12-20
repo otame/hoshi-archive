@@ -324,11 +324,7 @@ def log_changes(log, run, cid, old, new):
             "local_subtitles",
             f"已有 {len(present_subs)} 集带简中对白字幕，可直接播放",
         )
-    previous = {t["id"]: t.get("status") for t in old.get("transfers", [])}
-    for transfer in new["transfers"]:
-        status = transfer.get("status")
-        if previous.get(transfer["id"]) != status and status in TRANSFER_STATES:
-            log(run, cid, "transfer", TRANSFER_STATES[status])
+    # 下载变化由 DownloadEvents 按观测时间写入。入库报告可能晚到几小时。
     old_codes = {i.get("code") for i in old.get("issues", [])}
     codes = {i.get("code") for i in new["issues"]}
     if codes - old_codes:

@@ -1,10 +1,14 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
+from test_bd_cleanup import setup as completed_download  # noqa: F401
 
 from backend.app import create_app
+from backend.clock import ManualClock
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
 from backend.transfers import controls, service
@@ -66,7 +70,7 @@ def setup(tmp_path, monkeypatch):
         library = api.app.state.library
         library.configure({"qb_url": "http://localhost:18510"})
 
-        def make(number):
+        def make(number, **options):
             c = library.create(
                 {
                     "title": "Test series",
@@ -83,9 +87,9 @@ def setup(tmp_path, monkeypatch):
                 library.folder,
                 library.config(),
                 c,
-                {"magnet": "magnet:?xt=urn:btih:" + HASH + "&dn=Season+One"},
+                {"magnet": "magnet:?xt=urn:btih:" + HASH + "&dn=Season+One", **options},
             )
-            service.poll_assets(library.folder, library.config(), c)
+            library.downloads.step()
             return c["id"]
 
         yield api, library, remote, make
@@ -175,6 +179,95 @@ def test_lost_delete_response_remains_recoverable(setup, monkeypatch):
     assert qb.calls == [("delete", HASH)] and not qb.rows
 
 
+def test_slow_release_lookup_allows_pause_and_cannot_add_a_late_transfer(setup, monkeypatch):
+    api, lib, qb, make = setup
+    cid = make(1)
+    base = f"/api/collections/{cid}"
+    started, release = Event(), Event()
+    original = service.prepare
+
+    def blocked(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "prepare", blocked)
+    monkeypatch.setattr("backend.transfers.routes.with_parts", lambda request, collection: collection)
+    with ThreadPoolExecutor(2) as pool:
+        add = pool.submit(api.post, base + "/transfers", json={"magnet": "magnet:?xt=urn:btih:" + "b" * 40})
+        try:
+            assert started.wait(5)
+            pause = pool.submit(api.post, base + "/pause")
+            assert pause.result(timeout=5).json()["state"] == "paused"
+        finally:
+            release.set()
+        assert add.result(timeout=5).status_code == 409
+    assert qb.calls == [("stop", HASH)]
+    assert len(service.list_transfers(lib.folder, lib.config(), cid)) == 1
+
+
+def test_new_pause_wins_while_resume_is_in_flight(setup, monkeypatch):
+    api, lib, qb, make = setup
+    cid = make(1)
+    url = "/api/collections/" + cid
+    api.post(url + "/pause").raise_for_status()
+    started, release, saved = Event(), Event(), Event()
+    control, tx = qb.control, lib.store.tx
+
+    def blocked_start(cmd, ident):
+        if cmd == "start":
+            started.set()
+            assert release.wait(10)
+        control(cmd, ident)
+
+    @contextmanager
+    def observe_commit(*args, **kwargs):
+        with tx(*args, **kwargs) as run:
+            yield run
+        if lib.collection(cid)["state"] == "pausing":
+            saved.set()
+
+    monkeypatch.setattr(qb, "control", blocked_start)
+    # qB 已接收 start，列表仍是上次暂停时的快照。
+    stale = [dict(qb.rows[0])]
+    monkeypatch.setattr(qb, "torrents", lambda: stale)
+    monkeypatch.setattr(lib.store, "tx", observe_commit)
+    with ThreadPoolExecutor(2) as pool:
+        resume = pool.submit(api.post, url + "/resume")
+        try:
+            assert started.wait(5)
+            pause = pool.submit(api.post, url + "/pause")
+            assert saved.wait(5)
+            assert qb.calls == [("stop", HASH)]
+        finally:
+            release.set()
+        assert resume.result().status_code == 409
+        assert pause.result().json()["state"] == "paused"
+    assert qb.calls == [("stop", HASH), ("start", HASH), ("stop", HASH)]
+    assert qb.rows[0]["state"] == "stoppedDL"
+    assert lib.collection(cid)["state"] == "paused"
+
+
+def test_pause_supersedes_an_automatic_release_with_a_lost_response(setup, monkeypatch):
+    api, lib, qb, make = setup
+    control = qb.control
+
+    def lose_start_response(cmd, ident):
+        control(cmd, ident)
+        if cmd == "start":
+            raise TransferError("UNAVAILABLE", "连接中断", 503)
+
+    monkeypatch.setattr(qb, "control", lose_start_response)
+    monkeypatch.setattr(qb, "torrents", lambda: [dict(r, state="stoppedDL") for r in qb.rows])
+    monkeypatch.setattr(qb, "files", lambda ident: [{"name": "Test series S01E01.mkv"}])
+    cid = make(1, role="episode", target_keys=["S01E01"])
+    assert qb.calls == [("start", HASH)]
+    assert api.post(f"/api/collections/{cid}/pause").json()["state"] == "paused"
+    lib.downloads.step()
+    assert qb.calls == [("start", HASH), ("stop", HASH)]
+    assert qb.rows[0]["state"] == "stoppedDL"
+
+
 def test_control_failure_persists_and_is_retried_on_reopen(setup, tmp_path):
     api, lib, qb, make = setup
     a = make(1)
@@ -183,8 +276,13 @@ def test_control_failure_persists_and_is_retried_on_reopen(setup, tmp_path):
     assert api.post(url + "/pause").status_code == 503
     assert api.get(url).json()["state"] == "pausing"
     qb.fail = False
-    with TestClient(create_app(tmp_path, "live", start_worker=False)) as reopened:
-        reopened.app.state.library.refresh(a, "retry")
+    clock = ManualClock(lib.now())
+    with TestClient(create_app(tmp_path, "live", start_worker=False, clock=clock)) as reopened:
+        restored = reopened.app.state.library
+        restored.wake(a)
+        assert not restored.retry_control() and not qb.calls
+        clock.advance(20)
+        assert restored.retry_control()
         assert reopened.get(url).json()["state"] == "paused"
         assert qb.calls == [("stop", HASH)]
         qb.fail = True
@@ -195,47 +293,101 @@ def test_control_failure_persists_and_is_retried_on_reopen(setup, tmp_path):
         assert reopened.get(url).status_code == 404
 
 
-def test_deleting_unsubmitted_download_needs_no_downloader(tmp_path):
-    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
-        response = api.post(
-            "/api/collections",
-            json={
-                "work_ref": {
-                    "provider": "tmdb",
-                    "kind": "movie",
-                    "source_id": "900002",
-                },
-                "keys": ["movie"],
-            },
-        )
-        cid = response.json()["id"]
-        url = "/api/collections/" + cid
-        assert api.post(url + "/pause").json()["state"] == "paused"
-        assert api.post(url + "/resume").json()["state"] == "active"
-        assert api.delete(url).json()["state"] == "deleted"
-        assert not api.get("/api/collections").json()["items"]
-
-
 def _transfers(api, cid):
     return api.get(f"/api/collections/{cid}/transfers").json()["items"]
 
 
-def test_removing_a_wrong_download_deletes_its_task_and_files(setup):
-    api, lib, qb, make = setup
-    cid = make(1)
-    [transfer] = _transfers(api, cid)
-    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert gone.status_code == 200, gone.text
-    assert gone.json()["message"] == "已删除 qB 里的任务和下载的文件"
-    assert qb.calls == [("delete", HASH, "files")] and not qb.rows
-    assert _transfers(api, cid) == []
-    assert api.get(f"/api/collections/{cid}").json()["state"] == "active"
-    logged = lib.store.one(
-        "SELECT detail FROM audit WHERE collection_id=? AND action='transfer_removed'", (cid,)
-    )
-    assert logged and logged["detail"].startswith("Season One：")
-    again = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert again.status_code == 404
+def test_wrong_download_cannot_be_published_while_qb_removes_it(
+    completed_download, monkeypatch, tmp_path  # noqa: F811
+):
+    lib, root, qb, add, _ = completed_download
+    cid, tid = add()
+    lib.downloads.step()
+    lib.download_events._step()
+    assert service.load_assets(lib.folder, lib.config(), lib.collection(cid))["assets"]
+    entered, resume = Event(), Event()
+    send = qb.control
+
+    def delete(action, ident, *, delete_files):
+        assert action == "delete" and delete_files
+        entered.set()
+        assert resume.wait(10)
+        for item in qb.members:
+            (root.parent / item["name"]).unlink()
+        send(action, ident)
+
+    monkeypatch.setattr(qb, "control", delete)
+    with ThreadPoolExecutor() as pool:
+        removing = pool.submit(controls.remove, lib, cid, tid)
+        try:
+            assert entered.wait(5)
+            pool.submit(lib._work_once).result(timeout=5)
+        finally:
+            resume.set()
+        removing.result(timeout=5)
+    lib._work_once()
+    assert not service.list_transfers(lib.folder, lib.config(), cid)
+    assert qb.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
+    assert not ledger.active_versions(lib.folder, cid)
+    assert not list((tmp_path / "tv").rglob("*.mkv"))
+
+
+def test_removal_refuses_a_download_during_publication(completed_download, monkeypatch):  # noqa: F811
+    from backend.media import publish
+
+    lib, root, qb, add, _ = completed_download
+    cid, tid = add()
+    entered, resume = Event(), Event()
+    write = publish._write
+
+    def publishing(*args):
+        entered.set()
+        assert resume.wait(10)
+        return write(*args)
+
+    monkeypatch.setattr(publish, "_write", publishing)
+    send = qb.control
+    monkeypatch.setattr(qb, "control", lambda action, h, **kw: send(action, h))
+    with ThreadPoolExecutor() as pool:
+        task = pool.submit(lib._work_once)
+        try:
+            assert entered.wait(5)
+            with pytest.raises(TransferError) as refused:
+                controls.remove(lib, cid, tid)
+            assert refused.value.status == 409
+        finally:
+            resume.set()
+        task.result(timeout=5)
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+    assert ledger.active_versions(lib.folder, cid)["S01E01"]["transfer_id"] == tid
+
+
+def test_restart_after_interrupted_removal_requires_fresh_qb_confirmation(
+    completed_download, monkeypatch  # noqa: F811
+):
+    from backend.library import Library
+
+    lib, _, qb, add, _ = completed_download
+    cid, tid = add()
+    lib.downloads.step()
+    assert service.load_assets(lib.folder, lib.config(), lib.collection(cid))["assets"]
+
+    def interrupted(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(qb, "control", interrupted)
+        with pytest.raises(SystemExit):
+            controls.remove(lib, cid, tid)
+    lib.close()
+    restarted = Library(lib.folder, "live", clock=lib.clock)
+    try:
+        collection = restarted.collection(cid)
+        assert not service.load_assets(lib.folder, restarted.config(), collection)["assets"]
+        restarted.downloads.step()
+        assert service.load_assets(lib.folder, restarted.config(), collection)["assets"]
+    finally:
+        restarted.close()
 
 
 def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
@@ -255,15 +407,25 @@ def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
         lib.folder, lib.config(), collection,
         {"magnet": "magnet:?xt=urn:btih:" + episode, "role": "episode", "target_keys": ["S01E01"]},
     )
-    service.poll_assets(lib.folder, lib.config(), collection)
+    lib.downloads.step()
     result = api.delete("/api/collections/" + c).json()
     assert result["state"] == "deleted" and "1 个 qB 任务已移除" in result["note"]
     assert "共享" in result["note"] and qb.calls == [("delete", episode)]
     assert [(r["hash"], r["state"]) for r in qb.rows] == [(HASH, "downloading")]
     assert _transfers(api, b)[0]["status"] == "downloading"
 
-    last = api.delete(f"/api/collections/{b}/transfers/{transfer['id']}")
-    assert last.status_code == 200 and qb.calls == [("delete", episode), ("delete", HASH, "files")]
+    url = f"/api/collections/{b}/transfers/{transfer['id']}"
+    last = api.delete(url)
+    assert last.status_code == 200, last.text
+    assert last.json()["message"] == "已删除 qB 里的任务和下载的文件"
+    assert not qb.rows and _transfers(api, b) == []
+    assert api.get(f"/api/collections/{b}").json()["state"] == "active"
+    logged = lib.store.one(
+        "SELECT detail FROM audit WHERE collection_id=? AND action='transfer_removed'", (b,)
+    )
+    assert logged and logged["detail"].startswith("Season One：")
+    assert api.delete(url).status_code == 404
+    assert qb.calls == [("delete", episode), ("delete", HASH, "files")]
 
 
 def test_removal_leaves_tasks_star_track_did_not_add(setup):
@@ -280,7 +442,7 @@ def test_a_download_already_gone_from_qb_can_still_be_removed(setup):
     api, lib, qb, make = setup
     cid = make(1)
     qb.rows.clear()
-    service.poll_assets(lib.folder, lib.config(), lib.collection(cid))
+    lib.downloads.step()
     [transfer] = _transfers(api, cid)
     assert transfer["status"] == "uncertain"
     gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
@@ -317,12 +479,13 @@ def test_a_download_qb_has_not_listed_yet_waits(setup, monkeypatch):
         # 删整单时先处理可见任务，等 qB 列出第一条再自动补删。
         c = lib.collection(cid)
         service.submit(lib.folder, lib.config(), c, {"magnet": "magnet:?xt=urn:btih:" + visible})
-        service.poll_assets(lib.folder, lib.config(), c)
+        lib.downloads.step()
         assert [t["status"] for t in _transfers(api, cid)] == ["submitting", "downloading"]
         assert api.delete(url).status_code == 409
         assert api.get(url).json()["state"] == "deleting"
         assert qb.calls == [("delete", visible)] and _transfers(api, cid) == [transfer]
-    lib.refresh(cid, "retry")
+    lib.clock = ManualClock(lib.now() + 20)
+    assert lib.retry_control()
     assert api.get(url).status_code == 404
     assert qb.calls == [("delete", visible), ("delete", HASH)] and not qb.rows
 

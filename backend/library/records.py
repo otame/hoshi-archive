@@ -36,10 +36,12 @@ class Records:
                 "INSERT OR REPLACE INTO settings VALUES (1,?)",
                 (dump({k: result[k] for k in result if k not in {"mode", "ffprobe"}}),),
             )
-            run("UPDATE collections SET next_run=0 WHERE cancelled=0")
+            run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
             self.log(run, None, "settings", "已保存片库配置")
         self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
+        self.season_end.wake_event.set()
         self.changed.set()
+        self.invalidate_reviews()
         return result
 
     def collection(self, cid):
@@ -219,12 +221,16 @@ class Records:
         with self.store.tx() as run:
             self.log(run, cid, action, detail)
 
-    def wake(self, cid, audit=None):
-        with self.store.tx() as run:
-            run("UPDATE collections SET next_run=0, failure=NULL WHERE id=?", (cid,))
+    def wake(self, cid, audit=None, *, lease=None):
+        with (lease.write() if lease else self.store.tx()) as run:
+            run(
+                "UPDATE collections SET media_revision=media_revision+1,next_run=0,failure=NULL WHERE id=?",
+                (cid,),
+            )
             if audit:
                 self.log(run, cid, *audit)
         self.changed.set()
+        self.downloads.wake()
 
     def set_web_subtitles(self, cid, assumption):
         """WEB 的字幕决定跟随片单，不参与片单去重或 BD 洗版匹配。"""

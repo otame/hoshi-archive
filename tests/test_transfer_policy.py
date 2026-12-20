@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from fastapi import HTTPException
+from test_bd_cleanup import HASH, setup  # noqa: F401
 from tracking_fixtures import _demo_config, _targets, _work
 
 from backend.clock import ManualClock
@@ -17,7 +18,6 @@ from backend.media.subtitles import database as operations_db
 from backend.transfers import service as transfer_service
 from backend.transfers.client import QBittorrent
 from backend.transfers.store import db as transfer_db
-from backend.transfers.store import dumps
 from backend.transfers.torrents import Payload, TransferError
 
 pytestmark = pytest.mark.integration
@@ -68,30 +68,6 @@ def test_library_owner_key_reuse_release_and_decide_rejects_forged_version(tmp_p
     assert lib.find_by_owner(work, "aired", targets) is None
     fresh = lib.create(work, "aired", targets, {"preview": False})
     assert fresh["owner_key"] == first["owner_key"]
-
-
-def test_decisions_version_isolation_prevents_web_leak_to_bd():
-    legacy_vid = ledger.legacy_version_id("c1", "S01E01")
-    bd_vid = "ver:bd_001"
-    d = {}
-    dec.record_waive(d, "S01E01", version_id=legacy_vid)
-    dec.record_subtitle(d, "S01E01", "sub_web_1", version_id=legacy_vid)
-    dec.record_hardsub(d, "S01E01", "sig_web", version_id=legacy_vid)
-
-    assert dec.is_waived(d, "S01E01", version_id=legacy_vid) is True
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=legacy_vid) == "sub_web_1"
-    assert dec.is_hardsub_confirmed(d, "S01E01", {"sig_web"}, version_id=legacy_vid) is True
-
-    assert dec.is_waived(d, "S01E01", version_id=bd_vid) is False
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=bd_vid) is None
-    assert dec.is_hardsub_confirmed(d, "S01E01", {"sig_web"}, version_id=bd_vid) is False
-
-    dec.record_waive(d, "S01E01", version_id=bd_vid)
-    dec.record_subtitle(d, "S01E01", "sub_bd_9", version_id=bd_vid)
-    assert dec.is_waived(d, "S01E01", version_id=bd_vid) is True
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=bd_vid) == "sub_bd_9"
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=legacy_vid) == "sub_web_1"
-    assert d["subtitles"]["S01E01"] == "sub_web_1"
 
 
 def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownload(
@@ -192,6 +168,11 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     web_replan = workflow.build_plan(tmp_path, cfg, c, web_assets, c["decisions"])
     assert web_replan["rows"][0]["subtitle"]["id"] == "cand_web_1"
     assert web_replan["rows"][0]["waived"] is True
+    web_id, identity = web_row["version_id"], web_row["source_identity"]
+    c = lib.decide(cid, "hard_sub", {"key": "S01E01", "source_identity": identity})
+    assert dec.is_waived(c["decisions"], "S01E01", version_id=web_id) is True
+    assert dec.chosen_subtitle_id(c["decisions"], "S01E01", version_id=web_id) == "cand_web_1"
+    assert dec.is_hardsub_confirmed(c["decisions"], "S01E01", {identity}, version_id=web_id) is True
 
     # 2. Higher-tier BD candidate arrives (remove old dest to allow publish.apply_plan).
     old_dest = Path(web_row["destination"])
@@ -220,6 +201,10 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     # WEB waiver and WEB subtitle selection MUST NOT leak onto BD candidate!
     assert bd_row["waived"] is False
     assert bd_row["subtitle"] is None
+    bd_id = bd_row["version_id"]
+    assert dec.is_waived(c["decisions"], "S01E01", version_id=bd_id) is False
+    assert dec.chosen_subtitle_id(c["decisions"], "S01E01", version_id=bd_id) is None
+    assert dec.is_hardsub_confirmed(c["decisions"], "S01E01", {identity}, version_id=bd_id) is False
 
     # Record a BD-scoped waiver during gate (before apply_plan) via lib.decide.
     report_bd, _ = lib._record(c, {"transfers": []}, bd_plan, [])
@@ -273,6 +258,14 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     )
     assert redl_plan["rows"][0]["version_id"] == bd_row["version_id"]
     assert redl_plan["rows"][0]["waived"] is True
+
+    # 给重下的 BD 单独选字幕，原 WEB 的选择仍能通过旧字段读取。
+    decisions = c["decisions"]
+    dec.record_subtitle(decisions, "S01E01", "cand_bd_9", version_id=bd_id)
+    assert dec.is_waived(decisions, "S01E01", version_id=bd_id) is True
+    assert dec.chosen_subtitle_id(decisions, "S01E01", version_id=bd_id) == "cand_bd_9"
+    assert dec.chosen_subtitle_id(decisions, "S01E01", version_id=web_id) == "cand_web_1"
+    assert decisions["subtitles"]["S01E01"] == "cand_web_1"
 
 
 def test_submit_validation_and_shared_torrent_category_update(tmp_path):
@@ -329,7 +322,7 @@ def test_submit_validation_and_shared_torrent_category_update(tmp_path):
 
 
 def test_qbittorrent_share_limits_deferred_to_retirement_and_handles_errors(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, setup  # noqa: F811
 ):
     class StubHttp:
         def __init__(self):
@@ -361,7 +354,7 @@ def test_qbittorrent_share_limits_deferred_to_retirement_and_handles_errors(
     assert parsed["ratioLimit"] == ["1.5000"]
     assert parsed["seedingTimeLimit"] == ["4320"]
 
-    # 1. During _poll_one (before publish), seed_until MUST NOT stop AND MUST NOT set share limits yet!
+    # 1. Before publication, seed_until must not stop or set share limits yet.
     class PollFakeQB:
         def __init__(self):
             self.controls = []
@@ -377,7 +370,6 @@ def test_qbittorrent_share_limits_deferred_to_retirement_and_handles_errors(
             return []
 
     cfg = {"mode": "live", "qb_url": "http://127.0.0.1:8080", "stop_completed": True}
-    cli_key = transfer_service.client_key(cfg)
     h = "b" * 40
     remote = {
         "hash": h,
@@ -391,141 +383,70 @@ def test_qbittorrent_share_limits_deferred_to_retirement_and_handles_errors(
         "ratio_limit": -2,
         "seeding_time_limit": -2,
     }
-    base_row = {
-        "id": "t1",
-        "title": "Show",
-        "source": "u2",
-        "scope": "u2:abc",
-        "client": cli_key,
-        "hashes": dumps([h]),
-        "tag": "animebd-t1",
-        "status": "downloading",
-        "message": "",
-        "progress": 0.5,
-        "raw": b"",
-        "magnet": "",
-        "recipe": "",
-        "remote_hash": h,
-        "qb_category": "hoshi-bd",
-    }
+    def synchronized(mode):
+        root = tmp_path / mode
+        lib = Library(root, "live")
+        try:
+            c = lib.create(_work(), "aired", _targets(1, 1, 1), {})
+            lib.config = lambda: cfg
+            task = transfer_service.submit(root, cfg, c, {
+                "magnet": f"magnet:?xt=urn:btih:{h}", "retention_mode": mode,
+                "seed_hours": 72 if mode == "seed_until" else 0,
+            })
+            fake = PollFakeQB()
+            fake.torrents = lambda: [{**remote, "tags": "animebd-" + task["id"]}]
+            with monkeypatch.context() as patch:
+                patch.setattr(transfer_service, "QBittorrent", lambda _: fake)
+                lib.downloads.step()
+            assert transfer_service.list_transfers(root, cfg, c["id"])[0]["status"] == "ready"
+            return fake
+        finally:
+            lib.close()
 
-    fqb1 = PollFakeQB()
-    transfer_service._poll_one(
-        tmp_path, cfg, {**base_row, "retention_mode": "retire_on_publish"}, fqb1, [remote], {}
-    )
+    fqb1 = synchronized("retire_on_publish")
     assert fqb1.controls == [("stop", h)]
     assert fqb1.limits == []
 
-    fqb2 = PollFakeQB()
-    transfer_service._poll_one(
-        tmp_path, cfg, {**base_row, "retention_mode": "keep_seeding"}, fqb2, [remote], {}
-    )
+    fqb2 = synchronized("keep_seeding")
     assert fqb2.controls == []
     assert fqb2.limits == []
 
-    fqb3 = PollFakeQB()
-    transfer_service._poll_one(
-        tmp_path,
-        cfg,
-        {**base_row, "retention_mode": "seed_until", "seed_ratio": 0.0, "seed_hours": 72},
-        fqb3,
-        [remote],
-        {},
-    )
+    fqb3 = synchronized("seed_until")
     assert fqb3.controls == []
-    assert fqb3.limits == []  # Deferred until after publish proof in retirement.process!
+    assert fqb3.limits == []
 
-    # 2. In retirement.process(), share limits ARE pushed strictly AFTER source-proof & output check,
-    #    and TransferError from set_share_limits is caught gracefully without failing the cycle.
-    lib = Library(tmp_path, "live")
-    c = lib.create(_work(), "aired", _targets(1, 1, 1), {"preview": False})
-    cid = c["id"]
-    dl_file = tmp_path / "downloads" / "e01.mkv"
-    dl_file.parent.mkdir(parents=True, exist_ok=True)
-    dl_file.write_bytes(b"video-bytes")
-    lib_file = tmp_path / "TV Shows" / "S01E01.mkv"
-    lib_file.parent.mkdir(parents=True, exist_ok=True)
-    lib_file.write_bytes(b"video-bytes")
-
-    with transfer_db(tmp_path, "live") as conn:
+    # The real publication creates proofs before the first share-limit request.
+    lib, root, fake, add, refresh = setup
+    cid, tid = add()
+    with transfer_db(lib.folder, "live") as conn:
         conn.execute(
-            """INSERT INTO transfers(
-                   id, title, source, scope, client, hashes, tag, status, message,
-                   progress, raw, magnet, recipe, remote_hash, tier, retention_mode,
-                   seed_ratio, seed_hours, qb_category
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "t_seed",
-                "Show BD",
-                "u2",
-                "u2:xyz",
-                cli_key,
-                dumps([h]),
-                "animebd-t_seed",
-                "ready",
-                "ok",
-                1.0,
-                b"",
-                "",
-                "",
-                h,
-                "bdrip",
-                "seed_until",
-                0.0,
-                72,
-                "hoshi-bd",
-            ),
+            "UPDATE transfers SET retention_mode='seed_until',seed_hours=72 WHERE id=?", (tid,)
         )
-        conn.execute(
-            "INSERT INTO links(collection, transfer_id, role, target_keys) VALUES(?,?,?,?)",
-            (cid, "t_seed", "pack", '["S01E01"]'),
-        )
-
-    proof_data = {
-        "outputs": {str(lib_file): stamp(lib_file)},
-        "covered": {str(dl_file): stamp(dl_file)},
-        "destinations": {str(dl_file): [str(lib_file)]},
-        "library": c["library_root"],
-        "extras": [],
-        "keys": ["S01E01"],
-    }
-    monkeypatch.setattr(retirement, "_proof", lambda *a, **kw: proof_data)
-
-    remote_seed = {**remote, "tags": "animebd-t_seed"}
+    fake.jobs[0].update(ratio=0.1, seeding_time=60, ratio_limit=-2, seeding_time_limit=-2)
     pushed = []
 
-    class RetireQB:
-        fail_limits = False
+    def limits(ident, *, ratio_limit=-1.0, seeding_time_limit=-1):
+        assert retirement._stored(lib.folder, cid, "source-proof:" + tid)
+        pushed.append((ident, ratio_limit, seeding_time_limit))
+        if len(pushed) == 2:
+            raise TransferError("UPSTREAM_HTTP", "qB error", 502)
 
-        def __init__(self, _cfg):
-            pass
+    monkeypatch.setattr(fake, "set_share_limits", limits, raising=False)
+    assert refresh(cid, cleanup=False)["complete"]
+    assert not pushed
+    lib.cleanup._step()
+    assert refresh(cid, cleanup=False)["source_cleanup"]["status"] == "seeding"
+    assert pushed == [(HASH, -1.0, 72 * 60)] and not fake.commands
 
-        def torrents(self):
-            return [remote_seed]
-
-        def set_share_limits(self, ident, *, ratio_limit=-1.0, seeding_time_limit=-1):
-            pushed.append((ident, ratio_limit, seeding_time_limit))
-            if self.fail_limits:
-                raise TransferError("UPSTREAM_HTTP", "qB error", 502)
-
-        def control(self, *args):
-            raise AssertionError("must not delete while seeding")
-
-    monkeypatch.setattr(retirement, "QBittorrent", RetireQB)
-    report = {"complete": True, "rows": [], "transfers": [], "issues": []}
-    plan = {"rows": [], "files": [], "extras": []}
-
-    out = retirement.process(lib, cfg, c, [], plan, report)
-    assert out["status"] == "seeding"
-    assert pushed == [(h, -1.0, 72 * 60)]
-    # Verify source-proof receipt was written BEFORE share limits were pushed.
-    assert retirement._stored(tmp_path, cid, "source-proof:t_seed") is not None
-
-    # TransferError from set_share_limits must be caught gracefully (still returns seeding).
-    RetireQB.fail_limits = True
-    out2 = retirement.process(lib, cfg, c, [], plan, report)
-    assert out2["status"] == "seeding"
-    assert len(pushed) == 2
+    # A failed request to set share limits leaves the task seeding until a later check.
+    lib.clock.advance(60)
+    lib.cleanup._step()
+    assert refresh(cid, cleanup=False)["source_cleanup"]["status"] == "seeding"
+    assert len(pushed) == 2 and not fake.commands and (root / "Show S01E01.mkv").exists()
+    fake.jobs[0].update(seeding_time=72 * 3600)
+    lib.clock.advance(60)
+    lib.cleanup._step()
+    assert fake.commands == ["delete"] and not (root / "Show S01E01.mkv").exists()
 
 
 def test_retirement_tracking_granularity_and_seeding_guards():
@@ -585,11 +506,18 @@ def test_needs_search_skips_web_tier_only_for_tracking_and_manual_clock(
         _work("900099"), "aired", targets, {"preview": True}, kind="tracking"
     )
 
+    from backend.media import network
+    from backend.media.core import token
+
+    src = tmp_path / "downloads" / "e01.mkv"
+    src.parent.mkdir(exist_ok=True)
+    src.write_bytes(b"episode")
     searched = []
 
-    def fake_search_online(_folder, _cfg, col, _assets, _decisions):
+    def fake_search_online(_folder, _cfg, col, row, **kwargs):
+        assert row["key"] == "S01E01"
         searched.append(col["id"])
-        return {"issues": []}
+        return {"items": [], "issues": []}
 
     def make_compute(tier_by_cid):
         def _compute(col):
@@ -608,7 +536,10 @@ def test_needs_search_skips_web_tier_only_for_tracking_and_manual_clock(
                         "waived": False,
                         "published": False,
                         "status": "ready",
-                        "source": str(tmp_path / "downloads/e01.mkv"),
+                        "source": str(src),
+                        "source_identity": token(["tr:" + src.name, str(src), stamp(src)]),
+                        "transfer_id": "tr",
+                        "relative": src.name,
                         "destination": str(tmp_path / "TV Shows/e01.mkv"),
                         "subtitle": None,
                         "issues": [],
@@ -632,9 +563,7 @@ def test_needs_search_skips_web_tier_only_for_tracking_and_manual_clock(
 
         return _compute
 
-    from backend import media as media_pkg
-
-    monkeypatch.setattr(media_pkg, "search_online", fake_search_online)
+    monkeypatch.setattr(network, "search_episode", fake_search_online)
     monkeypatch.setattr(
         lib,
         "compute",
@@ -644,6 +573,9 @@ def test_needs_search_skips_web_tier_only_for_tracking_and_manual_clock(
     # Process both collections: archive+web MUST search; tracking+web MUST skip!
     assert lib._work_once() is True
     assert lib._work_once() is True
+    assert not searched
+    assert lib.online._step() == 0
+    assert lib.online._step() > 0
     assert searched == [archive_col["id"]]
 
     # Advance ManualClock past next_run and switch tracking collection to bdrip -> MUST search!
@@ -656,7 +588,18 @@ def test_needs_search_skips_web_tier_only_for_tracking_and_manual_clock(
     )
     assert lib._work_once() is True
     assert lib._work_once() is True
-    assert searched == [archive_col["id"], archive_col["id"], tracking_col["id"]]
+    assert lib.online._step() == 0
+    assert lib.online._step() > 0
+    assert searched == [archive_col["id"], tracking_col["id"]]
+    # 已查过的归档版本重启后仍保留原定重试时间，与媒体复查无关。
+    lib.close()
+    restarted = Library(tmp_path, "demo", clock=clock)
+    assert restarted.online._step() > 0
+    clock.advance(6 * 3600 - 400)
+    assert restarted.online._step() == 0
+    assert restarted.online._step() > 0
+    assert searched == [archive_col["id"], tracking_col["id"], archive_col["id"]]
+    restarted.close()
 
 
 def test_tracking_web_assumes_embedded_subtitles_while_bd_and_archive_still_require_subs(

@@ -63,10 +63,11 @@ def import_pack(library, body):
         payload.update(downloader="115", public_confirmed=body.get("public_confirmed") is True)
     payload["idempotency_key"] = "import:" + digest(dumps(payload))
     prepared = service.prepare(library.folder, config, context, payload)
-    collection = library.create(**selected)
-    transfer = service.submit(
-        library.folder, config, collection, payload, search_scope=context, prepared=prepared
-    )
+    with service.submission_guard(library, config):
+        collection = library.create(**selected)
+        transfer = service.submit(
+            library.folder, config, collection, payload, search_scope=context, prepared=prepared
+        )
     library.wake(collection["id"])
     return {"collection_id": collection["id"], "transfer": transfer}
 
@@ -132,9 +133,10 @@ def download(library, sid, body):
     prepared = None
     if not collection:
         prepared = service.prepare(root, config, context, payload)
-        collection = library.create(**selected)
+        with service.submission_guard(library, config):
+            collection = library.create(**selected)
     transfer = service.submit(
-        root, config, collection, payload, search_scope=context, prepared=prepared
+        root, config, collection, payload, search_scope=context, prepared=prepared, library=library
     )
     library.wake(collection["id"])
     return {"collection_id": collection["id"], "transfer": transfer}

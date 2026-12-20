@@ -11,6 +11,7 @@ from ..background import BackgroundService
 from ..settings_ui import settings_path
 from . import acceleration, cloud_jobs, controls, openlist, service
 from .cloud_jobs import LOCKED, destination, job_for, local_path, stamp, update
+from .commands import command, protect_links
 from .openlist import fail, retry
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -44,7 +45,7 @@ class CloudWorker(BackgroundService):
         for tid in tids:
             if self.stopped.is_set():
                 return
-            with self.library.guard:
+            with command(self.library, tid):
                 cloud_jobs.cleanup_finished(self.root, self.library.config(), tid)
 
     def _step(self):
@@ -54,18 +55,77 @@ class CloudWorker(BackgroundService):
             rows = con.execute(
                 """SELECT j.transfer_id, l.collection FROM cloud_jobs j
                 JOIN links l ON j.transfer_id=l.transfer_id JOIN transfers t ON t.id=j.transfer_id
-                WHERE j.phase NOT IN ('failed','ready','cancelled','review') AND j.due<=?
-                AND t.status NOT IN ('retired','retiring','ready')
+                WHERE j.due<=? AND (
+                    (j.phase NOT IN ('failed','ready','cancelled','review')
+                     AND t.status NOT IN ('retired','retiring','ready'))
+                    OR (j.kind='direct' AND j.phase='ready' AND j.verify_local=1 AND t.status='ready'))
                 ORDER BY j.phase IN ('checking','installing','restoring') DESC, j.due, j.rowid""",
                 (time.time(),),
             ).fetchall()
         for found in rows:
             if self.library.runnable(found["collection"]):
                 job = job_for(self.root, found["transfer_id"])
-                if job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
+                if job and job["phase"] == "ready" and job["verify_local"]:
+                    self._verify_local({**job, "collection": found["collection"]})
+                elif job and job["phase"] not in (*cloud_jobs.FINISHED, "review"):
                     self.run_one({**job, "collection": found["collection"]})
                 return 0.3
         return 3
+
+    def _verify_local(self, job):
+        """复查入库发现的暂存文件异常。磁盘检查不占用下载指令锁或写事务。"""
+        from ..media.subtitles import database
+
+        tid = job["transfer_id"]
+        cfg = self.library.config()
+        with db(self.root, "live") as con:
+            con.execute(
+                """UPDATE cloud_jobs SET due=? WHERE transfer_id=? AND phase='ready' AND verify_local=1""",
+                (time.time() + 60, tid),
+            )
+        error = None
+        try:
+            # 挂载消失后可能只剩空的下载根目录，不能认定文件已丢失。
+            if not (Path(job["root"]) / ".hoshi115").is_dir():
+                return
+            cloud_jobs.direct_files(job, cfg)
+        except OSError:
+            return
+        except TransferError as exc:
+            if exc.code != "CLOUD115" or exc.field:
+                return
+            error = exc.message
+
+        with command(self.library, tid):
+            if (
+                self.stopped.is_set()
+                or cfg != self.library.config()
+                or not self.library.runnable(job["collection"])
+            ):
+                return
+            if not self.library.work.acquire(blocking=False):
+                return
+            try:
+                if error:
+                    with database(self.root) as operations:
+                        if operations.execute(
+                            "SELECT 1 FROM episode_versions WHERE transfer_id=? AND state='installed' LIMIT 1",
+                            (tid,),
+                        ).fetchone():
+                            return  # 已发布的硬链接或副本不能交给重试、切换下载器处理。
+                with db(self.root, "live") as con:
+                    changed = con.execute(
+                        """UPDATE cloud_jobs SET verify_local=0,phase=?,message=?
+                           WHERE transfer_id=? AND phase='ready' AND verify_local=1 AND manifest=?
+                             AND EXISTS (SELECT 1 FROM transfers WHERE id=? AND status='ready' AND client=?)""",
+                        ("failed" if error else "ready", error or job["message"], tid,
+                         job["manifest"], tid, cloud_jobs.DIRECT),
+                    )
+                    if error and changed.rowcount:
+                        con.execute("UPDATE transfers SET status='blocked',message=? WHERE id=?", (error, tid))
+            finally:
+                self.library.work.release()
+        self._wake(job)
 
     def _alive(self, job):
         with db(self.root, "live") as con:
@@ -88,15 +148,48 @@ class CloudWorker(BackgroundService):
         if job["phase"] not in LOCKED and openlist.read(self.root).get("id") != job["account"]:
             fail(f"OpenList 连接已改变，请在{settings_path('url')}核对后手动重试")
 
+    def _wake(self, job):
+        downloads = getattr(self.library, "downloads", None)
+        if downloads:
+            downloads.wake()
+        else:
+            self.library.wake(job["collection"])
+
     def _move(self, job, **changes):
-        with self.library.guard:
+        with command(self.library, job["transfer_id"]), self.library.guard:
             self._alive(job)
             update(self.root, job["transfer_id"], attempts=0, **changes)
-            self.library.wake(job["collection"])
+        self._wake(job)
+
+    def _handover(self, job, files=None):
+        """仅在真正交接文件时独占任务。慢速检查、停种、校验均不占用片库锁。"""
+        tid = job["transfer_id"]
+        with command(self.library, tid), protect_links(self.library, tid):
+            self._alive(job)
+            cfg = self.library.config()
+            rows = service.list_transfers(self.root, cfg, job["collection"])
+            row = next((r for r in rows if r["id"] == tid), None)
+            if not row:
+                return
+            if job["phase"] in LOCKED:
+                acceleration.finish(self.root, cfg, row, job)
+            else:
+                qb, _ = acceleration.inspect(self.root, cfg, row)
+                with self.library.guard:
+                    # 核对期间用户可能已暂停。落库后用户操作将收到交接中的提示。
+                    self._alive(job)
+                    if cfg != self.library.config():
+                        raise Interrupted
+                    update(self.root, tid, phase="installing", message="正在暂停 qB 并核对文件")
+                acceleration.install(self.root, cfg, row, job, files, qb)
+        self._wake(job)
 
     def run_one(self, job):
         tid = job["transfer_id"]
         try:
+            if job["phase"] in LOCKED:
+                self._handover(job)
+                return
             self._alive(job)
             cfg = self.library.config()
             row = next(
@@ -108,12 +201,6 @@ class CloudWorker(BackgroundService):
                 None,
             )
             if not row:
-                return
-            if job["phase"] in LOCKED:
-                with self.library.guard:
-                    self._alive(job)
-                    acceleration.finish(self.root, cfg, row, job)
-                    self.library.wake(job["collection"])
                 return
             connection = openlist.read(self.root)
             if connection.get("id") != job["account"]:
@@ -138,7 +225,7 @@ class CloudWorker(BackgroundService):
     def _error(self, job, message, transient, wait=False):
         """wait: qB is fetching metadata or moving files. Do not use up retries."""
         tid = job["transfer_id"]
-        with self.library.guard:
+        with command(self.library, tid):
             current = job_for(self.root, tid)
             if (
                 not current
@@ -165,7 +252,7 @@ class CloudWorker(BackgroundService):
                 )
             else:
                 update(self.root, tid, message=message, phase="failed")
-            self.library.wake(job["collection"])
+        self._wake(job)
 
     def _cloud(self, client, job, cfg, row):
         now = time.time()
@@ -176,18 +263,18 @@ class CloudWorker(BackgroundService):
             if not task:
                 client.prepare(job)
             # Persist intent before the POST. Only a manual retry may issue a new one.
-            self._move(
-                job,
-                phase="cloud",
-                message="等待 OpenList 确认任务",
-                submitted=now,
-                remote_id=task["id"] if task else "",
-                due=now + 10,
-            )
-            job.update(phase="cloud", submitted=now, remote_id=task["id"] if task else "")
-            if not task:
-                self._alive(job)
-                task = client.submit(job)
+            with command(self.library, job["transfer_id"]):
+                self._move(
+                    job,
+                    phase="cloud",
+                    message="等待 OpenList 确认任务",
+                    submitted=now,
+                    remote_id=task["id"] if task else "",
+                    due=now + 10,
+                )
+                job.update(phase="cloud", submitted=now, remote_id=task["id"] if task else "")
+                if not task:
+                    task = client.submit(job)
         if not task:
             if now - job["submitted"] > cloud_jobs.SUBMIT_GRACE:
                 fail("OpenList 尚未确认提交，请先在云端核对，再手动重试")
@@ -252,10 +339,7 @@ class CloudWorker(BackgroundService):
         if job["kind"] == "direct":
             self._move(job, phase="ready", message="本地文件 SHA-1 校验通过")
         else:
-            with self.library.guard:
-                self._alive(job)
-                acceleration.install(self.root, cfg, row, job, files)
-                self.library.wake(job["collection"])
+            self._handover(job, files)
 
     def _download(self, client, job, item, path, done):
         part = local_path(job, "parts/" + item["sha1"] + ".part")

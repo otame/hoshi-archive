@@ -2,6 +2,8 @@
 
 import errno
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +24,7 @@ from backend.library import Library
 from backend.media import relocation
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
-from backend.tracking import season_end
+from backend.tracking import season_end, service
 
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
 START = 1_791_000_000.0
@@ -55,16 +57,6 @@ def _assess(collection, installed, now, **sub):
     return season_end.assess({}, collection, {"expected_total": None, **sub}, installed, now)
 
 
-def test_finished_before_the_season_ends_waits_for_the_next_season():
-    show = _show("2026-10-03")
-    done = _installed(KEYS, _local(2026, 12, 28, 23))
-    waiting = _assess(show, done, _local(2026, 12, 31, 23))
-    assert waiting["state"] == "waiting"
-    assert waiting["due"] == _local(2027, 1, 1)
-    # Moved on the first day of the new season, not seven days after the last episode.
-    assert _assess(show, done, _local(2027, 1, 1, 0, 0, 1))["state"] == "due"
-
-
 def test_finished_after_the_new_season_started_waits_seven_days():
     show = _show("2026-10-03")
     last = _local(2027, 1, 9, 20)
@@ -82,15 +74,6 @@ def test_a_show_that_premieres_early_counts_for_the_next_season():
     # A winter show that finishes in March is not moved until April.
     winter = _assess(_show("2026-12-22"), _installed(KEYS, _local(2027, 3, 20)), 0)
     assert winter["due"] == _local(2027, 4, 1)
-
-
-def test_a_show_with_episodes_missing_is_left_alone():
-    show = _show("2026-10-03")
-    item = _assess(show, _installed(KEYS[:5], _local(2026, 11, 1)), _local(2027, 3, 1))
-    assert item["state"] == "unfinished" and item["due"] is None and item["missing"] == 1
-    # Fewer target episodes than the subscription expects: still airing.
-    split_cour = _assess(show, _installed(KEYS, _local(2026, 12, 1)), _local(2027, 3, 1), expected_total=12)
-    assert split_cour["state"] == "unfinished" and split_cour["missing"] == 6
 
 
 def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
@@ -161,18 +144,28 @@ def _audit(library, cid, action):
 @pytest.mark.slow
 def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_path):
     client, library, clock = _app(tmp_path)
+    # 季末最后三天才入库，跨季就到期，无须再等七天。
+    clock.set(_local(2026, 12, 28, 23))
     cid = _finished_show(client, library)
     bangumi, tv = tmp_path / "Bangumi", Path(library.config()["tv_root"])
     assert len(_videos(bangumi)) == 6 and not _videos(tv)
+    # 手工放入的字幕随正片搬迁，NAS 缩略图不计入迁移清单。
+    season = _videos(bangumi)[0].parent
+    subtitle = season / "S01E01.extra.zh.ass"
+    subtitle.write_bytes(b"[Script Info]\n")
+    eadir = season / "@eaDir"
+    eadir.mkdir()
+    (eadir / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumb")
 
-    # Still autumn: the last episode stays where it was downloaded to.
+    clock.set(_local(2026, 12, 31, 23))
     assert library._season_end() is False
     overview = client.get("/api/tracking/season-end").json()
     assert overview["enabled"] is True and overview["moves"] is True
     assert overview["items"][0]["state"] == "waiting"
     assert overview["items"][0]["due"] == _local(2027, 1, 1)
 
-    _new_season(library, clock)
+    clock.set(_local(2027, 1, 1, 0, 0, 1))
+    assert client.get("/api/tracking/season-end").json()["items"][0]["state"] == "due"
     assert library._season_end() is True
     assert client.get("/api/tracking/season-end").json()["items"] == []
 
@@ -185,9 +178,11 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     assert len(moved) == 6 and not _videos(bangumi)
     assert all(p.read_bytes() == SAMPLE_MKV.read_bytes() for p in moved)
     assert {p.parent.name for p in moved} == {"S01"}
+    assert list(tv.rglob("*.ass")) == [moved[0].parent / subtitle.name]
+    assert (moved[0].parent / subtitle.name).read_bytes() == b"[Script Info]\n"
     assert _folders(bangumi) == [], "the old work folder is removed"
     [detail] = _audit(library, cid, "tracking_season_end")
-    assert "6 个文件已移到剧集库目录" in detail and "取消订阅" in detail
+    assert "7 个文件已移到剧集库目录" in detail and "取消订阅" in detail
 
     # Every ledger row names the new place, and the worker finds every episode there.
     with database(library.folder) as db:
@@ -230,15 +225,76 @@ def test_invalid_setting_leaves_season_end_disabled_until_enabled(tmp_path):
 def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     client, library, clock = _app(tmp_path)
     res = client.post("/api/subscriptions", json={**SEASON, "feeds": [FEED]})
-    cid = res.json()["collection"]["id"]
-    client.post(f"/api/collections/{cid}/subscription/poll")
+    assert res.status_code == 200, res.text
+    collection = res.json()["collection"]
+    cid = collection["id"]
+    bangumi = tmp_path / "Bangumi"
+    assert Path(collection["library_root"]) == bangumi
+    assert client.post(f"/api/collections/{cid}/subscription/poll").json()["submitted"] == 2
     _drain(library)
-    assert library.collection(cid)["progress"]["published"] == 2
+    col = client.get(f"/api/collections/{cid}").json()
+    assert col["progress"]["published"] == 2
+    published = [Path(r["destination"]) for r in col["report"]["rows"] if r["published"]]
+    assert len(published) == 2
+    for dest in published:
+        assert dest.is_relative_to(bangumi)
+        assert dest.read_bytes() == SAMPLE_MKV.read_bytes()
+    tv = Path(library.config()["tv_root"])
+    assert not _videos(tv)
     _new_season(library, clock)
     assert library._season_end() is False
+    assert _videos(bangumi) == sorted(published) and not _videos(tv)
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     [item] = client.get("/api/tracking/season-end").json()["items"]
-    assert item["state"] == "unfinished" and item["missing"] == 4
+    assert item["state"] == "unfinished" and item["missing"] == 4 and item["due"] is None
+
+
+@pytest.mark.integration
+def test_new_episode_while_waiting_for_the_library_keeps_the_show_in_tracking(tmp_path, monkeypatch):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    _new_season(library, clock)
+    checked = threading.Event()
+    adopt = service.adopt_appended_targets
+
+    def check_catalog(*args):
+        added = adopt(*args)
+        checked.set()
+        return added
+
+    monkeypatch.setattr(service, "adopt_appended_targets", check_catalog)
+    with ThreadPoolExecutor(1) as pool:
+        with library.work:
+            task = pool.submit(library._season_end)
+            assert checked.wait(10)
+            episode = {"key": "S01E07", "season": 1, "episode": 7}
+            assert adopt(library, library.collection(cid), available=[episode]) == ["S01E07"]
+        assert not task.result(timeout=10)
+    [item] = season_end.overview(library)["items"]
+    assert item["missing"] == 1 and item["state"] == "unfinished"
+    assert item["due"] is None
+    assert len(_videos(tmp_path / "Bangumi")) == 6 and not _videos(library.config()["tv_root"])
+
+
+@pytest.mark.integration
+def test_subscription_edited_during_relocation_survives_the_move(tmp_path, monkeypatch):
+    client, library, clock = _app(tmp_path)
+    cid = _finished_show(client, library)
+    _new_season(library, clock)
+    relocate = library.relocate
+    url = f"/api/collections/{cid}/subscription"
+
+    def edit_and_move(*args):
+        assert client.put(url, json={"expected_total": 12}).status_code == 200
+        return relocate(*args)
+
+    monkeypatch.setattr(library, "relocate", edit_and_move)
+    assert not library._season_end()
+    assert len(_videos(library.config()["tv_root"])) == 6
+    assert client.get(url).json()["subscription"]["expected_total"] == 12
+    [item] = season_end.overview(library)["items"]
+    assert item["state"] == "unfinished" and item["missing"] == 6 and item["due"] is None
+    assert not _audit(library, cid, "tracking_season_end")
 
 
 @pytest.mark.integration
@@ -351,19 +407,3 @@ def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     assert len(_videos(tmp_path / "Bangumi")) == 6
     [detail] = _audit(library, cid, "tracking_season_end")
     assert "文件没有移动" in detail and "已有这一季的片单" in detail
-
-
-@pytest.mark.integration
-def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
-    client, library, clock = _app(tmp_path)
-    _finished_show(client, library)
-    season = _videos(tmp_path / "Bangumi")[0].parent
-    (season / "S01E01.extra.zh.ass").write_text("[Script Info]\n", encoding="utf-8")
-    eadir = season / "@eaDir"
-    eadir.mkdir()
-    (eadir / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumb")
-    _new_season(library, clock)
-    assert library._season_end() is True
-    tv = Path(library.config()["tv_root"])
-    assert [p.name for p in tv.rglob("*.ass")] == ["S01E01.extra.zh.ass"]
-    assert _folders(tmp_path / "Bangumi") == []

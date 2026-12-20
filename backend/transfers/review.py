@@ -1,0 +1,274 @@
+"""按下载任务领取清单，按片单核对。网络和文件工作全部在写事务外。"""
+
+from fastapi import HTTPException
+
+from . import cloud_jobs, demo, service
+from .sources import digest
+from .store import db, dumps, load, review_status
+from .torrents import TransferError
+
+_CHECKABLE = {"ready", "downloading", "paused_remote"}
+
+
+def candidates(worker, recheck):
+    active = worker.active()
+    with db(worker.root, worker.mode) as conn:
+        rows = conn.execute("""SELECT t.id,l.collection,t.status,t.client,j.phase,o.info,
+                o.review_due,o.sync_error,o.version
+            FROM transfers t JOIN links l ON l.transfer_id=t.id
+            LEFT JOIN cloud_jobs j ON t.id=j.transfer_id
+            LEFT JOIN transfer_observations o ON t.id=o.transfer_id
+            WHERE t.status NOT IN ('retired','retiring')
+            ORDER BY t.status='ready',o.version IS NOT NULL, o.review_due, t.rowid""").fetchall()
+    now = worker.library.now()
+    cfg = worker.library.config()
+    scopes = {}
+    pending = set()
+    for row in rows:
+        tid = row["id"]
+        if tid in pending or row["collection"] not in active or row["phase"] in cloud_jobs.LOCKED:
+            continue
+        due = (row["review_due"] or 0) <= now
+        if worker.mode == "demo":
+            needed = due
+        elif row["client"] == cloud_jobs.DIRECT:
+            needed = due or (load(row["info"] or "{}").get("phase") != row["phase"])
+        else:
+            needed = (due and not row["sync_error"] and row["info"]
+                      and row["status"] in _CHECKABLE)
+        if recheck and not needed and row["version"] and row["status"] in _CHECKABLE:
+            with db(worker.root, worker.mode) as conn:
+                links = service.linked_rows(conn, tid=tid, snapshot=True, compact=True)
+            for link in links:
+                cid = link["collection"]
+                if cid not in active or link["sync_error"] or not link["fingerprint"]:
+                    continue
+                if cid not in scopes:
+                    scopes[cid] = worker.library.collection(cid)
+                if service.review_fingerprint(cfg, link, scopes[cid]) != link["fingerprint"]:
+                    needed = True
+                    break
+        if needed:
+            pending.add(tid)
+            yield tid
+
+
+def _manifest(files, *, ready):
+    # 不保留下载器返回的其他字段、直链、云端 ID 或凭据。中途完成某个文件不触发入库。
+    selected = []
+    for i, item in enumerate(files):
+        if not item.get("priority", 1):
+            continue
+        if not isinstance(item.get("name"), str) or not item["name"]:
+            raise TransferError("INVALID_RESPONSE", "文件清单缺少文件名")
+        selected.append({
+            "name": item["name"], "size": int(item.get("size", 0)),
+            "index": int(item.get("index", i)), "priority": int(item.get("priority", 1)),
+            "progress": int(ready and item.get("progress", 0) >= 1),
+        })
+    return selected
+
+
+def _demo(worker, row, collection):
+    info = {"save_path": str(worker.root / "downloads" / row["id"])}
+    if not row["recipe"]:
+        names = service.torrent_payload(bytes(row["raw"])).video_paths if row["raw"] else []
+        return info, [{"name": name} for name in names], "demo_manual", "演示环境不向真实下载器提交手动种子"
+    assets = demo.materialize(worker.root, row, collection)
+    files = [{"name": a["relative"], "index": a["index"], "size": a["size"], "progress": 1}
+             for a in assets]
+    return info, files, "ready", "演示文件已准备"
+
+
+def _direct(job):
+    phase = job["phase"]
+    info = {"phase": phase}
+    if phase == "failed":
+        return info, [], "blocked", job["message"]
+    ready = phase == "ready"
+    files = [{"name": f["name"], "size": f.get("size", 0), "progress": int(ready)}
+             for f in load(job["manifest"])]
+    return info, files, "ready" if ready else "downloading", job["message"]
+
+
+def _reschedule(worker, tid, *, empty=None):
+    with db(worker.root, worker.mode) as conn:
+        if empty is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            current = service.linked_rows(conn, tid=tid, snapshot=True, compact=True)
+            if _identity(current) != empty:
+                return
+            # 已拿到空的选择清单，先撤回原可入库快照。网络超时则保留最后的观测。
+            changed = conn.execute("""UPDATE transfer_observations
+                SET manifest='[]',version=NULL,action=NULL
+                WHERE transfer_id=? AND version IS NOT NULL""", (tid,))
+            if changed.rowcount:
+                conn.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
+                conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,media)
+                    SELECT collection,transfer_id,'input',1 FROM links WHERE transfer_id=?""", (tid,))
+        conn.execute("""INSERT INTO transfer_observations(transfer_id,review_due,attempts)
+            SELECT id,?,1 FROM transfers WHERE id=? AND status NOT IN ('retired','retiring')
+            ON CONFLICT(transfer_id) DO UPDATE SET
+                review_due=? + min(120, 2 << min(attempts,6)), attempts=attempts+1""",
+            (worker.library.now()+2, tid, worker.library.now()))
+
+
+def review(worker, tid):
+    try:
+        _review(worker, tid)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    except (OSError, KeyError, ValueError, AttributeError, TypeError) as exc:
+        # 单个任务的临时坏响应不应挡住队尾。下次仍由该任务自己重试。
+        _reschedule(worker, tid)
+        if isinstance(exc, TransferError):
+            return exc.code
+        return "IO_ERROR" if isinstance(exc, OSError) else "INVALID_RESPONSE"
+
+
+def _identity(rows):
+    return {r["collection"]: tuple(r[k] for k in (
+        "client", "remote_hash", "status", "info", "link_role", "link_target_keys",
+        "link_episode_offset", "pack_selection", "pack_confirmed", "cloud_phase", "sync_error",
+    )) for r in rows}
+
+
+def _review(worker, tid):
+    lib = worker.library
+    cfg = lib.config()
+    demo_mode = worker.mode == "demo"
+    with db(worker.root, worker.mode) as conn:
+        rows = service.linked_rows(conn, tid=tid, snapshot=True, compact=not demo_mode)
+    scopes = {r["collection"]: lib.collection(r["collection"])
+              for r in rows if lib.runnable(r["collection"])}
+    if not scopes:
+        return
+    row = next(r for r in rows if r["collection"] in scopes)
+    if row["status"] in ("retired", "retiring") or row["cloud_phase"] in cloud_jobs.LOCKED:
+        return
+    before = _identity(rows)
+    direct = row["client"] == cloud_jobs.DIRECT
+    if demo_mode:
+        info, files, status, message = _demo(worker, row, scopes[row["collection"]])
+    elif direct:
+        job = cloud_jobs.job_for(worker.root, tid)
+        if not job or job["phase"] != row["cloud_phase"]:
+            return
+        info, files, status, message = _direct(job)
+    else:
+        if (row["status"] not in _CHECKABLE or row["client"] != service.client_key(cfg)
+                or row["sync_error"] or not row["remote_hash"]):
+            return
+        files = service.QBittorrent(cfg).files(row["remote_hash"])
+        info = load(row["info"])
+        status, message = row["status"], row["message"]
+    files = _manifest(files, ready=status == "ready")
+    if not files and not demo_mode and (not direct or info["phase"] in ("review", "ready")):
+        _reschedule(worker, tid, empty=before)
+        worker.notify()
+        return
+    manifest = dumps(files)
+    version = digest(manifest)
+    results = {}
+    for link in rows:
+        cid = link["collection"]
+        if cid not in scopes or not (files or demo_mode):
+            continue
+        pack = service._pack_scope(link, scopes[cid])
+        if demo_mode:
+            issue, specials = None, False
+        else:
+            issue, specials = service.check_manifest(link, pack, files)
+        link.update(status=status, version=version)
+        fingerprint = service.review_fingerprint(cfg, link, scopes[cid])
+        results[cid] = (fingerprint, issue, specials)
+    with db(worker.root, worker.mode) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # 映射和设置先在片单库提交，再由 invalidate_reviews 写下载库。
+        # 拿到写锁后复核，才能看见新输入或让它的立即复核请求排在本次提交之后。
+        if worker.stopped.is_set() or lib.config() != cfg:
+            return
+        for link in rows:
+            cid = link["collection"]
+            if cid in results and (not lib.runnable(cid) or results[cid][0] !=
+                                   service.review_fingerprint(cfg, link, lib.collection(cid))):
+                return
+        now = lib.now()
+        if before != _identity(service.linked_rows(conn, tid=tid, snapshot=True, compact=True)):
+            return
+        if direct and conn.execute(
+            "SELECT manifest FROM cloud_jobs WHERE transfer_id=?", (tid,)
+        ).fetchone()[0] != job["manifest"]:
+            return
+        if direct or demo_mode:
+            progress = 1 if status == "ready" else 0
+            if direct and status == "downloading":
+                progress = job["done"] / max(1, job["total"])
+            conn.execute("UPDATE transfers SET status=?,message=?,progress=? WHERE id=?",
+                         (status, message, progress, tid))
+            if demo_mode:
+                total = sum(f["size"] for f in files)
+                if total:
+                    conn.execute("INSERT OR REPLACE INTO transfer_stats VALUES(?,?,?)",
+                                 (tid, total, total))
+        interval = 60 if status == "ready" else 30
+        if status == "ready" and any(not f["progress"] for f in files):
+            interval = 2
+        conn.execute("""INSERT INTO transfer_observations(transfer_id,observed,info,manifest,version,review_due)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(transfer_id) DO UPDATE SET
+            info=excluded.info,manifest=excluded.manifest,version=excluded.version,attempts=0,
+            review_due=excluded.review_due,observed=COALESCE(excluded.observed,observed)""",
+            (tid, now if direct or demo_mode else None, dumps(info), manifest, version, now+interval))
+        _save_reviews(conn, tid, rows, results, now)
+        if direct and info["phase"] == "review":
+            _handoff(conn, tid, rows, results)
+        elif not demo_mode and not direct and len(rows) == 1 and info.get("owned"):
+            _suggest_action(conn, tid, status, results[row["collection"]][1])
+    worker.notify()
+    if direct and worker.owner.cloud_worker:
+        worker.owner.cloud_worker.wake_event.set()
+    if not demo_mode and not direct:
+        worker.owner.commands.wake_event.set()
+
+
+def _save_reviews(conn, tid, rows, results, now):
+    for link in rows:
+        cid = link["collection"]
+        if cid not in results:
+            continue
+        fingerprint, issue, specials = results[cid]
+        encoded = dumps(issue) if issue else None
+        if fingerprint == link["fingerprint"] and encoded == link["review_issue"]:
+            continue
+        conn.execute("INSERT OR REPLACE INTO transfer_reviews VALUES(?,?,?,?,?)",
+                     (cid, tid, fingerprint, encoded, int(specials)))
+        if not link["fingerprint"]:
+            conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,created)
+                          VALUES(?,?,'manifest',?)""", (cid, tid, now))
+        state = review_status(issue) if issue else "verified"
+        conn.execute("""INSERT INTO transfer_events(collection,transfer_id,kind,status,media,created)
+                        VALUES(?,?,'review',?,1,?)""", (cid, tid, state, now))
+
+
+def _handoff(conn, tid, rows, results):
+    if any(not issue for _, issue, _ in results.values()):
+        conn.execute("""UPDATE cloud_jobs SET phase='sync',message='清单已核对，等待回传',due=0
+                        WHERE transfer_id=? AND phase='review'""", (tid,))
+    elif len(rows) == 1 and rows[0]["link_role"] == "episode":
+        issue = results[rows[0]["collection"]][1]
+        conn.execute("UPDATE cloud_jobs SET phase='failed',message=? WHERE transfer_id=?",
+                     (issue["message"], tid))
+        conn.execute("UPDATE transfers SET status='blocked',message=? WHERE id=?",
+                     (issue["message"], tid))
+
+
+def _suggest_action(conn, tid, status, issue):
+    if issue and status == "downloading":
+        conn.execute("UPDATE transfer_observations SET action='stop' WHERE transfer_id=?", (tid,))
+    elif not issue and status == "paused_remote":
+        conn.execute("""UPDATE transfer_observations SET action='start' WHERE transfer_id=?
+            AND (EXISTS (SELECT 1 FROM season_metadata_holds WHERE transfer_id=?)
+              OR EXISTS (SELECT 1 FROM controlled_stops WHERE transfer_id=?))""", (tid, tid, tid))
+    elif not issue and status in ("downloading", "ready"):
+        conn.execute("DELETE FROM season_metadata_holds WHERE transfer_id=?", (tid,))

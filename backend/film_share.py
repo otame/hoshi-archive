@@ -97,10 +97,11 @@ def share(library, cid, body):
                 "UPDATE collections SET decisions=?,next_run=0,updated=? WHERE id=?",
                 (dump(decisions), stamp, other["id"]),
             )
-            run("UPDATE collections SET next_run=0 WHERE id=?", (cid,))
+            run("UPDATE collections SET next_run=0,media_revision=media_revision+1 WHERE id=?", (cid,))
             library.log(run, other["id"], "map", c["work"]["title"] + " 的下载", now=stamp)
             library.log(run, cid, "map", "收进《" + other["work"]["title"] + "》", now=stamp)
     library.changed.set()
+    library.invalidate_reviews(other["id"])
     return {"id": other["id"], "title": other["work"]["title"]}
 
 

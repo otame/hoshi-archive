@@ -1,7 +1,11 @@
-"""入库计划：读下载进度、算计划和问题、写成报告，以及人工的入库预览和确认。"""
+"""基于已核对的本地快照规划入库、生成报告、人工预览和确认。"""
 
 import json
 import logging
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -10,13 +14,107 @@ from ..settings import known_media_roots
 from ..storage import dump, fingerprint, json_dict
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
+LEASE_SECONDS = 120
 
 
 class Interrupted(Exception):
-    """The order was paused, deleted or stopped while its files were being processed."""
+    """处理期间片单输入、状态或租约已经变化。"""
+
+
+@dataclass(frozen=True)
+class MediaLease:
+    library: object
+    cid: str
+    token: str
+    revision: int
+
+    def current(self):
+        return bool(self.library.store.one(
+            """SELECT 1 FROM collections WHERE id=? AND lease=? AND media_revision=?
+               AND state='active' AND cancelled=0 AND lease_until>?""",
+            (self.cid, self.token, self.revision, self.library.now()),
+        ))
+
+    def check(self):
+        if not self.current():
+            raise Interrupted
+
+    @contextmanager
+    def write(self):
+        """先取得短写事务，再核实所有权，检查和写回期间不能插入新唤醒。"""
+        with self.library.store.tx() as run:
+            valid = run(
+                """SELECT 1 FROM collections WHERE id=? AND lease=? AND media_revision=?
+                   AND state='active' AND cancelled=0 AND lease_until>?""",
+                (self.cid, self.token, self.revision, self.library.now()),
+            ).first()
+            if not valid:
+                raise Interrupted
+            yield run
+
+    def renew(self, stop):
+        while not stop.wait(LEASE_SECONDS / 3):
+            try:
+                with self.write() as run:
+                    run("UPDATE collections SET lease_until=? WHERE id=?",
+                        (self.library.now() + LEASE_SECONDS, self.cid))
+            except Interrupted:
+                return
+            except Exception as exc:
+                log.error("片单续租失败：%s", type(exc).__name__)
 
 
 class Planning:
+    @contextmanager
+    def _media_session(self, cid, token=None):
+        """后台使用已领的租约。人工操作只借用租约，不改动原有入库时间。"""
+        from ..transfers.commands import publication_slot
+
+        manual = token is None
+        if manual:
+            token = uuid.uuid4().hex
+            with self.store.tx() as run:
+                now = self.now()
+                row = run("SELECT * FROM collections WHERE id=?", (cid,)).mappings().first()
+                if not row or row["state"] == "deleted":
+                    raise HTTPException(404, "找不到片单")
+                if row["cancelled"] or row["state"] != "active":
+                    raise HTTPException(409, "请先恢复片单")
+                if row["lease_until"] > now:
+                    raise HTTPException(409, "后台正在整理这张片单，请稍后再试")
+                run("UPDATE collections SET lease=?,lease_until=? WHERE id=?",
+                    (token, now + LEASE_SECONDS, cid))
+        else:
+            row = self.store.one("SELECT * FROM collections WHERE id=? AND lease=?", (cid, token))
+            if not row:
+                raise Interrupted
+        lease = MediaLease(self, cid, token, row["media_revision"])
+        stop = threading.Event()
+        keeper = threading.Thread(target=lease.renew, args=(stop,), name="media-lease", daemon=True)
+        try:
+            keeper.start()
+            with publication_slot(self, cid) as available:
+                if not available:
+                    if manual:
+                        raise HTTPException(409, "正在移除下载，请稍后再试")
+                    with lease.write() as run:
+                        run("UPDATE collections SET next_run=? WHERE id=? AND next_run=-1",
+                            (self.now() + 2, cid))
+                    raise Interrupted
+                lease.check()
+                yield self.from_row(row), lease
+        except Interrupted:
+            if manual:
+                raise HTTPException(409, "片单状态已变化，请重新预览") from None
+            raise
+        finally:
+            stop.set()
+            keeper.join()
+            # 过期后可能已有新的执行者。只释放自己的租约，不动任何排期或报告。
+            with self.store.tx() as run:
+                run("UPDATE collections SET lease=NULL,lease_until=0 WHERE id=? AND lease=?",
+                    (cid, token))
+
     def _config_for(self, c):
         config = self.config()
         config["movie_root" if c["work"]["kind"] == "movie" else "tv_root"] = c[
@@ -117,22 +215,10 @@ class Planning:
     def compute(self, c):
         from .. import archive_scope
         from ..media import build_plan
-        from ..transfers import poll_assets
+        from ..transfers.service import load_assets
 
         config = self._config_for(c)
-        transfer_config = config
-        if config["mode"] == "live":
-            transfer_config = {
-                **config,
-                "stop_completed": not self.store.one(
-                    "SELECT 1 FROM retained_downloads WHERE collection=?", (c["id"],)
-                ),
-            }
-        with self.guard:
-            # Polling may start or stop torrents, so it must not overlap a user command.
-            if not self.runnable(c["id"]):
-                raise Interrupted
-            batch = poll_assets(self.folder, transfer_config, c)
+        batch = load_assets(self.folder, config, c)
         archive_scope.prepare(c, batch)
         assets = batch.get("assets", [])
         enriched = self._with_subscription_meta(c)
@@ -168,7 +254,7 @@ class Planning:
         return {key for key, number in numbers.items() if number in later}
 
     def _record(self, c, batch, plan, issues):
-        issues = [*issues, *plan.get("issues", [])]
+        issues = [*issues, *self.online.issues(c, plan["rows"]), *plan.get("issues", [])]
         for row in plan["rows"]:
             for item in row.get("issues", []):
                 issues.append({**item, "key": row["key"]})
@@ -265,16 +351,10 @@ class Planning:
         return config, plan, issues
 
     def preview(self, cid):
-        with self.working():
-            c = self.collection(cid)
-            if c["state"] != "active" or c["cancelled"]:
-                raise HTTPException(409, "请先恢复片单")
-            try:
-                _, plan, issues = self._manual_plan(c)
-            except Interrupted:
-                raise HTTPException(409, "片单状态已变化，请重新预览") from None
-            pid = fingerprint([cid, plan["plan_version"], c["decisions"], c["policy"]])
-            with self.store.tx() as run:
+        with self.working(), self._media_session(cid) as (c, lease):
+            _, plan, issues = self._manual_plan(c)
+            pid = fingerprint([cid, lease.revision, plan["plan_version"]])
+            with lease.write() as run:
                 run("DELETE FROM plans WHERE collection_id=? AND id<>?", (cid, pid))
                 run(
                     "INSERT OR REPLACE INTO plans VALUES(?,?,?,?)",
@@ -285,26 +365,20 @@ class Planning:
     def apply(self, pid, version):
         from ..media import apply_plan
 
-        with self.working():
-            record = self.store.one("SELECT * FROM plans WHERE id=?", (pid,))
-            if not record:
-                raise HTTPException(404, "计划不存在")
-            c = self.collection(record["collection_id"])
-            if c["cancelled"] or c["state"] != "active":
-                raise HTTPException(409, "片单已停止跟踪")
-            try:
-                config, plan, issues = self._manual_plan(c)
-            except Interrupted:
-                raise HTTPException(409, "片单状态已变化，请重新预览") from None
-            current_id = fingerprint(
-                [c["id"], plan["plan_version"], c["decisions"], c["policy"]]
-            )
+        record = self.store.one("SELECT collection_id FROM plans WHERE id=?", (pid,))
+        if not record:
+            raise HTTPException(404, "计划不存在")
+        cid = record["collection_id"]
+        with self.working(), self._media_session(cid) as (c, lease):
+            config, plan, issues = self._manual_plan(c)
+            current_id = fingerprint([cid, lease.revision, plan["plan_version"]])
             if (
                 version != plan["plan_version"]
                 or pid != current_id
                 or any(i.get("code") == "ORDER_CONFLICT" for i in issues)
             ):
                 raise HTTPException(409, "计划或集序已变化，请重新预览")
+            lease.check()
             if plan.get("layout_changes"):
                 from ..media.layout_migration import migrate_layout
 
@@ -321,13 +395,22 @@ class Planning:
                     config,
                     c,
                     plan,
-                    lambda: self.runnable(c["id"]),
+                    lease.current,
                     clock=self.clock,
                 )
-                self._note_replaced(c, result)
-                self._rename_film(c, config)
-            self.wake(c["id"])
+                self._after_publish(c, config, plan, result, lease.current)
+            self.wake(cid, lease=lease)
             return result
+
+    def _after_publish(self, c, config, plan, result, proceed):
+        # 复制或替换期间租约可能已失效。通知已经落盘的变更，下一轮复用成品时不会再写。
+        try:
+            self._note_replaced(c, result)
+            if not proceed():
+                raise Interrupted
+            self._rename_film(c, config)
+        finally:
+            self._ask_plex_to_scan(c, config, plan, result)
 
     def _note_replaced(self, c, result):
         """Log BD replacements and refresh the collections that lost episodes.

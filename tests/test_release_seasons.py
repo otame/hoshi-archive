@@ -99,12 +99,6 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
     assert release_seasons.parts({"work": {"kind": "movie"}, "targets": MERGED}) == []
 
 
-def test_matching_episode_count_only_identifies_a_named_part():
-    collection = merged()
-    assert season_pack.title_evidence("Show 第二季 全10話", collection) == ("season", "part")
-    assert season_pack.title_evidence("Show 全10話", collection) == ("incompatible", "episodes")
-
-
 @pytest.mark.parametrize(
     "title, expected",
     [
@@ -178,11 +172,14 @@ def test_a_named_part_is_the_only_one_its_files_can_cover():
     assert release_seasons.named_part("Show Part 10", HALVES, 3) == (False, None)
 
 
-def test_title_without_a_known_label_needs_the_parts_own_numbers():
+def test_title_identifies_a_part_by_known_label_or_absolute_range():
     collection = merged()
     assert season_pack.title_part("Show S01 [01-28]", collection) == PARTS[0]
     assert season_pack.title_part("Show S2", collection) == PARTS[1]
     assert season_pack.title_part("Show S01 [01-38]", collection) is None
+    # 只写总集数时，必须同时点名该分段。
+    assert season_pack.title_evidence("Show 第二季 全10話", collection) == ("season", "part")
+    assert season_pack.title_evidence("Show 全10話", collection) == ("incompatible", "episodes")
     unlabelled = merged([{**p, "label": None} for p in PARTS])
     assert season_pack.status("Show S2 [01-10]", unlabelled) == "incompatible"
     assert season_pack.status("Show [29-38]", unlabelled) == "season"
@@ -205,6 +202,9 @@ def test_absolute_numbers_agree_in_the_title_and_manifest(title, first, evidence
     assert season_pack.title_evidence(title, collection) == ("season", evidence)
     assert season_pack.manifest_status(paths, collection, release=title) == "season"
     assert season_pack.manifest_status(paths, collection, release="Show") == "season"
+    # 缺分段资料时，只有从第一集开始的整季清单仍然完整。
+    expected = "season" if first == 1 else "incompatible"
+    assert season_pack.manifest_status(paths, merged(None), release="Show") == expected
 
 
 def test_a_single_volume_needs_review_and_its_files_cannot_cover_the_part():
@@ -214,22 +214,6 @@ def test_a_single_volume_needs_review_and_its_files_cannot_cover_the_part():
     assert season_pack.title_evidence(title, collection) == ("review", "part")
     assert season_pack.manifest_status(paths, collection, release=title) == "incompatible"
     assert season_pack.manifest_status(paths, collection, release="[G] Show S2 Vol.3 [BD]") == "incompatible"
-
-
-def test_manifest_missing_the_last_episode_cannot_cover_the_part():
-    paths = [f"Show S2 [{n:02d}].mkv" for n in range(1, 10)]
-    assert season_pack.manifest_status(paths, merged(), release="Show S2") == "incompatible"
-
-
-def test_manifest_without_parts_still_needs_the_whole_season():
-    paths = [f"Show S2 [{n:02d}].mkv" for n in range(1, 11)]
-    assert season_pack.manifest_status(paths, merged(None), release="Show S2") == (
-        "incompatible"
-    )
-    absolute = [f"[{n:02d}].mkv" for n in range(29, 39)]
-    assert season_pack.manifest_status(absolute, merged(None), release="Show") == (
-        "incompatible"
-    )
 
 
 @pytest.mark.parametrize(
@@ -276,14 +260,17 @@ def test_files_already_on_the_merged_numbers_are_left_alone():
 
 def test_parts_saved_with_a_download_are_used_when_its_files_are_mapped():
     collection = merged(None)
+    paths = [f"Show S2 [{n:02d}].mkv" for n in range(1, 11)]
+    assert season_pack.manifest_status(paths, collection, release="Show S2") == "incompatible"
+    assert season_pack.manifest_status(paths, merged(), release="Show S2") == "season"
     assets = [
         {
             "transfer_id": "t1",
-            "relative": f"Show S2 [{n:02d}].mkv",
+            "relative": path,
             "release": "Show S2",
             "parts": PARTS,
         }
-        for n in range(1, 11)
+        for path in paths
     ] + [{"transfer_id": "t2", "relative": "Show S2 [01].mkv", "release": "Show S2"}]
     assert transfer_continuations(assets, collection) == {"t1": {2: (1, 28)}}
 
@@ -355,10 +342,9 @@ def test_a_later_season_pack_is_accepted_for_a_merged_season(tmp_path, monkeypat
             {"season": 1, "index": 1, "first": 1, "last": 6, "label": None},
             {"season": 1, "index": 2, "first": 7, "last": 10, "label": 2},
         ]
-        # 保存下来的核对范围在之后轮询下载器时照样认这个包。
+        # 用提交时保存的分段核对清单，缺末集时不能把它当作完整的一段。
         (row,) = service.list_transfers(root, {"mode": "demo"}, order["id"])
         scope = service._pack_scope(row, {"work": order["work"]})
         paths = [f"Show S2 [{n:02d}].mkv" for n in range(1, 5)]
-        assert (
-            season_pack.manifest_status(paths, scope, release=row["title"]) == "season"
-        )
+        assert season_pack.manifest_status(paths, scope, release=row["title"]) == "season"
+        assert season_pack.manifest_status(paths[:-1], scope, release=row["title"]) == "incompatible"

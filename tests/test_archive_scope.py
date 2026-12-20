@@ -15,6 +15,7 @@ from backend.media.core import season_continuations, source_keys, special_by_tit
 from backend.media.retirement import _transfer_ready
 from backend.transfers import season_pack, service
 from backend.transfers.store import db
+from tests.transfer_fixtures import advance_downloads
 
 
 def test_scope_uses_the_part_saved_with_each_download():
@@ -159,6 +160,8 @@ def test_old_unassigned_conflict_can_be_reviewed_without_scope_hint(tmp_path, mo
             for item in files:
                 if item["relative"] == "NCOP01.mkv":
                     item["relative"] = "[Group][Unknown Short][01].mkv"
+                    source = Path(item["path"])
+                    item["path"] = str(source.replace(source.with_name(item["relative"])))
             return files
 
         monkeypatch.setattr(demo, "materialize", conflict)
@@ -220,11 +223,11 @@ def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, mon
             "magnet": "magnet:?xt=urn:btih:" + "b" * 40 + "&dn=Show+Complete",
         },
     )
-    initial = service.poll_assets(tmp_path, config, collection)
+    initial = advance_downloads(tmp_path, config, collection)
     assert not archive_scope.discover(collection, initial)
     qb.rows[0]["state"] = "downloading"
     qb.paths = [(p, 1) for p in yabai_pack()] + [("SP02.mkv", 0), ("SP01.mkv", 1)]
-    batch = service.poll_assets(tmp_path, config, collection)
+    batch = advance_downloads(tmp_path, config, collection)
     archive_scope.prepare(collection, batch)
     assert len(qb.rows) == 1 and not batch["assets"] and not batch["issues"]
     assert {item["relative"] for item in batch["scope_candidates"]} == {

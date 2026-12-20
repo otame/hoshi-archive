@@ -65,10 +65,22 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
     wake_interrupts_backoff = False
 
     def __init__(self, folder, mode, clock=None):
+        from ..media.cleanup_worker import Cleanup
+        from ..transfers.commands import CommandLocks
+        from ..transfers.scheduler import Downloads
+        from .download_events import DownloadEvents
+        from .inspection import Inspection
+        from .online import OnlineSubtitles
+        from .periodic import Maintenance, SeasonEnd
+
         self.folder = Path(folder).resolve()
         self.clock = clock or SystemClock()
         self.store = Storage(self.folder)
         self.default = defaults(self.folder, mode)
+        if mode == "live":
+            from ..transfers.controls import recover_removals
+
+            recover_removals(self.folder)
         if mode == "demo":
             for k in ("download_root", "tv_root", "movie_root"):
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
@@ -79,7 +91,23 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         # first, and never wait for it while holding `guard`.
         self.guard = threading.RLock()
         self.work = threading.RLock()
-        self.maintained = 0.0
+        self.download_commands = CommandLocks()
+        self.download_events = DownloadEvents(self)
+        self.downloads = Downloads(self)
+        self.inspection = Inspection(self)
+        self.cleanup = Cleanup(self)
+        self.online = OnlineSubtitles(self)
+        self.season_end = SeasonEnd(self)
+        self.maintenance = Maintenance(self)
+        self.services = (
+            self.download_events,
+            *self.downloads.services,
+            self.online,
+            self.cleanup,
+            self.inspection,
+            self.season_end,
+            self.maintenance,
+        )
         # 见 _season_end()：下一次检查追番季度完结处理的时刻（monotonic）。
         self.season_checked = 0.0
         # 见 listed()：片单 id → (这一行的原始内容, 解析结果)。
@@ -88,6 +116,23 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self._plex_filled = {}
         # 见 _pace()：片单 id → 上一次没有变化的处理之后等了几秒。
         self._quiet = {}
+
+    def start(self):
+        super().start()
+        for service in self.services:
+            service.start()
+
+    def invalidate_reviews(self, cid=None):
+        """选集、映射或设置已改变。立即复核，并取消按旧输入排队的指令。"""
+        from ..transfers.store import db
+
+        with db(self.folder, self.default["mode"]) as conn:
+            conn.execute(
+                """UPDATE transfer_observations SET review_due=0,action=NULL
+                   WHERE transfer_id IN (SELECT transfer_id FROM links WHERE ? IS NULL OR collection=?)""",
+                (cid, cid),
+            )
+        self.downloads.wake()
 
     def now(self):
         return self.clock.now()

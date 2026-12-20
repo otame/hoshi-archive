@@ -298,7 +298,7 @@ def _submit(library, context, body, choices):
     if downloader == "qb":
         service.client_key(config)
 
-    with library.guard:
+    with service.submission_guard(library, config):
         if draft:
             collection = library.find_equivalent(**selected) or library.create(**selected)
         else:
