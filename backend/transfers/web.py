@@ -173,13 +173,15 @@ def _options(body):
     return assumption, offset, downloader
 
 
-def _episode(collection, key, offset, downloader):
+def require_episode(collection, key):
     if collection["work"]["kind"] == "movie":
         invalid("WEB 电影不支持单集下载")
     if not isinstance(key, str) or not any(t["key"] == key for t in collection["targets"]):
         invalid("请指定所选季内的目标集")
-    if downloader != "qb":
-        invalid("散装单集请使用 qBittorrent")
+
+
+def _episode(collection, key, offset):
+    require_episode(collection, key)
     return {"role": "episode", "target_keys": [key], "episode_offset": offset}
 
 
@@ -230,7 +232,7 @@ def _choices(root, config, sid, owner, body):
                 invalid(match.get("skip_reason") or "请选择一个匹配的 WEB 发行包")
             payload["episode_offset"] = offset
         else:
-            payload.update(_episode(owner, key, match.get("fixed_offset", offset), downloader))
+            payload.update(_episode(owner, key, match.get("fixed_offset", offset)))
             if key in chosen or match.get("target_key") != key:
                 invalid("单集重复或集号不符，请核对目标集和偏移")
             chosen.add(key)
@@ -244,7 +246,9 @@ def _submit(library, context, body, choices):
 
     root, config = library.folder, library.config()
     require_archive(context, config)
-    assumption, offset, _ = _options(body)
+    assumption, offset, downloader = _options(body)
+    if downloader == "115" and config["mode"] != "live":
+        invalid("演示模式不连接 115")
     movie = context["work"]["kind"] == "movie"
     if movie and offset:
         invalid("WEB 电影不支持集号偏移")
@@ -291,7 +295,7 @@ def _submit(library, context, body, choices):
             invalid("同一个种子不能用于多个单集")
         hashes.update(torrent.hashes)
         prepared.append((payload, data))
-    if prepared[0][0]["downloader"] == "qb":
+    if downloader == "qb":
         service.client_key(config)
 
     with library.guard:
@@ -360,7 +364,7 @@ def import_manual(library, context, body):
         keys = body.get("target_keys")
         if not isinstance(keys, list) or len(keys) != 1:
             invalid("单集下载请指定一个目标集")
-        payload.update(_episode(context, keys[0], offset, downloader))
+        payload.update(_episode(context, keys[0], offset))
     elif body.get("role", "pack") != "pack":
         invalid("请选择发行包或单集")
     payload["idempotency_key"] = "web-import:" + digest(dumps(payload))

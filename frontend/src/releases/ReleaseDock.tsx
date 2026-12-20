@@ -5,6 +5,7 @@ import { bytes } from "../lib/format";
 import type { TransferSubmit, WorkSearchDownload } from "../api/types";
 import { partLabel, WebSubtitles, type Assumption } from "./WebReleases";
 import { sourceNames } from "./releaseLabels";
+import { DownloadMethod } from "./Cloud115";
 
 /** 选中发行包后停在页面底部的确认栏：挑下载来源和下载方式，确认下载。 */
 export function ReleaseDock({
@@ -64,13 +65,7 @@ export function ReleaseDock({
             </select>
           </label>
           {connected && chosen.origins.find((o: Data) => o.id === origin)?.source !== "u2" && (
-            <label>
-              下载方式
-              <select value={useCloud ? "115" : "qb"} onChange={e => setUseCloud(e.target.value === "115")}>
-                <option value="qb">qBittorrent</option>
-                <option value="115">115 云下载（消耗配额）</option>
-              </select>
-            </label>
+            <DownloadMethod value={useCloud} change={setUseCloud} hint="消耗配额" />
           )}
           {detail && (
             <a

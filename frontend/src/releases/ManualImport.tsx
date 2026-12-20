@@ -3,6 +3,7 @@ import { file64 } from "../lib/format";
 import type { TransferSubmit, WorkSearchDownload } from "../api/types";
 import { WebOffset, WebSubtitles, type Assumption } from "./WebReleases";
 import type { WebTarget } from "./webEpisodes";
+import { DownloadMethod } from "./Cloud115";
 
 /** 手动导入磁力或种子。WEB 可指定字幕假设，剧集可指定导入范围和集号偏移。 */
 export function ManualImport({
@@ -50,13 +51,8 @@ export function ManualImport({
           </>}
           <WebSubtitles value={assumption} change={setAssumption} />
         </div>}
-        {connected && !manualKey && <label className="inline import-row">
-          下载方式
-          <select value={manualCloud ? "115" : "qb"} onChange={e => setManualCloud(e.target.value === "115")}>
-            <option value="qb">qBittorrent</option>
-            <option value="115">115 云下载（仅公开种子）</option>
-          </select>
-        </label>}
+        {connected && <DownloadMethod className="inline import-row" value={manualCloud}
+          change={setManualCloud} hint="仅公开种子" />}
         {draft && !web && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
         <div className="inline import-row">
           <label>

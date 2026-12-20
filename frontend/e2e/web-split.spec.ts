@@ -65,7 +65,7 @@ test("手机上 23 个单集可全选、只加速公开任务并二次确认批�
   await page.setViewportSize({ width: 390, height: 844 });
   const { path, url } = await splitCollection(page, request);
   const tasks = Array.from({ length: 23 }, (_, i) => ({
-    id: String(i + 24), title: "单集 S01E" + (i + 24), status: "downloading",
+    id: String(i + 24), title: "单集 S01E" + (i + 24), status: ["metadata", "queued"][i] ?? "downloading",
     target_keys: ["S01E" + (i + 24)], boostable: i < 22, source: "mikan", progress: 0.2,
   }));
   const ids = tasks.map(t => t.id);

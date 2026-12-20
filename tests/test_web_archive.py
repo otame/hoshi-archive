@@ -1,6 +1,7 @@
 """电影和整季 WEB 搜索、下载、入库、原片单洗版。"""
 
 import hashlib
+import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,6 +19,7 @@ from backend.media.core import season_continuations, source_keys
 from backend.schemas.responses import ReleaseSearch, WebAccepted
 from backend.tracking import feeds
 from backend.transfers import cloud_jobs, demo, search, season_pack, service, sources, web
+from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
 
 KEYS = [f"S01E{ep:02d}" for ep in range(1, 13)]
@@ -553,15 +555,82 @@ def test_web_source_restrictions_and_cross_search(app):
     assert accepted["transfers"][0]["source"] == "mikan"
 
 
-def test_mikan_cloud_public_pack_only(monkeypatch, tmp_path):
+@pytest.fixture
+def web_cloud_search(tmp_path, monkeypatch):
+    targets = [{"season": 1, "episode": n, "key": KEYS[n - 1]} for n in (1, 2)]
+    items = [
+        sources.make_item("mikan", f"[Group] Show [{n}]", f"/Home/Episode/{n}",
+                          f"magnet:?xt=urn:btih:{n:040x}")
+        for n in (50, 53)
+    ]
+    monkeypatch.setattr("backend.catalog.metadata.get_episodes", lambda *args: targets)
+    monkeypatch.setattr(search, "mikan_items", lambda *args: items)
+    monkeypatch.setattr(search._pool, "submit", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(cloud_jobs.openlist, "read", lambda root: {"id": "test", "folder": "/archive"})
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        lib = client.app.state.library
+        lib.configure({"download_root": str(tmp_path / "downloads"), "tv_root": str(tmp_path / "tv")})
+        c = lib.create(
+            {"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "5", "year": 2026},
+            "aired", targets, {"season_pack": True},
+        )
+        result = find(client, MIKAN, c["id"])
+        episodes = {i["raw_episode"]: i for i in result["items"]}
+        picks = [
+            {**pick(episodes[50]), "target_key": KEYS[0]},
+            {**pick(episodes[53]), "target_key": KEYS[1], "episode_offset": -51},
+        ]
+        yield client, lib, c, result, picks
+
+
+@pytest.mark.integration
+def test_web_cloud_episodes_keep_individual_offsets_and_jobs(web_cloud_search):
+    client, lib, c, result, picks = web_cloud_search
+    options = {"episode_offset": -49, "downloader": "115"}
+    accepted = submit(client, result, picks, **options)
+    assert accepted == submit(client, result, picks, **options)
+    assert [t["target_keys"] for t in accepted["transfers"]] == [[KEYS[0]], [KEYS[1]]]
+    rows = service.list_transfers(lib.folder, lib.config(), c["id"])
+    assert [r["link_episode_offset"] for r in rows] == [-49, -51]
+    jobs = [cloud_jobs.job_for(lib.folder, r["id"]) for r in rows]
+    assert [j["kind"] for j in jobs] == ["direct", "direct"]
+    assert len({j["folder"] for j in jobs}) == 2
+    for job, number in zip(jobs, (50, 53), strict=True):
+        assert job["btih"] == f"{number:040x}"
+        cloud_jobs.update(
+            lib.folder, job["transfer_id"], phase="review",
+            manifest=json.dumps([{"name": f"Show [{number}].mkv"}]),
+        )
+    batch = service.poll_assets(lib.folder, lib.config(), c)
+    assert not batch["issues"] and "pack_manifests" not in batch
+    assert [t["cloud"]["phase"] for t in batch["transfers"]] == ["sync", "sync"]
+    assert not any(t["boostable"] for t in batch["transfers"])
+
+
+@pytest.mark.integration
+def test_web_cloud_batch_rolls_back_on_later_qb_conflict(web_cloud_search):
+    client, lib, c, result, picks = web_cloud_search
+    lib.configure({"qb_url": "http://localhost:18913"})
+    qb = submit(client, result, [picks[1]])["transfers"][0]
+    conflict = submit(client, result, picks, 409, episode_offset=-49, downloader="115")
+    assert conflict["detail"]["code"] == "DUPLICATE"
+    url = f"/api/collections/{c['id']}/transfers"
+    (remaining,) = client.get(url).json()["items"]
+    assert remaining["id"] == qb["id"] and remaining["boostable"]
+    with db(lib.folder, "live") as conn:
+        assert not conn.execute("SELECT 1 FROM cloud_jobs").fetchone()
+
+
+def test_mikan_cloud_pack_and_web_episode_require_public_source(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cloud_jobs.openlist, "read", lambda root: {"id": "test", "folder": "/archive"}
     )
     config = {"mode": "live", "download_root": str(tmp_path)}
     for source in ("mikan", "dmhy"):
-        for scope, role in (("public", "episode"), ("private", "pack")):
-            with pytest.raises(TransferError):
-                cloud_jobs.check(tmp_path, config, source, scope, ["a" * 40], role)
+        with pytest.raises(TransferError):
+            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "pack")
+        with pytest.raises(TransferError, match="公开"):
+            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "episode", tier="web")
         assert (
             cloud_jobs.check(tmp_path, config, source, "public", ["a" * 40], "pack")[0] == "a" * 40
         )

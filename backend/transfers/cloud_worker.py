@@ -136,7 +136,7 @@ class CloudWorker(BackgroundService):
             self._error(job, "OpenList 或 qB 返回了不完整的数据，请核对任务", False)
 
     def _error(self, job, message, transient, wait=False):
-        """wait: qB is still busy (moving files). Check again later without using up retries."""
+        """wait: qB is fetching metadata or moving files. Do not use up retries."""
         tid = job["transfer_id"]
         with self.library.guard:
             current = job_for(self.root, tid)
@@ -152,6 +152,9 @@ class CloudWorker(BackgroundService):
             n = current["attempts"] + 1
             if wait:
                 update(self.root, tid, message=message, due=time.time() + 10)
+                if current["message"] == message:
+                    # 等待状态没变时，不让每个单集都重复唤醒整张片单。
+                    return
             elif current["phase"] in LOCKED or (transient and n <= 5):
                 update(
                     self.root,
