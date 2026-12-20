@@ -1362,10 +1362,23 @@ def _drop_blocked_files(rows, files):
 def _settle_replaces(files, rows):
     """An old file holding several episodes goes only when this plan brings all of
     them. Returns the old versions each episode still replaces."""
-    video_keys = {f["key"] for f in files if f["kind"] == "video"}
+    if not any(f.get("replaces") for f in files):
+        return {}
+    videos = [f for f in files if f["kind"] == "video"]
+    video_keys = {f["key"] for f in videos}
+    # A missing download can fall back to the very file another episode would
+    # retire. Keep its sidecars too. A new video may still take over the same name.
+    in_use = {_path_key(Path(f["source"])) for f in videos}
+    in_use.update(
+        _path_key(Path(row["destination"]))
+        for row in rows if row["published"] and row["destination"]
+    )
     for f in files:
         if f.get("replaces"):
-            f["replaces"] = [r for r in f["replaces"] if set(r["sharing"]) <= video_keys]
+            f["replaces"] = [
+                r for r in f["replaces"]
+                if set(r["sharing"]) <= video_keys and _path_key(Path(r["dest"])) not in in_use
+            ]
             if not f["replaces"]:
                 del f["replaces"]
     replacing = {f["key"]: f["replaces"] for f in files if f.get("replaces")}

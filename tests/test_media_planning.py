@@ -202,10 +202,6 @@ def _row(plan, key="S01E01"):
     return next(r for r in plan["rows"] if r["key"] == key)
 
 
-def _video(plan, key="S01E01"):
-    return next(f for f in plan["files"] if f["key"] == key and f["kind"] == "video")
-
-
 @pytest.mark.integration
 def test_two_files_for_one_episode_conflict(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
@@ -337,25 +333,47 @@ def test_subtitle_replacement_requires_ownership_and_explicit_choice(lib, monkey
 
 
 @pytest.mark.integration
-def test_old_file_holding_more_episodes_than_the_plan_brings_stays(lib, monkeypatch):
-    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
-    bd = _file(lib, "Hoshi Archive - 01 [BDRip].mkv", b"bd", "tr", tier="bdrip")
-    old = {
-        "own": False,
-        "source": "/elsewhere/old.mp4",
-        "files": [str(lib.folder / "elsewhere.mp4")],
-        "sharing": ["S01E01", "S01E02"],
-        "collection": "other",
-        "target": "S01E01",
-        "tier": "web",
-        "version": "old-version",
-    }
-    monkeypatch.setattr(workflow, "plan_episode", lambda *a: [old])
-    monkeypatch.setattr(workflow, "plan_outside", lambda *a, **kw: [])
-    plan = _plan(lib, c, [bd])
-    row, video = _row(plan), _video(plan)
-    assert row["status"] == "ready"
-    assert "replaces" not in row and "replaces" not in video
+def test_partial_bd_upgrade_keeps_the_other_episodes_video_and_subtitle(lib, monkeypatch):
+    keys = ["S01E01", "S01E02"]
+    c = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
+    batch = {}
+    monkeypatch.setattr("backend.transfers.poll_assets", lambda *a: batch)
+
+    def install(*assets):
+        batch["assets"] = list(assets)
+        plan = lib.preview(c["id"])
+        result = lib.apply(plan["id"], plan["plan_version"])
+        assert not result["issues"] and result["published"] == keys
+        return plan, result
+
+    name = "Hoshi Archive S01E01-E02"
+    plan, _ = install(
+        _file(lib, name + ".mkv", b"web", "web"),
+        _file(lib, name + ".chs.ass", ASS, "web"),
+    )
+    merged = Path(_row(plan)["destination"])
+    assert _row(plan, "S01E02")["destination"] == str(merged)
+    [subtitle] = merged.parent.glob("*.ass")
+
+    # A separate order for just episode one must leave this collection's pair intact.
+    first = _file(lib, "Hoshi Archive S01E01 [BDRip].mkv", b"bd1", "bd1", "bdrip")
+    single = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    batch["assets"] = [first]
+    row = _row(lib.preview(single["id"]))
+    assert row["status"] == "ready" and "replaces" not in row
+
+    plan, result = install(first)
+    assert merged.read_bytes() == b"web" and subtitle.is_file()
+    assert "replaces" not in _row(plan) and not result["replaced"]
+    assert Path(_row(plan)["destination"]).read_bytes() == b"bd1"
+
+    # Only the second episode still needs the merged file. Once upgraded it can go.
+    plan, result = install(_file(lib, "Hoshi Archive S01E02 [BDRip].mkv", b"bd2", "bd2", "bdrip"))
+    assert [r["key"] for r in result["replaced"]] == ["S01E02"]
+    videos = [Path(r["destination"]) for r in plan["rows"]]
+    assert [video.read_bytes() for video in videos] == [b"bd1", b"bd2"]
+    assert set(merged.parent.glob("*.mkv")) == set(videos)
+    assert not subtitle.exists()
 
 
 @pytest.mark.integration
