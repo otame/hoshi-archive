@@ -113,8 +113,12 @@ def test_recheck_of_an_unchanged_manifest_wakes_publication(setup):  # noqa: F81
     assert lib.collection(cid)["progress"]["published"] == 1
 
 
-def test_download_error_and_recovery_update_outstanding_issues(setup):  # noqa: F811
+def test_download_error_and_recovery_update_outstanding_issues(setup, monkeypatch):  # noqa: F811
+    from unittest.mock import Mock, call
+
     from backend.activity import unresolved
+    from backend.transfers import service
+    from backend.transfers.store import db
 
     lib, _, qb, add, _ = setup
     cid, tid = add()
@@ -128,7 +132,22 @@ def test_download_error_and_recovery_update_outstanding_issues(setup):  # noqa: 
     rows = lib.store.all("SELECT * FROM audit WHERE collection_id=? AND action='issue'", (cid,))
     assert len(rows) == 1 and unresolved(lib.store, rows) == {rows[0]["seq"]}
     assert not lib._work_once()
-    qb.jobs[0]["state"] = "metaDL"
+
+    # qB 仍报异常，进度即使显示完成也不能读文件，剩余字节数仍要刷新。
+    qb.jobs[0].update(state="missingFiles", progress=1, amount_left=70)
+    observed = Mock(wraps=qb)
+    monkeypatch.setattr(service, "QBittorrent", lambda _: observed)
+    assert not lib._work_once()
+    batch = service.load_assets(lib.folder, lib.config(), lib.collection(cid))
+    assert [t["id"] for t in batch["transfers"]] == [tid]
+    assert observed.mock_calls == [call.torrents()] and not batch["assets"]
+    assert batch["issues"] == [
+        {"code": "CLIENT_STATE", "message": "请检查下载器中的任务状态", "transfer_id": tid},
+    ]
+    with db(lib.folder, "live") as conn:
+        assert conn.execute("SELECT status FROM transfers WHERE id=?", (tid,)).fetchone()[0] == "blocked"
+        assert [tuple(r) for r in conn.execute("SELECT * FROM transfer_stats")] == [(tid, 30, 100)]
+    qb.jobs[0].update(state="metaDL", progress=0.2, amount_left=80)
     assert lib._work_once()
     assert not lib.collection(cid)["report"]["issues"] and not unresolved(lib.store, rows)
 

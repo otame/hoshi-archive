@@ -152,6 +152,9 @@ def test_implicit_trailing_number_requires_separate_episode_evidence():
 def test_descriptive_episode_titles_and_special_reels():
     for label in ("Opening Night", "The Ending"):
         assert classify(f"Blue Sky S01E01 - {label}.mkv") == "video"
+    # 「予告」出现在集名的词首或词尾，都不能把正片识别成预告片。
+    assert classify("作品名 - 05 殺人予告.mkv") == "video"
+    assert classify("作品名 - 05 予告された未来.mkv") == "video"
     for item in (
         "Extras/Blue Sky S01E01 - Opening Night.mkv",
         "Blue Sky S01E01 - Clean Opening.mkv",

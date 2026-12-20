@@ -13,7 +13,6 @@ from backend.transfers.torrents import TransferError
 @pytest.mark.parametrize(
     "title,exp_ep,exp_rev,exp_decimal",
     [
-        ("[ANi] 潮汐电台 - 01 [1080P][WEB-DL][5.1][2.0][29.97].mp4", 1, 1, False),
         ("[桜都字幕组] 潮汐电台 / Shiosai Radio [04v3][1080p][简体内嵌].mp4", 4, 3, False),
         ("[千夏字幕组][潮汐电台][第11话v2][1080p_HEVC][简繁内封].mkv", 11, 2, False),
         ("[VCB-Studio] Show [SP01][Recap][Ma10p_1080p].mkv", 1, 1, False),
@@ -152,9 +151,15 @@ def test_rule_engine_verdicts_offsets_bd_protection_and_v2():
         "targets": [{"key": f"S01E{n:02d}", "season": 1, "episode": n} for n in range(13, 25)],
     }
     sub_pos = {**sub, "episode_offset": 12, "start_episode": 13}
-    r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 - 01 [1080p]"), sub_pos, part2_col)
+    # 声道和帧率的小数不能让第 01 集被判成小数集或参与集号偏移。
+    title = "[ANi] 潮汐电台 - 01 [1080P][WEB-DL][5.1][2.0][29.97].mp4"
+    evidence = episode_evidence(title)
+    assert evidence.is_decimal_or_recap is False
+    assert evidence.numbers == (1,) and evidence.revision == 1
+    r = rules.evaluate_item(item(title, group="ANi"), sub_pos, part2_col)
     assert r["verdict"] == "submit"
     assert r["parsed"]["raw_episode"] == 1
+    assert r["parsed"]["revision"] == 1
     assert r["parsed"]["mapped_episode"] == 13
     assert r["parsed"]["target_key"] == "S01E13"
 

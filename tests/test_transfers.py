@@ -75,30 +75,18 @@ def test_torrent_hashes_exact_info_bytes_and_v2():
             torrent_payload(bad)
 
 
-def test_release_preferences_apply_after_target_coverage(tmp_path):
-    config = {
-        "mode": "demo",
-        "release_type": "remux",
-        "release_resolution": "1080p",
-        "release_group": "Orbit",
-    }
-    result = search.start(tmp_path, config, C, {"sources": ["nyaa"]})
-    ranked = search.more(tmp_path, config, result["id"], "nyaa", C)["items"]
-    assert ranked[0]["type"] == "bdrip" and ranked[0]["estimated_targets"] == 12
-    one = {**C, "targets": [C["targets"][11]]}
-    ranked = search.get(tmp_path, config, result["id"], one)["items"]
-    assert ranked[0]["type"] == "remux" and ranked[0]["estimated_targets"] == 1
-    assert ranked[0]["preference_matches"] == ["片源类型", "分辨率", "发行组"]
+URUSEI_B32 = "5YSNKNG2CNK5BFEKHKLEUKAUKJ4T3C6Z"  # btih ee24d534…
 
 
 def test_feed_types_mirror_dedup_and_history():
-    h = "a" * 40
+    h = "ee24d534da1355d0948a3a964a281452793d8bd9"
     nyaa = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item>
     <title>[Orbit] Test [01-12] BDRip</title><nyaa:infoHash>{h}</nyaa:infoHash><link>https://nyaa.si/download/7.torrent</link>
-    <guid>https://nyaa.si/view/7</guid><nyaa:size>1.5 GiB</nyaa:size><nyaa:seeders>7</nyaa:seeders>
+    <guid>https://nyaa.si/view/7</guid><nyaa:size>1.5 GiB</nyaa:size><nyaa:seeders>0</nyaa:seeders>
     <nyaa:comments>2</nyaa:comments></item></channel></rss>""".encode()
     dmhy = f"""<rss><channel><item><title>Test BDRip</title><link>https://share.dmhy.org/topics/view/7.html</link>
-    <enclosure url="magnet:?xt=urn:btih:{h}" /></item></channel></rss>""".encode()
+    <enclosure url="magnet:?xt=urn:btih:{URUSEI_B32}&amp;dn=" length="1" type="application/x-bittorrent" />
+    </item></channel></rss>""".encode()
     a = sources.parse_feed(nyaa, "nyaa", {})
     b = sources.parse_feed(dmhy, "dmhy", {})
     # 评论数不能覆盖来源帖地址，同一帖从 RSS 和搜索页命中只保留一次。
@@ -106,7 +94,10 @@ def test_feed_types_mirror_dedup_and_history():
     merged = sources.merge_items(a + b)
     assert len(merged) == 1 and merged[0]["size_bytes"] == 1610612736
     assert merged[0]["sources"] == ["dmhy", "nyaa"] and merged[0]["coverage"] == "1–12"
-    assert b[0]["seeders"] is None
+    # dmhy 的 length="1" 是占位符。它先返回时仍应补上 Nyaa 的大小和零做种数。
+    assert b[0]["size_bytes"] is None and b[0]["seeders"] is None
+    [dmhy_first] = sources.merge_items(b + a)
+    assert dmhy_first["size_bytes"] == 1610612736 and dmhy_first["seeders"] == 0
     with pytest.raises(TransferError):
         sources.parse_feed(b"<html>error</html>", "nyaa", {})
     assert [
@@ -123,7 +114,6 @@ def test_feed_types_mirror_dedup_and_history():
 
 
 URUSEI = "[异域-11番小队][福星小子 Urusei Yatsura][1-218][BDRIP][X264_AAC][960x720]"
-URUSEI_B32 = "5YSNKNG2CNK5BFEKHKLEUKAUKJ4T3C6Z"  # btih ee24d534…
 # Trimmed from the live dmhy search page (2026-12-16): sizes in "GB", seeds "-" or a count.
 DMHY_LIST = f"""<table class="tablesorter" id="topic_list"><thead><tr><th>張貼日期</th><th>大小</th></tr></thead><tbody>
 <tr class=""><td width="98">
@@ -142,23 +132,6 @@ DMHY_LIST = f"""<table class="tablesorter" id="topic_list"><thead><tr><th>張貼
 <td><a href="magnet:?xt=urn:btih:{"e" * 40}">&nbsp;</a></td>
 <td>870.5MB</td><td><span class="btl_1">8</span></td><td>15</td><td>16</td><td>u</td></tr>
 </tbody></table><a href="/topics/list/page/2?keyword=x">下一頁</a>""".encode()
-
-
-def test_dmhy_rss_placeholder_length_never_hides_the_nyaa_size():
-    dmhy = f"""<rss><channel><item><title><![CDATA[{URUSEI}]]></title>
-    <link>http://share.dmhy.org/topics/view/438883_x.html</link>
-    <enclosure url="magnet:?xt=urn:btih:{URUSEI_B32}&amp;dn=" length="1" type="application/x-bittorrent" />
-    </item></channel></rss>""".encode()
-    nyaa = f"""<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><item><title>{URUSEI}</title>
-    <link>https://nyaa.si/download/836382.torrent</link><guid>https://nyaa.si/view/836382</guid>
-    <nyaa:infoHash>ee24d534da1355d0948a3a964a281452793d8bd9</nyaa:infoHash>
-    <nyaa:size>30.0 GiB</nyaa:size><nyaa:seeders>0</nyaa:seeders></item></channel></rss>""".encode()
-    from_dmhy = sources.parse_feed(dmhy, "dmhy", {})
-    assert from_dmhy[0]["size_bytes"] is None
-    # Search results are merged in source order, so dmhy's copy comes first.
-    merged = sources.merge_items(from_dmhy + sources.parse_feed(nyaa, "nyaa", {}))
-    assert len(merged) == 1
-    assert merged[0]["size_bytes"] == 30 * 1024**3 and merged[0]["seeders"] == 0
 
 
 def test_dmhy_search_returns_sizes_seed_counts_and_next_page(monkeypatch):
@@ -203,7 +176,12 @@ def test_dmhy_keywords_drop_the_hyphen_that_ends_a_word(monkeypatch):
 
 @pytest.mark.integration
 def test_demo_gui_and_persistent_replay(tmp_path):
-    config = {"mode": "demo"}
+    config = {
+        "mode": "demo",
+        "release_type": "remux",
+        "release_resolution": "1080p",
+        "release_group": "Orbit",
+    }
     app = FastAPI()
     app.state.data_dir = tmp_path
     app.state.config = lambda: config
@@ -242,7 +220,15 @@ def test_demo_gui_and_persistent_replay(tmp_path):
     page = client.post(
         f"/api/searches/{result['id']}/more", json={"source": "nyaa"}
     ).json()
+    # 整季按覆盖集数优先，若只缺第 12 集则偏好的 Remux 排第一。
+    top = page["items"][0]
+    assert top["type"] == "bdrip" and top["estimated_targets"] == 12
+    one = {**C, "targets": [C["targets"][11]]}
     more = next(i for i in page["items"] if i["type"] == "remux")
+    preferred = search.get(tmp_path, config, result["id"], one)["items"][0]
+    assert preferred["id"] == more["id"]
+    assert preferred["type"] == "remux" and preferred["estimated_targets"] == 1
+    assert preferred["preference_matches"] == ["片源类型", "分辨率", "发行组"]
     client.post(url, json={"release_id": more["id"]})
     b = advance_downloads(tmp_path, config, C)
     assert len(b["transfers"]) == 2 and any(

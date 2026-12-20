@@ -115,8 +115,9 @@ def test_unpublished_videos_are_named_and_a_changed_file_needs_a_new_preview(cle
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
 
-def test_shared_download_needs_every_order_selected(cleaning):
+def test_shared_download_needs_every_order_selected(cleaning, tmp_path):
     lib, root, qb, add, _refresh = cleaning
+    member(qb, root, "Fonts/Example.ttf", b"font sample")
     one, tid = add(preview=True)
     two, again = add(6, preview=True)
     assert tid == again
@@ -126,15 +127,20 @@ def test_shared_download_needs_every_order_selected(cleaning):
     assert "《Show》也在使用这个下载" in alone["items"][0]["skipped"][0]["reason"]
     with pytest.raises(HTTPException):
         manual_cleanup.run(lib, [one], alone["token"])
-    assert not qb.commands
+    assert not qb.commands and not list((tmp_path / "fonts").rglob("*.ttf"))
 
     both = manual_cleanup.preview(lib, [one, two])
-    assert both["transfers"] == 1 and both["files"] == 4
+    assert both["transfers"] == 1 and both["files"] == 5
     assert [i["ready"] for i in both["items"]] == [1, 1]
+    assert [i["fonts"] for i in both["items"]] == [1, 1]
     result = manual_cleanup.run(lib, [one, two], both["token"])
-    assert result["files"] == 4 and qb.commands == ["delete"]
+    assert result["files"] == 5 and qb.commands == ["delete"]
+    assert [p.read_bytes() for p in (tmp_path / "fonts").rglob("*.ttf")] == [b"font sample"]
     assert files_in(root) == ["keep.txt"]
-    assert all(cleanup_log(lib, cid) for cid in (one, two))
+    for cid in (one, two):
+        assert cleanup_log(lib, cid)
+        [transfer] = service.list_transfers(lib.folder, lib.config(), cid)
+        assert transfer["status"] == "retired"
 
 
 @pytest.mark.parametrize(
@@ -186,31 +192,22 @@ def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     assert transfer["status"] == "retired"
 
 
-@pytest.mark.parametrize("collectable", [True, False])
-def test_fonts_are_collected_before_their_download_is_removed(
-    cleaning, tmp_path, monkeypatch, collectable
-):
+def test_uncollected_fonts_survive_manual_cleanup(cleaning, tmp_path, monkeypatch):
     lib, root, qb, add, _refresh = cleaning
     member(qb, root, "Fonts/Example.ttf", b"font sample")
     cid, _ = add(preview=True)
-    if not collectable:
 
-        def missing(config):
-            raise MediaError("FONT_ROOT", "请在“设置 → 目录与入库”填写字体目录")
+    def missing(config):
+        raise MediaError("FONT_ROOT", "请在“设置 → 目录与入库”填写字体目录")
 
-        monkeypatch.setattr(fonts, "font_root", missing)
+    monkeypatch.setattr(fonts, "font_root", missing)
     preview = manual_cleanup.preview(lib, [cid])
     assert preview["items"][0]["fonts"] == 1
     result = manual_cleanup.run(lib, [cid], preview["token"])
-    collected = [p.read_bytes() for p in (tmp_path / "fonts").rglob("*.ttf")]
-    if collectable:
-        assert collected == [b"font sample"]
-        assert result["files"] == 5 and files_in(root) == ["keep.txt"]
-    else:
-        assert not collected and result["files"] == 4
-        assert files_in(root) == ["Fonts/Example.ttf", "keep.txt"]
-        kept = result["items"][0]["kept"]
-        assert kept[0]["name"] == "Example.ttf" and "字体未能收集" in kept[0]["reason"]
+    assert not list((tmp_path / "fonts").rglob("*.ttf")) and result["files"] == 4
+    assert files_in(root) == ["Fonts/Example.ttf", "keep.txt"]
+    kept = result["items"][0]["kept"]
+    assert kept[0]["name"] == "Example.ttf" and "字体未能收集" in kept[0]["reason"]
     transfer = service.list_transfers(lib.folder, lib.config(), cid)[0]
     assert transfer["status"] == "retired"
 

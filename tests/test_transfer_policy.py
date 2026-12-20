@@ -70,30 +70,6 @@ def test_library_owner_key_reuse_release_and_decide_rejects_forged_version(tmp_p
     assert fresh["owner_key"] == first["owner_key"]
 
 
-def test_decisions_version_isolation_prevents_web_leak_to_bd():
-    legacy_vid = ledger.legacy_version_id("c1", "S01E01")
-    bd_vid = "ver:bd_001"
-    d = {}
-    dec.record_waive(d, "S01E01", version_id=legacy_vid)
-    dec.record_subtitle(d, "S01E01", "sub_web_1", version_id=legacy_vid)
-    dec.record_hardsub(d, "S01E01", "sig_web", version_id=legacy_vid)
-
-    assert dec.is_waived(d, "S01E01", version_id=legacy_vid) is True
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=legacy_vid) == "sub_web_1"
-    assert dec.is_hardsub_confirmed(d, "S01E01", {"sig_web"}, version_id=legacy_vid) is True
-
-    assert dec.is_waived(d, "S01E01", version_id=bd_vid) is False
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=bd_vid) is None
-    assert dec.is_hardsub_confirmed(d, "S01E01", {"sig_web"}, version_id=bd_vid) is False
-
-    dec.record_waive(d, "S01E01", version_id=bd_vid)
-    dec.record_subtitle(d, "S01E01", "sub_bd_9", version_id=bd_vid)
-    assert dec.is_waived(d, "S01E01", version_id=bd_vid) is True
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=bd_vid) == "sub_bd_9"
-    assert dec.chosen_subtitle_id(d, "S01E01", version_id=legacy_vid) == "sub_web_1"
-    assert d["subtitles"]["S01E01"] == "sub_web_1"
-
-
 def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownload(
     tmp_path, monkeypatch
 ):
@@ -192,6 +168,11 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     web_replan = workflow.build_plan(tmp_path, cfg, c, web_assets, c["decisions"])
     assert web_replan["rows"][0]["subtitle"]["id"] == "cand_web_1"
     assert web_replan["rows"][0]["waived"] is True
+    web_id, identity = web_row["version_id"], web_row["source_identity"]
+    c = lib.decide(cid, "hard_sub", {"key": "S01E01", "source_identity": identity})
+    assert dec.is_waived(c["decisions"], "S01E01", version_id=web_id) is True
+    assert dec.chosen_subtitle_id(c["decisions"], "S01E01", version_id=web_id) == "cand_web_1"
+    assert dec.is_hardsub_confirmed(c["decisions"], "S01E01", {identity}, version_id=web_id) is True
 
     # 2. Higher-tier BD candidate arrives (remove old dest to allow publish.apply_plan).
     old_dest = Path(web_row["destination"])
@@ -220,6 +201,10 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     # WEB waiver and WEB subtitle selection MUST NOT leak onto BD candidate!
     assert bd_row["waived"] is False
     assert bd_row["subtitle"] is None
+    bd_id = bd_row["version_id"]
+    assert dec.is_waived(c["decisions"], "S01E01", version_id=bd_id) is False
+    assert dec.chosen_subtitle_id(c["decisions"], "S01E01", version_id=bd_id) is None
+    assert dec.is_hardsub_confirmed(c["decisions"], "S01E01", {identity}, version_id=bd_id) is False
 
     # Record a BD-scoped waiver during gate (before apply_plan) via lib.decide.
     report_bd, _ = lib._record(c, {"transfers": []}, bd_plan, [])
@@ -273,6 +258,14 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     )
     assert redl_plan["rows"][0]["version_id"] == bd_row["version_id"]
     assert redl_plan["rows"][0]["waived"] is True
+
+    # 给重下的 BD 单独选字幕，原 WEB 的选择仍能通过旧字段读取。
+    decisions = c["decisions"]
+    dec.record_subtitle(decisions, "S01E01", "cand_bd_9", version_id=bd_id)
+    assert dec.is_waived(decisions, "S01E01", version_id=bd_id) is True
+    assert dec.chosen_subtitle_id(decisions, "S01E01", version_id=bd_id) == "cand_bd_9"
+    assert dec.chosen_subtitle_id(decisions, "S01E01", version_id=web_id) == "cand_web_1"
+    assert decisions["subtitles"]["S01E01"] == "cand_web_1"
 
 
 def test_submit_validation_and_shared_torrent_category_update(tmp_path):

@@ -76,15 +76,6 @@ def test_a_show_that_premieres_early_counts_for_the_next_season():
     assert winter["due"] == _local(2027, 4, 1)
 
 
-def test_a_show_with_episodes_missing_is_left_alone():
-    show = _show("2026-10-03")
-    item = _assess(show, _installed(KEYS[:5], _local(2026, 11, 1)), _local(2027, 3, 1))
-    assert item["state"] == "unfinished" and item["due"] is None and item["missing"] == 1
-    # Fewer target episodes than the subscription expects: still airing.
-    split_cour = _assess(show, _installed(KEYS, _local(2026, 12, 1)), _local(2027, 3, 1), expected_total=12)
-    assert split_cour["state"] == "unfinished" and split_cour["missing"] == 6
-
-
 def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
     show = _show("")
     item = _assess(show, _installed(KEYS, _local(2026, 10, 5)), 0, created="2026-10-04T00:00:00+00:00")
@@ -158,6 +149,13 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     cid = _finished_show(client, library)
     bangumi, tv = tmp_path / "Bangumi", Path(library.config()["tv_root"])
     assert len(_videos(bangumi)) == 6 and not _videos(tv)
+    # 手工放入的字幕随正片搬迁，NAS 缩略图不计入迁移清单。
+    season = _videos(bangumi)[0].parent
+    subtitle = season / "S01E01.extra.zh.ass"
+    subtitle.write_bytes(b"[Script Info]\n")
+    eadir = season / "@eaDir"
+    eadir.mkdir()
+    (eadir / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumb")
 
     clock.set(_local(2026, 12, 31, 23))
     assert library._season_end() is False
@@ -180,9 +178,11 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     assert len(moved) == 6 and not _videos(bangumi)
     assert all(p.read_bytes() == SAMPLE_MKV.read_bytes() for p in moved)
     assert {p.parent.name for p in moved} == {"S01"}
+    assert list(tv.rglob("*.ass")) == [moved[0].parent / subtitle.name]
+    assert (moved[0].parent / subtitle.name).read_bytes() == b"[Script Info]\n"
     assert _folders(bangumi) == [], "the old work folder is removed"
     [detail] = _audit(library, cid, "tracking_season_end")
-    assert "6 个文件已移到剧集库目录" in detail and "取消订阅" in detail
+    assert "7 个文件已移到剧集库目录" in detail and "取消订阅" in detail
 
     # Every ledger row names the new place, and the worker finds every episode there.
     with database(library.folder) as db:
@@ -272,6 +272,7 @@ def test_new_episode_while_waiting_for_the_library_keeps_the_show_in_tracking(tm
         assert not task.result(timeout=10)
     [item] = season_end.overview(library)["items"]
     assert item["missing"] == 1 and item["state"] == "unfinished"
+    assert item["due"] is None
     assert len(_videos(tmp_path / "Bangumi")) == 6 and not _videos(library.config()["tv_root"])
 
 
@@ -284,13 +285,15 @@ def test_subscription_edited_during_relocation_survives_the_move(tmp_path, monke
     url = f"/api/collections/{cid}/subscription"
 
     def edit_and_move(*args):
-        assert client.put(url, json={"expected_total": 7}).status_code == 200
+        assert client.put(url, json={"expected_total": 12}).status_code == 200
         return relocate(*args)
 
     monkeypatch.setattr(library, "relocate", edit_and_move)
     assert not library._season_end()
     assert len(_videos(library.config()["tv_root"])) == 6
-    assert client.get(url).json()["subscription"]["expected_total"] == 7
+    assert client.get(url).json()["subscription"]["expected_total"] == 12
+    [item] = season_end.overview(library)["items"]
+    assert item["state"] == "unfinished" and item["missing"] == 6 and item["due"] is None
     assert not _audit(library, cid, "tracking_season_end")
 
 
@@ -404,19 +407,3 @@ def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     assert len(_videos(tmp_path / "Bangumi")) == 6
     [detail] = _audit(library, cid, "tracking_season_end")
     assert "文件没有移动" in detail and "已有这一季的片单" in detail
-
-
-@pytest.mark.integration
-def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
-    client, library, clock = _app(tmp_path)
-    _finished_show(client, library)
-    season = _videos(tmp_path / "Bangumi")[0].parent
-    (season / "S01E01.extra.zh.ass").write_text("[Script Info]\n", encoding="utf-8")
-    eadir = season / "@eaDir"
-    eadir.mkdir()
-    (eadir / "SYNOVIDEO_VIDEO_SCREENSHOT.jpg").write_bytes(b"thumb")
-    _new_season(library, clock)
-    assert library._season_end() is True
-    tv = Path(library.config()["tv_root"])
-    assert [p.name for p in tv.rglob("*.ass")] == ["S01E01.extra.zh.ass"]
-    assert _folders(tmp_path / "Bangumi") == []

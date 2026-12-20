@@ -297,24 +297,6 @@ def _transfers(api, cid):
     return api.get(f"/api/collections/{cid}/transfers").json()["items"]
 
 
-def test_removing_a_wrong_download_deletes_its_task_and_files(setup):
-    api, lib, qb, make = setup
-    cid = make(1)
-    [transfer] = _transfers(api, cid)
-    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert gone.status_code == 200, gone.text
-    assert gone.json()["message"] == "已删除 qB 里的任务和下载的文件"
-    assert qb.calls == [("delete", HASH, "files")] and not qb.rows
-    assert _transfers(api, cid) == []
-    assert api.get(f"/api/collections/{cid}").json()["state"] == "active"
-    logged = lib.store.one(
-        "SELECT detail FROM audit WHERE collection_id=? AND action='transfer_removed'", (cid,)
-    )
-    assert logged and logged["detail"].startswith("Season One：")
-    again = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert again.status_code == 404
-
-
 def test_wrong_download_cannot_be_published_while_qb_removes_it(
     completed_download, monkeypatch, tmp_path  # noqa: F811
 ):
@@ -432,8 +414,18 @@ def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
     assert [(r["hash"], r["state"]) for r in qb.rows] == [(HASH, "downloading")]
     assert _transfers(api, b)[0]["status"] == "downloading"
 
-    last = api.delete(f"/api/collections/{b}/transfers/{transfer['id']}")
-    assert last.status_code == 200 and qb.calls == [("delete", episode), ("delete", HASH, "files")]
+    url = f"/api/collections/{b}/transfers/{transfer['id']}"
+    last = api.delete(url)
+    assert last.status_code == 200, last.text
+    assert last.json()["message"] == "已删除 qB 里的任务和下载的文件"
+    assert not qb.rows and _transfers(api, b) == []
+    assert api.get(f"/api/collections/{b}").json()["state"] == "active"
+    logged = lib.store.one(
+        "SELECT detail FROM audit WHERE collection_id=? AND action='transfer_removed'", (b,)
+    )
+    assert logged and logged["detail"].startswith("Season One：")
+    assert api.delete(url).status_code == 404
+    assert qb.calls == [("delete", episode), ("delete", HASH, "files")]
 
 
 def test_removal_leaves_tasks_star_track_did_not_add(setup):

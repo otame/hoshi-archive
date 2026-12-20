@@ -399,18 +399,6 @@ def test_lost_add_response_without_confirmation_waits_then_reports_uncertainty(t
     assert len(qb.added) == 1
 
 
-def test_blocked_download_reports_issue_and_records_size(tmp_path):
-    config, c, t = _queued_transfer(tmp_path)
-    set_status(tmp_path, "live", t["id"], "downloading")
-    row = transfer_row(tmp_path, config, "c1", t["id"])
-    qb = FakeQB([], rows=[remote_row("a", row["tag"], state="missingFiles", progress=1, size=100, amount_left=70)])
-    assets, issue = poll(tmp_path, config, row, qb, c)
-    assert not assets and qb.events == ["qb.torrents"]
-    assert issue == {"code": "CLIENT_STATE", "message": "请检查下载器中的任务状态", "transfer_id": t["id"]}
-    assert stored(tmp_path, "live", t["id"])["status"] == "blocked"
-    assert sql(tmp_path, "live", "SELECT * FROM transfer_stats") == [(t["id"], 30, 100)]
-
-
 @pytest.mark.parametrize("variant", ["exclusive", "shared", "paused", "complete"])
 def test_poll_episode_mismatch_stops_only_exclusive_running_download(tmp_path, trace, variant):
     config = live_config(tmp_path)

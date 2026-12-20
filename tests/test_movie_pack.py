@@ -92,13 +92,6 @@ def cycle(lib, c, assets):
         del lib.collection
 
 
-@pytest.mark.parametrize(
-    "name", ["作品名 - 05 殺人予告", "作品名 - 05 予告された未来"]
-)
-def test_episode_titles_that_only_contain_such_words_stay_episodes(name):
-    assert classify(name + ".mkv") == "video"
-
-
 def test_a_film_is_told_from_the_other_half_by_subtitle_and_chapter():
     for work, own, other in ((PART1, FIRST, SECOND), (PART2, SECOND, FIRST)):
         assert film_matches(work, own + ".mkv")

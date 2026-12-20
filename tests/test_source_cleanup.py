@@ -191,43 +191,31 @@ def test_uncollected_fonts_keep_the_download(setup, monkeypatch):  # noqa: F811
     assert path.exists() and (root / "Show S01E01.mkv").exists() and not qb.commands
 
 
-def test_reregister_refuses_silent_replace_of_unmounted_font_root(tmp_path):
-    data = tmp_path / "state"
-    dl = tmp_path / "dl"
-    fr = tmp_path / "fonts"
-    dl.mkdir()
-    fr.mkdir()
-    f = dl / "demo.ttf"
-    f.write_bytes(b"TTF-DATA")
-    cfg = {"download_root": str(dl), "font_root": str(fr)}
-    col = {"id": "c-fonts"}
-    collected = fonts.collect(data, cfg, col, [{"path": str(f)}])
-    assert collected["added"] == 1
-    # Simulate unmounted empty font_root (marker and font files vanish).
-    for child in list(fr.iterdir()):
-        child.unlink()
-    reply = library_roots.reregister(data, fr, confirmed=False)
-    assert reply is not None
-    assert reply["ok"] is False and reply["confirm"] is True
-
-
 def test_fonts_collect_unmounted_blocks_all_assets_and_dry_run_is_readonly(tmp_path):
     data = tmp_path / "state"
     dl = tmp_path / "dl"
     fr = tmp_path / "fonts"
     dl.mkdir()
     fr.mkdir()
-    library_roots.ensure_root(data, fr)
-    (fr / library_roots.MARKER).unlink()
     f1 = dl / "a.ttf"
     f2 = dl / "b.ttf"
     f1.write_bytes(b"font-a")
     f2.write_bytes(b"font-b")
     cfg = {"download_root": str(dl), "font_root": str(fr)}
     col = {"id": "c-unmount"}
+    collected = fonts.collect(data, cfg, col, [{"path": str(f1)}])
+    assert collected["added"] == 1
+    assert (fr / library_roots.MARKER).is_file() and (fr / "a.ttf").is_file()
+    # The mount disappears with its marker and the previously collected font.
+    fr.rename(tmp_path / "unmounted")
+    fr.mkdir()
     res = fonts.collect(data, cfg, col, [{"path": str(f1)}, {"path": str(f2)}])
     assert res["covered"] == {}
     assert len(res["problems"]) == 2
+    assert list(fr.iterdir()) == []
+    reply = library_roots.reregister(data, fr, confirmed=False)
+    assert reply is not None
+    assert reply["ok"] is False and reply["confirm"] is True
     assert list(fr.iterdir()) == []
 
     # Remount and verify dry_run does not write files
