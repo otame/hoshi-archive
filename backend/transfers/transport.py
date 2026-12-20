@@ -159,6 +159,7 @@ class Http:
                     return conditional_result(response, body)
                 return body
         except error.HTTPError as exc:
+            exc.close()
             if exc.code == 304 and validators is not None:
                 return conditional_result(exc, b"", *validators)
             if exc.code in (401, 403):

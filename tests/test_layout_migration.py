@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -293,7 +294,7 @@ def test_reports_from_different_orders_cannot_claim_a_shared_unlabelled_extra(sa
         return {"destination": str(path), "relative": path.name, "published": True}
 
     collection["report"] = {"extras": [entry(shared), entry(first)]}
-    with sqlite3.connect(data / "library.sqlite3") as db:
+    with closing(sqlite3.connect(data / "library.sqlite3")) as db, db:
         db.execute("CREATE TABLE collections(id,library_root,work,targets,report)")
         db.execute(
             "INSERT INTO collections VALUES(?,?,?,?,?)",

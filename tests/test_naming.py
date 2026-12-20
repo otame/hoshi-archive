@@ -3,6 +3,7 @@
 import json
 import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -154,7 +155,7 @@ def test_unusable_templates_are_rejected(template, message):
 
 
 def _core_db(data, *works):
-    with sqlite3.connect(Path(data) / "library.sqlite3") as db:
+    with closing(sqlite3.connect(Path(data) / "library.sqlite3")) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS collections(id TEXT, work TEXT)")
         db.executemany(
             "INSERT INTO collections VALUES(?,?)",

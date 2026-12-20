@@ -4,6 +4,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -57,7 +58,7 @@ def test_preview_feed_is_strictly_zero_side_effect(tmp_path):
 
     # Zero side effects: no collections, no subscriptions, no feed_items, no transfers created.
     assert client.get("/api/collections").json()["items"] == []
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         assert conn.execute("SELECT count(*) FROM collections").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM subscriptions").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM feed_items").fetchone()[0] == 0
@@ -267,9 +268,8 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
 
     # Mutually exclusive nav badges:
     #    - Inject a subscription error ONLY on sub_cid -> tracking_decisions == 1, collections_issues == 0!
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE subscriptions SET last_error='RSS 503' WHERE collection_id=?", (sub_cid,))
-        conn.commit()
     badges_a = client.get("/api/tracking/badges").json()
     assert badges_a["tracking_decisions"] == 1
     assert badges_a["collections_issues"] == 0
@@ -284,9 +284,8 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
             "keys": [f"S01E{n:02d}" for n in range(1, 13)],
         },
     ).json()["id"]
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE collections SET failure='磁盘空间不足' WHERE id=?", (reg_cid,))
-        conn.commit()
     badges_b = client.get("/api/tracking/badges").json()
     assert badges_b["tracking_decisions"] == 1
     assert badges_b["collections_issues"] == 1
@@ -561,7 +560,7 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
 
     # 4) Same collection with BOTH a subscription error AND a media fault:
     #    decision badge counts decision, fault badge counts fault; transient SUBTITLE_RATE_LIMIT ignored.
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute(
             "UPDATE subscriptions SET enabled=1, status='error', last_error='503' WHERE collection_id=?",
             (sub_cid,),
@@ -570,22 +569,19 @@ def test_poller_isolation_paused_force_archive_conflict_and_dual_badges(tmp_path
             "UPDATE collections SET report=? WHERE id=?",
             (json.dumps({"issues": [{"code": "SUBTITLE_RATE_LIMIT", "message": "限流"}]}), sub_cid),
         )
-        conn.commit()
     b1 = client.get("/api/tracking/badges").json()
     assert b1["tracking_decisions"] == 1
     assert b1["collections_issues"] == 0
 
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE collections SET failure='磁盘已满' WHERE id=?", (sub_cid,))
-        conn.commit()
     b2 = client.get("/api/tracking/badges").json()
     assert b2["tracking_decisions"] == 1
     assert b2["collections_issues"] == 1
 
     # 5) Delete subscription when lifecycle is 'aired' -> preserves 'aired' and logs 'tracking_deleted'.
-    with sqlite3.connect(data_dir / "library.sqlite3") as conn:
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
         conn.execute("UPDATE collections SET lifecycle='aired', failure=NULL WHERE id=?", (sub_cid,))
-        conn.commit()
     del_res = client.delete(f"/api/collections/{sub_cid}/subscription")
     assert del_res.status_code == 200
     assert library.collection(sub_cid)["lifecycle"] == "aired"

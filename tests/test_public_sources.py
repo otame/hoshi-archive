@@ -1,6 +1,6 @@
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -243,7 +243,7 @@ def test_poll_reports_terms_and_finished_state_from_same_snapshot(
         )
 
     def publish():
-        with sqlite3.connect(tmp_path / "transfer.sqlite3", timeout=0) as conn:
+        with closing(sqlite3.connect(tmp_path / "transfer.sqlite3", timeout=0)) as conn, conn:
             conn.execute("UPDATE searches SET queries=? WHERE id='s'", (dumps(new),))
             conn.execute("UPDATE results SET busy=0,status='empty' WHERE search_id='s'")
 

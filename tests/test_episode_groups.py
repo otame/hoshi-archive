@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -226,7 +227,7 @@ def plex_world(tmp_path, monkeypatch):
         {"key": "S02E01", "published": True, "destination": str(show / "Season 02" / "e1.mkv")},
         {"key": "S02E02", "published": False, "destination": str(show / "Season 02" / "e2.mkv")},
     ]}
-    with sqlite3.connect(library_path(state)) as con:
+    with closing(sqlite3.connect(library_path(state))) as con, con:
         con.execute(
             "UPDATE collections SET report=?, library_root=? WHERE id=?",
             (json.dumps(report), str(anime), cid),
@@ -310,10 +311,10 @@ def test_plex_without_the_group_is_refreshed_once_then_reported(plex_world):
 
 def test_plex_order_is_left_alone_without_published_files_or_a_clear_show(plex_world, tmp_path):
     w = plex_world
-    with sqlite3.connect(library_path(w["root"])) as con:
+    with closing(sqlite3.connect(library_path(w["root"]))) as con, con:
         con.execute("UPDATE collections SET report='{}'")
     assert plex_orders.wanted(w["root"], w["config"]) == []
-    with sqlite3.connect(library_path(w["root"])) as con:
+    with closing(sqlite3.connect(library_path(w["root"]))) as con, con:
         report = {"rows": [{"published": True, "destination": str(tmp_path / "Anime" / "星轨档案" / "S" / "a.mkv")}]}
         con.execute("UPDATE collections SET report=?", (json.dumps(report),))
     # 这部剧的目录对不上 Plex 的任何媒体库路径，而 Plex 里同一 TMDB 编号的剧有两部：哪部都不动。
