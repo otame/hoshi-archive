@@ -325,14 +325,13 @@ class RssPoller(BackgroundService):
 
         now = self.library.clock.now()
         stamp = self.library.utcnow()
-        # 意外异常时写回的就是此刻这个列表里的源；拉取开始后它只含已处理过的源。
+        # 中途异常也会写回订阅，始终保留出错和尚未拉取的源。
         updated_feeds = [dict(f) for f in sub["feeds"]]
         try:
             collection = self._adopt_new_targets(collection_id, collection)
             config = self.library.config()
             poll = _PollRound(collection_id, sub, collection, config, now, stamp)
             inputs = self._load_rule_inputs(poll)
-            updated_feeds = []
             fetched = self._fetch_feeds(poll, updated_feeds)
 
             # Evaluate all fetched items together so each target_key picks at most ONE winner.
@@ -412,14 +411,9 @@ class RssPoller(BackgroundService):
         )
 
     def _fetch_feeds(self, poll: _PollRound, updated_feeds: list[dict]) -> _FetchedFeeds:
-        """逐个拉取订阅源并收集条目。
-
-        每处理完一个源（成功或可预期的失败），就把它的副本（带更新后的 ETag /
-        Last-Modified）追加进 ``updated_feeds``：调用方遇到意外异常时写回的正是这些源。
-        """
+        """逐个拉取订阅源，成功后在对应副本上更新缓存标记。"""
         result = _FetchedFeeds()
-        for feed_spec in poll.sub["feeds"]:
-            feed_copy = dict(feed_spec)
+        for feed_copy in updated_feeds:
             try:
                 fetched = feed_mod.fetch_feed(
                     feed_copy,
@@ -433,7 +427,6 @@ class RssPoller(BackgroundService):
                 )
             except (TransferError, ValueError, OSError) as exc:
                 result.errors.append(mask_feed_url(getattr(exc, "message", str(exc))))
-                updated_feeds.append(feed_copy)
                 continue
 
             result.succeeded += 1
@@ -441,15 +434,14 @@ class RssPoller(BackgroundService):
                 feed_copy["etag"] = fetched["etag"]
             if fetched.get("last_modified"):
                 feed_copy["last_modified"] = fetched["last_modified"]
-            updated_feeds.append(feed_copy)
 
             if fetched["status"] == 304:
                 result.not_modified += 1
                 continue
 
             tags = {
-                "backup": bool(feed_spec.get("backup")),
-                "feed_key": rule_mod.feed_key(feed_spec),
+                "backup": bool(feed_copy.get("backup")),
+                "feed_key": rule_mod.feed_key(feed_copy),
             }
             for item in fetched["items"]:
                 result.collected.append((feed_copy, {**item, **tags}))

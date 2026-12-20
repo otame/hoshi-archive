@@ -388,10 +388,12 @@ def test_poll_commits_hits_and_wakes_collection_after_submission(env, monkeypatc
     assert _audit(library, cid, "tracking_error") == []
 
 
-def test_failed_second_fetch_preserves_first_validator_and_masks_secret(env, monkeypatch):
+def test_failed_second_fetch_keeps_all_feeds_for_retry_and_masks_secret(env, monkeypatch):
     app, client, library = env
-    created = _subscribe(client, feeds=(FEED_A, FEED_B))
-    cid = created["collection"]["id"]
+    second = {**FEED_B, "etag": "E2"}
+    third = {"type": "mikan", "bangumi_id": "9006", "backup": True, "last_modified": "LM3"}
+    cid = _subscribe(client, feeds=(FEED_A, second, third))["collection"]["id"]
+    original = _sub_row(library, cid)["feeds"]
     script = FeedScript(
         {
             "9004": {"status": 304, "items": [], "etag": "E1", "last_modified": ""},
@@ -417,11 +419,21 @@ def test_failed_second_fetch_preserves_first_validator_and_masks_secret(env, mon
     }
     row = _sub_row(library, cid)
     assert "SECRET123" not in err
-    assert row["feeds"][0] == {**STORED_A, "etag": "E1"}
+    assert [c["feed"] for c in script.calls] == original[:2]
+    assert row["feeds"] == [{**STORED_A, "etag": "E1"}, *original[1:]]
     assert row["status"] == "error"
     assert row["last_error"] == err
     assert row["next_poll_at"] == NOW + 120
     assert _audit(library, cid, "tracking_error") == [("tracking_error", err)]
+
+    script.calls.clear()
+    script.behaviours = dict.fromkeys(("9004", "9005", "9006"), {"status": 304, "items": []})
+    recovered = poller.poll_subscription(cid)
+    assert recovered["status"] == "active" and recovered["not_modified"] == 3
+    assert [c["feed"] for c in script.calls] == row["feeds"]
+    assert [(c["etag"], c["last_modified"]) for c in script.calls] == [
+        ("E1", ""), ("E2", ""), ("", "LM3")
+    ]
 
 
 def test_unexpected_error_before_fetch_keeps_all_stored_feeds(env, monkeypatch):
