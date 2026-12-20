@@ -160,7 +160,7 @@ def setup(tmp_path, monkeypatch):
             return ok(task)
         if url.endswith("/task/offline_download/cancel"):
             assert kwargs["params"] == {"tid": task["id"]}
-            task["state"] = 4
+            task["state"] = 3  # 已接收取消请求，尚未完成
             return ok(None)
         body = kwargs["json"]
         path = body["path"]
@@ -830,7 +830,7 @@ def test_unsafe_paths_and_mismatched_manifest_blocked(tmp_path):
         next(openlist.stream("https://not115.invalid/a", 0, 3))
 
 
-def test_delete_collection_cancels_pending_cloud_download_after_late_submission(setup):
+def test_delete_collection_waits_for_openlist_submission_and_cancellation(setup):
     lib, c, task, calls = setup
     tid = direct(lib, c)
     task.update(state=1)
@@ -841,23 +841,21 @@ def test_delete_collection_cancels_pending_cloud_download_after_late_submission(
     with pytest.raises(HTTPException) as pending:
         lib.control_download(c["id"], "delete")
     assert pending.value.status_code == 409 and cloud_jobs.job_for(lib.folder, tid)
+
     task["name"] = name
+    with pytest.raises(HTTPException, match="正在取消") as cancelling:
+        lib.refresh(c["id"], "retry")
+    assert cancelling.value.status_code == 409 and task["state"] == 3
+    assert cloud_jobs.job_for(lib.folder, tid)["remote_id"] == job["remote_id"]
+    # 取消中的任务已从 /undone 消失，按编号复核，不能重复取消或提前解绑。
+    with pytest.raises(HTTPException, match="正在取消"):
+        lib.refresh(c["id"], "retry")
+    task["state"] = 4
     lib.refresh(c["id"], "retry")
-    assert task["state"] == 4 and not cloud_jobs.job_for(lib.folder, tid)
+    assert not cloud_jobs.job_for(lib.folder, tid)
     assert [kw["params"] for url, kw in calls if url.endswith("/cancel")] == [
         {"tid": job["remote_id"]}
     ]
-
-
-def test_delete_collection_preserves_cloud_task_with_changed_destination(setup):
-    lib, c, task, calls = setup
-    tid = direct(lib, c)
-    task.update(state=1)
-    assert step(lib, tid)["remote_id"] == task["id"]
-    task.update(name=f"download {MAGNET} to (/other)")
-    result = lib.control_download(c["id"], "delete")
-    assert result["state"] == "deleted" and "未取消" in result["note"]
-    assert task["state"] == 1 and not any(url.endswith("/cancel") for url, _ in calls)
 
 
 def test_delete_collection_preserves_cloud_download_if_another_task_uses_same_hash(setup, monkeypatch):
@@ -877,33 +875,9 @@ def test_delete_collection_preserves_cloud_download_if_another_task_uses_same_ha
         return request(url, method, **kwargs)
 
     monkeypatch.setattr(openlist, "_request", shared)
-    assert lib.control_download(c["id"], "delete")["state"] == "deleted"
+    result = lib.control_download(c["id"], "delete")
+    assert result["state"] == "deleted" and "未取消" in result["note"]
     assert task["state"] == 1 and not any(url.endswith("/cancel") for url, _ in calls)
-
-
-def test_delete_collection_waits_for_openlist_cancellation_before_unlinking(setup, monkeypatch):
-    lib, c, task, calls = setup
-    tid = direct(lib, c)
-    task.update(state=1)
-    assert step(lib, tid)["remote_id"] == task["id"]
-    request = openlist._request
-
-    def delayed(url, method, **kwargs):
-        if url.endswith("/undone"):
-            return ok([])  # 列表暂时漏掉该任务，仍可凭已保存的编号核实。
-        reply = request(url, method, **kwargs)
-        if url.endswith("/cancel"):
-            task["state"] = 3
-        return reply
-
-    monkeypatch.setattr(openlist, "_request", delayed)
-    with pytest.raises(HTTPException) as pending:
-        lib.control_download(c["id"], "delete")
-    assert pending.value.status_code == 409 and cloud_jobs.job_for(lib.folder, tid)
-    task["state"] = 4
-    lib.refresh(c["id"], "retry")
-    assert not cloud_jobs.job_for(lib.folder, tid)
-    assert len([url for url, _ in calls if url.endswith("/cancel")]) == 1
 
 
 def test_direct_pauses_retries_and_preserves_wrong_folder(setup):
@@ -920,6 +894,8 @@ def test_direct_pauses_retries_and_preserves_wrong_folder(setup):
     task.update(name=f"download {MAGNET} to (/other)")
     assert step(lib, tid)["phase"] == "failed"
     assert all("fs/get" not in u for u, _ in calls)
+    assert "未取消" in cloud_jobs.cancel_download(lib.folder, tid)
+    assert task["state"] == 1 and not any(url.endswith("/cancel") for url, _ in calls)
     cloud_jobs.action(lib, c["id"], tid, "retry")
     task.update(state=2, name=name)
     assert step(lib, tid)["phase"] == "review"
