@@ -304,9 +304,9 @@ def submit(client, result, picks, status=202, **options):
 @pytest.mark.integration
 def test_web_movie_download_publishes_one_feature_and_reuses_the_archive(app):
     client, lib = TestClient(app), app.state.library
-    result = find(client, {**MOVIE, "sources": ["dmhy", "nyaa"]})
-    feature = result["items"][0]
-    assert feature["sources"] == ["dmhy", "nyaa"]
+    result = find(client, {**MOVIE, **MIKAN, "sources": ["nyaa", "dmhy", "mikan"]})
+    (feature,) = result["items"]
+    assert feature["sources"] == ["dmhy", "mikan", "nyaa"]
     assert feature["web_role"] == "pack" and feature["match_level"] == "exact"
     assert not feature.get("target_key") and not feature.get("pack_status")
     assert not lib.store.one("SELECT 1 FROM collections")
@@ -499,7 +499,8 @@ def test_web_source_restrictions_and_cross_search(app):
         {"sources": ["u2"]},
         {"sources": ["mikan"]},
         {**MIKAN, "subgroup_id": "1/2"},
-        {**MIKAN, "sources": ["mikan", "dmhy"]},
+        {"sources": ["mikan", "dmhy"], "bangumi_id": "9001"},
+        {**MIKAN, "sources": ["nyaa", "mikan"], "bangumi_id": "1:2"},
         {"keys": [*KEYS, "S02E01", "S02E02"]},
         {**MOVIE, "sources": ["u2"]},
     ):
@@ -512,6 +513,14 @@ def test_web_source_restrictions_and_cross_search(app):
     submit(client, both, [pick(both["items"][0]), pick(both["items"][1])], 422)
     submit(client, both, [pick(both["items"][0])], 422, policy={"preview": "false"})
     assert not app.state.library.store.one("SELECT 1 FROM collections")
+    # 同一发行包只有这次也勾选了蜜柑，才能从蜜柑下载。片名搜索词不替代字幕组编号。
+    mixed = find(client, {**MIKAN, "sources": ["mikan", "dmhy", "nyaa"], "query": "Hoshi Kiroku"})
+    assert {s["source"]: s["queries"] for s in mixed["sources"]} == {
+        "dmhy": ["Hoshi Kiroku"], "mikan": [], "nyaa": ["Hoshi Kiroku"],
+    }
+    assert mixed["items"][0]["sources"] == ["dmhy", "mikan", "nyaa"]
+    accepted = submit(client, mixed, [pick(mikan["items"][0])])
+    assert accepted["transfers"][0]["source"] == "mikan"
 
 
 def test_mikan_cloud_public_pack_only(monkeypatch, tmp_path):

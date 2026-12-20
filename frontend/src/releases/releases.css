@@ -59,9 +59,6 @@
   background: var(--sel-bg);
   font-weight: 600;
 }
-.releases > .mikan-results,
-.releases > .mikan-subgroup-list,
-.releases > .release-switch,
 .web-matches,
 .web-submit {
   margin-top: 16px;
@@ -127,16 +124,29 @@
   }
 }
 
-.release-search {
+.release-search,
+.release-query {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 12px;
+}
+.release-search {
   margin-top: 12px;
 }
-.release-search > input:not([type="checkbox"]):not([type="file"]) {
+.release-search > .release-query {
+  flex: 1 1 390px;
+  min-width: 0;
+}
+.release-query > input {
   flex: 1 1 260px;
   min-width: 0;
+}
+.release-mikan {
+  flex: 1 1 100%;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
 }
 .release-sources {
   display: flex;
@@ -400,7 +410,7 @@
     justify-content: start;
     text-align: left;
   }
-  .release-search > .primary {
+  .release-query > button {
     flex: 1 1 100%;
   }
   .release-tools .inline > label {

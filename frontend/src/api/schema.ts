@@ -3723,7 +3723,7 @@ export interface components {
             query?: string | null;
             /**
              * Sources
-             * @description BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组
+             * @description BD 默认全部。WEB 可多选 Nyaa、动漫花园、蜜柑，省略时默认动漫花园。选蜜柑时须指定作品和字幕组
              */
             sources?: ("nyaa" | "dmhy" | "u2" | "mikan")[] | null;
             /** Subgroup Id */
@@ -5450,7 +5450,7 @@ export interface components {
             query?: string | null;
             /**
              * Sources
-             * @description BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组
+             * @description BD 默认全部。WEB 可多选 Nyaa、动漫花园、蜜柑，省略时默认动漫花园。选蜜柑时须指定作品和字幕组
              */
             sources?: ("nyaa" | "dmhy" | "u2" | "mikan")[] | null;
             /** Subgroup Id */

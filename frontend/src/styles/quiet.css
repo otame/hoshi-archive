@@ -651,7 +651,7 @@ button.primary, .primary { font-weight: 600; }
 .release-sources label:has(input:checked) { color: var(--ink); background: light-dark(var(--tab-bg), rgba(120,120,128,.26)); }
 input[type="checkbox"] { accent-color: var(--sel-bg); }
 /* 底色保留 !important：同在 quiet 层里，还要压过 .switch 按钮更具体的选中、悬停底色（分层前就靠它） */
-.panel .sectionline button:not(.primary), .panel > .actions button:not(.primary):not(.danger) {
+.panel .sectionline button:not(.primary, .release-switch *), .panel > .actions button:not(.primary):not(.danger) {
   min-height: 32px; padding: 0 16px; font-size: 13.5px; font-weight: 500; color: var(--ink);
   background: var(--raised) !important; border: 0; box-shadow: none; border-radius: 999px;
 }

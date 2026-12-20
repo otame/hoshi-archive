@@ -13,6 +13,8 @@ from .sources import classify, digest, merge_items
 from .store import db, dumps, load
 from .torrents import TransferError
 
+SOURCES = ("nyaa", "dmhy", "mikan")
+
 
 def invalid(message):
     raise TransferError("INVALID_WEB", message, 422)
@@ -190,7 +192,7 @@ def _choices(root, config, sid, owner, body):
         (item["id"], origin["id"]): (item, origin)
         for item in merge_items([i for row in rows for i in load(row["items"])])
         for origin in item["origins"]
-        if origin["source"] in ("mikan", "dmhy", "nyaa")
+        if origin["source"] in SOURCES
     }
     _, offset, downloader = _options(body)
     chosen = set()

@@ -150,9 +150,9 @@
   opacity: 0.78;
 }
 
-/* 悬停底色沿用全局按钮的 --press：分层前靠 starlight.css 里更具体的 button:hover 得到（连已选中的也一样），这里写明 */
-.mikan-chip:hover:not(:disabled),
-.mikan-subgroup:hover:not(:disabled) {
+/* 选中的作品和字幕组保留选中底色，避免悬停时文字与背景同色。 */
+.mikan-chip:hover:not(:disabled, .chosen),
+.mikan-subgroup:hover:not(:disabled, .chosen) {
   background: var(--press);
 }
 

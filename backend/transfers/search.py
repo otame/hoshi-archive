@@ -382,13 +382,11 @@ def start(root, config, collection, body):
     if target == "web":
         web.require_archive(collection, config)
     enabled = body.get("sources", ["dmhy"] if target == "web" else list(SOURCES))
-    allowed = ("nyaa", "dmhy") if target == "web" else SOURCES
-    if target == "web" and enabled == ["mikan"]:
-        allowed = ("mikan",)
+    allowed = web.SOURCES if target == "web" else SOURCES
     if (
         not isinstance(enabled, list)
         or not enabled
-        or len(enabled) > 3
+        or len(enabled) > len(allowed)
         or any(s not in allowed for s in enabled)
     ):
         raise TransferError("INVALID_SOURCES", "请选择有效片源", 422)
@@ -404,13 +402,15 @@ def start(root, config, collection, body):
     }
     season = next(iter(seasons)) if len(seasons) == 1 else None
     later = later_seasons(collection)
-    if enabled == ["mikan"]:
+    queries = {
+        s: source_terms(s, work, q, season, later, target=target)
+        for s in enabled if s != "mikan"
+    }
+    if "mikan" in enabled:
         ids = [body.get("bangumi_id"), body.get("subgroup_id")]
         if not all(isinstance(v, str) and re.fullmatch(r"[0-9]{1,16}", v) for v in ids):
-            raise TransferError("INVALID_INPUT", "请选择蜜柑番剧和字幕组", 422)
-        queries = {"mikan": [":".join(ids)]}
-    else:
-        queries = {s: source_terms(s, work, q, season, later, target=target) for s in enabled}
+            raise TransferError("INVALID_INPUT", "请选择蜜柑作品和字幕组", 422)
+        queries["mikan"] = [":".join(ids)]
     if target == "web":
         queries["_target"] = target
     ident = uuid.uuid4().hex

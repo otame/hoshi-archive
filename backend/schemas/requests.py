@@ -381,7 +381,7 @@ class SearchStart(JsonBody):
     bangumi_id: SkipValidation[str | None] = None
     subgroup_id: SkipValidation[str | None] = None
     sources: SkipValidation[list[Literal["nyaa", "dmhy", "u2", "mikan"]] | None] = Field(
-        None, description="BD 默认全部，WEB 默认动漫花园，可加 Nyaa 或单独选择蜜柑字幕组"
+        None, description="BD 默认全部。WEB 可多选 Nyaa、动漫花园、蜜柑，省略时默认动漫花园。选蜜柑时须指定作品和字幕组"
     )
     query: SkipValidation[str | None] = Field(None, description="自定义搜索词，不超过 200 字")
 

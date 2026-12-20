@@ -5,6 +5,8 @@ import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { bytes } from "../lib/format";
 import { Icon } from "../components/icons";
+import { SearchForm } from "./SearchForm";
+import { sourceNames, type SearchSource } from "./releaseLabels";
 import "./tracking-panel.css";
 
 export type Assumption = NonNullable<WebDownload["subtitle_assumption"]>;
@@ -38,10 +40,11 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
   reset: () => void;
   find: (options: SearchStart) => void;
 }) {
-  const [mikan, setMikan] = useState(!movie);
+  const [sources, setSources] = useState<SearchSource[]>(["nyaa", "dmhy"]);
+  const mikan = sources.includes("mikan");
   const [name, setName] = useState(title);
   const [query, setQuery] = useState("");
-  const [nyaa, setNyaa] = useState(movie);
+  const keyword = mikan && sources.length === 1 ? undefined : query;
   const [hits, setHits] = useState<Bangumi[]>([]);
   const [groups, setGroups] = useState<Subgroup[]>([]);
   const [bid, setBid] = useState("");
@@ -59,12 +62,17 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
     setGroups(data.items);
   }
 
-  async function lookup() {
+  function resetMikan() {
     reset();
+    action.clear();
     setHits([]);
     setBid("");
     setGroups([]);
     setSid("");
+  }
+
+  async function lookup() {
+    resetMikan();
     const data = await api<{ items: Bangumi[] }>("/tracking/mikan/search?q=" + encodeURIComponent(name.trim()));
     if (!data.items.length) throw new Error("蜜柑没有找到这部作品，换个片名试试。");
     setHits(data.items);
@@ -72,26 +80,29 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
   }
 
   return (
-    <>
-      <div className="release-switch" role="group" aria-label="WEB 片源">
-        {[true, false].map(value => (
-          <button key={String(value)} aria-pressed={mikan === value} disabled={busy}
-            onClick={() => { if (value !== mikan) { setMikan(value); setSid(""); action.clear(); reset(); } }}>
-            {value ? "Mikan 蜜柑" : "动漫花园"}
-          </button>
-        ))}
-      </div>
-      {mikan ? (
-        <>
-          <form className="release-search" onSubmit={e => {
+    <SearchForm
+      sites={["nyaa", "dmhy", "mikan"]} sources={sources} setSources={setSources}
+      query={keyword} setQuery={setQuery} disabled={busy} ready={!mikan || !!sid}
+      placeholder={movie ? "留空时自动使用片名和别名" : "留空时自动使用片名、季号和合集"}
+      discard={reset}
+      submit={() => find({
+        target: "web", sources, query: keyword,
+        ...(mikan && { bangumi_id: bid, subgroup_id: sid }),
+      })}
+    >
+      {mikan && (
+        <section className="release-mikan" aria-label="蜜柑片源">
+          <small className="muted">在蜜柑搜索作品并选择字幕组，然后点击「搜索片源」。</small>
+          <form className="release-query" onSubmit={e => {
             e.preventDefault();
             if (!busy && name.trim()) action.run(lookup);
           }}>
             <input aria-label={movie ? "搜索蜜柑电影" : "搜索蜜柑番剧"} placeholder={movie ? "输入电影名称" : "输入番剧名称"} value={name}
               disabled={busy} maxLength={200} onChange={e => {
-                setName(e.target.value); setHits([]); setGroups([]); reset();
+                setName(e.target.value);
+                resetMikan();
               }} />
-            <button className="primary" disabled={busy || !name.trim()}>
+            <button disabled={busy || !name.trim()}>
               <Icon name="search" size={16} />{action.busy ? "读取中…" : "搜索蜜柑"}
             </button>
           </form>
@@ -115,8 +126,8 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
                   className={"mikan-subgroup" + (sid === group.subgroup_id ? " chosen" : "")}
                   aria-pressed={sid === group.subgroup_id}
                   onClick={() => {
+                    reset();
                     setSid(group.subgroup_id);
-                    find({ target: "web", sources: ["mikan"], bangumi_id: bid, subgroup_id: group.subgroup_id });
                   }}>
                   <strong>{group.name}</strong>
                   <small>{group.updated_at || "查看全部发布"}</small>
@@ -124,31 +135,17 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
               ))}
             </div>
           )}
-        </>
-      ) : (
-        <form className="release-search" onSubmit={e => {
-          e.preventDefault();
-          find({ target: "web", sources: nyaa ? ["dmhy", "nyaa"] : ["dmhy"], query });
-        }}>
-          <div className="release-sources">
-            <label><input type="checkbox" checked={nyaa} disabled={busy}
-              onChange={e => { setNyaa(e.target.checked); reset(); }} />同时搜 Nyaa</label>
-          </div>
-          <input aria-label="自定义搜索词" placeholder={movie ? "留空时自动使用片名和别名" : "留空时自动使用片名、季号和合集"} maxLength={200}
-            value={query} disabled={busy} onChange={e => { setQuery(e.target.value); reset(); }} />
-          <button className="primary" disabled={busy}><Icon name="search" size={16} />搜索片源</button>
-        </form>
+        </section>
       )}
-    </>
+    </SearchForm>
   );
 }
 
 function sourceInfo(item: ReleaseItem) {
   const url = item.origins[0].detail_url;
-  const source = item.origins[0].source;
   return (
     <small>
-      {[source === "nyaa" ? "Nyaa" : source === "dmhy" ? "动漫花园" : "蜜柑",
+      {[item.sources.map(source => sourceNames[source]).join(" / "),
         item.group, item.resolution, bytes(item.size_bytes ?? undefined), item.published?.slice(0, 10),
         item.seeders != null && `做种 ${item.seeders}`].filter(Boolean).join(" · ")}
       {url && <> · <a className="link" href={url} target="_blank" rel="noreferrer">来源帖 ↗</a></>}
