@@ -49,6 +49,16 @@ python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second
 
 产品需求、模块分工与历次验收记录见 [产品需求](01-product.md)、[开发任务书](02-agent-handoff.md) 及 [docs/](.) 目录。
 
+### pytest 增长预算
+
+本地在项目根目录执行 `python scripts/pytest_budget.py origin/main`，可将最后的参数换成目标提交。脚本比较两份代码各自的 pytest 收集数、`tests/` 下 Python 源码行数和收集耗时。完整回归耗时见 backend 作业摘要。
+
+PR 检查按事件的目标分支提交与合并候选比较，计入参数展开。精简合并后，下一份 PR 自动跟随更低的实际基线。总数超过初始预算 1,428 条时另行警告，是否通过仍按本次净增量判断。
+
+- 净增不超过 0 条直接通过，净增 1–3 条提示。
+- 净增 4 条起，在 PR 正文单独写一行，例如「pytest 新增理由：不同崩溃阶段需要分别验证恢复结果」。
+- 净增超过 10 条还需维护者审核并添加 `pytest-budget-approved` 标签。首次使用时由维护者创建标签。修改正文、增删标签或推送提交会重新检查预算。
+
 ## 更新内置数据
 
 - **更新内置 Bangumi 索引**：从 Bangumi 官方归档下载全量 ZIP 并核对 SHA-256，执行（`--updated` 填归档的 `created_at`）：
