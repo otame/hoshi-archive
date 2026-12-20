@@ -8,7 +8,7 @@
 在海报墙上挑番，新番按 RSS 逐集追更，蓝光整季交给 qBittorrent 或 115 云下载，下完自动整理进 Plex。
 
 [![Offline regressions](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml/badge.svg)](https://github.com/otame/hoshi-archive/actions/workflows/checks.yml)
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![Plex](https://img.shields.io/badge/Plex-ready-EBAF00?logo=plex&logoColor=black)

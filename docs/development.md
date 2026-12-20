@@ -2,10 +2,10 @@
 
 ## 环境与启动
 
-后端使用 Python 3.12，依赖用 [uv](https://docs.astral.sh/uv/) 管理；前端使用 Node 22.12+（镜像与 CI 使用 Node 26），克隆前请先安装 [Git LFS](https://git-lfs.com)。检查真实媒体与合并音轨需要 `ffprobe` 和 `ffmpeg`（置于 `PATH` 或通过 `FFPROBE_PATH`、`FFMPEG_PATH` 指定）。
+后端使用 Python 3.14（与群晖套件一致），依赖用 [uv](https://docs.astral.sh/uv/) 管理；前端使用 Node 22.12+（镜像与 CI 使用 Node 26），克隆前请先安装 [Git LFS](https://git-lfs.com)。检查真实媒体与合并音轨需要 `ffprobe` 和 `ffmpeg`（置于 `PATH` 或通过 `FFPROBE_PATH`、`FFMPEG_PATH` 指定）。
 
 ```sh
-uv sync                     # 按 uv.lock 建好 .venv（没有 Python 3.12 时自动下载），含测试和 lint 工具
+uv sync                     # 按 uv.lock 建好 .venv（没有 Python 3.14 时自动下载），含测试和 lint 工具
 npm --prefix frontend ci
 npm --prefix frontend run build
 uv run uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 --no-access-log
