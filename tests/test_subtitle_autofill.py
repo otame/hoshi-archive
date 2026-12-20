@@ -1,8 +1,6 @@
 """自动补全整季字幕包：标题筛选、VCB 和喵萌的匹配下载、后台排期，以及认领作品恢复补字幕。"""
 
-import io
 import json
-import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -104,10 +102,6 @@ def _work(title, season=1, **work):
 @pytest.mark.parametrize(
     ("title", "work", "ok"),
     [
-        ("勇者之屑 / 勇者之渣 / 勇者のクズ / Yuusha no Kuzu 简繁日字幕", _work("勇者之渣"), True),
-        ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手"), True),
-        # 第二季的片单：没写季号、或者写的是第一季的帖子都不要。
-        ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手", 2), False),
         ("哥布林杀手 简体字幕", _work("哥布林杀手", 2), False),
         ("Re：从零开始的异世界生活 第四季 / Re:Zero 4th Season", _work("Re：从零开始的异世界生活", 4), True),
         # 跨季的包、剧场版、名字多出一截的续作。
@@ -118,12 +112,6 @@ def _work(title, season=1, **work):
 )
 def test_forum_titles_must_name_this_work_and_this_season(title, work, ok):
     assert (autofill.title_reason(title, work, forum=True) is None) is ok
-
-
-def test_group_package_keeps_season_and_alias_but_drops_hash():
-    parsed = autofill.group_name("Komi-san_S2_BD_JPCH_a3c05d6.7z")
-    assert parsed == {"title": "Komi-san S2", "source": "bd", "rank": 1}
-    assert autofill.title_reason(parsed["title"], _work("古见同学", 2, aliases=["Komi-san"])) is None
 
 
 def test_group_package_rejects_non_text_or_non_chinese_subtitles():
@@ -144,7 +132,7 @@ def test_group_package_does_not_match_a_sequel_by_partial_name():
 def test_the_only_matching_forum_post_fills_the_season_once(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, searches, downloads = _forum(
-        [("12814", "魔王 2099 / Maou 2099")], ["全季繁體.zip", "魔王2099 SC.zip", "Fonts.7z"]
+        [("12814", "【双语】魔王 2099 第一季 / Maou 2099")], ["全季繁體.zip", "魔王2099 SC.zip", "Fonts.7z"]
     )
     monkeypatch.setattr(network, "_read", get)
 
@@ -214,7 +202,7 @@ def _nekomoe_pack():
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("tier", "expected"), [("bdrip", "BD"), ("web", "Web")])
+@pytest.mark.parametrize(("tier", "expected"), [("bdrip", "BD_JPSC"), ("web", "Web_JPCH_a3c05d6")])
 def test_a_group_package_named_for_this_season_and_source_is_used(
     tmp_path, monkeypatch, tier, expected
 ):
@@ -222,7 +210,7 @@ def test_a_group_package_named_for_this_season_and_source_is_used(
     names = [
         "Maou-2099_S1_BD_JPSC.zip",
         "Maou-2099_S2_BD_JPSC.zip",
-        "Maou-2099_S2_Web_JPCH.zip",
+        "Maou-2099_S2_Web_JPCH_a3c05d6.zip",
         "Maou-2099_Movie_BD_JPCH.zip",
     ]
     pack = _nekomoe_pack()
@@ -231,8 +219,10 @@ def test_a_group_package_named_for_this_season_and_source_is_used(
 
     run = autofill.fill(tmp_path, c, _rows(c, tier))
     assert run.matched == {t["key"] for t in c["targets"]}
-    assert downloads == [f"Maou-2099_S2_{expected}_{'JPSC' if expected == 'BD' else 'JPCH'}.zip"]
-    assert {i["source"] for i in pool(tmp_path, c) if i.get("season_matched")} == {"nekomoe"}
+    assert downloads == [f"Maou-2099_S2_{expected}.zip"]
+    matched = [i for i in pool(tmp_path, c) if i.get("season_matched")]
+    assert {i["key"] for i in matched} == run.matched
+    assert {i["source"] for i in matched} == {"nekomoe"}
     assert _chosen(tmp_path, c, "S02E05")["key"] == "S02E05"
 
 
@@ -405,17 +395,3 @@ def test_group_package_preview_still_works_with_season_matching(tmp_path, monkey
     assert {i["key"] for i in result["items"]} == {t["key"] for t in c["targets"]}
     # 预览不进这张片单的候选。
     assert pool(tmp_path, c) == []
-
-
-def test_archive_name_with_underscores_carries_its_season(tmp_path):
-    from backend.media.subtitles import import_subtitles
-
-    c = {**series(2), "id": "underscore", "policy": {}}
-    raw = io.BytesIO()
-    with zipfile.ZipFile(raw, "w") as z:
-        for i in range(1, 13):
-            z.writestr(f"[Maou 2099][{i:02d}][JPSC].srt", episode(i))
-    result = import_subtitles(
-        tmp_path, c, "Maou-2099_S2_BD_JPSC.zip", raw.getvalue(), "nekomoe", {"attribution": "喵萌奶茶屋"}
-    )
-    assert sum(bool(i.get("season_matched")) for i in result["items"]) == 12

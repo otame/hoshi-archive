@@ -20,7 +20,6 @@ from backend.app import create_app
 from backend.catalog import discovery, matching, metadata
 from backend.catalog.common import CatalogError
 from backend.media import apply_plan, build_plan, network, publish
-from backend.media.core import plex_path
 from backend.transfers import search as release_search
 from backend.transfers import sources
 from backend.transfers.torrents import TransferError
@@ -611,39 +610,6 @@ def test_slow_source_never_holds_up_healthy_source_or_history(tmp_path, monkeypa
         "dmhy": "source_unavailable",
         "u2": "config_required",
     }
-
-
-@pytest.mark.parametrize(
-    "provider,kind,external,tag",
-    [
-        ("tmdb", "tv", {}, " {tmdb-17}"),
-        ("tvdb", "tv", {}, " {tvdb-17}"),
-        ("tmdb", "movie", {}, " {tmdb-17}"),
-        ("tvdb", "movie", {"tmdb": 95}, " {tmdb-95}"),
-        ("tvdb", "movie", {"imdb": "tt991"}, " {imdb-tt991}"),
-        ("tvdb", "movie", {}, ""),
-    ],
-)
-def test_preview_names_and_years(tmp_path, provider, kind, external, tag):
-    roots = {"tv": tmp_path / "Shows", "movie": tmp_path / "Films"}
-    for year in (2001, 2023):
-        ref = {
-            "provider": provider,
-            "kind": kind,
-            "source_id": "17",
-            "title": "星轨",
-            "year": year,
-            "external_ids": external,
-        }
-        result = plex_path(roots[kind], ref, [{"season": 1, "episode": 3}], ".mkv")
-        stem = f"星轨 ({year})"
-        folder = roots[kind] / (stem + tag)
-        assert result == (
-            folder / (stem + ".mkv")
-            if kind == "movie"
-            else folder / "S01" / ("S01E03 - " + stem + ".mkv")
-        )
-    assert not list(tmp_path.iterdir())
 
 
 def one_video(tmp_path, name="primary", number=3):

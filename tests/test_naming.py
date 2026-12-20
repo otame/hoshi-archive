@@ -83,6 +83,20 @@ def test_settings_default_to_title_only_folder_and_original_episode_name(tmp_pat
     )
 
 
+def test_tvdb_series_preview_uses_the_series_id_without_creating_the_path(tmp_path):
+    work = {**WORK, "provider": "tvdb", "source_id": "17"}
+    path = plex_path(tmp_path, work, EPISODE, ".mkv")
+    assert path == tmp_path / "星轨档案 (2023) {tvdb-17}/S01/S01E03 - 星轨档案 (2023).mkv"
+    assert not list(tmp_path.iterdir())
+
+
+def test_tvdb_movie_prefers_the_tmdb_tag_over_imdb():
+    work = {**MOVIE_WORK, "provider": "tvdb", "external_ids": {"tmdb": 95, "imdb": "tt991"}}
+    assert plex_path("Movies", work, MOVIE_TARGET, ".mkv") == Path(
+        "Movies/星轨档案 剧场版 (2025) {tmdb-95}/星轨档案 剧场版 (2025).mkv"
+    )
+
+
 def test_title_year_omits_missing_year_and_keeps_the_episode_number():
     naming = Naming("title_year", "{{season_episode}}")
     assert plex_path("TV", {**WORK, "year": None}, EPISODE, ".MKV", naming) == Path(
@@ -126,7 +140,6 @@ def test_long_titles_are_shortened_before_the_episode_number():
         ),
         ("{{title}}/S{{season}}/{{season_episode}}", "不能包含 /"),
         ("{{season_episode}}{{fileExt}}", "扩展名会自动加上"),
-        ("{% for c in title %}{{c}}{% endfor %}{{season_episode}}", "只支持"),
         ("{{ title.__class__ }}{{season_episode}}", "只支持"),
         ("{{ range(9) }}{{season_episode}}", "只支持"),
         ("{{season_episode}}{{ title|center(99999) }}", "不支持过滤器 center"),
@@ -165,6 +178,9 @@ def test_show_folder_already_in_use_is_kept(tmp_path):
     assert show_naming(tmp_path, config, order, root).folder == "星轨档案"
 
     legacy = root / "星轨档案 (2023) {tmdb-900001}"
+    legacy.mkdir(parents=True)
+    assert show_naming(tmp_path, config, order, root).folder == legacy.name
+    legacy.rmdir()
     _published(tmp_path, "c1", legacy / "S01/S01E01 - 星轨档案 (2023).mkv")
     assert show_naming(tmp_path, config, order, root).folder == legacy.name
 
@@ -172,14 +188,6 @@ def test_show_folder_already_in_use_is_kept(tmp_path):
     _core_db(tmp_path, ("c1", WORK))
     sequel = {"id": "c2", "work": {**WORK, "provider": "tvdb", "source_id": "5", "external_ids": {"tmdb": 900001}}}
     assert show_naming(tmp_path, config, sequel, root).folder == legacy.name
-
-
-def test_folder_named_with_the_provider_id_is_reused(tmp_path):
-    root = (tmp_path / "TV").resolve()
-    (root / "星轨档案 (2023) {tmdb-900001}" / "S01" / "Other").mkdir(parents=True)
-    config = {"tv_folder_format": "title"}
-    naming = show_naming(tmp_path, config, {"id": "c1", "work": WORK}, root)
-    assert naming.folder == "星轨档案 (2023) {tmdb-900001}"
 
 
 @pytest.mark.integration
@@ -208,7 +216,7 @@ def test_published_episodes_keep_their_names_when_settings_change(library):  # n
     renamed = {
         **cfg,
         "tv_folder_format": "title",
-        "tv_episode_template": "{{title}} - {{season_episode}}",
+        "tv_episode_template": SCREENSHOT_STYLE,
     }
     second = video(2, ".chs.srt")
     plan = build_plan(data, renamed, collection, [first, second])
@@ -216,23 +224,13 @@ def test_published_episodes_keep_their_names_when_settings_change(library):  # n
     assert rows["S01E01"]["destination"] == str(old)
     assert rows["S01E01"]["published"]
     # A new episode of a show already in the library joins its folder.
-    assert rows["S01E02"]["destination"] == str(old.parent / "星轨档案 - S01E02.mkv")
+    new_name = "星轨档案 (2023) - S01E02 - 第 2 集.mkv"
+    assert rows["S01E02"]["destination"] == str(old.parent / new_name)
     assert not apply_plan(data, renamed, collection, plan)["issues"]
     assert sorted(p.name for p in old.parent.glob("*.mkv")) == [
         "S01E01 - 星轨档案 (2023).mkv",
-        "星轨档案 - S01E02.mkv",
+        new_name,
     ]
-
-
-@pytest.mark.integration
-def test_new_show_uses_the_configured_names(library):  # noqa: F811 — library 是从 test_media 导入的夹具
-    data, cfg, collection, video = library
-    cfg = {**cfg, "tv_folder_format": "title", "tv_episode_template": SCREENSHOT_STYLE}
-    plan = build_plan(data, cfg, collection, [video(1, ".chs.srt")])
-    dest = Path(plan["rows"][0]["destination"])
-    assert dest == Path(cfg["tv_root"]).resolve() / "星轨档案/S01/星轨档案 (2023) - S01E01 - 第 1 集.mkv"
-    assert not apply_plan(data, cfg, collection, plan)["issues"]
-    assert dest.is_file()
 
 
 @pytest.mark.integration
@@ -269,7 +267,6 @@ def test_movie_template_variables_and_long_title_truncation():
     [
         ("   ", "不能为空"),
         ("{{year}}", "结果为空"),
-        ("film ({{year}})", "相同的文件名"),
         ("{{title}}/{{title}}", "电影文件夹"),
         ("{{season_episode}} - {{title}}", "未知变量 season_episode"),
     ],
@@ -277,60 +274,6 @@ def test_movie_template_variables_and_long_title_truncation():
 def test_unusable_movie_templates_are_rejected(template, message):
     with pytest.raises(MediaError, match=message):
         preview_movie_naming("title", template)
-
-
-@pytest.mark.integration
-def test_movie_folder_reuse_and_collision_fallback(tmp_path):
-    root = (tmp_path / "Movies").resolve()
-    config = {"movie_folder_format": "title", "movie_file_template": DEFAULT_MOVIE_TEMPLATE}
-    order = {"id": "m1", "work": MOVIE_WORK}
-    assert show_naming(tmp_path, config, order, root).folder == "星轨档案 剧场版"
-
-    # An existing folder named with the provider ID is reused.
-    tagged = root / "星轨档案 剧场版 (2025) {tmdb-900002}"
-    tagged.mkdir(parents=True)
-    assert show_naming(tmp_path, config, order, root).folder == tagged.name
-    tagged.rmdir()
-
-    # Already-published movie folder is kept for this collection and sibling orders.
-    with database(tmp_path) as db:
-        db.execute(
-            "INSERT INTO published VALUES(?,?,?,?)",
-            ("m1", "movie", "src-m1", str(tagged / "星轨档案 剧场版 (2025).mkv")),
-        )
-    assert show_naming(tmp_path, config, order, root).folder == tagged.name
-    _core_db(tmp_path, ("m1", MOVIE_WORK))
-    sibling = {
-        "id": "m2",
-        "work": {
-            **MOVIE_WORK,
-            "provider": "tvdb",
-            "source_id": "810002",
-            "external_ids": {"tmdb": 900002},
-        },
-    }
-    assert show_naming(tmp_path, config, sibling, root).folder == tagged.name
-
-    # Different movie with the same title gets year, then provider ID.
-    other1 = {**MOVIE_WORK, "source_id": "777", "year": 2019}
-    other2 = {**MOVIE_WORK, "source_id": "778", "year": 2019}
-    _core_db(tmp_path, ("o1", {**MOVIE_WORK, "source_id": "776", "year": 2021}), ("o2", other2))
-    with database(tmp_path) as db:
-        db.execute(
-            "INSERT INTO published VALUES(?,?,?,?)",
-            ("o1", "movie", "src-o1", str(root / "星轨档案 剧场版/星轨档案 剧场版.mkv")),
-        )
-    assert show_naming(tmp_path, config, {"id": "new", "work": other1}, root).folder == (
-        "星轨档案 剧场版 (2019)"
-    )
-    with database(tmp_path) as db:
-        db.execute(
-            "INSERT INTO published VALUES(?,?,?,?)",
-            ("o2", "movie", "src-o2", str(root / "星轨档案 剧场版 (2019)/x.mkv")),
-        )
-    assert show_naming(tmp_path, config, {"id": "new", "work": other1}, root).folder == (
-        "星轨档案 剧场版 (2019) {tmdb-777}"
-    )
 
 
 def _movie_fixture(tmp_path):

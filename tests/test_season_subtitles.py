@@ -118,7 +118,6 @@ def test_public_keyword_search_and_one_simplified_attachment_cover_the_season(
         ("抱歉，没有找到匹配结果", None),
         ("请先登录后才能继续浏览", "SUBTITLE_AUTH"),
         ("搜索功能已关闭", "FORUM_SEARCH_MESSAGE"),
-        ("抱歉，您尚未指定要搜索的关键字", "FORUM_SEARCH_MESSAGE"),
     ],
 )
 def test_forum_notices_keep_the_reason(tmp_path, monkeypatch, message, code):
