@@ -46,14 +46,52 @@ def waits_for_rss(report, needs_search=False):
     )
 
 
+def _manual_mappings(report):
+    return {
+        v["asset_id"]: (v["keys"], bool(v.get("extra")))
+        for v in report.get("videos", [])
+        if v.get("mapping") == "manual"
+    }
+
+
 class Worker:
-    def _publish_ready(self, c, config, batch, plan, issues):
+    def _show_manual_matches(self, c, token, batch, plan, issues):
+        """Show the verified matches while a large file is still being copied or muxed."""
+        if not plan.get("swaps") and all(f.get("mode") == "existing" for f in plan["files"]):
+            return
+        previous = c["report"]
+        if _manual_mappings(previous) == _manual_mappings(plan):
+            return
+        report, _ = self._record(c, batch, plan, issues)
+        # Keep the last cleanup results until publication. In particular, cleanup_extras
+        # reads the previous release's extras from this report to verify ownership.
+        for field in ("extras", "source_cleanup", "fonts"):
+            if field in previous:
+                report[field] = previous[field]
+        with self.store.tx() as run:
+            updated = run(
+                """UPDATE collections SET report=?,updated=?
+                   WHERE id=? AND lease=? AND next_run<>0""",
+                (dump(report), self.utcnow(), c["id"], token),
+            )
+            if not updated.rowcount:
+                # A new decision during planning takes precedence. Release only our lease.
+                run(
+                    "UPDATE collections SET lease=NULL,lease_until=0 WHERE id=? AND lease=?",
+                    (c["id"], token),
+                )
+        if not updated.rowcount:
+            raise Interrupted
+
+    def _publish_ready(self, c, config, batch, plan, issues, *, token=None):
         from ..media import apply_plan, build_plan
 
         cid = c["id"]
         preview_only = bool(c["policy"].get("preview"))
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
         if not preview_only and not order_conflict:
+            if token is not None:
+                self._show_manual_matches(c, token, batch, plan, issues)
             result = apply_plan(
                 self.folder,
                 config,
@@ -245,7 +283,7 @@ class Worker:
                 )
                 return
             config, batch, plan, issues = self.compute(c)
-            report, done = self._publish_ready(c, config, batch, plan, issues)
+            report, done = self._publish_ready(c, config, batch, plan, issues, token=token)
             needs_search = self._wants_subtitle_search(c, config, report)
             if needs_search and dump(report) != dump(previous_report):
                 # Publish playable episodes and expose progress before contacting subtitle providers.
@@ -285,7 +323,7 @@ class Worker:
                     return
                 config, batch, plan, issues = self.compute(c)
                 issues.extend(found.get("issues", []))
-                report, done = self._publish_ready(c, config, batch, plan, issues)
+                report, done = self._publish_ready(c, config, batch, plan, issues, token=token)
             filled = self._fill_from_plex(c, batch, report)
             next_run = None
             if filled:

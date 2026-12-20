@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 from media_fixtures import _file, _run, media_library  # noqa: F401
 
-from backend import film_share, plex_import
+from backend import film_share, media, plex_import
 from backend.media import retirement
 from backend.media.core import classify, film_matches
 from backend.media.movie_pack import sort_files
@@ -204,6 +204,63 @@ def test_two_collections_share_the_pack_and_cover_every_file(lib, monkeypatch):
     assert [f["id"] for f in film_share.options(lib, second["id"])["items"][0]["collections"]] == [
         first["id"]
     ]
+
+
+def _manual_movie(lib, monkeypatch):
+    cid = order(lib, PART2)["id"]
+    lib.set_web_subtitles(cid, "hardsub_zh_hans")
+    video = _file(lib, "Unlabelled.mkv", b"movie", "tr", "web", "Unlabelled")
+    monkeypatch.setattr("backend.transfers.poll_assets", lambda *a: {"assets": [video]})
+    assert lib._work_once()
+    report = lib.collection(cid)["report"]
+    assert [issue["code"] for issue in report["issues"]] == ["MAPPING_REQUIRED"]
+    asset = report["videos"][0]["asset_id"]
+    lib.decide(cid, "resequence", {"mappings": {asset: ["movie"]}})
+    return cid, asset
+
+
+@pytest.mark.integration
+def test_manual_movie_match_is_visible_before_publication(lib, monkeypatch):
+    cid, _ = _manual_movie(lib, monkeypatch)
+
+    # 在真正写文件前读片单，模拟大文件还在复制时页面的轮询。
+    before = []
+    publish = media.apply_plan
+
+    def observe(*args, **kwargs):
+        before.append(lib.collection(cid)["report"])
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(media, "apply_plan", observe)
+    assert lib._work_once()
+    matched = before[0]
+    assert matched["videos"][0]["keys"] == ["movie"]
+    assert matched["rows"][0]["mapping"] == "manual" and not matched["issues"]
+    assert matched["progress"]["downloaded"] == 1
+    assert matched["progress"]["published"] == 0 and not matched["complete"]
+    final = lib.collection(cid)["report"]
+    assert final["progress"]["published"] == 1 and final["complete"]
+    assert Path(final["rows"][0]["destination"]).read_bytes() == b"movie"
+
+
+@pytest.mark.integration
+def test_a_movie_ignored_during_planning_is_not_published(lib, monkeypatch):
+    cid, asset = _manual_movie(lib, monkeypatch)
+    compute = lib.compute
+
+    def changed(c):
+        result = compute(c)
+        lib.decide(cid, "resequence", {"mappings": {asset: []}})
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lib, "compute", changed)
+        assert lib._work_once()
+    assert not lib.collection(cid)["report"]["videos"][0]["keys"]
+    assert lib._work_once()  # 新决定不用等旧租约过期
+    report = lib.collection(cid)["report"]
+    assert report["videos"][0]["mapping"] == "manual" and not report["videos"][0]["keys"]
+    assert not list(Path(lib.config()["movie_root"]).rglob("*.mkv"))
 
 
 @pytest.mark.integration

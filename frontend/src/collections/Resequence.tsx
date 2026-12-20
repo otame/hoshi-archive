@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Notice } from "../components/ui";
+import type { MappingUpdate } from "./useCollectionDetail";
 import type {
   IssueDecision,
   ReportRow,
@@ -38,16 +39,23 @@ const byName = (a: ReportVideo, b: ReportVideo) =>
     sensitivity: "base",
   });
 
-function standing(video: ReportVideo) {
+function keyNames(keys: string[]) {
+  return keys.map((key) => (key === "movie" ? "正片" : key)).join("、");
+}
+
+function standing(video: ReportVideo, update: MappingUpdate | null) {
+  if (update && !update.saving && update.files.has(video.asset_id)) {
+    const { mappings, keys, extras, start } = update.payload;
+    const chosen = mappings?.[video.asset_id] ?? keys;
+    if (!chosen) return start ? "已保存，正在按顺序匹配…" : "正在恢复自动识别…";
+    if (!chosen.length) return extras?.includes(video.asset_id) ? "已指定：花絮" : "已指定：忽略";
+    return "已指定：" + keyNames(chosen);
+  }
   if (video.mapping === "film") return "现在：另一部电影，还没决定收不收";
   if (video.extra) return "现在：花絮（手动指定）";
   if (!video.keys.length)
     return video.mapping === "manual" ? "现在：已忽略" : "现在：没对上";
-  return (
-    "现在：" +
-    video.keys.map((key) => (key === "movie" ? "正片" : key)).join("、") +
-    (video.mapping === "manual" ? "（手动指定）" : "")
-  );
+  return "现在：" + keyNames(video.keys) + (video.mapping === "manual" ? "（手动指定）" : "");
 }
 
 export default function Resequence({
@@ -55,7 +63,8 @@ export default function Resequence({
   transfers,
   targets,
   rows,
-  disabled,
+  disabled: busy,
+  mapping,
   send,
 }: {
   videos: ReportVideo[];
@@ -63,6 +72,7 @@ export default function Resequence({
   targets: Target[];
   rows: ReportRow[];
   disabled: boolean;
+  mapping: MappingUpdate | null;
   send: (payload: IssueDecision) => void;
 }) {
   const groups = new Map<string, ReportVideo[]>();
@@ -84,6 +94,10 @@ export default function Resequence({
     [chosenStart, setStart] = useState("");
   const transfer = picked != null && groups.has(picked) ? picked : suggested;
   const files = [...(groups.get(transfer) || [])].sort(byName);
+  const updating = mapping?.payload.action === "resequence" &&
+    files.some((v) => mapping.files.has(v.asset_id));
+  const restoring = updating && mapping.payload.files && !mapping.payload.start;
+  const disabled = busy || updating;
   const numbered = targets.filter((t) => t.season != null && t.episode != null);
   // 电影没有集可以排：逐个说明哪个是正片、哪些是花絮，没选的文件不动。
   const film = !numbered.length;
@@ -154,6 +168,11 @@ export default function Resequence({
   const unmatched = film
     ? files.filter((v) => !v.keys.length && !v.mapping && !picks[v.asset_id])
     : [];
+  const saveLabel = film && !selected.length
+    ? "没有改动"
+    : changed || !selected.length
+      ? `保存这 ${selected.length} 个对应`
+      : "已经是这个对应";
 
   if (!videos.length)
     return <p className="muted">还没有下载好的正片文件，下载完成后可以在这里重排。</p>;
@@ -171,6 +190,7 @@ export default function Resequence({
           下载任务
           <select
             value={transfer}
+            disabled={busy}
             onChange={(e) => {
               setPicked(e.target.value);
               setSkipped([]);
@@ -187,7 +207,7 @@ export default function Resequence({
         {!film && (
           <label>
             第一个文件对应
-            <select value={start} onChange={(e) => setStart(e.target.value)}>
+            <select disabled={disabled} value={start} onChange={(e) => setStart(e.target.value)}>
               {numbered.map((t) => (
                 <option key={t.key} value={t.key}>
                   {label(t)}
@@ -221,6 +241,7 @@ export default function Resequence({
                 {!film && (
                   <input
                     type="checkbox"
+                    disabled={disabled}
                     checked={included}
                     onChange={(e) =>
                       setSkipped(
@@ -265,7 +286,7 @@ export default function Resequence({
               ) : (
                 <span className="reseq-to">不动</span>
               )}
-              <small className="muted">{standing(video)}</small>
+              <small className="muted">{standing(video, mapping)}</small>
             </li>
           );
         })}
@@ -297,7 +318,7 @@ export default function Resequence({
           个文件已经按原来的集号进了媒体库。保存后按新的对应入库，原集号下的那份不会自动撤下，需要到媒体库里手动删除。
         </Notice>
       )}
-      <div className="actions">
+      <div className="actions" aria-live="polite">
         <button
           className="primary"
           disabled={disabled || !selected.length || blocked || !changed}
@@ -324,11 +345,7 @@ export default function Resequence({
             )
           }
         >
-          {film && !selected.length
-            ? "没有改动"
-            : changed || !selected.length
-              ? `保存这 ${selected.length} 个对应`
-              : "已经是这个对应"}
+          {updating && !restoring ? (mapping.saving ? "保存中…" : "已保存，正在匹配…") : saveLabel}
         </button>
         {manual.length > 0 && (
           <button
@@ -341,7 +358,7 @@ export default function Resequence({
               });
             }}
           >
-            恢复自动识别（{manual.length} 个）
+            {restoring ? "正在恢复自动识别…" : `恢复自动识别（${manual.length} 个）`}
           </button>
         )}
       </div>

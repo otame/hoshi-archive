@@ -3,6 +3,7 @@ import type { useAction } from "../api/load";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { EpisodeRow } from "./EpisodeRow";
 import { MappingFix } from "./MappingFix";
+import type { MappingUpdate } from "./useCollectionDetail";
 
 // 「目标集」标签页：逐集状态，下面折叠着修正文件对应和附属文件。
 // 展开的是哪一集、映射表单里填的内容由片单页拿着：切到别的标签页这里整块卸掉，切回来要还在。
@@ -15,6 +16,7 @@ export function TargetsTab({
   disabled,
   action,
   issueAction,
+  mapping,
   open: B,
   expand,
   setExpand,
@@ -34,6 +36,7 @@ export function TargetsTab({
   disabled: boolean;
   action: ReturnType<typeof useAction>;
   issueAction: (payload: IssueDecision) => Promise<void>;
+  mapping: MappingUpdate | null;
   open: (tab: string) => void;
   expand: string;
   setExpand: (key: string) => void;
@@ -106,8 +109,8 @@ export function TargetsTab({
         collection={c}
         rows={rows}
         disabled={disabled}
-        action={action}
         issueAction={issueAction}
+        mapping={mapping}
         rel={rel}
         setRel={setRel}
         mapKeys={mapKeys}

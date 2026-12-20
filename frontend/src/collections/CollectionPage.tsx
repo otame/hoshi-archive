@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { Back, Notice } from "../components/ui";
-import { api, Data } from "../api/client";
+import type { Data } from "../api/client";
 import { useAction } from "../api/load";
 import Releases from "../releases/Releases";
 import { ArchiveScope, SeasonProgress, unresolvedPackFiles } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import OtherFilm from "./OtherFilm";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "../work/artwork";
-import type { IssueDecision } from "../api/types";
 import { OrderDiff } from "./OrderDiff";
 import { listedSiblings, ownSeason, SeasonSwitch } from "./SeasonSwitch";
 import { TrackingTab } from "./TrackingTab";
@@ -41,12 +40,8 @@ export function Collection({
   const [rel, R] = useState(""),
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
-  const { c, error, host, change } = useCollectionDetail(id, opening, record);
+  const { c, error, host, change, issueAction, mapping } = useCollectionDetail(id, opening, record);
   const action = useAction();
-  const issueAction = async (payload: IssueDecision) => {
-    await api("/issues/" + id + ".manual/resolve", "POST", payload);
-    change();
-  };
   // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
   // 只有一张片单时和片库的海报保持一致，用整部作品的。
   const siblings = listedSiblings(c?.siblings || [], id);
@@ -86,7 +81,7 @@ export function Collection({
   if (!shown) return <DetailPlaceholder banner={banner} />;
   const report = c.report || {},
     rows = reportRows(c),
-    disabled = c.cancelled || c.state !== "active" || action.busy;
+    disabled = c.cancelled || c.state !== "active" || action.busy || Boolean(mapping?.saving);
   const hasTrackingTab = c.kind === "tracking" || Boolean(c.subscription);
   // 订阅已经删掉时，地址里带的追更规则页没有了，退回逐集状态。
   const tab = chosenTab === "tracking" && !hasTrackingTab ? "targets" : chosenTab;
@@ -163,6 +158,7 @@ export function Collection({
           disabled={disabled}
           action={action}
           issueAction={issueAction}
+          mapping={mapping}
           open={B}
           expand={expand}
           setExpand={E}
