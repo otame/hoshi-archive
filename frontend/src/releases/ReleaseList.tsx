@@ -1,15 +1,18 @@
 import { Empty } from "../components/ui";
 import type { Data } from "../api/client";
+import type { ReleaseItem } from "../api/types";
 import { bytes } from "../lib/format";
 import { Icon } from "../components/icons";
 import { foldedMatches, matchLabels } from "../lib/searchMatch";
-import { partLabel } from "./WebReleases";
+import { partLabel, SkippedReleases } from "./WebReleases";
 import { orders, sourceNames, typeNames } from "./releaseLabels";
 
 type Choose = (item: Data, button: HTMLButtonElement) => void;
+const movieTypeNames: Record<string, string> = { ...typeNames, web: "WEB" };
 
-function ReleaseRow({ item: r, selected, disabled, choose }: {
+function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
   item: Data;
+  movie: boolean;
   selected: boolean;
   disabled: boolean;
   choose: Choose;
@@ -27,7 +30,7 @@ function ReleaseRow({ item: r, selected, disabled, choose }: {
             <span className={`tag release-match is-${r.match_level}`}>{matchLabels[r.match_level]}</span>
           )}
           <span className="tag tag-type">
-            {typeNames[r.type] || r.type}
+            {(movie ? movieTypeNames : typeNames)[r.type] || r.type}
           </span>
           {[
             r.group,
@@ -48,7 +51,7 @@ function ReleaseRow({ item: r, selected, disabled, choose }: {
         <small>
           {[
             r.match_reason,
-            r.coverage &&
+            !movie && r.coverage &&
               "预计覆盖 " +
                 r.coverage +
                 "（含 " +
@@ -91,9 +94,10 @@ function ReleaseRow({ item: r, selected, disabled, choose }: {
   );
 }
 
-/** BD 搜索结果：按类型筛选、排序，把拿不准的匹配折叠在后面。 */
-export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen, setChosen, disabled, choose }: {
+/** BD 和 WEB 电影的发行包：按类型筛选、排序，把拿不准的匹配折叠在后面。 */
+export function ReleaseList({ result, movie, filter, setFilter, order, setOrder, chosen, setChosen, disabled, choose }: {
   result: Data;
+  movie: boolean;
   filter: string;
   setFilter: (value: string) => void;
   order: string;
@@ -103,18 +107,19 @@ export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen
   disabled: boolean;
   choose: Choose;
 }) {
-  const candidates: Data[] = (result?.items || []).filter(
-    (r: Data) =>
-      filter === "all" ||
-      (filter === "bd"
-        ? ["bdrip", "remux"].includes(r.type)
-        : r.type === filter),
-  );
+  const webMovie = movie && result.target === "web";
+  const items: ReleaseItem[] = result.items;
+  const skipped = webMovie ? items.filter(r => r.web_role !== "pack") : [];
+  const candidates = items.filter(r => {
+    if (webMovie) return r.web_role === "pack";
+    if (filter === "bd") return ["bdrip", "remux"].includes(r.type);
+    return filter === "all" || r.type === filter;
+  });
   const compare = orders[order];
   if (compare) candidates.sort(compare);
-  const recommended = candidates.filter(r => !Object.hasOwn(foldedMatches, r.match_level));
+  const recommended = candidates.filter(r => !r.match_level || !Object.hasOwn(foldedMatches, r.match_level));
   const renderRelease = (item: Data) => (
-    <ReleaseRow key={item.id} item={item} selected={chosen?.id === item.id}
+    <ReleaseRow key={item.id} item={item} movie={movie} selected={chosen?.id === item.id}
       disabled={!!disabled} choose={choose} />
   );
   return (
@@ -124,7 +129,7 @@ export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen
         发行包 <span>{recommended.length}{recommended.length !== candidates.length && ` / ${candidates.length}`}</span>
       </h3>
       <div className="inline">
-        <label>
+        {!webMovie && <label>
           片源类型
           <select
             value={filter}
@@ -144,13 +149,13 @@ export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen
           >
             <option value="bd">蓝光压制 / Remux</option>
             <option value="all">全部</option>
-            {Object.entries(typeNames).map(([k, v]) => (
+            {Object.entries(movie ? movieTypeNames : typeNames).map(([k, v]) => (
               <option value={k} key={k}>
                 {v}
               </option>
             ))}
           </select>
-        </label>
+        </label>}
         <label>
           发行包排序
           <select
@@ -166,7 +171,7 @@ export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen
         </label>
       </div>
     </div>
-    {candidates.length === 0 && filter === "bd" && result.items.some((r: Data) => r.type === "web") ? (
+    {!webMovie && candidates.length === 0 && filter === "bd" && items.some(r => r.type === "web") ? (
       <div className="inline">
         暂无符合条件的 BD，找到了 WEB 发行包。
         <button onClick={() => setFilter("web")}>查看 WEB 发行包</button>
@@ -199,6 +204,7 @@ export function ReleaseList({ result, filter, setFilter, order, setOrder, chosen
         </details>
       );
     })}
+    <SkippedReleases items={skipped} />
     </>
   );
 }

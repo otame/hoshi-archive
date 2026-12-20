@@ -1,4 +1,4 @@
-"""整季 WEB 搜索、下载、入库、原片单洗版。"""
+"""电影和整季 WEB 搜索、下载、入库、原片单洗版。"""
 
 import hashlib
 from pathlib import Path
@@ -24,6 +24,10 @@ KEYS = [f"S01E{ep:02d}" for ep in range(1, 13)]
 SELECTION = {
     "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
     "keys": KEYS,
+}
+MOVIE = {
+    "work_ref": {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
+    "keys": ["movie"],
 }
 MIKAN = {"sources": ["mikan"], "bangumi_id": "9001", "subgroup_id": "382"}
 
@@ -298,6 +302,84 @@ def submit(client, result, picks, status=202, **options):
 
 
 @pytest.mark.integration
+def test_web_movie_download_publishes_one_feature_and_reuses_the_archive(app):
+    client, lib = TestClient(app), app.state.library
+    result = find(client, {**MOVIE, **MIKAN, "sources": ["nyaa", "dmhy", "mikan"]})
+    (feature,) = result["items"]
+    assert feature["sources"] == ["dmhy", "mikan", "nyaa"]
+    assert feature["web_role"] == "pack" and feature["match_level"] == "exact"
+    assert not feature.get("target_key") and not feature.get("pack_status")
+    assert not lib.store.one("SELECT 1 FROM collections")
+    options = {"subtitle_assumption": "hardsub_zh_hant"}
+    accepted = submit(client, result, [pick(feature)], **options)
+    cid = accepted["collection_id"]
+    repeated = find(client, {}, cid)
+    assert submit(client, repeated, [pick(repeated["items"][0])], **options) == accepted
+    lib._work_once()
+    archive = client.get(f"/api/collections/{cid}").json()
+    assert archive["kind"] == "archive" and archive["source_tier"] == "web"
+    assert archive["progress"]["published"] == 1
+    (row,) = archive["report"]["rows"]
+    assert row["key"] == "movie" and row["subtitle_assumed"] == "hardsub_zh_hant"
+    dest = Path(ledger.active_versions(lib.folder, cid)["movie"]["dest"])
+    assert dest.is_file() and dest.is_relative_to(lib.config()["movie_root"])
+    assert not lib.store.one("SELECT 1 FROM subscriptions")
+
+
+@pytest.mark.integration
+def test_web_movie_rechecks_search_results_and_rejects_episode_picks(app, monkeypatch):
+    excluded = [
+        "星轨档案 [01] [WEB-DL]",
+        "星轨档案 剧场版 [BDRip]",
+        "星轨档案 剧场版 PV [WEB-DL]",
+        "星轨档案 剧场版 [RAW]",
+    ]
+
+    def releases(collection, source, query, page):
+        # 同一种子在动漫花园未标来源，Nyaa 的标题才写明 WEBRip。
+        titles = (
+            ["星轨档案 [1080p]"] if source == "dmhy"
+            else ["Hoshi.Kiroku.Movie.2025.WEBRip.1080p", *excluded]
+        )
+        return [
+            sources.make_item(source, title, f"/view/{i}", "magnet:?xt=urn:btih:" + str(i) * 40)
+            for i, title in enumerate(titles, 1)
+        ], False
+
+    monkeypatch.setattr(demo, "web_search", releases)
+    client = TestClient(app)
+    result = find(client, {**MOVIE, "sources": ["dmhy", "nyaa"]})
+    movie, *skipped = result["items"]
+    assert movie["sources"] == ["dmhy", "nyaa"] and movie["web_role"] == "pack"
+    assert movie["match_level"] == "exact"
+    assert {item["title"] for item in skipped} == set(excluded)
+    for item in skipped:
+        assert item["skip_reason"] and "web_role" not in item
+        submit(client, result, [pick(item)], 422)
+    submit(client, result, [{**pick(movie), "target_key": "movie"}], 422)
+    submit(client, result, [pick(movie)], 422, episode_offset=1)
+    assert not app.state.library.store.one("SELECT 1 FROM collections")
+    assert submit(client, result, [pick(movie)])["transfers"][0]["tier"] == "web"
+
+
+@pytest.mark.integration
+def test_web_movie_manual_import_checks_the_torrent_before_creating_an_archive(app):
+    client = TestClient(app)
+    body = {**MOVIE, "subtitle_assumption": "detect"}
+    url = "/api/work-transfers"
+    tv = torrent("星轨档案 剧场版 [WEB-DL]", ["S01E01.mkv"], False)
+    assert client.post(url, json={**body, "torrent_base64": tv}).status_code == 422
+    film = torrent("星轨档案 剧场版 [WEB-DL]", ["星轨档案 剧场版.mkv"], False)
+    body["torrent_base64"] = film
+    episode = {**body, "role": "episode", "target_keys": ["movie"]}
+    assert client.post(url, json=episode).status_code == 422
+    assert not app.state.library.store.one("SELECT 1 FROM collections")
+    accepted = client.post(url, json=body)
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["transfer"]["tier"] == "web"
+
+
+@pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.parametrize("source,loose", [(MIKAN, True), ({}, False)])
 def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch):
@@ -417,12 +499,10 @@ def test_web_source_restrictions_and_cross_search(app):
         {"sources": ["u2"]},
         {"sources": ["mikan"]},
         {**MIKAN, "subgroup_id": "1/2"},
-        {**MIKAN, "sources": ["mikan", "dmhy"]},
+        {"sources": ["mikan", "dmhy"], "bangumi_id": "9001"},
+        {**MIKAN, "sources": ["nyaa", "mikan"], "bangumi_id": "1:2"},
         {"keys": [*KEYS, "S02E01", "S02E02"]},
-        {
-            "work_ref": {"provider": "tmdb", "kind": "movie", "source_id": "900002"},
-            "keys": ["movie"],
-        },
+        {**MOVIE, "sources": ["u2"]},
     ):
         response = client.post("/api/work-searches", json={**SELECTION, "target": "web", **options})
         assert response.status_code == 422, response.text
@@ -433,6 +513,14 @@ def test_web_source_restrictions_and_cross_search(app):
     submit(client, both, [pick(both["items"][0]), pick(both["items"][1])], 422)
     submit(client, both, [pick(both["items"][0])], 422, policy={"preview": "false"})
     assert not app.state.library.store.one("SELECT 1 FROM collections")
+    # 同一发行包只有这次也勾选了蜜柑，才能从蜜柑下载。片名搜索词不替代字幕组编号。
+    mixed = find(client, {**MIKAN, "sources": ["mikan", "dmhy", "nyaa"], "query": "Hoshi Kiroku"})
+    assert {s["source"]: s["queries"] for s in mixed["sources"]} == {
+        "dmhy": ["Hoshi Kiroku"], "mikan": [], "nyaa": ["Hoshi Kiroku"],
+    }
+    assert mixed["items"][0]["sources"] == ["dmhy", "mikan", "nyaa"]
+    accepted = submit(client, mixed, [pick(mikan["items"][0])])
+    assert accepted["transfers"][0]["source"] == "mikan"
 
 
 def test_mikan_cloud_public_pack_only(monkeypatch, tmp_path):

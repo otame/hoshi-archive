@@ -148,11 +148,12 @@ def _labels(title):
     return name, advertised, spans
 
 
-def has_episodes(title):
+def has_episodes(title, *, allow_chapter_numbers=True):
     """电影搜索用。调用方先去掉章节范围；卷号、碟号由 _labels 排除。"""
     name, _, spans = _labels(title)
     # 电影标题里的「[02]」和「 - 02」也可能是章号，单凭它们不能认定为 TV。
-    name = re.sub(r"[\[【]\s*\d{1,3}(?:v\d+)?\s*[\]】]", " ", _lone.sub(" ", name), flags=re.I)
+    if allow_chapter_numbers:
+        name = re.sub(r"[\[【]\s*\d{1,3}(?:v\d+)?\s*[\]】]", " ", _lone.sub(" ", name), flags=re.I)
     return bool(spans or _count.search(name) or _single.search(name))
 
 

@@ -3,13 +3,14 @@ import { file64 } from "../lib/format";
 import type { TransferSubmit, WorkSearchDownload } from "../api/types";
 import { WebSubtitles, type Assumption, type WebTarget } from "./WebReleases";
 
-/** 手动导入磁力或种子。WEB 目标下可以指定导入整季还是某一集，以及集号偏移和字幕假设。 */
+/** 手动导入磁力或种子。WEB 可指定字幕假设，剧集可指定导入范围和集号偏移。 */
 export function ManualImport({
-  web, draft, targets, occupied, manualKey, setManualKey, offset, setOffset, assumption, setAssumption,
+  web, movie, draft, targets, occupied, manualKey, setManualKey, offset, setOffset, assumption, setAssumption,
   connected, manualCloud, setManualCloud, magnet, setMagnet, torrent, setTorrent, torrentInput,
   disabled, run, submit,
 }: {
   web: boolean;
+  movie: boolean;
   /** 从作品页进来、片单还没建。 */
   draft: boolean;
   targets: WebTarget[];
@@ -37,14 +38,16 @@ export function ManualImport({
       <details>
         <summary>手动导入磁力或种子</summary>
         {web && <div className="inline import-row">
-          <label>导入范围
-            <select value={manualKey} onChange={e => { setManualKey(e.target.value); setManualCloud(false); }}>
-              <option value="">整季包</option>
-              {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
-            </select>
-          </label>
-          <label>{manualKey ? "单集偏移" : "合集偏移"}<input type="number" min={-999} max={999} value={offset}
-            onChange={e => setOffset(Number(e.target.value))} /></label>
+          {!movie && <>
+            <label>导入范围
+              <select value={manualKey} onChange={e => { setManualKey(e.target.value); setManualCloud(false); }}>
+                <option value="">整季包</option>
+                {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
+              </select>
+            </label>
+            <label>{manualKey ? "单集偏移" : "合集偏移"}<input type="number" min={-999} max={999} value={offset}
+              onChange={e => setOffset(Number(e.target.value))} /></label>
+          </>}
           <WebSubtitles value={assumption} change={setAssumption} />
         </div>}
         {connected && !manualKey && <label className="inline import-row">

@@ -37,8 +37,13 @@ test("蜜柑上下半包显示覆盖集号，第二季散集不会重复加偏�
   await page.goto(url);
   await page.getByRole("button", { name: "片源与下载" }).click();
   await page.getByRole("button", { name: "WEB 完结" }).click();
+  const sites = page.getByRole("group", { name: "片源站点" });
+  await sites.getByLabel("蜜柑").check();
+  await sites.getByLabel("Nyaa").uncheck();
+  await sites.getByLabel("动漫花园").uncheck();
   await page.getByRole("button", { name: "搜索蜜柑" }).click();
   await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
+  await page.getByRole("button", { name: "搜索片源" }).click();
   const range = "第 2 季 → 第 24–46 集";
   await expect(page.locator(".release").filter({ hasText: "第二季" })).toContainText(range);
   const local = page.locator(".release").filter({ hasText: "全23话" });

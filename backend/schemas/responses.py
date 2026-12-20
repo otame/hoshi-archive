@@ -271,7 +271,7 @@ class ReleaseItem(Shape):
     published: str | None = None
     pack_status: str | None = None
     match_level: Literal["exact", "possible", "uncertain", "conflict"] | None = Field(
-        None, description="BD 搜索的作品匹配程度，与整季覆盖检查相互独立"
+        None, description="BD 和 WEB 电影搜索的作品匹配程度，与整季覆盖检查相互独立"
     )
     match_reason: str | None = None
     pack_part: PackPart | None = None

@@ -1,31 +1,35 @@
+import type { ReactNode } from "react";
 import type { Data } from "../api/client";
 import { Icon } from "../components/icons";
 import type { SearchMore } from "../api/types";
 import { searchSources, sourceNames, type SearchSource } from "./releaseLabels";
 
-/** BD 搜索的条件：勾选站点，可选的自定义搜索词。改了条件，上一次的结果就不作数了。 */
-export function SearchForm({ sources, setSources, query, setQuery, disabled, discard, submit }: {
+/** BD 和 WEB 共用站点勾选和搜索框。蜜柑按作品和字幕组查询，其他站点按关键词查询。 */
+export function SearchForm({
+  sites = searchSources, sources, setSources, query, setQuery, disabled, discard, submit,
+  placeholder = "搜索词，留空时自动使用片名和别名", ready = true, children,
+}: {
+  sites?: SearchSource[];
   sources: SearchSource[];
   setSources: (value: SearchSource[]) => void;
-  query: string;
+  query?: string;
   setQuery: (value: string) => void;
   disabled: boolean;
   discard: () => void;
   submit: () => void;
+  placeholder?: string;
+  ready?: boolean;
+  children?: ReactNode;
 }) {
+  const canSearch = !disabled && sources.length > 0 && ready;
   return (
-    <form
-      className="release-search"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit();
-      }}
-    >
+    <div className="release-search">
       <div className="release-sources" role="group" aria-label="片源站点">
-        {searchSources.map((name) => (
+        {sites.map((name) => (
           <label key={name}>
             <input
               type="checkbox"
+              disabled={disabled}
               checked={sources.includes(name)}
               onChange={(e) => {
                 discard();
@@ -40,20 +44,30 @@ export function SearchForm({ sources, setSources, query, setQuery, disabled, dis
           </label>
         ))}
       </div>
-      <input
-        aria-label="自定义搜索词"
-        value={query}
-        placeholder="搜索词，留空时自动使用片名和别名"
-        onChange={(e) => {
-          setQuery(e.target.value);
-          discard();
-        }}
-      />
-      <button className="primary" disabled={disabled || !sources.length}>
-        <Icon name="search" size={16} />
-        搜索片源
-      </button>
-    </form>
+      {children}
+      <form className="release-query" onSubmit={e => {
+        e.preventDefault();
+        if (canSearch) submit();
+      }}>
+        {query !== undefined && (
+          <input
+            aria-label="自定义搜索词"
+            value={query}
+            placeholder={placeholder}
+            disabled={disabled}
+            maxLength={200}
+            onChange={e => {
+              setQuery(e.target.value);
+              discard();
+            }}
+          />
+        )}
+        <button className="primary" disabled={!canSearch}>
+          <Icon name="search" size={16} />
+          搜索片源
+        </button>
+      </form>
+    </div>
   );
 }
 

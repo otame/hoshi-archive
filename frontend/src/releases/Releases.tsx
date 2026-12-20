@@ -41,14 +41,17 @@ export default function Releases({
   const cid = collection.id,
     prefix = "/collections/" + cid;
   const targets: WebTarget[] = collection.targets || [];
-  const canWeb = collection.work.kind === "tv" && collection.kind !== "tracking" && !multi &&
-    !!targets[0]?.season && targets.every(t => t.season === targets[0].season);
-  const [targetWeb, setTargetWeb] = useState(initialWeb);
+  const movie = collection.work.kind === "movie";
+  const canWeb = collection.kind !== "tracking" && !multi && (movie
+    ? targets.length === 1 && targets[0].key === "movie"
+    : collection.work.kind === "tv" && !!targets[0]?.season && targets.every(t => t.season === targets[0].season));
+  const [targetWeb, setTargetWeb] = useState(!movie && initialWeb);
   const web = canWeb && targetWeb;
   const [assumption, setAssumption] = useState<Assumption>(
     collection.decisions?.web_subtitle_assumption || "hardsub_zh_hans",
   );
-  const [offset, setOffset] = useState(() => targets.length ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0);
+  const [offset, setOffset] = useState(() => !movie && targets.length ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0);
+  const webOptions = { subtitle_assumption: assumption, ...(!movie && { episode_offset: offset }) };
   const [manualKey, setManualKey] = useState("");
   const restoreSearch = useRef(true);
   const [draftOccupied, setDraftOccupied] = useState<string[]>([]);
@@ -196,7 +199,7 @@ export default function Releases({
 
   async function submitWeb(picks: WebPick[]) {
     const payload: WebDownload = {
-      picks, episode_offset: offset, subtitle_assumption: assumption,
+      picks, ...webOptions,
       downloader: !picks[0].target_key && connected && useCloud ? "115" : "qb",
       policy: selection?.policy,
     };
@@ -209,7 +212,8 @@ export default function Releases({
     setChosen(null);
     const added = new Set(accepted.transfers.map(t => t.id));
     setLocalTransfers(old => [...old.filter(t => !added.has(t.id)), ...accepted.transfers]);
-    setReceipt(picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
+    setReceipt(movie ? "WEB 电影已提交" :
+      picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
     onChange?.();
   }
 
@@ -226,7 +230,7 @@ export default function Releases({
     if (webPack && payload.release_id && payload.origin_id)
       return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }]);
     if (web) {
-      payload = { ...payload, subtitle_assumption: assumption, episode_offset: offset, ...(manualKey ? {
+      payload = { ...payload, ...webOptions, ...(manualKey ? {
         role: "episode", target_keys: [manualKey],
       } : {}) };
     }
@@ -286,15 +290,17 @@ export default function Releases({
                     if (torrentInput.current) torrentInput.current.value = "";
                     setManualCloud(false);
                     setFilter("bd");
-                  }}>{value ? "WEB 完结" : "BD 收藏"}</button>
+                  }}>{value ? (movie ? "WEB 电影" : "WEB 完结") : "BD 收藏"}</button>
               ))}
             </div>
           )}
         </div>
         {web ? (
           <>
-            <p className="muted">整季包或散装单集直接入剧集库，不添加订阅。开启自动洗版后可原位换成 BD。</p>
-            <WebSearch title={collection.work.title} disabled={!!disabled} reset={clearSearch}
+            <p className="muted">{movie
+              ? "下载 WEB 版正片到电影库，请核对片名和上映年份。"
+              : "整季包或散装单集直接入剧集库，不添加订阅。开启自动洗版后可原位换成 BD。"}</p>
+            <WebSearch movie={movie} title={collection.work.title} disabled={!!disabled} reset={clearSearch}
               find={options => action.run(() => find(options))} />
           </>
         ) : (
@@ -340,7 +346,7 @@ export default function Releases({
                   ),
                 )
               } />
-            {web ? (
+            {web && !movie ? (
               result.items.length > 0 ? (
                 <WebMatches key={result.id} items={result.items} targets={targets} occupied={occupied}
                   disabled={!!disabled} assumption={assumption} change={setAssumption}
@@ -349,14 +355,14 @@ export default function Releases({
                   offset={offset} setOffset={setOffset} />
               ) : result.status === "done" && <Empty>没有可下载的发布，请换个字幕组或搜索词。</Empty>
             ) : (
-              <ReleaseList result={result} filter={filter} setFilter={setFilter} order={order} setOrder={setOrder}
+              <ReleaseList result={result} movie={movie} filter={filter} setFilter={setFilter} order={order} setOrder={setOrder}
                 chosen={chosen} setChosen={setChosen} disabled={!!disabled} choose={choose} />
             )}
           </>
         )}
       </section>
-      {(!selection || collection.work.kind === "tv") && (
-        <ManualImport web={web} draft={!!selection} targets={targets} occupied={occupied}
+      {(!selection || !movie || web) && (
+        <ManualImport web={web} movie={movie} draft={!!selection} targets={targets} occupied={occupied}
           manualKey={manualKey} setManualKey={setManualKey}
           offset={offset} setOffset={value => { setChosen(null); setOffset(value); }}
           assumption={assumption} setAssumption={setAssumption}

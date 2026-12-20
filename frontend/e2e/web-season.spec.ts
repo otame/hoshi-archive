@@ -1,17 +1,32 @@
 import { expect, test } from "./fixtures";
 
-test("最近完结默认 WEB · 蜜柑挑整季包并按繁中硬字幕入库", async ({ page, request }) => {
+test("最近完结默认 WEB · 三站合搜，选蜜柑整季包按繁中硬字幕入库", async ({ page, request }) => {
   await page.clock.setFixedTime(new Date("2026-12-16T12:00:00+08:00"));
   await page.goto("/#/work/tmdb/tv/900022");
   const methods = page.getByRole("group", { name: "获取方式" });
   await expect(methods.getByRole("button")).toHaveCount(2);
   await expect(methods.getByRole("button", { name: /^整季下载/ })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "WEB 完结" })).toHaveAttribute("aria-pressed", "true");
+  const sites = page.getByRole("group", { name: "片源站点" });
+  await expect(sites.getByLabel("Nyaa")).toBeChecked();
+  await expect(sites.getByLabel("动漫花园")).toBeChecked();
+  await sites.getByLabel("蜜柑").check();
+  const search = page.getByRole("button", { name: "搜索片源", exact: true });
+  await expect(search).toBeDisabled();
   await page.getByRole("button", { name: "搜索蜜柑" }).click();
   await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
+  await expect(search).toBeEnabled();
+  await page.getByLabel("搜索蜜柑番剧").fill("潮汐");
+  await expect(search).toBeDisabled();
+  await page.getByRole("button", { name: "搜索蜜柑" }).click();
+  await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
+  await search.click();
   await expect(page.getByText(/已配齐 6\/6 集/)).toBeVisible();
   await page.getByRole("button", { name: "选择整季包" }).click();
   const dock = page.getByRole("region", { name: "确认发行包" });
+  const origins = dock.getByLabel("下载来源");
+  await expect(origins.locator("option")).toHaveText(["动漫花园", "蜜柑", "Nyaa"]);
+  await origins.selectOption({ label: "蜜柑" });
   await dock.getByLabel("WEB 字幕").selectOption("hardsub_zh_hant");
   await dock.getByRole("button", { name: "确认下载" }).click();
   await expect(page).toHaveURL(/collections\//);
@@ -30,8 +45,14 @@ test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({
   await page.goto("/#/work/tmdb/tv/900001");
   await expect(page.getByRole("button", { name: "BD 收藏" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "WEB 完结" }).click();
+  const sites = page.getByRole("group", { name: "片源站点" });
+  await sites.getByLabel("Nyaa").uncheck();
+  await sites.getByLabel("动漫花园").uncheck();
+  await expect(page.getByRole("button", { name: "搜索片源" })).toBeDisabled();
+  await sites.getByLabel("蜜柑").check();
   await page.getByRole("button", { name: "搜索蜜柑" }).click();
   await page.getByRole("button", { name: /^LoliHouse/ }).click();
+  await page.getByRole("button", { name: "搜索片源" }).click();
   await expect(page.getByText(/已配齐 12\/12 集/)).toBeVisible();
   await expect(page.getByRole("button", { name: "选择整季包" })).toHaveCount(0);
   const choices = page.getByLabel("S01E01 候选");
@@ -54,7 +75,7 @@ test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({
   await expect.poll(async () => (await state()).progress.published, { timeout: 60000 }).toBe(11);
   await page.getByRole("button", { name: "片源与下载" }).click();
   await page.getByRole("button", { name: "WEB 完结" }).click();
-  await page.getByRole("button", { name: "动漫花园" }).click();
+  await sites.getByLabel("Nyaa").uncheck();
   await page.getByRole("button", { name: "搜索片源" }).click();
   await page.getByRole("combobox", { name: "发布组" }).selectOption("喵萌奶茶屋");
   await expect(page.getByRole("button", { name: "选择整季包" })).toBeVisible();
@@ -89,8 +110,8 @@ test("公开 WEB 包可选 115，切回多季合集后只搜 BD", async ({ page 
   }));
   await page.goto("/#/work/tvdb/tv/810001");
   await page.getByRole("button", { name: "WEB 完结" }).click();
-  await page.getByRole("button", { name: "动漫花园" }).click();
-  await page.getByLabel("同时搜 Nyaa").check();
+  await expect(page.getByLabel("动漫花园")).toBeChecked();
+  await expect(page.getByLabel("Nyaa")).toBeChecked();
   await page.getByRole("button", { name: "搜索片源" }).click();
   await page.getByRole("button", { name: "选择整季包" }).click();
   const dock = page.getByRole("region", { name: "确认发行包" });
@@ -110,7 +131,41 @@ test("公开 WEB 包可选 115，切回多季合集后只搜 BD", async ({ page 
   await expect(page.getByRole("button", { name: "WEB 完结" })).toHaveCount(0);
   await expect(page.getByRole("group", { name: "片源站点" })).toBeVisible();
   await expect(page.getByRole("region", { name: "散装单集" })).toHaveCount(0);
+});
+
+test("剧场版默认 BD，可切到 WEB 下载电影正片并按所选字幕入库", async ({ page, request }) => {
   await page.goto("/#/work/tmdb/movie/900002");
   await expect(page.getByRole("group", { name: "片源站点" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "下载目标" })).toHaveCount(0);
+  const target = page.getByRole("group", { name: "下载目标" });
+  await expect(target.getByRole("button", { name: "BD 收藏" })).toHaveAttribute("aria-pressed", "true");
+  await target.getByRole("button", { name: "WEB 电影" }).click();
+  const sites = page.getByRole("group", { name: "片源站点" });
+  await expect(sites.getByLabel("蜜柑")).not.toBeChecked();
+  await sites.getByLabel("动漫花园").uncheck();
+  const sent = page.waitForRequest("**/api/work-searches");
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ target: "web", sources: ["nyaa"] });
+  await expect(page.getByRole("button", { name: "选择发行包" })).toBeVisible();
+  await sites.getByLabel("动漫花园").check();
+  await expect(page.getByRole("button", { name: "选择发行包" })).toHaveCount(0);
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  await page.getByRole("button", { name: "选择发行包" }).click();
+  await expect(page.getByRole("region", { name: "散装单集" })).toHaveCount(0);
+  await expect(page.getByLabel("集号偏移")).toHaveCount(0);
+  const dock = page.getByRole("region", { name: "确认发行包" });
+  await expect(dock.getByLabel("下载来源").locator("option")).toHaveText(["动漫花园", "Nyaa"]);
+  await dock.getByLabel("WEB 字幕").selectOption("hardsub_zh_hant");
+  await dock.getByRole("button", { name: "确认下载" }).click();
+  await expect(page).toHaveURL(/collections\//);
+  const cid = page.url().split("/").pop();
+  await expect.poll(async () => {
+    const c = await (await request.get("/api/collections/" + cid)).json();
+    return [c.source_tier, c.progress.published, c.report?.rows?.[0].key, c.report?.rows?.[0].subtitle_assumed];
+  }, { timeout: 60000 }).toEqual(["web", 1, "movie", "hardsub_zh_hant"]);
+  await page.getByRole("button", { name: "片源与下载" }).click();
+  await target.getByRole("button", { name: "WEB 电影" }).click();
+  await page.getByText("手动导入磁力或种子", { exact: true }).click();
+  await expect(page.getByLabel("WEB 字幕")).toHaveValue("hardsub_zh_hant");
+  await expect(page.getByLabel("导入范围")).toHaveCount(0);
+  await expect(page.getByLabel("合集偏移")).toHaveCount(0);
 });
