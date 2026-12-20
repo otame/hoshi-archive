@@ -1,12 +1,9 @@
 """After publishing, Plex is asked to scan just the folders that changed."""
 
-import json
 import os
-import threading
 import time
 import unicodedata
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,7 +13,8 @@ from legacy_orders import seed_order
 
 from backend import plex
 from backend.app import create_app
-from tests.test_plex import settled
+from tests.http_fixtures import serve_http
+from tests.plex_fixtures import PlexHandler, settled
 
 TV = {"key": "1", "type": "show", "title": "番剧", "locations": ["/data/TV Shows"]}
 MOVIES = {"key": "2", "type": "movie", "title": "电影", "locations": ["/data/Movies"]}
@@ -140,6 +138,8 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
             ],
         },
     ]
+    # 挂载点以下，目录和文件都要用磁盘上的实际写法。
+    assert plex.local_file(unicodedata.normalize("NFD", str(kana))) == kana
     assert plex.library_mounts(settings, works) == [("/Volumes/video", str(share))]
     # Plex 和本应用看到的路径一样时不需要对照。
     assert plex.library_mounts(settings, [show("31", str(episode))]) == []
@@ -157,10 +157,7 @@ def plex_server(locations, listed=None):
     """``listed``：``{(媒体库, Plex 条目类型): [条目]}``，其余的列表都是空的。"""
     state = {"auth": "scan-token", "refresh_status": 200, "refreshes": [], "order": []}
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(PlexHandler):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
@@ -193,31 +190,13 @@ def plex_server(locations, listed=None):
                 }
             else:
                 state["order"].append("read")
-                start = int(query.get("X-Plex-Container-Start", ["0"])[0])
-                size = int(query.get("X-Plex-Container-Size", ["100"])[0])
                 section = url.path.removeprefix("/library/sections/").split("/")[0]
                 rows = (listed or {}).get((section, query.get("type", [""])[0]), [])
-                page = rows[start : start + size]
-                response = {
-                    "size": len(page),
-                    "offset": start,
-                    "totalSize": len(rows),
-                    "Metadata": page,
-                }
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"MediaContainer": response}).encode())
+                return self.send_page(rows, query, default_size=100)
+            self.send_container(response)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with serve_http(Handler) as base:
+        yield base, state
 
 
 @pytest.mark.integration

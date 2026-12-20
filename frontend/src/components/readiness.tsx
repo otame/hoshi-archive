@@ -1,4 +1,3 @@
-import React from "react";
 import type { Data } from "../api/client";
 import { Icon } from "./icons";
 import "./ready-badge.css";

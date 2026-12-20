@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 from bs4 import BeautifulSoup
 
 from ..bd_structure import episode_evidence
-from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
+from ..rate_limit import DOMAIN_LIMITER
 from ..release_groups import credited_groups
 from ..settings import MIKAN_ALLOWED_BASES, mask_feed_url, proxy_address
 from ..transfers.sources import (
@@ -32,7 +32,7 @@ from ..transfers.sources import (
     timestamp,
 )
 from ..transfers.torrents import TransferError, magnet_payload
-from ..transfers.transport import Http
+from ..transfers.transport import Http, conditional_headers, conditional_result
 
 MAX_CUSTOM_RSS_BYTES = 4 * 1024 * 1024
 MAX_REDIRECTS = 3
@@ -369,11 +369,7 @@ def safe_custom_rss_fetch(
             handlers.append(request.ProxyHandler({}))
             handlers.append(_PinnedHTTPSHandler(pinned_map))
         opener = request.build_opener(*handlers)
-    hdr = {"User-Agent": "AnimeBDShelf/1.0"}
-    if etag:
-        hdr["If-None-Match"] = etag
-    if last_modified:
-        hdr["If-Modified-Since"] = last_modified
+    hdr = {"User-Agent": "AnimeBDShelf/1.0", **conditional_headers(etag, last_modified)}
     req = request.Request(validated_url, headers=hdr)
     req._pinned_ips = ips
     req._pinned_host = host
@@ -388,35 +384,14 @@ def safe_custom_rss_fetch(
                 limit_message="自定义 RSS 响应超过 4 MiB 上限",
                 timeout_message="读取自定义 RSS 总耗时超时",
             )
-            resp_headers = getattr(response, "headers", None)
-            new_etag = (
-                resp_headers.get("ETag", "") if resp_headers is not None else ""
-            ) or ""
-            new_lm = (
-                resp_headers.get("Last-Modified", "")
-                if resp_headers is not None
-                else ""
-            ) or ""
-            status = getattr(response, "status", None) or getattr(response, "code", 200)
-            return int(status), body, new_etag, new_lm
-    except TransferError:
-        raise
+            return conditional_result(response, body)
     except error.HTTPError as exc:
         if exc.code == 304:
-            new_etag = (exc.headers.get("ETag") if exc.headers else None) or etag or ""
-            new_lm = (
-                (exc.headers.get("Last-Modified") if exc.headers else None)
-                or last_modified
-                or ""
-            )
-            return 304, b"", new_etag, new_lm
+            return conditional_result(exc, b"", etag, last_modified)
         if exc.code in (401, 403):
             raise TransferError("AUTH_REQUIRED", "自定义 RSS 拒绝访问，请检查订阅权限", 502) from None
         if exc.code == 429:
-            retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            DOMAIN_LIMITER.note_retry_after(
-                validated_url, parse_retry_after(retry_after, clock=DOMAIN_LIMITER._clock)
-            )
+            DOMAIN_LIMITER.note_retry_after(validated_url, (exc.headers or {}).get("Retry-After"))
             raise TransferError("RATE_LIMITED", "自定义 RSS 暂时限流，请稍后重试", 503) from None
         raise TransferError(
             "UPSTREAM_HTTP", f"自定义 RSS 返回 HTTP {exc.code}", 502
@@ -437,18 +412,7 @@ def mikan_base_url(config: dict) -> str:
 
 
 def _mikan_http(config: dict) -> Http:
-    proxy = (
-        proxy_address(config)
-        if "mikan" in (config.get("proxy_services") or [])
-        else ""
-    )
-    # mikanime.tv now answers with a 302 to mikanani.me; both are official Mikan hosts.
-    return Http(
-        direct=True,
-        proxy=proxy,
-        timeout=config.get("probe_timeout", 12),
-        sibling_hosts=_MIKAN_HOSTS,
-    )
+    return _feed_http("mikan", config)
 
 
 def _feed_http(feed_type: str, config: dict) -> Http:
@@ -531,29 +495,26 @@ def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
     if not q:
         return []
     base = mikan_base_url(config)
+
+    def result(bid, title, poster):
+        return {
+            "mikan_bangumi_id": bid,
+            "title": title,
+            "poster": poster,
+            "url": f"{base}/Home/Bangumi/{bid}",
+        }
+
     if mode == "demo":
         needle = q.casefold()
         hits = [
-            {
-                "mikan_bangumi_id": bid,
-                "title": title,
-                "poster": poster,
-                "url": f"{base}/Home/Bangumi/{bid}",
-            }
+            result(bid, title, poster)
             for bid, title, poster in _DEMO_MIKAN_CATALOG
             if needle in title.casefold() or needle in bid
         ]
-        if not hits:
-            synthetic_id = str(9100 + (int(hashlib.sha1(q.encode()).hexdigest()[:4], 16) % 800))
-            hits = [
-                {
-                    "mikan_bangumi_id": synthetic_id,
-                    "title": q,
-                    "poster": "/art/cover-1.jpg",
-                    "url": f"{base}/Home/Bangumi/{synthetic_id}",
-                }
-            ]
-        return hits
+        if hits:
+            return hits
+        synthetic_id = str(9100 + (int(hashlib.sha1(q.encode()).hexdigest()[:4], 16) % 800))
+        return [result(synthetic_id, q, "/art/cover-1.jpg")]
 
     html = _mikan_http(config).get(
         f"{base}/Home/Search", params={"searchstr": q}, until=_mikan_bangumi_list_read
@@ -578,14 +539,7 @@ def search_mikan(query: str, config: dict, *, mode: str = "demo") -> list[dict]:
         img = li.select_one("span[data-src], img[data-src], img[src]")
         poster_raw = (img.get("data-src") or img.get("src") or "") if img else ""
         poster = urljoin(base, poster_raw) if poster_raw else None
-        items.append(
-            {
-                "mikan_bangumi_id": bid,
-                "title": title,
-                "poster": poster,
-                "url": f"{base}/Home/Bangumi/{bid}",
-            }
-        )
+        items.append(result(bid, title, poster))
     return items[:24]
 
 
@@ -1334,9 +1288,7 @@ def fetch_feed(
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
 
-    if status == 304:
-        return {"status": 304, "items": [], "etag": new_etag, "last_modified": new_lm}
-    items = parse_tracking_feed(body, feed_type, base, config)
+    items = [] if status == 304 else parse_tracking_feed(body, feed_type, base, config)
     return {"status": status, "items": items, "etag": new_etag, "last_modified": new_lm}
 
 

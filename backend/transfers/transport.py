@@ -3,7 +3,7 @@ import http.cookiejar
 import json
 from urllib import error, parse, request
 
-from ..rate_limit import DOMAIN_LIMITER, parse_retry_after
+from ..rate_limit import DOMAIN_LIMITER
 from ..settings_ui import settings_path
 from .torrents import TransferError
 
@@ -61,6 +61,27 @@ class SafeRedirect(request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def conditional_headers(etag, last_modified):
+    headers = {}
+    if etag:
+        headers["If-None-Match"] = etag
+    if last_modified:
+        headers["If-Modified-Since"] = last_modified
+    return headers
+
+
+def conditional_result(response, body, etag="", last_modified=""):
+    """Only a 304 may reuse validators missing from the response."""
+    headers = getattr(response, "headers", None) or {}
+    status = getattr(response, "status", None) or getattr(response, "code", 200)
+    return (
+        int(status),
+        body,
+        headers.get("ETag") or etag or "",
+        headers.get("Last-Modified") or last_modified or "",
+    )
+
+
 class Http:
     def __init__(
         self,
@@ -72,7 +93,6 @@ class Http:
         sibling_hosts=frozenset(),
         field=None,
     ):
-        self.direct = bool(direct)
         self.field = field
         self.rate_limit = bool(rate_limit)
         self.timeout = timeout
@@ -91,13 +111,9 @@ class Http:
             url += ("&" if "?" in url else "?") + parse.urlencode(params)
         return self.send(url, headers=headers, until=until)
 
-    def _acquire_limit(self, url):
-        if self.rate_limit:
-            DOMAIN_LIMITER.acquire(url)
-
-    def _service_error(self, code, message, status):
+    @staticmethod
+    def _service_error(code, message, status, field):
         """只有使用用户填写的服务地址时，才引导检查对应的连接设置。"""
-        field = self.field
         if field:
             if code == "AUTH_REQUIRED":
                 field = "prowlarr_key" if field == "prowlarr_url" else "qb_api_key"
@@ -106,41 +122,7 @@ class Http:
 
     def send(self, url, data=None, headers=None, until=None):
         """`until(body)` ends the read early, once the part read so far is enough."""
-        self._acquire_limit(url)
-        hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
-        req = request.Request(url, data=data, headers=hdr)
-        try:
-            with self.opener.open(req, timeout=self.timeout) as response:
-                if until is not None:
-                    return _read_until(response, until)
-                result = response.read(MAX_RESPONSE + 1)
-                if len(result) > MAX_RESPONSE:
-                    raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
-                return result
-        except error.HTTPError as exc:
-            if exc.code in (401, 403):
-                raise self._service_error(
-                    "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502
-                ) from None
-            if exc.code == 429:
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                DOMAIN_LIMITER.note_retry_after(
-                    url, parse_retry_after(retry_after, clock=DOMAIN_LIMITER._clock)
-                )
-                raise TransferError(
-                    "RATE_LIMITED", "来源暂时限流，请稍后重试", 503
-                ) from None
-            raise TransferError(
-                "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502
-            ) from None
-        except (OSError, error.URLError, http.client.HTTPException) as exc:
-            if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise self._service_error(
-                    "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503
-                ) from None
-            raise self._service_error(
-                "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503
-            ) from None
+        return self._request(url, data=data, headers=headers, until=until)
 
     def get_conditional(
         self,
@@ -152,64 +134,50 @@ class Http:
         max_bytes=4 * 1024 * 1024,
     ):
         """Conditional GET supporting ETag / If-Modified-Since 304 responses."""
-        self._acquire_limit(url)
+        return self._request(
+            url, headers=headers, validators=(etag, last_modified), max_bytes=max_bytes
+        )
+
+    def _request(self, url, *, headers, data=None, until=None, validators=None, max_bytes=MAX_RESPONSE):
+        if self.rate_limit:
+            DOMAIN_LIMITER.acquire(url)
         hdr = {"User-Agent": "AnimeBDShelf/1.0", **(headers or {})}
-        if etag:
-            hdr["If-None-Match"] = etag
-        if last_modified:
-            hdr["If-Modified-Since"] = last_modified
-        req = request.Request(url, headers=hdr)
+        # Conditional requests are for feeds, not user-configured service connections.
+        field = self.field
+        if validators is not None:
+            hdr.update(conditional_headers(*validators))
+            field = None
+        req = request.Request(url, data=data, headers=hdr)
         try:
             with self.opener.open(req, timeout=self.timeout) as response:
+                if until is not None:
+                    return _read_until(response, until)
                 body = response.read(max_bytes + 1)
                 if len(body) > max_bytes:
                     raise TransferError("RESPONSE_LIMIT", "来源响应过大", 502)
-                resp_headers = getattr(response, "headers", None)
-                new_etag = (
-                    resp_headers.get("ETag", "") if resp_headers is not None else ""
-                ) or ""
-                new_lm = (
-                    resp_headers.get("Last-Modified", "")
-                    if resp_headers is not None
-                    else ""
-                ) or ""
-                status = getattr(response, "status", None) or getattr(
-                    response, "code", 200
-                )
-                return int(status), body, new_etag, new_lm
+                if validators is not None:
+                    return conditional_result(response, body)
+                return body
         except error.HTTPError as exc:
-            if exc.code == 304:
-                new_etag = (
-                    (exc.headers.get("ETag") if exc.headers else None) or etag or ""
-                )
-                new_lm = (
-                    (exc.headers.get("Last-Modified") if exc.headers else None)
-                    or last_modified
-                    or ""
-                )
-                return 304, b"", new_etag, new_lm
+            if exc.code == 304 and validators is not None:
+                return conditional_result(exc, b"", *validators)
             if exc.code in (401, 403):
-                raise TransferError(
-                    "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502
+                raise self._service_error(
+                    "AUTH_REQUIRED", "授权失效，请检查账号、索引器或访问权限", 502, field
                 ) from None
             if exc.code == 429:
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                DOMAIN_LIMITER.note_retry_after(
-                    url, parse_retry_after(retry_after, clock=DOMAIN_LIMITER._clock)
-                )
-                raise TransferError(
-                    "RATE_LIMITED", "来源暂时限流，请稍后重试", 503
-                ) from None
+                DOMAIN_LIMITER.note_retry_after(url, (exc.headers or {}).get("Retry-After"))
+                raise TransferError("RATE_LIMITED", "来源暂时限流，请稍后重试", 503) from None
             raise TransferError(
                 "UPSTREAM_HTTP", f"外部服务返回 HTTP {exc.code}", 502
             ) from None
         except (OSError, error.URLError, http.client.HTTPException) as exc:
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise TransferError(
-                    "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503
+                raise self._service_error(
+                    "UPSTREAM_TIMEOUT", "连接或读取来源超时", 503, field
                 ) from None
-            raise TransferError(
-                "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503
+            raise self._service_error(
+                "UPSTREAM_UNAVAILABLE", "外部服务暂时不可达，请检查连接后重试", 503, field
             ) from None
 
 

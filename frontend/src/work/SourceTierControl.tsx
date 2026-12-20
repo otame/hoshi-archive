@@ -4,7 +4,6 @@ import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { sourceReasonLabel, SubjectLibraryState } from "../lib/source";
 import type { SourceTierOverride } from "../api/types";
-import { invalidateWallPages } from "../home/Wall";
 
 function tierTagText(tier?: string | null): string {
   if (tier === "bd") return "BD";
@@ -19,14 +18,12 @@ export function SourceTierControl({
   isMovie = false,
   scopeLabel,
   scopeMismatch = false,
-  onUpdated,
 }: {
   subjectId: string | number;
   initial?: SubjectLibraryState | null;
   isMovie?: boolean;
   scopeLabel?: string;
   scopeMismatch?: boolean;
-  onUpdated?: (updated: SubjectLibraryState) => void;
 }) {
   const [state, setState] = useState<SubjectLibraryState | null>(initial ?? null);
   const action = useAction();
@@ -50,10 +47,7 @@ export function SourceTierControl({
       try {
         const fresh = await api(`/discovery/${subjectId}`);
         const libState: SubjectLibraryState | undefined = fresh?.library_state;
-        if (active && aliveRef.current && libState) {
-          setState(libState);
-          onUpdated?.(libState);
-        }
+        if (active && libState) setState(libState);
       } catch {
         // 这次刷新失败就保持现有状态，不打扰用户。
       }
@@ -106,18 +100,13 @@ export function SourceTierControl({
   function choose(tier: "auto" | "bd" | "web") {
     if (scopeMismatch || tier === currentChoice || action.busy) return;
     const seq = ++reqSeq.current;
-    const targetSubject = subjectId;
     action.run(async () => {
       const updated = await api<SubjectLibraryState>(
-        `/discovery/${targetSubject}/source-tier`,
+        `/discovery/${subjectId}/source-tier`,
         "PUT",
         { tier } satisfies SourceTierOverride,
       );
-      if (aliveRef.current && reqSeq.current === seq) {
-        setState(updated);
-        onUpdated?.(updated);
-      }
-      invalidateWallPages();
+      if (aliveRef.current && reqSeq.current === seq) setState(updated);
       window.dispatchEvent(new Event("hoshi:tracking-changed"));
     });
   }

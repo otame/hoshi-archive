@@ -233,21 +233,22 @@ export function SessionGate({
 }) {
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState("");
-  const revision = useRef(0);
+  const pending = useRef<Promise<Session> | null>(null);
 
   const accept = useCallback((data: Session) => {
-    revision.current++;
+    pending.current = null;
     setError("");
     setSession(data);
   }, []);
 
   const check = useCallback(async () => {
-    const current = ++revision.current;
+    const current = sessionRequest("session");
+    pending.current = current;
     try {
-      const result = await sessionRequest("session");
-      if (current === revision.current) accept(result);
+      const result = await current;
+      if (current === pending.current) accept(result);
     } catch (err) {
-      if (current === revision.current) {
+      if (current === pending.current) {
         setError(err instanceof Error ? err.message : "无法连接片库");
       }
     }
@@ -261,7 +262,7 @@ export function SessionGate({
     addEventListener("hoshi:login-required", check);
     addEventListener("pageshow", restored);
     return () => {
-      revision.current++;
+      pending.current = null;
       removeEventListener("hoshi:login-required", check);
       removeEventListener("pageshow", restored);
     };

@@ -28,7 +28,7 @@ _PART = re.compile(
 _CJK_DIGITS = dict(zip("一二三四五六七八九", range(1, 10)))
 
 
-def _aired(value):
+def air_date(value):
     try:
         return date.fromisoformat(str(value or "")[:10])
     except ValueError:
@@ -41,7 +41,7 @@ def stretches(episodes):
     有哪一集没有播出日期就不切：分不清它算前一段还是后一段。
     """
     rows = sorted(
-        (int(e["episode"]), _aired(e.get("date")))
+        (int(e["episode"]), air_date(e.get("date")))
         for e in episodes
         if isinstance(e.get("episode"), int)
     )

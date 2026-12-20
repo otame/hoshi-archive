@@ -6,7 +6,6 @@ import os
 import shutil
 import threading
 import time
-import unicodedata
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from .core import (
     MediaError,
     confined,
     digest,
+    folded_path,
     stamp,
     stamp_tokens,
     token,
@@ -93,11 +93,7 @@ def same_content(src, dest):
 
 
 def _path_key(path):
-    return unicodedata.normalize("NFC", str(path.resolve())).casefold()
-
-
-def _folded(name):
-    return unicodedata.normalize("NFC", name).casefold()
+    return folded_path(path.resolve())
 
 
 def _validate_destination(dst, root):
@@ -109,12 +105,12 @@ def _validate_destination(dst, root):
         if directory.is_dir():
             # Compare names first. Resolving every sibling of a large library for each
             # file would mean thousands of lookups on a network share.
-            wanted = _folded(part)
+            wanted = folded_path(part)
             with os.scandir(directory) as siblings:
                 for existing in siblings:
                     if existing.name == part:
                         continue
-                    if _folded(existing.name) == wanted or (
+                    if folded_path(existing.name) == wanted or (
                         existing.is_symlink()
                         and _path_key(directory / existing.name) == _path_key(path)
                     ):
@@ -277,6 +273,14 @@ def _link(src, dst, mode):
         return False
 
 
+def copy_to_staging(src: Path, tmp: Path) -> None:
+    """Exclusively create and flush the temporary copy before the caller verifies it."""
+    with tmp.open("xb") as out, src.open("rb") as source:
+        shutil.copyfileobj(source, out, 1024 * 1024)
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def _publish_copy(data_dir, config, root, src, dst, expected):
     staging = staging_directory(dst, root, config, 0)
     with _copy_lock(staging):
@@ -292,10 +296,7 @@ def _publish_copy(data_dir, config, root, src, dst, expected):
                 if not same_content(src, tmp):
                     tmp.unlink(missing_ok=True)
                     staging_directory(dst, root, config, expected[2])
-                    with tmp.open("xb") as out, src.open("rb") as source:
-                        shutil.copyfileobj(source, out, 1024 * 1024)
-                        out.flush()
-                        os.fsync(out.fileno())
+                    copy_to_staging(src, tmp)
                 if not same_content(src, tmp):
                     raise MediaError("COPY_VERIFY", "复制后校验失败")
             with database(data_dir) as db:
@@ -393,10 +394,7 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
             linked = mode != "copy" and _link(src, tmp, mode)
             if not linked:
                 staging_directory(dst, root, config, expected[2])
-                with tmp.open("xb") as out, src.open("rb") as source:
-                    shutil.copyfileobj(source, out, 1024 * 1024)
-                    out.flush()
-                    os.fsync(out.fileno())
+                copy_to_staging(src, tmp)
             if not same_content(src, tmp):
                 raise MediaError("COPY_VERIFY", "复制后校验失败")
             with database(data_dir) as db:

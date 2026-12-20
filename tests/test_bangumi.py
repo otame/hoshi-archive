@@ -2,17 +2,18 @@
 
 import json
 import os
-import threading
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from test_plex_watch import plex_server, settled
+from test_plex_watch import plex_server
 
 from backend import bangumi
 from backend.app import create_app
+from tests.http_fixtures import serve_http
+from tests.plex_fixtures import settled
 
 pytestmark = pytest.mark.integration
 
@@ -106,15 +107,8 @@ def bangumi_server():
         def do_PATCH(self):
             self.handle_any("PATCH")
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with serve_http(Handler) as base:
+        yield base, state
 
 
 @pytest.fixture

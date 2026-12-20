@@ -187,7 +187,7 @@ def test_http_get_conditional_304_and_429(monkeypatch):
 
     # 2) 304 Not Modified passes conditional headers and returns zero-byte body.
     def _raise_304(req):
-        raise HTTPError(req.full_url, 304, "Not Modified", {"ETag": '"v1-abc"'}, None)
+        raise HTTPError(req.full_url, 304, "Not Modified", {"ETag": '"v2"'}, None)
 
     http.opener = _FakeOpener(_raise_304)
     status, body, etag, lm = http.get_conditional(
@@ -197,6 +197,8 @@ def test_http_get_conditional_304_and_429(monkeypatch):
     )
     assert status == 304
     assert body == b""
+    assert etag == '"v2"'
+    assert lm == "Wed, 01 Apr 2026 12:00:00 GMT"
     assert captured_headers.get("If-none-match") == '"v1-abc"'
     assert captured_headers.get("If-modified-since") == "Wed, 01 Apr 2026 12:00:00 GMT"
 

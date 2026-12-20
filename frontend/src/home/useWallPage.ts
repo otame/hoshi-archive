@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api } from "../api/client";
 import { pollTimeout } from "../lib/polling";
 import type { WallPage } from "../api/types";
@@ -99,6 +99,10 @@ export function useWallPage(path: string) {
   const [attempt, retry] = useState(0);
   const [cacheEpoch, bumpEpoch] = useState(0);
   const forceNext = useRef(false);
+  // 读取时判断是否需要强制刷新，响应本身不能触发下一次读取。
+  const needsRefresh = useEffectEvent(() =>
+    view.path === path && !!(view.error || view.data?.status === "error" || view.data?.status === "stale"),
+  );
   useEffect(() => {
     const onInvalidate = () => bumpEpoch((n) => n + 1);
     wallListeners.add(onInvalidate);
@@ -143,16 +147,7 @@ export function useWallPage(path: string) {
           choose({ path, error: (error as Error).message });
       }
     }
-    read(
-      forced ||
-        (attempt > 0 &&
-          view.path === path &&
-          !!(
-            view.error ||
-            view.data?.status === "error" ||
-            view.data?.status === "stale"
-          )),
-    );
+    read(forced || (attempt > 0 && needsRefresh()));
     return () => {
       alive = false;
       stop();

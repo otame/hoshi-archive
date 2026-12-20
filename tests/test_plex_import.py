@@ -1,11 +1,8 @@
 """从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
 
-import json
-import threading
 import time
 import unicodedata
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,7 +11,8 @@ import pytest
 from backend import plex_import
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
-from tests.test_plex import settled
+from tests.http_fixtures import serve_http
+from tests.plex_fixtures import PlexHandler, settled
 from tests.test_upgrade import _app, _drain, _with_group_pack
 
 pytestmark = pytest.mark.integration
@@ -35,10 +33,7 @@ def _video(path, tag):
 def fake_plex(sections):
     """按 ``sections`` 应答的 Plex：``[{key, type, title, locations, shows, episodes, movies}]``。"""
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(PlexHandler):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
@@ -71,29 +66,11 @@ def fake_plex(sections):
                 if rows is None:
                     self.send_error(404)
                     return
-                start = int(query["X-Plex-Container-Start"][0])
-                size = int(query["X-Plex-Container-Size"][0])
-                page = rows[start : start + size]
-                body = {
-                    "size": len(page),
-                    "offset": start,
-                    "totalSize": len(rows),
-                    "Metadata": page,
-                }
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"MediaContainer": body}).encode())
+                return self.send_page(rows, query)
+            self.send_container(body)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
+    with serve_http(Handler) as base:
+        yield base
 
 
 def _show(key, title, tmdb, year=2023):

@@ -7,7 +7,8 @@ from backend.app import create_app
 from backend.library import Library
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
-from tests.test_plex import plex_server, settled
+from tests.plex_fixtures import settled
+from tests.test_plex import plex_server
 
 pytestmark = pytest.mark.integration
 

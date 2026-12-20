@@ -158,7 +158,8 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
 
   useEffect(() => {
     if (!running) return;
-    const timer = window.setTimeout(() => show(current + 1), INTERVAL);
+    const next = items[(current + 1) % count].key;
+    const timer = window.setTimeout(() => setPicked(next), INTERVAL);
     return () => window.clearTimeout(timer);
   }, [running, current, count, items]);
   useEffect(() => {

@@ -1,9 +1,8 @@
 import base64
 import hashlib
 import json
-import threading
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 import pytest
@@ -13,6 +12,7 @@ from fastapi.testclient import TestClient
 from backend.transfers import controls, router, search, service, sources
 from backend.transfers.client import map_path
 from backend.transfers.torrents import TransferError, magnet_payload, torrent_payload
+from tests.http_fixtures import serve_http
 
 
 def bencode(value):
@@ -322,11 +322,7 @@ def qb_http(tmp_path):
                 return self.answer(PRIVATE, kind="application/x-bittorrent")
             self.answer(b"", 404)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        base = f"http://127.0.0.1:{server.server_port}"
+    with serve_http(Handler) as base:
         yield (
             state,
             {
@@ -339,10 +335,6 @@ def qb_http(tmp_path):
                 "path_mappings": [],
             },
         )
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
 
 
 @pytest.mark.integration

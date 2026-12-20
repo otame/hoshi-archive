@@ -270,36 +270,23 @@ def _seconds(value):
     )
 
 
-def _decode_subtitle_bytes(name, content):
+def _subtitle_encodings(name, content):
     if content.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            text = content.decode("utf-16")
-            if "\x00" not in text:
-                return text
-        except UnicodeError:
-            pass
+        yield "utf-16"
     if b"\x00" in content and len(content) % 2 == 0:
-        odd_nuls = content[1::2].count(0)
-        even_nuls = content[0::2].count(0)
-        order = (
-            ("utf-16-le", "utf-16-be")
-            if odd_nuls >= even_nuls
-            else ("utf-16-be", "utf-16-le")
-        )
-        for enc in order:
-            try:
-                text = content.decode(enc)
-                if "\x00" not in text:
-                    return text
-            except UnicodeError:
-                pass
-    prefer_big5 = language(name) == "zh-Hant" or "big5" in str(name).casefold()
-    encodings = (
-        ("utf-8-sig", "big5", "gb18030")
-        if prefer_big5
-        else ("utf-8-sig", "gb18030", "big5")
-    )
-    for enc in encodings:
+        if content[1::2].count(0) >= content[0::2].count(0):
+            yield from ("utf-16-le", "utf-16-be")
+        else:
+            yield from ("utf-16-be", "utf-16-le")
+    yield "utf-8-sig"
+    if language(name) == "zh-Hant" or "big5" in str(name).casefold():
+        yield from ("big5", "gb18030")
+    else:
+        yield from ("gb18030", "big5")
+
+
+def _decode_subtitle_bytes(name, content):
+    for enc in _subtitle_encodings(name, content):
         try:
             text = content.decode(enc)
             if "\x00" not in text:
@@ -443,6 +430,45 @@ def _safe_members(
                 raise MediaError("ARCHIVE_LIMIT", "压缩包内单个文件超过大小限制")
             selected.append(name)
     return selected
+
+
+def zip_members(archive, extensions, **limits):
+    """Validate all paths before reading any member, including names after decoding."""
+    members = {}
+    raw_seen = set()
+    for member in archive.infolist():
+        if member.filename in raw_seen:
+            raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
+        raw_seen.add(member.filename)
+        name = decoded_name(member)
+        if name in members:
+            raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
+        members[name] = member
+    chosen = _safe_members(
+        [
+            (name, m.file_size, m.is_dir(), stat.S_ISLNK(m.external_attr >> 16))
+            for name, m in members.items()
+        ],
+        extensions,
+        **limits,
+    )
+    return {name: members[name] for name in chosen}
+
+
+def seven_zip_members(archive, extensions, **limits):
+    return _safe_members(
+        [
+            (
+                m.filename,
+                m.uncompressed or 0,
+                m.is_directory,
+                m.is_symlink or m.is_junction or m.is_socket,
+            )
+            for m in archive.files
+        ],
+        extensions,
+        **limits,
+    )
 
 
 def check_7z_bounds(archive, limit_total):
@@ -626,32 +652,9 @@ def unpack(name, content, extensions=TEXT, password=None):
 
             # pyzipper reads WinZip AES members as well as everything zipfile reads.
             with pyzipper.AESZipFile(io.BytesIO(content)) as z:
-                members = {}
-                raw_seen = set()
-                for member in z.infolist():
-                    if member.filename in raw_seen:
-                        raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
-                    raw_seen.add(member.filename)
-                    decoded = decoded_name(member)
-                    if decoded in members:
-                        raise MediaError("ARCHIVE_UNSAFE", "压缩包中有重复文件名")
-                    members[decoded] = member
-                chosen = _safe_members(
-                    [
-                        (
-                            entry_name,
-                            m.file_size,
-                            m.is_dir(),
-                            stat.S_ISLNK(m.external_attr >> 16),
-                        )
-                        for entry_name, m in members.items()
-                    ],
-                    extensions,
-                )
                 budget = [LIMIT_ARCHIVE]
                 result = []
-                for n in chosen:
-                    member = members[n]
+                for n, member in zip_members(z, extensions).items():
                     encrypted = member.flag_bits & 0x1 and password
                     failure = None
                     for pwd in _zip_passwords(password) if encrypted else [password]:
@@ -691,18 +694,7 @@ def unpack(name, content, extensions=TEXT, password=None):
                 if z.needs_password() and not password:
                     raise password_needed()
                 check_7z_bounds(z, LIMIT_ARCHIVE)
-                chosen = _safe_members(
-                    [
-                        (
-                            m.filename,
-                            m.uncompressed or 0,
-                            m.is_directory,
-                            m.is_symlink or m.is_junction or m.is_socket,
-                        )
-                        for m in z.files
-                    ],
-                    extensions,
-                )
+                chosen = seven_zip_members(z, extensions)
                 if not chosen:
                     return []
                 with tempfile.TemporaryDirectory() as tmp:

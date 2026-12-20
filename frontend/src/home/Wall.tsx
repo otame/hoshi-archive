@@ -18,8 +18,6 @@ import { WallPoster } from "./WallPoster";
 import { Pagination } from "./WallPagination";
 import { WallFilters } from "./WallFilters";
 
-export { invalidateWallPages } from "./useWallPage";
-
 export function Wall() {
   const {
     filters,

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { flushSync } from "react-dom";
 import { quarterMonths, quarterNow, quarters, yearNow } from "../lib/calendar";
 import type { WallPage } from "../api/types";
@@ -50,15 +50,16 @@ export function useWallSeason({
   // 这一季读完后趁空把同一年的上一季、下一季也读好，点箭头切季时直接换上。
   // 跨年的不预读：没打开过的年份，服务器可能会因此开始同步一整年的目录。
   const pageReady = data?.status === "ready" && !data.syncing;
+  const prefetchNeighbours = useEffectEvent(() => {
+    for (const next of [quarter + 1, quarter - 1]) {
+      if (next >= 0 && next < 4)
+        prefetchPage(seasonPath({ ...filters, months: quarterMonths(next) }, 1));
+    }
+  });
   useEffect(() => {
     if (airing || quarter < 0 || !query || !pageReady) return;
-    const timer = setTimeout(() => {
-      for (const next of [quarter + 1, quarter - 1]) {
-        if (next >= 0 && next < 4)
-          prefetchPage(seasonPath({ ...filters, months: quarterMonths(next) }, 1));
-      }
-    }, 400);
+    const timer = setTimeout(() => prefetchNeighbours(), 400);
     return () => clearTimeout(timer);
-  }, [query, pageReady]);
+  }, [airing, quarter, query, pageReady]);
   return { months, quarter, step, unit, isNow };
 }

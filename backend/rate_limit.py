@@ -124,9 +124,6 @@ class DomainRateLimiter:
         self._lock = threading.Lock()
         self._buckets: dict[str, _Bucket] = {}
 
-    def is_exempt(self, url: str) -> bool:
-        return is_local_host(_normalize_host(url))
-
     def _bucket_for(self, host: str, now: float) -> _Bucket:
         bucket = self._buckets.get(host)
         if bucket is None:
@@ -173,29 +170,19 @@ class DomainRateLimiter:
             if self._clock.monotonic() <= before:
                 _raise_rate_limited(host)
 
-    def note_retry_after(self, url: str, seconds: float) -> None:
+    def note_retry_after(self, url: str, value: str | float | None) -> float:
+        """Apply the Retry-After header and return the delay for the caller's status message."""
+        delay = parse_retry_after(value, clock=self._clock)
         host = _normalize_host(url)
         if is_local_host(host):
-            return
-        delay = max(0.0, min(3600.0, float(seconds)))
+            return delay
         with self._lock:
             now = self._clock.monotonic()
             bucket = self._bucket_for(host, now)
             bucket.tokens = 0.0
             bucket.updated = now
             bucket.cooldown_until = max(bucket.cooldown_until, now + delay)
-
-    def reset(self, *, clock=None) -> None:
-        with self._lock:
-            self._buckets.clear()
-            if clock is not None:
-                self._clock = clock
+        return delay
 
 
 DOMAIN_LIMITER = DomainRateLimiter()
-
-
-def reset_domain_limiter(clock=None) -> DomainRateLimiter:
-    """Reset the process-wide limiter state (primarily for deterministic tests)."""
-    DOMAIN_LIMITER.reset(clock=clock or SYSTEM_CLOCK)
-    return DOMAIN_LIMITER

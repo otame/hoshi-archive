@@ -5,46 +5,6 @@
 
 @layer quiet {
 
-html:root:root {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-num: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
-  --bg: #ffffff; --aurora: none;
-  --surface-solid: #fff; --side: #f5f5f7; --surface: #fff; --surface-strong: rgba(255,255,255,.92);
-  --raised: #f2f2f4; --field: #f2f2f4; --hover: rgba(0,0,0,.045); --topbar-bg: rgba(255,255,255,.8);
-  --line: rgba(0,0,0,.08); --line-strong: rgba(0,0,0,.14);
-  --glass-border: transparent; --glass-edge: transparent; --glass-ring: transparent;
-  --blur: blur(20px) saturate(1.8); --blur-strong: blur(30px) saturate(1.8);
-  --ink: #1d1d1f; --body: #424245; --muted: #86868b;
-  --accent: #0071e3; --accent-ink: #fff; --accent-hover: #0077ed;
-  --accent-soft: rgba(0,0,0,.06); --accent-soft-solid: rgba(0,113,227,.1); --accent-rim: transparent;
-  --btn-primary-bg: #0071e3; --btn-primary-hover: #0077ed; --btn-primary-shadow: none;
-  --prism-grad: #0071e3; --title-grad: linear-gradient(var(--ink),var(--ink));
-  --star: #86868b;
-  --shadow: none; --shadow-lift: 0 12px 40px rgba(0,0,0,.16), 0 0 0 .5px rgba(0,0,0,.08); --side-shadow: none;
-  --trail: transparent; --trail-accent: transparent;
-  --r-s: 8px; --r: 12px; --r-l: 14px;
-  color-scheme: light;
-}
-@media (prefers-color-scheme: dark) { html:root:root:not([data-theme="light"]) {
-  --bg: #000; --side: #161617; --surface: #1c1c1e; --surface-strong: rgba(30,30,32,.92);
-  --raised: #1c1c1e; --field: #1c1c1e; --hover: rgba(255,255,255,.07); --topbar-bg: rgba(0,0,0,.72);
-  --line: rgba(255,255,255,.1); --line-strong: rgba(255,255,255,.16);
-  --ink: #f5f5f7; --body: #d2d2d7; --muted: #86868b;
-  --accent: #2997ff; --accent-hover: #47a6ff; --accent-soft: rgba(255,255,255,.1);
-  --btn-primary-bg: #2997ff; --star: #86868b;
-  --shadow-lift: 0 12px 40px rgba(0,0,0,.6), 0 0 0 .5px rgba(255,255,255,.12);
-  color-scheme: dark;
-}}
-html:root:root[data-theme="dark"] {
-  --bg: #000; --side: #161617; --surface: #1c1c1e; --surface-strong: rgba(30,30,32,.92);
-  --raised: #1c1c1e; --field: #1c1c1e; --hover: rgba(255,255,255,.07); --topbar-bg: rgba(0,0,0,.72);
-  --line: rgba(255,255,255,.1); --line-strong: rgba(255,255,255,.16);
-  --ink: #f5f5f7; --body: #d2d2d7; --muted: #86868b;
-  --accent: #2997ff; --accent-hover: #47a6ff; --accent-soft: rgba(255,255,255,.1);
-  --btn-primary-bg: #2997ff; --star: #86868b;
-  --shadow-lift: 0 12px 40px rgba(0,0,0,.6), 0 0 0 .5px rgba(255,255,255,.12);
-  color-scheme: dark;
-}
 .workspace-main::before { display: none; }
 
 /* 侧栏：一个字标，四个词 */
@@ -227,7 +187,6 @@ html:root:root[data-theme="dark"] .wall-pagination {
 } /* @layer base */
 @layer quiet {
 /* ===== 比例：8pt 网格 ===== */
-html:root:root { --side-w: 216px; --topbar-h: 56px; }
 .sidebar { padding: 16px 12px; }
 .brand { gap: 9px; padding: 6px 10px; }
 .brand-mark { display: block; width: 22px; height: 22px; filter: none; border-radius: 5px; }
@@ -338,8 +297,6 @@ html:root:root[data-theme="dark"] .wall-ambient img { opacity: .5; }
 .brand-mark { width: 28px; height: 28px; color: var(--accent); }
 .sidebar nav { margin-top: 20px; }
 .sidebar nav a.selected { font-weight: 600; }
-html:root:root[data-theme="dark"] { --field: rgba(118,118,128,.24); --raised: rgba(118,118,128,.2); }
-@media (prefers-color-scheme: dark) { html:root:root:not([data-theme="light"]) { --field: rgba(118,118,128,.24); --raised: rgba(118,118,128,.2); } }
 .wall-filters select, .wall-filters input { background: var(--field); }
 
 } /* @layer quiet */
@@ -353,31 +310,7 @@ html:root:root[data-theme="dark"] { --field: rgba(118,118,128,.24); --raised: rg
 .sidebar nav a { font-size: 14px; font-weight: 400; }
 } /* @layer base */
 @layer quiet {
-/* ===== tvOS / Infuse：顶部标签栏 + 中性色 + 白色选中态 ===== */
-html:root:root {
-  --bg: #f5f5f7; --side: transparent; --surface: #fff; --surface-solid: #fff;
-  --ink: #1d1d1f; --body: #3a3a3c; --muted: #8a8a8e;
-  --sel-bg: #1d1d1f; --sel-ink: #fff;
-  --material: rgba(255,255,255,.62); --material-line: rgba(0,0,0,.06);
-  --accent: #0066cc; --btn-primary-bg: #1d1d1f; --btn-primary-hover: #000; --accent-ink: #fff;
-  --raised: rgba(120,120,128,.12); --field: rgba(120,120,128,.12);
-}
-html:root:root[data-theme="dark"] {
-  --bg: #0b0b0c; --surface: #1c1c1e; --surface-solid: #1c1c1e; --surface-strong: rgba(36,36,38,.86);
-  --ink: #f5f5f7; --body: rgba(235,235,245,.82); --muted: rgba(235,235,245,.5);
-  --sel-bg: #f5f5f7; --sel-ink: #0b0b0c;
-  --material: rgba(44,44,46,.55); --material-line: rgba(255,255,255,.08);
-  --accent: #6fb1ff; --btn-primary-bg: #f5f5f7; --btn-primary-hover: #fff; --accent-ink: #0b0b0c;
-  --raised: rgba(118,118,128,.22); --field: rgba(118,118,128,.24);
-}
-@media (prefers-color-scheme: dark) { html:root:root:not([data-theme="light"]) {
-  --bg: #0b0b0c; --surface: #1c1c1e; --surface-solid: #1c1c1e; --surface-strong: rgba(36,36,38,.86);
-  --ink: #f5f5f7; --body: rgba(235,235,245,.82); --muted: rgba(235,235,245,.5);
-  --sel-bg: #f5f5f7; --sel-ink: #0b0b0c;
-  --material: rgba(44,44,46,.55); --material-line: rgba(255,255,255,.08);
-  --accent: #6fb1ff; --btn-primary-bg: #f5f5f7; --btn-primary-hover: #fff; --accent-ink: #0b0b0c;
-  --raised: rgba(118,118,128,.22); --field: rgba(118,118,128,.24);
-}}
+/* 顶部标签栏 */
 body { background: var(--bg); }
 .brand-mark { color: #0a84ff; }
 
@@ -488,12 +421,6 @@ body { background: var(--bg); }
 /* ======================================================================
    其他页面：下载单、下载单详情、作品详情、设置
    ====================================================================== */
-/* 系统语义色：只用于状态，不用于装饰 */
-html:root:root { --ok: #248a3d; --warn: #c93400; --danger: #d70015; --track: rgba(120,120,128,.18); --group-line: rgba(60,60,67,.14); }
-html:root:root[data-theme="dark"] { --ok: #30d158; --warn: #ff9f0a; --danger: #ff453a; --track: rgba(120,120,128,.28); --group-line: rgba(84,84,88,.55); }
-@media (prefers-color-scheme: dark) { html:root:root:not([data-theme="light"]) { --ok: #30d158; --warn: #ff9f0a; --danger: #ff453a; --track: rgba(120,120,128,.28); --group-line: rgba(84,84,88,.55); } }
-html:root:root { --ok-soft: color-mix(in srgb, var(--ok) 14%, transparent); --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent); --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent); }
-
 /* 页面大标题，与海报墙一致 */
 .pagehead h1 { font: 700 34px/1.15 var(--font-num); letter-spacing: -.022em; color: var(--ink); background: none; -webkit-text-fill-color: currentColor; }
 
@@ -749,14 +676,14 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
 .wall-filters button[aria-pressed="true"], .wall-filters button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--sel-bg); color: var(--sel-ink); border-color: transparent; box-shadow: none;
 }
-.wall-filters .wall-seasons button, .wall-filters button[aria-pressed] { border: 0; box-shadow: none; border-radius: 7px; }
+.wall-filters button[aria-pressed] { border: 0; box-shadow: none; border-radius: 7px; }
 
 } /* @layer quiet */
 /* 细化默认值，放 base 层 */
 @layer base {
 .brand-name b { font-size: 20px; font-weight: 700; letter-spacing: 0.02em; line-height: 1.2; color: var(--ink); }
 .wall-filters button[aria-pressed="true"], .wall-filters button[aria-pressed="true"]:hover:not(:disabled) { font-weight: 600; }
-.wall-filters .wall-seasons button, .wall-filters button[aria-pressed] { background: var(--raised); }
+.wall-filters button[aria-pressed] { background: var(--raised); }
 } /* @layer base */
 @layer quiet {
 /* 手机底部标签栏：五个标签同一字号与间距，只用颜色区分选中 */

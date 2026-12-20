@@ -307,19 +307,6 @@ def update_installed_dest(db, collection_id, old_dest, new_dest, *, now=None):
     )
 
 
-def version_summary(data_dir, collection_id):
-    items = active_versions(data_dir, collection_id)
-    return {
-        key: {
-            "version_id": item["id"],
-            "tier": item["tier"],
-            "revision": item["revision"],
-            "state": item["state"],
-        }
-        for key, item in items.items()
-    }
-
-
 def normalize_source_tier(tier) -> str:
     """Collapse raw release tiers into unified library categories: bd / web / mixed / unknown."""
     value = re.sub(r"[\s._-]+", "", str(tier or "").strip().lower())

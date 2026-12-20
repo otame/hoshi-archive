@@ -1,8 +1,6 @@
 import json
 import threading
-import time
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -12,6 +10,8 @@ from backend import plex
 from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.catalog.plex_matches import annotate
+from tests.http_fixtures import serve_http
+from tests.plex_fixtures import PlexHandler, settled
 
 pytestmark = pytest.mark.integration
 
@@ -35,10 +35,7 @@ def plex_server():
         "episodes": [episode(7), episode(8), episode(1, 2), episode(3, present=False)],
     }
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
+    class Handler(PlexHandler):
         def do_GET(self):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
@@ -83,39 +80,11 @@ def plex_server():
                     self.send_error(404)
                     return
                 rows = library[(url.path, kind)]
-                start = int(query["X-Plex-Container-Start"][0])
-                size = int(query["X-Plex-Container-Size"][0])
-                selected = rows[start : start + size]
-                response = {
-                    "size": len(selected),
-                    "offset": start,
-                    "totalSize": len(rows),
-                    "Metadata": selected,
-                }
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"MediaContainer": response}).encode())
+                return self.send_page(rows, query)
+            self.send_container(response)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}", state
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
-
-
-def settled(client):
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        status = client.get("/api/plex/status").json()
-        if not status.get("syncing"):
-            return status
-        time.sleep(0.01)
-    pytest.fail("Plex sync did not finish")
+    with serve_http(Handler) as base:
+        yield base, state
 
 
 @pytest.mark.parametrize("old_fails", [False, True])

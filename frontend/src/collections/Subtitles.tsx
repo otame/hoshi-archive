@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Notice, Pill } from "../components/ui";
 import { api, apiForm, ApiError, Data, fileForm } from "../api/client";
 import { useAction } from "../api/load";

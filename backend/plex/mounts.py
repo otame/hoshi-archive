@@ -1,5 +1,6 @@
 """Plex 报告的路径和本机看到的路径怎么对上：两边读同一批文件时，各自的路径前缀。"""
 
+import os
 import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -12,6 +13,26 @@ from pathlib import Path, PurePosixPath
 # 本机的作品目录换成 Plex 看到的路径（scan_targets）。
 
 _MOUNT_SAMPLES = 5
+
+
+def _disk_spelling(path: Path) -> Path:
+    # macOS 上 NFD 路径也能打开 NFC 文件。只在两种写法不同时查目录，
+    # 保留磁盘上的原名，避免在区分两者的卷上认领另一个同名文件。
+    if unicodedata.is_normalized("NFC", str(path)):
+        return path
+    parts = list(path.parts)
+    for i, name in enumerate(parts):
+        composed = unicodedata.normalize("NFC", name)
+        if name == composed:
+            continue
+        try:
+            names = os.listdir(Path(*parts[:i]))
+        except OSError:
+            continue
+        if name not in names and composed in names:
+            parts[i] = composed
+    found = Path(*parts)
+    return found if not found.is_symlink() and found.samefile(path) else path
 
 
 def local_file(path) -> Path | None:
@@ -27,7 +48,7 @@ def local_file(path) -> Path | None:
         candidate = Path(text)
         try:
             if candidate.is_file() and not candidate.is_symlink():
-                return candidate
+                return _disk_spelling(candidate)
         except (OSError, ValueError):
             continue
     return None
