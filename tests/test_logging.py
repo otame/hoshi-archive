@@ -111,17 +111,28 @@ def test_redacts_tracker_credentials_but_preserves_infohash():
     )
 
 
+def test_redacts_both_proxy_and_destination_credentials():
+    route = "socks5h://bob:p@ss:word@10.0.0.1:1080 -> https://onlyuser@host.example/"
+    assert redact(route) == "socks5h://***@10.0.0.1:1080 -> https://***@host.example/"
+
+
+def test_redacts_login_form_and_session_cookie_but_preserves_attributes():
+    login = (
+        "username=admin&password=hunter22\n"
+        "Set-Cookie: SID=qbSessionId2; HttpOnly; path=/; SameSite=Strict\n"
+        "<Cookie SID=jarCookie1 for 127.0.0.1/>"
+    )
+    assert redact(login) == (
+        "username=admin&password=***\n"
+        "Set-Cookie: SID=***; HttpOnly; path=/; SameSite=Strict\n"
+        "<Cookie SID=*** for 127.0.0.1/>"
+    )
+
+
 @pytest.mark.parametrize(
     "text, expected",
     [
-        ("socks5h://bob:p@ss:word@10.0.0.1:1080", "socks5h://***@10.0.0.1:1080"),
-        ("https://onlyuser@host.example/", "https://***@host.example/"),
         ("sent Bearer abc.def-ghi_jkl or Basic dXNlcjpwYXNz", "sent Bearer *** or Basic ***"),
-        ("<Cookie SID=jarCookie1 for 127.0.0.1/>", "<Cookie SID=*** for 127.0.0.1/>"),
-        (
-            "Set-Cookie: SID=qbSessionId2; HttpOnly; path=/; SameSite=Strict",
-            "Set-Cookie: SID=***; HttpOnly; path=/; SameSite=Strict",
-        ),
         (
             "{b'x-plex-token': b'plex123', b'authorization': b'Digest abcdefgh', b'cookie': b'SID=abc'}",
             "{b'x-plex-token': b'***', b'authorization': b'Digest ***', b'cookie': b'SID=***'}",
@@ -131,7 +142,6 @@ def test_redacts_tracker_credentials_but_preserves_infohash():
             "[('Proxy-Authorization', 'Basic ***'), ('Set-Cookie', 'SID=***; Path=/')]",
         ),
         ('{"qb_password": "s3cret pw", "port": 8080}', '{"qb_password": "***", "port": 8080}'),
-        ("username=admin&password=hunter22", "username=admin&password=***"),
         ("Config(tmdb_token=rb'abc\\'def', mode='live')", "Config(tmdb_token=rb'***', mode='live')"),
     ],
 )

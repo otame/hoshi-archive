@@ -56,6 +56,10 @@ def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
     assert any("第2章" in term for term in terms)
 
 
+def movie_match(title):
+    return Matcher(SCOPE).match({"title": f"[Orbit] {title} [BDRip 1080p]"})
+
+
 @pytest.mark.parametrize(
     ("title", "level"),
     [
@@ -68,15 +72,19 @@ def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
         (CN + " 完结篇 第1-2章 合集", "possible"),
         (CN + " 完结篇 第1章+第3章", "conflict"),
         (MOVIE["title"] + " + TV S1-S2", "possible"),
-        (JP + " 完結編 第二章", "exact"),
-        (SERIES + " Kanketsu-hen Dai2Shō", "exact"),
-        (SERIES + " Kanketsu-hen Part ２", "exact"),
     ],
 )
 def test_movie_matches_distinguish_chapters_from_tv_and_discs(title, level):
-    got, reason = Matcher(SCOPE).match({"title": f"[Orbit] {title} [BDRip 1080p]"})
+    got, reason = movie_match(title)
     assert got == level, reason
     assert reason
+
+
+def test_final_chapter_matches_equally_across_number_spellings():
+    chapter = movie_match(JP + " 完結編 第二章")
+    assert chapter == ("exact", "片名和章节相符")
+    assert movie_match(SERIES + " Kanketsu-hen Dai2Shō") == chapter
+    assert movie_match(SERIES + " Kanketsu-hen Part ２") == chapter
 
 
 def test_dates_and_split_films_are_evidence_not_download_permissions():

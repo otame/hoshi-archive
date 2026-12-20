@@ -7,13 +7,12 @@ from pathlib import Path
 import pytest
 from test_media import MOVIE as SAMPLE_MKV
 from test_media import library  # noqa: F401
+from tracking_fixtures import _demo_config, record_web_v1, revision_files
 
 from backend.clock import ManualClock
 from backend.media import ledger, publish, replace, supersede
 from backend.media.core import MediaError, stamp, stamp_tokens, token
 from backend.media.subtitles import database as operations_db
-from backend.settings import defaults
-from backend.transfers.demo import _write_mkv_variant
 
 pytestmark = pytest.mark.integration
 
@@ -291,43 +290,11 @@ def test_sweep_errors_in_an_extra_group_and_at_the_end(env, monkeypatch):
 
 
 def _swap_env(tmp_path, **overrides):
-    dl = tmp_path / "downloads"
-    tv = tmp_path / "tv"
-    for folder in (dl, tv, tmp_path / "movies", tmp_path / "fonts"):
-        folder.mkdir(parents=True, exist_ok=True)
-    cfg = defaults(tmp_path, "demo")
-    cfg.update(
-        mode="demo",
-        download_root=str(dl),
-        tv_root=str(tv),
-        movie_root=str(tmp_path / "movies"),
-        font_root=str(tmp_path / "fonts"),
-        rss_v2_enabled=True,
-        **overrides,
-    )
+    cfg = _demo_config(tmp_path, rss_v2_enabled=True, **overrides)
     data_dir = tmp_path / "data"
-    dl_root = data_dir / "downloads"
-    dl_root.mkdir(parents=True)
-    dst = tv / "Show" / "Season 01" / "Show - S01E02.mkv"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    src_v1 = dl_root / "ep02_v1.mkv"
-    src_v2 = dl_root / "ep02_v2.mkv"
-    _write_mkv_variant(SAMPLE_MKV, src_v1, 1)
-    _write_mkv_variant(SAMPLE_MKV, dst, 1)
-    _write_mkv_variant(SAMPLE_MKV, src_v2, 2)
+    dst, src_v1, src_v2 = revision_files(data_dir, cfg)
     with operations_db(data_dir) as db:
-        db.execute(
-            "INSERT INTO writes(dest, source, identity, phase) VALUES(?,?,?,'done')",
-            (publish._path_key(dst), str(src_v1), token(stamp(dst))),
-        )
-        db.execute(
-            "INSERT INTO published(collection, target, source, dest) VALUES('c1','S01E02',?,?)",
-            (str(src_v1), str(dst)),
-        )
-        ver_id = ledger.record_installed_version(
-            db, "c1", "S01E02", source=str(src_v1), dest=str(dst),
-            tier="web", revision=1, release_group="喵萌奶茶屋", now=1.0,
-        )
+        ver_id = record_web_v1(db, src_v1, dst, now=1.0)
     col = {"id": "c1", "work": {"kind": "tv", "title": "Show"}}
     swap_op = {
         "key": "S01E02",
@@ -352,7 +319,7 @@ def _swap_env(tmp_path, **overrides):
         "col": col,
         "op": swap_op,
         "ver_id": ver_id,
-        "staging": tv / ".anime-bd-staging",
+        "staging": Path(cfg["tv_root"]) / ".anime-bd-staging",
     }
 
 

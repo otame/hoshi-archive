@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 
 from backend.app import create_app
-from backend.media import publish, workflow
-from backend.media.core import MediaError
+from backend.media import ledger, publish, workflow
+from backend.media.core import MediaError, stamp, token
 from backend.settings import defaults
+from backend.transfers.demo import _write_mkv_variant
 
 KEYS = ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"]
 SEASON = {
@@ -87,6 +88,33 @@ def _demo_config(tmp_path: Path, **overrides) -> dict:
         **overrides,
     )
     return cfg
+
+
+def revision_files(data_dir, cfg):
+    downloads = data_dir / "downloads"
+    downloads.mkdir(parents=True)
+    dst = Path(cfg["tv_root"]) / "Show" / "Season 01" / "Show - S01E02.mkv"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    v1, v2 = downloads / "ep02_v1.mkv", downloads / "ep02_v2.mkv"
+    _write_mkv_variant(SAMPLE_MKV, v1, 1)
+    _write_mkv_variant(SAMPLE_MKV, dst, 1)
+    _write_mkv_variant(SAMPLE_MKV, v2, 2)
+    return dst, v1, v2
+
+
+def record_web_v1(db, src, dst, *, now=None):
+    db.execute(
+        "INSERT INTO writes(dest, source, identity, phase) VALUES(?,?,?,'done')",
+        (publish._path_key(dst), str(src), token(stamp(dst))),
+    )
+    db.execute(
+        "INSERT INTO published(collection, target, source, dest) VALUES('c1','S01E02',?,?)",
+        (str(src), str(dst)),
+    )
+    return ledger.record_installed_version(
+        db, "c1", "S01E02", source=str(src), dest=str(dst),
+        tier="web", revision=1, release_group="喵萌奶茶屋", now=now,
+    )
 
 
 def _make_demo_app(tmp_path: Path, clock=None):

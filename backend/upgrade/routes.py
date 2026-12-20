@@ -19,18 +19,12 @@ def _scanner(request):
 @router.get("/upgrade", responses=returns(rs.UpgradeOverview))
 def overview(request: Request):
     """设置页用：洗版开没开，有多少张片单在等、在下。"""
-    library = request.app.state.library
     scanner = _scanner(request)
     config = scanner.config()
     on = rules.enabled(config)
     items = []
     if on:
-        rows = library.store.all(
-            "SELECT * FROM collections WHERE state<>'deleted' AND cancelled=0 ORDER BY created DESC"
-        )
-        for row in rows:
-            collection = library.from_row(row)
-            info = scanner.describe(collection, config)
+        for collection, info in scanner.describe_all(config):
             if info["rule"] or info["busy"] or info["state"] in {"submitted", "done", "error", "partial"}:
                 items.append(
                     {

@@ -1272,6 +1272,41 @@ th {
 
 } /* @layer base */
 
+@layer pages {
+/* 日志筛选与设置分区共用的侧栏按钮 */
+:is(.activity-filters, .settings-tabs) button,
+:is(.activity-filters, .settings-tabs) button:hover:not(:disabled) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--body);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s, color 0.2s;
+}
+:is(.activity-filters, .settings-tabs) button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--raised);
+}
+:is(.activity-filters button[aria-pressed="true"], .settings-tabs button.chosen),
+:is(.activity-filters button[aria-pressed="true"], .settings-tabs button.chosen):hover:not(:disabled) {
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--group-line);
+}
+}
+
 /* 减少动态效果的全局重置，放在最后的 reduced-motion 层。!important 在层之间优先级相反：
    这一层的 !important 最弱，仍压过所有普通声明与行内 style，但让各层里显式用 !important
    保留的动画照旧生效（与分层前按特异性比较的结果一致）。 */

@@ -216,11 +216,16 @@ test("新番追更：季度完结处理默认关闭，打开保存后列出各�
     await expect(card).toContainText("1、4、7、10 月 1 日");
     await expect(card.getByRole("status")).toContainText("未开启");
     await toggle.check();
+    const settingsRequests: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().endsWith("/api/settings")) settingsRequests.push(req.method());
+    });
     await expect(dock(page)).toContainText("1 项更改未保存");
     await dock(page).getByRole("button", { name: "保存设置" }).click();
     await expect(page.getByText("设置已保存")).toBeVisible();
     await expect(card.getByRole("status")).not.toContainText("未开启");
     await expect(card.getByRole("status")).toContainText(/目前没有下完的追番|部已下完/);
+    expect(settingsRequests).toEqual(["PUT"]);
   } finally {
     await request.put("/api/settings", { data: { tracking_season_end: false } });
   }

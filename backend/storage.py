@@ -84,6 +84,14 @@ def owner_scope_label(work, targets):
     return ",".join(keys) or "unknown"
 
 
+def compute_collection_identity(library_root, work, ordering, targets, policy):
+    """同一路径下相同作品、选集和偏好复用片单，整季包标志不参与区分。"""
+    ref = [work["provider"], work["kind"], str(work["source_id"])]
+    keys = sorted({t["key"] for t in targets})
+    preferences = {k: v for k, v in policy.items() if k != "season_pack"}
+    return fingerprint([str(Path(library_root).resolve()), ref, ordering, keys, preferences])
+
+
 def compute_owner_key(library_root, work, ordering, targets):
     payload = [
         str(Path(library_root).resolve()),

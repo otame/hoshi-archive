@@ -18,12 +18,13 @@ import logging
 import threading
 import uuid
 from collections import defaultdict
+from itertools import batched
 
 from .. import release_seasons
 from ..background import BackgroundService
 from ..catalog import metadata
 from ..catalog.common import CatalogError
-from ..media.ledger import active_versions, collection_library_summaries
+from ..media.ledger import active_versions, collection_library_summaries, load_ledger_evidence
 from ..release_groups import credited_groups, preferred_name
 from ..settings import known_media_roots
 from ..storage import dump
@@ -136,6 +137,10 @@ class UpgradeScanner(BackgroundService):
         row = self.library.store.one(
             "SELECT * FROM upgrade_watches WHERE collection_id=?", (cid,)
         )
+        return self._watch_from_row(cid, row)
+
+    @staticmethod
+    def _watch_from_row(cid, row):
         watch = dict(row) if row else {
             "collection_id": cid,
             "disabled": 0,
@@ -227,9 +232,38 @@ class UpgradeScanner(BackgroundService):
                 found[row["id"]] = row
         return found
 
-    def _coverage(self, owners):
+    def _overview_transfers(self, config, owners):
+        """总览只读判断所需的字段，不把每个下载的种子文件读进内存。"""
+        found = defaultdict(dict)
+        if not owners:
+            return found
+        with transfer_db(self.library.folder, config.get("mode")) as conn:
+            for chunk in batched(owners, 400, strict=False):
+                marks = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""SELECT l.collection, l.role AS link_role, l.target_keys AS link_target_keys,
+                               t.id, t.title, t.status, t.message, t.client, j.kind AS cloud_kind,
+                               h.transfer_id IS NOT NULL AS held,
+                               CASE WHEN h.transfer_id IS NOT NULL THEN t.id IN (
+                                   SELECT transfer_id FROM links GROUP BY transfer_id HAVING count(*) > 1
+                               ) END AS shared
+                        FROM links l JOIN transfers t ON t.id=l.transfer_id
+                        LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
+                        LEFT JOIN season_metadata_holds h ON h.transfer_id=t.id
+                        WHERE l.collection IN ({marks}) AND l.role IN ('pack', 'episode')""",
+                    chunk,
+                )
+                for row in rows:
+                    found[row["collection"]][row["id"]] = dict(row)
+        return found
+
+    def _coverage(self, owners, installed=None):
         """各片单已入库的版本，以及每个下载任务换上了哪几集。"""
-        versions = {owner: active_versions(self.library.folder, owner) for owner in owners}
+        versions = {
+            owner: active_versions(self.library.folder, owner)
+            if installed is None else installed.get(owner, {})
+            for owner in owners
+        }
         cover = defaultdict(set)
         for found in versions.values():
             for key, version in found.items():
@@ -278,22 +312,20 @@ class UpgradeScanner(BackgroundService):
             "link_source": collection.get("link_source"),
         }
 
-    def _still_tracking(self, cid):
-        row = self.library.store.one(
+    def _still_tracking(self, cid, subscriptions):
+        row = subscriptions.get(cid) if subscriptions is not None else self.library.store.one(
             "SELECT enabled, status FROM subscriptions WHERE collection_id=?", (cid,)
         )
         return bool(row and row["enabled"] and row["status"] in ("active", "error"))
 
-    def _progress(self, config, row, got, wanted, title, note="", checking=False):
-        """上次洗版提交的下载还没换完：现在卡在哪一步。返回 (说明, 要不要人处理)。
-
-        ``checking``：这个包要按文件清单核对，扫描器自己会核对，不用等人。
-        """
-        if row["id"] in self._held(config, {row["id"]}):
+    def _progress(self, config, watch, row, got, wanted, title):
+        """上次洗版提交的下载还没换完：现在卡在哪一步。返回 (说明, 要不要人处理)。"""
+        held = row["held"] if "held" in row else row["id"] in self._held(config, {row["id"]})
+        if held:
             if row["status"] == "metadata":
                 # 只有磁力的整季包先停在拿种子信息这一步，等核对文件清单；还不是要人处理的事。
                 return f"洗版下载在等种子信息：{title}", False
-            if checking:
+            if self._verifiable(config, watch, row):
                 return f"洗版下载在核对种子的文件清单，对不上片单的集就换下一个：{title}", False
             return f"洗版下载的发行包需要你核对文件：{title}", True
         if row["status"] in _ATTENTION:
@@ -302,6 +334,7 @@ class UpgradeScanner(BackgroundService):
             return f"洗版的新版本已入库 {len(got)}/{len(wanted)} 集，其余的还在入库或等你处理", False
         if row["status"] == "paused_remote":
             return f"洗版下载已在下载器暂停：{title}", False
+        note = self._note(watch)
         return f"洗版下载进行中：{title}" + (f"（{note}）" if note else ""), False
 
     @staticmethod
@@ -323,8 +356,24 @@ class UpgradeScanner(BackgroundService):
         ``ignore``：当这个下载已经不在了来判断（卡住的洗版下载换掉之前，先看换不换得了）。
         """
         config = config or self.config()
-        cid = collection["id"]
-        watch = watch or self._watch(cid)
+        watch = watch or self._watch(collection["id"])
+        state, owners = self._prepare(collection, config, watch)
+        if not owners:
+            return state
+        transfers = self._transfers(config, owners)
+        transfers.pop(ignore, None)
+        versions, cover = self._coverage(owners)
+        return self._evaluate(collection, config, state, transfers, versions, cover, ignore=ignore)
+
+    @staticmethod
+    def _owners(collection, target):
+        owners = {collection["id"]}
+        if target:
+            owners.add(target["id"])
+        return owners
+
+    def _prepare(self, collection, config, watch, *, subscriptions=None, index=None):
+        """先排除不需要查下载与入库记录的片单，再确定接收 BD 的片单。"""
         result = {
             "want": None,
             "reason": "",
@@ -336,36 +385,40 @@ class UpgradeScanner(BackgroundService):
         }
         if not rules.enabled(config):
             result["reason"] = "自动洗版没有开启"
-            return result
+            return result, ()
         if watch["disabled"]:
             result["reason"] = "这张片单已关闭自动洗版"
-            return result
+            return result, ()
         if collection.get("cancelled") or collection.get("state") != "active":
             result["reason"] = "片单已停止或暂停"
-            return result
+            return result, ()
         try:
             rules.target_season(collection)
         except ValueError as exc:
             result["reason"] = str(exc)
-            return result
-        if self._still_tracking(cid):
+            return result, ()
+        if self._still_tracking(collection["id"], subscriptions):
             result["reason"] = "还在追更，完结后再洗版"
-            return result
+            return result, ()
         if watch["state"] == "partial":
             # 上次只换上了一部分：自动再下一个整季包会把刚换好的也换掉，等人处理。
             result["reason"], result["attention"] = watch["message"], True
-            return result
+            return result, ()
 
-        root = self.library.folder
-        target = self.library.find_equivalent(**self._selection(collection))
+        target = self.library.find_equivalent(
+            **self._selection(collection), config=config, index=index
+        )
         result["target"] = target
         if target and (target.get("cancelled") or target.get("state") != "active"):
             result["reason"] = "接收 BD 的片单已停止或暂停"
-            return result
-        owners = {cid, *([target["id"]] if target else [])}
-        transfers = self._transfers(config, owners)
-        transfers.pop(ignore, None)
-        versions, cover = self._coverage(owners)
+            return result, ()
+        return result, self._owners(collection, target)
+
+    def _evaluate(
+        self, collection, config, result, transfers, versions, cover, *, ignore=None, summary=None
+    ):
+        cid = collection["id"]
+        watch = result["watch"]
         installed = versions[cid]
         wanted_keys = {t["key"] for t in collection["targets"]}
 
@@ -399,8 +452,7 @@ class UpgradeScanner(BackgroundService):
                 result["busy"] = True
                 result["transfer"] = None if got else row
                 result["reason"], result["attention"] = self._progress(
-                    config, row, got, wanted_keys, title, self._note(watch),
-                    self._verifiable(config, watch, row),
+                    config, watch, row, got, wanted_keys, title,
                 )
                 return result
             if result["settled"][0] == "partial":
@@ -411,9 +463,15 @@ class UpgradeScanner(BackgroundService):
             result["reason"] = "已有下载任务在进行或等待处理"
             return result
 
-        summary = collection_library_summaries(
-            root, [collection], roots=known_media_roots(config)
-        ).get(cid) or {}
+        if summary is None:
+            summary = collection_library_summaries(
+                self.library.folder, [collection], roots=known_media_roots(config)
+            )[cid]
+            result["known"] = {
+                digest("p:" + h)
+                for row in transfers.values()
+                for h in load(row["hashes"] or "[]")
+            }
         tiers = {
             key: tier
             for key, tier in (summary.get("episode_tiers") or {}).items()
@@ -428,17 +486,50 @@ class UpgradeScanner(BackgroundService):
                 names.update(credited_groups(row["title"] or ""))
             groups[key] = {preferred_name(n) for n in names if n}
         result["want"], result["reason"] = rules.wanted(config, tiers, groups)
-        result["known"] = {
-            digest("p:" + h)
-            for row in transfers.values()
-            for h in load(row["hashes"] or "[]")
-        }
         return result
+
+    def describe_all(self, config):
+        """本次总览共用一次读取。检查、提交和替换下载始终另查实时状态。"""
+        library = self.library
+        index = library.listed_by_identity()
+        watches = {r["collection_id"]: r for r in library.store.all("SELECT * FROM upgrade_watches")}
+        subscriptions = {
+            r["collection_id"]: r
+            for r in library.store.all("SELECT collection_id, enabled, status FROM subscriptions")
+        }
+        states = []
+        ready = []
+        owners = set()
+        for col in index.values():
+            if col["cancelled"]:
+                continue
+            cid = col["id"]
+            watch = self._watch_from_row(cid, watches.get(cid))
+            state, ids = self._prepare(col, config, watch, subscriptions=subscriptions, index=index)
+            states.append((col, state, ids))
+            if ids:
+                ready.append(col)
+                owners.update(ids)
+
+        transfers = self._overview_transfers(config, owners)
+        evidence = load_ledger_evidence(library.folder, owners)
+        summaries = collection_library_summaries(
+            library.folder, ready, roots=known_media_roots(config), evidence=evidence
+        )
+        for col, state, ids in states:
+            if ids:
+                linked = {tid: row for cid in ids for tid, row in transfers[cid].items()}
+                versions, cover = self._coverage(ids, evidence.installed)
+                self._evaluate(col, config, state, linked, versions, cover, summary=summaries[col["id"]])
+            yield col, self._description(config, state)
 
     def describe(self, collection, config=None):
         """片单页上显示的洗版状态。"""
         config = config or self.config()
-        state = self.assess(collection, config)
+        return self._description(config, self.assess(collection, config))
+
+    @staticmethod
+    def _description(config, state):
         watch = state["watch"]
         want = state["want"]
         status, message = watch["state"], watch["message"]
@@ -577,7 +668,7 @@ class UpgradeScanner(BackgroundService):
             ):
                 raise _Stop("洗版状态已经变了")
             target = self.library.find_equivalent(**selection)
-            owners = {cid, *([target["id"]] if target else [])}
+            owners = self._owners(fresh, target)
             transfers = self._transfers(config, owners)
             if swap:
                 transfers.pop(swap["id"], None)
@@ -790,7 +881,7 @@ class UpgradeScanner(BackgroundService):
             row is not None
             and row["id"] == watch["transfer_id"]
             and not row.get("cloud_kind")
-            and not self._shared(config, row["id"])
+            and not (row["shared"] if "shared" in row else self._shared(config, row["id"]))
         )
 
     def _verifiable(self, config, watch, row):

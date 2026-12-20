@@ -7,7 +7,7 @@ from test_transfers import bencode
 
 from backend.app import create_app
 from backend.selection import resolve
-from backend.transfers import season_pack, service
+from backend.transfers import service
 from backend.transfers.client import QBittorrent
 from backend.transfers.store import db, dumps, load
 from backend.transfers.torrents import torrent_payload
@@ -110,27 +110,6 @@ def test_verified_split_cour_uses_local_numbering_only_after_review(tmp_path):
             api.post(endpoint, json={**body, "confirm_season_pack": True}).status_code
             == 422
         )
-
-
-@pytest.mark.parametrize(
-    "title",
-    [
-        "アニメ 第弐期 全十二話",
-        "アニメ 第十二期 全12話",
-        "Show 2nd Season Complete",
-    ],
-)
-def test_wrong_season_in_cjk_or_ordinal_title(title):
-    assert (
-        season_pack.status(
-            title,
-            {
-                "policy": {"season_pack": True},
-                "targets": [{"season": 1, "episode": n} for n in range(1, 13)],
-            },
-        )
-        == "incompatible"
-    )
 
 
 @pytest.mark.integration

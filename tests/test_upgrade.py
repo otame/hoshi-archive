@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.clock import ManualClock
 from backend.media import ledger, publish, workflow
+from backend.media.subtitles import database as operations_db
 from backend.settings import defaults, validated
 from backend.transfers import demo, service
 from backend.transfers.sources import make_item
@@ -548,6 +549,12 @@ def _app(tmp_path):
     return app, TestClient(app), clock
 
 
+def _assert_overview_matches(client, cid, watch):
+    items = client.get("/api/upgrade").json()["items"]
+    (item,) = [i for i in items if i["collection_id"] == cid]
+    assert {k: v for k, v in item.items() if k not in {"collection_id", "title"}} == watch
+
+
 def _web_season(client, keys):
     """追更下载一季 WEB 并入库，然后取消订阅（相当于已完结）。"""
     res = client.post(
@@ -619,6 +626,7 @@ def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
     # 还在追更的不洗。
     waiting = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert waiting["rule"] is None and "追更" in waiting["text"]
+    assert client.get("/api/upgrade").json()["items"] == []
     assert not any(r.get("searched") for r in scan.run_once())
 
     assert client.delete(f"/api/collections/{cid}/subscription").status_code == 200
@@ -629,6 +637,7 @@ def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
     assert "BDRip" in hit[0]["title"]
     busy = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert busy["state"] == "submitted" and busy["busy"] is True
+    _assert_overview_matches(client, cid, busy)
 
     # 下载没入库之前再扫也不会重复下。
     clock.advance(scanner_mod.CHECK_INTERVAL + 1)
@@ -661,6 +670,7 @@ def test_web_season_is_replaced_by_a_bd_pack_once_tracking_ends(
     done = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert done["busy"] is False and done["rule"] is None
     assert done["state"] == "done" and done["text"].startswith("已换成")
+    _assert_overview_matches(client, cid, done)
 
     # 已经是 BD，之后不再找。
     clock.advance(scanner_mod.CHECK_INTERVAL + 1)
@@ -823,11 +833,15 @@ def test_upgrade_overview_tracks_opt_out_queue_and_removal(tmp_path, monkeypatch
     assert gone.status_code == 200, gone.text
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert not info["busy"] and "已经移除" in info["text"]
+    _assert_overview_matches(client, cid, info)
     assert client.get("/api/upgrade").json()["downloading"] == 0
     clock.advance(scanner_mod.CHECK_INTERVAL + 1)
     again = scan.run_once(limit=5)
     assert [r["searched"] for r in again] == [True]
     assert not any(r.get("submitted") for r in again)
+    with library.store.tx() as run:
+        run("UPDATE collections SET cancelled=1 WHERE id=?", (cid,))
+    assert client.get("/api/upgrade").json()["items"] == []
 
 
 def _upgrade_to_vcb(client, library, monkeypatch, groups="VCB-Studio"):
@@ -890,17 +904,17 @@ def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     _drain(library)
 
     # 假设第 12 集没能入库：新包只换上了 11 集。
-    real = scanner_mod.active_versions
-
-    def missing_last(root, owner):
-        found = real(root, owner)
-        found.pop("S01E12", None)
-        return found
-
-    monkeypatch.setattr(scanner_mod, "active_versions", missing_last)
+    with operations_db(library.folder) as db:
+        changed = db.execute(
+            """UPDATE episode_versions SET state='superseded'
+               WHERE collection=? AND target='S01E12' AND state='installed'""",
+            (hit["target_collection"],),
+        )
+        assert changed.rowcount == 1
     _set_status(library, hit["transfer_id"], "ready")
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert info["busy"] and "11/12" in info["text"]
+    _assert_overview_matches(client, cid, info)
 
     # 任务结束了还差一集：不再自动下整季包，等人处理后点「立即检查」。
     _set_status(library, hit["transfer_id"], "retired")
@@ -909,6 +923,13 @@ def test_a_partly_installed_upgrade_is_left_for_the_user(tmp_path, monkeypatch):
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert info["state"] == "partial" and info["attention"] and "11/12" in info["text"]
     assert scan._watch(cid)["state"] == "partial"
+    _assert_overview_matches(client, cid, info)
+    # 即使没有说明文字，部分入库也必须等人处理。
+    scan._save(cid, message="")
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["attention"] and not info["busy"] and info["reason"] == ""
+    assert info["rule"] is None
+    _assert_overview_matches(client, cid, info)
     assert client.post(f"/api/collections/{cid}/upgrade/check").status_code == 202
     assert scan._watch(cid)["state"] == "queued"
 
@@ -1479,6 +1500,7 @@ def _unverified_upgrade(tmp_path, monkeypatch, files, fallback=True):
     _set_status(library, tid, "paused_remote", "已在下载器暂停")
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert "核对种子的文件清单" in info["text"] and not info["attention"]
+    _assert_overview_matches(client, cid, info)
     listed[:] = files
     return app, client, clock, cid, hit, remote
 
@@ -1497,6 +1519,7 @@ def test_an_unclear_pack_the_scanner_cannot_check_waits_for_the_user(tmp_path, m
         conn.execute("UPDATE transfers SET client='elsewhere' WHERE id=?", (tid,))
     info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
     assert info["attention"] and "需要你核对文件" in info["text"]
+    _assert_overview_matches(client, cid, info)
     remote.reads.clear()
     result = scan.check(cid)
     assert not result.get("searched") and not result.get("submitted")

@@ -20,7 +20,7 @@ from pathlib import Path
 from .. import plex
 from ..clock import local_time
 from ..media import MediaError
-from ..media.ledger import library_versions
+from ..media.ledger import library_versions, library_versions_by_collection
 from ..media.relocation import BUSY_CODES
 from . import service
 
@@ -129,31 +129,32 @@ def assess(config: dict, collection: dict, sub: dict, installed: dict, now: floa
 
 def _subscribed(library) -> list[tuple[dict, dict]]:
     """还挂着订阅、没有停止跟踪的剧集片单和它们的订阅。"""
-    found = []
-    for row in library.store.all("SELECT collection_id FROM subscriptions"):
-        try:
-            collection = library.collection(row["collection_id"])
-        except Exception:  # noqa: BLE001 — 删掉的片单留下的订阅不算。
-            continue
-        if (
-            collection.get("cancelled")
-            or collection.get("state") != "active"
-            or (collection.get("work") or {}).get("kind") != "tv"
-        ):
-            continue
-        sub = service.get_subscription(library, collection["id"], include_items=False)
-        if sub:
-            found.append((collection, sub))
-    return found
+    rows = library.store.all(
+        """SELECT c.*, s.created AS subscribed, s.last_item_at, s.expected_total, s.enabled
+           FROM subscriptions s JOIN collections c ON c.id=s.collection_id
+           WHERE c.cancelled=0 AND c.state='active' ORDER BY s.collection_id"""
+    )
+    return [
+        (collection, {
+            "created": row["subscribed"],
+            "last_item_at": row["last_item_at"],
+            "expected_total": row["expected_total"],
+            "enabled": row["enabled"],
+        })
+        for row in rows
+        if (collection := library.from_row(row))["work"].get("kind") == "tv"
+    ]
 
 
 def overview(library) -> dict:
     """设置页用：开关、会不会搬文件，以及每部追番什么时候处理。"""
     config = library.config()
     now = library.clock.now()
+    subscribed = _subscribed(library)
+    versions = library_versions_by_collection(library.folder, (c["id"] for c, _ in subscribed))
     items = [
-        assess(config, collection, sub, library_versions(library.folder, collection["id"]), now)
-        for collection, sub in _subscribed(library)
+        assess(config, collection, sub, versions[collection["id"]], now)
+        for collection, sub in subscribed
     ]
     order = {"due": 0, "waiting": 1, "unfinished": 2}
     items.sort(key=lambda i: (order[i["state"]], i["due"] or 0, i["title"]))

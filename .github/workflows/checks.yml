@@ -162,8 +162,9 @@ jobs:
       - name: 接口类型与后端一致
         if: matrix.shard == 1
         run: npm run check:api
+      # 类型检查由并行的 frontend 作业负责。各分片只打包静态资源，可与 apt 安装重叠。
       - name: 构建前端
-        run: npm run build
+        run: npm exec -- vite build
       # 浏览器缓存按锁文件里实际解析出的 @playwright/test 版本区分，升级后自动重新下载。
       - name: 读取 Playwright 版本
         id: playwright

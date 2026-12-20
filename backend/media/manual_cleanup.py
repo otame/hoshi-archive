@@ -9,14 +9,14 @@ one of this app's own finished downloads is still left alone.
 
 import os
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from fastapi import HTTPException
 
 from ..settings_ui import settings_path
 from ..storage import dump as dump_report
 from ..transfers import cloud_jobs, controls
-from ..transfers.client import QBittorrent, lookup, map_path, pure_path
+from ..transfers.client import QBittorrent, lookup, pure_path
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import load
@@ -24,7 +24,7 @@ from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
 from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
-from .retirement import _check_scope, retired_result, summarize
+from .retirement import _check_scope, _member_path, retired_result, summarize
 from .subtitles import database
 
 # Receipt namespace for a cleanup that removed the downloader task but was interrupted
@@ -94,23 +94,12 @@ def _members(config, remote, files, torrents):
     save = pure_path(str(remote.get("save_path") or ""))
     records, kept = {}, []
     for item in files:
-        name = str(item.get("name") or "").replace("\\", "/")
-        rel = PurePosixPath(name)
-        if (
-            not rel.parts
-            or rel.is_absolute()
-            or ".." in rel.parts
-            or any(":" in part for part in rel.parts)
-        ):
-            raise Skip("种子文件清单含有无效路径，已保留源文件")
-        place = save.joinpath(*rel.parts)
-        if len(files) == 1 and content.name == rel.name:
-            place = content
-        if not place.is_relative_to(content):
-            raise Skip("种子文件清单超出对应的下载目录，已保留源文件")
-        path = map_path(str(place), config, lexical=True)
-        if path != pack.joinpath(*place.relative_to(content).parts):
-            raise Skip("清单路径与当前目录映射不符，已保留源文件")
+        try:
+            name, path = _member_path(
+                config, content, pack, save, str(item.get("name") or ""), len(files) == 1
+            )
+        except MediaError as exc:
+            raise Skip(exc.message + "，已保留源文件") from exc
         if path.is_symlink() or (path.exists() and not path.is_file()):
             kept.append({"name": name, "reason": "不是普通文件"})
             continue
@@ -278,11 +267,7 @@ def _inspect(library, ids):
                         "《" + "》《".join(others) + "》也在使用这个下载，请一起选择后再清理"
                     )
                 job = _job(library, config, qb, c, row, roots)
-            except Skip as exc:
-                skipped[tid] = exc.message
-                item["skipped"].append({"title": row["title"], "reason": exc.message})
-                continue
-            except (MediaError, TransferError) as exc:
+            except (Skip, MediaError, TransferError) as exc:
                 skipped[tid] = exc.message
                 item["skipped"].append({"title": row["title"], "reason": exc.message})
                 continue

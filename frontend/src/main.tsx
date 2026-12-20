@@ -257,8 +257,17 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     tab = parts[1],
     id = parts[2];
   const [settingsTick, setSettingsTick] = useState(0);
+  const {
+    data: settings,
+    replace: replaceSettings,
+    error: settingsError,
+    loading: settingsLoading,
+  } = useLoad<SettingsView>("/settings", settingsTick);
   useEffect(() => {
-    const refresh = () => setSettingsTick((n) => n + 1);
+    const refresh = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail) replaceSettings(event.detail);
+      else setSettingsTick((n) => n + 1);
+    };
     const refreshBadges = () => setBadgeTick((n) => n + 1);
     window.addEventListener("hoshi:settings-changed", refresh);
     window.addEventListener("hoshi:tracking-changed", refreshBadges);
@@ -266,13 +275,8 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
       window.removeEventListener("hoshi:settings-changed", refresh);
       window.removeEventListener("hoshi:tracking-changed", refreshBadges);
     };
-  }, []);
+  }, [replaceSettings]);
   const badgePoll = usePollTick(12000);
-  const {
-    data: settings,
-    error: settingsError,
-    loading: settingsLoading,
-  } = useLoad<SettingsView>("/settings", settingsTick);
   const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll);
   // 外壳画出来以后，趁空闲把分包页面先下好，在慢速 NAS 上切页面也不用等。
   useEffect(() => preloadWhenIdle([...lazyRoutes.values()].map((r) => r.preload)), []);

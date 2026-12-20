@@ -6,7 +6,9 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections.abc import Sequence
+from collections import ChainMap
+from collections.abc import Mapping, Sequence
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -175,29 +177,37 @@ def active_versions(data_dir, collection_id):
 
 def library_versions(data_dir, collection_id):
     """Installed versions, plus episodes a BD release replaced (they count as BD in the library)."""
+    cid = str(collection_id)
+    return library_versions_by_collection(data_dir, [cid])[cid]
+
+
+def library_versions_by_collection(data_dir, cids):
+    found = {cid: {} for cid in cids}
+    if not found:
+        return found
     with database(data_dir) as db:
-        rows = db.execute(
-            "SELECT * FROM episode_versions WHERE collection=? AND state='installed'",
-            (str(collection_id),),
-        ).fetchall()
-        replaced = db.execute(
-            """SELECT item, tier, created FROM replaced
-               WHERE collection=? AND item NOT LIKE 'extra:%'""",
-            (str(collection_id),),
-        ).fetchall()
-    found = {
-        r["item"]: {
-            "id": "",
-            "target": r["item"],
-            "tier": r["tier"] or "bdrip",
-            "revision": 1,
-            "release_group": "",
-            "state": "replaced",
-            "created": r["created"],
-        }
-        for r in replaced
-    }
-    found.update({r["target"]: _row_to_dict(r) for r in rows})
+        for chunk in batched(found, 400, strict=False):
+            marks = ",".join("?" for _ in chunk)
+            for r in db.execute(
+                f"""SELECT collection, item, tier, created FROM replaced
+                    WHERE collection IN ({marks}) AND item NOT LIKE 'extra:%'""",
+                chunk,
+            ):
+                found[r["collection"]][r["item"]] = {
+                    "id": "",
+                    "target": r["item"],
+                    "tier": r["tier"] or "bdrip",
+                    "revision": 1,
+                    "release_group": "",
+                    "state": "replaced",
+                    "created": r["created"],
+                }
+            # 同一集同时有替换记录和现役版本时，以现役版本为准。
+            for r in db.execute(
+                f"SELECT * FROM episode_versions WHERE collection IN ({marks}) AND state='installed'",
+                chunk,
+            ):
+                found[r["collection"]][r["target"]] = _row_to_dict(r)
     return found
 
 
@@ -622,7 +632,7 @@ class _TierContext(NamedTuple):
 
     kind: str
     roots: list[str]
-    transfers_by_id: dict[str, dict]
+    transfers_by_id: Mapping[str, dict]
     proofs: Sequence[tuple[str, dict]]
 
 
@@ -635,15 +645,14 @@ def _source_proof(row) -> tuple[str, dict] | None:
     return (tid, payload) if payload else None
 
 
-def _load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
+def load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
     """按 400 个一批读出这些片单的被替换集、已入库版本和入库回执；操作库不存在时全空。"""
     evidence = _LedgerEvidence({}, {}, {})
     ops_path = operations_path(data_dir)
     if not cids or not ops_path.is_file():
         return evidence
     with database(data_dir) as db:
-        for offset in range(0, len(cids), 400):
-            chunk = cids[offset : offset + 400]
+        for chunk in batched(cids, 400, strict=False):
             placeholders = ",".join("?" for _ in chunk)
             for r in db.execute(
                 f"""SELECT collection, item FROM replaced
@@ -654,7 +663,7 @@ def _load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
                     str(r["item"])
                 )
             rows = db.execute(
-                f"""SELECT collection, target, tier, source, dest, transfer_id
+                f"""SELECT collection, target, tier, source, dest, transfer_id, release_group
                     FROM episode_versions
                     WHERE state='installed' AND collection IN ({placeholders})""",
                 chunk,
@@ -729,14 +738,14 @@ def _report_rows_by_key(report) -> dict[str, dict]:
     }
 
 
-def _merge_transfer_metadata(db_transfers, report_transfers) -> dict[str, dict]:
-    """传输库查到的信息打底，报告里的同名传输优先；报告里缺片源时用传输库的补上。"""
-    transfers_by_id = {**db_transfers, **report_transfers}
-    # Merge db tier into report transfer if report transfer came from older public_transfer without tier.
-    for tid, db_tr in db_transfers.items():
-        if tid in transfers_by_id and not transfers_by_id[tid].get("tier"):
-            transfers_by_id[tid] = {**db_tr, **transfers_by_id[tid], "tier": db_tr.get("tier")}
-    return transfers_by_id
+def _merge_transfer_metadata(db_transfers, report_transfers) -> Mapping[str, dict]:
+    """报告优先，只补本片单缺少的片源，避免为每张片单复制整批传输。"""
+    overrides = report_transfers.copy()
+    for tid, transfer in report_transfers.items():
+        if not transfer.get("tier") and tid in db_transfers:
+            db_row = db_transfers[tid]
+            overrides[tid] = {**db_row, **transfer, "tier": db_row.get("tier")}
+    return ChainMap(overrides, db_transfers)
 
 
 def _published_and_gone_keys(installed_map, replaced, rows_by_key):
@@ -949,14 +958,14 @@ def _summarize_collection(
 
 
 def collection_library_summaries(
-    data_dir, collections, *, roots=()
+    data_dir, collections, *, roots=(), evidence=None
 ) -> dict[str, dict]:
     """Batch-resolve published keys, counts, and per-episode source tiers without N+1 queries."""
     cols = list(collections or ())
     if not cols:
         return {}
-    cids = [str(c["id"]) for c in cols if c.get("id")]
-    evidence = _load_ledger_evidence(data_dir, cids)
+    if evidence is None:
+        evidence = load_ledger_evidence(data_dir, [str(c["id"]) for c in cols if c.get("id")])
     # Collect referenced transfer IDs that might not exist in report["transfers"].
     reports, missing_transfer_ids = _parse_reports(cols, evidence)
     db_transfers = _load_transfer_metadata(data_dir, missing_transfer_ids)

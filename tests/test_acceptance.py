@@ -691,7 +691,7 @@ def test_restart_reconciles_actual_interrupted_process(tmp_path, stage):
 
 
 @pytest.mark.parametrize("different", [True, False])
-def test_competing_collections_never_overwrite(tmp_path, different):
+def test_competing_collections_never_overwrite(tmp_path, different, monkeypatch):
     a = one_video(tmp_path, "A")
     b = one_video(tmp_path, "B")
     for src in (a, b):
@@ -702,6 +702,16 @@ def test_competing_collections_never_overwrite(tmp_path, different):
     left = publishing_case(tmp_path, a, "left")
     right = publishing_case(tmp_path, b, "right")
     barrier = Barrier(2)
+    if not different:
+        # 两边都确认目标尚不存在后再竞争复制锁，后到的一方必须复用刚写好的文件。
+        copy = publish._publish_copy
+
+        def copy_together(data_dir, config, root, src, dst, expected):
+            if src.suffix == ".mkv":
+                barrier.wait(timeout=10)
+            copy(data_dir, config, root, src, dst, expected)
+
+        monkeypatch.setattr(publish, "_publish_copy", copy_together)
 
     def save(case):
         barrier.wait(timeout=10)

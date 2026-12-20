@@ -10,12 +10,14 @@ from tracking_fixtures import (
     _demo_config,
     _ensure_probe_when_ffprobe_missing,  # noqa: F401
     _make_demo_app,
+    record_web_v1,
+    revision_files,
 )
 
 from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import ledger, publish, retirement, supersede
-from backend.media.core import MediaError, stamp, token
+from backend.media import ledger, retirement, supersede
+from backend.media.core import MediaError
 from backend.media.subtitles import database as operations_db
 from backend.transfers.demo import _write_mkv_variant
 
@@ -97,33 +99,11 @@ def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path)
 def test_v2_supersede_guards_reject_unowned_diff_group_and_cross_suffix(tmp_path):
     cfg = _demo_config(tmp_path, rss_v2_enabled=True)
     data_dir = tmp_path / "data"
-    dl_root = data_dir / "downloads"
-    dl_root.mkdir(parents=True)
-    tv_root = Path(cfg["tv_root"])
-    dst = tv_root / "Show" / "Season 01" / "Show - S01E02.mkv"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    src_v1 = dl_root / "ep02_v1.mkv"
-    src_v2_mkv = dl_root / "ep02_v2.mkv"
-    src_v2_mp4 = dl_root / "ep02_v2.mp4"
-    _write_mkv_variant(SAMPLE_MKV, src_v1, 1)
-    _write_mkv_variant(SAMPLE_MKV, dst, 1)
-    _write_mkv_variant(SAMPLE_MKV, src_v2_mkv, 2)
+    dst, src_v1, src_v2_mkv = revision_files(data_dir, cfg)
+    src_v2_mp4 = src_v2_mkv.with_suffix(".mp4")
     _write_mkv_variant(SAMPLE_MKV, src_v2_mp4, 2)
-
     with operations_db(data_dir) as db:
-        db.execute(
-            "INSERT INTO writes(dest, source, identity, phase) VALUES(?,?,?,'done')",
-            (publish._path_key(dst), str(src_v1), token(stamp(dst))),
-        )
-        db.execute(
-            "INSERT INTO published(collection, target, source, dest) VALUES('c1','S01E02',?,?)",
-            (str(src_v1), str(dst)),
-        )
-        ver_id = ledger.record_installed_version(
-            db, "c1", "S01E02", source=str(src_v1), dest=str(dst),
-            tier="web", revision=1, release_group="喵萌奶茶屋",
-        )
-        db.commit()
+        ver_id = record_web_v1(db, src_v1, dst)
 
     col = {"id": "c1", "work": {"kind": "tv", "title": "Show"}}
     base_op = {
@@ -168,16 +148,7 @@ def test_v2_supersede_guards_reject_unowned_diff_group_and_cross_suffix(tmp_path
 def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path):
     cfg = _demo_config(tmp_path, rss_v2_enabled=True)
     data_dir = tmp_path / "data"
-    dl_root = data_dir / "downloads"
-    dl_root.mkdir(parents=True)
-    tv_root = Path(cfg["tv_root"])
-    dst = tv_root / "Show" / "Season 01" / "Show - S01E02.mkv"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    src_v1 = dl_root / "ep02_v1.mkv"
-    src_v2 = dl_root / "ep02_v2.mkv"
-    _write_mkv_variant(SAMPLE_MKV, src_v1, 1)
-    _write_mkv_variant(SAMPLE_MKV, dst, 1)
-    _write_mkv_variant(SAMPLE_MKV, src_v2, 2)
+    dst, src_v1, src_v2 = revision_files(data_dir, cfg)
     v1_bytes = dst.read_bytes()
     v2_bytes = src_v2.read_bytes()
     clock = ManualClock(1_791_000_000.0)
@@ -189,20 +160,7 @@ def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path):
             db.execute("DELETE FROM episode_versions")
             db.execute("DELETE FROM writes")
             db.execute("DELETE FROM published")
-            db.execute(
-                "INSERT INTO writes(dest, source, identity, phase) VALUES(?,?,?,'done')",
-                (publish._path_key(dst), str(src_v1), token(stamp(dst))),
-            )
-            db.execute(
-                "INSERT INTO published(collection, target, source, dest) VALUES('c1','S01E02',?,?)",
-                (str(src_v1), str(dst)),
-            )
-            ver_id = ledger.record_installed_version(
-                db, "c1", "S01E02", source=str(src_v1), dest=str(dst),
-                tier="web", revision=1, release_group="喵萌奶茶屋", now=clock.now(),
-            )
-            db.commit()
-            return ver_id
+            return record_web_v1(db, src_v1, dst, now=clock.now())
 
     col = {"id": "c1", "work": {"kind": "tv", "title": "Show"}}
 
@@ -272,31 +230,9 @@ def test_v2_supersede_rejects_published_sidecar_and_cleans_staging_on_busy(tmp_p
     """Refuse v2 supersede when external sidecar subtitle exists; clean staging & abort WAL on FILE_BUSY."""
     cfg = _demo_config(tmp_path, rss_v2_enabled=True)
     data_dir = tmp_path / "data"
-    dl_root = data_dir / "downloads"
-    dl_root.mkdir(parents=True)
-    tv_root = Path(cfg["tv_root"])
-    dst = tv_root / "Show" / "Season 01" / "Show - S01E02.mkv"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    src_v1 = dl_root / "ep02_v1.mkv"
-    src_v2 = dl_root / "ep02_v2.mkv"
-    _write_mkv_variant(SAMPLE_MKV, src_v1, 1)
-    _write_mkv_variant(SAMPLE_MKV, dst, 1)
-    _write_mkv_variant(SAMPLE_MKV, src_v2, 2)
-
+    dst, src_v1, src_v2 = revision_files(data_dir, cfg)
     with operations_db(data_dir) as db:
-        db.execute(
-            "INSERT INTO writes(dest, source, identity, phase) VALUES(?,?,?,'done')",
-            (publish._path_key(dst), str(src_v1), token(stamp(dst))),
-        )
-        db.execute(
-            "INSERT INTO published(collection, target, source, dest) VALUES('c1','S01E02',?,?)",
-            (str(src_v1), str(dst)),
-        )
-        ver_id = ledger.record_installed_version(
-            db, "c1", "S01E02", source=str(src_v1), dest=str(dst),
-            tier="web", revision=1, release_group="喵萌奶茶屋",
-        )
-        db.commit()
+        ver_id = record_web_v1(db, src_v1, dst)
 
     col = {"id": "c1", "work": {"kind": "tv", "title": "Show"}}
     swap_op = {
@@ -330,7 +266,7 @@ def test_v2_supersede_rejects_published_sidecar_and_cleans_staging_on_busy(tmp_p
     with pytest.raises(MediaError) as exc_busy:
         supersede.execute_v2_swap(data_dir, cfg, col, swap_op)
     assert exc_busy.value.code == "FILE_BUSY"
-    staging_root = tv_root / ".anime-bd-staging"
+    staging_root = Path(cfg["tv_root"]) / ".anime-bd-staging"
     swap_dirs = [p for p in staging_root.iterdir() if p.name.startswith("swap-")] if staging_root.exists() else []
     assert swap_dirs == []
     with operations_db(data_dir) as db:

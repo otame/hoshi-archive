@@ -124,6 +124,21 @@ def test_rule_engine_verdicts_offsets_bd_protection_and_v2():
     r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 - 01 [480p]"), sub, collection)
     assert r["verdict"] == "skipped_regex"
 
+    # 批处理中无效的全局规则可忽略，订阅规则报错按排除、包含的顺序返回。
+    candidates = [item("番名 - 01 [1080p][CHT]"), item("番名 - 02 [1080p]")]
+    invalid = {"rules": {"exclude_regex": "CHT", "include_regex": "("}}
+    results = rules.evaluate_batch(candidates, invalid, collection, global_exclude="[")
+    assert [(d["verdict"], d["reason"]) for d in results] == [
+        ("skipped_regex", "命中订阅排除规则"),
+        ("skipped_regex", "订阅包含正则无效"),
+    ]
+    invalid["rules"]["exclude_regex"] = "["
+    results = rules.evaluate_batch(candidates, invalid, collection, global_exclude="CHT")
+    assert [(d["verdict"], d["reason"]) for d in results] == [
+        ("skipped_regex", "命中全局排除规则"),
+        ("skipped_regex", "订阅排除正则无效"),
+    ]
+
     # Batch skip
     r = rules.evaluate_item(item("[喵萌奶茶屋] 番名 [01-12 合集][1080p]"), sub, collection)
     assert r["verdict"] == "skipped_batch"

@@ -26,12 +26,14 @@ def _awaiting_preview(col):
     )
 
 
-def _subscriptions(library):
+def _subscriptions(library, rows):
+    if rows is None:
+        rows = library.store.all(
+            "SELECT collection_id, enabled, status, feeds, air_weekday, last_polled_at, last_error"
+            " FROM subscriptions"
+        )
     found = {}
-    for row in library.store.all(
-        "SELECT collection_id, enabled, status, feeds, air_weekday, last_polled_at, last_error"
-        " FROM subscriptions"
-    ):
+    for row in rows:
         feeds = json.loads(row["feeds"] or "[]")
         subgroup = next(
             (
@@ -137,13 +139,13 @@ def merged_into(cols, followed):
     return found
 
 
-def entries(library, mode, cols):
+def entries(library, mode, cols, *, config=None, sub_rows=None):
     """`cols` 来自 library.listed() 或 from_row()；只读它们，不改。"""
     cols = list(cols)
     if not cols:
         return []
-    cfg = library.config()
-    subs = _subscriptions(library)
+    cfg = config if config is not None else library.config()
+    subs = _subscriptions(library, sub_rows)
     sizes = controls.summaries(library.folder, mode)
     empty = controls.summary([])
     tiers = collection_source_tiers(library.folder, cols, roots=known_media_roots(cfg))

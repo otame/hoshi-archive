@@ -1129,7 +1129,7 @@ def _has_collection_fault(c: dict) -> bool:
     return False
 
 
-def nav_badges(library, collections=None) -> dict:
+def nav_badges(library, collections=None, sub_rows=None) -> dict:
     """Compute strictly mutually exclusive badges: tracking decisions vs collection faults."""
     # 每个页面都隔十几秒问一次：用 listed()，没变的片单不重新解析。
     if collections is None:
@@ -1137,9 +1137,10 @@ def nav_badges(library, collections=None) -> dict:
 
     # 1. Tracking decisions (user decisions: broken subscription feeds)
     decision_ids: set[str] = set()
-    sub_rows = library.store.all(
-        "SELECT collection_id, enabled, status, last_error FROM subscriptions"
-    )
+    if sub_rows is None:
+        sub_rows = library.store.all(
+            "SELECT collection_id, enabled, status, last_error FROM subscriptions"
+        )
     for sr in sub_rows:
         cid = sr["collection_id"]
         c = collections.get(cid)
@@ -1200,7 +1201,7 @@ def _season_faces(cards, collections, faces):
             card["poster"] = poster
 
 
-def dashboard(library, mode=None, faces=None) -> dict:
+def dashboard(library, config, faces=None) -> dict:
     """Aggregate personal tracking schedule, recent arrivals, decisions inbox, and summary.
 
     ``faces``：给订阅卡片找所订那一季的片名、评分和海报；不给时卡片用作品的。
@@ -1305,7 +1306,6 @@ def dashboard(library, mode=None, faces=None) -> dict:
             [card for day in schedule for card in day["items"]] + unscheduled, collections, faces
         )
 
-    config = library.config()
     # 页面上提到的片单各自走到哪一步（Plex 就绪、观看进度）一并给出，
     # 订阅页不用为了这几张再把整个片库读一遍。
     shown = dict.fromkeys(
@@ -1314,7 +1314,8 @@ def dashboard(library, mode=None, faces=None) -> dict:
         + [arrival["collection_id"] for arrival in recent_arrivals]
     )
     mentioned = listing.entries(
-        library, mode or namespace(config), [collections[cid] for cid in shown]
+        library, namespace(config), [collections[cid] for cid in shown],
+        config=config, sub_rows=sub_rows,
     )
     aired_items = []
     tracking_count = 0
@@ -1353,5 +1354,5 @@ def dashboard(library, mode=None, faces=None) -> dict:
         },
         "collections": mentioned,
         "collections_total": len(collections),
-        "nav_badges": nav_badges(library, collections),
+        "nav_badges": nav_badges(library, collections, sub_rows),
     }

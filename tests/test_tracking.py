@@ -8,7 +8,6 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from tracking_fixtures import (
     FEED,
@@ -25,7 +24,7 @@ from backend.library import Library
 from backend.media import ledger, retirement
 from backend.media.publish import library_root
 from backend.media.subtitles import database as operations_db
-from backend.settings import library_root_for, validated
+from backend.settings import library_root_for
 from backend.tracking import feeds, poller
 from backend.tracking import service as tracking_service
 
@@ -706,40 +705,6 @@ def test_a_subscription_with_nothing_in_motion_waits_for_rss_instead_of_a_timer(
     assert next_run() < UNTIL_WOKEN
 
 
-def _roots(tmp_path):
-    cfg = {
-        "download_root": str(tmp_path / "downloads"),
-        "tv_root": str(tmp_path / "Anime"),
-        "movie_root": str(tmp_path / "AnimeMovie"),
-        "font_root": str(tmp_path / "Fonts"),
-    }
-    return cfg
-
-
-def test_tracking_root_validation(tmp_path):
-    app, _ = _make_demo_app(tmp_path)
-    base = {**app.state.library.config(), **_roots(tmp_path)}
-    assert base["tracking_root"] == ""
-    assert validated(base, {"tracking_root": "  "})["tracking_root"] == ""
-    ok = validated(base, {"tracking_root": str(tmp_path / "Bangumi") + " "})
-    assert ok["tracking_root"] == str(tmp_path / "Bangumi")
-    # Same folder as the Plex TV library just means "no separate folder".
-    assert validated(base, {"tracking_root": base["tv_root"]})["tracking_root"] == base["tv_root"]
-    for bad in (
-        "Bangumi",
-        str(tmp_path / "Anime" / "Bangumi"),
-        str(tmp_path / "downloads" / "Bangumi"),
-        str(tmp_path),
-        str(Path(tmp_path.anchor)),
-    ):
-        with pytest.raises(HTTPException) as exc:
-            validated(base, {"tracking_root": bad})
-        assert exc.value.status_code == 422 and "追番目录" in exc.value.detail
-    with pytest.raises(HTTPException) as fonts:
-        validated(base, {"tracking_root": str(tmp_path / "Bangumi"), "font_root": str(tmp_path / "Bangumi" / "Fonts")})
-    assert "追番目录" in fonts.value.detail
-
-
 def test_library_root_for_and_collection_pinned_root():
     cfg = {"tv_root": "/v/Anime", "movie_root": "/v/Movie", "tracking_root": ""}
     assert library_root_for(cfg, "tv", tracking=True) == "/v/Anime"
@@ -756,6 +721,7 @@ def test_tracked_episodes_are_published_into_tracking_root(tmp_path):
     app, _ = _make_demo_app(tmp_path, clock=ManualClock(1_791_000_000.0))
     client = TestClient(app)
     library: Library = app.state.library
+    assert library.config()["tracking_root"] == ""
     bangumi = tmp_path / "Bangumi"
     saved = client.put("/api/settings", json={"tracking_root": str(bangumi)})
     assert saved.status_code == 200, saved.text

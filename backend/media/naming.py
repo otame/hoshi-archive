@@ -157,24 +157,6 @@ class _Sandbox(SandboxedEnvironment):
 
 _ENV = _Sandbox()
 
-TEMPLATE_VARIABLES = (
-    ("title", "作品标题"),
-    ("original_title", "原名"),
-    ("year", "年份，没有时为空"),
-    ("tmdbid", "TMDB ID，没有时为空"),
-    ("season", "季号（数字）"),
-    ("episode", "集号（数字），合并集为第一集"),
-    ("end_episode", "合并集的最后一集，单集时与 episode 相同"),
-    ("season_episode", "季集编号，如 S01E03、S01E01-E02"),
-    ("episode_title", "单集标题，没有时为空"),
-)
-MOVIE_TEMPLATE_VARIABLES = (
-    ("title", "作品标题"),
-    ("original_title", "原名"),
-    ("year", "年份，没有时为空"),
-    ("tmdbid", "TMDB ID，没有时为空"),
-)
-
 
 def _template_error(message):
     return MediaError("NAMING_TEMPLATE", "文件名模板" + message)

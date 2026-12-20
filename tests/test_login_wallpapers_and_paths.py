@@ -114,9 +114,13 @@ def test_ephemeral_mount_checks_directory_boundaries():
 
 
 @pytest.mark.integration
-def test_library_probe_actually_writes_and_cleans_up(tmp_path):
-    target = tmp_path / "library"
-    assert probe_directory(target, writable=True)["ok"]
+def test_library_probe_only_creates_missing_directories_when_requested(tmp_path):
+    target = tmp_path / "unsaved" / "nested"
+    assert probe_directory(target, writable=True, create=False)["ok"] is True
+    assert not target.exists()
+    assert list(tmp_path.iterdir()) == []
+
+    assert probe_directory(target, writable=True)["ok"] is True
     assert target.is_dir() and list(target.iterdir()) == []
 
 

@@ -2,12 +2,11 @@
 
 import json
 import uuid
-from pathlib import Path
 
 from fastapi import HTTPException
 
 from ..settings import library_root_for, validated
-from ..storage import compute_owner_key, dump, fingerprint, json_dict, json_optional
+from ..storage import compute_collection_identity, compute_owner_key, dump, json_dict, json_optional
 
 
 def progress(total):
@@ -59,6 +58,10 @@ class Records:
         返回的每一项是新的 dict，可以往上加字段；里面的 work、targets、report 等对象
         在多次调用之间共用，只能读，不能改。要改片单请用 collection() 或 from_row()。
         """
+        return list(self.listed_by_identity(order).values())
+
+    def listed_by_identity(self, order="created"):
+        """按入库目录、作品与选集的唯一标识索引，含已停用但未删除的接收片单。"""
         if order not in ("created", "updated"):
             raise ValueError(order)
         rows = self.store.all(
@@ -66,14 +69,14 @@ class Records:
         )
         known = self._parsed
         fresh = {}
-        found = []
+        found = {}
         for row in rows:
             stamp = tuple(row.values())
             kept = known.get(row["id"])
             if kept is None or kept[0] != stamp:
                 kept = (stamp, self.from_row(row))
             fresh[row["id"]] = kept
-            found.append(dict(kept[1]))
+            found[row["identity"]] = dict(kept[1])
         # 整个换掉：删掉的片单不留在内存里，同时在读的其他请求也不会看到改了一半的表。
         self._parsed = fresh
         return found
@@ -118,33 +121,19 @@ class Records:
             ),
         }
 
-    def _collection_identity(self, work, order, targets, policy, root=None):
-        if root is None:
-            config = self.config()
-            root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
-        ref = [work["provider"], work["kind"], str(work["source_id"])]
-        keys = sorted({t["key"] for t in targets})
-        preferences = {
-            key: value for key, value in policy.items() if key != "season_pack"
-        }
-        identity = fingerprint(
-            [str(Path(root).resolve()), ref, order, keys, preferences]
-        )
-        return identity, root
-
-    def _owner_key(self, work, order, targets, root=None):
-        if root is None:
-            config = self.config()
-            root = config["movie_root" if work["kind"] == "movie" else "tv_root"]
-        return compute_owner_key(root, work, order, targets)
-
-    def find_equivalent(self, work, order, targets, policy, link_source=None):
-        identity, _ = self._collection_identity(work, order, targets, policy)
-        row = self.store.one("SELECT id FROM collections WHERE identity=?", (identity,))
-        return self.collection(row["id"]) if row else None
+    def find_equivalent(
+        self, work, order, targets, policy, link_source=None, *, config=None, index=None
+    ):
+        root = library_root_for(config or self.config(), work["kind"])
+        identity = compute_collection_identity(root, work, order, targets, policy)
+        if index is not None:
+            return index.get(identity)
+        row = self.store.one("SELECT * FROM collections WHERE identity=?", (identity,))
+        return self.from_row(row) if row and row["state"] != "deleted" else None
 
     def find_by_owner(self, work, order, targets):
-        owner_key = self._owner_key(work, order, targets)
+        root = library_root_for(self.config(), work["kind"])
+        owner_key = compute_owner_key(root, work, order, targets)
         row = self.store.one(
             "SELECT id FROM collections WHERE owner_key=? AND state<>'deleted'",
             (owner_key,),
@@ -167,7 +156,7 @@ class Records:
     ):
         if root is None:
             root = library_root_for(self.config(), work["kind"], tracking=kind == "tracking")
-        identity, root = self._collection_identity(work, order, targets, policy, root)
+        identity = compute_collection_identity(root, work, order, targets, policy)
         owner_key = compute_owner_key(root, work, order, targets)
         resolved_lifecycle = lifecycle or (
             "tracking" if kind == "tracking" else "collecting"
