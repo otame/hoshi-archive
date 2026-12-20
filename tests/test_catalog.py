@@ -1,13 +1,22 @@
+import gzip
 import hashlib
 import json
+import sqlite3
 from datetime import date
+from pathlib import Path
+from urllib.request import Request
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.catalog import discovery, matching, metadata, router
+from backend.catalog import common, discovery, matching, metadata, router, spotlight
 from backend.catalog.common import CatalogError, db_at
+from backend.library import Library
+from backend.media import ledger
+from backend.media.subtitles import database as operations_db
+from backend.settings import PROXY_HOSTS
+from scripts import build_bangumi_index
 
 
 @pytest.fixture
@@ -19,6 +28,7 @@ def client(tmp_path):
     return TestClient(app)
 
 
+@pytest.mark.integration
 def test_dual_metadata_and_same_name(client):
     for provider, expected in (("tmdb", "900001"), ("tvdb", "810001")):
         response = client.get(
@@ -58,6 +68,7 @@ def test_dual_metadata_and_same_name(client):
     assert client.get("/api/works/tmdb/tv/900001/episodes?order=dvd").status_code == 422
 
 
+@pytest.mark.integration
 def test_download_season_suggestion_is_separate_from_verified_scope(client):
     path = "/api/works/tmdb/tv/900001/episodes"
     assert client.get(path).json()["suggested_season"] is None
@@ -150,7 +161,8 @@ def test_tvdb_auth_paging_real_schema(monkeypatch):
     assert err.value.status == 409
 
 
-def test_a18_a19_year_filter_vote_sort_and_cursor(client):
+@pytest.mark.integration
+def test_wall_filters_sort_and_cursor(client):
     p = {
         "year": 2026,
         "months": "10",
@@ -164,12 +176,21 @@ def test_a18_a19_year_filter_vote_sort_and_cursor(client):
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["status"] == "ready"
+        assert body["page"] == len(pages) // p["limit"] + 1
+        assert body["total"] == 6 and body["total_pages"] == 3
+        if body["page"] == 2:
+            by_page = client.get("/api/discovery", params={**p, "cursor": "", "page": 2}).json()
+            assert by_page["items"] == body["items"]
+            assert by_page["next_cursor"] == body["next_cursor"]
         pages.extend(x["subject_id"] for x in body["items"])
         if not body["next_cursor"]:
             break
         p["cursor"] = body["next_cursor"]
     assert pages == [3103, 3102, 3104, 3101, 3106, 3105]
     p.pop("cursor")
+    last = client.get("/api/discovery", params={**p, "page": 99}).json()
+    assert last["page"] == 3 and last["next_cursor"] is None
+    assert [row["subject_id"] for row in last["items"]] == pages[-2:]
     p.update(limit=20, score_min=8.4, score_max=9.1, votes_min=100)
     assert [
         r["subject_id"] for r in client.get("/api/discovery", params=p).json()["items"]
@@ -203,7 +224,23 @@ def test_a18_a19_year_filter_vote_sort_and_cursor(client):
     )
 
 
-def test_a20_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "params, message",
+    [
+        ({"source_tier": "bad", "months": "x"}, "入库片源筛选无效"),
+        ({"cursor": "abc", "page": 2}, "页码必须为正数，且不能与游标同时指定"),
+    ],
+)
+def test_wall_rejects_invalid_filters_before_reading_catalog(client, params, message):
+    response = client.get("/api/discovery", params={"year": 2026, **params})
+    assert response.status_code == 422
+    assert response.json() == {"detail": message}
+    assert not list(client.app.state.data_dir.iterdir())
+
+
+@pytest.mark.integration
+def test_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
     cfg = {"mode": "demo"}
     original = discovery.year_page
     discovery.sync_year(tmp_path, cfg, 2026)
@@ -235,7 +272,8 @@ def test_a20_snapshot_keeps_last_complete_and_resumes(tmp_path, monkeypatch):
         assert not db.execute("SELECT * FROM imports").fetchall()
 
 
-def test_a21_a24_scoped_decisions_and_rejections(client):
+@pytest.mark.integration
+def test_scoped_decisions_and_rejections(client):
     def get(s, **kwargs):
         r = client.get(f"/api/discovery/{s}/matches", params=kwargs)
         assert r.status_code == 200, r.text
@@ -282,8 +320,167 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
         for item in get(3103, q="星轨档案")["items"]
     )
 
+    # 按页面提交电影的唯一范围。既不能换成同名搜索候选回来，也不能从作品页反查回来。
+    film = {**body, "kind": "movie", "source_id": "900002", "keys": ["movie"]}
+    film_path = "/api/works/tmdb/movie/900002/episodes"
+    assert get(3202)["items"][0]["keys"] == ["movie"]
+    assert client.put("/api/discovery/3202/matches", json={**film, "action": "reject"}).is_success
+    (manual,) = get(3202, kind="movie", source_id="900002")["items"]
+    assert manual["work"]["source_id"] == "900002" and manual["status"] == "suggested"
+    assert not manual["identity_match"] and not manual["preselected_keys"]
+    assert not get(3202, q=manual["work"]["title"], kind="movie")["items"]
+    assert not get(3202)["items"]
+    assert not client.get(film_path).json()["linked_subjects"]
+    assert client.put("/api/discovery/3202/matches", json=film).is_success
+    assert client.get(film_path).json()["linked_subjects"][0]["subject_id"] == 3202
 
+    # 同一部剧的上下半季独立。拒绝整部仅对当前条目、来源与集序生效。
+    path = "/api/works/tmdb/tv/900001/episodes"
+
+    def reject(sid, keys):
+        rejection = {**body, "action": "reject", "keys": keys}
+        assert client.put(f"/api/discovery/{sid}/matches", json=rejection).is_success
+        return {r["subject_id"]: r["keys"] for r in client.get(path).json()["linked_subjects"]}
+
+    assert reject(3303, second["items"][0]["keys"])[3303] == first["items"][0]["keys"]
+    linked = reject(3303, first["items"][0]["keys"])
+    assert 3303 not in linked and linked[3304] == second["items"][0]["keys"]
+    assert client.get(path, params={"subject_id": 3303}).json()["mapped_season_keys"] == []
+    assert 3304 not in reject(3304, [])
+    assert get(3303, provider="tvdb")["items"][0]["work"]["source_id"] == "810001"
+
+    # 首页和 Plex 共用的本地对照只有季号，排除整季后仍要认得该季的排除记录。
+    season = get(3301)
+    assert 3301 not in reject(3301, season["items"][0]["keys"])
+    works, _ = spotlight.subject_works(
+        client.app.state.data_dir, client.app.state.config(), [season["subject"]]
+    )
+    assert 3301 not in works
+
+
+def _wall_card(client, year, sid):
+    response = client.get("/api/discovery", params={"year": year, "types": "TV,Movie"})
+    assert response.status_code == 200, response.text
+    return next(card for card in response.json()["items"] if card["subject_id"] == sid)
+
+
+@pytest.mark.integration
+def test_excluded_range_stays_out_when_community_adds_more_episodes(client, monkeypatch):
+    from backend.catalog import fixtures
+
+    path = "/api/discovery/3303/matches"
+    targets = [dict(type="tv", id=900001, season=1, episode=1, episodeEnd=3)]
+    original = fixtures.fixture_map
+    monkeypatch.setattr(fixtures, "fixture_map", lambda c: targets if c["subject_id"] == 3303 else original(c))
+    keys = client.get(path).json()["items"][0]["keys"]
+    body = dict(provider="tmdb", kind="tv", source_id="900001", order="aired", keys=keys, action="reject")
+    assert client.put(path, json=body).is_success
+    targets.append(dict(type="tv", id=900001, season=1, episode=4, episodeEnd=6))
+    remaining = ["S01E04", "S01E05", "S01E06"]
+    (candidate,) = client.get(path).json()["items"]
+    assert candidate["keys"] == remaining
+    assert candidate["status"] == "suggested" and not candidate["preselected_keys"]
+    assert not candidate["identity_match"]
+    episodes = "/api/works/tmdb/tv/900001/episodes"
+    links = client.get(episodes).json()["linked_subjects"]
+    assert next(r for r in links if r["subject_id"] == 3303)["keys"] == remaining
+    assert client.get(episodes, params={"subject_id": 3303}).json()["mapped_season_keys"] == []
+
+
+@pytest.mark.integration
+def test_wall_title_fallback_respects_work_and_order_of_rejection(client, tmp_path, monkeypatch):
+    from backend import plex
+
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    card = _wall_card(client, 2025, 3201)
+    work = dict(provider="tmdb", kind="tv", source_id="900003", title=card["title"], year=2025)
+    item = lib.create(work, "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
+    plex_work = dict(kind="tv", titles=[card["title"]], year="2025", ids=["tmdb:900003"], seasons={"1": [1]})
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [plex_work]))
+    path = "/api/discovery/3201/matches"
+    rejection = dict(provider="tvdb", kind="tv", source_id="810013", order="dvd", keys=[], action="reject")
+    assert client.put(path, json=rejection).is_success
+    visible = _wall_card(client, 2025, 3201)
+    assert visible["archive_badge"]["collection_id"] == item["id"] and visible["plex_downloaded"]
+    assert client.put(path, json={**rejection, "provider": "tmdb", "source_id": "900003", "order": "aired"}).is_success
+    hidden = _wall_card(client, 2025, 3201)
+    assert "archive_badge" not in hidden and not hidden["plex_downloaded"]
+
+
+@pytest.mark.integration
+def test_unbound_movie_badge_requires_unique_alias_and_year(client, tmp_path):
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    movie = _wall_card(client, 2025, 3202)
+    work = {
+        "provider": "tmdb", "kind": "movie", "source_id": "123", "title": "Other",
+        "aliases": [movie["title"]], "year": 2025,
+    }
+    target = [{"key": "movie", "season": None, "episode": None}]
+    item = lib.create(work, "aired", target, {})
+    lib.create({**work, "source_id": "124", "year": 2024}, "aired", target, {})
+    assert _wall_card(client, 2025, 3202)["archive_badge"]["collection_id"] == item["id"]
+    lib.create({**work, "source_id": "125"}, "aired", target, {})
+    assert "archive_badge" not in _wall_card(client, 2025, 3202)
+
+
+@pytest.mark.integration
+def test_rejected_cour_blocks_title_fallback_but_keeps_explicit_binding(client, tmp_path):
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    path = "/api/discovery/3303"
+    match = client.get(f"{path}/matches").json()["items"][0]
+    work = {**match["work"], "title": client.get(path).json()["title"], "year": 2023}
+    targets = [{"key": f"S01E{i:02d}", "season": 1, "episode": i} for i in range(1, 13)]
+    unbound = lib.create(work, "aired", targets[:6], {})
+    assert _wall_card(client, 2023, 3303)["archive_badge"]["collection_id"] == unbound["id"]
+
+    rejection = {
+        "provider": "tmdb", "kind": "tv", "source_id": "900001",
+        "order": "aired", "keys": match["keys"], "action": "reject",
+    }
+    assert client.put(f"{path}/matches", json=rejection).is_success
+    assert "archive_badge" not in _wall_card(client, 2023, 3303)
+
+    bound = lib.create(work, "aired", targets, {}, link_source=3303)
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(db, bound["id"], "S01E01", source="/dl/1.mkv", dest="/tv/1.mkv", tier="bdrip")
+        ledger.record_installed_version(db, bound["id"], "S01E07", source="/dl/7.mkv", dest="/tv/7.mkv", tier="web")
+    badge = _wall_card(client, 2023, 3303)["archive_badge"]
+    assert badge["collection_id"] == bound["id"]
+    assert (badge["published"], badge["total"], badge["source_tier"]) == (1, 6, "bd")
+
+
+@pytest.mark.integration
+def test_expanded_mapping_preserves_existing_bound_cour(client, tmp_path, monkeypatch):
+    from backend.catalog import fixtures
+
+    lib = Library(tmp_path, "demo")
+    client.app.state.library = lib
+    path = "/api/discovery/3303/matches"
+    match = client.get(path).json()["items"][0]
+    targets = [dict(key=key, season=1, episode=i) for i, key in enumerate(match["keys"], 1)]
+    bound = lib.create(match["work"], "aired", targets, {}, link_source=3303)
+    with operations_db(lib.folder) as db:
+        ledger.record_installed_version(db, bound["id"], "S01E01", source="/dl/1.mkv", dest="/tv/1.mkv", tier="bdrip")
+    rejection = dict(provider="tmdb", kind="tv", source_id="900001", order="aired", keys=match["keys"], action="reject")
+    assert client.put(path, json=rejection).is_success
+    original = fixtures.fixture_map
+    expanded = [*original({"subject_id": 3303}), dict(type="tv", id=900001, season=1, episode=7, episodeEnd=12)]
+    monkeypatch.setattr(fixtures, "fixture_map", lambda c: expanded if c["subject_id"] == 3303 else original(c))
+    updated = _wall_card(client, 2023, 3303)["archive_badge"]
+    assert updated["collection_id"] == bound["id"]
+    assert (updated["published"], updated["total"], updated["source_tier"]) == (1, 6, "bd")
+
+
+@pytest.mark.integration
 def test_crosswalk_checksums_are_atomic(tmp_path):
+    # 直连不了 TMDB 的网络通常也直连不了 GitHub；对照表下不来，海报墙就对不上 TMDB 作品。
+    from urllib.parse import urlsplit
+
+    assert PROXY_HOSTS[urlsplit(matching._release).hostname] == "tmdb"
+
     documents = {
         "subjects.json": {
             "schemaVersion": 1,
@@ -321,6 +518,7 @@ def test_crosswalk_checksums_are_atomic(tmp_path):
         )
 
 
+@pytest.mark.integration
 def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkeypatch):
     from backend.catalog import fixtures
 
@@ -358,6 +556,7 @@ def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkey
     )
 
 
+@pytest.mark.integration
 def test_active_search_returns_usable_pagination(monkeypatch):
     def fake(config, path, **args):
         return {
@@ -446,3 +645,73 @@ def test_tvdb_search_uses_poster_thumbnail_and_translated_summary():
         )["poster"]
         is None
     )
+
+
+def test_catalog_safe_redirect_strips_cross_host_auth():
+    handler = common._SafeAuthRedirectHandler()
+    req = Request("https://api.themoviedb.org/3/tv/1", headers={"Authorization": "Bearer secret"})
+    cross = handler.redirect_request(req, None, 302, "Found", {}, "https://evil.invalid/x")
+    assert "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
+    same = handler.redirect_request(req, None, 302, "Found", {}, "https://api.themoviedb.org/3/tv/2")
+    assert same.get_header("Authorization") == "Bearer secret"
+
+
+def test_catalog_metadata_tvdb_nulls_movie_date_and_zero_query(monkeypatch):
+    row = metadata.metadata_row(
+        "tvdb",
+        "movie",
+        {
+            "id": "movie-77",
+            "name": "Movie",
+            "year": "2024",
+            "releaseDate": "2024-07-19",
+            "remoteIds": None,
+            "seasons": None,
+            "aliases": None,
+        },
+    )
+    assert row["date"] == "2024-07-19" and row["year"] == 2024
+
+    called = []
+    monkeypatch.setattr(
+        metadata,
+        "tmdb",
+        lambda cfg, path, **p: (called.append((path, p)), {"results": [], "total_pages": 0})[1],
+    )
+    res = metadata.search_page({"mode": "live"}, "tmdb", "00", kind="tv")
+    assert res["items"] == [] and called[0][0] == "/search/tv"
+
+    # TVDB empty episodes page must terminate cleanly even when links.next is truthy.
+    monkeypatch.setattr(
+        metadata,
+        "get_work",
+        lambda *a, **k: {"orders": ["aired"], "source_id": "10", "title": "X", "date": ""},
+    )
+    monkeypatch.setattr(
+        metadata,
+        "tvdb",
+        lambda *a, **k: {"data": {"episodes": []}, "links": {"next": "http://loop"}},
+    )
+    assert metadata.get_episodes({"mode": "live"}, "tvdb", "tv", "10", "aired") == []
+
+
+def test_subject_rejects_oversized_id():
+    with pytest.raises(common.CatalogError) as exc:
+        discovery.subject(".", {"mode": "demo"}, 10**25)
+    assert exc.value.status == 422
+
+
+@pytest.mark.integration
+def test_bangumi_wiki_fields_and_bundled_index_clean():
+    fields = build_bangumi_index._wiki_fields("|中文名=演示\n|别名={\n}\n|话数=12\n")
+    alias = next(f for f in fields if f["key"] == "别名")
+    assert alias["value"] == []
+
+    db_path = Path(__file__).resolve().parents[1] / "backend" / "catalog" / "data" / "bangumi.sqlite3"
+    con = sqlite3.connect(db_path)
+    try:
+        for (blob,) in con.execute("SELECT cards FROM years"):
+            for card in json.loads(gzip.decompress(blob).decode("utf-8")):
+                assert "{" not in (card.get("aliases") or [])
+    finally:
+        con.close()

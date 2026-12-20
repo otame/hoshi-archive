@@ -208,6 +208,7 @@ def server(monkeypatch):
     return state
 
 
+@pytest.mark.integration
 def test_metadata_reads_keep_their_connection_and_accept_gzip(server):
     server["replies"] = [
         FakeResponse(200, gzip.compress(b'{"n":1}'), {"Content-Encoding": "gzip"}),
@@ -223,6 +224,7 @@ def test_metadata_reads_keep_their_connection_and_accept_gzip(server):
     assert headers["Accept-Encoding"] == "gzip" and headers["Authorization"] == "Bearer t"
 
 
+@pytest.mark.integration
 def test_a_connection_closed_by_the_other_side_is_replaced_once(server):
     server["replies"] = [FakeResponse(200, b"{}"), FakeResponse(200, b'{"ok":true}')]
     config = {"proxy_mode": "off"}
@@ -232,6 +234,7 @@ def test_a_connection_closed_by_the_other_side_is_replaced_once(server):
     assert len(server["opened"]) == 2 and server["opened"][0].closed
 
 
+@pytest.mark.integration
 def test_a_fresh_connection_that_fails_reports_the_usual_error(server):
     server["fail"] = [ConnectionResetError("reset")]
     with pytest.raises(CatalogError) as err:
@@ -239,6 +242,7 @@ def test_a_fresh_connection_that_fails_reports_the_usual_error(server):
     assert err.value.status == 503 and len(server["opened"]) == 1
 
 
+@pytest.mark.integration
 def test_upstream_errors_and_size_limits_match_the_old_path(server):
     config = {"proxy_mode": "off"}
     server["replies"] = [FakeResponse(429, b"{}")]
@@ -255,6 +259,7 @@ def test_upstream_errors_and_size_limits_match_the_old_path(server):
     assert broken.value.status == 502
 
 
+@pytest.mark.integration
 def test_the_configured_proxy_carries_the_tunnel_and_its_password(server, monkeypatch):
     monkeypatch.delenv("ANIMEBD_BANGUMI_PROXY", raising=False)
     server["replies"] = [FakeResponse(200, b"{}")]
@@ -270,6 +275,7 @@ def test_the_configured_proxy_carries_the_tunnel_and_its_password(server, monkey
     assert proxy[2]["Proxy-Authorization"] == "Basic dXNlcjpwQHNz"
 
 
+@pytest.mark.integration
 def test_redirects_posts_and_other_hosts_stay_on_urllib(server, monkeypatch):
     sent = []
 

@@ -10,6 +10,8 @@ from backend.media.subtitles import database as operations_db
 from backend.transfers import controls, service
 from backend.transfers.torrents import TransferError
 
+pytestmark = pytest.mark.integration
+
 
 class DownloadClient:
     def __init__(self):

@@ -14,6 +14,8 @@ from test_plex_watch import plex_server, settled
 from backend import bangumi
 from backend.app import create_app
 
+pytestmark = pytest.mark.integration
+
 TOKEN = "bgm-test-token"
 
 
@@ -194,6 +196,38 @@ def test_episode_one_is_where_the_entry_begins_in_plex():
 def test_an_entry_over_several_plex_seasons_is_not_guessed():
     episodes = [ep(900 + n, n) for n in range(1, 13)]
     assert bangumi.plan_marks(card([(1, 1), (2, 1)], {1: 1, 2: 1}), episodes, set()) == ([], [])
+
+
+def test_excluded_first_range_does_not_renumber_watched_episodes(tmp_path, monkeypatch):
+    from backend import plex
+    from backend.catalog import fixtures, matching
+
+    targets = [dict(type="tv", id=900001, season=1, episode=1, episodeEnd=3)]
+    monkeypatch.setattr(fixtures, "fixture_map", lambda card: targets)
+    work = dict(kind="tv", year="2023", ids=["tmdb:900001"], titles=["Test Show"],
+                seasons={"1": list(range(1, 7))}, rating_key="77")
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [work]))
+    watch = {"77": {(1, 1): {"watched": True}, (1, 4): {"watched": True}}}
+    monkeypatch.setattr(plex, "watch_index", lambda *a: watch)
+    cfg = dict(mode="demo", bangumi_sync_watched=True, plex_url="https://plex.invalid", bangumi_token=TOKEN)
+    with bangumi_server() as (api, bgm):
+        monkeypatch.setattr(bangumi, "API", api)
+        bgm["collections"] = [{"subject_id": 3303, "type": 3, "subject": {"eps": 6}}]
+        bgm["episodes"][3303] = [ep(900 + n, n) for n in range(1, 7)]
+        bangumi.sync(tmp_path, cfg)
+        args = (tmp_path, cfg, 3303, "tmdb")
+        rejected = matching.choices(*args, "aired")["items"][0]["keys"]
+        matching.decide(*args, "tv", "900001", "aired", rejected, "reject")
+        # 原始范围不完整时不能推断起点，也不能把第 4 集登记为已处理。
+        targets.append(dict(type="tv", id=900001, season=1, episode=4, episodeEnd=5))
+        assert bangumi.push(tmp_path, cfg) == {"marked": 0}
+        # 社区补齐后半段。第 4 集仍是第 4 集，不能按剩余范围从 1 重新编号。
+        targets[-1]["episodeEnd"] = 6
+        assert bangumi.push(tmp_path, cfg) == {"marked": 1}
+        assert [body for method, _, body in bgm["calls"] if method == "PATCH"] == [
+            {"episode_id": [904], "type": 2}
+        ]
+        assert bangumi.push(tmp_path, cfg) == {"marked": 0}
 
 
 def test_specials_and_numbering_gaps_follow_bangumi_order():

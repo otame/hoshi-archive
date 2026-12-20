@@ -20,6 +20,8 @@ from backend.transfers import service as transfer_service
 from backend.transfers.torrents import TransferError
 from tests.test_plex import plex_server, settled
 
+pytestmark = pytest.mark.integration
+
 
 def _work(source_id="900001", kind="tv", title="星轨档案", year="2023"):
     return {

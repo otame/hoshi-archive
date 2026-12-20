@@ -155,6 +155,7 @@ def season_pack():
     return members
 
 
+@pytest.mark.integration
 def test_bundled_rar_set_is_paired_and_renamed_for_plex(library):
     data, config, collection, assets = library
     downloads = Path(config["download_root"])
@@ -180,6 +181,7 @@ def test_bundled_rar_set_is_paired_and_renamed_for_plex(library):
     assert sorted(p.name for p in downloads.iterdir()) == before
 
 
+@pytest.mark.integration
 def test_a_set_still_downloading_is_read_once_every_volume_is_complete(library):
     data, config, collection, assets = library
     downloads = Path(config["download_root"])
@@ -196,6 +198,7 @@ def test_a_set_still_downloading_is_read_once_every_volume_is_complete(library):
     assert all(row["subtitle_satisfied"] for row in plan["rows"]), plan["issues"]
 
 
+@pytest.mark.integration
 def test_an_encrypted_bundled_rar_is_refused(library):
     data, config, collection, assets = library
     downloads = Path(config["download_root"])
@@ -211,6 +214,7 @@ def test_an_encrypted_bundled_rar_is_refused(library):
     assert not plan["rows"][0]["subtitle_satisfied"]
 
 
+@pytest.mark.integration
 def test_rar_fonts_are_collected_from_the_first_volume(tmp_path):
     downloads = tmp_path / "downloads"
     downloads.mkdir()
@@ -264,6 +268,7 @@ PACK = {
 }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("writer", [rar5_set, rar4_set])
 def test_retirement_removes_every_volume_after_the_subtitles_are_published(
     setup,  # noqa: F811
@@ -289,6 +294,7 @@ def test_retirement_removes_every_volume_after_the_subtitles_are_published(
     assert not any(n.endswith((".rar", ".r00", ".txt", ".otf")) for n in published)
 
 
+@pytest.mark.integration
 def test_seeding_download_keeps_its_rar_volumes_untouched(setup):  # noqa: F811
     lib, root, qb, add, refresh = setup
     without_loose_subtitle(qb, root)
@@ -309,6 +315,7 @@ def test_seeding_download_keeps_its_rar_volumes_untouched(setup):  # noqa: F811
     assert not qb.commands
 
 
+@pytest.mark.integration
 def test_unreadable_rar_keeps_the_whole_download(setup):  # noqa: F811
     _lib, root, qb, add, refresh = setup
     name = "Show [BD]/TC/Show S01E01.srt"
@@ -320,6 +327,7 @@ def test_unreadable_rar_keeps_the_whole_download(setup):  # noqa: F811
     assert not qb.commands
 
 
+@pytest.mark.integration
 def test_a_missing_later_volume_keeps_the_download(setup):  # noqa: F811
     _lib, root, qb, add, refresh = setup
     volumes = add_rar(qb, root, rar5_set, PACK, volume_size=60)

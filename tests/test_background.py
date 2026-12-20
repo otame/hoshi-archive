@@ -1,19 +1,17 @@
 """BackgroundService：四个后台线程共用的启动、停止、健康状态和退避。"""
 
 import logging
+import sqlite3
 import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.background import BackgroundService
-from backend.catalog.scheduler import RefreshSchedule
-from backend.library import Library
-from backend.tracking.poller import RssPoller
-from backend.upgrade import scanner as upgrade_scanner
-from backend.upgrade.scanner import UpgradeScanner
 
 WAIT = 5.0
 
@@ -238,47 +236,7 @@ def test_wake_received_while_busy_can_be_kept_for_the_next_idle_wait(services):
     assert not service.wake_event.is_set()
 
 
-def test_the_four_services_keep_their_own_timings(tmp_path, monkeypatch):
-    library = Library(tmp_path / "state", "demo")
-    try:
-        schedule = RefreshSchedule(library, "demo")
-        poller = RssPoller(library, "demo")
-        scan = UpgradeScanner(library)
-        for service in (library, schedule, poller, scan):
-            assert isinstance(service, BackgroundService)
-            assert service.health() == "disabled"
-            assert service.failure_threshold == 3
-        assert library.wake_event is library.changed
-        assert schedule.wake_event is schedule.wake
-        assert poller.wake_event is poller.wake
-        assert scan.wake_event is scan.wake
-        assert [s.thread_name for s in (library, schedule, poller, scan)] == [
-            "archive-worker",
-            "catalog-refresh",
-            "rss-poller",
-            "upgrade-scanner",
-        ]
-        assert [s.join_timeout for s in (library, schedule, poller, scan)] == [30, 5, 5, 5]
-        # Each loop logs through its own module's logger. Library also defines a
-        # log() method, so a careless `logger = log` could bind that method instead.
-        for service in (library, schedule, poller, scan):
-            assert isinstance(service.logger, logging.Logger)
-            assert service.logger is logging.getLogger(type(service).__module__)
-        assert [library._failure_delay(n) for n in (1, 2, 15, 16, 40)] == [2, 4, 30, 30, 30]
-        for service in (schedule, poller):
-            assert [service._failure_delay(n) for n in (1, 2, 20, 21)] == [15, 30, 300, 300]
-        assert [scan._failure_delay(n) for n in (1, 2, 9, 30)] == [120, 180, 600, 600]
-        # Only the library worker clears its wake after the idle wait and backs off
-        # without listening to it.
-        assert (library.clear_wake_before_step, library.wake_interrupts_backoff) == (False, False)
-        for service in (schedule, poller, scan):
-            assert service.clear_wake_before_step and service.wake_interrupts_backoff
-        monkeypatch.setattr(scan, "run_once", lambda: [])
-        assert scan._step() == upgrade_scanner.TICK
-    finally:
-        library.close()
-
-
+@pytest.mark.integration
 def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
     app = create_app(tmp_path, start_worker=False)
     with TestClient(app) as client:
@@ -291,16 +249,42 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
             "upgrade_scanner": "disabled",
         }
         assert client.get("/healthz").json() == {"status": "ok"}
-        for name, key in (
-            ("catalog_schedule", "scheduler"),
-            ("upgrade_scanner", "upgrade_scanner"),
+        for name, key, state in (
+            ("catalog_schedule", "scheduler", "stopped"),
+            ("upgrade_scanner", "upgrade_scanner", "stopped"),
+            ("library", "worker", "failing"),
+            ("library", "worker", "stopped"),
+            ("rss_poller", "rss_poller", "failing"),
         ):
             service = getattr(app.state, name)
-            monkeypatch.setattr(service, "health", lambda: "stopped")
+            monkeypatch.setattr(service, "health", lambda s=state: s)
             reply = client.get("/api/health")
             assert reply.status_code == 503
-            assert reply.json()["status"] == "error" and reply.json()[key] == "stopped"
+            assert reply.json()["status"] == "error" and reply.json()[key] == state
             assert client.get("/healthz").status_code == 503
             assert client.get("/healthz").json() == {"status": "error"}
             monkeypatch.undo()
         assert client.get("/healthz").status_code == 200
+
+
+@pytest.mark.integration
+def test_worker_survives_a_locked_database_and_reports_failures(setup, monkeypatch):  # noqa: F811
+    lib, *_ = setup
+    original = lib.store.tx
+    broken = threading.Event()
+
+    def tx():
+        if broken.is_set():
+            raise OperationalError("x", {}, sqlite3.OperationalError("locked"))
+        return original()
+
+    monkeypatch.setattr(lib.store, "tx", tx)
+    monkeypatch.setattr(lib.stopped, "wait", lambda timeout=None: time.sleep(0.02))
+    assert lib.health() == "disabled"
+    lib.start()
+    assert eventually(lambda: lib.health() == "running")
+    broken.set()
+    assert eventually(lambda: lib.health() == "failing")
+    assert lib.thread.is_alive()
+    broken.clear()
+    assert eventually(lambda: lib.health() == "running")

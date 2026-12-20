@@ -1,6 +1,6 @@
 # 代码检查与修复 · 2026-11-30
 
-对全部后端、前端和部署文件做了一次检查，按影响排序修复。每项都有回归测试，见 [tests/test_review_fixes.py](../tests/test_review_fixes.py)。
+对全部后端、前端和部署文件做了一次检查，按影响排序修复。回归测试按业务归档，包含[下载清理](../tests/test_source_cleanup.py)、[片库保护](../tests/test_library_safety.py)、[媒体识别](../tests/test_media_recognition.py)和[服务安全](../tests/test_service_security.py)。
 
 | 编号 | 问题 | 现在的行为 |
 | --- | --- | --- |

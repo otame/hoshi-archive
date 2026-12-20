@@ -27,6 +27,10 @@ from ..release_titles import names_film, other_chapter
 from ..settings_ui import settings_metadata
 
 
+def issue(code, message, **context):
+    return {"code": code, "message": message, **context}
+
+
 class MediaError(ValueError):
     def __init__(self, code, message, *, field=None, target=None):
         super().__init__(message)

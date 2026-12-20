@@ -164,27 +164,31 @@ test("没选片源的片单在片库显示待选片源，详情页指出下一�
 });
 
 test("各页在手机和平板宽度下都没有横向滚动", async ({ page, request }) => {
+  // 固定在演示库有海报的季度，避免空列表掩盖溢出。
+  await page.clock.setFixedTime(new Date("2026-10-18T12:00:00+08:00"));
   const reply = await request.post("/api/collections", {
     data: { work_ref: work, keys, policy: { strict_simplified: true } },
   });
   const id = (await reply.json()).id;
   try {
+    // 分包下载时已有占位标题，等各页的实际内容出现再量宽度。
+    const routes = [
+      ["/wall", page.locator(".wall-posters .poster").first()],
+      ["/tracking", page.getByRole("button", { name: "打开片库" })],
+      ["/wall?q=" + encodeURIComponent("星轨档案") + "&provider=tmdb", page.locator(".work-result-card").first()],
+      ["/work/tmdb/tv/900001", page.getByLabel("下载季", { exact: true })],
+      ["/subjects/3101?review=1", page.getByRole("button", { name: "排除此候选" }).first()],
+      ["/collections", page.locator('a.lib-card[href="#/collections/' + id + '"]')],
+      ["/collections/" + id, page.getByRole("group", { name: "片单内容" })],
+      ["/activity", page.getByRole("list", { name: "最近活动" })],
+      ["/settings", page.getByRole("heading", { name: "TMDB", exact: true })],
+    ] as const;
     for (const width of [320, 390, 820]) {
       await page.setViewportSize({ width, height: 844 });
-      for (const path of [
-        "/wall",
-        "/tracking",
-        "/wall?q=" + encodeURIComponent("星轨档案") + "&provider=tmdb",
-        "/work/tmdb/tv/900001",
-        "/subjects/3101?review=1",
-        "/collections",
-        "/collections/" + id,
-        "/activity",
-        "/settings",
-      ]) {
+      for (const [path, content] of routes) {
         await page.goto("/#" + path);
+        await expect(content, path + " @ " + width).toBeVisible();
         await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-        await page.waitForTimeout(250);
         expect(
           await page.evaluate(
             () => document.documentElement.scrollWidth - window.innerWidth,

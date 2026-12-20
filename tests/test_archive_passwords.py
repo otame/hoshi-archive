@@ -51,26 +51,23 @@ def seven(header_encryption, files=FILES):
     return buffer.getvalue()
 
 
+# Plain AES ZIP and 7z with encrypted names go through the upload API below.
 @pytest.mark.parametrize(
     "ext, blob",
     [
         (".zip", zipcrypto(FILES, UTF8)),
         # Chinese Windows tools encode a ZipCrypto password in the system code page.
         (".zip", zipcrypto(FILES, GBK, BZIP2)),
-        (".zip", aes_zip(UTF8)),
         (".zip", aes_zip(UTF8, pyzipper.ZIP_LZMA)),
         (".zip", aes_zip(GBK, pyzipper.ZIP_BZIP2)),
         (".7z", seven(header_encryption=False)),
-        (".7z", seven(header_encryption=True)),
     ],
     ids=[
         "zipcrypto",
         "zipcrypto-gbk-bzip2",
-        "aes",
         "aes-lzma",
         "aes-gbk-bzip2",
         "7z",
-        "7z-names",
     ],
 )
 def test_encrypted_pack_opens_only_with_its_password(ext, blob):
@@ -135,6 +132,7 @@ def test_callers_without_a_password_prompt_still_refuse_encrypted_members():
     assert caught.value.code == "ARCHIVE_UNSAFE"
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "filename, blob",
     [

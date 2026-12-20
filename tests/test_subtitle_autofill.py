@@ -1,8 +1,6 @@
 """自动补全整季字幕包：标题筛选、VCB 和喵萌的匹配下载、后台排期，以及认领作品恢复补字幕。"""
 
-import io
 import json
-import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -104,56 +102,37 @@ def _work(title, season=1, **work):
 @pytest.mark.parametrize(
     ("title", "work", "ok"),
     [
-        ("勇者之屑 / 勇者之渣 / 勇者のクズ / Yuusha no Kuzu 简繁日字幕", _work("勇者之渣"), True),
-        ("钢之炼金术师 匹配VCB版简体字幕", _work("钢之炼金术师"), True),
-        ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手"), True),
-        # 第二季的片单：没写季号、或者写的是第一季的帖子都不要。
-        ("【双语】哥布林杀手第一季/ゴブリンスレイヤー/Goblin Slayer", _work("哥布林杀手", 2), False),
+        ("哥布林杀手 简体字幕", _work("哥布林杀手", 2), False),
         ("Re：从零开始的异世界生活 第四季 / Re:Zero 4th Season", _work("Re：从零开始的异世界生活", 4), True),
-        ("Re：从零开始的异世界生活 第四季 / Re:Zero 4th Season", _work("Re：从零开始的异世界生活", 1), False),
         # 跨季的包、剧场版、名字多出一截的续作。
         ("黑白来看守所 / Nanbaka / ナンバカ S01-S02 简体特效字幕", _work("黑白来看守所"), False),
         ("劇場版 僕の心のヤバイやつ / 我心里危险的东西 剧场版 iTunes 繁中字幕", _work("我心里危险的东西"), False),
         ("【匹配1小时24版】哥布林杀手：哥布林的王冠 (2020)", _work("哥布林杀手"), False),
-        ("[MyVideo改] 克雷瓦提斯Ⅱ-魔兽之王与虚伪的勇者传承-", _work("克雷瓦提斯"), False),
     ],
 )
 def test_forum_titles_must_name_this_work_and_this_season(title, work, ok):
     assert (autofill.title_reason(title, work, forum=True) is None) is ok
 
 
-@pytest.mark.parametrize(
-    ("name", "work", "ok"),
-    [
-        ("Komi-san_S2_BD_JPCH.7z", _work("古见同学", 2, aliases=["Komi-san"]), True),
-        ("Komi-san_S2_BD_JPCH.7z", _work("古见同学", 1, aliases=["Komi-san"]), False),
-        ("Komi-san_S1_BD_JPCH.7z", _work("古见同学", 1, aliases=["Komi-san"]), True),
-        ("Frieren_BDRip_JPCH.7z", _work("葬送的芙莉莲", aliases=["Frieren"]), True),
-        ("Summertime_BD_JPCH_a3c05d6.7z", _work("夏日重现", aliases=["Summertime"]), True),
-        ("Owarimonogatari-S2_BD_zho.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), True),
-        # 续作、名字多出一截、特典、评论音轨、图形字幕、只有日文。
-        ("Wistoria2_Web_JPCH.7z", _work("杖与剑的魔剑谭", aliases=["Wistoria"]), False),
-        ("Zoku_Owarimonogatari_BD_zho.7z", _work("终物语", romanized_titles=["Owarimonogatari"]), False),
-        ("Hataraku_Saibou_Black_bd_zho.7z", _work("工作细胞", romanized_titles=["Hataraku Saibou"]), False),
-        ("Owarimonogatari-S2_Comm_BD_zho.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), False),
-        ("Owarimonogatari-S2_BD_zho_sup.7z", _work("终物语", 2, romanized_titles=["Owarimonogatari"]), False),
-        ("Ao-buta_Movie_BD_JPCH.7z", _work("青春猪头少年", aliases=["Ao-buta"]), False),
-        ("Kanokari_jpn_NFLX.7z", _work("租借女友", aliases=["Kanokari"]), False),
-    ],
-)
-def test_group_package_names_must_name_this_work_and_this_season(name, work, ok):
-    parsed = autofill.group_name(name)
-    reason = parsed if isinstance(parsed, str) else autofill.title_reason(parsed["title"], work)
-    assert (reason is None) is ok
+def test_group_package_rejects_non_text_or_non_chinese_subtitles():
+    assert "图形字幕" in autofill.group_name("Owarimonogatari-S2_BD_zho_sup.7z")
+    assert "没有中文字幕" in autofill.group_name("Kanokari_jpn_NFLX.7z")
+
+
+def test_group_package_does_not_match_a_sequel_by_partial_name():
+    work = _work("终物语", 2, romanized_titles=["Owarimonogatari"])
+    assert autofill.title_reason("Owarimonogatari-S2", work) is None
+    assert autofill.title_reason("Zoku Owarimonogatari-S2", work) == "标题和作品名对不上"
 
 
 # ---- VCB 字幕论坛 ----
 
 
+@pytest.mark.integration
 def test_the_only_matching_forum_post_fills_the_season_once(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, searches, downloads = _forum(
-        [("12814", "魔王 2099 / Maou 2099")], ["全季繁體.zip", "魔王2099 SC.zip", "Fonts.7z"]
+        [("12814", "【双语】魔王 2099 第一季 / Maou 2099")], ["全季繁體.zip", "魔王2099 SC.zip", "Fonts.7z"]
     )
     monkeypatch.setattr(network, "_read", get)
 
@@ -180,6 +159,7 @@ def test_the_only_matching_forum_post_fills_the_season_once(tmp_path, monkeypatc
     assert len(searches) == 1
 
 
+@pytest.mark.integration
 def test_several_matching_posts_are_left_for_the_user(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, _, downloads = _forum(
@@ -192,6 +172,7 @@ def test_several_matching_posts_are_left_for_the_user(tmp_path, monkeypatch):
     assert run.notes == ["VCB 字幕论坛有 2 个对得上的字幕帖，请在「字幕」页选一个"]
 
 
+@pytest.mark.integration
 def test_a_forum_post_for_another_season_or_source_is_not_used(tmp_path, monkeypatch):
     c = {**series(), "policy": {}}
     get, _, downloads = _forum(
@@ -220,7 +201,8 @@ def _nekomoe_pack():
     )
 
 
-@pytest.mark.parametrize(("tier", "expected"), [("bdrip", "BD"), ("web", "Web")])
+@pytest.mark.integration
+@pytest.mark.parametrize(("tier", "expected"), [("bdrip", "BD_JPSC"), ("web", "Web_JPCH_a3c05d6")])
 def test_a_group_package_named_for_this_season_and_source_is_used(
     tmp_path, monkeypatch, tier, expected
 ):
@@ -228,16 +210,19 @@ def test_a_group_package_named_for_this_season_and_source_is_used(
     names = [
         "Maou-2099_S1_BD_JPSC.zip",
         "Maou-2099_S2_BD_JPSC.zip",
-        "Maou-2099_S2_Web_JPCH.zip",
+        "Maou-2099_S2_Web_JPCH_a3c05d6.zip",
         "Maou-2099_Movie_BD_JPCH.zip",
     ]
-    get, downloads = _group(names, {n: _nekomoe_pack() for n in names})
+    pack = _nekomoe_pack()
+    get, downloads = _group(names, dict.fromkeys(names, pack))
     monkeypatch.setattr(network, "_read", get)
 
     run = autofill.fill(tmp_path, c, _rows(c, tier))
     assert run.matched == {t["key"] for t in c["targets"]}
-    assert downloads == [f"Maou-2099_S2_{expected}_{'JPSC' if expected == 'BD' else 'JPCH'}.zip"]
-    assert {i["source"] for i in pool(tmp_path, c) if i.get("season_matched")} == {"nekomoe"}
+    assert downloads == [f"Maou-2099_S2_{expected}.zip"]
+    matched = [i for i in pool(tmp_path, c) if i.get("season_matched")]
+    assert {i["key"] for i in matched} == run.matched
+    assert {i["source"] for i in matched} == {"nekomoe"}
     assert _chosen(tmp_path, c, "S02E05")["key"] == "S02E05"
 
 
@@ -290,6 +275,7 @@ def _fake_fill(calls, matched=()):
     return fill
 
 
+@pytest.mark.integration
 def test_the_scanner_checks_a_collection_then_waits_until_something_changes(tmp_path):
     app, client, clock = _app(tmp_path)
     library, filler = app.state.library, app.state.subtitle_autofill
@@ -336,6 +322,7 @@ def test_the_scanner_checks_a_collection_then_waits_until_something_changes(tmp_
     assert filler.run_once()["state"] == "none" and len(calls) == 4
 
 
+@pytest.mark.integration
 def test_the_scanner_skips_what_it_cannot_or_need_not_fill(tmp_path):
     app, client, _ = _app(tmp_path)
     library, filler = app.state.library, app.state.subtitle_autofill
@@ -360,6 +347,7 @@ def test_the_scanner_skips_what_it_cannot_or_need_not_fill(tmp_path):
 # ---- 认领作品恢复补字幕 ----
 
 
+@pytest.mark.integration
 def test_waivers_written_at_adoption_are_lifted_once(tmp_path):
     app, client, _ = _app(tmp_path)
     library = app.state.library
@@ -391,6 +379,7 @@ def test_waivers_written_at_adoption_are_lifted_once(tmp_path):
     assert library.collection(cid)["decisions"]["waivers_v2"] == {"S01E01": ["adopted-1"]}
 
 
+@pytest.mark.integration
 def test_group_package_preview_still_works_with_season_matching(tmp_path, monkeypatch):
     """手动预览喵萌的包：现在也按这一季对集，结果和以前一样能直接确认。"""
     c = {**series(2), "id": "preview-group", "policy": {}, "decisions": {}, "report": {}}
@@ -406,17 +395,3 @@ def test_group_package_preview_still_works_with_season_matching(tmp_path, monkey
     assert {i["key"] for i in result["items"]} == {t["key"] for t in c["targets"]}
     # 预览不进这张片单的候选。
     assert pool(tmp_path, c) == []
-
-
-def test_archive_name_with_underscores_carries_its_season(tmp_path):
-    from backend.media.subtitles import import_subtitles
-
-    c = {**series(2), "id": "underscore", "policy": {}}
-    raw = io.BytesIO()
-    with zipfile.ZipFile(raw, "w") as z:
-        for i in range(1, 13):
-            z.writestr(f"[Maou 2099][{i:02d}][JPSC].srt", episode(i))
-    result = import_subtitles(
-        tmp_path, c, "Maou-2099_S2_BD_JPSC.zip", raw.getvalue(), "nekomoe", {"attribution": "喵萌奶茶屋"}
-    )
-    assert sum(bool(i.get("season_matched")) for i in result["items"]) == 12

@@ -12,6 +12,8 @@ from backend.media.publish import _write
 from backend.media.subtitles import database
 from backend.storage import dump
 
+pytestmark = pytest.mark.integration
+
 
 def old_episode(library, preview):
     order = seed_order(

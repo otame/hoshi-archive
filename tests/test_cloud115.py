@@ -20,6 +20,8 @@ from backend.transfers.cloud_worker import CloudWorker
 from backend.transfers.store import db
 from backend.transfers.torrents import TransferError
 
+pytestmark = pytest.mark.integration
+
 HASH = "ab" * 20
 MAGNET = "magnet:?xt=urn:btih:" + HASH
 BODY = {"magnet": MAGNET + "&dn=Show&tr=https://tracker.invalid/passkey", "public_confirmed": True}
@@ -682,6 +684,7 @@ def test_public_episode_boost_only(setup, source):
             cloud_jobs.check(*args, scope, hashes, "episode", True, kind="boost")
 
 
+@pytest.mark.slow
 def test_23_episode_boosts_share_save_path_and_keep_conflict_checks(tmp_path, monkeypatch):
     app = create_app(tmp_path, "live", start_worker=False)
     lib = app.state.library

@@ -13,6 +13,8 @@ from backend.media.core import MediaError
 from backend.transfers import service
 from tests.test_bd_cleanup import SAMPLE, clutter, setup  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def cleaning(setup, monkeypatch):  # noqa: F811

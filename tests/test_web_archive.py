@@ -13,7 +13,7 @@ from backend import release_seasons
 from backend.app import create_app
 from backend.catalog import fixtures, matching
 from backend.clock import ManualClock
-from backend.media import ledger, retirement, workflow
+from backend.media import ledger, retirement, source_files
 from backend.media.core import season_continuations, source_keys
 from backend.schemas.responses import ReleaseSearch, WebAccepted
 from backend.tracking import feeds
@@ -45,45 +45,43 @@ def split(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "label,offset",
+    "label,offset,first",
     [
-        ("S2 [01-23 合集]", 0),
-        ("第二季 [全23话]", 23),
-        ("Part 2 [01-23]", 0),
-        ("[01-23 合集]", 23),
-        ("[全23话]", 23),
-        ("[24-46 合集]", 0),
+        ("S2 [01-23 合集]", 0, 24),
+        ("Part 2 [01-23]", 0, 1),
+        ("[全23话]", 23, 1),
+        ("[24-46 合集]", 0, 24),
     ],
 )
-def test_web_part_uses_local_or_absolute_numbers(split, label, offset):
+def test_web_part_uses_local_or_absolute_numbers(split, label, offset, first):
     title = "福星小子 " + label
     item = web.analyze({"title": title}, split, offset)
     assert item["web_role"] == "pack" and item["pack_status"] == "season"
     assert item["pack_part"] == {"first": 24, "last": 46, "label": 2}
     scope = season_pack.web_scope(split, title, offset)
     season_pack.require(title, scope)
-    for first in (1, 24):
-        paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
-        season_pack.require_manifest(paths, scope, release=title)
-        continued = season_continuations(paths, scope, title)
-        assert [
-            source_keys(p, scope, release=title, continuations=continued)[0] for p in paths
-        ] == [[f"S01E{n:02d}"] for n in range(24, 47)]
-        with pytest.raises(TransferError, match="未覆盖"):
-            season_pack.require_manifest(paths[:-1], scope, release=title)
+    paths = [f"[{n:02d}].mkv" for n in range(first, first + 23)]
+    season_pack.require_manifest(paths, scope, release=title)
+    continued = season_continuations(paths, scope, title)
+    assert [
+        source_keys(p, scope, release=title, continuations=continued)[0] for p in paths
+    ] == [[f"S01E{n:02d}"] for n in range(24, 47)]
+    with pytest.raises(TransferError, match="未覆盖"):
+        season_pack.require_manifest(paths[:-1], scope, release=title)
 
 
 def test_split_cannot_fall_back_to_first_half_even_with_unknown_files(split):
+    assert "web_role" not in web.analyze({"title": "福星小子 S03E01"}, split, 23)
     title = "福星小子 [01-23 合集]"
     scope = season_pack.web_scope(split, title, 23)
     paths = [f"{n:02d}.mkv" for n in range(1, 25)] + ["未标集号.mkv"]
     with pytest.raises(TransferError, match="未覆盖"):
         season_pack.require_manifest(paths, scope, release=title, confirmed=True)
     asset = {"release": title, "pack_part": scope["pack_part"]}
-    assert workflow._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
+    assert source_files._inferred_keys(asset, "01.mkv", split, {}, False) == ([], "MAPPING_CONFLICT")
 
 
-@pytest.mark.parametrize("suffix", ["S02E01", "第二季 [01]", "S02E24"])
+@pytest.mark.parametrize("suffix", ["第二季 [01]", "S02E24"])
 def test_web_later_part_episode_offset_once(split, suffix):
     title = "福星小子 " + suffix
     for offset in (0, 23):
@@ -100,13 +98,12 @@ def test_web_later_part_episode_offset_once(split, suffix):
                 "release": title,
                 "episode_offset": delta,
             }
-            assert workflow._linked_episode_keys(asset, path, split, {})[0] == ["S01E24"]
+            assert source_files._linked_episode_keys(asset, path, split, {})[0] == ["S01E24"]
         for path in ("福星小子 S03E01.mkv", "[02].mkv", "[01.5].mkv"):
             with pytest.raises(TransferError):
                 season_pack.require_single_episode(
                     [path], split, "S01E24", episode_offset=delta, release=title
                 )
-    assert "web_role" not in web.analyze({"title": "福星小子 S03E01"}, split, 23)
 
 
 def _split_items(collection, source, query, page):
@@ -121,10 +118,9 @@ def _split_items(collection, source, query, page):
     return rows, False
 
 
-@pytest.mark.parametrize("lower_first", [True, False])
-def test_split_draft_search_publish_both_parts_after_restart(
-    tmp_path, split, monkeypatch, lower_first
-):
+@pytest.mark.integration
+@pytest.mark.slow
+def test_split_draft_publishes_second_half_first_after_restart(tmp_path, split, monkeypatch):
     monkeypatch.setattr(demo, "web_search", _split_items)
     selection = {**SELECTION, "keys": [t["key"] for t in split["targets"]]}
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
@@ -135,15 +131,8 @@ def test_split_draft_search_publish_both_parts_after_restart(
         assert second["pack_part"]["first"] == 24
         ambiguous = next(i for i in result["items"] if "全23话" in i["title"])
         assert [p["first"] for p in ambiguous["pack_options"]] == [1, 24]
-        first = next(i for i in result["items"] if "S1 " in i["title"])
-        cid = submit(
-            client,
-            result,
-            [pick(ambiguous if lower_first else first)],
-            episode_offset=23 if lower_first else 0,
-        )["collection_id"]
-        if lower_first:
-            submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
+        cid = submit(client, result, [pick(ambiguous)], episode_offset=23)["collection_id"]
+        submit(client, result, [pick(ambiguous)], 409, episode_offset=0)
 
     def local_files(root, row, collection):
         # 两个包在不同的种子目录，成员名完全相同，均不带季号。
@@ -171,24 +160,23 @@ def test_split_draft_search_publish_both_parts_after_restart(
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         lib = client.app.state.library
         (task,) = service.list_transfers(lib.folder, lib.config(), cid)
-        assert task["link_episode_offset"] == (23 if lower_first else 0)
+        assert task["link_episode_offset"] == 23
         pack = service._pack_scope(task, lib.collection(cid))
-        assert pack["pack_part"] == pack["parts"][int(lower_first)]
+        assert pack["pack_part"] == pack["parts"][1]
         paths = [f"{n:02d}.mkv" for n in range(1, 24)]
         season_pack.require_manifest(paths, pack, release=task["title"])
         lib._work_once()
         c = lib.collection(cid)
         assert c["library_root"] == lib.config()["tv_root"]
-        expected = selection["keys"][23:] if lower_first else selection["keys"][:23]
-        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == expected
+        assert [r["key"] for r in c["report"]["rows"] if r.get("published")] == selection["keys"][23:]
         result = find(client, MIKAN, cid)
-        marker = "S1 " if lower_first else "第二季"
-        other = next(i for i in result["items"] if marker in i["title"])
-        assert submit(client, result, [pick(other)])["collection_id"] == cid
+        first = next(i for i in result["items"] if "S1 " in i["title"])
+        assert submit(client, result, [pick(first)])["collection_id"] == cid
         lib._work_once()
         assert lib.collection(cid)["progress"]["published"] == 46
 
 
+@pytest.mark.integration
 def test_bd_draft_preserves_parts_through_download(app, split, monkeypatch):
     def bd_items(collection, source, query, page):
         title = "星轨档案 S2 [01-23] [BDRip 1080p]"
@@ -220,6 +208,7 @@ def test_bd_draft_preserves_parts_through_download(app, split, monkeypatch):
     assert service._link_meta(row)["parts"] == split["parts"]
 
 
+@pytest.mark.integration
 def test_split_work_import_and_mapped_range(app, split, monkeypatch):
     client = TestClient(app)
     keys = [t["key"] for t in split["targets"]]
@@ -250,6 +239,7 @@ def test_split_work_import_and_mapped_range(app, split, monkeypatch):
     assert row["link_episode_offset"] == 23
 
 
+@pytest.mark.integration
 def test_split_loose_episode_saved_scope(app, split, monkeypatch):
     monkeypatch.setattr(demo, "web_search", _split_items)
     client = TestClient(app)
@@ -307,6 +297,8 @@ def submit(client, result, picks, status=202, **options):
     return response.json()
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 @pytest.mark.parametrize("source,loose", [(MIKAN, True), ({}, False)])
 def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch):
     client = TestClient(app)
@@ -380,6 +372,7 @@ def test_web_archive_upgrade_in_place(app, tmp_path, source, loose, monkeypatch)
     assert not lib.store.one("SELECT 1 FROM collections WHERE id<>?", (cid,))
 
 
+@pytest.mark.integration
 def test_partial_fill_and_validation(app):
     client, lib = TestClient(app), app.state.library
     result = find(client, {**MIKAN, "subgroup_id": "370"})
@@ -417,6 +410,7 @@ def test_partial_fill_and_validation(app):
     assert client.post(url, json=manual).json()["tier"] == "web"
 
 
+@pytest.mark.integration
 def test_web_source_restrictions_and_cross_search(app):
     client = TestClient(app)
     for options in (

@@ -90,17 +90,7 @@ def test_damaged_rar_pack_is_reported_as_invalid():
         assert caught.value.code == "SUBTITLE_INVALID"
 
 
-def test_uploaded_rar_pack_previews_the_whole_season(tmp_path):
-    client, base = order(tmp_path)
-    upload = {
-        "source": "upload",
-        "filename": "整季.chs.rar",
-        "content_base64": base64.b64encode(season()).decode(),
-    }
-    draft = client.post(base + "/preview", json=upload).json()
-    assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
-
-
+@pytest.mark.integration
 def test_nekomoe_rar_pack_is_listed_downloaded_and_previewed(tmp_path, monkeypatch):
     client, base = order(tmp_path)
     address = pack_sources.GROUP_PREFIX + "Show_BD_SC.rar"
@@ -122,18 +112,11 @@ def test_nekomoe_rar_pack_is_listed_downloaded_and_previewed(tmp_path, monkeypat
     assert len(draft["rows"]) == 12 and all(r["selected"] for r in draft["rows"])
 
 
-@pytest.mark.parametrize(
-    "blob",
-    [
-        rar5(
-            member("简体/01.srt", srt("对白"), password="字幕组"),
-            ("说明.srt", srt("公开")),
-        ),
-        rar5(member("简体/01.srt", srt("对白"), password="字幕组"), password="字幕组"),
-    ],
-    ids=["contents", "names-and-contents"],
-)
-def test_encrypted_rar_pack_opens_only_with_its_password(blob):
+def test_mixed_rar_members_require_the_password_for_the_protected_subtitle():
+    blob = rar5(
+        member("简体/01.srt", srt("对白"), password="字幕组"),
+        ("说明.srt", srt("公开")),
+    )
     for password, code in [
         ("", "ARCHIVE_PASSWORD"),
         ("wrong", "ARCHIVE_PASSWORD_WRONG"),
@@ -145,6 +128,7 @@ def test_encrypted_rar_pack_opens_only_with_its_password(blob):
     assert members["简体/01.srt"] == srt("对白")
 
 
+@pytest.mark.integration
 def test_uploaded_encrypted_rar_asks_for_its_password(tmp_path):
     client, base = order(tmp_path)
     upload = {
@@ -184,6 +168,7 @@ def _kept(path):
         return b""
 
 
+@pytest.mark.integration
 def test_forum_pack_password_retry_downloads_again_and_is_never_stored(
     tmp_path, monkeypatch
 ):

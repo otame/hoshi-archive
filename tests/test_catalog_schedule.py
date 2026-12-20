@@ -3,12 +3,15 @@ import threading
 import time
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.catalog import discovery
 from backend.catalog.common import CatalogError, db_at
 from backend.catalog.scheduler import DAY
+
+pytestmark = pytest.mark.integration
 
 
 def test_manual_sync_writes_snapshots_and_joined_requests(tmp_path, monkeypatch):

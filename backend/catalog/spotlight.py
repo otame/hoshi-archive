@@ -6,60 +6,32 @@ ready in Plex (and, when Plex is connected, how far it has been watched). Everyt
 assembled from what the app already knows; artwork is added where a work is matched.
 """
 
-import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import listing, readiness
-from . import artwork, discovery, fixtures, metadata
+from . import artwork, discovery, metadata
 from .common import CatalogError, db_at, namespace
+from .scopes import subject_matches
 
 _HERO = 6
 _SHELF = 14
 _SCOUT = 12
 
 
-def _chunks(values, size=400):
-    for start in range(0, len(values), size):
-        yield values[start : start + size]
-
-
 def subject_works(root, config, cards):
     """Bangumi subject → the metadata work it belongs to, where that is known."""
-    ns = namespace(config)
     ids = [card["subject_id"] for card in cards]
-    found = {}
     with db_at(root) as con:
-        for chunk in _chunks(ids):
-            marks = ",".join("?" * len(chunk))
-            if ns != "demo":
-                for row in con.execute(
-                    f"SELECT subject, payload FROM community WHERE subject IN ({marks})",
-                    chunk,
-                ):
-                    try:
-                        targets = json.loads(row["payload"]).get("targets") or []
-                    except (ValueError, AttributeError):
-                        continue
-                    found[row["subject"]] = targets
-            # A match the user confirmed by hand outranks the shared mapping.
-            for row in con.execute(
-                f"""SELECT subject, provider, kind, work_id FROM decisions
-                    WHERE namespace=? AND action='confirm' AND subject IN ({marks})
-                    ORDER BY provider DESC""",
-                (ns, *chunk),
-            ):
-                found[row["subject"]] = (row["provider"], row["kind"], row["work_id"])
-    if ns == "demo":
-        for card in cards:
-            found.setdefault(card["subject_id"], fixtures.fixture_map(card))
+        matches = subject_matches(con, namespace(config), ids)
     works, seasons = {}, {}
-    for subject, value in found.items():
-        if isinstance(value, tuple):
-            works[subject] = value
+    for subject in ids:
+        if confirmed := matches.confirmed.get(subject):
+            row = min(confirmed, key=lambda r: r["provider"])
+            works[subject] = (row["provider"], row["kind"], row["work_id"])
             continue
-        for target in value if isinstance(value, list) else []:
+        for target in matches.targets.get(subject, ()):
             if (
                 isinstance(target, dict)
                 and target.get("type") in ("tv", "movie")

@@ -1,7 +1,10 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.app import FrontendFiles
+
+pytestmark = pytest.mark.integration
 
 
 def client(tmp_path):
@@ -14,12 +17,6 @@ def client(tmp_path):
     app = FastAPI()
     app.mount("/", FrontendFiles(directory=tmp_path, html=True), name="ui")
     return TestClient(app)
-
-
-def test_hashed_assets_are_cached_for_a_year(tmp_path):
-    response = client(tmp_path).get("/assets/index-abc123.js")
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
 
 
 def test_html_is_revalidated_on_every_load(tmp_path):
@@ -35,8 +32,11 @@ def test_html_is_revalidated_on_every_load(tmp_path):
     assert revalidated.headers["cache-control"] == "no-cache"
 
 
-def test_other_files_and_missing_files_keep_default_headers(tmp_path):
+def test_only_existing_hashed_assets_are_cached_for_a_year(tmp_path):
     http = client(tmp_path)
+    response = http.get("/assets/index-abc123.js")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert "cache-control" not in http.get("/art/poster.jpg").headers
     missing = http.get("/assets/missing.js")
     assert missing.status_code == 404

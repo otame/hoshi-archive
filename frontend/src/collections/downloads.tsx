@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Notice, Tone } from "../components/ui";
 import { api, Data } from "../api/client";
 import { forgetKept, useAction, useLoad } from "../api/load";
 import { bytes } from "../lib/format";
+import { pollTimeout } from "../lib/polling";
 import { Icon } from "../components/icons";
 import type {
   CloudBoostMany,
@@ -61,9 +62,23 @@ export function hasSources(c: CollectionBase): boolean {
   return (c.download_progress?.finished || 0) > 0 && c.state !== "deleting";
 }
 
-// qB 正在下载的公开整包和单集，连接 OpenList 后可加速。
-export function canBoost(c: CollectionBase): boolean {
-  return (c.download_progress?.accelerable || 0) > 0 && c.state !== "deleting";
+// 和后端的 runnable 条件一致，暂停、取消的片单即使 qB 仍在下载也不能加速。
+function canBoost(c: CollectionBase): boolean {
+  return c.state === "active" && !c.cancelled && (c.download_progress?.accelerable || 0) > 0;
+}
+
+// 页面上有可加速任务时共享连接状态。请求失败后延迟重试，明确未连接时不轮询。
+export function useBoostAvailability(items: CollectionBase[]) {
+  const path = items.some(canBoost) ? "/openlist" : "";
+  const [retry, setRetry] = useState(0);
+  const { data, error, loading } = useLoad(path, retry);
+  useEffect(() => {
+    if (!path || !error || loading) return;
+    return pollTimeout(() => setRetry((n) => n + 1), 5000);
+  }, [path, error, loading]);
+  const connected = !!data?.connected;
+  const boostable = useCallback((c: CollectionBase) => connected && canBoost(c), [connected]);
+  return { connected, boostable };
 }
 
 // 115 任务走到哪一步：海报角标用短的，进度区用长的。
@@ -270,11 +285,13 @@ export function CleanupConfirm({
 
 export function DownloadActions({
   collection: c,
+  boostable,
   changed,
   removed,
   notify,
 }: {
   collection: CollectionBase;
+  boostable: boolean;
   changed: () => void;
   removed: (message: string) => void;
   notify?: (text: string, tone: Tone) => void;
@@ -288,9 +305,6 @@ export function DownloadActions({
   const deleting = c.state === "deleting";
   const resume =
     c.cancelled || c.state === "paused" || c.state === "resuming";
-  // 有可加速的 qB 任务时才去问 OpenList 连没连上。
-  const boostable = canBoost(c) && c.state === "active" && !c.cancelled;
-  const connected = !!useLoad(boostable ? "/openlist" : "").data?.connected;
   async function control(name: string) {
     try {
       const result = await api(
@@ -317,7 +331,7 @@ export function DownloadActions({
     <div className="download-actions">
       {!confirmDelete && !confirmCleanup && (
         <div className="actions">
-          {boostable && connected && (
+          {boostable && (
             <button
               disabled={action.busy}
               onClick={() =>

@@ -42,17 +42,17 @@ def test_scope_uses_the_part_saved_with_each_download():
     assert [item["asset_id"] for item in found] == ["other:" + paths[0]]
 
 
-@pytest.mark.parametrize("directory", ["迷你动画", "小劇場", "小剧场", "ミニアニメ", "Short Anime", "SP"])
-def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers(directory):
+def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers():
     c = {**order(4, range(1, 20)), "decisions": {}}
     c["work"] = {"kind": "tv", "title": "Re：从零开始的异世界生活"}
     release = "[DBD-Raws][Re：从零开始的异世界生活 第四季][01-19TV全集+SP]"
-    root = f"{release}/{directory}"
-    paths = [
-        f"{root}/[DBD-Raws][Re Zero Kara Hajimeru Break Time {title}][01][1080P].mkv"
-        for title in ("Cheers for Me", "Golden Lion & The Sword Saint")
-    ]
-    files = [f"{release}/S04E01.mkv", *paths, f"{root}/NCOP.mkv", f"{root}/PV01.mkv"]
+    # 同一包中多个短篇目录都从 01 开始，不能合并，也不能按正片集号认领。
+    paths = sorted(
+        f"{release}/{directory}/[DBD-Raws][Re Zero Kara Hajimeru Break Time {title}][01][1080P].mkv"
+        for directory, title in (("SP", "Cheers for Me"), ("小劇場", "Golden Lion & The Sword Saint"),
+                                 ("ミニアニメ", "Special"), ("Short Anime", "Short"))
+    )
+    files = [f"{release}/S04E01.mkv", *paths, f"{release}/SP/NCOP.mkv", f"{release}/SP/PV01.mkv"]
     batch = {"pack_manifests": {("tid", release): files}}
     found = archive_scope.discover(c, batch)
     assert [(f["relative"], f["season"], f["keys"]) for f in found] == [
@@ -68,6 +68,8 @@ def test_shorts_do_not_inherit_the_tv_season_or_use_local_numbers(directory):
     assert archive_scope.discover(c, batch) == found[1:]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_partial_special_review_reuses_pack_and_keeps_sidecars(tmp_path, monkeypatch):
     from backend.transfers import demo
 
@@ -135,17 +137,21 @@ def test_partial_special_review_reuses_pack_and_keeps_sidecars(tmp_path, monkeyp
         assert not any("Gamma" in x["relative"] for x in report["extras"])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_old_unassigned_conflict_can_be_reviewed_without_scope_hint(tmp_path, monkeypatch):
     from backend.transfers import demo
 
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         library = api.app.state.library
-        cid = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()["id"]
+        keys = ["S02E01", "S02E02"]
+        cid = api.post("/api/collections", json={"work_ref": REF, "keys": keys}).json()["id"]
         url = f"/api/collections/{cid}"
         api.post(url + "/transfers", json={
             "magnet": "magnet:?xt=urn:btih:" + "f" * 40 + "&dn=Show+Complete",
-            "demo_recipe": "full:1",
+            "demo_recipe": "full:2",
         }).raise_for_status()
+        monkeypatch.setattr(demo, "_numbers", lambda *_: ([1, 2], []))
         original = demo.materialize
 
         def conflict(root, row, col):
@@ -167,7 +173,7 @@ def test_old_unassigned_conflict_can_be_reviewed_without_scope_hint(tmp_path, mo
         }).raise_for_status()
         assert library._work_once()
         c = library.collection(cid)
-        assert c["progress"]["total"] == 13
+        assert c["progress"]["total"] == len(keys) + 1
         assert c["report"]["rows"][0]["key"] == "S00E01"
         assert c["report"]["rows"][0]["downloaded"]
 
@@ -200,6 +206,7 @@ def test_regular_and_named_special_use_independent_evidence():
     assert [f["relative"] for f in found] == [paths[25]]
 
 
+@pytest.mark.integration
 def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, monkeypatch):
     config = {"mode": "live", "qb_url": "http://127.0.0.1:19876"}
     collection = {**yabai_order(), "id": "test", "decisions": {}}
@@ -235,6 +242,8 @@ def test_magnet_suggests_only_selected_files_when_metadata_arrives(tmp_path, mon
     )
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras(tmp_path):
     c = yabai_order(specials=(1,))
     c["id"] = "yabai"
@@ -275,6 +284,7 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     assert not list((tmp_path / "TV").rglob("Subtitles/*.srt"))
 
 
+@pytest.mark.integration
 def test_specials_named_s00_in_a_season_pack_are_not_held_for_review(tmp_path):
     # As in [7³ACG] Sousou no Frieren S01 | 29-38+SPx11: the specials sit beside the
     # episodes in the season's folder, named S00E15 and so on.
@@ -321,6 +331,7 @@ def test_specials_named_s00_in_a_season_pack_are_not_held_for_review(tmp_path):
     assert [(f["season"], f["keys"]) for f in found] == [(0, ["S00E15"]), (0, ["S00E16"])]
 
 
+@pytest.mark.integration
 def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         c = api.post(
@@ -336,6 +347,8 @@ def test_subtitle_preview_distinguishes_identical_episode_numbers(tmp_path):
         assert len(set(selected.values())) == 3
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_mixed_search_creation_and_same_number_across_seasons(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         body = {
@@ -373,6 +386,8 @@ def test_mixed_search_creation_and_same_number_across_seasons(tmp_path):
         assert all(r["key"] in r["destination"] for r in report["rows"])
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
     from backend.transfers import demo
 
@@ -449,6 +464,7 @@ def test_discover_expand_and_reprocess_existing_download(tmp_path, monkeypatch):
         assert api.get(url).status_code == 409
 
 
+@pytest.mark.integration
 def test_raw_manifest_review_and_dismissal(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         library = api.app.state.library

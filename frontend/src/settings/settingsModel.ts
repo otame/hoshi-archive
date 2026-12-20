@@ -195,7 +195,8 @@ export function fieldLabel(key: string) {
 }
 
 export const PROXY_KEYS = ["proxy_mode", "proxy_url", "proxy_services"];
-const PLEX_PATH_KEYS = [
+// 连接或目录变更要重读 Plex 媒体库。单独修改分库片源规则只刷新展示。
+export const PLEX_RESYNC_KEYS = [
   "plex_url",
   "plex_token",
   "plex_tracking_root",
@@ -207,9 +208,9 @@ const PLEX_PATH_KEYS = [
 
 /** 执行类按钮依赖的字段：只有这些字段有未保存的改动时才先要求保存。 */
 export const ACTION_DEPENDS = {
-  plexSync: [...PLEX_PATH_KEYS, "plex_section_tiers"],
+  plexSync: [...PLEX_RESYNC_KEYS, "plex_section_tiers"],
   plexImport: [
-    ...PLEX_PATH_KEYS,
+    ...PLEX_RESYNC_KEYS,
     "plex_section_tiers",
     "upgrade_web",
     "upgrade_bd",

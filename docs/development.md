@@ -30,14 +30,21 @@ python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8787 
 
 ## 测试与 CI
 
+开发时先跑改动附近的用例，快速检查规则和边界时可排除集成与耗时场景。省略 `-m` 会运行全套，CI 保持全量回归。
+
 ```sh
-python -m pytest -q
+python -m pytest -q -m "not slow and not integration"  # 快速检查
+python -m pytest -q -m integration                    # 跨模块集成
+python -m pytest -q -m slow                           # 耗时专项
+python -m pytest -q                                   # 全部用例
 ruff check                           # 后端 lint，规则见 ruff.toml，只检查不格式化
 npm --prefix frontend run lint       # 前端 ESLint，警告不算失败
 npm --prefix frontend run check:api  # 检查前端类型是否与 OpenAPI 文档一致
 npm --prefix frontend run build
 npm --prefix frontend run test:e2e   # 未装 Playwright 浏览器时用 CHROME_PATH 指定本机 Chrome
 ```
+
+测试联动数据库、媒体发布或服务时用 `@pytest.mark.integration`，实测耗时较长的场景可同时标 `@pytest.mark.slow`。两组有交集，可用 `-m "integration or slow"` 一次补跑快速检查以外的用例。模块内全部适用时用 `pytestmark`，混合模块按用例标记。
 
 - CI（[`.github/workflows/checks.yml`](../.github/workflows/checks.yml)）并行执行 lint、后端、前端、分片 E2E 和演示镜像健康检查。`ruff` 版本钉在 `constraints.txt`，升级时同步调整 `requirements-dev.txt` 范围。
 - E2E 为每个用例文件独立拉起临时演示后端（默认虚构库，主视觉和标题 Logo 用例使用 TRIGGER 演示库），每个 worker 从 `ANIMEBD_E2E_PORT`（默认 `18879`）起占两个端口，撞端口时可调整该变量。
@@ -48,6 +55,16 @@ python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second
 ```
 
 产品需求、模块分工与历次验收记录见 [产品需求](01-product.md)、[开发任务书](02-agent-handoff.md) 及 [docs/](.) 目录。
+
+### pytest 增长预算
+
+本地在项目根目录执行 `python scripts/pytest_budget.py origin/main`，可将最后的参数换成目标提交。脚本比较两份代码各自的 pytest 收集数、`tests/` 下 Python 源码行数和收集耗时。完整回归耗时见 backend 作业摘要。
+
+PR 检查按事件的目标分支提交与合并候选比较，计入参数展开。精简合并后，下一份 PR 自动跟随更低的实际基线。总数超过初始预算 1,200 条时另行警告，是否通过仍按本次净增量判断。
+
+- 净增不超过 0 条直接通过，净增 1–3 条提示。
+- 净增 4 条起，在 PR 正文单独写一行，例如「pytest 新增理由：不同崩溃阶段需要分别验证恢复结果」。
+- 净增超过 10 条还需维护者审核并添加 `pytest-budget-approved` 标签。首次使用时由维护者创建标签。修改正文、增删标签或推送提交会重新检查预算。
 
 ## 更新内置数据
 

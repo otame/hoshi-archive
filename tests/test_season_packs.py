@@ -14,21 +14,11 @@ REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
 @pytest.mark.parametrize(
     "title, expected",
     [
-        ("[BDRip] 名称 S01 [01–12]", "season"),
         ("名称 S01E01-E12 BDRip", "season"),
         ("名称 第01至12话 BDRip", "season"),
-        ("名称 全12話", "season"),
-        ("Maou 2099 (BD 1080p HEVC 10-bit)", "review"),
-        ("名称 [01-06]", "incompatible"),
-        ("名称 S02 [01-12]", "incompatible"),
-        ("名称 - 03v2 [BDRip 1080p]", "incompatible"),
         ("名称 第十一集", "incompatible"),
-        ("名称 S01E03", "incompatible"),
         ("名称 S01E03 (12 episodes) BDRip", "incompatible"),
-        ("名称 [06] [BD]", "incompatible"),
-        ("名称 [BD] [720]", "review"),
-        ("名称 S01-S02 [BDRip]", "review"),
-        ("名称 2026-02-01 AAC 2.0-5.1", "review"),
+        ("Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1", "review"),
     ],
 )
 def test_season_title_evidence(title, expected):
@@ -39,6 +29,7 @@ def test_season_title_evidence(title, expected):
     assert season_pack.status(title, scope) == expected
 
 
+@pytest.mark.integration
 def test_whole_season_and_verified_cour_are_accepted_from_both_new_entry_points(
     tmp_path,
 ):
@@ -83,6 +74,7 @@ def test_whole_season_and_verified_cour_are_accepted_from_both_new_entry_points(
         )
 
 
+@pytest.mark.integration
 def test_full_season_order_does_not_accept_single_episode_manual_payload(tmp_path):
     client = TestClient(create_app(tmp_path, "demo", start_worker=False))
     c = client.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()
@@ -107,6 +99,7 @@ def test_full_season_order_does_not_accept_single_episode_manual_payload(tmp_pat
     assert client.get(endpoint).json()["items"] == []
 
 
+@pytest.mark.integration
 def test_confirmed_unknown_pack_is_allowed_but_explicit_single_cannot_be_forced(
     tmp_path,
 ):

@@ -81,29 +81,22 @@ def _decide(items, **kwargs):
     return rules.evaluate_batch(items, SUB, COLLECTION, **kwargs)
 
 
-def test_backup_release_is_taken_while_the_primary_has_none():
-    [d] = _decide([_item("喵萌奶茶屋", 1, backup=True)])
-    assert d["verdict"] == "submit"
-    assert d["parsed"]["backup"] is True
-    assert d["parsed"]["target_key"] == "S01E01"
-
-
 def test_primary_wins_over_a_backup_released_in_the_same_round():
-    # 备用字幕组的源排在前面也一样：同一集只下主字幕组的。
-    backup, primary = _decide(
-        [_item("喵萌奶茶屋", 1, backup=True), _item("LoliHouse", 1)]
+    # 备用源先报了自己的发布和同一条合作发布，主源的那份仍有优先权。
+    joint = _item("LoliHouse", 1)
+    kept = rules.without_backup_copies(
+        [(BACKUP, _item("喵萌奶茶屋", 1, backup=True)), (BACKUP, {**joint, "backup": True}), (PRIMARY, joint)]
     )
+    assert [feed for feed, _ in kept] == [BACKUP, PRIMARY]
+    backup, primary = _decide([item for _, item in kept])
     assert primary["verdict"] == "submit"
     assert "backup" not in primary["parsed"]
     assert backup["verdict"] == "skipped_backup"
     assert "主字幕组也发布了 S01E01" in backup["reason"]
 
 
-def test_primary_release_replaces_an_installed_backup_episode():
+def test_primary_release_replaces_an_installed_backup_episode_only_once():
     installed = {"S01E01": _web("喵萌奶茶屋", backup=True)}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)
-    assert d["verdict"] == "submit_primary"
-    assert "替换已入库的其他字幕组版本" in d["reason"]
     # 备用字幕组的下载还在做种（在途）时照样换。
     [d] = _decide(
         [_item("LoliHouse", 1)],
@@ -111,37 +104,20 @@ def test_primary_release_replaces_an_installed_backup_episode():
         in_flight={"S01E01": {**_web("喵萌奶茶屋", backup=True), "status": "seeding"}},
     )
     assert d["verdict"] == "submit_primary"
-
-
-def test_primary_replacement_is_not_submitted_twice():
-    installed = {"S01E01": _web("喵萌奶茶屋", backup=True)}
+    # 主字幕组的版本在途后，下一轮不能重复提交。
     flight = {"S01E01": {**_web("LoliHouse", backup=False, tid="T2"), "status": "downloading"}}
     [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed, in_flight=flight)
     assert d["verdict"] == "skipped_in_flight"
 
 
-def test_primary_waits_while_the_backup_download_is_still_running():
-    flight = {"S01E01": {**_web("喵萌奶茶屋", backup=True), "status": "downloading"}}
-    [d] = _decide([_item("LoliHouse", 1)], in_flight=flight)
-    assert d["verdict"] == "deferred_primary"
-    assert "入库后再换成主字幕组的版本" in d["reason"]
-
-
-def test_primary_is_downloaded_at_once_when_the_backup_download_is_stuck():
-    flight = {
-        "S01E01": {**_web("喵萌奶茶屋", backup=True), "status": "downloading", "stuck": True}
-    }
-    [d] = _decide([_item("LoliHouse", 1)], in_flight=flight)
-    assert d["verdict"] == "submit"
-    assert "超过 1 小时没下完" in d["reason"]
-
-
-@pytest.mark.parametrize("installed_group", ["喵萌奶茶屋&LoliHouse", ""])
-def test_a_release_of_the_installed_group_is_no_replacement(installed_group):
+def test_primary_skips_joint_and_unknown_groups_in_the_existing_season():
     # 合作发布里有同一个组，或读不出组名：都不算换组，按修订版的规则走。
-    installed = {"S01E01": _web(installed_group, backup=True)}
-    [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)
-    assert d["verdict"] == "skipped_lower_rev"
+    installed = {
+        "S01E01": _web("喵萌奶茶屋&LoliHouse", backup=True),
+        "S01E02": _web("", backup=True),
+    }
+    joint, unknown = _decide([_item("LoliHouse", 1), _item("LoliHouse", 2)], installed_versions=installed)
+    assert joint["verdict"] == unknown["verdict"] == "skipped_lower_rev"
 
 
 def test_a_release_of_the_running_group_waits_for_that_download():
@@ -179,17 +155,11 @@ def test_which_downloads_the_current_primary_subgroup_replaces():
     assert not limited.replaceable({"feed_key": "anibt:旧关键词", "group": "LoliHouse"})
 
 
-@pytest.mark.parametrize(
-    "installed",
-    [
-        _web("LoliHouse", backup=False),  # 主字幕组的已经在了
-        _web("ANi", backup=True),  # 另一个备用字幕组的已经在了
-        {**_web("Plex", backup=False), "transfer_id": ""},  # 不是追番下的
-    ],
-)
-def test_backup_release_never_replaces_an_installed_episode(installed):
+def test_backup_release_never_replaces_an_installed_episode():
+    # 即使已入库的是另一个备用组，也不应发起替换。
     [d] = _decide(
-        [_item("喵萌奶茶屋", 1, backup=True)], installed_versions={"S01E01": installed}
+        [_item("喵萌奶茶屋", 1, backup=True)],
+        installed_versions={"S01E01": _web("ANi", backup=True)},
     )
     assert d["verdict"] == "skipped_backup"
 
@@ -212,12 +182,6 @@ def test_release_group_filter_applies_to_the_primary_feed_only():
     assert other["verdict"] == "skipped_regex"
 
 
-def test_a_joint_release_in_both_feeds_counts_as_the_primary_one():
-    same = _item("LoliHouse", 3)
-    kept = rules.without_backup_copies([({}, {**same, "backup": True}), ({}, same)])
-    assert [item["backup"] for _, item in kept] == [False]
-
-
 # ---------------------------------------------------------------------------
 # 保存订阅
 # ---------------------------------------------------------------------------
@@ -238,6 +202,7 @@ def _subscribe(client, feeds, **extra):
     )
 
 
+@pytest.mark.integration
 def test_subscription_keeps_backup_groups_and_needs_a_primary(env):
     app, client, library = env
     res = _subscribe(client, [BACKUP])
@@ -271,13 +236,15 @@ def test_subscription_keeps_backup_groups_and_needs_a_primary(env):
     assert listed["subscription"]["subgroup"] == "LoliHouse"
 
 
-def test_preview_reads_the_primary_and_backup_feeds_together(env, monkeypatch):
-    app, client, library = env
-    script = _FeedScript({"370": [(3, "")], "382": [(3, ""), (4, "")]})
+@pytest.mark.integration
+def test_poll_downloads_only_the_winners_of_the_feed_preview(env, monkeypatch):
+    _, client, _ = env
+    feeds = [PRIMARY, BACKUP, BACKUP_2]
+    script = _FeedScript({"370": [(3, "")], "382": [(3, ""), (4, "")], "583": [(3, "")]})
     monkeypatch.setattr(feed_mod, "fetch_feed", script)
     res = client.post(
         "/api/subscriptions/preview",
-        json={"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": [PRIMARY, BACKUP]},
+        json={"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": feeds},
     )
     assert res.status_code == 200, res.text
     out = res.json()
@@ -286,9 +253,18 @@ def test_preview_reads_the_primary_and_backup_feeds_together(env, monkeypatch):
         ("LoliHouse", False, "S01E03", "submit"),
         ("喵萌奶茶屋", True, "S01E03", "skipped_backup"),
         ("喵萌奶茶屋", True, "S01E04", "submit"),
+        ("ANi", True, "S01E03", "skipped_backup"),
     ]
     assert out["summary"]["would_submit"] == 2
     assert out["feed_errors"] == []
+    cid = _subscribe(client, feeds).json()["collection"]["id"]
+    polled = _poll(client, cid)
+    assert polled["submitted"] == out["summary"]["would_submit"]
+    assert polled["submitted_primary"] == 0
+    items = _items(client, cid)
+    assert {key: item["verdict"] for key, item in items.items()} == {
+        (group, key): verdict for group, _, key, verdict in got
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +325,7 @@ def _row(client, cid, key):
     return next(r for r in rows if r["key"] == key)
 
 
+@pytest.mark.integration
 def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatch):
     app, client, library = env
     library: Library
@@ -371,7 +348,9 @@ def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatc
     out = _poll(client, cid)
     assert (out["submitted"], out["submitted_primary"]) == (0, 1)
     items = _items(client, cid)
-    assert items[("LoliHouse", "S01E01")]["verdict"] == "submit_primary"
+    primary = items[("LoliHouse", "S01E01")]
+    assert primary["verdict"] == "submit_primary"
+    assert "替换已入库的其他字幕组版本" in primary["reason"]
     activity = [a["label"] for a in client.get("/api/activity").json()["items"]]
     assert "主字幕组洗版" in activity
 
@@ -401,6 +380,7 @@ def test_backup_episode_is_replaced_once_the_primary_releases_it(env, monkeypatc
     assert len(_versions(library.folder, cid, "S01E01")) == 2
 
 
+@pytest.mark.integration
 def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY, BACKUP]).json()["collection"]["id"]
@@ -411,7 +391,9 @@ def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monke
     script.entries["370"] = [(2, "")]
     out = _poll(client, cid)
     assert (out["submitted"], out["submitted_primary"]) == (0, 0)
-    assert _items(client, cid)[("LoliHouse", "S01E02")]["verdict"] == "deferred_primary"
+    deferred = _items(client, cid)[("LoliHouse", "S01E02")]
+    assert deferred["verdict"] == "deferred_primary"
+    assert "入库后再换成主字幕组的版本" in deferred["reason"]
     # 主订阅源的缓存标记清掉了，下一轮完整重读，不会因为 304 拖到下周。
     feeds = json.loads(
         library.store.one("SELECT feeds FROM subscriptions WHERE collection_id=?", (cid,))["feeds"]
@@ -434,20 +416,6 @@ def test_primary_waits_for_a_running_backup_download_then_replaces_it(env, monke
     ]
 
 
-def test_both_released_in_one_round_only_the_primary_is_downloaded(env, monkeypatch):
-    app, client, library = env
-    cid = _subscribe(client, [PRIMARY, BACKUP, BACKUP_2]).json()["collection"]["id"]
-    monkeypatch.setattr(
-        feed_mod, "fetch_feed", _FeedScript({"370": [(3, "")], "382": [(3, "")], "583": [(3, "")]})
-    )
-    out = _poll(client, cid)
-    assert (out["submitted"], out["submitted_primary"]) == (1, 0)
-    items = _items(client, cid)
-    assert items[("LoliHouse", "S01E03")]["verdict"] == "submit"
-    assert items[("喵萌奶茶屋", "S01E03")]["verdict"] == "skipped_backup"
-    assert items[("ANi", "S01E03")]["verdict"] == "skipped_backup"
-
-
 def _set_transfer(library, tid, **fields):
     cols = ", ".join(f"{k}=?" for k in fields)
     with transfer_db(library.folder, "demo") as conn:
@@ -458,6 +426,7 @@ def _transfer_ids(library, cid):
     return [t["id"] for t in transfer_service.list_transfers(library.folder, library.config(), cid)]
 
 
+@pytest.mark.integration
 def test_switching_the_primary_replaces_what_the_old_primary_downloaded(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY]).json()["collection"]["id"]
@@ -491,6 +460,7 @@ def test_switching_the_primary_replaces_what_the_old_primary_downloaded(env, mon
     assert _row(client, cid, "S01E01")["release_group"] == "喵萌奶茶屋"
 
 
+@pytest.mark.integration
 def test_stuck_backup_download_is_dropped_for_the_primary_release(env, monkeypatch):
     app, client, library = env
     cid = _subscribe(client, [PRIMARY, BACKUP]).json()["collection"]["id"]
@@ -594,6 +564,7 @@ def _targets(*keys):
     return [{"key": k, "season": 1, "episode": int(k[-2:]), "title": k} for k in keys]
 
 
+@pytest.mark.integration
 def test_unpublished_primary_download_wins_over_the_backup_one(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False}, kind="tracking")
     backup = _file(lib, "[B] Hoshi Archive - 01.mkv", b"backup", "tr_b", "B")
@@ -606,6 +577,7 @@ def test_unpublished_primary_download_wins_over_the_backup_one(lib):
     assert Path(plan["rows"][0]["destination"]).read_bytes() == b"primary"
 
 
+@pytest.mark.integration
 def test_backup_file_changed_by_hand_is_kept(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False}, kind="tracking")
     roles = {"tr_b": True, "tr_a": False}

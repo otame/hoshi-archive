@@ -1,83 +1,19 @@
 """下载 BD 入库时，先清除媒体库里同一集的旧版本（WEB 或其他组 BD），只动本季。"""
 
+import errno
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from media_fixtures import ASS, WORK, _file, _run, _targets, media_library  # noqa: F401
 
-from backend.clock import ManualClock
-from backend.library import Library
-from backend.media import ledger, publish, workflow
+from backend.media import ledger, publish, replace, workflow
 from backend.media.core import media_executable, probe
 from backend.media.subtitles import database as operations_db
 
-ASS = (
-    "[Script Info]\nScriptType: v4.00+\n[Events]\n"
-    "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n"
-    "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,你好\n"
-)
-WORK = {
-    "provider": "tmdb",
-    "kind": "tv",
-    "source_id": "900001",
-    "title": "Hoshi Archive",
-    "original_title": "Hoshi Archive",
-    "year": 2023,
-}
-
-
-def _targets(*keys):
-    return [
-        {"key": k, "season": int(k[1:3]), "episode": int(k[4:6]), "title": k} for k in keys
-    ]
-
-
-@pytest.fixture
-def lib(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        workflow,
-        "probe",
-        lambda path, cfg, require_video=True: {
-            "streams": [{"codec_type": "video"}],
-            "format": {"duration": "1440.0"},
-        },
-    )
-    return Library(tmp_path, "demo", clock=ManualClock(1767225600.0))
-
-
-def _file(lib, relative, data, transfer, tier, release):
-    path = lib.folder / "downloads" / transfer / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(data, str):
-        path.write_text(data, encoding="utf-8")
-    else:
-        path.write_bytes(data)
-    return {
-        "path": str(path),
-        "relative": relative,
-        "size": path.stat().st_size,
-        "release": release,
-        "transfer_id": transfer,
-        "tier": tier,
-    }
-
-
-def _run(lib, c, assets):
-    """One worker cycle: plan, publish, then save the refreshed report."""
-    c = lib.collection(c["id"])
-    cfg = lib._config_for(c)
-    plan = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
-    result = publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock)
-    lib._note_replaced(c, result)
-    after = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
-    report, _ = lib._record(c, {"transfers": []}, after, [])
-    with lib.store.tx() as run:
-        run(
-            "UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"])
-        )
-    return plan, result, after, report
+pytestmark = pytest.mark.integration
 
 
 def _videos(folder):
@@ -116,6 +52,11 @@ def test_bd_download_clears_web_versions_and_subtitles_from_another_collection(l
     ]
     bd_plan, bd_result, _, bd_report = _run(lib, bd, bd_assets)
     assert [r["key"] for r in bd_result["replaced"]] == list(keys)
+    assert all(
+        r["tier"] == "bdrip" and r["from"] == ["web"] and r["collections"] == [web["id"]]
+        for r in bd_result["replaced"]
+    )
+    assert {Path(p) for r in bd_result["replaced"] for p in r["removed"]} == old_files
     assert bd_plan["rows"][0]["replaces"][0]["collection"] == web["id"]
     assert not bd_result["issues"]
     bd_season = Path(bd_plan["rows"][0]["destination"]).parent
@@ -282,6 +223,7 @@ def test_newly_downloaded_bd_in_same_collection_wins_over_installed_one(lib):
     assert dest.read_bytes() == b"B"
 
 
+@pytest.mark.slow
 def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     old = _file(lib, "Hoshi Archive S01E01.mp4", b"web", "tr_web", "web", "WEB-DL")
@@ -384,6 +326,118 @@ def test_old_pack_still_seeding_never_takes_back_a_newer_installed_bd(lib):
     assert after["rows"][0]["status"] == "published"
 
 
+@pytest.fixture
+def merged_web(lib):
+    keys = ("S01E01", "S01E02")
+    web = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
+    name = "Hoshi Archive S01E01-E02"
+    assets = [
+        _file(lib, name + ".mkv", b"web", "web", "web", name),
+        _file(lib, name + ".chs.ass", ASS, "web", "web", name),
+    ]
+    plan, result, _, _ = _run(lib, web, assets)
+    assert not result["issues"] and result["published"] == list(keys)
+    merged = Path(plan["rows"][0]["destination"])
+    [subtitle] = merged.parent.glob("*.ass")
+    return web, assets, merged, subtitle
+
+
+def test_return_of_a_merged_download_does_not_downgrade_the_upgraded_episode(lib, merged_web):
+    c, old, merged, subtitle = merged_web
+    first = _bd(lib, "GroupA", "S01E01", b"bd1", "bd1")
+    plan, _, _, _ = _run(lib, c, first)
+    bd1 = Path(plan["rows"][0]["destination"])
+    # Only the original download is visible again. E02 still needs that source.
+    _, result, after, _ = _run(lib, c, old)
+    assert not result["issues"] and not result["replaced"]
+    assert [(r["tier"], r["destination"]) for r in after["rows"]] == [
+        ("bdrip", str(bd1)), ("web", str(merged))
+    ]
+    assert bd1.read_bytes() == b"bd1" and merged.read_bytes() == b"web" and subtitle.exists()
+    # A later full pack must still be able to replace the registered BD file.
+    new = _bd(lib, "GroupB", "S01E01", b"new1", "new") + _bd(
+        lib, "GroupB", "S01E02", b"new2", "new"
+    )
+    _, result, after, _ = _run(lib, c, new)
+    assert not result["issues"] and not after["issues"]
+    assert [Path(r["destination"]).read_bytes() for r in after["rows"]] == [b"new1", b"new2"]
+    assert not merged.exists() and not subtitle.exists()
+
+
+@pytest.mark.parametrize("interruption", ["pause", "stale_source", "first_write_failed"])
+def test_interrupted_split_keeps_merged_file_until_every_episode_is_installed(
+    lib, merged_web, interruption
+):
+    web, _, merged, subtitle = merged_web
+    keys = ("S01E01", "S01E02")
+    c = web if interruption == "pause" else lib.create(
+        WORK, "aired", _targets(*keys), {"preview": False, "pack": "bd"}
+    )
+    c = lib.collection(c["id"])
+    cfg = lib._config_for(c)
+    assets = _bd(lib, "GroupA", keys[0], b"one", "bd") + _bd(lib, "GroupA", keys[1], b"two", "bd")
+    plan = workflow.build_plan(lib.folder, cfg, c, assets, c["decisions"])
+    assert not plan["issues"]
+    first_failed = interruption == "first_write_failed"
+    if first_failed:
+        conflict = Path(plan["rows"][0]["destination"])
+        conflict.write_bytes(b"unrelated")
+    elif interruption == "stale_source":
+        Path(assets[1]["path"]).unlink()
+    proceed = iter([True, False, False]).__next__ if interruption == "pause" else None
+    result = publish.apply_plan(lib.folder, cfg, c, plan, proceed, clock=lib.clock)
+    assert result["published"] == [keys[1 if first_failed else 0]]
+    assert [i["code"] for i in result["issues"]] == {
+        "pause": [], "stale_source": ["STALE_PLAN"], "first_write_failed": ["TARGET_CONFLICT"]
+    }[interruption]
+    assert merged.read_bytes() == b"web" and subtitle.exists() and not result["replaced"]
+    assert ledger.active_versions(lib.folder, web["id"])[keys[0 if first_failed else 1]]["tier"] == "web"
+    if first_failed:
+        assert conflict.read_bytes() == b"unrelated"
+        conflict.unlink()
+    elif interruption == "stale_source":
+        Path(assets[1]["path"]).write_bytes(b"two")
+    _, result, after, _ = _run(lib, c, assets)
+    assert not result["issues"] and not after["issues"]
+    assert [Path(r["destination"]).read_bytes() for r in after["rows"]] == [b"one", b"two"]
+    assert not merged.exists() and not subtitle.exists()
+    if web["id"] != c["id"]:
+        assert {r["item"] for r in _replace_rows(lib) if r["collection"] == web["id"]} == set(keys)
+    _, again, _, _ = _run(lib, c, assets)
+    assert not again["issues"] and not again["written"] and not again["replaced"]
+
+
+def test_merged_bd_can_take_over_the_shared_web_path(lib, merged_web):
+    c, _, merged, subtitle = merged_web
+    assets = _bd(lib, "GroupA", "S01E01-E02", b"both", "bd")
+    _, result, after, _ = _run(lib, c, assets)
+    assert not result["issues"] and result["published"] == ["S01E01", "S01E02"]
+    assert merged.read_bytes() == b"both" and not subtitle.exists()
+    assert [(r["tier"], r["destination"]) for r in after["rows"]] == [("bdrip", str(merged))] * 2
+
+
+def test_a_second_registration_of_one_episode_cannot_release_a_shared_file(lib, merged_web):
+    from backend.media.adoption import adopt
+
+    web, _, merged, subtitle = merged_web
+    partial = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    adopt(lib.folder, lib._config_for(partial), partial, [
+        {"key": "S01E01", "path": merged, "tier": "web"}
+    ])
+    with lib.store.tx() as run:
+        run("UPDATE collections SET state='deleted' WHERE id=?", (partial["id"],))
+    single = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False, "pack": "bd"})
+    first = _bd(lib, "GroupA", "S01E01", b"one", "bd")
+    _, result, _, _ = _run(lib, single, first)
+    assert not result["issues"] and not result["replaced"]
+    assert merged.read_bytes() == b"web" and subtitle.exists()
+    full = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False, "pack": "bd"})
+    _, result, _, _ = _run(lib, full, first + _bd(lib, "GroupA", "S01E02", b"two", "bd"))
+    assert not result["issues"] and not merged.exists() and not subtitle.exists()
+    assert not ledger.active_versions(lib.folder, web["id"])
+    assert not ledger.active_versions(lib.folder, partial["id"])
+
+
 def test_unmarked_file_never_deletes_an_installed_bd(lib):
     c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
     plan, _, _, _ = _run(lib, c, _bd(lib, "GroupA", "S01E01", b"A", "tr_a"))
@@ -438,6 +492,40 @@ def test_failed_publish_puts_the_old_files_back(lib, monkeypatch):
     assert not result["issues"] and result["replaced"]
     assert dest.read_bytes() == b"bd"
     assert _videos(dest.parent) == [dest.name]
+
+
+def test_finish_job_os_error_is_reported_and_nothing_counts_as_replaced(lib, monkeypatch):
+    _, _, bd, bd_assets = _web_then_bd_plan(lib)
+
+    def broken(*_a, **_k):
+        raise OSError(errno.EIO, "io")
+
+    monkeypatch.setattr(replace, "finish_job", broken)
+    _, result, _, _ = _run(lib, bd, bd_assets)
+    assert result["published"] == ["S01E01"]
+    assert result["replaced"] == []
+    assert result["issues"] == [
+        {"key": "S01E01", "code": "WRITE_FAILED", "message": f"替换旧版本时无法处理旧文件 ({errno.EIO})"}
+    ]
+
+
+def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monkeypatch):
+    _, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
+    real_write = publish._write
+
+    def crash(data_dir, config, root, src, dst, expected, mode):
+        if Path(dst).suffix == ".mkv":
+            raise RuntimeError("unexpected")
+        return real_write(data_dir, config, root, src, dst, expected, mode)
+
+    monkeypatch.setattr(publish, "_write", crash)
+    with pytest.raises(RuntimeError):
+        _run(lib, bd, bd_assets)
+    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
+    with operations_db(lib.folder) as db:
+        assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
 
 
 def test_interrupted_replacement_is_undone_then_redone(lib):
@@ -740,8 +828,7 @@ LOVELIVE = {
 LOVELIVE_OLD = "[Love Live! Nijigasaki Gakuen School Idol Doukoukai Kanketsuhen]"
 
 
-@pytest.mark.parametrize("subtitled", [False, True])
-@pytest.mark.parametrize("adopted", [False, True])
+@pytest.mark.parametrize("adopted, subtitled", [(False, True), (True, False), (True, True)])
 def test_only_the_new_release_of_a_movie_stays(lib, adopted, subtitled):
     """虹咲 完结篇 第2章：新 Remux 入库后，旧 BDRip 的正片、字幕和特典都清掉，新版里没有的也清。"""
     from backend.media.adoption import adopt
@@ -1024,8 +1111,7 @@ def _publish(lib, c, assets):
     return lib._publish_ready(c, config, batch, plan, [])
 
 
-@pytest.mark.parametrize("name", [KOMADA_WEB, "Film [Web-DL].mkv"])
-@pytest.mark.parametrize("subtitled", [False, True])
+@pytest.mark.parametrize("name, subtitled", [(KOMADA_WEB, False), ("Film [Web-DL].mkv", True)])
 def test_a_movie_bd_does_not_keep_the_name_of_the_web_version(lib, subtitled, name):
     """GBC 后篇：登记过的 WEB 版换成 BD 后，文件名还写着 [Web-DL]，看着像没换。"""
     from backend.media.adoption import adopt

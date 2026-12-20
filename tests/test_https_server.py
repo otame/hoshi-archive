@@ -14,6 +14,8 @@ import pytest
 
 from backend.lan_certificate import provision
 
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
 
 @pytest.mark.skipif(
     not shutil.which("openssl"), reason="Local certificate issuance needs OpenSSL"

@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import plex
@@ -160,6 +161,7 @@ def test_known_media_roots_uses_tracking_root():
     assert roots == ["/dl", "/tv", "/movies", "/bangumi"]
 
 
+@pytest.mark.integration
 def test_plex_stream_inspection_tracking_root_and_section_tiers(tmp_path):
     tracking_dir = (tmp_path / "Bangumi").resolve()
     tracking_dir.mkdir(parents=True, exist_ok=True)
@@ -492,6 +494,7 @@ def test_plex_stream_inspection_tracking_root_and_section_tiers(tmp_path):
         assert changed.json()["plex_section_tiers"] == {}
 
 
+@pytest.mark.integration
 def test_plex_metadata_error_graceful_fallback_and_legacy_v1_cache_upgrade(tmp_path):
     with (
         rich_plex_server() as (base, state),
@@ -561,6 +564,7 @@ def test_plex_metadata_error_graceful_fallback_and_legacy_v1_cache_upgrade(tmp_p
         assert len(upgraded["sections"]) == 2
 
 
+@pytest.mark.integration
 def test_catalog_v2_to_v3_migration_and_unowned_override_does_not_fabricate_library(tmp_path):
     # Pre-seed a v2 catalog.sqlite3 without source_overrides
     state_dir = tmp_path / "demo"
@@ -604,6 +608,7 @@ def test_catalog_v2_to_v3_migration_and_unowned_override_does_not_fabricate_libr
         assert res2.json()["library_source_override"] is None
 
 
+@pytest.mark.integration
 def test_multi_season_isolation_no_cross_season_bd_web_bleed(tmp_path):
     """Season 1 BD and Season 2 WEB under the same Plex show folder stay strictly isolated
     per season; BD/WEB (mixed) only appears when the SAME season contains both."""
@@ -753,6 +758,7 @@ def test_multi_season_isolation_no_cross_season_bd_web_bleed(tmp_path):
         assert cards_2026_after[3101]["library_source"] == "mixed"
 
 
+@pytest.mark.integration
 def test_p1_1_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_path):
     """Replaced local WEB files and Hoshi-archived BD AAC files must never create false BD/WEB."""
     from backend.media import ledger as ledger_mod
@@ -867,6 +873,26 @@ def test_p1_1_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_pat
         assert cards[3303]["library_source_count"] == 3
 
 
+@pytest.mark.integration
+def test_whole_season_does_not_rebind_a_rejected_or_reassigned_subject(tmp_path):
+    from backend import selection
+    from backend.catalog import matching
+
+    lib = create_app(tmp_path, "demo", start_worker=False).state.library
+    args = (lib.folder, lib.config(), 3303, "tmdb", "tv")
+    keys = [f"S01E{i:02d}" for i in range(1, 13)]
+    request = dict(work_ref=dict(provider="tmdb", kind="tv", source_id="900001"),
+                   order="aired", keys=keys, subject_id=3303)
+    matching.decide(*args, "900003", "aired", keys[:6], "confirm")
+    assert selection.resolve(lib, request)["link_source"] is None
+    matching.decide(*args, "900003", "aired", keys[:6], "reject")
+    matching.decide(*args, "900001", "aired", keys[:6], "reject")
+    assert selection.resolve(lib, request)["link_source"] is None
+    matching.decide(*args, "900001", "aired", keys, "confirm")
+    assert selection.resolve(lib, request)["link_source"] == 3303
+
+
+@pytest.mark.integration
 def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_path):
     """Whole-season collection created from Cour 1 detaches link_source; legacy bound full-S01 trims to Cour 1."""
     from backend import selection
@@ -936,6 +962,7 @@ def test_p1_2_direct_bound_whole_season_detaches_and_trims_to_cour_scope(tmp_pat
     assert cards[3303]["library_source_count"] == 1
 
 
+@pytest.mark.integration
 def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, monkeypatch):
     """Live whole-season community mappings and title fallback do not merge two cours into BD/WEB."""
     from backend.catalog import matching as matching_mod
@@ -1037,6 +1064,7 @@ def test_p1_3_live_split_cour_community_and_title_fallback_isolation(tmp_path, m
     assert marked3[0]["plex_count"] == 12
 
 
+@pytest.mark.integration
 def test_p1_4_and_p1_5_overlapping_libraries_dvd_order_and_partial_guid(tmp_path, monkeypatch):
     """Overlapping libraries on one physical file never produce mixed; DVD ordering blocks TMDB aired numbers;
     partial episode GUIDs do not suppress number fallback for siblings lacking GUIDs."""
@@ -1139,6 +1167,7 @@ def test_p1_4_and_p1_5_overlapping_libraries_dvd_order_and_partial_guid(tmp_path
     assert marked_partial[0]["plex_source_tier"] == "mixed"
 
 
+@pytest.mark.integration
 def test_p1_6_flat_shared_show_folder_and_p1_7_explicit_priority_rss_isolation(tmp_path):
     """Flat shared show folders never bleed across seasons; explicit markers beat weak tags;
     weak heuristics (FLAC/group) never alter RSS BD-blocking or has_bd_or_disc_source."""
@@ -1230,6 +1259,7 @@ def test_p1_6_flat_shared_show_folder_and_p1_7_explicit_priority_rss_isolation(t
         assert cards_2026[3101]["library_source_reason"] == "mp4_hardsub"
 
 
+@pytest.mark.integration
 def test_p1_8_remote_plex_tracking_root_and_p2_media_codecs_v1_migration_and_idempotency(tmp_path):
     """End-to-end plex_tracking_root via PUT /api/settings, accurate codec/part reasons,
     true 6-column legacy v1 plex.sqlite3 migration, stream_cache failure resilience, and idempotent overrides."""

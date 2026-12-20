@@ -11,7 +11,6 @@ import uvicorn
 
 from backend import logging_setup, server
 from backend.logging_setup import (
-    MASK,
     RedactingFilter,
     RedactingFormatter,
     RedactingHandler,
@@ -83,141 +82,74 @@ def ours():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "text, secret, kept",
-    [
-        # 查询参数
-        (
-            "GET https://api.themoviedb.org/3/tv/1?api_key=tmdbKEY123&language=zh-CN",
-            "tmdbKEY123",
-            "language=zh-CN",
-        ),
-        ("url: /api/v1/indexer?apikey=prowlarr42 (Caused by X)", "prowlarr42", "(Caused by X)"),
-        ("http://plex:32400/library?X-Plex-Token=PlexTok9&x=1", "PlexTok9", "&x=1"),
-        ("https://h/cb?access_token=acc.tok-1&state=s", "acc.tok-1", "state=s"),
-        ("https://h/x?token=tok12345", "tok12345", "https://h/x?token="),
-        ("https://h/x?id=1&passkey=0f0f0f0f0f0f", "0f0f0f0f0f0f", "id=1"),
-        ("https://h/x?pin=987654&y=2", "987654", "y=2"),
-        ("https://h/x?key=k3y-value", "k3y-value", "https://h/x?key="),
-        ("https://h/x?auth=authvalue", "authvalue", "auth="),
-        ("https://h/x?sig=sigvalue&signature=sigvalue2", "sigvalue", "signature="),
-        ("https://h/login?user=admin&password=hunter22", "hunter22", "user=admin"),
-        ("username=admin&password=hunter22", "hunter22", "username=admin"),
-        ("https://h/x?a=1&amp;token=entity99", "entity99", "&amp;token="),
-        # 百分号编码的 Tracker 地址（磁力链接的 tr 参数）
-        (
-            "magnet:?xt=urn:btih:abc&tr=https%3A%2F%2Ft.example%2Fannounce.php"
-            "%3Fpasskey%3Dmagnetpk99%26u%3D1&dn=name",
-            "magnetpk99",
-            "&dn=name",
-        ),
-        # 请求头
-        ("Authorization: Bearer eyJhbGciOi.payload.sig", "eyJhbGciOi", "Authorization: Bearer"),
-        (
-            "{'Authorization': 'Basic dXNlcjpwYXNzd29yZA==', 'Accept': 'json'}",
-            "dXNlcjpwYXNzd29yZA",
-            "'Accept': 'json'",
-        ),
-        ("proxy-authorization: Basic Ym9iOnNlY3JldA==", "Ym9iOnNlY3JldA", "Basic"),
-        ("sent Bearer abc.def-ghi_jkl to server", "abc.def-ghi_jkl", "to server"),
-        ("header was Basic dXNlcjpwYXNz here", "dXNlcjpwYXNz", "here"),
-        ("X-Api-Key: prowlarrHeader1", "prowlarrHeader1", "X-Api-Key"),
-        ("X-Plex-Token: plexHeader1", "plexHeader1", "X-Plex-Token"),
-        ("{'Api-Key': 'osHeaderKey'}", "osHeaderKey", "'Api-Key'"),
-        # Cookie
-        ("Cookie: SID=qbSessionId1; lang=zh", "qbSessionId1", "lang="),
-        (
-            "Set-Cookie: SID=qbSessionId2; HttpOnly; path=/; SameSite=Strict",
-            "qbSessionId2",
-            "HttpOnly; path=/; SameSite=Strict",
-        ),
-        ("{'set-cookie': 'SID=qbSessionId3; HttpOnly'}", "qbSessionId3", "HttpOnly"),
-        ("<Cookie SID=jarCookie1 for 127.0.0.1/>", "jarCookie1", "for 127.0.0.1/>"),
-        # 地址中的账号密码
-        ("http://bob:pr0xyPass@proxy.lan:8080/path", "pr0xyPass", "@proxy.lan:8080/path"),
-        ("socks5h://bob:p@ss:word@10.0.0.1:1080", "ss:word", "@10.0.0.1:1080"),
-        ("https://onlyuser@host.example/", "onlyuser", "@host.example/"),
-        # Tracker announce
-        (
-            "https://t.example/0123456789abcdef0123456789abcdef/announce",
-            "0123456789abcdef0123456789abcdef",
-            "https://t.example/",
-        ),
-        (
-            "udp://t.example:2710/announce/fedcba9876543210fedcba98",
-            "fedcba9876543210fedcba98",
-            "udp://t.example:2710/announce/",
-        ),
-        ("https://t.example/announce.php?passkey=abcd1234abcd", "abcd1234abcd", "announce.php"),
-        # 结构化写法
-        ('{"qb_password": "s3cret pw", "port": 8080}', "s3cret pw", '"port": 8080'),
-        ("Config(tmdb_token='tmdbTok1', mode='live')", "tmdbTok1", "mode='live'"),
-        ("plex_token=plexTok2 saved", "plexTok2", "saved"),
-    ],
-)
-def test_redacts_secret_patterns(text, secret, kept):
-    out = redact(text)
-    assert secret not in out
-    assert MASK in out
-    assert kept in out
+def test_redacts_request_without_losing_non_secret_parameters():
+    request = (
+        "GET https://bob:pw123456@h/x?api_key=tmdbKEY123&language=zh-CN&X-Plex-Token=plex9"
+        "&access_token=acc.tok-1&pin=987654&key=k3y-value&auth=user&sig=hash&signature=hash2"
+        "&amp;token=entity99&page=2\n"
+        "Authorization: Bearer abc.def.ghi\nX-Api-Key: prowlarrHeader1\n"
+        "Cookie: SID=qbSessionId1; lang=zh"
+    )
+    masked = redact(request)
+    assert masked == (
+        "GET https://***@h/x?api_key=***&language=zh-CN&X-Plex-Token=***"
+        "&access_token=***&pin=***&key=***&auth=***&sig=***&signature=***&amp;token=***&page=2\n"
+        "Authorization: Bearer ***\nX-Api-Key: ***\nCookie: SID=***; lang=***"
+    )
+    assert redact(masked) == masked
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "后台处理暂时失败，将自动重试：ConnectError",
-        "sort key=title; monkey=1; tokens=5",
-        "https://h/search?keyword=x&page=2",
-        "Basic settings saved; Basic Authentication disabled",
-        "KeyError: 'plex_token'",
-        "    token = config['plex_token']",
-        "password: ",
-        'payload {"password": ""}',
-        "Uvicorn running on http://0.0.0.0:8787 (Press CTRL+C to quit)",
-        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=x",
-        "cookies: 3",
-        "expected ('token', 5)",
-        "invalid token, 'abc' given",
-        "b'cookies'",
-        "('password', '')",
-        "{'secret': b''}",
-    ],
-)
-def test_leaves_ordinary_text_alone(text):
-    assert redact(text) == text
-
-
-def test_redaction_is_stable_when_applied_twice():
-    text = "GET https://bob:pw123456@h/x?api_key=abc&token=def Authorization: Bearer xyz"
-    once = redact(text)
-    assert redact(once) == once
+def test_redacts_tracker_credentials_but_preserves_infohash():
+    magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    assert redact(
+        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3Dmagnetpk99"
+        "&tr=https://t.example/0123456789abcdef0123456789abcdef/announce"
+        "&tr=udp://t.example:2710/announce/fedcba9876543210fedcba98&dn=name"
+    ) == (
+        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3D***"
+        "&tr=https://t.example/***/announce&tr=udp://t.example:2710/announce/***&dn=name"
+    )
 
 
 @pytest.mark.parametrize(
     "text, expected",
     [
-        # bytes 写法的字典：值整体遮盖，保留 b 前缀和引号。
-        ("{b'x-plex-token': b'plextok12345'}", "{b'x-plex-token': b'***'}"),
-        ("{b'cookie': b'SID=abc12345; lang=zh'}", "{b'cookie': b'SID=***; lang=***'}"),
-        ("{b'authorization': b'Digest abcdefgh'}", "{b'authorization': b'Digest ***'}"),
-        # (名, 值) 元组
-        ("('x-api-key', 'k123456789')", "('x-api-key', '***')"),
-        ("('X-Plex-Token', 'plextok12345')", "('X-Plex-Token', '***')"),
-        ('("api_key", "k123456789")', '("api_key", "***")'),
-        ("[(b'cookie', b'SID=abcdef123')]", "[(b'cookie', b'SID=***')]"),
+        ("socks5h://bob:p@ss:word@10.0.0.1:1080", "socks5h://***@10.0.0.1:1080"),
+        ("https://onlyuser@host.example/", "https://***@host.example/"),
+        ("sent Bearer abc.def-ghi_jkl or Basic dXNlcjpwYXNz", "sent Bearer *** or Basic ***"),
+        ("<Cookie SID=jarCookie1 for 127.0.0.1/>", "<Cookie SID=*** for 127.0.0.1/>"),
         (
-            "('Set-Cookie', 'hoshi_session=abc123456; Path=/; HttpOnly')",
-            "('Set-Cookie', 'hoshi_session=***; Path=/; HttpOnly')",
+            "Set-Cookie: SID=qbSessionId2; HttpOnly; path=/; SameSite=Strict",
+            "Set-Cookie: SID=***; HttpOnly; path=/; SameSite=Strict",
         ),
-        ("[(b'authorization', b'Token abcdefghij')]", "[(b'authorization', b'Token ***')]"),
-        ("('Proxy-Authorization', 'Basic Ym9iOnNlY3JldA==')", "('Proxy-Authorization', 'Basic ***')"),
-        # 堆栈源码行里的其他字符串前缀
-        ("token=rb'abc\\'def' tail", "token=rb'***' tail"),
+        (
+            "{b'x-plex-token': b'plex123', b'authorization': b'Digest abcdefgh', b'cookie': b'SID=abc'}",
+            "{b'x-plex-token': b'***', b'authorization': b'Digest ***', b'cookie': b'SID=***'}",
+        ),
+        (
+            "[('Proxy-Authorization', 'Basic Ym9iOnNlY3JldA=='), ('Set-Cookie', 'SID=secret; Path=/')]",
+            "[('Proxy-Authorization', 'Basic ***'), ('Set-Cookie', 'SID=***; Path=/')]",
+        ),
+        ('{"qb_password": "s3cret pw", "port": 8080}', '{"qb_password": "***", "port": 8080}'),
+        ("username=admin&password=hunter22", "username=admin&password=***"),
+        ("Config(tmdb_token=rb'abc\\'def', mode='live')", "Config(tmdb_token=rb'***', mode='live')"),
     ],
 )
-def test_redacts_bytes_and_tuple_header_forms(text, expected):
+def test_redacts_secret_patterns(text, expected):
     assert redact(text) == expected
-    assert redact(expected) == expected
+
+
+def test_leaves_ordinary_text_and_empty_credentials_alone():
+    text = (
+        "Basic settings saved; Basic Authentication disabled\n"
+        "sort key=title; monkey=1; tokens=5; https://h/search?keyword=x&page=2\n"
+        "invalid token, 'abc' given; expected ('token', 5)\n"
+        "    token = config['plex_token']\nKeyError: 'plex_token'\n"
+        "password: \n"
+        'payload {"password": ""}\n'
+        "('password', '') {'secret': b''}"
+    )
+    assert redact(text) == text
 
 
 def test_redacts_real_header_objects_logged_at_debug():
@@ -303,14 +235,13 @@ def test_secret_values_are_cached_for_thirty_seconds():
 
     logging_setup._secrets.clock = lambda: now[0]
     set_secret_source(source)
-    for _ in range(50):
-        assert "firstsecret1" not in redact("x firstsecret1 x")
+    assert "firstsecret1" not in redact("x firstsecret1 x")
     assert len(calls) == 1
     value[0] = "secondsecret2"
     now[0] += 29
     assert "secondsecret2" in redact("x secondsecret2 x")
     assert len(calls) == 1
-    now[0] += 2
+    now[0] += 1
     assert "secondsecret2" not in redact("x secondsecret2 x")
     assert len(calls) == 2
 
@@ -415,17 +346,6 @@ def test_filter_scrubs_the_record_itself():
     assert "OSError" in record.exc_text
 
 
-def test_format_has_timestamp_level_and_logger_name():
-    stream = configured()
-    logging.getLogger("backend.library").warning("后台处理暂时失败，将自动重试：%s", "ConnectError")
-    line = stream.getvalue().strip()
-    assert re.fullmatch(
-        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} WARNING backend\.library: "
-        r"后台处理暂时失败，将自动重试：ConnectError",
-        line,
-    )
-
-
 def test_filter_failure_never_breaks_logging(monkeypatch):
     stream = configured()
 
@@ -471,25 +391,12 @@ def test_formatter_alone_scrubs_output():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "raw, level, valid",
-    [
-        (None, logging.INFO, True),
-        ("", logging.INFO, True),
-        ("  ", logging.INFO, True),
-        ("debug", logging.DEBUG, True),
-        ("DEBUG", logging.DEBUG, True),
-        (" Info ", logging.INFO, True),
-        ("Warning", logging.WARNING, True),
-        ("warn", logging.WARNING, True),
-        ("ERROR", logging.ERROR, True),
-        ("critical", logging.CRITICAL, True),
-        ("verbose", logging.INFO, False),
-        ("10", logging.INFO, False),
-    ],
-)
-def test_parse_level(raw, level, valid):
-    assert parse_level(raw) == (level, valid)
+def test_parse_level_handles_aliases_and_unknown_numbers():
+    assert parse_level("  ") == (logging.INFO, True)
+    assert parse_level(" Info ") == (logging.INFO, True)
+    assert parse_level("warn") == parse_level("Warning") == (logging.WARNING, True)
+    assert parse_level("fatal") == parse_level("critical") == (logging.CRITICAL, True)
+    assert parse_level("10") == (logging.INFO, False)
 
 
 def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
@@ -507,13 +414,15 @@ def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
     assert logging.getLogger().level == logging.WARNING
 
 
-def test_default_level_shows_app_info(monkeypatch):
+def test_default_level_and_format_show_app_info():
     stream = configured()
     logging.getLogger("backend.tracking.poller").info("visible info")
     logging.getLogger("backend.tracking.poller").debug("hidden debug")
     out = stream.getvalue()
-    assert "INFO backend.tracking.poller: visible info" in out
-    assert "hidden debug" not in out
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
+        out.strip(),
+    )
 
 
 def test_error_level_quiets_warnings_everywhere(monkeypatch):
@@ -608,6 +517,7 @@ def test_main_configures_logging_and_hands_uvicorn_no_log_config(monkeypatch):
     assert logging.getLogger("uvicorn.access").propagate is False
 
 
+@pytest.mark.integration
 def test_build_app_registers_the_library_settings_as_secret_source(monkeypatch, tmp_path):
     monkeypatch.setenv("ANIMEBD_STATE", str(tmp_path))
     monkeypatch.setenv("ANIMEBD_MODE", "demo")

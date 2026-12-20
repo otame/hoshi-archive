@@ -2,11 +2,19 @@
 
 import errno
 import os
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tracking_fixtures import (
+    FEED,
+    KEYS,
+    SAMPLE_MKV,
+    SEASON,
+    _ensure_probe_when_ffprobe_missing,  # noqa: F401
+    _make_demo_app,
+)
 
 from backend import selection
 from backend.clock import ManualClock
@@ -15,48 +23,13 @@ from backend.media import relocation
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
 from backend.tracking import season_end
-from tests.test_phase1_tracking import (  # noqa: F401  (autouse fixture)
-    SAMPLE_MKV,
-    _ensure_probe_when_ffprobe_missing,
-    _make_demo_app,
-)
 
-KEYS = ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"]
-SEASON = {
-    "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
-    "order": "aired",
-    "keys": KEYS,
-}
-FEED = {
-    "type": "mikan",
-    "bangumi_id": "9004",
-    "subgroup_id": "382",
-    "subgroup_name": "喵萌奶茶屋",
-    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
-}
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
 START = 1_791_000_000.0
 
 
 def _local(*parts):
     return datetime(*parts).timestamp()
-
-
-# --- 什么时候处理 --------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "day,start,following",
-    [
-        (date(2026, 1, 1), date(2026, 1, 1), date(2026, 4, 1)),
-        (date(2026, 5, 31), date(2026, 4, 1), date(2026, 7, 1)),
-        (date(2026, 9, 30), date(2026, 7, 1), date(2026, 10, 1)),
-        (date(2026, 12, 31), date(2026, 10, 1), date(2027, 1, 1)),
-    ],
-)
-def test_quarters(day, start, following):
-    assert season_end.quarter_start(day) == start
-    assert season_end.next_quarter(day) == following
 
 
 def _show(first_air, episodes=6, **extra):
@@ -126,9 +99,6 @@ def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
     assert item["due"] == _local(2027, 1, 1)
 
 
-# --- 演示数据上完整走一遍 ---------------------------------------------------------------
-
-
 def _app(tmp_path, *, tracking=True, enabled=True):
     clock = ManualClock(START)
     app, _ = _make_demo_app(tmp_path, clock=clock)
@@ -187,6 +157,8 @@ def _audit(library, cid, action):
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -239,16 +211,22 @@ def test_a_finished_show_moves_to_the_tv_library_when_the_new_season_starts(tmp_
     assert not report.get("issues")
 
 
-def test_switched_off_nothing_happens(tmp_path):
+@pytest.mark.integration
+def test_invalid_setting_leaves_season_end_disabled_until_enabled(tmp_path):
     client, library, clock = _app(tmp_path, enabled=False)
+    bad = client.put("/api/settings", json={"tracking_season_end": "yes"})
+    assert bad.status_code == 422
+    assert client.get("/api/settings").json()["tracking_season_end"] is False
     cid = _finished_show(client, library)
     _new_season(library, clock)
     assert library._season_end() is False
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"]
     assert len(_videos(tmp_path / "Bangumi")) == 6
     assert client.get("/api/tracking/season-end").json()["enabled"] is False
+    assert client.put("/api/settings", json={"tracking_season_end": True}).json()["tracking_season_end"] is True
 
 
+@pytest.mark.integration
 def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     client, library, clock = _app(tmp_path)
     res = client.post("/api/subscriptions", json={**SEASON, "feeds": [FEED]})
@@ -263,6 +241,7 @@ def test_a_show_still_missing_episodes_keeps_its_subscription(tmp_path):
     assert item["state"] == "unfinished" and item["missing"] == 4
 
 
+@pytest.mark.integration
 def test_without_a_separate_tracking_folder_only_the_subscription_goes(tmp_path):
     client, library, clock = _app(tmp_path, tracking=False)
     cid = _finished_show(client, library)
@@ -277,6 +256,8 @@ def test_without_a_separate_tracking_folder_only_the_subscription_goes(tmp_path)
     assert _audit(library, cid, "tracking_season_end") == ["季度完结处理：已取消订阅，文件本来就在剧集库目录"]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -299,6 +280,8 @@ def test_moving_to_another_disk_copies_and_verifies(tmp_path, monkeypatch):
     assert all(r["published"] for r in report["rows"]) and not report.get("issues")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_path, monkeypatch):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -334,6 +317,7 @@ def test_an_interrupted_move_is_finished_before_the_collection_is_processed(tmp_
     assert client.get(f"/api/collections/{cid}/subscription").json()["subscription"] is None
 
 
+@pytest.mark.integration
 def test_a_busy_collection_waits_for_the_next_check(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -354,6 +338,7 @@ def test_a_busy_collection_waits_for_the_next_check(tmp_path):
     assert len(_videos(Path(library.config()["tv_root"]))) == 6
 
 
+@pytest.mark.integration
 def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     client, library, clock = _app(tmp_path)
     cid = _finished_show(client, library)
@@ -368,6 +353,7 @@ def test_a_season_already_in_the_tv_library_stays_put(tmp_path):
     assert "文件没有移动" in detail and "已有这一季的片单" in detail
 
 
+@pytest.mark.integration
 def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
     client, library, clock = _app(tmp_path)
     _finished_show(client, library)
@@ -381,12 +367,3 @@ def test_a_file_added_by_hand_moves_with_the_season(tmp_path):
     tv = Path(library.config()["tv_root"])
     assert [p.name for p in tv.rglob("*.ass")] == ["S01E01.extra.zh.ass"]
     assert _folders(tmp_path / "Bangumi") == []
-
-
-def test_the_setting_is_a_switch(tmp_path):
-    client, library, _ = _app(tmp_path, enabled=False)
-    bad = client.put("/api/settings", json={"tracking_season_end": "yes"})
-    assert bad.status_code == 422
-    assert client.get("/api/settings").json()["tracking_season_end"] is False
-    assert client.put("/api/settings", json={"tracking_season_end": True}).json()["tracking_season_end"] is True
-

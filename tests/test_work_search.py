@@ -1,9 +1,12 @@
 import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.transfers.store import db
+
+pytestmark = pytest.mark.integration
 
 
 def test_existing_transfer_store_gets_work_scopes_without_losing_searches(tmp_path):

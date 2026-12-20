@@ -13,6 +13,8 @@ from backend.app import create_app
 from backend.catalog.common import db_at
 from backend.catalog.plex_matches import annotate
 
+pytestmark = pytest.mark.integration
+
 
 def episode(n, season=1, present=True):
     return {
@@ -257,6 +259,23 @@ def test_server_index_matches_series_ids_season_ranges_movies_and_filters_before
         assert all("plex_downloaded" not in c for c in wall()["items"])
 
 
+def test_plex_only_inherits_the_source_from_the_matching_season_folder():
+    def from_folder(n, season, folder):
+        row = episode(n, season)
+        row["Media"] = [{"Part": [{"file": f"/tv/{folder} [BDRip]/{n}.mp4"}], "audioCodec": "aac"}]
+        return row
+
+    with plex_server() as (base, state):
+        state["episodes"] = [
+            from_folder(1, 2, "Show 第二季"),
+            from_folder(2, 2, "Show S12"),
+            from_folder(1, 0, "Show Specials"),
+        ]
+        works, _ = plex.read_library({"plex_url": base, "plex_token": state["auth"], "tv_root": "/tv"})
+    show = next(work for work in works if work["kind"] == "tv")
+    assert show["season_tiers"] == {"2": {"1": "bd", "2": "web"}, "0": {"1": "bd"}}
+
+
 def test_unconfigured_bad_url_and_changed_server_do_not_reuse_the_secret(tmp_path):
     with (
         plex_server() as (one, original),
@@ -272,16 +291,29 @@ def test_unconfigured_bad_url_and_changed_server_do_not_reuse_the_secret(tmp_pat
             == 422
         )
         assert client.put(
-            "/api/settings", json={"plex_url": one, "plex_token": original["auth"]}
+            "/api/settings",
+            json={"plex_url": one, "plex_token": original["auth"], "plex_section_tiers": {"1": "bd"},
+                  "plex_tracking_root": "/plex/tv"},
         ).is_success
+        assert client.app.state.config()["plex_section_tiers"] == {"1": "bd"}
         assert settled(client)["state"] == "ready"
         assert not client.post(
             "/api/settings/test", json={"service": "plex", "draft": {"plex_url": two}}
         ).json()["ok"]
         assert all(token is None for _, _, token in other["queries"])
-        response = client.put("/api/settings", json={"plex_url": two})
+        response = client.put("/api/settings", json={"plex_url": two, "plex_section_tiers": {"2": "web"}})
         assert not response.json()["configured"]["plex_token"]
+        assert client.app.state.config()["plex_section_tiers"] == {}
+        assert client.app.state.config()["plex_tracking_root"] == ""
         assert settled(client)["state"] == "error"
+        # 显式指定的新凭据和路径跟随新地址保存。
+        original["auth"] = "tok2"
+        assert client.put(
+            "/api/settings", json={"plex_url": one, "plex_token": " tok2 ", "plex_tracking_root": "/p/t"},
+        ).is_success
+        assert client.app.state.config()["plex_token"] == "tok2"
+        assert client.app.state.config()["plex_tracking_root"] == "/p/t"
+        assert settled(client)["state"] == "ready"
 
 
 def test_locked_dvd_scope_uses_episode_guid_even_if_plex_uses_aired_numbers(tmp_path):

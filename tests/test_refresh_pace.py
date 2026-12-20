@@ -4,11 +4,14 @@
 看一遍所有文件、把整份报告写回数据库，什么都不会变，却一直不停。
 """
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.clock import ManualClock
 from backend.library import QUIET_DOWNLOAD, QUIET_REFRESH, SETTLED_REFRESH
+
+pytestmark = pytest.mark.integration
 
 KEYS = [f"S01E{n:02d}" for n in range(1, 13)]
 WORK = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.media import episode_audio
 from backend.media.core import MediaError, digest, media_executable, probe
 from backend.media.episode_audio import collectible_audio, indexed_audio, mux_episode
 
@@ -239,6 +240,8 @@ def features(tmp_path, ff):
     return tmp_path / "source.mkv", tmp_path / "two.mka"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp_path):
     video, audio = features
     original = [digest(path) for path in features]
@@ -269,6 +272,8 @@ def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp
     assert digest(out) == before
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_path, ff):
     video, _ = features
     ff(
@@ -290,6 +295,8 @@ def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_pa
     assert not out.exists() and bad.read_bytes() == b"Invalid MKA"
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_highest_channel_internal_default_beats_external_tracks(features, tmp_path, ff):
     video, two_tracks = features
     primary = tmp_path / "original-surround.mkv"
@@ -328,6 +335,8 @@ def test_highest_channel_internal_default_beats_external_tracks(features, tmp_pa
     ]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path, ff):
     video, audio = features
     ff(
@@ -375,6 +384,8 @@ def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path
     assert coded_hash(out, "0:a:1") == coded_hash(delayed, "0:a:0")
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypatch):
     def reject(*args):
         raise MediaError("AUDIO_MUX_VERIFY_FAILED", "验证失败")
@@ -388,6 +399,7 @@ def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypat
     assert originals == [digest(p) for p in features]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("mapping", "stem", "season", "episodes"),
     [
@@ -399,7 +411,7 @@ def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypat
 def test_remapped_video_keeps_its_source_companion(
     tmp_path, mapping, stem, season, episodes
 ):
-    from backend.media.workflow import _source_entries
+    from backend.media.source_files import source_entries
 
     keys = [f"S{season:02}E{n:02}" for n in episodes]
     collection = {
@@ -431,7 +443,7 @@ def test_remapped_video_keeps_its_source_companion(
         video.update(link_role="episode", link_target_keys=keys, episode_offset=12)
         # A shared sidecar cannot choose between two cuts bearing the source number.
         assets.extend([member(f"Other Cut/{stem}.mkv"), member(f"Audio/{stem}.ac3")])
-    found, issues, _ = _source_entries(
+    found, issues, _ = source_entries(
         tmp_path,
         {"download_root": str(tmp_path)},
         collection,
@@ -442,3 +454,11 @@ def test_remapped_video_keeps_its_source_companion(
     assert not issues and list(found) == keys
     result = indexed_audio(assets, found, [tmp_path], collection)
     assert [r["relative"] for r in result[Path(video["path"])]] == [audio["relative"]]
+
+
+def test_episode_audio_delay_preserves_sign_and_separator_variants():
+    assert episode_audio._DELAY.search("Show_DELAY_-24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY -24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY-24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY +120 ms.mka")[1] == "+120"
+    assert episode_audio._DELAY.search("Show_DELAY_0ms.mka")[1] == "0"

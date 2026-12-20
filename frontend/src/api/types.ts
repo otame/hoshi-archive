@@ -147,4 +147,3 @@ export type ArtworkChoice = Model<"ArtworkChoice">;
 export type StoredArtwork = Model<"StoredArtwork">;
 export type MatchDecision = Model<"MatchDecision">;
 export type SourceTierOverride = Model<"SourceTierOverride">;
-export type CatalogRefreshInterval = Model<"Interval">;

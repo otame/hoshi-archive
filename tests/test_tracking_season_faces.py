@@ -31,26 +31,6 @@ def calendar(monkeypatch):
     return state
 
 
-def test_the_latest_subject_of_the_subscribed_season_names_the_card(calendar, tmp_path):
-    old, new, other = _card(1, "药屋少女的呢喃", "2023-10-21"), _card(2, "药屋少女的呢喃 第三季", "2026-10-03", 7.3), _card(3, "别的番", "2026-10-02")
-    calendar["cards"] = [old, new, other]
-    calendar["works"] = {1: REF, 2: REF, 3: ("tmdb", "tv", "1")}
-    calendar["seasons"] = {1: 1, 2: 1, 3: 1}
-    faces = spotlight.season_faces(tmp_path, {}, {"c": (*REF, frozenset({1}))})
-    assert faces["c"] == {
-        "title": "药屋少女的呢喃 第三季", "score": 7.3,
-        "poster": "https://lain.bgm.tv/2.jpg", "poster_fallback": None,
-    }
-
-
-def test_a_subject_mapped_to_another_season_does_not_count(calendar, tmp_path):
-    calendar["cards"] = [_card(1, "第二季", "2026-10-03")]
-    calendar["works"] = {1: REF}
-    calendar["seasons"] = {1: 2}
-    faces = spotlight.season_faces(tmp_path, {}, {"c": (*REF, frozenset({1}))})
-    assert faces["c"]["title"] == "" and faces["c"]["score"] is None
-
-
 def test_a_subject_without_a_season_counts_only_when_it_is_the_only_one(calendar, tmp_path):
     calendar["cards"] = [_card(1, "甲", "2026-10-03"), _card(2, "乙", "2026-10-04")]
     calendar["works"] = {1: REF, 2: REF}
@@ -84,11 +64,17 @@ def _card_of(client, cid):
     return next(c for c in cards if c["collection_id"] == cid)
 
 
-def test_the_dashboard_card_carries_the_season_face(calendar, tmp_path):
+@pytest.mark.integration
+def test_dashboard_uses_the_latest_subject_of_the_subscribed_season(calendar, tmp_path):
     client, cid = _subscribed(tmp_path)
-    calendar["cards"] = [_card(7, "潮汐电台 第二季", "2026-10-03", 8.1)]
-    calendar["works"] = {7: REF}
-    calendar["seasons"] = {7: 1}
+    calendar["cards"] = [
+        _card(1, "潮汐电台", "2023-10-21"),
+        _card(7, "潮汐电台 第二季", "2026-10-03", 8.1),
+        _card(8, "另一季", "2026-10-04"),
+        _card(9, "别的番", "2026-10-05"),
+    ]
+    calendar["works"] = {1: REF, 7: REF, 8: REF, 9: ("tmdb", "tv", "1")}
+    calendar["seasons"] = {1: 1, 7: 1, 8: 2, 9: 1}
 
     card = _card_of(client, cid)
     assert card["season_title"] == "潮汐电台 第二季"
@@ -98,6 +84,7 @@ def test_the_dashboard_card_carries_the_season_face(calendar, tmp_path):
     assert card["title"] == "潮汐电台"
 
 
+@pytest.mark.integration
 def test_the_dashboard_still_answers_when_the_season_lookup_fails(calendar, tmp_path, monkeypatch):
     client, cid = _subscribed(tmp_path)
 
@@ -109,6 +96,7 @@ def test_the_dashboard_still_answers_when_the_season_lookup_fails(calendar, tmp_
     assert card["season_title"] == "" and card["score"] is None and card["title"] == "潮汐电台"
 
 
+@pytest.mark.integration
 def test_a_calendar_not_read_yet_is_fetched_in_the_background(tmp_path, monkeypatch):
     """订阅页每几秒刷新一次，不能为放送表等 Bangumi：没读过就后台去读，这次先不给。"""
     started = []

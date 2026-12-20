@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from backend import auth
 from backend.app import create_app
 
+pytestmark = pytest.mark.integration
+
 
 def test_login_session_persists_and_logout_revokes(tmp_path, monkeypatch):
     secret = "browser-regression-secret"
@@ -139,6 +141,7 @@ def test_loopback_without_password_keeps_its_existing_behavior(tmp_path, monkeyp
         )
 
 
+@pytest.mark.slow
 def test_account_password_rotation_revokes_sessions_and_persists(tmp_path, monkeypatch):
     original, replacement = "bootstrap-pass", "新🔑p@ssword:21"
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", original)
@@ -301,6 +304,7 @@ def test_upgrade_from_existing_pre_login_database(tmp_path, monkeypatch):
         assert client.get("/api/settings").json()["default_provider"] == "tvdb"
 
 
+@pytest.mark.slow
 def test_chrome_login_deep_link_reload_and_logout(tmp_path, monkeypatch):
     import os
 

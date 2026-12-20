@@ -8,23 +8,13 @@ import {
   FIELDS,
   locateError,
   OPENLIST_KEYS,
+  PLEX_RESYNC_KEYS,
   testFields,
 } from "./settingsModel";
 import type { Form } from "./fields";
 import type { CatalogRefreshStatus, Settings as SettingsView, SettingsPatch } from "../api/types";
 import type { ConnectionTestsHook } from "./useConnectionTests";
 import type { ModuleStatusHook } from "./useModuleStatus";
-
-// 这些字段保存后 Plex 要按新路径重新读一遍。
-const PLEX_RESYNC = [
-  "plex_url",
-  "plex_token",
-  "plex_tracking_root",
-  "download_root",
-  "tv_root",
-  "movie_root",
-  "tracking_root",
-];
 
 /** 草稿本身不完整（还没发给后端）时的错误，带上出错字段，和后端 422 走同一套定位。 */
 const draftError = (message: string, field: string) =>
@@ -73,7 +63,7 @@ export function useSettingsSave({
     const before = saved;
     const newValues = await api<SettingsView>("/settings", "PUT", patch);
     window.dispatchEvent(new Event("hoshi:settings-changed"));
-    const resync = PLEX_RESYNC.some((k) => k in patch);
+    const resync = PLEX_RESYNC_KEYS.some((k) => k in patch);
     if (resync || "plex_section_tiers" in patch) {
       window.dispatchEvent(new Event("plex-library-changed"));
       if (resync) {

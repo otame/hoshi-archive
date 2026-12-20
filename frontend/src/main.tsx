@@ -222,6 +222,7 @@ function useScrolled() {
 
 function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const [route, setRoute] = useState(location.hash.slice(1) || "/wall");
+  const [badgeTick, setBadgeTick] = useState(0);
   const shown = useRef(route);
   useEffect(() => {
     const h = () => {
@@ -231,6 +232,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
         history.replaceState(history.state, "", "#" + shown.current);
         return;
       }
+      if (next.split("?")[0] !== shown.current.split("?")[0]) setBadgeTick((n) => n + 1);
       shown.current = next;
       setRoute(next);
       window.scrollTo(0, 0);
@@ -255,7 +257,6 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     tab = parts[1],
     id = parts[2];
   const [settingsTick, setSettingsTick] = useState(0);
-  const [badgeTick, setBadgeTick] = useState(0);
   useEffect(() => {
     const refresh = () => setSettingsTick((n) => n + 1);
     const refreshBadges = () => setBadgeTick((n) => n + 1);
@@ -267,9 +268,6 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     };
   }, []);
   const badgePoll = usePollTick(12000);
-  useEffect(() => {
-    setBadgeTick((n) => n + 1);
-  }, [path]);
   const {
     data: settings,
     error: settingsError,

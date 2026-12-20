@@ -38,12 +38,13 @@ def resolve(library, body, *, archive=False):
     if {t["key"] for t in targets} != keys:
         raise HTTPException(422, "所选集序不包含全部目标")
     link_source = body.get("subject_id")
+    subject = str(link_source or "")
+    has_subject = subject.isdecimal() and len(subject) < 15
     if kind == "tv":
         seasons = {t["season"] for t in targets}
         season_keys = {t["key"] for t in available if t["season"] in seasons}
-        subject = str(link_source or "")
         mapped: list[str] = []
-        if subject.isdecimal() and len(subject) < 15:
+        if has_subject:
             try:
                 mapped = matching.season_mapping(
                     library.folder, config, int(subject), provider, kind, sid, order
@@ -62,6 +63,13 @@ def resolve(library, body, *, archive=False):
         elif mapped and set(mapped) != keys:
             # Creating a full-season (or different-season) collection from a split-cour subject
             # must detach link_source so out-of-scope episodes never bleed into the original card.
+            link_source = None
+    if link_source and has_subject:
+        group = metadata.group_of(order)
+        decision_keys = [t.get("aired_key") or "" for t in targets] if group else sorted(keys)
+        if matching.selection_conflicts(
+            library.folder, config, int(subject), provider, kind, sid, "aired" if group else order, decision_keys
+        ):
             link_source = None
     options = body.get("policy", {})
     if not isinstance(options, dict) or any(

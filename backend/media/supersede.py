@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..release_groups import preferred_name
-from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
+from .core import MediaError, confined, same_stamp, stamp, token
 from .ledger import record_installed_version
 from .library_roots import ensure_root
 from .publish import (
@@ -20,6 +20,7 @@ from .publish import (
     _path_key,
     _validate_destination,
     library_root,
+    owns_file,
     same_content,
     source_roots,
     staging_directory,
@@ -71,28 +72,6 @@ def has_published_sidecars(db, dst: Path, from_version: str | None = None) -> bo
 
 def _now(clock=None) -> float:
     return float(clock.now() if clock is not None else time.time())
-
-
-def _video_owned_db(db, dst: Path) -> bool:
-    if not dst.is_file() or dst.is_symlink():
-        return False
-    row = db.execute(
-        "SELECT source, identity, phase FROM writes WHERE dest=?",
-        (_path_key(dst),),
-    ).fetchone()
-    if not row or row["phase"] != "done":
-        return False
-    if row["identity"] in stamp_tokens(dst):
-        return True
-    old_src = Path(row["source"])
-    try:
-        return (
-            old_src.is_file()
-            and row["identity"] in stamp_tokens(old_src)
-            and same_content(old_src, dst)
-        )
-    except OSError:
-        return False
 
 
 def _ensure_plexignore(staging: Path) -> None:
@@ -217,7 +196,7 @@ def _planned_source_stamp(src: Path, expected) -> list:
 
 def _ensure_replaceable(db, dst: Path, from_version) -> None:
     """The installed video must be ours and unmodified, with no published sidecars."""
-    if not _video_owned_db(db, dst):
+    if not owns_file(db, dst):
         raise MediaError(
             "SUPERSEDE_UNOWNED", "目标视频非本应用写入或已被外部修改，拒绝覆盖"
         )
@@ -339,7 +318,7 @@ def _replace_under_lock(
             raise MediaError("STALE_PLAN", "新版本源文件已变化，请重新预览")
         _validate_destination(dst, root)
         with database(data_dir) as db:
-            if not _video_owned_db(db, dst) or token(stamp(dst)) != plan["old_identity"]:
+            if not owns_file(db, dst) or token(stamp(dst)) != plan["old_identity"]:
                 raise MediaError(
                     "SUPERSEDE_UNOWNED",
                     "目标视频在替换前已被外部修改，拒绝覆盖",

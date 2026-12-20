@@ -1,0 +1,185 @@
+"""设置校验的报错定位、优先级与规范化。"""
+
+from itertools import pairwise
+
+import pytest
+
+from backend.schemas.errors import SettingsError
+from backend.settings import defaults, validated
+
+
+@pytest.fixture
+def base(tmp_path):
+    return defaults(tmp_path, "demo")
+
+
+def _error_cases(base):
+    """单项非法修改及其报错，按 validated 里的检查先后排列。"""
+    dl, tv = base["download_root"], base["tv_root"]
+    return [
+        ({"mode": "live"}, "未知或只读设置字段"),
+        ({"ffprobe": "/bin/sh"}, "未知或只读设置字段"),
+        ({"default_provider": "bangumi"}, "元数据源无效"),
+        ({"title_logo": "fr"}, "标题 Logo 语言无效"),
+        ({"qb_url": 5}, "qb_url 需要文本"),
+        ({"upgrade_bd": "yes"}, "upgrade_bd 需要布尔开关"),
+        (
+            {"mikan_base_url": "http://mikanani.me"},
+            "Mikan 镜像地址仅允许官方 HTTPS 域名（mikanani.me / mikanime.tv）",
+        ),
+        (
+            {"rss_global_exclude": "(a+)+"},
+            "全局排除正则无效：正则表达式包含嵌套量词，存在回溯性能风险，请简化表达式",
+        ),
+        ({"rss_default_category": "x" * 65}, "追番默认分类长度不能超过 64 字符且不能含控制字符"),
+        ({"rss_default_category": "a\x07b"}, "追番默认分类长度不能超过 64 字符且不能含控制字符"),
+        ({"proxy_mode": "socks"}, "请选择有效的代理模式和服务"),
+        ({"proxy_services": "bangumi"}, "请选择有效的代理模式和服务"),
+        ({"proxy_url": "http://proxy:8080/path"}, "代理地址可包含端口和认证信息，请移除路径、查询和片段"),
+        ({"release_type": "web"}, "片源类型或分辨率偏好无效"),
+        ({"release_resolution": "1440p"}, "片源类型或分辨率偏好无效"),
+        ({"upgrade_web": "maybe"}, "WEB 洗版方式无效"),
+        (
+            {"upgrade_groups": ", ".join(f"Group{i}" for i in range(21))},
+            "指定压制组最多 20 个，每个组名不超过 64 字",
+        ),
+        ({"upgrade_groups": "x" * 65}, "指定压制组最多 20 个，每个组名不超过 64 字"),
+        ({"upgrade_bd": True}, "请先填写洗版要换成的指定压制组"),
+        ({"tv_folder_format": "bogus"}, "剧集文件夹格式无效"),
+        ({"tv_episode_template": "   "}, "文件名模板不能为空"),
+        ({"movie_folder_format": "bogus"}, "电影文件夹格式无效"),
+        ({"qb_url": "ftp://qb"}, "qb_url 需要完整的 HTTP(S) 地址"),
+        ({"prowlarr_url": "http://pr owlarr"}, "prowlarr_url 需要完整的 HTTP(S) 地址"),
+        ({"plex_url": "http://u:p@plex:32400"}, "plex_url 需要独立的 HTTP(S) 地址，凭据填写在对应字段"),
+        ({"plex_web_url": "http://plex/web?x=1"}, "plex_web_url 需要独立的 HTTP(S) 地址，凭据填写在对应字段"),
+        ({"plex_token": "abc def"}, "Plex 访问令牌格式无效"),
+        ({"plex_section_tiers": []}, "Plex 媒体库片源规则需要是键值对映射"),
+        ({"plex_section_tiers": {"abc": "bd"}}, "Plex 媒体库标识无效"),
+        ({"plex_section_tiers": {"1": 2}}, "Plex 媒体库片源仅支持 auto、bd 或 web"),
+        ({"plex_section_tiers": {"1": "remux"}}, "Plex 媒体库片源仅支持 auto、bd 或 web"),
+        ({"plex_tracking_root": "/plex/\x01tv"}, "Plex 侧追番目录不能包含控制字符"),
+        ({"plex_tracking_root": "//"}, "Plex 侧追番目录须为具体的绝对目录"),
+        ({"plex_tracking_root": "C:\\"}, "Plex 侧追番目录须为具体的绝对目录"),
+        ({"download_root": "relative/downloads"}, "下载与媒体库目录须为具体的绝对目录"),
+        ({"tv_root": "/"}, "下载与媒体库目录须为具体的绝对目录"),
+        ({"movie_root": tv + "/Movies"}, "剧集、电影、下载目录需彼此独立"),
+        ({"tracking_root": "relative"}, "追番目录须为具体的绝对目录"),
+        ({"tracking_root": "/"}, "追番目录须为具体的绝对目录"),
+        (
+            {"tracking_root": dl + "/track"},
+            "追番目录需独立于下载、剧集和电影目录，留空则与 Plex 剧集库目录相同",
+        ),
+        ({"font_root": "fonts"}, "字体目录须为具体的绝对目录"),
+        ({"font_root": ""}, "字体目录须为具体的绝对目录"),
+        ({"font_root": "/"}, "字体目录须为具体的绝对目录"),
+        ({"font_root": dl + "/Fonts"}, "字体目录不能与下载目录互相包含"),
+        ({"path_mappings": {}}, "目录映射需要 remote 和本地绝对目录 local"),
+        ({"path_mappings": ["x"]}, "目录映射需要 remote 和本地绝对目录 local"),
+        ({"path_mappings": [{"remote": "", "local": "/x"}]}, "目录映射需要 remote 和本地绝对目录 local"),
+    ]
+
+
+def _detail(config, patch):
+    with pytest.raises(SettingsError) as exc:
+        validated(config, patch)
+    error = exc.value
+    assert error.status_code == 422
+    if len(patch) == 1:
+        field = next(iter(patch))
+        if field == "upgrade_bd" and patch[field] is True:
+            field = "upgrade_groups"
+        assert error.metadata["field"] == field, patch
+    return error.detail
+
+
+def test_validated_single_field_error_messages(base):
+    for patch, message in _error_cases(base):
+        assert _detail(base, patch) == message, patch
+
+
+def test_validated_reports_the_first_failing_check(base):
+    # 相邻检查的优先级不随请求中字段的先后顺序改变。
+    for (first, message), (second, later) in pairwise(_error_cases(base)):
+        if first.keys() & second.keys() or message == later:
+            continue
+        for patch in (first | second, second | first):
+            assert _detail(base, patch) == message, patch
+
+    # 关联字段共用错误文案，直接检查表单会定位到哪一项。
+    for patch, field in (
+        ({"proxy_services": ["unknown"], "proxy_mode": "socks"}, "proxy_mode"),
+        ({"release_resolution": "1440p", "release_type": "web"}, "release_type"),
+        ({"tv_root": "/", "download_root": "relative"}, "download_root"),
+    ):
+        with pytest.raises(SettingsError) as exc:
+            validated(base, patch)
+        assert exc.value.metadata["field"] == field
+
+
+def test_validated_normalizes_and_returns_full_config(base, tmp_path):
+    patch = {
+        "mikan_base_url": " https://mikanime.tv/ ",
+        "rss_global_exclude": "",
+        "rss_default_category": "  anime ",
+        "proxy_services": ["tmdb", "tmdb", "rss"],
+        "upgrade_web": "groups",
+        "upgrade_groups": "VCB-Studio, vcb-studio , Moozzi2",
+        "tv_episode_template": "  " + base["tv_episode_template"] + " ",
+        "movie_file_template": " " + base["movie_file_template"] + "  ",
+        "plex_web_url": " http://plex.local:32400 ",
+        "plex_section_tiers": {" 1 ": " BD ", "2": "auto", "3": "Web"},
+        "plex_tracking_root": " /plex/track ",
+        "tracking_root": "  ",
+        "path_mappings": [
+            {"remote": "/r", "local": str(tmp_path / "elsewhere")},
+            {"remote": "/r2", "local": str(tmp_path / "other")},
+        ],
+    }
+    result = validated(base, patch)
+    assert result == {
+        **base,
+        **patch,
+        "mikan_base_url": "https://mikanime.tv",
+        "rss_default_category": "anime",
+        "proxy_services": ["tmdb", "rss"],
+        "upgrade_groups": "VCB-Studio, Moozzi2",
+        "tv_episode_template": base["tv_episode_template"],
+        "movie_file_template": base["movie_file_template"],
+        "plex_web_url": "http://plex.local:32400",
+        "plex_section_tiers": {"1": "bd", "3": "web"},
+        "plex_tracking_root": "/plex/track",
+        "tracking_root": "",
+    }
+    # 未改动的设置原样返回，入参不被修改。
+    assert validated(base, {}) == base
+    assert base["mikan_base_url"] == "https://mikanani.me"
+
+
+def test_validated_directory_rules(base, tmp_path):
+    # 既有字体目录也要阻止剧集库迁入。
+    with pytest.raises(SettingsError) as exc:
+        validated(base, {"tv_root": base["font_root"]})
+    assert exc.value.status_code == 422
+    assert exc.value.metadata["field"] == "tv_root"
+    assert "font_root" in exc.value.metadata["fields"]
+    # 追番目录与剧集库相同等于「不单独设」。
+    assert validated(base, {"tracking_root": base["tv_root"]})["tracking_root"] == base["tv_root"]
+    # 字体目录为空且本次不改它时不检查；目录映射也就不再和它比较。
+    no_fonts = {**base, "font_root": ""}
+    mapping = [{"remote": "/r", "local": str(tmp_path / "Fonts")}]
+    assert validated(no_fonts, {"path_mappings": mapping})["path_mappings"] == mapping
+    # 追番目录参与字体目录和目录映射的重叠检查。
+    track = str(tmp_path / "Track")
+    assert (
+        _detail(base, {"tracking_root": track, "font_root": track + "/Fonts"})
+        == "字体目录需独立于剧集库、电影库和追番目录"
+    )
+    assert (
+        _detail(base, {"tracking_root": track, "path_mappings": [{"remote": "/r", "local": track}]})
+        == "目录映射的本地路径不能与媒体库或字体目录重叠"
+    )
+    # 目录映射允许落在下载目录里。
+    inside_downloads = [{"remote": "/r", "local": base["download_root"] + "/remote"}]
+    assert validated(base, {"path_mappings": inside_downloads})["path_mappings"] == inside_downloads
+    for ok in ("/plex/tv", "C:\\Plex\\TV", "\\\\nas\\share", "//nas/share/tv"):
+        assert validated(base, {"plex_tracking_root": ok})["plex_tracking_root"] == ok

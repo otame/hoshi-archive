@@ -39,15 +39,15 @@ def torrent(title, paths, v2):
     return base64.b64encode(bencode({b"info": info})).decode()
 
 
-@pytest.mark.parametrize("v2", [False, True])
-def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path, v2):
+@pytest.mark.integration
+def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         order = api.post(
             "/api/collections", json={"work_ref": REF, "keys": KEYS}
         ).json()
         endpoint = "/api/collections/" + order["id"] + "/transfers"
 
-        def submit(paths, confirmed=False):
+        def submit(paths, confirmed=False, *, v2=False):
             return api.post(
                 endpoint,
                 json={
@@ -57,16 +57,15 @@ def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path, v2):
             )
 
         incomplete = [
-            ["Show S01E01.mkv", "Show S01E02.mkv"],
             [f"Show S02E{n:02d}.mkv" for n in range(1, 13)],
             ["Show S01E01.mkv", "NCOP01.mkv", "特典/Show S01E02-E12.mkv"],
-            ["第二期/Show [01-12].mkv"],
             ["Show S01E01.mkv", "Show S01E01 alternate.mkv"],
             ["extras/NCED01.mkv", "subtitles/01-12.ass"],
             ["S01 Complete/E01.mkv", "S01 Complete/ED E02-E12.mkv"],
         ]
         for paths in incomplete:
-            response = submit(paths, True)
+            # 目录层级用 v2 文件树，其余用 v1 文件列表。
+            response = submit(paths, True, v2=any("/" in path for path in paths))
             assert (
                 response.status_code == 422
                 and response.json()["detail"]["code"] == "NOT_SEASON_PACK"
@@ -74,17 +73,18 @@ def test_file_manifest_precedes_pack_claims_and_manual_override(tmp_path, v2):
         assert api.get(endpoint).json()["items"] == []
         for paths in [
             ["Show S01E01-S01E12.mkv"],
-            ["Season 01/[01–06].mkv", "Season 01/[07-12].mkv"],
             ["S01E01E02.mkv", "S01E03+E04.mkv", "S01E05-E12.mkv"],
             [f"Show 第{n}話.mkv" for n in range(1, 13)],
             [f"S01E{n:02d}.mkv" for n in range(1, 13)] + ["Season 2/01.mkv"],
         ]:
             assert submit(paths).status_code == 202, paths
+        assert submit(["Season 01/[01–06].mkv", "Season 01/[07-12].mkv"], v2=True).status_code == 202
         unclear = ["Show feature A.mkv", "Show feature B.mkv"]
         assert submit(unclear).status_code == 202
         assert submit(unclear, True).status_code == 202
 
 
+@pytest.mark.integration
 def test_verified_split_cour_uses_local_numbering_only_after_review(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         selected = api.post(
@@ -115,7 +115,6 @@ def test_verified_split_cour_uses_local_numbering_only_after_review(tmp_path):
 @pytest.mark.parametrize(
     "title",
     [
-        "动画 第二季 全12話",
         "アニメ 第弐期 全十二話",
         "アニメ 第十二期 全12話",
         "Show 2nd Season Complete",
@@ -134,6 +133,7 @@ def test_wrong_season_in_cjk_or_ordinal_title(title):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("legacy", [False, True])
 def test_contradictory_release_creates_no_transfer_or_empty_collection(
     tmp_path, legacy
@@ -217,6 +217,7 @@ class FakeDownloader:
         self.rows[0]["state"] = {"stop": "stoppedDL", "start": "downloading"}[command]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("owner", ["exclusive", "external", "shared"])
 def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
     tmp_path, monkeypatch, owner
@@ -269,6 +270,7 @@ def test_delayed_metadata_checks_only_selected_files_and_protects_other_users(
     assert q.calls == (["stop", "start"] if owner == "exclusive" else [])
 
 
+@pytest.mark.integration
 def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_overridden(
     tmp_path, monkeypatch
 ):
@@ -305,6 +307,7 @@ def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_over
     assert q.calls == ["start", "stop"]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "case", ["unknown", "complete", "external", "legacy_confirmed"]
 )
