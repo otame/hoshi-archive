@@ -2,6 +2,7 @@
 
 import logging
 import re
+import time
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
@@ -12,6 +13,7 @@ from .store import PUBLIC_SOURCES, boostable, db, load, v1_hash
 from .torrents import TransferError
 
 DIRECT = "115-cloud"
+SUBMIT_GRACE = 180
 LOCKED = ("installing", "checking", "restoring")
 FINISHED = ("failed", "cancelled", "ready")
 log = logging.getLogger(__name__)
@@ -69,6 +71,32 @@ def job_for(root, tid):
     with db(root, "live") as con:
         row = con.execute("SELECT * FROM cloud_jobs WHERE transfer_id=?", (tid,)).fetchone()
     return dict(row) if row else None
+
+
+def cancel_download(root, tid):
+    """删除独占任务前停止云下载。已到回传阶段的任务只需停止本地工作。"""
+    job = job_for(root, tid)
+    if not job or not job["submitted"] or job["phase"] in ("review", "sync", "ready"):
+        return None
+    account = openlist.read(root)
+    if account.get("id") != job["account"]:
+        return "个 115 任务因 OpenList 连接已变更未取消"
+    client = openlist.Client(account)
+    try:
+        task = client.cancellation_target(job)
+    except TransferError as exc:
+        if exc.code == "CLOUD_CONFLICT":
+            return "个 115 任务因无法确认独占归属未取消"
+        raise
+    if not task:
+        # 提交时间先于请求落库，删除时 OpenList 可能还没列出这条任务。
+        if not job["remote_id"] and time.time() - job["submitted"] < SUBMIT_GRACE:
+            fail("等待 OpenList 确认刚提交的任务，片库会自动重试删除", "SUBMIT_PENDING")
+        return None
+    if not job["remote_id"]:
+        update(root, tid, remote_id=task["id"])
+    client.cancel_download(task)
+    return "个 115 云下载任务已取消"
 
 
 def action(library, cid, tid, command, *, row=None, batch=None):

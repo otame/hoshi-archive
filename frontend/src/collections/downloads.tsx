@@ -312,7 +312,8 @@ export function DownloadActions({
         name === "delete" ? "DELETE" : "POST",
       );
       if (name === "delete") {
-        // 片单页的数据会留在内存里（见 keptGet）：删掉以后按浏览器的后退，不该再画出这张片单。
+        // 返回片库或后退到详情时，都不要再画出已删除的片单。
+        forgetKept("/collections");
         forgetKept("/collections/" + c.id);
         removed(
           ["已删除片单", result.note]
@@ -397,7 +398,7 @@ export function DownloadActions({
         >
           <strong>删除《{c.work.title}》的片单？</strong>
           <p>
-            媒体库文件和当前仍在下载目录中的文件会保留。外部任务和其他片单共用的任务继续由下载器管理。
+            星轨会从下载器移除本片单独占的任务，包括正在下载的任务。外部任务和其他片单共用的任务会保留。媒体库和下载目录中的文件不会删除。
           </p>
           <div className="actions">
             <button

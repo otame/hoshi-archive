@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import archive_scope
@@ -150,11 +151,17 @@ def setup(tmp_path, monkeypatch):
         calls.append((url, kwargs))
         if url.endswith(("/undone", "/done")):
             assert method == "GET"
+            if url.endswith("/undone") and "name" in task and task["state"] == 1:
+                return ok([task])
             return ok([])
         assert method == "POST"
         if url.endswith("/info"):
             assert kwargs["params"] == {"tid": task["id"]}
             return ok(task)
+        if url.endswith("/task/offline_download/cancel"):
+            assert kwargs["params"] == {"tid": task["id"]}
+            task["state"] = 4
+            return ok(None)
         body = kwargs["json"]
         path = body["path"]
         assert path.startswith(CONFIG["folder"] + "/hoshi-")
@@ -821,6 +828,82 @@ def test_unsafe_paths_and_mismatched_manifest_blocked(tmp_path):
         acceleration.match([{"name": "Show/a", "size": 3}], {"Show/a": (4, tmp_path)})
     with pytest.raises(TransferError):
         next(openlist.stream("https://not115.invalid/a", 0, 3))
+
+
+def test_delete_collection_cancels_pending_cloud_download_after_late_submission(setup):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    task.update(state=1)
+    job = step(lib, tid)
+    # OpenList 已接收请求，但片单删除时还没拿到任务编号，列表也暂时查不到。
+    cloud_jobs.update(lib.folder, tid, remote_id="")
+    name = task.pop("name")
+    with pytest.raises(HTTPException) as pending:
+        lib.control_download(c["id"], "delete")
+    assert pending.value.status_code == 409 and cloud_jobs.job_for(lib.folder, tid)
+    task["name"] = name
+    lib.refresh(c["id"], "retry")
+    assert task["state"] == 4 and not cloud_jobs.job_for(lib.folder, tid)
+    assert [kw["params"] for url, kw in calls if url.endswith("/cancel")] == [
+        {"tid": job["remote_id"]}
+    ]
+
+
+def test_delete_collection_preserves_cloud_task_with_changed_destination(setup):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    task.update(state=1)
+    assert step(lib, tid)["remote_id"] == task["id"]
+    task.update(name=f"download {MAGNET} to (/other)")
+    result = lib.control_download(c["id"], "delete")
+    assert result["state"] == "deleted" and "未取消" in result["note"]
+    assert task["state"] == 1 and not any(url.endswith("/cancel") for url, _ in calls)
+
+
+def test_delete_collection_preserves_cloud_download_if_another_task_uses_same_hash(setup, monkeypatch):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    task.update(state=1)
+    assert step(lib, tid)["remote_id"] == task["id"]
+    other = {
+        "id": "external", "state": 1,
+        "name": f"download magnet:?dn=Other&xt=urn:btih:{HASH} to (/other)",
+    }
+    request = openlist._request
+
+    def shared(url, method, **kwargs):
+        if url.endswith("/undone"):
+            return ok([task, other])
+        return request(url, method, **kwargs)
+
+    monkeypatch.setattr(openlist, "_request", shared)
+    assert lib.control_download(c["id"], "delete")["state"] == "deleted"
+    assert task["state"] == 1 and not any(url.endswith("/cancel") for url, _ in calls)
+
+
+def test_delete_collection_waits_for_openlist_cancellation_before_unlinking(setup, monkeypatch):
+    lib, c, task, calls = setup
+    tid = direct(lib, c)
+    task.update(state=1)
+    assert step(lib, tid)["remote_id"] == task["id"]
+    request = openlist._request
+
+    def delayed(url, method, **kwargs):
+        if url.endswith("/undone"):
+            return ok([])  # 列表暂时漏掉该任务，仍可凭已保存的编号核实。
+        reply = request(url, method, **kwargs)
+        if url.endswith("/cancel"):
+            task["state"] = 3
+        return reply
+
+    monkeypatch.setattr(openlist, "_request", delayed)
+    with pytest.raises(HTTPException) as pending:
+        lib.control_download(c["id"], "delete")
+    assert pending.value.status_code == 409 and cloud_jobs.job_for(lib.folder, tid)
+    task["state"] = 4
+    lib.refresh(c["id"], "retry")
+    assert not cloud_jobs.job_for(lib.folder, tid)
+    assert len([url for url, _ in calls if url.endswith("/cancel")]) == 1
 
 
 def test_direct_pauses_retries_and_preserves_wrong_folder(setup):

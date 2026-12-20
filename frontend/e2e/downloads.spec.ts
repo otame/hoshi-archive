@@ -49,6 +49,10 @@ test("进行中的片单显示字节进度且支持暂停、继续和确认删�
     card.getByRole("button", { name: "暂停", exact: true }),
   ).toBeVisible();
   await card.getByRole("button", { name: "删除", exact: true }).click();
+  const confirm = card.getByRole("group", { name: "确认删除片单" });
+  await expect(confirm).toContainText("移除本片单独占的任务，包括正在下载的任务");
+  await expect(confirm).toContainText("外部任务和其他片单共用的任务会保留");
+  await expect(confirm).toContainText("媒体库和下载目录中的文件不会删除");
   await card.getByRole("button", { name: "取消", exact: true }).click();
   expect((await request.get(path)).ok()).toBeTruthy();
   await card.getByRole("button", { name: "删除", exact: true }).click();

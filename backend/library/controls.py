@@ -75,7 +75,7 @@ class Controls:
         state, detail = {
             "pausing": ("paused", "已暂停片单"),
             "resuming": ("active", "已继续片单"),
-            "deleting": ("deleted", "已删除下载任务，保留磁盘上的文件"),
+            "deleting": ("deleted", "已删除片单，保留磁盘上的文件"),
         }[pending]
         stamp = self.utcnow()
         with self.store.tx() as run:

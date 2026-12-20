@@ -24,6 +24,9 @@ class DownloadClient:
             raise TransferError("UNAVAILABLE", "下载器暂不可用", 503)
         return self.rows
 
+    def files(self, ident):
+        return []
+
     def add(self, payload, tag):
         self.rows.append(
             dict(
@@ -135,6 +138,42 @@ def test_live_progress_shared_control_and_remaining_files(setup, tmp_path):
     assert held.read_bytes() == b"source data"
     again = make(2)
     assert again != b and get(again)["state"] == "active"
+
+
+def test_deleting_collection_removes_active_downloads_but_keeps_shared_one(setup):
+    api, lib, qb, make = setup
+    cid, other = make(1), make(2)
+    c = lib.collection(cid)
+    episode = "b" * 40
+    service.submit(
+        lib.folder, lib.config(), c,
+        {"magnet": "magnet:?xt=urn:btih:" + episode, "role": "episode", "target_keys": ["S01E01"]},
+    )
+    service.poll_assets(lib.folder, lib.config(), c)
+    result = api.delete("/api/collections/" + cid).json()
+    assert result["state"] == "deleted" and "1 个 qB 任务已移除" in result["note"]
+    assert "共享" in result["note"] and qb.calls == [("delete", episode)]
+    assert [(r["hash"], r["state"]) for r in qb.rows] == [(HASH, "downloading")]
+    assert _transfers(api, other)[0]["status"] == "downloading"
+
+
+def test_deleting_collection_waits_for_qb_to_list_just_submitted_download(setup, monkeypatch):
+    api, lib, qb, make = setup
+    visible = "c" * 40
+    with monkeypatch.context() as delayed:
+        delayed.setattr(qb, "torrents", lambda: [r for r in qb.rows if r["hash"] != HASH])
+        cid = make(1)
+        url = "/api/collections/" + cid
+        c = lib.collection(cid)
+        service.submit(lib.folder, lib.config(), c, {"magnet": "magnet:?xt=urn:btih:" + visible})
+        service.poll_assets(lib.folder, lib.config(), c)
+        assert [t["status"] for t in _transfers(api, cid)] == ["submitting", "downloading"]
+        assert api.delete(url).status_code == 409
+        assert api.get(url).json()["state"] == "deleting"
+        assert qb.calls == [("delete", visible)] and len(_transfers(api, cid)) == 1
+    lib.refresh(cid, "retry")
+    assert api.get(url).status_code == 404
+    assert qb.calls == [("delete", visible), ("delete", HASH)] and not qb.rows
 
 
 def test_remote_identity_and_external_stop_are_respected(setup):
