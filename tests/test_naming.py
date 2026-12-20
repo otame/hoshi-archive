@@ -91,7 +91,14 @@ def test_tvdb_series_preview_uses_the_series_id_without_creating_the_path(tmp_pa
     assert not list(tmp_path.iterdir())
 
 
-def test_tvdb_movie_prefers_the_tmdb_tag_over_imdb():
+def test_tvdb_movie_uses_tmdb_then_imdb_and_omits_an_unknown_tag():
+    # TVDB 电影没有外部标识时省略标签，路径仍须清理片名里的保留字符。
+    movie = {"kind": "movie", "provider": "tvdb", "source_id": "8123", "year": 2025, "title": "CON:作品"}
+    assert plex_path("Movies", movie, [], ".mkv") == Path("Movies/CON_作品 (2025)/CON_作品 (2025).mkv")
+    movie["external_ids"] = {"imdb_id": "tt123456"}
+    assert plex_path("Movies", movie, [], ".mkv") == Path(
+        "Movies/CON_作品 (2025) {imdb-tt123456}/CON_作品 (2025).mkv"
+    )
     work = {**MOVIE_WORK, "provider": "tvdb", "external_ids": {"tmdb": 95, "imdb": "tt991"}}
     assert plex_path("Movies", work, MOVIE_TARGET, ".mkv") == Path(
         "Movies/星轨档案 剧场版 (2025) {tmdb-95}/星轨档案 剧场版 (2025).mkv"

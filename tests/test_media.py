@@ -1231,20 +1231,6 @@ def test_a11_unseasoned_forum_subtitle_scopes_candidate_without_assuming_sync(li
     assert not first["subtitle_satisfied"] and not second["candidates"]
 
 
-def test_a12_movie_tag_templates_and_raw_title():
-    ref = {
-        "kind": "movie",
-        "provider": "tvdb",
-        "source_id": "8123",
-        "year": 2025,
-        "title": "CON:作品",
-    }
-    assert str(plex_path("Movies", ref, [], ".mkv")).endswith("CON_作品 (2025).mkv")
-    assert "{tvdb-" not in str(plex_path("Movies", ref, [], ".mkv"))
-    ref["external_ids"] = {"imdb_id": "tt123456"}
-    assert "{imdb-tt123456}" in str(plex_path("Movies", ref, [], ".mkv"))
-
-
 def test_a13_copy_fallback_conflict_and_preserve(library, monkeypatch):
     data, cfg, c, video = library
     a = video(1, ".chs.srt")
