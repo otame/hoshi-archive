@@ -35,7 +35,9 @@ def test_activity_translates_existing_audit_rows_and_paginates_without_secrets(
         assert result["items"][0]["title"] == order["work"]["title"]
         assert result["items"][0]["collection_id"] is None
         assert "已入库 1/1" in result["items"][1]["detail"]
-        app.state.library.record_activity("startup", "片库已启动")
+        app.state.library.record_activity("cleanup", "清理完成")
+        latest = client.get("/api/activity", params={"limit": 1}).json()["items"][0]
+        assert latest["label"] == "清理下载源文件" and latest["category"] == "library"
         older = client.get(
             "/api/activity", params={"before": result["next_before"], "limit": 2}
         ).json()

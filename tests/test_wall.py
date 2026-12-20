@@ -2,13 +2,16 @@ import json
 import threading
 import time
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zipfile import ZipFile
 
 import pytest
+from fastapi.testclient import TestClient
 
+from backend.app import create_app
 from backend.catalog import discovery
-from backend.catalog.common import db_at
+from backend.catalog.common import CatalogError, db_at
+from backend.settings import defaults
 from scripts.build_bangumi_index import build
 
 
@@ -207,3 +210,111 @@ def test_bundled_archive_filters_and_pages_on_first_request_without_network(
             ("live", 2020, "regions1-new", updated.timestamp() + 1, json.dumps([card])),
         )
     assert browse(tmp_path, types="TV")["total"] == 1
+
+
+def test_airing_wall_lists_recent_calendar_shows_and_filters_by_weekday(tmp_path):
+    discovery._airing_cache.clear()
+    app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
+    client = TestClient(app)
+
+    today = date.today()
+    oldest = date.fromordinal(today.toordinal() - discovery._AIRING_WINDOW_DAYS).isoformat()
+    newest = date.fromordinal(today.toordinal() + 14).isoformat()
+
+    full = client.get("/api/discovery/airing?types=TV,WEB,MOVIE,OVA&region=ALL&limit=100")
+    assert full.status_code == 200
+    body = full.json()
+    assert body["today_weekday"] == today.isoweekday()
+    assert body["total"] == len(body["items"])
+    for card in body["items"]:
+        assert oldest <= card["date"] <= newest
+        assert card["weekday"] == date.fromisoformat(card["date"]).isoweekday()
+
+    for day in range(1, 8):
+        picked = client.get(f"/api/discovery/airing?types=TV,WEB,MOVIE,OVA&region=ALL&limit=100&weekday={day}").json()
+        assert all(card["weekday"] == day for card in picked["items"])
+        assert picked["total"] == sum(card["weekday"] == day for card in body["items"])
+
+    assert client.get("/api/discovery/airing?weekday=8").status_code == 422
+    assert client.get("/api/discovery/airing?region=XX").status_code == 422
+
+
+def test_airing_drops_long_running_shows_and_enriches_from_snapshot(monkeypatch, tmp_path):
+    discovery._airing_cache.clear()
+    today = date.today()
+    recent = date.fromordinal(today.toordinal() - 30).isoformat()
+    calendar = [
+        {"subject_id": 1, "title": "新番", "original_title": "", "date": recent, "weekday": 3,
+         "type": "TV", "regions": [], "poster": None, "score": 7.5, "votes": 100, "aliases": [], "enriched": False},
+        {"subject_id": 2, "title": "长寿番", "original_title": "", "date": "1999-10-20", "weekday": 3,
+         "type": "TV", "regions": [], "poster": None, "score": 8.0, "votes": 5000, "aliases": [], "enriched": False},
+    ]
+    monkeypatch.setattr(discovery, "_calendar_cards", lambda config: [dict(c) for c in calendar])
+    monkeypatch.setattr(
+        discovery,
+        "_snapshot_cards",
+        lambda root, ns, year: [{"subject_id": 1, "type": "WEB", "regions": ["JP"], "poster": "/art/p.jpg", "aliases": ["别名"]}],
+    )
+    config = {**defaults(tmp_path, "demo"), "mode": "live"}
+    out = discovery.airing(
+        tmp_path, config, types="TV,WEB", region="JP", score_min=None, score_max=None,
+        votes_min=0, sort="date_desc", limit=24,
+    )
+    assert [card["subject_id"] for card in out["items"]] == [1]
+    assert out["items"][0]["type"] == "WEB"
+    with pytest.raises(CatalogError):
+        discovery.airing(
+            tmp_path, config, types="TV", region="JP", score_min=None, score_max=None,
+            votes_min=0, sort="date_desc", limit=24, weekday=9,
+        )
+    discovery._airing_cache.clear()
+
+
+def test_an_outdated_calendar_is_served_while_a_fresh_one_is_fetched(monkeypatch, tmp_path):
+    # The home page and 当季在播 read the calendar; neither should wait on Bangumi
+    # each time the half-hour cache runs out.
+    discovery._airing_cache.clear()
+    today = date.today()
+    fetches = []
+    release = threading.Event()
+
+    def calendar(config):
+        fetches.append(1)
+        if len(fetches) > 1:
+            release.wait(10)
+        return [{"subject_id": 1, "title": f"第 {len(fetches)} 版", "original_title": "",
+                 "date": today.isoformat(), "weekday": today.isoweekday(), "type": "TV",
+                 "regions": [], "poster": None, "score": None, "votes": 0, "aliases": [],
+                 "enriched": False}]
+
+    monkeypatch.setattr(discovery, "_calendar_cards", calendar)
+    monkeypatch.setattr(discovery, "_snapshot_cards", lambda root, ns, year: [])
+    config = {**defaults(tmp_path, "demo"), "mode": "live"}
+    cards, _ = discovery._airing_source(tmp_path, config, "live", False, today=today)
+    assert cards[0]["title"] == "第 1 版"
+    key = (str(tmp_path), "live")
+    fetched, merged, day = discovery._airing_cache[key]
+    discovery._airing_cache[key] = (fetched - discovery._AIRING_TTL - 1, merged, day)
+
+    started = time.monotonic()
+    cards, _ = discovery._airing_source(tmp_path, config, "live", False, today=today)
+    assert cards[0]["title"] == "第 1 版"
+    assert time.monotonic() - started < 2
+    # Asking again while the fetch runs does not start another one.
+    discovery._airing_source(tmp_path, config, "live", False, today=today)
+    release.set()
+    deadline = time.monotonic() + 10
+    while discovery._airing_cache[key][1][0]["title"] != "第 2 版":
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert len(fetches) == 2
+    # 刷新 still waits for Bangumi.
+    cards, _ = discovery._airing_source(tmp_path, config, "live", True, today=today)
+    assert cards[0]["title"] == "第 3 版"
+    discovery._airing_cache.clear()
+
+
+def test_calendar_images_are_upgraded_to_https():
+    assert discovery._https_image("http://lain.bgm.tv/pic/cover/c/1.jpg") == "https://lain.bgm.tv/pic/cover/c/1.jpg"
+    assert discovery._https_image("http://evil.example/x.jpg") is None
+    assert discovery._https_image("https://lain.bgm.tv/x.jpg") == "https://lain.bgm.tv/x.jpg"

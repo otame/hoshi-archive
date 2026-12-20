@@ -1,15 +1,12 @@
-"""Phase 0 foundation tests: incremental migrations, owner_key, versioned decisions, retention & Clock."""
+"""下载身份与版本隔离、共享种子、保种和退役策略。"""
 
 import json
-import sqlite3
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from tracking_fixtures import _demo_config, _targets, _work
 
 from backend.clock import ManualClock
 from backend.library import Library
@@ -17,350 +14,11 @@ from backend.media import decisions as dec
 from backend.media import ledger, publish, retirement, workflow
 from backend.media.core import stamp
 from backend.media.subtitles import database as operations_db
-from backend.settings import defaults
-from backend.sqlite_schema import migrate_schema
-from backend.storage import compute_owner_key
 from backend.transfers import service as transfer_service
 from backend.transfers.client import QBittorrent
 from backend.transfers.store import db as transfer_db
 from backend.transfers.store import dumps
 from backend.transfers.torrents import Payload, TransferError
-
-
-def _work(source_id="900001", kind="tv", provider="tmdb"):
-    return {
-        "provider": provider,
-        "kind": kind,
-        "source_id": source_id,
-        "title": "星轨档案",
-        "original_title": "Hoshi Archive",
-        "year": "2023",
-    }
-
-
-def _targets(season=1, start=1, end=12):
-    return [
-        {
-            "key": f"S{season:02d}E{n:02d}",
-            "season": season,
-            "episode": n,
-            "title": f"Ep {n}",
-        }
-        for n in range(start, end + 1)
-    ]
-
-
-def test_sqlite_schema_rechecks_version_and_requires_callable(tmp_path):
-    conn = sqlite3.connect(tmp_path / "aux.sqlite3")
-    try:
-        with pytest.raises(TypeError):
-            migrate_schema(
-                conn,
-                "CREATE TABLE IF NOT EXISTS t(id TEXT PRIMARY KEY);",
-                {2: "ALTER TABLE t ADD COLUMN x TEXT;"},
-                base_version=1,
-            )
-
-        calls = []
-
-        def step_v2(c):
-            calls.append(2)
-            c.execute("ALTER TABLE t ADD COLUMN x TEXT")
-
-        migrate_schema(
-            conn,
-            "CREATE TABLE IF NOT EXISTS t(id TEXT PRIMARY KEY);",
-            {2: step_v2},
-            base_version=1,
-        )
-        assert calls == [2]
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
-
-        # Re-running is a no-op and does not invoke step_v2 again.
-        migrate_schema(
-            conn,
-            "CREATE TABLE IF NOT EXISTS t(id TEXT PRIMARY KEY);",
-            {2: step_v2},
-            base_version=1,
-        )
-        assert calls == [2]
-    finally:
-        conn.close()
-
-
-def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
-    media_dir = tmp_path / "media"
-    media_dir.mkdir(parents=True)
-    with sqlite3.connect(media_dir / "operations.sqlite3") as conn:
-        conn.executescript(
-            """
-            CREATE TABLE subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
-            CREATE TABLE requests (collection TEXT, id TEXT, state TEXT, result TEXT, updated REAL, PRIMARY KEY(collection,id));
-            CREATE TABLE writes (dest TEXT PRIMARY KEY, source TEXT, identity TEXT, phase TEXT);
-            CREATE TABLE published (collection TEXT, target TEXT, source TEXT, dest TEXT, PRIMARY KEY(collection,target));
-            CREATE TABLE orders (library TEXT, identity TEXT, ordering TEXT, PRIMARY KEY(library,identity));
-            CREATE TABLE episode_mux (dest TEXT, output TEXT, source TEXT NOT NULL, video TEXT NOT NULL, audio TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(dest,output));
-            CREATE TABLE library_roots (root TEXT PRIMARY KEY, ident TEXT NOT NULL);
-            CREATE TABLE fonts (sha256 TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL);
-            INSERT INTO published VALUES('c1', 'S01E01', '/dl/e01.mkv', '/tv/S01E01.mkv');
-            PRAGMA user_version=3;
-            """
-        )
-
-    with operations_db(tmp_path) as db:
-        # v4 adds the version ledger; v5 adds the BD replacement record.
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
-        assert db.execute("SELECT count(*) FROM replaced").fetchone()[0] == 0
-        pub_cols = [r[1] for r in db.execute("PRAGMA table_info(published)").fetchall()]
-        assert pub_cols == ["collection", "target", "source", "dest"]
-        ver = ledger.active_version(db, "c1", "S01E01")
-        assert ver is not None
-        assert ver["id"] == "legacy:c1:S01E01"
-        assert ver["source"] == "/dl/e01.mkv"
-        assert ver["dest"] == "/tv/S01E01.mkv"
-        assert ver["state"] == "installed"
-        assert db.execute("SELECT count(*) FROM swaps").fetchone()[0] == 0
-
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute(
-                """INSERT INTO episode_versions(id, collection, target, state)
-                   VALUES('ver:dup', 'c1', 'S01E01', 'installed')"""
-            )
-
-        # Explicit distinct version_id supersedes old row even if source path were identical.
-        new_vid = ledger.record_installed_version(
-            db,
-            "c1",
-            "S01E01",
-            source="/dl/e01.mkv",
-            dest="/tv/S01E01.mkv",
-            tier="bdrip",
-            version_id="ver:bd01",
-            now=1234.0,
-        )
-        assert new_vid == "ver:bd01"
-        old_state = db.execute(
-            "SELECT state FROM episode_versions WHERE id='legacy:c1:S01E01'"
-        ).fetchone()[0]
-        assert old_state == "superseded"
-        assert ledger.active_version(db, "c1", "S01E01")["tier"] == "bdrip"
-
-    with operations_db(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
-        assert ledger.active_version(db, "c1", "S01E01")["id"] == "ver:bd01"
-
-
-def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
-    with sqlite3.connect(tmp_path / "transfer.sqlite3") as conn:
-        conn.executescript(
-            """
-            CREATE TABLE searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
-            CREATE TABLE work_search_scopes(id TEXT PRIMARY KEY, selection TEXT, created REAL);
-            CREATE TABLE results(search_id TEXT, source TEXT, items TEXT, status TEXT, message TEXT, page INTEGER, has_more INTEGER, busy INTEGER, PRIMARY KEY(search_id,source));
-            CREATE TABLE transfers(id TEXT PRIMARY KEY, title TEXT, source TEXT, scope TEXT, client TEXT, hashes TEXT, tag TEXT, status TEXT, message TEXT, progress REAL, raw BLOB, magnet TEXT, recipe TEXT, remote_hash TEXT);
-            CREATE TABLE identities(client TEXT, hash TEXT, transfer_id TEXT, PRIMARY KEY(client,hash));
-            CREATE TABLE links(collection TEXT, transfer_id TEXT, PRIMARY KEY(collection,transfer_id));
-            CREATE TABLE intents(collection TEXT, key TEXT, signature TEXT, transfer_id TEXT, PRIMARY KEY(collection,key));
-            CREATE TABLE transfer_stats(transfer_id TEXT PRIMARY KEY, completed INTEGER, total INTEGER);
-            CREATE TABLE controlled_stops(transfer_id TEXT PRIMARY KEY);
-            CREATE TABLE season_pack_links(collection TEXT, transfer_id TEXT, selection TEXT NOT NULL, confirmed INTEGER NOT NULL, PRIMARY KEY(collection,transfer_id));
-            CREATE TABLE season_metadata_holds(transfer_id TEXT PRIMARY KEY);
-            INSERT INTO transfers VALUES('t1','[VCB-Studio] Show BDRip','nyaa','public','cli','["aaa"]','animebd-t1','ready','ok',1,X'','magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','','aaa');
-            INSERT INTO links VALUES('c1','t1');
-            PRAGMA user_version=4;
-            """
-        )
-
-    with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
-        row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
-        assert row["tier"] == "unknown"
-        assert row["submitted"] == 0
-        assert row["retention_mode"] == "retire_on_publish"
-        assert row["seed_ratio"] == 0
-        assert row["seed_hours"] == 0
-        assert row["qb_category"] == ""
-        link = dict(conn.execute("SELECT * FROM links WHERE collection='c1'").fetchone())
-        assert link["role"] == "pack"
-        assert link["target_keys"] == "[]"
-
-    assert transfer_service._merge_retention(
-        {"retention_mode": "retire_on_publish", "seed_ratio": 0.0, "seed_hours": 0},
-        "seed_until",
-        1.5,
-        24,
-    ) == ("seed_until", 1.5, 24)
-    assert transfer_service._merge_retention(
-        {"retention_mode": "seed_until", "seed_ratio": 1.5, "seed_hours": 24},
-        "seed_until",
-        1.0,
-        72,
-    ) == ("seed_until", 1.5, 72)
-    assert transfer_service._merge_retention(
-        {"retention_mode": "seed_until", "seed_ratio": 2.0, "seed_hours": 48},
-        "keep_seeding",
-        0.0,
-        0,
-    ) == ("keep_seeding", 0.0, 0)
-
-
-def test_alembic_0007_upgrade_backfills_owner_key_and_handles_duplicates(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'library.sqlite3'}")
-    cfg = Config()
-    cfg.set_main_option(
-        "script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations")
-    )
-    with engine.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0006")
-        tv_root = str((tmp_path / "TV Shows").resolve())
-        work_json = json.dumps(_work())
-        cour1 = json.dumps(_targets(1, 1, 12))
-        cour2 = json.dumps(_targets(1, 13, 24))
-        for cid, ident, targets_json, created, report_json, state in [
-            ("c_old", "id_old", cour1, "2026-01-01T00:00:00+00:00", '{"complete":true}', "active"),
-            ("c_dup", "id_dup", cour1, "2026-01-02T00:00:00+00:00", '{"complete":false}', "active"),
-            ("c_del", "deleted:c_del", cour1, "2026-01-03T00:00:00+00:00", '{}', "deleted"),
-            ("c_cour2", "id_cour2", cour2, "2026-01-04T00:00:00+00:00", '{}', "active"),
-        ]:
-            conn.exec_driver_sql(
-                """INSERT INTO collections(
-                       id, identity, work, ordering, targets, policy, library_root,
-                       created, updated, report, state
-                   ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (cid, ident, work_json, "aired", targets_json, "{}", tv_root, created, created, report_json, state),
-            )
-        command.upgrade(cfg, "head")
-
-    with engine.connect() as conn:
-        rows = {
-            r["id"]: dict(r)
-            for r in conn.exec_driver_sql("SELECT * FROM collections").mappings().all()
-        }
-        expected_cour1 = compute_owner_key(tv_root, _work(), "aired", _targets(1, 1, 12))
-        expected_cour1_grown = compute_owner_key(tv_root, _work(), "aired", _targets(1, 1, 13))
-        expected_cour2 = compute_owner_key(tv_root, _work(), "aired", _targets(1, 13, 24))
-        assert expected_cour1 == expected_cour1_grown
-        assert expected_cour1 != expected_cour2
-
-        assert rows["c_old"]["owner_key"] == expected_cour1
-        assert rows["c_old"]["lifecycle"] == "archived"
-        assert rows["c_old"]["kind"] == "archive"
-        assert rows["c_dup"]["owner_key"] is None
-        assert rows["c_dup"]["lifecycle"] == "collecting"
-        assert rows["c_del"]["owner_key"] is None
-        assert rows["c_cour2"]["owner_key"] == expected_cour2
-
-        tables = {
-            r[0]
-            for r in conn.exec_driver_sql(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        assert {"subscriptions", "feed_items"} <= tables
-        assert "release_watches" not in tables
-    engine.dispose()
-
-
-def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
-    cfg = Config()
-    cfg.set_main_option(
-        "script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations")
-    )
-
-    # 1. Dirty data (missing source_id + corrupt JSON) does not block upgrade.
-    engine1 = create_engine(f"sqlite:///{tmp_path / 'dirty.sqlite3'}")
-    with engine1.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0006")
-        tv_root = str((tmp_path / "TV Shows").resolve())
-        conn.exec_driver_sql(
-            """INSERT INTO collections(
-                   id, identity, work, ordering, targets, policy, library_root,
-                   created, updated, report, state
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "c_missing_id",
-                "id_missing",
-                json.dumps({"provider": "tmdb", "kind": "tv"}),
-                "aired",
-                json.dumps(_targets(1, 1, 1)),
-                "{}",
-                tv_root,
-                "2026-01-01T00:00:00+00:00",
-                "2026-01-01T00:00:00+00:00",
-                '{"complete":true}',
-                "active",
-            ),
-        )
-        conn.exec_driver_sql(
-            """INSERT INTO collections(
-                   id, identity, work, ordering, targets, policy, library_root,
-                   created, updated, report, state
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "c_corrupt",
-                "id_corrupt",
-                "{not-json",
-                "aired",
-                "{not-json",
-                "{}",
-                tv_root,
-                "2026-01-02T00:00:00+00:00",
-                "2026-01-02T00:00:00+00:00",
-                "{bad-report",
-                "active",
-            ),
-        )
-        conn.exec_driver_sql(
-            """INSERT INTO collections(
-                   id, identity, work, ordering, targets, policy, library_root,
-                   created, updated, report, state
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                "c_good",
-                "id_good",
-                json.dumps(_work()),
-                "aired",
-                json.dumps(_targets(1, 1, 12)),
-                "{}",
-                tv_root,
-                "2026-01-03T00:00:00+00:00",
-                "2026-01-03T00:00:00+00:00",
-                "{}",
-                "active",
-            ),
-        )
-        command.upgrade(cfg, "head")
-
-    with engine1.connect() as conn:
-        rows = {
-            r["id"]: dict(r)
-            for r in conn.exec_driver_sql("SELECT * FROM collections").mappings().all()
-        }
-        assert rows["c_missing_id"]["owner_key"] is None
-        assert rows["c_missing_id"]["lifecycle"] == "archived"
-        assert rows["c_corrupt"]["owner_key"] is None
-        assert rows["c_corrupt"]["lifecycle"] == "collecting"
-        assert rows["c_good"]["owner_key"] == compute_owner_key(
-            tv_root, _work(), "aired", _targets(1, 1, 12)
-        )
-    engine1.dispose()
-
-    # 2. Half-migrated DB (columns already added while alembic_version is still 0006) recovers cleanly.
-    engine2 = create_engine(f"sqlite:///{tmp_path / 'half.sqlite3'}")
-    with engine2.begin() as conn:
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0006")
-        conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN kind TEXT NOT NULL DEFAULT 'archive'")
-        conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'collecting'")
-        conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN target_mode TEXT NOT NULL DEFAULT 'frozen'")
-        conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN upgrade TEXT NOT NULL DEFAULT '{}'")
-        conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
-        command.upgrade(cfg, "head")
-        ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0010"
-    engine2.dispose()
 
 
 def test_library_owner_key_reuse_release_and_decide_rejects_forged_version(tmp_path):
@@ -533,7 +191,7 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     assert web_replan["rows"][0]["subtitle"]["id"] == "cand_web_1"
     assert web_replan["rows"][0]["waived"] is True
 
-    # 2. Higher-tier BD candidate arrives (remove old dest to allow publish.apply_plan in Phase 0).
+    # 2. Higher-tier BD candidate arrives (remove old dest to allow publish.apply_plan).
     old_dest = Path(web_row["destination"])
     old_dest.unlink()
     for side in old_dest.parent.glob("S01E01*"):
@@ -613,14 +271,6 @@ def test_real_flow_web_to_bd_candidate_version_isolation_and_same_tier_redownloa
     )
     assert redl_plan["rows"][0]["version_id"] == bd_row["version_id"]
     assert redl_plan["rows"][0]["waived"] is True
-
-
-def test_retired_settings_stay_out_of_defaults(tmp_path):
-    retired = {
-        "bd_tracking_enabled", "bd_tracking_mode", "bd_disk_budget_gb", "quarantine_hours",
-        "auto_download_private", "private_seed_ratio", "private_seed_hours", "plex_path_mappings",
-    }
-    assert retired.isdisjoint(defaults(tmp_path, "demo"))
 
 
 def test_submit_validation_and_shared_torrent_category_update(tmp_path):
@@ -1085,3 +735,42 @@ def test_tracking_web_assumes_embedded_subtitles_while_bd_and_archive_still_requ
     assert plan_a["rows"][0]["subtitle_satisfied"] is False
     assert "subtitle_assumed" not in plan_a["rows"][0]
 
+
+def test_episode_transfer_requires_single_target_and_integer_offset(tmp_path):
+    cfg = _demo_config(tmp_path)
+    col = {
+        "id": "c1",
+        "state": "active",
+        "cancelled": False,
+        "work": {"kind": "tv", "title": "潮汐电台"},
+        "targets": [{"key": "S01E01", "season": 1, "episode": 1}],
+        "policy": {},
+    }
+    magnet = "magnet:?xt=urn:btih:" + "1" * 40 + "&dn=Test"
+
+    # Empty target_keys on role='episode' MUST return 422 INVALID_INPUT.
+    with pytest.raises(TransferError) as exc_empty:
+        transfer_service.prepare(
+            tmp_path, cfg, col, {"magnet": magnet, "role": "episode", "target_keys": []}
+        )
+    assert exc_empty.value.code == "INVALID_INPUT"
+    assert exc_empty.value.status == 422
+
+    # Multiple target_keys on role='episode' MUST return 422 INVALID_INPUT.
+    with pytest.raises(TransferError) as exc_multi:
+        transfer_service.prepare(
+            tmp_path, cfg, col, {"magnet": magnet, "role": "episode", "target_keys": ["S01E01", "S01E02"]}
+        )
+    assert exc_multi.value.code == "INVALID_INPUT"
+    assert exc_multi.value.status == 422
+
+    # Non-integer episode_offset MUST return 422 INVALID_INPUT (not 500 ValueError).
+    with pytest.raises(TransferError) as exc_off:
+        transfer_service.prepare(
+            tmp_path,
+            cfg,
+            col,
+            {"magnet": magnet, "role": "episode", "target_keys": ["S01E01"], "episode_offset": "abc"},
+        )
+    assert exc_off.value.code == "INVALID_INPUT"
+    assert exc_off.value.status == 422

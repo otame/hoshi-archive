@@ -1,0 +1,436 @@
+"""挂载点、文件归属、下载复用和并发发布保护。"""
+
+import os
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from test_bd_cleanup import HASH, setup  # noqa: F401
+
+from backend.app import create_app
+from backend.library import Library
+from backend.maintenance import prune
+from backend.media import (
+    core,
+    fonts,
+    layout_migration,
+    library_roots,
+    mux_publish,
+    network,
+    publish,
+    retirement,
+    subtitles,
+    workflow,
+)
+from backend.media.core import MediaError
+from backend.transfers import service, torrents
+from backend.transfers.store import db as transfer_db
+
+WORK = {
+    "title": "Show",
+    "kind": "tv",
+    "provider": "tmdb",
+    "source_id": "5",
+    "year": 2026,
+}
+TARGET = [{"key": "S01E01", "season": 1, "episode": 1}]
+
+
+def job(root, transfer):
+    return {
+        "hash": HASH,
+        "tags": "animebd-" + transfer["id"],
+        "size": 100,
+        "amount_left": 0,
+        "progress": 1,
+        "state": "uploading",
+        "save_path": str(root.parent),
+        "content_path": str(root),
+    }
+
+
+def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_path):  # noqa: F811
+    lib, root, qb, add, refresh = setup
+    qb.ack = False  # keep the source, as if the cleanup were still waiting
+    cid, _ = add()
+    first = refresh(cid)
+    assert first["progress"]["published"] == 1
+    tv = tmp_path / "tv"
+    tv.rename(tmp_path / "unmounted")
+    for empty in (False, True):
+        if empty:
+            tv.mkdir()
+        report = refresh(cid)
+        assert report["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
+        assert report["progress"]["published"] == 1 and not report["complete"]
+        assert not list(tv.rglob("*")) and (root / "Show S01E01.mkv").exists()
+    tv.rmdir()
+    (tmp_path / "unmounted").rename(tv)
+    qb.ack = True
+    assert refresh(cid)["source_cleanup"]["status"] == "completed"
+
+
+def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811
+    _, root, qb, add, refresh = setup
+    monkeypatch.setattr(library_roots, "container_unmounted", lambda path: True)
+    cid, _ = add()
+    assert refresh(cid)["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
+    assert not (tmp_path / "tv").exists() and not qb.commands
+    assert (root / "Show S01E01.mkv").exists()
+
+
+def test_library_filled_by_an_earlier_version_is_accepted_only_when_visible(tmp_path):
+    state, root = tmp_path / "state", (tmp_path / "TV").resolve()
+    root.mkdir()
+    video = root / "Show.mkv"
+    with subtitles.database(state) as db:
+        db.execute("INSERT INTO published VALUES('c','S01E01','src',?)", (str(video),))
+    with pytest.raises(MediaError):
+        library_roots.ensure_root(state, root)
+    asked = library_roots.reregister(state, root)
+    assert asked["confirm"] and not (root / library_roots.MARKER).exists()
+    video.write_bytes(b"visible")
+    library_roots.ensure_root(state, root)
+    assert (root / library_roots.MARKER).is_file()
+    (root / library_roots.MARKER).unlink()
+    with pytest.raises(MediaError):
+        library_roots.ensure_root(state, root)
+    assert library_roots.reregister(state, root)["ok"]
+    library_roots.ensure_root(state, root)
+
+
+def test_directory_test_can_accept_a_replaced_library(tmp_path):
+    app = create_app(tmp_path, "live", start_worker=False)
+    with TestClient(app) as client:
+        roots = {
+            "tv_root": str(tmp_path / "TV"),
+            "movie_root": str(tmp_path / "Movies"),
+            "download_root": str(tmp_path / "dl"),
+        }
+        assert client.put("/api/settings", json=roots).status_code == 200
+        folder = app.state.library.folder
+        root = Path(roots["tv_root"]).resolve()
+        library_roots.ensure_root(folder, root)
+        with subtitles.database(folder) as db:
+            db.execute(
+                "INSERT INTO published VALUES('c','S01E01','s',?)",
+                (str(root / "gone.mkv"),),
+            )
+        (root / library_roots.MARKER).unlink()
+        probe = {"service": "tv_root"}
+        asked = client.post("/api/settings/test", json=probe).json()
+        assert not asked["ok"] and asked["confirm"]
+        done = client.post("/api/settings/test", json={**probe, "confirm": True}).json()
+        assert done["ok"]
+        library_roots.ensure_root(folder, root)
+
+
+def test_published_files_missing_false_when_library_unmounted(tmp_path):
+    data = tmp_path / "state"
+    tv = tmp_path / "tv"
+    tv.mkdir()
+    library_roots.ensure_root(data, tv)
+    # Simulate unmounted volume by removing marker
+    (tv / library_roots.MARKER).unlink()
+    col = {
+        "id": "c-missing",
+        "work": {"kind": "tv", "title": "Show"},
+        "targets": [{"key": "S01E01", "season": 1, "episode": 1}],
+    }
+    cfg = {"mode": "live", "tv_root": str(tv)}
+    assert service._published_files_missing(data, cfg, col) is False
+
+
+def test_replace_owned_subtitle_only_replaces_hoshi_owned_files(tmp_path):
+    data = tmp_path / "state"
+    src_dir = tmp_path / "subs"
+    lib_dir = tmp_path / "tv"
+    src_dir.mkdir()
+    lib_dir.mkdir()
+    s1 = src_dir / "v1.chs.srt"
+    s2 = src_dir / "v2.chs.srt"
+    s1.write_text("1\n00:00:01,000 --> 00:00:02,000\nv1\n", encoding="utf-8")
+    s2.write_text("1\n00:00:01,000 --> 00:00:02,000\nv2\n", encoding="utf-8")
+    dst = lib_dir / "Show" / "Season 01" / "Show - S01E01.zh-Hans.srt"
+    cfg = {"publish_mode": "copy"}
+    publish._write(data, cfg, lib_dir, s1, dst, core.stamp(s1), "copy")
+    assert publish.subtitle_owned(data, dst)
+    publish._replace_owned_subtitle(data, cfg, lib_dir, s2, dst, core.stamp(s2), "copy")
+    assert dst.read_text(encoding="utf-8") == s2.read_text(encoding="utf-8")
+    assert publish.subtitle_owned(data, dst)
+
+    # A foreign user-created subtitle must NOT be replaced.
+    foreign = lib_dir / "Show" / "Season 01" / "Show - S01E02.zh-Hans.srt"
+    foreign.write_text("user manual subtitle", encoding="utf-8")
+    assert not publish.subtitle_owned(data, foreign)
+    with pytest.raises(core.MediaError) as exc:
+        publish._replace_owned_subtitle(data, cfg, lib_dir, s2, foreign, core.stamp(s2), "copy")
+    assert exc.value.code == "TARGET_CONFLICT"
+
+
+@pytest.mark.parametrize("private, accepted", [(False, True), (True, False), (None, False)])
+def test_existing_public_torrent_is_reused(setup, private, accepted):  # noqa: F811
+    _, root, qb, add, refresh = setup
+    cid, _ = add()
+    qb.jobs[0].update(tags="", private=private)
+    codes = {i["code"] for i in refresh(cid)["issues"]}
+    assert ("PRIVATE_SCOPE_CONFLICT" not in codes) == accepted
+    assert (root / "Show S01E01.mkv").exists() and not qb.commands
+
+
+def test_same_release_can_be_downloaded_again_after_its_files_are_lost(
+    setup, tmp_path, monkeypatch  # noqa: F811
+):
+    lib, root, qb, _add, refresh = setup
+    saved = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    c = lib.create(WORK, "aired", TARGET, {})
+    payload = torrents.magnet_payload("magnet:?xt=urn:btih:" + HASH + "&dn=Show")
+    monkeypatch.setattr(
+        service, "prepare", lambda *a: (payload, "nyaa", "public", "Show", "")
+    )
+    body = {"release_id": "x", "origin_id": "y", "idempotency_key": "release:x:y"}
+
+    def submit():
+        order = lib.collection(c["id"])
+        return service.submit(lib.folder, lib.config(), order, dict(body))
+
+    first = submit()
+    qb.jobs.append(job(root, first))
+    assert refresh(c["id"])["source_cleanup"]["status"] == "completed"
+    # Nothing is missing yet: a repeated click must not download the season again.
+    assert submit()["id"] == first["id"]
+    for path in (tmp_path / "tv").rglob("S01E01*.mkv"):
+        path.unlink()
+    second = submit()
+    assert second["id"] != first["id"] and second["status"] == "queued"
+    assert submit()["id"] == second["id"]
+    for path, data in saved.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    qb.jobs.append(job(root, second))
+    report = refresh(c["id"])
+    assert report["rows"][0]["published"], report
+    assert report["source_cleanup"]["status"] == "completed"
+
+
+def stamped_modules():
+    from backend.media import cleanup, episode_audio, release_assets
+
+    return (
+        core,
+        publish,
+        mux_publish,
+        workflow,
+        release_assets,
+        episode_audio,
+        layout_migration,
+        cleanup,
+        network,
+        retirement,
+        fonts,
+    )
+
+
+@pytest.mark.parametrize("stored", ["current", "legacy"])
+def test_remuxed_episode_survives_a_new_device_number(setup, monkeypatch, stored):  # noqa: F811
+    try:
+        ffmpeg = core.media_executable("ffmpeg", {})
+    except MediaError:
+        pytest.skip("ffmpeg is not available")
+    _, root, qb, add, refresh = setup
+    sound = root / "Show S01E01.mka"
+    subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=d=4", "-c:a", "flac", sound],
+        check=True,
+    )
+    qb.members.append(
+        {
+            "name": "Show/" + sound.name,
+            "size": sound.stat().st_size,
+            "priority": 1,
+            "index": 9,
+            "progress": 1,
+        }
+    )
+    real = core.stamp
+    if stored == "legacy":
+        # What the previous version wrote: identities including the device number.
+        def legacy(path):
+            return [Path(path).stat().st_dev, *real(path)[1:]]
+
+        for module in stamped_modules():
+            if hasattr(module, "stamp"):
+                monkeypatch.setattr(module, "stamp", legacy)
+        monkeypatch.setattr(
+            mux_publish, "stamp_tokens", lambda p: (core.token(legacy(p)),) * 2
+        )
+    cid, _ = add()
+    report = refresh(cid)
+    assert report["rows"][0]["audio_mux"] and report["source_cleanup"]["status"] == "completed"
+    monkeypatch.undo() if stored == "legacy" else None
+    if stored == "legacy":
+        monkeypatch.setattr(retirement, "QBittorrent", lambda cfg: qb)
+        monkeypatch.setattr(service, "QBittorrent", lambda cfg: qb)
+        assert refresh(cid)["rows"][0]["published"]  # adopts the new form
+    original = Path.stat
+
+    def remounted(self, **kw):
+        st = original(self, **kw)
+        return os.stat_result(
+            (st.st_mode, st.st_ino, st.st_dev + 7, *st[3:10]),
+            {
+                "st_mtime_ns": st.st_mtime_ns,
+                "st_atime_ns": st.st_atime_ns,
+                "st_ctime_ns": st.st_ctime_ns,
+            },
+        )
+
+    monkeypatch.setattr(Path, "stat", remounted)
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: Path(os.path.realpath(self)))
+    report = refresh(cid)
+    assert report["rows"][0]["published"] and report["complete"], report["rows"][0]
+
+
+def test_stopped_order_can_be_resumed(setup):  # noqa: F811
+    lib, *_ = setup
+    c = lib.create(WORK, "aired", TARGET, {})
+    lib.stop_collection(c["id"])
+    assert lib.create(WORK, "aired", TARGET, {})["cancelled"]
+    body = {"magnet": "magnet:?xt=urn:btih:" + HASH}
+    with pytest.raises(torrents.TransferError):
+        service.submit(lib.folder, lib.config(), lib.collection(c["id"]), body)
+    lib.control_download(c["id"], "resume")
+    resumed = lib.collection(c["id"])
+    assert not resumed["cancelled"] and resumed["state"] == "active"
+    assert service.submit(lib.folder, lib.config(), resumed, body)["status"] == "queued"
+
+
+def test_deleted_order_releases_its_episode_order_once_its_files_are_gone(setup):  # noqa: F811
+    lib, _root, _qb, add, refresh = setup
+    cid, _ = add()
+    refresh(cid)
+    lib.control_download(cid, "delete")
+    root = Path(lib.config()["tv_root"]).resolve()
+    c = lib.create({**WORK, "external_ids": {}}, "dvd", TARGET, {})
+    assert lib._order_conflict(c)
+    with pytest.raises(MediaError):
+        publish.order_allowed(lib.folder, root, c, claim=True)
+    for path in root.iterdir():
+        if path.is_dir():
+            shutil.rmtree(path)
+    assert not lib._order_conflict(c)
+    publish.order_allowed(lib.folder, root, c, claim=True)
+    other = lib.create(WORK, "aired", TARGET, {})
+    with pytest.raises(MediaError):
+        publish.order_allowed(lib.folder, root, other)
+
+
+def test_commands_and_uploads_proceed_during_a_long_copy(setup, monkeypatch):  # noqa: F811
+    lib, _root, qb, add, refresh = setup
+    cid, _ = add()
+    copying, finish = threading.Event(), threading.Event()
+    original = shutil.copyfileobj
+
+    def slow(*args):
+        copying.set()
+        assert finish.wait(20)
+        return original(*args)
+
+    monkeypatch.setattr(publish, "_link", lambda *a: False)
+    monkeypatch.setattr(publish.shutil, "copyfileobj", slow)
+    thread = threading.Thread(target=refresh, args=(cid,))
+    thread.start()
+    try:
+        assert copying.wait(10)
+        started = time.monotonic()
+        with subtitles.database(lib.folder) as db:
+            db.execute("INSERT INTO requests VALUES('x','y','done','{}',0)")
+        other = lib.create({**WORK, "source_id": "9"}, "aired", TARGET, {})
+        lib.decide(other["id"], "waive", {"key": "S01E01"})
+        lib.control_download(cid, "pause")
+        assert time.monotonic() - started < 5
+    finally:
+        finish.set()
+        thread.join(20)
+    assert lib.collection(cid)["state"] == "paused"
+    assert not qb.commands  # a paused order is not retired by the running pass
+
+
+def test_pausing_between_publishing_and_cleanup_keeps_the_source(setup, monkeypatch):  # noqa: F811
+    lib, root, qb, add, refresh = setup
+    cid, _ = add()
+    collect = fonts.collect
+
+    def pause_first(*args):
+        lib.control_download(cid, "pause")
+        return collect(*args)
+
+    monkeypatch.setattr(fonts, "collect", pause_first)
+    refresh(cid)
+    assert lib.collection(cid)["state"] == "paused"
+    assert not qb.commands and (root / "Show S01E01.mkv").exists()
+    monkeypatch.setattr(fonts, "collect", collect)
+    lib.control_download(cid, "resume")
+    assert refresh(cid)["source_cleanup"]["status"] == "completed"
+
+
+def test_copied_files_are_verified_and_installed_atomically(setup, tmp_path, monkeypatch):  # noqa: F811
+    _, root, _qb, add, refresh = setup
+    monkeypatch.setattr(publish, "_link", lambda *a: False)
+    cid, _ = add()
+    report = refresh(cid)
+    assert report["source_cleanup"]["status"] == "completed", report
+    assert not list((tmp_path / "tv").rglob("*.part"))
+    assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 2
+    assert not (root / "Show S01E01.mkv").exists()
+
+
+def test_manual_plan_reports_a_busy_worker(setup, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+
+    lib, *_ = setup
+    c = lib.create(WORK, "aired", TARGET, {"preview": True})
+    monkeypatch.setattr("backend.library.BUSY_TIMEOUT", 0.2)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with lib.work:
+            held.set()
+            release.wait(10)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    held.wait(5)
+    with pytest.raises(HTTPException) as busy:
+        lib.preview(c["id"])
+    release.set()
+    thread.join()
+    assert busy.value.status_code == 409
+
+
+def test_old_lookups_are_pruned_and_receipts_are_kept(tmp_path):
+    lib = Library(tmp_path, "live")
+    now = time.time()
+    old = now - 90 * 86400
+    with transfer_db(lib.folder, "live") as db:
+        for name, created in (("old", old), ("new", now)):
+            db.execute("INSERT INTO searches VALUES(?,?,'{}',?)", (name, "c", created))
+            db.execute(
+                "INSERT INTO results VALUES(?,'nyaa','[]','ok','',0,0,0)", (name,)
+            )
+    with subtitles.database(lib.folder) as db:
+        for ident in ("search:x", "paid:1", "source-proof:t", "bundle-v2:x"):
+            db.execute("INSERT INTO requests VALUES('c',?,'done','{}',?)", (ident, old))
+        db.execute("INSERT INTO requests VALUES('c','page:1','pending','{}',?)", (old,))
+    prune(lib.folder, lib.store, "live")
+    with transfer_db(lib.folder, "live") as db:
+        assert [r[0] for r in db.execute("SELECT id FROM searches")] == ["new"]
+        assert [r[0] for r in db.execute("SELECT search_id FROM results")] == ["new"]
+    with subtitles.database(lib.folder) as db:
+        kept = {r[0] for r in db.execute("SELECT id FROM requests")}
+    assert kept == {"paid:1", "source-proof:t", "bundle-v2:x", "page:1"}
+    lib.close()

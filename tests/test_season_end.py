@@ -7,6 +7,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from tracking_fixtures import (
+    FEED,
+    KEYS,
+    SAMPLE_MKV,
+    SEASON,
+    _ensure_probe_when_ffprobe_missing,  # noqa: F401
+    _make_demo_app,
+)
 
 from backend import selection
 from backend.clock import ManualClock
@@ -15,34 +23,13 @@ from backend.media import relocation
 from backend.media.publish import _path_key
 from backend.media.subtitles import database
 from backend.tracking import season_end
-from tests.test_phase1_tracking import (  # noqa: F401  (autouse fixture)
-    SAMPLE_MKV,
-    _ensure_probe_when_ffprobe_missing,
-    _make_demo_app,
-)
 
-KEYS = ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"]
-SEASON = {
-    "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900022"},
-    "order": "aired",
-    "keys": KEYS,
-}
-FEED = {
-    "type": "mikan",
-    "bangumi_id": "9004",
-    "subgroup_id": "382",
-    "subgroup_name": "喵萌奶茶屋",
-    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
-}
 # The demo clock starts on 2026-10-03, the day 潮汐电台 premieres: an autumn show.
 START = 1_791_000_000.0
 
 
 def _local(*parts):
     return datetime(*parts).timestamp()
-
-
-# --- 什么时候处理 --------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -124,9 +111,6 @@ def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
     show = _show("")
     item = _assess(show, _installed(KEYS, _local(2026, 10, 5)), 0, created="2026-10-04T00:00:00+00:00")
     assert item["due"] == _local(2027, 1, 1)
-
-
-# --- 演示数据上完整走一遍 ---------------------------------------------------------------
 
 
 def _app(tmp_path, *, tracking=True, enabled=True):
@@ -389,4 +373,3 @@ def test_the_setting_is_a_switch(tmp_path):
     assert bad.status_code == 422
     assert client.get("/api/settings").json()["tracking_season_end"] is False
     assert client.put("/api/settings", json={"tracking_season_end": True}).json()["tracking_season_end"] is True
-

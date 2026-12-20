@@ -6,6 +6,8 @@ import threading
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from tracking_fixtures import FEED as FEED_A
+from tracking_fixtures import SEASON
 
 from backend import catalog
 from backend.app import create_app
@@ -21,15 +23,6 @@ from backend.transfers.torrents import TransferError
 
 NOW = 1_791_000_000.0
 STAMP = "2026-10-03T04:00:00+00:00"
-KEYS = ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06"]
-WORK_REF = {"provider": "tmdb", "kind": "tv", "source_id": "900022"}
-FEED_A = {
-    "type": "mikan",
-    "bangumi_id": "9004",
-    "subgroup_id": "382",
-    "subgroup_name": "喵萌奶茶屋",
-    "url": "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
-}
 FEED_B = {
     "type": "mikan",
     "bangumi_id": "9005",
@@ -58,7 +51,7 @@ def env(tmp_path):
 def _subscribe(client, feeds=(FEED_A,), **extra) -> dict:
     res = client.post(
         "/api/subscriptions",
-        json={"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": list(feeds), **extra},
+        json={**SEASON, "feeds": list(feeds), **extra},
     )
     assert res.status_code == 200, res.text
     return res.json()
@@ -715,7 +708,7 @@ def test_upsert_validation_errors_are_reported_in_field_order(env):
         ("skip_specials", 1, "skip_specials 需要布尔值"),
         ("enabled", None, "enabled 需要布尔值"),
     ]
-    body = {"work_ref": WORK_REF, "order": "aired", "keys": KEYS}
+    body = dict(SEASON)
     body.update({key: value for key, value, _ in invalid})
     n_collections = library.store.one("SELECT COUNT(*) AS n FROM collections")["n"]
     for key, _value, message in invalid:
@@ -739,7 +732,7 @@ def test_upsert_without_poller_stores_defaults_and_inferred_schedule(tmp_path):
     library = Library(tmp_path, "demo", clock=ManualClock(NOW))
     assert getattr(library, "rss_poller", None) is None
     created = tracking_service.upsert_subscription(
-        library, {"work_ref": WORK_REF, "order": "aired", "keys": KEYS, "feeds": [FEED_A]}
+        library, {**SEASON, "feeds": [dict(FEED_A)]}
     )
     assert library.changed.is_set()
     assert created["subscription"]["collection_id"] == created["collection"]["id"]
@@ -862,7 +855,7 @@ def test_upsert_lifecycle_transitions(env, lifecycle, target_mode, enabled, expe
 def test_upsert_converts_existing_collection_to_tracking(env):
     _app, client, library = env
     col = client.post(
-        "/api/collections", json={"work_ref": WORK_REF, "order": "aired", "keys": KEYS}
+        "/api/collections", json=SEASON
     ).json()
     out = tracking_service.upsert_subscription(library, {"feeds": [FEED_A]}, collection_id=col["id"])
     assert _audit(library, col["id"])[-1] == ("tracking_created", "订阅源：喵萌奶茶屋")
@@ -874,7 +867,7 @@ def test_upsert_new_request_reuses_owner_collection_and_its_stored_settings(env)
     first = _subscribe(client, episode_offset=4)
     cid = first["collection"]["id"]
     second = tracking_service.upsert_subscription(
-        library, {"work_ref": WORK_REF, "order": "aired", "keys": KEYS}
+        library, dict(SEASON)
     )
     assert second["collection"]["id"] == cid
     row = _sub_row(library, cid)

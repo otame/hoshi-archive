@@ -1,13 +1,19 @@
+import gzip
 import hashlib
 import json
+import sqlite3
 from datetime import date
+from pathlib import Path
+from urllib.request import Request
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.catalog import discovery, matching, metadata, router, spotlight
+from backend.catalog import common, discovery, matching, metadata, router, spotlight
 from backend.catalog.common import CatalogError, db_at
+from backend.settings import PROXY_HOSTS
+from scripts import build_bangumi_index
 
 
 @pytest.fixture
@@ -321,6 +327,11 @@ def test_a21_a24_scoped_decisions_and_rejections(client):
 
 
 def test_crosswalk_checksums_are_atomic(tmp_path):
+    # 直连不了 TMDB 的网络通常也直连不了 GitHub；对照表下不来，海报墙就对不上 TMDB 作品。
+    from urllib.parse import urlsplit
+
+    assert PROXY_HOSTS[urlsplit(matching._release).hostname] == "tmdb"
+
     documents = {
         "subjects.json": {
             "schemaVersion": 1,
@@ -483,3 +494,72 @@ def test_tvdb_search_uses_poster_thumbnail_and_translated_summary():
         )["poster"]
         is None
     )
+
+
+def test_catalog_safe_redirect_strips_cross_host_auth():
+    handler = common._SafeAuthRedirectHandler()
+    req = Request("https://api.themoviedb.org/3/tv/1", headers={"Authorization": "Bearer secret"})
+    cross = handler.redirect_request(req, None, 302, "Found", {}, "https://evil.invalid/x")
+    assert "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
+    same = handler.redirect_request(req, None, 302, "Found", {}, "https://api.themoviedb.org/3/tv/2")
+    assert same.get_header("Authorization") == "Bearer secret"
+
+
+def test_catalog_metadata_tvdb_nulls_movie_date_and_zero_query(monkeypatch):
+    row = metadata.metadata_row(
+        "tvdb",
+        "movie",
+        {
+            "id": "movie-77",
+            "name": "Movie",
+            "year": "2024",
+            "releaseDate": "2024-07-19",
+            "remoteIds": None,
+            "seasons": None,
+            "aliases": None,
+        },
+    )
+    assert row["date"] == "2024-07-19" and row["year"] == 2024
+
+    called = []
+    monkeypatch.setattr(
+        metadata,
+        "tmdb",
+        lambda cfg, path, **p: (called.append((path, p)), {"results": [], "total_pages": 0})[1],
+    )
+    res = metadata.search_page({"mode": "live"}, "tmdb", "00", kind="tv")
+    assert res["items"] == [] and called[0][0] == "/search/tv"
+
+    # TVDB empty episodes page must terminate cleanly even when links.next is truthy.
+    monkeypatch.setattr(
+        metadata,
+        "get_work",
+        lambda *a, **k: {"orders": ["aired"], "source_id": "10", "title": "X", "date": ""},
+    )
+    monkeypatch.setattr(
+        metadata,
+        "tvdb",
+        lambda *a, **k: {"data": {"episodes": []}, "links": {"next": "http://loop"}},
+    )
+    assert metadata.get_episodes({"mode": "live"}, "tvdb", "tv", "10", "aired") == []
+
+
+def test_subject_rejects_oversized_id():
+    with pytest.raises(common.CatalogError) as exc:
+        discovery.subject(".", {"mode": "demo"}, 10**25)
+    assert exc.value.status == 422
+
+
+def test_bangumi_wiki_fields_and_bundled_index_clean():
+    fields = build_bangumi_index._wiki_fields("|中文名=演示\n|别名={\n}\n|话数=12\n")
+    alias = next(f for f in fields if f["key"] == "别名")
+    assert alias["value"] == []
+
+    db_path = Path(__file__).resolve().parents[1] / "backend" / "catalog" / "data" / "bangumi.sqlite3"
+    con = sqlite3.connect(db_path)
+    try:
+        for (blob,) in con.execute("SELECT cards FROM years"):
+            for card in json.loads(gzip.decompress(blob).decode("utf-8")):
+                assert "{" not in (card.get("aliases") or [])
+    finally:
+        con.close()

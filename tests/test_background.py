@@ -1,11 +1,14 @@
 """BackgroundService：四个后台线程共用的启动、停止、健康状态和退避。"""
 
 import logging
+import sqlite3
 import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.background import BackgroundService
@@ -291,16 +294,41 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
             "upgrade_scanner": "disabled",
         }
         assert client.get("/healthz").json() == {"status": "ok"}
-        for name, key in (
-            ("catalog_schedule", "scheduler"),
-            ("upgrade_scanner", "upgrade_scanner"),
+        for name, key, state in (
+            ("catalog_schedule", "scheduler", "stopped"),
+            ("upgrade_scanner", "upgrade_scanner", "stopped"),
+            ("library", "worker", "failing"),
+            ("library", "worker", "stopped"),
+            ("rss_poller", "rss_poller", "failing"),
         ):
             service = getattr(app.state, name)
-            monkeypatch.setattr(service, "health", lambda: "stopped")
+            monkeypatch.setattr(service, "health", lambda s=state: s)
             reply = client.get("/api/health")
             assert reply.status_code == 503
-            assert reply.json()["status"] == "error" and reply.json()[key] == "stopped"
+            assert reply.json()["status"] == "error" and reply.json()[key] == state
             assert client.get("/healthz").status_code == 503
             assert client.get("/healthz").json() == {"status": "error"}
             monkeypatch.undo()
         assert client.get("/healthz").status_code == 200
+
+
+def test_worker_survives_a_locked_database_and_reports_failures(setup, monkeypatch):  # noqa: F811
+    lib, *_ = setup
+    original = lib.store.tx
+    broken = threading.Event()
+
+    def tx():
+        if broken.is_set():
+            raise OperationalError("x", {}, sqlite3.OperationalError("locked"))
+        return original()
+
+    monkeypatch.setattr(lib.store, "tx", tx)
+    monkeypatch.setattr(lib.stopped, "wait", lambda timeout=None: time.sleep(0.02))
+    assert lib.health() == "disabled"
+    lib.start()
+    assert eventually(lambda: lib.health() == "running")
+    broken.set()
+    assert eventually(lambda: lib.health() == "failing")
+    assert lib.thread.is_alive()
+    broken.clear()
+    assert eventually(lambda: lib.health() == "running")

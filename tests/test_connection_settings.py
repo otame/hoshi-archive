@@ -2,10 +2,14 @@ import json
 from io import BytesIO
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
+from backend import directory_probe, settings, site_checks
 from backend.app import create_app
 from backend.catalog import common, metadata
+from backend.settings import defaults, validated
+from backend.transfers.torrents import TransferError
 
 
 def test_legacy_publish_mode_is_retired_on_existing_installations(tmp_path, monkeypatch):
@@ -176,3 +180,108 @@ def test_qb_key_migration_preserves_previous_login_until_valid_key_saved(tmp_pat
         config = app.state.config()
         assert config["qb_api_key"] == key and config["qb_url"] == old["qb_url"]
         assert not config["qb_username"] and not config["qb_password"]
+
+
+def test_site_check_reports_each_site_independently(monkeypatch, tmp_path):
+    cfg = {
+        **defaults(tmp_path, "demo"),
+        "mode": "live",
+        "proxy_mode": "custom",
+        "proxy_url": "http://127.0.0.1:7890",
+        "proxy_services": ["mikan"],
+    }
+
+    def boom(config):
+        raise TransferError("UPSTREAM_REDIRECT", "来源转向其他主机（evil.example）", 502)
+
+    def crash(config):
+        raise RuntimeError()
+
+    seen = []
+    checks = {service: (lambda config, s=service: (seen.append(config["probe_timeout"]), (True, s))[1]) for service, _ in site_checks.SITES}
+    checks["mikan"] = boom
+    checks["tvdb"] = crash
+    monkeypatch.setattr(site_checks, "_CHECKS", checks)
+
+    items = {row["service"]: row for row in site_checks.check_sites(cfg, "live")["items"]}
+    assert list(items) == [service for service, _ in site_checks.SITES]
+    assert items["mikan"]["ok"] is False
+    assert items["mikan"]["message"] == "来源转向其他主机（evil.example）"
+    assert items["mikan"]["route"] == "代理"
+    assert items["tvdb"] == {**items["tvdb"], "ok": False, "message": "检测失败", "route": "直连"}
+    assert items["bangumi"]["ok"] is True and items["bangumi"]["message"] == "bangumi"
+    assert seen and set(seen) == {8}
+
+
+def test_settings_test_sites_endpoint_in_demo_mode(tmp_path):
+    app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
+    client = TestClient(app)
+    res = client.post(
+        "/api/settings/test-sites",
+        json={"draft": {"proxy_mode": "custom", "proxy_url": "http://127.0.0.1:7890", "proxy_services": ["anibt"]}},
+    )
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert [row["service"] for row in items] == [service for service, _ in site_checks.SITES]
+    assert all(row["ok"] for row in items)
+    routes = {row["service"]: row["route"] for row in items}
+    assert routes["anibt"] == "代理" and routes["bangumi"] == "直连"
+
+    bad = client.post("/api/settings/test-sites", json={"draft": ["not", "a", "dict"]})
+    assert bad.status_code == 422
+
+    mikan_test = client.post("/api/settings/test", json={"service": "mikan", "draft": {}})
+    assert mikan_test.status_code == 200 and mikan_test.json()["ok"] is True
+
+
+def test_saved_credentials_are_bound_to_normalized_endpoints(tmp_path):
+    base = {**settings.defaults(tmp_path, "live"), "qb_url": "", "qb_api_key": "qbt_" + "A" * 28}
+    # Even when previous qb_url was empty, setting a new qb_url without supplying a new key clears the old key.
+    res = settings.validated(base, {"qb_url": "http://qb:8080"})
+    assert res["qb_api_key"] == ""
+    # Default port / trailing slash normalization preserves credentials.
+    with_url = {**base, "qb_url": "http://qb:80/api"}
+    res2 = settings.validated(with_url, {"qb_url": "http://qb/api/"})
+    assert res2["qb_api_key"] == base["qb_api_key"]
+    saved = {**with_url, "prowlarr_url": "http://prowlarr:9696", "prowlarr_key": "indexer"}
+    assert not validated(saved, {"qb_url": "http://attacker:8080"})["qb_api_key"]
+    assert not validated(saved, {"prowlarr_url": "http://attacker:9696"})["prowlarr_key"]
+    key = saved["qb_api_key"]
+    assert validated(saved, {"qb_url": "http://new:1", "qb_api_key": key})["qb_api_key"] == key
+
+
+def test_settings_reject_overlapping_library_font_and_mapped_roots(tmp_path):
+    dl = tmp_path / "dl"
+    tv = tmp_path / "tv"
+    mv = tmp_path / "mv"
+    fr = tmp_path / "fonts"
+    for p in (dl, tv, mv, fr):
+        p.mkdir()
+    base = {
+        **settings.defaults(tmp_path, "live"),
+        "download_root": str(dl),
+        "tv_root": str(tv),
+        "movie_root": str(mv),
+        "font_root": str(fr),
+        "path_mappings": [],
+    }
+    # Moving tv_root onto existing font_root fails even if font_root is not in patch.
+    with pytest.raises(settings.SettingsError) as exc:
+        settings.validated(base, {"tv_root": str(fr)})
+    assert exc.value.status_code == 422
+    assert exc.value.metadata["field"] == "tv_root"
+    assert "font_root" in exc.value.metadata["fields"]
+    # path_mappings[*].local overlapping tv_root is rejected.
+    with pytest.raises(settings.SettingsError) as exc2:
+        settings.validated(
+            base, {"path_mappings": [{"remote": "/downloads", "local": str(tv)}]}
+        )
+    assert exc2.value.status_code == 422
+    assert exc2.value.metadata["index"] == 0
+
+
+def test_directory_probe_create_false_does_not_create_draft(tmp_path):
+    draft = tmp_path / "unsaved" / "nested"
+    res = directory_probe.probe_directory(draft, writable=True, create=False)
+    assert res["ok"] is True
+    assert not draft.exists()

@@ -3,6 +3,8 @@ import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import pytest
+
 from backend.catalog import metadata
 from backend.transfers import search, sources
 from backend.transfers.store import db, dumps
@@ -309,3 +311,33 @@ def test_first_feed_timeout_retries_same_page_without_restarting_other_sources(
         attempted.count(("nyaa", "User Search", 0)) == 2
         and attempted.count(("dmhy", "User Search", 0)) == 1
     )
+
+
+def test_sources_xml_utf16_nyaa_empty_dmhy_date_and_apikey_strip():
+    xml_u16 = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE a [<!ENTITY x "1">]><rss><channel></channel></rss>'.encode(
+        "utf-16"
+    )
+    with pytest.raises(TransferError) as exc:
+        sources.parse_feed(xml_u16, "nyaa", {})
+    assert exc.value.code == "PARSE_FAILED"
+
+    assert sources.parse_history(b"<html><body><h3>No results found</h3></body></html>", "nyaa", {}) == ([], False)
+    assert sources.parse_history(b'<table class id="topic_list"><tr><td><a rel href>x</a></td></tr></table>', "dmhy", {}) == ([], False)
+
+    dmhy_html = (
+        '<table id="topic_list"><tr>'
+        '<td><span style="display:none">2024/5/9 8:30</span>2024/05/09</td>'
+        '<td>cat</td>'
+        '<td><a href="/topics/view/99">[VCB-Studio] Show [1080p]</a></td>'
+        '<td><a href="magnet:?xt=urn:btih:' + "c" * 40 + '">m</a></td>'
+        '<td>2.0GB</td><td>5</td></tr></table>'
+    ).encode("utf-8")
+    items, _ = sources.parse_history(dmhy_html, "dmhy", {})
+    assert len(items) == 1 and items[0]["published"].startswith("2024-05-09T08:30:00")
+
+    cleaned = sources.safe_link(
+        "u2",
+        "http://prowlarr:9696/1/download?apikey=MYSECRET&file=abc",
+        {"prowlarr_url": "http://prowlarr:9696"},
+    )
+    assert "MYSECRET" not in cleaned and "file=abc" in cleaned

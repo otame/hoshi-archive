@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.media import episode_audio
 from backend.media.core import MediaError, digest, media_executable, probe
 from backend.media.episode_audio import collectible_audio, indexed_audio, mux_episode
 
@@ -442,3 +443,11 @@ def test_remapped_video_keeps_its_source_companion(
     assert not issues and list(found) == keys
     result = indexed_audio(assets, found, [tmp_path], collection)
     assert [r["relative"] for r in result[Path(video["path"])]] == [audio["relative"]]
+
+
+def test_episode_audio_delay_preserves_sign_and_separator_variants():
+    assert episode_audio._DELAY.search("Show_DELAY_-24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY -24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY-24ms.mka")[1] == "-24"
+    assert episode_audio._DELAY.search("Show DELAY +120 ms.mka")[1] == "+120"
+    assert episode_audio._DELAY.search("Show_DELAY_0ms.mka")[1] == "0"

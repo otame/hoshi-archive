@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend.transfers import router, search, service, sources
+from backend.transfers import controls, router, search, service, sources
 from backend.transfers.client import map_path
 from backend.transfers.torrents import TransferError, magnet_payload, torrent_payload
 
@@ -450,3 +450,22 @@ def test_qb5_login_accepts_status_only_success(qb_http):
     with pytest.raises(TransferError) as error:
         service.test_connection(config, "qb")
     assert error.value.code == "AUTH_REQUIRED"
+
+
+def test_magnet_rejects_newline_injection():
+    bad = "magnet:?xt=urn:btih:" + "a" * 40 + "\nhttp://169.254.169.254/secret"
+    with pytest.raises(TransferError) as exc:
+        magnet_payload(bad)
+    assert exc.value.code == "INVALID_MAGNET"
+
+
+def test_controls_summary_excludes_retired_when_active_exists():
+    result = controls.summary(
+        [
+            {"status": "retired", "completed": 1000, "total": 1000},
+            {"status": "downloading", "completed": 400, "total": 1000},
+        ]
+    )
+    assert result["count"] == 1
+    assert result["completed_bytes"] == 400
+    assert result["fraction"] == pytest.approx(0.4)
