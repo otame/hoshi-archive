@@ -287,6 +287,7 @@ def read_url(
         with open_request(request, timeout=timeout) as response:
             result = response.read(limit + 1)
     except HTTPError as exc:
+        exc.close()
         raise _status_error(exc.code, request.host) from None
     except (OSError, URLError, TimeoutError, http.client.HTTPException):
         raise _connection_error(service) from None

@@ -31,5 +31,5 @@ jobs:
           cache-dependency-glob: uv.lock
           cache-python: true
       - run: uv sync --locked
-      # 脚本用同一个解释器分别收集目标提交和合并候选，两边用的是同一套依赖。
+      # 锁文件不同时，脚本在临时目录里按目标提交自己的依赖收集基线。
       - run: uv run --no-sync python scripts/pytest_budget.py

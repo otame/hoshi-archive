@@ -28,7 +28,7 @@ _LOGGERS = (
     "uvicorn.error",
     "uvicorn.access",
     "uvicorn.asgi",
-    "httpx",
+    "httpx2",
 )
 
 
@@ -153,13 +153,13 @@ def test_leaves_ordinary_text_and_empty_credentials_alone():
 
 
 def test_redacts_real_header_objects_logged_at_debug():
-    import httpx
+    import httpx2
     from starlette.datastructures import Headers
 
     stream = configured()
     logging.getLogger("backend").setLevel(logging.DEBUG)
     log = logging.getLogger("backend.test")
-    outgoing = httpx.Headers(
+    outgoing = httpx2.Headers(
         {"X-Plex-Token": "plexHdr12345", "Cookie": "SID=qbCookie99", "Authorization": "Token tokHdr777"}
     )
     incoming = Headers(
@@ -404,13 +404,13 @@ def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
     stream = configured()
     logging.getLogger("backend.catalog").debug("app debug")
     logging.getLogger("uvicorn.error").debug("uvicorn debug")
-    logging.getLogger("httpx").info("HTTP Request: GET https://h/?api_key=x")
-    logging.getLogger("httpx").warning("third-party warning")
+    logging.getLogger("httpx2").info("HTTP Request: GET https://h/?api_key=x")
+    logging.getLogger("httpx2").warning("third-party warning")
     out = stream.getvalue()
     assert "DEBUG backend.catalog: app debug" in out
     assert "DEBUG uvicorn.error: uvicorn debug" in out
     assert "HTTP Request" not in out
-    assert "WARNING httpx: third-party warning" in out
+    assert "WARNING httpx2: third-party warning" in out
     assert logging.getLogger().level == logging.WARNING
 
 
@@ -430,7 +430,7 @@ def test_error_level_quiets_warnings_everywhere(monkeypatch):
     stream = configured()
     logging.getLogger("backend.x").warning("w1")
     logging.getLogger("uvicorn.error").info("startup")
-    logging.getLogger("httpx").warning("w2")
+    logging.getLogger("httpx2").warning("w2")
     logging.getLogger("backend.x").error("e1")
     out = stream.getvalue()
     assert "w1" not in out and "startup" not in out and "w2" not in out

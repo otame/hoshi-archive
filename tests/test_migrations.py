@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -61,7 +62,7 @@ def test_sqlite_schema_rechecks_version_and_requires_callable(tmp_path):
 def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
     media_dir = tmp_path / "media"
     media_dir.mkdir(parents=True)
-    with sqlite3.connect(media_dir / "operations.sqlite3") as conn:
+    with closing(sqlite3.connect(media_dir / "operations.sqlite3")) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
@@ -121,7 +122,7 @@ def test_operations_v3_to_v4_migration_and_installed_uniqueness(tmp_path):
 
 
 def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
-    with sqlite3.connect(tmp_path / "transfer.sqlite3") as conn:
+    with closing(sqlite3.connect(tmp_path / "transfer.sqlite3")) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
@@ -337,7 +338,7 @@ def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
     mig_root = tmp_path / "mig"
     db_path = mig_root / "transfer.sqlite3"
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE transfers(

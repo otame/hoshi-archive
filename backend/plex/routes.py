@@ -126,8 +126,8 @@ async def webhook(secret: str, request: Request):
     try:
         kind = request.headers.get("content-type", "")
         if "multipart/form-data" in kind or "x-www-form-urlencoded" in kind:
-            form = await request.form(max_files=2, max_fields=8)
-            payload = json.loads(str(form.get("payload") or ""))
+            async with request.form(max_files=2, max_fields=8) as form:
+                payload = json.loads(str(form.get("payload") or ""))
         else:
             body = await request.body()
             if len(body) > _webhook_limit:

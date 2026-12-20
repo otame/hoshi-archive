@@ -60,7 +60,7 @@ python scripts/verify_l3.py --qb "C:/Tools/qBittorrent/qbittorrent.exe" --second
 
 ### pytest 增长预算
 
-本地在项目根目录执行 `python scripts/pytest_budget.py origin/main`，可将最后的参数换成目标提交。脚本比较两份代码各自的 pytest 收集数、`tests/` 下 Python 源码行数和收集耗时。完整回归耗时见 backend 作业摘要。
+本地在项目根目录执行 `python scripts/pytest_budget.py origin/main`，可将最后的参数换成目标提交。脚本比较两份代码各自的 pytest 收集数、`tests/` 下 Python 源码行数和收集耗时。若两版的 `uv.lock` 不同，脚本会在临时目录中按目标提交的锁文件安装依赖，再收集基线。安装时间不计入收集耗时。完整回归耗时见 backend 作业摘要。
 
 PR 检查按事件的目标分支提交与合并候选比较，计入参数展开。精简合并后，下一份 PR 自动跟随更低的实际基线。总数超过初始预算 1,200 条时另行警告，是否通过仍按本次净增量判断。
 

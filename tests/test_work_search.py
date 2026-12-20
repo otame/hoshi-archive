@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +11,7 @@ pytestmark = pytest.mark.integration
 
 
 def test_existing_transfer_store_gets_work_scopes_without_losing_searches(tmp_path):
-    with sqlite3.connect(tmp_path / "transfer.sqlite3") as conn:
+    with closing(sqlite3.connect(tmp_path / "transfer.sqlite3")) as conn, conn:
         conn.executescript("""
             CREATE TABLE searches(id TEXT PRIMARY KEY,collection TEXT,queries TEXT,created REAL);
             INSERT INTO searches VALUES('before','existing','[]',0);

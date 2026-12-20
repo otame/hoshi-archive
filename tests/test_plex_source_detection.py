@@ -466,9 +466,11 @@ def test_plex_stream_inspection_tracking_root_and_section_tiers(tmp_path):
         )
 
         # Changing plex_url clears stale plex_section_tiers automatically
-        changed = client.put("/api/settings", json={"plex_url": "http://127.0.0.1:1"})
-        assert changed.status_code == 200
-        assert changed.json()["plex_section_tiers"] == {}
+        with rich_plex_server() as (other, _):
+            changed = client.put("/api/settings", json={"plex_url": other})
+            assert changed.status_code == 200
+            assert changed.json()["plex_section_tiers"] == {}
+            assert settled(client)["state"] == "error"
 
 
 @pytest.mark.integration
@@ -1434,10 +1436,12 @@ def test_p1_8_remote_plex_tracking_root_and_p2_media_codecs_v1_migration_and_ide
 
         # P2-17: Switching plex_url clears plex_section_tiers even if stale map sent in same PUT
         client.put("/api/settings", json={"plex_section_tiers": {"1": "bd"}}).raise_for_status()
-        switched = client.put(
-            "/api/settings",
-            json={"plex_url": "http://127.0.0.1:2", "plex_section_tiers": {"1": "bd"}},
-        )
-        assert switched.status_code == 200
-        assert switched.json()["plex_section_tiers"] == {}
+        with rich_plex_server() as (other, _):
+            switched = client.put(
+                "/api/settings",
+                json={"plex_url": other, "plex_section_tiers": {"1": "bd"}},
+            )
+            assert switched.status_code == 200
+            assert switched.json()["plex_section_tiers"] == {}
+            assert settled(client)["state"] == "error"
 

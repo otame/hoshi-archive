@@ -52,9 +52,10 @@ def drain(library):
 
 
 @pytest.fixture(scope="module")
-def seeded(tmp_path_factory):
+def seeded(tmp_path_factory, request):
     """演示数据：一张下载并整理完的收藏片单，一张拉过订阅源的追番片单。"""
     app = create_app(tmp_path_factory.mktemp("contract"), "demo", start_worker=False)
+    request.addfinalizer(app.state.library.close)
     client = TestClient(app)
     library = app.state.library
     archive = client.post("/api/collections", json={"work_ref": WORK, "keys": KEYS}).json()

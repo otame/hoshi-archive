@@ -386,6 +386,7 @@ def safe_custom_rss_fetch(
             )
             return conditional_result(response, body)
     except error.HTTPError as exc:
+        exc.close()
         if exc.code == 304:
             return conditional_result(exc, b"", etag, last_modified)
         if exc.code in (401, 403):

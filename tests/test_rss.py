@@ -162,40 +162,42 @@ def test_http_get_conditional_304_and_429(monkeypatch):
             return False
 
     class _FakeOpener:
-        def __init__(self, handler):
-            self._handler = handler
+        def __init__(self, response):
+            self.response = response
 
         def open(self, req, timeout=None):
             captured_headers.clear()
             captured_headers.update(dict(req.header_items()))
-            return self._handler(req)
+            if isinstance(self.response, HTTPError):
+                raise self.response
+            return self.response
 
     # 1) 200 OK returns body + ETag/Last-Modified.
+    url = "https://mikanani.me/RSS/Bangumi?bangumiId=1"
     http = Http(direct=True)
     http.opener = _FakeOpener(
-        lambda req: _FakeResp(
+        _FakeResp(
             200,
             b"<rss/>",
             {"ETag": '"v1-abc"', "Last-Modified": "Wed, 01 Apr 2026 12:00:00 GMT"},
         )
     )
-    status, body, etag, lm = http.get_conditional("https://mikanani.me/RSS/Bangumi?bangumiId=1")
+    status, body, etag, lm = http.get_conditional(url)
     assert status == 200
     assert body == b"<rss/>"
     assert etag == '"v1-abc"'
     assert lm == "Wed, 01 Apr 2026 12:00:00 GMT"
 
     # 2) 304 Not Modified passes conditional headers and returns zero-byte body.
-    def _raise_304(req):
-        raise HTTPError(req.full_url, 304, "Not Modified", {"ETag": '"v2"'}, None)
-
-    http.opener = _FakeOpener(_raise_304)
+    not_modified = HTTPError(url, 304, "Not Modified", {"ETag": '"v2"'}, BytesIO())
+    http.opener = _FakeOpener(not_modified)
     status, body, etag, lm = http.get_conditional(
-        "https://mikanani.me/RSS/Bangumi?bangumiId=1",
+        url,
         etag='"v1-abc"',
         last_modified="Wed, 01 Apr 2026 12:00:00 GMT",
     )
     assert status == 304
+    assert not_modified.closed
     assert body == b""
     assert etag == '"v2"'
     assert lm == "Wed, 01 Apr 2026 12:00:00 GMT"
@@ -203,13 +205,12 @@ def test_http_get_conditional_304_and_429(monkeypatch):
     assert captured_headers.get("If-modified-since") == "Wed, 01 Apr 2026 12:00:00 GMT"
 
     # 3) 429 triggers DOMAIN_LIMITER.note_retry_after.
-    def _raise_429(req):
-        raise HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "9"}, None)
-
-    http.opener = _FakeOpener(_raise_429)
+    limited = HTTPError(url, 429, "Too Many Requests", {"Retry-After": "9"}, BytesIO())
+    http.opener = _FakeOpener(limited)
     with pytest.raises(TransferError) as exc_429:
-        http.get_conditional("https://mikanani.me/RSS/Bangumi?bangumiId=1")
+        http.get_conditional(url)
     assert exc_429.value.code == "RATE_LIMITED"
+    assert limited.closed
     with pytest.raises(TransferError) as exc_cool:
         limiter.acquire("https://mikanani.me/RSS/Bangumi", timeout=0.5)
     assert exc_cool.value.code == "RATE_LIMITED"

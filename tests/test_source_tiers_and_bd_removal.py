@@ -659,7 +659,7 @@ def test_discovery_and_airing_source_tier_filter_without_plex_and_cursor_signatu
     assert all(c["library_source"] in {"web", "mixed"} for c in airing_web["items"])
 
     # Pagination cursor signature includes source_tier AND local filtered inventory (P1-11).
-    # Always pass ALL query parameters via `params={...}` (httpx replaces URL query strings when params is given).
+    # Always pass ALL query parameters via `params={...}` (httpx2 replaces URL query strings when params is given).
     base_params = {
         "year": 2026,
         "months": "10,11,12",

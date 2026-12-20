@@ -4,7 +4,7 @@
 stderr 的处理器，格式带时间、级别和日志器名；Uvicorn 的 ``uvicorn``、``uvicorn.error``、
 ``uvicorn.access`` 不再自带处理器，统一交给它输出。级别由 ``ANIMEBD_LOG_LEVEL`` 决定
 （默认 INFO，不区分大小写），只作用于片库自身（``backend.*``）和 Uvicorn；第三方库
-（httpx 会把每个请求的完整地址记成 INFO）保持 WARNING，设成 ERROR / CRITICAL 时随之调高。
+（httpx2 会把每个请求的完整地址记成 INFO）保持 WARNING，设成 ERROR / CRITICAL 时随之调高。
 
 这个处理器输出的每一行都会先脱敏，包括异常堆栈：
 
@@ -19,7 +19,7 @@ stderr 的处理器，格式带时间、级别和日志器名；Uvicorn 的 ``uv
   值不处理，免得把常见词语也换掉。
 
 请求头和名字像密钥的字段（X-Api-Key、X-Plex-Token 等）无论写成 ``Name: value`` 文本、
-字典 / JSON、``(名, 值)`` 元组（ASGI scope、httpx ``multi_items()``、Starlette
+字典 / JSON、``(名, 值)`` 元组（ASGI scope、httpx2 ``multi_items()``、Starlette
 ``Headers(raw=…)``），还是 ``b'…'`` 字节串，都会遮盖。
 
 密钥原文来自 ``set_secret_source()`` 登记的回调（返回当前配置），结果缓存约 30 秒，
@@ -101,7 +101,7 @@ _QUERY_PARAM = re.compile(
     r"(?P<value>[^\s\"'&#<>;,)\]}]*)",
     re.IGNORECASE,
 )
-# Python 字符串字面量的前缀：bytes 的 b'…'（ASGI 请求头、httpx 的 Headers.raw 都这样打印），
+# Python 字符串字面量的前缀：bytes 的 b'…'（ASGI 请求头、httpx2 的 Headers.raw 都这样打印），
 # 以及堆栈源码行里可能出现的 r'…'、f'…' 等。
 _STR_PREFIX = r"(?:[bfrtu]|br|rb|fr|rf|tr|rt)?"
 _QUOTED = rf"{_STR_PREFIX}(?:\"(?:[^\"\\\r\n]|\\.)*\"|'(?:[^'\\\r\n]|\\.)*')"
@@ -112,7 +112,7 @@ _NAMED_SECRET = re.compile(
     rf"(?P<value>{_QUOTED}|[^\s\"'&,;#<>)\]}}]*)",
     re.IGNORECASE,
 )
-# (名, 值) 元组：ASGI scope 的 headers、httpx 的 multi_items()、Starlette 的 Headers(raw=…)
+# (名, 值) 元组：ASGI scope 的 headers、httpx2 的 multi_items()、Starlette 的 Headers(raw=…)
 # 都这样打印。名字和值都必须带引号，免得误伤 "invalid token, 'abc'" 这类普通文字。
 _PAIR_SECRET = re.compile(
     rf"(?P<pre>{_STR_PREFIX}[\"'])"
