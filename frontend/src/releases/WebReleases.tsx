@@ -5,7 +5,6 @@ import { EpisodeMatchSelect } from "../components/EpisodeMatchSelect";
 import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { bytes } from "../lib/format";
-import { Icon } from "../components/icons";
 import { SearchForm } from "./SearchForm";
 import { sourceNames, type SearchSource } from "./releaseLabels";
 import { manualOptions, matchEpisodes, validOffset, type WebTarget } from "./webEpisodes";
@@ -67,6 +66,7 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
   const [sid, setSid] = useState("");
   const action = useAction();
   const busy = disabled || action.busy;
+  const canLookup = !!name.trim() && (!hits.length || (!!bid && !groups.length));
 
   async function loadGroups(id: string) {
     reset();
@@ -95,33 +95,41 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
     if (data.items.length === 1) await loadGroups(data.items[0].mikan_bangumi_id);
   }
 
+  function submit(subgroupId = sid) {
+    if (mikan && !subgroupId) {
+      action.run(bid ? () => loadGroups(bid) : lookup);
+      return;
+    }
+    find({
+      target: "web", sources, query: keyword,
+      ...(mikan && { bangumi_id: bid, subgroup_id: subgroupId }),
+    });
+  }
+
+  function mikanHint() {
+    if (action.busy) return bid ? "正在读取字幕组…" : "正在查找蜜柑作品…";
+    if (!hits.length) return "先查找蜜柑作品，选好字幕组后自动搜索片源。";
+    if (!bid) return "请选择蜜柑作品。";
+    return "选中或切换字幕组后，自动搜索所有勾选的站点。";
+  }
+
   return (
     <SearchForm
       sites={["nyaa", "dmhy", "mikan"]} sources={sources} setSources={setSources}
-      query={keyword} setQuery={setQuery} disabled={busy} ready={!mikan || !!sid}
-      placeholder={movie ? "留空时自动使用片名和别名" : "留空时自动使用片名、季号和合集"}
-      discard={reset}
-      submit={() => find({
-        target: "web", sources, query: keyword,
-        ...(mikan && { bangumi_id: bid, subgroup_id: sid }),
-      })}
+      query={keyword} setQuery={setQuery} disabled={busy} ready={!mikan || !!sid || canLookup}
+      extraQuery={mikan && (
+        <input aria-label={movie ? "搜索蜜柑电影" : "搜索蜜柑番剧"} placeholder="输入蜜柑作品名" value={name}
+          disabled={busy} maxLength={200} onChange={e => {
+            setName(e.target.value);
+            resetMikan();
+          }} />
+      )}
+      placeholder={mikan ? "其他站点的搜索词（选填）" : movie ? "留空时自动使用片名和别名" : "留空时自动使用片名、季号和合集"}
+      discard={reset} submit={submit}
     >
       {mikan && (
         <section className="release-mikan" aria-label="蜜柑片源">
-          <small className="muted">在蜜柑搜索作品并选择字幕组，然后点击「搜索片源」。</small>
-          <form className="release-query" onSubmit={e => {
-            e.preventDefault();
-            if (!busy && name.trim()) action.run(lookup);
-          }}>
-            <input aria-label={movie ? "搜索蜜柑电影" : "搜索蜜柑番剧"} placeholder={movie ? "输入电影名称" : "输入番剧名称"} value={name}
-              disabled={busy} maxLength={200} onChange={e => {
-                setName(e.target.value);
-                resetMikan();
-              }} />
-            <button disabled={busy || !name.trim()}>
-              <Icon name="search" size={16} />{action.busy ? "读取中…" : "搜索蜜柑"}
-            </button>
-          </form>
+          {!action.message && <small className="muted" role="status">{mikanHint()}</small>}
           <Notice tone="error">{action.message}</Notice>
           {hits.length > 0 && (
             <div className="mikan-results" role="group" aria-label="蜜柑搜索结果">
@@ -142,8 +150,8 @@ export function WebSearch({ movie, title, disabled, reset, find }: {
                   className={"mikan-subgroup" + (sid === group.subgroup_id ? " chosen" : "")}
                   aria-pressed={sid === group.subgroup_id}
                   onClick={() => {
-                    reset();
                     setSid(group.subgroup_id);
+                    submit(group.subgroup_id);
                   }}>
                   <strong>{group.name}</strong>
                   <small>{group.updated_at || "查看全部发布"}</small>

@@ -12,15 +12,26 @@ test("最近完结默认 WEB · 三站合搜，选蜜柑整季包按繁中硬字
   await expect(sites.getByLabel("动漫花园")).toBeChecked();
   await sites.getByLabel("蜜柑").check();
   const search = page.getByRole("button", { name: "搜索片源", exact: true });
-  await expect(search).toBeDisabled();
-  await page.getByRole("button", { name: "搜索蜜柑" }).click();
-  await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
-  await expect(search).toBeEnabled();
-  await page.getByLabel("搜索蜜柑番剧").fill("潮汐");
-  await expect(search).toBeDisabled();
-  await page.getByRole("button", { name: "搜索蜜柑" }).click();
-  await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
+  await expect(page.getByRole("button", { name: "搜索蜜柑" })).toHaveCount(0);
   await search.click();
+  const group = page.getByRole("button", { name: /^喵萌奶茶屋/ });
+  await expect(group).toBeVisible();
+  await expect(search).toBeDisabled();
+  await group.click();
+  await expect(page.getByText(/已配齐 6\/6 集/)).toBeVisible();
+  await expect(search).toBeEnabled();
+  const title = page.getByLabel("搜索蜜柑番剧");
+  await title.clear();
+  await expect(search).toBeDisabled();
+  await expect(group).toHaveCount(0);
+  await title.fill("潮汐");
+  await title.press("Enter");
+  await expect(group).toHaveAttribute("aria-pressed", "false");
+  const sent = page.waitForRequest("**/api/work-searches");
+  await group.click();
+  expect((await sent).postDataJSON()).toMatchObject({
+    sources: ["nyaa", "dmhy", "mikan"], bangumi_id: "9004", subgroup_id: "382",
+  });
   await expect(page.getByText(/已配齐 6\/6 集/)).toBeVisible();
   await page.getByRole("button", { name: "选择整季包" }).click();
   const dock = page.getByRole("region", { name: "确认发行包" });
@@ -40,6 +51,25 @@ test("最近完结默认 WEB · 三站合搜，选蜜柑整季包按繁中硬字
   await expect(page.locator('a[href="#/collections/' + cid + '"]')).toHaveCount(0);
 });
 
+test("蜜柑匹配多个作品时先选作品，字幕组读取失败可用搜索片源重试", async ({ page }) => {
+  await page.route("**/api/tracking/mikan/*/subgroups", route =>
+    route.fulfill({ status: 503, json: { detail: "字幕组暂时不可用" } }), { times: 1 });
+  await page.goto("/#/work/tmdb/tv/900001");
+  await page.getByRole("button", { name: "WEB 完结" }).click();
+  await page.getByRole("group", { name: "片源站点" }).getByLabel("蜜柑").check();
+  await page.getByLabel("搜索蜜柑番剧").fill("星");
+  const search = page.getByRole("button", { name: "搜索片源" });
+  await search.click();
+  const hits = page.getByRole("group", { name: "蜜柑搜索结果" });
+  await expect(hits.getByRole("button")).toHaveCount(2);
+  await expect(search).toBeDisabled();
+  await hits.getByRole("button", { name: "星轨档案" }).click();
+  await expect(page.getByText("字幕组暂时不可用")).toBeVisible();
+  await search.click();
+  await expect(page.getByRole("group", { name: "选择字幕组" })).toBeVisible();
+  await expect(search).toBeDisabled();
+});
+
 test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#/work/tmdb/tv/900001");
@@ -48,13 +78,21 @@ test("蜜柑没有合集时优先 v2，片单用动漫花园补缺集", async ({
   const sites = page.getByRole("group", { name: "片源站点" });
   await sites.getByLabel("Nyaa").uncheck();
   await sites.getByLabel("动漫花园").uncheck();
-  await expect(page.getByRole("button", { name: "搜索片源" })).toBeDisabled();
+  const search = page.getByRole("button", { name: "搜索片源" });
+  await expect(search).toBeDisabled();
   await sites.getByLabel("蜜柑").check();
-  await page.getByRole("button", { name: "搜索蜜柑" }).click();
+  await expect(page.getByRole("button", { name: /^搜索(蜜柑|片源)$/ })).toHaveText(["搜索片源"]);
+  const searchedGroups: string[] = [];
+  page.on("request", req => {
+    if (req.url().endsWith("/api/work-searches")) searchedGroups.push(req.postDataJSON().subgroup_id);
+  });
+  await search.click();
+  await page.getByRole("button", { name: /^喵萌奶茶屋/ }).click();
+  await expect(page.getByRole("button", { name: "选择整季包" })).toBeVisible();
   await page.getByRole("button", { name: /^LoliHouse/ }).click();
-  await page.getByRole("button", { name: "搜索片源" }).click();
-  await expect(page.getByText(/已配齐 12\/12 集/)).toBeVisible();
   await expect(page.getByRole("button", { name: "选择整季包" })).toHaveCount(0);
+  await expect(page.getByText(/已配齐 12\/12 集/)).toBeVisible();
+  expect(searchedGroups).toEqual(["382", "370"]);
   const choices = page.getByLabel("S01E01 候选");
   await expect(choices.locator("option:checked")).toContainText("01v2");
   await choices.selectOption({ index: 1 });
