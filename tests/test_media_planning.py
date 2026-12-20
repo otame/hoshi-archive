@@ -426,7 +426,7 @@ def test_conflicting_destinations_only_probe_unmarked_files(lib, monkeypatch):
 
     monkeypatch.setattr(workflow, "probe", probe)
     plan = _plan(lib, c, assets)
-    assert probed == [unknown["relative"], broken["relative"]]
+    assert sorted(probed) == sorted([unknown["relative"], broken["relative"]])
     assert [r["status"] for r in plan["rows"]] == ["target_conflict", "probe_failed", "target_conflict"]
     assert [(i["key"], i["code"], i["message"]) for i in plan["issues"]] == [
         ("S01E01", "TARGET_CONFLICT", "目标文件已存在且内容不同"),

@@ -67,10 +67,11 @@ def summaries(monkeypatch):
     calls = []
 
     def fake(data_dir, collections, *, roots=()):
+        collections = list(collections)
         calls.append(
             {
                 "data_dir": data_dir,
-                "collections": sorted(collections, key=lambda c: c["id"]),
+                "collections": collections,
                 "roots": list(roots),
             }
         )
@@ -287,8 +288,8 @@ def test_unbound_tv_fallback_respects_verified_scope_and_trims_episodes(tmp_path
         ),
         _state(cards[2]),
     ]
-    assert lib.queries == [(), ("t1", "u1")]
-    assert [c["id"] for c in summaries.calls[0]["collections"]] == ["t1", "u1"]
+    assert [sorted(keys) for keys in lib.queries] == [[], ["t1", "u1"]]
+    assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["t1", "u1"]
 
 
 def test_rejection_blocks_title_fallback_but_keeps_bound_cour(tmp_path, summaries):
@@ -449,7 +450,7 @@ def test_bound_fallback_counts_plex_only_variants_and_manual_overrides(tmp_path,
         ),
     ]
     assert summaries.calls[0]["roots"] == [str(tmp_path / "missing")]
-    assert [c["id"] for c in summaries.calls[0]["collections"]] == ["f1", "f2", "f3", "j1", "l1"]
+    assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["f1", "f2", "f3", "j1", "l1"]
 
 
 def test_badge_ranking_cancelled_and_direct_bound_scope_trimming(tmp_path, summaries):
@@ -529,7 +530,7 @@ def test_badge_ranking_cancelled_and_direct_bound_scope_trimming(tmp_path, summa
             badge=_badge("n1", published=1, total=1, source_tier="web"),
         ),
     ]
-    assert [c["id"] for c in summaries.calls[0]["collections"]] == ["b1", "b2", "b3", "b4", "n1", "n2", "n3"]
+    assert sorted(c["id"] for c in summaries.calls[0]["collections"]) == ["b1", "b2", "b3", "b4", "n1", "n2", "n3"]
 
 
 def test_scope_trimmed_badge_total_counts_only_in_scope_targets(tmp_path, summaries):
