@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import directory_probe, settings, site_checks
+from backend import directory_probe, site_checks
 from backend.app import create_app
 from backend.catalog import common, metadata
 from backend.settings import defaults, validated
@@ -174,7 +174,10 @@ def test_qb_key_migration_preserves_previous_login_until_valid_key_saved(tmp_pat
             == 422
         )
         key = "qbt_" + "A" * 28
-        saved = client.put("/api/settings", json={"qb_api_key": key})
+        # 仅追加 URL 结尾斜杠、提交空 Key 时，保留原登录信息。
+        assert client.put("/api/settings", json={"qb_url": old["qb_url"] + "/", "qb_api_key": ""}).is_success
+        assert app.state.config()["qb_password"] == old["qb_password"]
+        saved = client.put("/api/settings", json={"qb_api_key": f"  {key} ", "qb_url": old["qb_url"]})
         assert saved.status_code == 200 and saved.json()["configured"]["qb_api_key"]
         assert (
             key not in saved.text
@@ -240,49 +243,19 @@ def test_settings_test_sites_endpoint_in_demo_mode(tmp_path):
 
 
 def test_saved_credentials_are_bound_to_normalized_endpoints(tmp_path):
-    base = {**settings.defaults(tmp_path, "live"), "qb_url": "", "qb_api_key": "qbt_" + "A" * 28}
-    # Even when previous qb_url was empty, setting a new qb_url without supplying a new key clears the old key.
-    res = settings.validated(base, {"qb_url": "http://qb:8080"})
-    assert res["qb_api_key"] == ""
-    # Default port / trailing slash normalization preserves credentials.
-    with_url = {**base, "qb_url": "http://qb:80/api"}
-    res2 = settings.validated(with_url, {"qb_url": "http://qb/api/"})
-    assert res2["qb_api_key"] == base["qb_api_key"]
-    saved = {**with_url, "prowlarr_url": "http://prowlarr:9696", "prowlarr_key": "indexer"}
-    assert not validated(saved, {"qb_url": "http://attacker:8080"})["qb_api_key"]
-    assert not validated(saved, {"prowlarr_url": "http://attacker:9696"})["prowlarr_key"]
-    key = saved["qb_api_key"]
-    assert validated(saved, {"qb_url": "http://new:1", "qb_api_key": key})["qb_api_key"] == key
-
-
-def test_settings_reject_overlapping_library_font_and_mapped_roots(tmp_path):
-    dl = tmp_path / "dl"
-    tv = tmp_path / "tv"
-    mv = tmp_path / "mv"
-    fr = tmp_path / "fonts"
-    for p in (dl, tv, mv, fr):
-        p.mkdir()
-    base = {
-        **settings.defaults(tmp_path, "live"),
-        "download_root": str(dl),
-        "tv_root": str(tv),
-        "movie_root": str(mv),
-        "font_root": str(fr),
-        "path_mappings": [],
+    base = {**defaults(tmp_path, "live"), "qb_url": "", "qb_api_key": "qbt_" + "A" * 28}
+    assert not validated(base, {"qb_url": "http://qb:8080"})["qb_api_key"]
+    saved = {
+        **base, "qb_url": "http://qb:80/api", "qb_username": "admin",
+        "prowlarr_url": "http://prowlarr:9696", "prowlarr_key": "indexer",
     }
-    # Moving tv_root onto existing font_root fails even if font_root is not in patch.
-    with pytest.raises(settings.SettingsError) as exc:
-        settings.validated(base, {"tv_root": str(fr)})
-    assert exc.value.status_code == 422
-    assert exc.value.metadata["field"] == "tv_root"
-    assert "font_root" in exc.value.metadata["fields"]
-    # path_mappings[*].local overlapping tv_root is rejected.
-    with pytest.raises(settings.SettingsError) as exc2:
-        settings.validated(
-            base, {"path_mappings": [{"remote": "/downloads", "local": str(tv)}]}
-        )
-    assert exc2.value.status_code == 422
-    assert exc2.value.metadata["index"] == 0
+    key = saved["qb_api_key"]
+    assert validated(saved, {"qb_url": "http://qb/api/"})["qb_api_key"] == key
+    changed = validated(saved, {"qb_url": "http://new:1", "qb_password": "new"})
+    assert not changed["qb_api_key"] and not changed["qb_username"] and changed["qb_password"] == "new"
+    assert validated(saved, {"qb_url": "http://new:1", "qb_api_key": key})["qb_api_key"] == key
+    assert not validated(saved, {"prowlarr_url": "http://attacker:9696"})["prowlarr_key"]
+    assert not validated(saved, {"prowlarr_url": ""})["prowlarr_key"]
 
 
 @pytest.mark.integration

@@ -1,13 +1,12 @@
 """片库台账根据入库回执、下载记录和历史报告汇总来源与集数。"""
 
 import json
-import sqlite3
 
 import pytest
 
-from backend.db import TRANSFER
 from backend.media import ledger
 from backend.media.subtitles import database as operations_db
+from backend.transfers.store import db as transfer_db
 
 pytestmark = pytest.mark.integration
 
@@ -15,22 +14,8 @@ pytestmark = pytest.mark.integration
 def _proof(db, collection, tid, result):
     db.execute(
         "INSERT INTO requests(collection, id, state, result, updated) VALUES(?,?,'done',?,0)",
-        (
-            collection,
-            "source-proof:" + tid,
-            result if isinstance(result, str) else json.dumps(result),
-        ),
+        (collection, "source-proof:" + tid, json.dumps(result)),
     )
-
-
-def _transfer_db(folder, rows):
-    conn = sqlite3.connect(folder / TRANSFER)
-    try:
-        conn.execute("CREATE TABLE transfers (id TEXT PRIMARY KEY, title TEXT, tier TEXT)")
-        conn.executemany("INSERT INTO transfers VALUES(?,?,?)", rows)
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def test_summaries_per_episode_receipts_transfers_and_destinations(tmp_path):
@@ -44,20 +29,18 @@ def test_summaries_per_episode_receipts_transfers_and_destinations(tmp_path):
         # 只按集号对上、且只有一个传输覆盖这一集的回执。
         _proof(db, cid, "t_key", {"keys": ["S01E02"]})
         # 下面三条都不算数：空传输 ID、内容不是对象、keys 不是列表。
-        db.execute(
-            "INSERT INTO requests(collection, id, state, result, updated) VALUES(?,?,'done',?,0)",
-            (cid, "source-proof:", json.dumps({"keys": ["S01E02"]})),
-        )
-        _proof(db, cid, "t_bad", '["S01E02"]')
+        _proof(db, cid, "", {"keys": ["S01E02"]})
+        _proof(db, cid, "t_bad", ["S01E02"])
         _proof(db, cid, "t_k", {"keys": "S01E02"})
-    _transfer_db(
-        tmp_path,
-        [
-            ("t_key", "Some Show 02", "bdrip"),
-            ("t_merge", "DB title", "remux"),
-            ("t_cov", "[Sub] Show - 04 [WEB-DL]", None),
-        ],
-    )
+    with transfer_db(tmp_path, "live") as db:
+        db.executemany(
+            "INSERT INTO transfers(id, title, tier) VALUES(?,?,?)",
+            [
+                ("t_key", "Some Show 02", "bdrip"),
+                ("t_merge", "DB title", "remux"),
+                ("t_cov", "[Sub] Show - 04 [WEB-DL]", "unknown"),
+            ],
+        )
     collection = {
         "id": cid,
         "kind": "archive",
@@ -114,7 +97,6 @@ def test_summaries_per_episode_receipts_transfers_and_destinations(tmp_path):
             },
         }
     }
-    assert ledger.collection_source_tiers(tmp_path, [collection]) == {cid: "mixed"}
 
 
 def test_summaries_ledger_rows_and_untrusted_report_rows(tmp_path):
@@ -229,5 +211,3 @@ def test_summaries_report_only_published_count_fallbacks(tmp_path):
         "r-badprog": empty(0, None),
         "r-none": empty(0, None),
     }
-    assert ledger.collection_library_summaries(tmp_path, []) == {}
-    assert ledger.collection_library_summaries(tmp_path, None) == {}

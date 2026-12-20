@@ -346,17 +346,6 @@ def test_filter_scrubs_the_record_itself():
     assert "OSError" in record.exc_text
 
 
-def test_format_has_timestamp_level_and_logger_name():
-    stream = configured()
-    logging.getLogger("backend.library").warning("后台处理暂时失败，将自动重试：%s", "ConnectError")
-    line = stream.getvalue().strip()
-    assert re.fullmatch(
-        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} WARNING backend\.library: "
-        r"后台处理暂时失败，将自动重试：ConnectError",
-        line,
-    )
-
-
 def test_filter_failure_never_breaks_logging(monkeypatch):
     stream = configured()
 
@@ -425,13 +414,15 @@ def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
     assert logging.getLogger().level == logging.WARNING
 
 
-def test_default_level_shows_app_info(monkeypatch):
+def test_default_level_and_format_show_app_info():
     stream = configured()
     logging.getLogger("backend.tracking.poller").info("visible info")
     logging.getLogger("backend.tracking.poller").debug("hidden debug")
     out = stream.getvalue()
-    assert "INFO backend.tracking.poller: visible info" in out
-    assert "hidden debug" not in out
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
+        out.strip(),
+    )
 
 
 def test_error_level_quiets_warnings_everywhere(monkeypatch):

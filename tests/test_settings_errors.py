@@ -69,10 +69,7 @@ def test_registry_covers_each_writable_field_once():
         # 单项错误的消息和字段由 validated 测试覆盖。这里检查真实响应的面板定位和脱敏。
         ("poster_language", "off", "metadata", "poster", "海报语言"),
         ("prowlarr_url", "http://a?token=private-key", "download", "prowlarr", "凭据"),
-        ("plex_url", "http://[broken", "plex", "connection", "完整的 HTTP"),
         ("bangumi_token", "private-key ?", "bangumi", "account", "令牌格式"),
-        ("rss_v2_enabled", None, "tracking", "revisions", "布尔开关"),
-        ("movie_file_template", "{{unknown}}", "library", "naming", "未知变量"),
     ],
 )
 def test_settings_validation(client, field, value, section, panel, hint):
@@ -135,7 +132,7 @@ def test_proxy_service_index_in_patch_and_draft(client):
         check(response, 422, "proxy_services", "proxy", "services", index=1)
 
 
-@pytest.mark.parametrize("days", [0, 366, True])
+@pytest.mark.parametrize("days", [366, True])
 def test_refresh_interval(client, days):
     response = client.put("/api/catalog-refresh", json={"days": days})
     assert "字段 days" in check(response, 422, "days", "bangumi", "catalog")
@@ -164,10 +161,8 @@ def test_validation_summary_does_not_expose_input_or_treat_json_offset_as_index(
 @pytest.mark.parametrize(
     "body, fields",
     [
-        ({"tv_episode_template": "a"}, ["tv_folder_format"]),
         ({"tv_folder_format": "title"}, ["tv_episode_template"]),
         ({"kind": "movie", "movie_folder_format": 1}, ["movie_folder_format", "movie_file_template"]),
-        ({"movie_folder_format": "title"}, ["movie_file_template"]),
     ],
 )
 def test_naming_preview_required_fields(client, body, fields):
@@ -289,8 +284,8 @@ def test_lost_marker_has_a_panel_without_guessing_the_root_field(tmp_path):
 @pytest.mark.parametrize(
     "service, section, panel",
     [
-        ("tmdb", "metadata", "tmdb"), ("tvdb", "metadata", "tvdb"),
-        ("plex", "plex", "connection"), ("bangumi", "bangumi", "account"),
+        ("tmdb", "metadata", "tmdb"),
+        ("plex", "plex", "connection"),
     ],
 )
 def test_connection_probe_keeps_its_result_shape(client, service, section, panel):

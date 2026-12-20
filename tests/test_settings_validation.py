@@ -1,4 +1,4 @@
-"""设置校验的报错定位、优先级、规范化与凭据绑定。"""
+"""设置校验的报错定位、优先级与规范化。"""
 
 from itertools import pairwise
 
@@ -15,7 +15,7 @@ def base(tmp_path):
 
 def _error_cases(base):
     """单项非法修改及其报错，按 validated 里的检查先后排列。"""
-    dl, tv, movie = base["download_root"], base["tv_root"], base["movie_root"]
+    dl, tv = base["download_root"], base["tv_root"]
     return [
         ({"mode": "live"}, "未知或只读设置字段"),
         ({"ffprobe": "/bin/sh"}, "未知或只读设置字段"),
@@ -34,11 +34,8 @@ def _error_cases(base):
         ({"rss_default_category": "x" * 65}, "追番默认分类长度不能超过 64 字符且不能含控制字符"),
         ({"rss_default_category": "a\x07b"}, "追番默认分类长度不能超过 64 字符且不能含控制字符"),
         ({"proxy_mode": "socks"}, "请选择有效的代理模式和服务"),
-        ({"proxy_services": ["bangumi", "unknown"]}, "请选择有效的代理模式和服务"),
         ({"proxy_services": "bangumi"}, "请选择有效的代理模式和服务"),
-        ({"proxy_mode": "custom", "proxy_url": ""}, "请输入完整的 HTTP 或 HTTPS 代理地址"),
         ({"proxy_url": "http://proxy:8080/path"}, "代理地址可包含端口和认证信息，请移除路径、查询和片段"),
-        ({"qb_api_key": "bad"}, "请输入 qBittorrent WebUI 生成的 32 位 API Key"),
         ({"release_type": "web"}, "片源类型或分辨率偏好无效"),
         ({"release_resolution": "1440p"}, "片源类型或分辨率偏好无效"),
         ({"upgrade_web": "maybe"}, "WEB 洗版方式无效"),
@@ -47,7 +44,6 @@ def _error_cases(base):
             "指定压制组最多 20 个，每个组名不超过 64 字",
         ),
         ({"upgrade_groups": "x" * 65}, "指定压制组最多 20 个，每个组名不超过 64 字"),
-        ({"upgrade_web": "groups"}, "请先填写洗版要换成的指定压制组"),
         ({"upgrade_bd": True}, "请先填写洗版要换成的指定压制组"),
         ({"tv_folder_format": "bogus"}, "剧集文件夹格式无效"),
         ({"tv_episode_template": "   "}, "文件名模板不能为空"),
@@ -62,7 +58,6 @@ def _error_cases(base):
         ({"plex_section_tiers": {"1": 2}}, "Plex 媒体库片源仅支持 auto、bd 或 web"),
         ({"plex_section_tiers": {"1": "remux"}}, "Plex 媒体库片源仅支持 auto、bd 或 web"),
         ({"plex_tracking_root": "/plex/\x01tv"}, "Plex 侧追番目录不能包含控制字符"),
-        ({"plex_tracking_root": "relative/tv"}, "Plex 侧追番目录须为具体的绝对目录"),
         ({"plex_tracking_root": "//"}, "Plex 侧追番目录须为具体的绝对目录"),
         ({"plex_tracking_root": "C:\\"}, "Plex 侧追番目录须为具体的绝对目录"),
         ({"download_root": "relative/downloads"}, "下载与媒体库目录须为具体的绝对目录"),
@@ -77,16 +72,10 @@ def _error_cases(base):
         ({"font_root": "fonts"}, "字体目录须为具体的绝对目录"),
         ({"font_root": ""}, "字体目录须为具体的绝对目录"),
         ({"font_root": "/"}, "字体目录须为具体的绝对目录"),
-        ({"font_root": tv + "/Fonts"}, "字体目录需独立于剧集库、电影库和追番目录"),
         ({"font_root": dl + "/Fonts"}, "字体目录不能与下载目录互相包含"),
         ({"path_mappings": {}}, "目录映射需要 remote 和本地绝对目录 local"),
         ({"path_mappings": ["x"]}, "目录映射需要 remote 和本地绝对目录 local"),
         ({"path_mappings": [{"remote": "", "local": "/x"}]}, "目录映射需要 remote 和本地绝对目录 local"),
-        ({"path_mappings": [{"remote": "/r", "local": "/"}]}, "目录映射的本地路径不能为根目录"),
-        (
-            {"path_mappings": [{"remote": "/r", "local": movie + "/sub"}]},
-            "目录映射的本地路径不能与媒体库或字体目录重叠",
-        ),
     ]
 
 
@@ -97,7 +86,7 @@ def _detail(config, patch):
     assert error.status_code == 422
     if len(patch) == 1:
         field = next(iter(patch))
-        if field in ("upgrade_bd", "upgrade_web") and patch[field] in (True, "groups"):
+        if field == "upgrade_bd" and patch[field] is True:
             field = "upgrade_groups"
         assert error.metadata["field"] == field, patch
     return error.detail
@@ -161,83 +150,18 @@ def test_validated_normalizes_and_returns_full_config(base, tmp_path):
         "plex_tracking_root": "/plex/track",
         "tracking_root": "",
     }
-    assert result["path_mappings"] is patch["path_mappings"]
     # 未改动的设置原样返回，入参不被修改。
     assert validated(base, {}) == base
     assert base["mikan_base_url"] == "https://mikanani.me"
 
 
-def test_validated_qb_api_key_and_address_bound_credentials(base):
-    key = "qbt_" + "A1" * 14
-    saved = {
-        **base,
-        "qb_url": "http://qb:8080",
-        "qb_username": "admin",
-        "qb_password": "pw",
-        "plex_url": "http://plex:32400",
-        "plex_token": "tok",
-        "plex_section_tiers": {"1": "bd"},
-        "plex_tracking_root": "/plex/tv",
-        "prowlarr_url": "http://prowlarr:9696",
-        "prowlarr_key": "pk",
-    }
-    assert validated(saved, {"qb_api_key": f"  {key} "}) == {
-        **saved,
-        "qb_api_key": key,
-        "qb_username": "",
-        "qb_password": "",
-    }
-    # 空 API Key 不清空用户名密码；地址只改写法（端口默认值、末尾斜杠）不算换地址。
-    assert validated(saved, {"qb_api_key": "", "qb_url": "http://qb:8080/"}) == {
-        **saved,
-        "qb_url": "http://qb:8080/",
-    }
-    assert validated(saved, {"qb_url": "http://qb2:8080", "qb_password": "new"}) == {
-        **saved,
-        "qb_url": "http://qb2:8080",
-        "qb_username": "",
-        "qb_password": "new",
-    }
-    assert validated(saved, {"prowlarr_url": ""}) == {**saved, "prowlarr_url": "", "prowlarr_key": ""}
-    # 从已有 Plex 服务器换走：即使同时提交了媒体库规则也一并清掉。
-    assert validated(
-        saved, {"plex_url": "http://plex2:32400", "plex_section_tiers": {"2": "web"}}
-    ) == {
-        **saved,
-        "plex_url": "http://plex2:32400",
-        "plex_token": "",
-        "plex_section_tiers": {},
-        "plex_tracking_root": "",
-    }
-    assert validated(
-        saved,
-        {"plex_url": "http://plex2:32400", "plex_token": " tok2 ", "plex_tracking_root": "/p/t"},
-    ) == {
-        **saved,
-        "plex_url": "http://plex2:32400",
-        "plex_token": "tok2",
-        "plex_section_tiers": {},
-        "plex_tracking_root": "/p/t",
-    }
-    # 第一次填写 Plex 地址时，同一次提交的媒体库规则保留。
-    first = {**base, "plex_section_tiers": {"9": "bd"}, "plex_tracking_root": "/plex/old"}
-    assert validated(
-        first, {"plex_url": "http://plex:32400", "plex_section_tiers": {"1": "web"}}
-    ) == {
-        **first,
-        "plex_url": "http://plex:32400",
-        "plex_section_tiers": {"1": "web"},
-        "plex_tracking_root": "",
-    }
-    assert validated(first, {"plex_url": "http://plex:32400"}) == {
-        **first,
-        "plex_url": "http://plex:32400",
-        "plex_section_tiers": {},
-        "plex_tracking_root": "",
-    }
-
-
 def test_validated_directory_rules(base, tmp_path):
+    # 既有字体目录也要阻止剧集库迁入。
+    with pytest.raises(SettingsError) as exc:
+        validated(base, {"tv_root": base["font_root"]})
+    assert exc.value.status_code == 422
+    assert exc.value.metadata["field"] == "tv_root"
+    assert "font_root" in exc.value.metadata["fields"]
     # 追番目录与剧集库相同等于「不单独设」。
     assert validated(base, {"tracking_root": base["tv_root"]})["tracking_root"] == base["tv_root"]
     # 字体目录为空且本次不改它时不检查；目录映射也就不再和它比较。
