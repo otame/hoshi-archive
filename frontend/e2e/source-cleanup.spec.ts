@@ -284,3 +284,34 @@ test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115
   await expect(bar).toHaveCount(0);
   expect(openlistReads).toBe(1);
 });
+
+test("OpenList 暂时不可用时，片库自动重试并恢复多选和单条加速", async ({ page }) => {
+  await libraryAsList(page);
+  const downloading = { fraction: 0.4, finished: 0, accelerable: 1, statuses: ["downloading"] };
+  await page.route("**/api/collections", (route) =>
+    route.fulfill({ json: { items: [order("busy", "下载中的整季", false, downloading)] } }),
+  );
+  let reads = 0;
+  // 先检查失败时的多选状态，再放行重试，避免慢机器上重试先于点击完成。
+  let recover = () => {};
+  const recovered = new Promise<void>((resolve) => (recover = resolve));
+  await page.route("**/api/openlist", async (route) => {
+    if (++reads === 1) return route.fulfill({ status: 503, json: { detail: "服务暂时不可用" } });
+    await recovered;
+    return route.fulfill({ json: { connected: true } });
+  });
+  const failed = page.waitForResponse("**/api/openlist");
+  await page.goto("/#/collections");
+  expect((await failed).status()).toBe(503);
+  await page.getByRole("button", { name: "多选", exact: true }).click();
+  const checkbox = card(page, "busy").getByRole("checkbox");
+  await expect(checkbox).toBeDisabled();
+  recover();
+  await expect(checkbox).toBeEnabled();
+  await checkbox.check();
+  const bar = page.getByRole("region", { name: "多选", exact: true });
+  await expect(bar.getByRole("button", { name: "115 加速" })).toBeEnabled();
+  await bar.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(card(page, "busy").getByRole("button", { name: "115 加速" })).toBeVisible();
+  expect(reads).toBe(2);
+});

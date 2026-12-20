@@ -3,6 +3,7 @@ import { Notice, Tone } from "../components/ui";
 import { api, Data } from "../api/client";
 import { forgetKept, useAction, useLoad } from "../api/load";
 import { bytes } from "../lib/format";
+import { pollTimeout } from "../lib/polling";
 import { Icon } from "../components/icons";
 import type {
   CloudBoostMany,
@@ -66,9 +67,16 @@ function canBoost(c: CollectionBase): boolean {
   return c.state === "active" && !c.cancelled && (c.download_progress?.accelerable || 0) > 0;
 }
 
-// 每页只在有可加速任务时读取一次连接状态，列表里的所有按钮和多选共用。
+// 页面上有可加速任务时共享连接状态。请求失败后延迟重试，明确未连接时不轮询。
 export function useBoostAvailability(items: CollectionBase[]) {
-  const connected = !!useLoad(items.some(canBoost) ? "/openlist" : "").data?.connected;
+  const path = items.some(canBoost) ? "/openlist" : "";
+  const [retry, setRetry] = useState(0);
+  const { data, error, loading } = useLoad(path, retry);
+  useEffect(() => {
+    if (!path || !error || loading) return;
+    return pollTimeout(() => setRetry((n) => n + 1), 5000);
+  }, [path, error, loading]);
+  const connected = !!data?.connected;
   const boostable = useCallback((c: CollectionBase) => connected && canBoost(c), [connected]);
   return { connected, boostable };
 }
