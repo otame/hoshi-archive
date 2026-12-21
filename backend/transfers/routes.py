@@ -54,17 +54,17 @@ def u2_status(request: Request):
 
 @router.post("/u2/captcha", responses=returns(U2Captcha))
 def u2_captcha(request: Request):
-    return u2_auth.captcha(_u2_root(request))
+    return u2_auth.captcha(_u2_root(request), request.app.state.config())
 
 
 @router.put("/u2", responses=returns(U2Status))
 def connect_u2(request: Request, payload: U2Login):
-    return u2_auth.connect(_u2_root(request), payload)
+    return u2_auth.connect(_u2_root(request), payload, request.app.state.config())
 
 
 @router.post("/u2/test", responses=returns(U2Status))
 def test_u2(request: Request):
-    return u2_auth.check(_u2_root(request))
+    return u2_auth.check(_u2_root(request), request.app.state.config())
 
 
 @router.delete("/u2", responses=returns(U2Status))

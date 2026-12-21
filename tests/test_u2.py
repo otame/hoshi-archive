@@ -36,7 +36,7 @@ def test_u2_search_and_fetch_private_torrent(tmp_path, connected, monkeypatch):
     raw = bencode({b"announce": b"https://tracker.invalid/secret-passkey", b"info": INFO})
     requests = []
 
-    def get(connection, path, *, params):
+    def get(connection, path, config, *, params):
         requests.append((path, params))
         if path == "/torrents.php":
             assert params["search"] == "BDRip"
@@ -86,7 +86,7 @@ def test_u2_search_and_fetch_private_torrent(tmp_path, connected, monkeypatch):
 def test_u2_saved_results_do_not_follow_account_or_mode_changes(tmp_path, connected, monkeypatch):
     requests = []
 
-    def get(connection, path, *, params):
+    def get(connection, path, config, *, params):
         requests.append(path)
         return RESULT
 

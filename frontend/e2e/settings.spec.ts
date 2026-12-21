@@ -464,7 +464,7 @@ test("网络代理按组勾选服务，用一个按钮检测外部站点，并�
   );
   await page.goto("/#/settings");
   await page.getByRole("button", { name: "网络代理", exact: true }).click();
-  await expect(page.locator(".settings-section-head")).toContainText("一键检测 9 个外部站点");
+  await expect(page.locator(".settings-section-head")).toContainText("一键检测 10 个外部站点");
   await page.getByRole("combobox", { name: "代理模式" }).selectOption("custom");
   await page.getByLabel("HTTP(S) 代理地址", { exact: true }).fill("http://lan-proxy:8080");
   await expect(page.getByRole("group", { name: "元数据" })).toBeVisible();
@@ -475,6 +475,7 @@ test("网络代理按组勾选服务，用一个按钮检测外部站点，并�
   await expect(page.getByRole("checkbox", { name: "AniBT", exact: true })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: "AnimeGarden", exact: true })).toBeChecked();
   await page.getByRole("checkbox", { name: "TMDB", exact: true }).check();
+  await page.getByRole("checkbox", { name: "U2 分享园", exact: true }).check();
   // 旧的逐站测试按钮合并成一个。
   await expect(page.getByRole("button", { name: /^测试网络|^测试 Nyaa|^测试动漫花园/ })).toHaveCount(0);
   const captured = page.waitForRequest((req) => req.url().endsWith("/api/settings/test-sites"));
@@ -489,6 +490,7 @@ test("网络代理按组勾选服务，用一个按钮检测外部站点，并�
     "anibt",
     "animegarden",
     "tmdb",
+    "u2",
   ]);
   await expect(page.getByText("2 个正常 · 1 个异常")).toBeVisible();
   await expect(page.getByText("2 个正常 · 1 个异常")).toContainText("基于未保存更改");

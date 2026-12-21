@@ -324,7 +324,7 @@ def _fetch(
             elif source == "mikan":
                 items, has_more = mikan_items(*q.split(":"), config), False
             elif u2_session:
-                items, has_more = u2.query(u2_session, q, page)
+                items, has_more = u2.query(u2_session, q, page, config)
             else:
                 items, has_more = query_source(source, q, config, page)
             found.extend(items)

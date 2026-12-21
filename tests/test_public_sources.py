@@ -48,7 +48,7 @@ def finish(root, config, result):
 def test_public_sources_route_independently_and_private_indexer_stays_direct(
     monkeypatch,
 ):
-    config = {"proxy_mode": "inherit", "proxy_services": ["nyaa", "tmdb"]}
+    config = {"proxy_mode": "inherit", "proxy_services": ["nyaa", "tmdb", "u2"]}
     monkeypatch.setenv("ANIMEBD_BANGUMI_PROXY", "http://proxy.lan:8234")
     monkeypatch.setattr(sources, "Http", lambda **kwargs: kwargs)
     assert sources.source_http("nyaa", config)["proxy"] == "http://proxy.lan:8234"

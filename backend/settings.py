@@ -29,6 +29,7 @@ PROXY_HOSTS = {
     "api4.thetvdb.com": "tvdb",
     "nyaa.si": "nyaa",
     "share.dmhy.org": "dmhy",
+    "u2.dmhy.org": "u2",
     "bbs.acgrip.com": "subtitles",
     "mikanani.me": "mikan",
     "mikanime.tv": "mikan",

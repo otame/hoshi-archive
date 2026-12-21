@@ -17,6 +17,7 @@ from urllib.request import Request
 from bs4 import BeautifulSoup
 
 from ..schemas.u2 import U2Login
+from ..settings import proxy_address
 from .torrents import TransferError
 from .transport import Http
 
@@ -26,6 +27,14 @@ _SESSION_FILE = "u2-session.json"
 _LOCK = threading.Lock()
 _CHALLENGES: dict[str, tuple[Path, float, CookieJar]] = {}
 _ATTEMPTS: deque[float] = deque()
+
+
+def _http(config, cookie_jar=None):
+    """登录、搜索和取种走同一出口。启用 IP 锁定的会话换出口后会失效。"""
+    proxy = proxy_address(config) if "u2" in config.get("proxy_services", []) else ""
+    return Http(
+        direct=True, proxy=proxy, timeout=config.get("probe_timeout", 10), cookie_jar=cookie_jar,
+    )
 
 
 def _cookie(value):
@@ -94,15 +103,25 @@ def disconnect(root):
     return public({})
 
 
-def captcha(root):
-    """简版入口为验证码设置 PHP 会话。图和登录表单必须使用同一个 CookieJar。"""
-    jar = CookieJar()
-    http = Http(direct=True, cookie_jar=jar)
+def _captcha_path(http):
     page = BeautifulSoup(http.get(_PORTAL).decode("utf-8", "replace"), "html.parser")
     image = page.select_one('form#form-login[action="takelogin.php"] img[src^="captcha.php?"]')
     path = image.get("src") if image else ""
     if not re.fullmatch(r"captcha\.php\?sid=[a-f0-9]{32}", path):
         raise TransferError("INVALID_RESPONSE", "无法识别 U2 登录页，请稍后重试或改用 Cookie", 502)
+    return path
+
+
+def reachable(config):
+    """站点检测只读公开登录页，不使用已绑定的会话。"""
+    _captcha_path(_http(config))
+
+
+def captcha(root, config):
+    """简版入口为验证码设置 PHP 会话。图和登录表单必须使用同一个 CookieJar。"""
+    jar = CookieJar()
+    http = _http(config, jar)
+    path = _captcha_path(http)
     raw = http.get(BASE + "/" + path, headers={"Referer": _PORTAL})
     formats = {b"\x89PNG\r\n\x1a\n": "png", b"\xff\xd8\xff": "jpeg", b"GIF8": "gif"}
     kind = next((name for magic, name in formats.items() if raw.startswith(magic)), None)
@@ -120,7 +139,7 @@ def captcha(root):
     return {"challenge_id": ident, "image": f"data:image/{kind};base64,{base64.b64encode(raw).decode()}"}
 
 
-def _account_cookie(root, payload):
+def _account_cookie(root, payload, config):
     if not re.fullmatch(r"[^@\s]+@[^@\s]+", payload.email.strip()) or not payload.password:
         raise TransferError("INVALID_INPUT", "请填写 U2 邮箱和密码", 422)
     if len(payload.captcha.strip()) != 4 or (payload.otp and not re.fullmatch(r"[0-9]{6}", payload.otp)):
@@ -141,7 +160,7 @@ def _account_cookie(root, payload):
         "login_type": "email", "username": payload.email.strip(), "password": payload.password,
         "otp_code": payload.otp, "captcha": payload.captcha.strip(),
     }
-    Http(direct=True, cookie_jar=jar).send(
+    _http(config, jar).send(
         BASE + "/takelogin.php", data=urlencode(form).encode("ascii"),
         headers={"Origin": BASE, "Referer": _PORTAL},
     )
@@ -160,7 +179,7 @@ def _expired(connection):
     raise TransferError("AUTH_REQUIRED", "U2 登录已失效，请重新登录或更新 Cookie", 409)
 
 
-def get(connection, path, *, params=None):
+def get(connection, path, config, *, params=None):
     if not connection:
         raise TransferError("CONFIG_REQUIRED", "请先在下载设置中登录 U2", 409)
     # 搜索多个别名、读详情和取种会连续发请求。解绑或换号后不再使用旧会话。
@@ -174,7 +193,7 @@ def get(connection, path, *, params=None):
     if path not in ("/index.php", "/torrents.php", "/details.php", "/download.php"):
         raise TransferError("INVALID_SOURCE", "无法识别 U2 地址", 502)
     try:
-        body = Http(direct=True).get(
+        body = _http(config).get(
             BASE + path, params=params, headers={"Cookie": connection["cookie"]},
         )
     except TransferError as exc:
@@ -189,8 +208,8 @@ def get(connection, path, *, params=None):
     return body
 
 
-def _verify(connection):
-    raw = get(connection, "/index.php")
+def _verify(connection, config):
+    raw = get(connection, "/index.php", config)
     page = BeautifulSoup(raw.decode("utf-8", "replace"), "html.parser")
     if not page.select_one('a[href^="logout.php?"], a[href^="/logout.php?"]'):
         raise TransferError("INVALID_RESPONSE", "无法确认 U2 登录状态，请检查站点访问是否正常", 502)
@@ -200,11 +219,11 @@ def _verify(connection):
     return public(connection)
 
 
-def check(root):
-    return _verify(read(root))
+def check(root, config):
+    return _verify(read(root), config)
 
 
-def connect(root, payload: U2Login):
+def connect(root, payload: U2Login, config):
     root = Path(root)
     previous = read(root)
     if payload.method == "cookie":
@@ -212,12 +231,12 @@ def connect(root, payload: U2Login):
         if not cookie:
             raise TransferError("INVALID_INPUT", "请填写有效的 U2 Cookie，不能包含换行或其他请求头", 422)
     else:
-        cookie = _account_cookie(root, payload)
+        cookie = _account_cookie(root, payload, config)
     connection = {"id": secrets.token_hex(16), "method": payload.method, "cookie": cookie}
     try:
         if not cookie:
             _expired(connection)
-        result = _verify(connection)
+        result = _verify(connection, config)
     except TransferError as exc:
         if exc.code != "AUTH_REQUIRED":
             raise
