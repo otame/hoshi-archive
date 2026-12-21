@@ -775,6 +775,14 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
   backdrop-filter: blur(10px) saturate(1.6);
   font: 600 11px/1.5 var(--font);
+  transition: opacity 0.15s, background-color 0.2s, color 0.2s, transform 0.25s var(--spring);
+}
+/* 触屏上保留入口。鼠标移开后，即使刚点过取消收藏也要收起书签。 */
+@media (hover: hover) {
+  .wall-card:not(:hover, :has(:focus-visible)) .wall-favorite[aria-pressed="false"] {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .wall-favorite::before {
   content: "";
