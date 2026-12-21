@@ -199,7 +199,9 @@ def test_stopped_automatic_cleanup_is_finished_on_confirmation(cleaning):
     assert refresh(cid)["source_cleanup"]["status"] == "pending"
     qb.lost = False
     scan = root / "Scans/scan.jpg"
-    qb.jobs.append({"hash": "bb" * 20, "content_path": str(scan.parent)})
+    # 磁力还没有元数据，但会存进这个下载的目录。
+    qb.jobs.append({"hash": "bb" * 20, "state": "metaDL", "content_path": "",
+                    "save_path": str(scan.parent)})
     lib.clock.advance(60)
     assert "人工核对" in refresh(cid)["source_cleanup"]["message"]
 

@@ -184,14 +184,12 @@ def test_shared_download_waits_for_every_library(setup, tmp_path):
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 4
 
 
-@pytest.mark.parametrize("resolved", [True, False], ids=["files", "awaiting-metadata"])
-def test_overlapping_download_keeps_both_sources(setup, resolved):
+def test_overlapping_download_keeps_both_sources(setup):
     _lib, root, qb, add, refresh = setup
     cid, _ = add()
-    scans = str(root / "Scans")
-    other = {"content_path": scans} if resolved else {
-        "state": "metaDL", "content_path": "", "save_path": scans}
-    qb.jobs.append({**qb.jobs[0], "hash": "bb" * 20, "tags": "", **other})
+    qb.jobs.append(
+        {**qb.jobs[0], "hash": "bb" * 20, "content_path": str(root / "Scans")}
+    )
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
     assert (root / "Scans/scan.jpg").exists()
@@ -273,10 +271,7 @@ def test_cleanup_rechecks_mount_after_publication(setup):
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
 
-@pytest.mark.parametrize("state, named", [
-    ("metaDL", False), ("metaDL", True), ("checkingResumeData", False),
-])
-def test_magnet_awaiting_metadata_does_not_stop_cleanup(setup, state, named):
+def test_magnets_awaiting_metadata_do_not_stop_cleanup(setup):
     """磁力取得元数据前只有共用的保存目录，不能当成占用了整个下载目录。"""
     lib, root, qb, add, refresh = setup
     cid, tid = add()
@@ -285,8 +280,10 @@ def test_magnet_awaiting_metadata_does_not_stop_cleanup(setup, state, named):
     with ThreadPoolExecutor() as pool, lib.work:
         assert pool.submit(lib.cleanup._step).result(timeout=10) == 0
         assert qb.commands == ["delete"] and not qb.jobs
-        qb.jobs.append({"hash": "bb" * 20, "state": state, "save_path": save,
-                        "content_path": save if named else ""})
+        qb.jobs += [
+            {"hash": "bb" * 20, "state": "checkingResumeData", "save_path": save, "content_path": ""},
+            {"hash": "cc" * 20, "state": "metaDL", "save_path": save, "content_path": save},
+        ]
     lib.clock.advance(60)
     assert refresh(cid)["source_cleanup"]["status"] == "completed"
     assert service.list_transfers(lib.folder, lib.config(), cid)[0]["status"] == "retired"
