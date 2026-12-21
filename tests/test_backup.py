@@ -90,6 +90,7 @@ def state(tmp_path):
 def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path, capsys):
     state = tmp_path / "state"
     version = _make_state(state)
+    (state / "live" / "u2-session.json").write_text('{"cookie":"example=temporary"}', encoding="utf-8")
     library = state / "demo" / "library.sqlite3"
     # 应用正在运行：已提交的内容还在 WAL 里没合并，另一个连接正开着写事务。
     with closing(sqlite3.connect(library)) as committed, closing(
@@ -110,6 +111,7 @@ def test_backup_copies_every_database_consistently_while_the_app_writes(tmp_path
 
     out = capsys.readouterr().out
     assert "备份完成" in out and "完整性检查通过" in out
+    assert not (dest / "live" / "u2-session.json").exists()
 
     expected_dbs = [
         "demo/library.sqlite3",

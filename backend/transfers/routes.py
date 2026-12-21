@@ -10,7 +10,8 @@ from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas.base import returns
 from ..schemas.errors import SettingsError
-from . import cloud_jobs, controls, openlist, search, service, web, work_search
+from ..schemas.u2 import U2Captcha, U2Login, U2Status
+from . import cloud_jobs, controls, openlist, search, service, u2_auth, web, work_search
 from .commands import command
 from .torrents import TransferError
 
@@ -36,6 +37,39 @@ def context(request):
 def transfer_guard(request):
     library = getattr(request.app.state, "library", None)
     return library.guard if library else nullcontext()
+
+
+def _u2_root(request):
+    if request.app.state.mode != "live":
+        raise HTTPException(409, "演示模式不连接 U2")
+    return request.app.state.data_dir
+
+
+@router.get("/u2", responses=returns(U2Status))
+def u2_status(request: Request):
+    if request.app.state.mode != "live":
+        return {"connected": False}
+    return u2_auth.public(u2_auth.read(request.app.state.data_dir))
+
+
+@router.post("/u2/captcha", responses=returns(U2Captcha))
+def u2_captcha(request: Request):
+    return u2_auth.captcha(_u2_root(request))
+
+
+@router.put("/u2", responses=returns(U2Status))
+def connect_u2(request: Request, payload: U2Login):
+    return u2_auth.connect(_u2_root(request), payload)
+
+
+@router.post("/u2/test", responses=returns(U2Status))
+def test_u2(request: Request):
+    return u2_auth.check(_u2_root(request))
+
+
+@router.delete("/u2", responses=returns(U2Status))
+def disconnect_u2(request: Request):
+    return u2_auth.disconnect(_u2_root(request))
 
 
 @router.get("/openlist")

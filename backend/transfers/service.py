@@ -11,13 +11,14 @@ from typing import NamedTuple
 
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
+from ..settings import u2_retention
 from ..settings_ui import settings_metadata, settings_path
-from . import cloud_jobs, controls, search, season_pack, web
+from . import cloud_jobs, controls, search, season_pack, u2, web
 from .client import QBittorrent, actual_files, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
 from .store import db, dumps, load, public_transfer
 from .torrents import Payload, TransferError, magnet_payload, torrent_payload
-from .transport import base_url, origin
+from .transport import base_url
 
 _RETENTION_RANK = {"retire_on_publish": 0, "seed_until": 1, "keep_seeding": 2}
 _VALID_ROLES = {"pack", "episode"}
@@ -73,26 +74,22 @@ def prepare(root, config, collection, body, *, resolved=None):
             root, config, collection["id"], body["release_id"], body.get("origin_id")
         )
         source, link = o["source"], o["_download"]
+        if source == "u2" and body.get("downloader") == "115":
+            raise TransferError("CLOUD115", "U2 不支持 115 下载，请使用 qBittorrent", 409)
         if not is_episode:
             if body.get("tier") == "web":
                 collection = season_pack.web_scope(collection, item["title"], episode_offset)
             season_pack.require(item["title"], collection)
-        if link.startswith("magnet:"):
+        if source == "u2":
+            p = torrent_payload(u2.download(root, config, link), force_private=True)
+        elif link.startswith("magnet:"):
             p = magnet_payload(link)
         elif source in ("mikan", "dmhy"):
             from ..tracking.feeds import fetch_torrent_bytes
 
             p = torrent_payload(fetch_torrent_bytes(link, {"type": source}, config))
         else:
-            headers = {"X-Api-Key": config["prowlarr_key"]} if source == "u2" else {}
-            if source == "u2" and origin(link) != origin(
-                base_url(config.get("prowlarr_url"), "prowlarr_url")
-            ):
-                raise TransferError("CONFIG_CHANGED", "索引器地址已变更，请重新搜索")
-            p = torrent_payload(
-                source_http(source, config).get(link, headers=headers),
-                force_private=source == "u2",
-            )
+            p = torrent_payload(source_http(source, config).get(link))
         if o["_hash"] and o["_hash"] not in p.hashes:
             raise TransferError(
                 "HASH_CONFLICT", "返回种子与发行记录的标识不同，请复核", 409
@@ -267,6 +264,10 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
                     raise TransferError("DUPLICATE", "该种子已关联其他集，请核对集号", 409)
             ident = _reuse_transfer(conn, matches, options)
         else:
+            # 按实际来源套用保种策略。旧任务重试、复用时保留任务创建时的设置。
+            if source == "u2":
+                retention, ratio, hours = u2_retention(config)
+                options = options._replace(retention_mode=retention, seed_ratio=ratio, seed_hours=hours)
             ident = _create_transfer(
                 conn, client, p, source, scope, title, recipe, options
             )
@@ -507,11 +508,16 @@ def _reuse_transfer(conn, matches, options):
 
 
 def _merged_settings(existing, options):
-    """共享任务的设置：保种取更长者，修订号取更新者；片源、分类与发行组沿用已有值，
-    已有值缺失时才用本次请求的。"""
-    merged_mode, merged_ratio, merged_hours = _merge_retention(
-        existing, options.retention_mode, options.seed_ratio, options.seed_hours
-    )
+    """U2 复用原任务的保种策略，其余任务保种取更长者。修订号取更新者，
+    片源、分类与发行组沿用已有值，已有值缺失时才用本次请求的。"""
+    if existing["source"] == "u2":
+        merged_mode, merged_ratio, merged_hours = (
+            existing["retention_mode"], existing["seed_ratio"], existing["seed_hours"]
+        )
+    else:
+        merged_mode, merged_ratio, merged_hours = _merge_retention(
+            existing, options.retention_mode, options.seed_ratio, options.seed_hours
+        )
     tier = (
         options.tier
         if options.tier != "unknown" and (existing["tier"] or "unknown") == "unknown"
@@ -864,6 +870,7 @@ def submit_claimed(root, mode, row, qb, hashes, stop_at_metadata, start_stopped)
         stop_at_metadata=stop_at_metadata,
         start_stopped=start_stopped,
         category=row.get("qb_category") or "",
+        managed_seeding=row["source"] == "u2",
     )
     try:
         qb.add(p, tag)

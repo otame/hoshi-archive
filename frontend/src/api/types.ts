@@ -30,6 +30,9 @@ type JsonBodyOf<Operation> = Operation extends {
 // ---- 设置 ----
 export type Settings = Model<"SettingsView">;
 export type PathMapping = Model<"PathMapping">;
+export type U2Status = Model<"U2Status">;
+export type U2Captcha = Model<"U2Captcha">;
+export type U2Login = Model<"U2Login">;
 
 // ---- 片单 ----
 export type CollectionList = Model<"CollectionList">;

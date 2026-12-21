@@ -968,6 +968,8 @@ def test_qb_adds_without_incomplete_folder_and_can_release_it(monkeypatch):
     qb.add(payload, "animebd-x")
     body = sent.pop()[1]
     assert b'name="useDownloadPath"\r\n\r\nfalse' in body
+    assert b'name="ratioLimit"' not in body and b'name="seedingTimeLimit"' not in body
+    assert b'name="inactiveSeedingTimeLimit"' not in body
     assert b'name="stopped"\r\n\r\nfalse' in body
     payload.stop_at_metadata = True
     qb.add(payload, "animebd-x")

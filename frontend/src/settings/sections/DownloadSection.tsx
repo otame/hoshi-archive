@@ -3,6 +3,7 @@ import { Notice } from "../../components/ui";
 import { api } from "../../api/client";
 import { useAction } from "../../api/load";
 import { OPENLIST_KEYS } from "../settingsModel";
+import { U2Card } from "../U2Card";
 import {
   Card,
   cardState,
@@ -172,30 +173,7 @@ export function DownloadSection({ form }: { form: Form }) {
       </div>
 
       <h3 className="settings-subhead">片源索引器</h3>
-      <Card
-        panel="prowlarr"
-        title="U2 · Prowlarr"
-        about="通过 Prowlarr 索引器搜索 U2"
-        badge={
-          <State
-            state={cardState({
-              test: form.result("u2"),
-              configured: level(form.saved, ["prowlarr_url", "prowlarr_key", "u2_indexer"]),
-            })}
-          />
-        }
-      >
-        <div className="settings-fields">
-          <Field form={form} spec={{ name: "prowlarr_url", label: "Prowlarr 地址", hint: "http://prowlarr:9696" }} />
-          <Field form={form} spec={{ name: "prowlarr_key", label: "API Key", secret: true }} />
-          <Field form={form} spec={{ name: "u2_indexer", label: "U2 索引器 ID" }} />
-        </div>
-        <EndpointWarning form={form} url="prowlarr_url" clears={[["prowlarr_key", "已保存的 API Key"]]} />
-        <p className="settings-card-note muted">
-          Nyaa、动漫花园等公开源无需配置。U2 只用于手动搜索，不参与自动洗版。
-        </p>
-        <TestButton form={form} service="u2" label="U2 · Prowlarr" />
-      </Card>
+      <U2Card form={form} />
 
       <h3 className="settings-subhead">在线字幕</h3>
       <Card

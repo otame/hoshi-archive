@@ -14,6 +14,8 @@ from .transport import Http, base_url, origin
 
 BASES = {"nyaa": "https://nyaa.si", "dmhy": "https://share.dmhy.org"}
 SOURCES = (*BASES, "u2")
+# Private source references contain only the non-secret connection version and site ID.
+U2_REFERENCE = re.compile(r"u2:([a-f0-9]{32}):([1-9][0-9]{0,18})")
 
 
 def digest(value):
@@ -100,6 +102,8 @@ def safe_link(source, url, config, *, detail=False):
     if not url:
         return ""
     if source == "u2":
+        if config.get("u2_mode") == "direct":
+            return url if not detail and U2_REFERENCE.fullmatch(url) else ""
         try:
             # Details can carry private tracker tokens. Expose only the origin label.
             if detail or origin(url) != origin(base_url(config.get("prowlarr_url"), "prowlarr_url")):

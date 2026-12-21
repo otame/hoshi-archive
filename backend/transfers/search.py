@@ -8,7 +8,7 @@ from datetime import datetime
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
-from . import demo, release_match, season_pack, web
+from . import demo, release_match, season_pack, u2, web
 from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
 from .torrents import TransferError
@@ -271,6 +271,7 @@ def _fetch(
     enrich=False,
     season=None,
     later=(),
+    previous_u2="",
 ):
     mode = config.get("mode", "demo")
     if enrich:
@@ -312,13 +313,18 @@ def _fetch(
                 "KEYWORD_REQUIRED", "Nyaa 缺少英文或罗马字片名，请填写搜索词后再搜索"
             )
         )
+    u2_session = None
     for index, q in enumerate(queries):
         try:
+            if source == "u2" and mode != "demo" and index == 0:
+                u2_session = u2.connection(root, config, previous_u2)
             if mode == "demo":
                 fixture = demo.web_search if target == "web" else demo.search
                 items, has_more = fixture(collection, source, q, page)
             elif source == "mikan":
                 items, has_more = mikan_items(*q.split(":"), config), False
+            elif u2_session:
+                items, has_more = u2.query(u2_session, q, page)
             else:
                 items, has_more = query_source(source, q, config, page)
             found.extend(items)
@@ -350,6 +356,12 @@ def _fetch(
     if errors:
         status = "partial" if found else errors[0].code.lower()
         message = errors[0].message
+        more = more or errors[0].code not in {"CONFIG_REQUIRED", "KEYWORD_REQUIRED"}
+        if source == "u2" and errors[0].code in {
+            "AUTH_REQUIRED", "CONFIG_CHANGED", "ACCESS_DENIED", "RATE_LIMITED",
+        }:
+            status = errors[0].code.lower()
+            more = False
     with db(root, mode) as conn:
         old = conn.execute(
             "SELECT items FROM results WHERE search_id=? AND source=?", (ident, source)
@@ -363,12 +375,7 @@ def _fetch(
                     status,
                     message,
                     page - 1 if errors else page,
-                    bool(
-                        more
-                        or errors
-                        and errors[0].code
-                        not in {"CONFIG_REQUIRED", "KEYWORD_REQUIRED"}
-                    ),
+                    bool(more),
                     ident,
                     source,
                 ),
@@ -601,6 +608,10 @@ def more(root, config, ident, source, collection):
             )
     if run:
         plans = load(row["queries"])
+        # Reject a page requested under a different U2 account or access method.
+        previous_u2 = ""
+        if source == "u2" and (items := load(row["items"])):
+            previous_u2 = items[0]["origins"][0]["_download"]
         args = (
             root,
             config,
@@ -614,7 +625,7 @@ def more(root, config, ident, source, collection):
         if config.get("mode") == "demo":
             _fetch(*args)
         else:
-            _pool.submit(_fetch, *args)
+            _pool.submit(_fetch, *args, previous_u2=previous_u2)
     return get(root, config, ident, collection)
 
 

@@ -648,7 +648,8 @@ def _seeding_satisfied(row, remote):
 
 def _apply_share_limits(qb, row, remote):
     """Push qB share limits only after library outputs have been verified and recorded."""
-    if not hasattr(qb, "set_share_limits"):
+    # U2 由 retire 直接核对 qB 的实际分享率或做种时间，避免触发下载器的自动删源动作。
+    if row.get("source") == "u2" or not hasattr(qb, "set_share_limits"):
         return
     want_ratio = float(row.get("seed_ratio") or 0.0)
     want_hours = int(row.get("seed_hours") or 0)
