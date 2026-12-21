@@ -1,6 +1,7 @@
 """Shared collection reads, episode scopes and local/Plex source reconciliation."""
 
 import re
+from collections import defaultdict
 from pathlib import Path
 
 from ..db import readonly_library
@@ -28,6 +29,23 @@ def parse_subject_link(raw_link):
     if sid_val is not None and str(sid_val).isdecimal():
         return int(str(sid_val))
     return None
+
+
+def identities(provider, source_id, external_ids=None) -> set[str]:
+    ids = set()
+    if provider in ("tmdb", "tvdb") and str(source_id or "").strip():
+        ids.add(f"{provider}:{str(source_id).strip()}")
+    if isinstance(external_ids, dict):
+        for p, v in external_ids.items():
+            if p in ("tmdb", "tvdb") and v:
+                ids.add(f"{p}:{v}")
+    return ids
+
+
+def work_identities(work) -> set[str]:
+    return identities(
+        str(work.get("provider") or ""), work.get("source_id"), work.get("external_ids")
+    )
 
 
 def load_collection_headers(root, library=None):
@@ -214,6 +232,51 @@ def _same_physical_file(local_dest: str, plex_canon: str) -> bool:
         ):
             return True
     return False
+
+
+def _path_tail(path: str) -> tuple[str, ...]:
+    """目录名加文件名：同一个文件从不同挂载点看过去，这两段不变。"""
+    from .. import plex as plex_mod
+
+    parts = [p for p in (plex_mod.canonical_path(path) or "").split("/") if p]
+    return tuple(p.casefold() for p in parts[-2:])
+
+
+def has_weak_plex_guess(slot_files: dict) -> bool:
+    """Plex 有没有哪个文件的片源只是猜的（或认不出来），值得再查入库台账。"""
+    return any(
+        reason not in _STRONG_PLEX_REASONS
+        for files in slot_files.values()
+        for _, _, reason in files
+    )
+
+
+def ledger_entries_for_plex_files(
+    slot_files: dict, slot_entries: dict, ledger_files: list[tuple[str, str, str]]
+) -> dict[object, list[tuple[str, str, str]]]:
+    """给 Plex 只能猜片源的文件找出同一作品里别的片单记下的入库记录，按集返回。
+
+    只认同一个物理文件：不新增集，也不替换这一集已有的同文件记录。
+    """
+    found: dict[object, list[tuple[str, str, str]]] = {}
+    if not ledger_files:
+        return found
+    # 长篇有上千集，先按路径末两段分组，免得逐个文件两两比较。
+    by_tail = defaultdict(list)
+    for entry in ledger_files:
+        by_tail[_path_tail(entry[1])].append(entry)
+    for slot, files in slot_files.items():
+        for p_file, _, reason in files:
+            if reason in _STRONG_PLEX_REASONS or any(
+                _same_physical_file(dest, p_file) for _, dest, _ in slot_entries.get(slot, ())
+            ):
+                continue
+            entries = [
+                e for e in by_tail.get(_path_tail(p_file), ()) if _same_physical_file(e[1], p_file)
+            ]
+            if entries:
+                found.setdefault(slot, []).extend(entries)
+    return found
 
 
 def _local_dest_missing_on_disk(dest_str: str, lib_root: str, existing_roots: list[str]) -> bool:

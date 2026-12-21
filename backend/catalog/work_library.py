@@ -27,23 +27,6 @@ def _kind(work) -> str:
     return "movie" if work.get("kind") == "movie" else "tv"
 
 
-def _identities(provider, source_id, external_ids=None) -> set[str]:
-    ids = set()
-    if provider in ("tmdb", "tvdb") and str(source_id or "").strip():
-        ids.add(f"{provider}:{str(source_id).strip()}")
-    if isinstance(external_ids, dict):
-        for p, v in external_ids.items():
-            if p in ("tmdb", "tvdb") and v:
-                ids.add(f"{p}:{v}")
-    return ids
-
-
-def _work_identities(work) -> set[str]:
-    return _identities(
-        str(work.get("provider") or ""), work.get("source_id"), work.get("external_ids")
-    )
-
-
 def _without_specials(slots):
     """特典（S00）不计入作品片源，除非作品只有特典，与按正片季划分的海报墙条目保持一致。"""
     slots = set(slots)
@@ -164,7 +147,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
             if confirmed:
                 for r in confirmed:
                     saved = json_dict(r["work"])
-                    r_ids = _identities(
+                    r_ids = inventory.identities(
                         str(r["provider"] or ""), r["work_id"], saved.get("external_ids")
                     )
                     if str(r["kind"] or "tv") != kind or not (r_ids & ids):
@@ -198,7 +181,7 @@ def _override_links(root, config, wanted, overrides, bound_slots):
 
 def works_library_states(root, config, works, *, activity=None, library=None):
     """Resolve in-library and BD/WEB source state for TMDB/TVDB works, aligned with ``works``."""
-    wanted = [(_kind(w), _work_identities(w)) for w in works]
+    wanted = [(_kind(w), inventory.work_identities(w)) for w in works]
     if not wanted:
         return []
     by_identity = defaultdict(set)
@@ -216,7 +199,7 @@ def works_library_states(root, config, works, *, activity=None, library=None):
         cw = json_dict(row["work"])
         ckind = _kind(cw)
         hits = set()
-        for ident in _work_identities(cw):
+        for ident in inventory.work_identities(cw):
             hits |= by_identity.get((ckind, ident), set())
         if not hits:
             continue
