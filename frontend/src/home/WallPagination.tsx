@@ -1,35 +1,52 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
+import { useWallPrefetch } from "./useWallPrefetch";
 
 export function Pagination({
   current,
   count,
   select,
+  grid,
+  pagePath,
+  warmCount,
 }: {
   current: number;
   count: number;
   select: (page: number) => void;
+  grid: RefObject<HTMLDivElement | null>;
+  pagePath: (page: number) => string;
+  warmCount: number;
 }) {
   const [input, setInput] = useState("");
+  const [pointed, point] = useState<number | null>(null);
+  const target = pointed && pointed !== current ? pointed : current + 1;
+  const nav = useWallPrefetch(grid, target <= count ? pagePath(target) : "", warmCount);
+  const pageButton = (n: number) => ({
+    onMouseEnter: () => point(n),
+    onMouseLeave: () => point(null),
+    onFocus: () => point(n),
+    onBlur: () => point(null),
+    onClick: () => select(n),
+  });
   const start = Math.max(1, Math.min(current - 4, count - 9));
   const numbers = Array.from(
     { length: Math.min(count, 10) },
     (_, i) => i + start,
   );
   return (
-    <nav className="wall-pagination" aria-label="海报墙分页">
+    <nav ref={nav} className="wall-pagination" aria-label="海报墙分页">
       {count > 0 && (
         <>
           <button
             aria-label="第一页"
             disabled={current === 1}
-            onClick={() => select(1)}
+            {...pageButton(1)}
           >
             «
           </button>
           <button
             aria-label="上一页"
             disabled={current === 1}
-            onClick={() => select(current - 1)}
+            {...pageButton(current - 1)}
           >
             ‹
           </button>
@@ -38,7 +55,7 @@ export function Pagination({
               key={n}
               aria-label={"第 " + n + " 页"}
               aria-current={current === n ? "page" : undefined}
-              onClick={() => select(n)}
+              {...pageButton(n)}
             >
               {n}
             </button>
@@ -46,14 +63,14 @@ export function Pagination({
           <button
             aria-label="下一页"
             disabled={current === count}
-            onClick={() => select(current + 1)}
+            {...pageButton(current + 1)}
           >
             ›
           </button>
           <button
             aria-label="最后一页"
             disabled={current === count}
-            onClick={() => select(count)}
+            {...pageButton(count)}
           >
             »
           </button>

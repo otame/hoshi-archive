@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Cover } from "../components/ui";
 import { BANGUMI_LABELS } from "../lib/bangumi";
 import { yearNow } from "../lib/calendar";
@@ -46,15 +47,17 @@ function archiveCornerBadge(subject: WallCard): { text: string; tone: string } |
   }
 }
 
-export function WallPoster({
+export const WallPoster = memo(function WallPoster({
   subject,
   airing,
   filters,
+  eager,
   showAmbient,
 }: {
   subject: WallCard;
   airing: boolean;
   filters: Filters;
+  eager: boolean;
   showAmbient: (src?: string | null) => void;
 }) {
   const date: string = subject.date || "";
@@ -74,6 +77,7 @@ export function WallPoster({
           src={subject.poster}
           fallback={subject.poster_fallback}
           alt={subject.title}
+          eager={eager}
         />
         {subject.bangumi && (
           <span
@@ -183,4 +187,4 @@ export function WallPoster({
       </div>
     </button>
   );
-}
+});

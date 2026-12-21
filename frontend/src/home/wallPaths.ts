@@ -31,26 +31,27 @@ export function wallPaths({
         : votesMinNum !== null && (!Number.isInteger(votesMinNum) || votesMinNum < 0)
           ? "最低评分人数需为非负整数"
           : "";
-  const query =
-    pageSize && !filterWarning
-      ? airing
-        ? "/discovery/airing?" +
-          params({
-            types: filters.types,
-            region: filters.region,
-            score_min: scoreMin,
-            score_max: scoreMax,
-            votes_min: votesMin,
-            sort: filters.sort,
-            downloaded: filters.downloaded,
-            source_tier: filters.source_tier,
-            bangumi: filters.bangumi,
-            weekday: weekday || "",
-            limit: pageSize,
-            page,
-          })
-        : seasonPath(filters, page)
-      : "";
+  function pagePath(n: number) {
+    if (!pageSize || filterWarning) return "";
+    if (!airing) return seasonPath(filters, n);
+    return (
+      "/discovery/airing?" +
+      params({
+        types: filters.types,
+        region: filters.region,
+        score_min: scoreMin,
+        score_max: scoreMax,
+        votes_min: votesMin,
+        sort: filters.sort,
+        downloaded: filters.downloaded,
+        source_tier: filters.source_tier,
+        bangumi: filters.bangumi,
+        weekday: weekday || "",
+        limit: pageSize,
+        page: n,
+      })
+    );
+  }
   function seasonPath(f: Filters, n: number) {
     return (
       "/discovery?" +
@@ -64,5 +65,5 @@ export function wallPaths({
       })
     );
   }
-  return { filterWarning, query, seasonPath };
+  return { filterWarning, query: pagePath(page), pagePath, seasonPath };
 }
