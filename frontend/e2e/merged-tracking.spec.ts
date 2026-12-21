@@ -1,4 +1,4 @@
-import { expect, libraryAsList, test } from "./fixtures";
+import { expect, libraryAsList, test, type APIRequestContext } from "./fixtures";
 
 // 番播完以后收 BD，会在追更片单旁边另建一张收藏片单，BD 入库时把追更的 WEB 版换掉。
 // 界面把这两张当成一页：从哪里点进来都是 BD 那一页，追更片单收进它的「记录」。
@@ -13,7 +13,10 @@ const feed = {
   url: "https://mikanani.me/RSS/Bangumi?bangumiId=9004&subgroupid=382",
 };
 
-test("追更片单停订、BD 片单包含这一季以后，两张片单算一页", async ({ page, request }) => {
+async function withMerged(
+  request: APIRequestContext,
+  run: (web: string, bd: string) => Promise<void>,
+) {
   const subscribed = await request.post("/api/subscriptions", {
     data: { work_ref: work, keys, feeds: [feed] },
   });
@@ -28,7 +31,15 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
     });
     expect(made.ok()).toBe(true);
     bd = (await made.json()).id as string;
+    await run(web, bd);
+  } finally {
+    if (bd) await request.delete("/api/collections/" + bd);
+    await request.delete("/api/collections/" + web);
+  }
+}
 
+test("追更片单停订、BD 片单包含这一季以后，两张片单算一页", async ({ page, request }) => {
+  await withMerged(request, async (web, bd) => {
     // 从片库、订阅页、日志这些地方点进追更片单，换成 BD 那一页；按后退回到原来的页面。
     await libraryAsList(page);
     await page.goto("/#/collections");
@@ -91,8 +102,52 @@ test("追更片单停订、BD 片单包含这一季以后，两张片单算一�
     await expect(episode("S01E02").locator(".ep-states")).toContainText("缺片");
     await episode("S01E01").locator(".ep-row").click();
     await expect(episode("S01E01").locator(".ep-detail")).toContainText("/volume1/bangumi/S01E01.mkv");
-  } finally {
-    if (bd) await request.delete("/api/collections/" + bd);
-    await request.delete("/api/collections/" + web);
-  }
+  });
+});
+
+test("追更收藏汇总到 BD，单一来源直接取消，多个来源可分别管理", async ({ page, request }) => {
+  await withMerged(request, async (web, bd) => {
+    const favorite = async (id: string) => (await (await request.get("/api/collections/" + id)).json()).favorited_at;
+    await page.goto(`/#/collections/${web}?record=1`);
+    const hero = page.locator(".hero-meta");
+    await hero.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(hero.getByRole("button", { name: "取消收藏" })).toBeVisible();
+    expect(await favorite(web)).toBeTruthy();
+    expect(await favorite(bd)).toBeNull();
+    await page.goto("/#/collections?favorite=1");
+    await expect(page.locator("a.lib-card")).toHaveAttribute("href", `#/collections/${bd}?favorite=1`);
+    await page.locator(".lib-card-wrap").getByRole("button", { name: "取消收藏" }).click();
+    await expect(page.getByRole("button", { name: "查看全部片单" })).toBeVisible();
+    expect(await favorite(web)).toBeNull();
+    await page.getByRole("button", { name: "撤销", exact: true }).click();
+    await expect(page.locator("a.lib-card")).toBeVisible();
+    expect(await favorite(web)).toBeTruthy();
+    expect(await favorite(bd)).toBeNull();
+
+    await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+    const badges = page.locator(".collection-badges");
+    await badges.getByRole("button", { name: "取消收藏" }).click();
+    await page.getByRole("button", { name: "查看全部片单" }).click();
+    await badges.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(badges.getByRole("button", { name: "取消收藏" })).toBeVisible();
+    expect(await favorite(web)).toBeNull();
+    const bdStamp = await favorite(bd);
+    expect(bdStamp).toBeTruthy();
+
+    expect((await request.put(`/api/collections/${web}/favorite`, { data: { favorite: true } })).ok()).toBeTruthy();
+    await page.goto(`/#/collections/${bd}?tab=history`);
+    const record = page.getByRole("region", { name: "追更记录" });
+    await expect(record).toContainText("已收藏");
+    await hero.getByRole("button", { name: "管理收藏" }).click();
+    const picker = page.getByRole("dialog", { name: "管理收藏" });
+    await expect(picker.getByRole("button", { name: /BD/ })).toHaveAttribute("aria-pressed", "true");
+    await picker.getByRole("button", { name: /追更/ }).click();
+    await expect(record).not.toContainText("已收藏");
+    expect(await favorite(web)).toBeNull();
+    expect(await favorite(bd)).toBe(bdStamp);
+    await page.keyboard.press("Escape");
+    await hero.getByRole("button", { name: "取消收藏" }).click();
+    await expect(hero.getByRole("button", { name: "收藏这张片单" })).toBeVisible();
+    expect(await favorite(bd)).toBeNull();
+  });
 });

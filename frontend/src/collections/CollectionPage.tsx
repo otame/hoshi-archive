@@ -26,11 +26,13 @@ export function Collection({
   id,
   opening,
   record = false,
+  favoriteOnly = false,
 }: {
   id: string;
   opening?: string | null;
   /** 从 BD 片单的「记录」点进来，要看的就是并进去的这张追更片单：不换成 BD 那一页。 */
   record?: boolean;
+  favoriteOnly?: boolean;
 }) {
   // 各标签页里的状态都放在这里：标签页切走时内容整块卸掉，展开的集、填了一半的映射、
   // 生成的入库预览、开着的确认条要留到切回来。
@@ -40,7 +42,9 @@ export function Collection({
   const [rel, R] = useState(""),
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
-  const { c, error, host, change, issueAction, mapping } = useCollectionDetail(id, opening, record);
+  const { c, error, host, change, issueAction, mapping, favorites } =
+    useCollectionDetail(id, opening, record, favoriteOnly);
+  const suffix = favoriteOnly ? "?favorite=1" : "";
   const action = useAction();
   // 同一部作品有几张片单时，只收一季的片单用那一季自己的海报，Logo 和横幅也可以单独选；
   // 只有一张片单时和片库的海报保持一致，用整部作品的。
@@ -59,7 +63,7 @@ export function Collection({
   const posterFallback = seasonPoster ? c.work.poster : c.work.poster_fallback;
   const banner = (
     <WorkBanner
-      back={shown ? <Back href="/collections">片库</Back> : null}
+      back={shown ? <Back href={"/collections" + suffix}>片库</Back> : null}
       work={artRef}
       art={art.art}
       onArt={art.setArt}
@@ -105,21 +109,26 @@ export function Collection({
   return (
     <>
       {banner}
-      <SeasonSwitch current={c.id} siblings={siblings} work={c.work} />
+      <SeasonSwitch current={c.id} siblings={siblings} work={c.work} favoriteOnly={favoriteOnly} />
       {recordOf && (
         <Notice>
           这一季已经有 BD 收藏片单，平时打开的是 BD 那一页，这里留着追更时的记录。{" "}
-          <a href={"#/collections/" + recordOf.merged_into}>回到 BD 片单</a>
+          这里的收藏按钮只修改这张追更片单。{" "}
+          <a href={"#/collections/" + recordOf.merged_into + suffix}>回到 BD 片单</a>
         </Notice>
       )}
       <CollectionHero
         collection={c}
+        favorites={favorites.controls}
+        favoriteOnly={favoriteOnly}
+        absorbed={absorbed}
         poster={poster}
         posterFallback={posterFallback}
         later={later}
         hasTrackingTab={hasTrackingTab}
         changed={change}
       />
+      <Notice tone="error">{favorites.error}</Notice>
       <SeasonProgress collection={c} rows={rows} />
       {canExpand && (
           <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, unassigned, report.transfers?.map((t) => t.id)])}
@@ -191,7 +200,9 @@ export function Collection({
           setConfirmCancel={CC}
         />
       )}
-      {tab === "history" && absorbed.map((s) => <TrackingRecord key={s.id} sibling={s} />)}
+      {tab === "history" && absorbed.map((s) => (
+        <TrackingRecord key={s.id} sibling={s} favoriteOnly={favoriteOnly} />
+      ))}
       {c.progress.published > 0 && (
         <div className="footnote">
           文件已入库，待 Plex 扫描

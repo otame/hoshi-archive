@@ -189,6 +189,19 @@ def test_settings_contract(seeded):
 def test_documented_write_responses_match_real_ones(seeded):
     client = seeded.client
     check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
+    route = "/api/collections/{cid}/favorite"
+    endpoint = route.format(cid=seeded.archive)
+    response = seeded.app.openapi()["paths"][route]["put"]["responses"]["200"]
+    assert response["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/CollectionFavoriteState"
+    }
+    marked = client.put(endpoint, json={"favorite": True})
+    assert marked.status_code == 200, marked.text
+    check_shape(rs.CollectionFavoriteState, marked.json())
+    assert marked.json()["id"] == seeded.archive and marked.json()["favorited_at"]
+    cleared = client.put(endpoint, json={"favorite": False})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json() == {"id": seeded.archive, "favorited_at": None}
     upgrade = f"/api/collections/{seeded.archive}/upgrade"
     check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": True}).json())
     check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": False}).json())
@@ -199,11 +212,12 @@ def test_documented_write_responses_match_real_ones(seeded):
 
 # ---- 请求体 ----
 
-# (方法, 路由, 模型)：原来收 dict 的 23 处，加上整季字幕包的两处。
+# (方法, 路由, 模型)
 MODELLED = [
     ("post", "/api/source-cleanup/preview", rq.SourceCleanupPreview),
     ("post", "/api/source-cleanup", rq.SourceCleanupRun),
     ("post", "/api/collections", rq.CollectionCreate),
+    ("put", "/api/collections/{cid}/favorite", rq.CollectionFavorite),
     ("post", "/api/work-transfers", rq.WorkImport),
     ("post", "/api/collections/{cid}/archive-scope", rq.ArchiveExpansion),
     ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
@@ -312,6 +326,13 @@ def test_handlers_keep_their_own_messages(seeded):
 # ---- 422 的中文说明 ----
 
 
+@pytest.mark.parametrize("body", [{"favorite": "true"}, {"favorite": 1}, {"favorite": None}, {}])
+def test_favorite_requires_a_json_boolean(seeded, body):
+    response = seeded.client.put(f"/api/collections/{seeded.archive}/favorite", json=body)
+    assert response.status_code == 422
+    assert response.json() == {"detail": "字段 favorite 需要是 true 或 false" if body else "缺少字段 favorite"}
+
+
 def test_validation_errors_name_the_field_in_chinese(seeded):
     response = seeded.client.get("/api/activity", params={"before": 0})
     assert response.status_code == 422
@@ -372,7 +393,25 @@ def test_upload_reads_at_most_one_byte_past_the_limit():
     assert two.status_code == 400
 
 
-def test_multipart_uploads_still_need_a_same_origin_page(seeded):
+def test_favorite_requires_login_when_password_is_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "test-owner-password")
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        created = client.post(
+            "/api/collections", auth=("admin", "test-owner-password"), json={"work_ref": WORK, "keys": KEYS}
+        ).json()
+        response = client.put(f"/api/collections/{created['id']}/favorite", json={"favorite": True})
+        assert response.status_code == 401
+        assert client.app.state.library.collection(created["id"])["favorited_at"] is None
+
+
+def test_json_writes_and_multipart_uploads_need_a_same_origin_page(seeded):
+    favorite = seeded.client.put(
+        f"/api/collections/{seeded.archive}/favorite",
+        json={"favorite": True},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert favorite.status_code == 403
+    assert favorite.json() == {"detail": "请从本应用页面提交操作"}
     response = seeded.client.post(
         "/api/artwork/custom",
         files={"file": ("a.png", b"\x89PNG\r\n\x1a\n")},

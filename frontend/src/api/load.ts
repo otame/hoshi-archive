@@ -6,6 +6,11 @@ import { api, ApiError, type Data } from "./client";
 const KEEP_MS = 10 * 60_000;
 const KEEP_MAX = 60;
 const kept = new Map<string, { data?: unknown; at?: number; pending?: Promise<unknown> }>();
+function remember(path: string, data: unknown) {
+  kept.delete(path);
+  kept.set(path, { data, at: Date.now() });
+  while (kept.size > KEEP_MAX) kept.delete(kept.keys().next().value!);
+}
 // 收藏、确认对照、改片源之后，留着的旧结果都不再可信。
 addEventListener("hoshi:tracking-changed", () => kept.clear());
 
@@ -16,11 +21,7 @@ export function keptGet<T = Data>(path: string, fresh = false): Promise<T> {
   if (entry.pending && !fresh) return entry.pending as Promise<T>;
   const pending: Promise<unknown> = api<unknown>(path).then(
     (data) => {
-      if (kept.get(path)?.pending === pending) {
-        kept.delete(path);
-        kept.set(path, { data, at: Date.now() });
-        while (kept.size > KEEP_MAX) kept.delete(kept.keys().next().value!);
-      }
+      if (kept.get(path)?.pending === pending) remember(path, data);
       return data;
     },
     (error) => {
@@ -66,7 +67,8 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     path: string;
     again: boolean;
     controller: AbortController | null;
-  }>({ path: "", again: false, controller: null });
+    data: T | null;
+  }>({ path: "", again: false, controller: null, data: result.data });
   useEffect(() => {
     const current = job.current;
     return () => {
@@ -85,15 +87,13 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     current.controller?.abort();
     current.controller = null;
     current.path = path;
+    if (!refreshing) current.data = keep && path ? peekKept<T>(path) : null;
     if (!path) {
       setResult({ data: null, error: "", loading: false });
       return;
     }
-    setResult((old) =>
-      refreshing
-        ? { ...old, loading: true }
-        : { data: keep ? peekKept<T>(path) : null, error: "", loading: true },
-    );
+    if (refreshing) setResult((old) => ({ ...old, loading: true }));
+    else setResult({ data: current.data, error: "", loading: true });
     let loaded = false;
     const read = () => {
       const controller = new AbortController();
@@ -106,20 +106,18 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
         : api<T>(path, "GET", undefined, controller.signal)
       )
         .then((data) => {
-          if (mine()) setResult({ data, error: "", loading: false });
+          if (!mine()) return;
+          current.data = data;
+          setResult({ data, error: "", loading: false });
         })
         .catch((e) => {
           if (!mine()) return;
           // Keep what is on screen when a refresh fails: forms and search results in
           // the page would otherwise be lost to a single dropped request.
           // 先画出来的旧结果（keep）只在没连上时留着：服务端答了「没有」，就不该再摆着它。
-          // 留不留现在就定下：下面的更新函数可能等到下次渲染才执行，那时 finally 已经把 loaded 改成 true 了。
           const stays = refreshing || loaded || (keep && !(e instanceof ApiError));
-          setResult((old) => ({
-            data: stays ? old.data : null,
-            error: e.message,
-            loading: false,
-          }));
+          if (!stays) current.data = null;
+          setResult({ data: current.data, error: e.message, loading: false });
         })
         .finally(() => {
           if (!mine()) return;
@@ -130,14 +128,26 @@ export function useLoad<T = Data>(path: string, tick = 0, keep = false) {
     };
     read();
   }, [path, tick, keep]);
-  // 写入接口已返回完整数据。丢弃写入前发出的读取，避免旧响应覆盖新值。
-  const replace = useCallback((data: T) => {
+  // 写入可能只返回一行。以最近一次读写为准，连续写回时不用等待 React 重新渲染。
+  const replace = useCallback((next: T | ((old: T) => T)) => {
     const current = job.current;
+    if (current.path !== path) {
+      if (keep) forgetKept(path);
+      return;
+    }
+    let data: T;
+    if (typeof next === "function") {
+      if (current.data === null) return;
+      data = (next as (old: T) => T)(current.data);
+    } else data = next;
     current.controller?.abort();
     current.controller = null;
     current.again = false;
+    current.data = data;
+    // 同时移除 pending，写入前的 keptGet 即使晚到也不能把旧值放回缓存。
+    if (keep && path) remember(path, data);
     setResult({ data, error: "", loading: false });
-  }, []);
+  }, [path, keep]);
   return useMemo(() => ({ ...result, replace }), [result, replace]);
 }
 export function useAction() {

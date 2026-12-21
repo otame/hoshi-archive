@@ -1,4 +1,5 @@
 const paths = {
+  bookmark: "M6 5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4-6 4z",
   home: "M4 10.2 12 4l8 6.2V18.5a1.5 1.5 0 0 1-1.5 1.5H15v-5.2a.8.8 0 0 0-.8-.8H9.8a.8.8 0 0 0-.8.8V20H5.5A1.5 1.5 0 0 1 4 18.5z",
   download: "M12 4.5v9.5m-3.8-3.8L12 14l3.8-3.8M5 14.5v2.5A2.5 2.5 0 0 0 7.5 19.5h9A2.5 2.5 0 0 0 19 17v-2.5",
   log: "M8 4h8a2.5 2.5 0 0 1 2.5 2.5v11A2.5 2.5 0 0 1 16 20H8a2.5 2.5 0 0 1-2.5-2.5v-11A2.5 2.5 0 0 1 8 4Zm1 5h6m-6 3.5h6M9 16h3.5",
@@ -37,14 +38,14 @@ const paths = {
 
 export type IconName = keyof typeof paths;
 
-export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+export function Icon({ name, size = 18, filled = false }: { name: IconName; size?: number; filled?: boolean }) {
   return (
     <svg
       className={"icon icon-" + name}
       viewBox="0 0 24 24"
       width={size}
       height={size}
-      fill="none"
+      fill={filled ? "currentColor" : "none"}
       stroke="currentColor"
       strokeWidth={name === "more" ? 3 : 1.6}
       strokeLinecap="round"

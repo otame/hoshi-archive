@@ -6,7 +6,7 @@
 
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, SkipValidation
+from pydantic import ConfigDict, Field, SkipValidation, StrictBool
 
 from .base import JsonBody, Shape
 
@@ -91,6 +91,12 @@ class _Selection(JsonBody):
 
 class CollectionCreate(_Selection):
     """新建片单。"""
+
+
+class CollectionFavorite(JsonBody):
+    """设置片单的本地收藏状态。"""
+
+    favorite: StrictBool
 
 
 WebSubtitles = Literal["hardsub_zh_hans", "hardsub_zh_hant", "detect"]

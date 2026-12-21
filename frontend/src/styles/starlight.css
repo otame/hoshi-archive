@@ -45,6 +45,9 @@
   --accent-soft-solid: light-dark(rgba(39, 95, 196, 0.18), rgba(143, 184, 255, 0.28));
   --star: light-dark(#a3680f, #ecc16e);
   --star-on-sel: light-dark(#fff2bc, #8f5b00);
+  /* 收藏书签用玫紫，和评分金、错误红分开。 */
+  --favorite: light-dark(#963270, #f6a9d9);
+  --favorite-on-sel: light-dark(#ffe2f4, #83265e);
 
   /* 状态色只表达状态 */
   --ok: light-dark(#19734e, #58cf8c);
