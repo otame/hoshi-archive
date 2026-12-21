@@ -12,6 +12,7 @@ const PROXY_GROUPS: { name: string; items: Record<string, string> }[] = [
     items: {
       nyaa: "Nyaa",
       dmhy: "动漫花园",
+      u2: "U2 分享园",
       mikan: "Mikan（蜜柑计划）",
       anibt: "AniBT",
       animegarden: "AnimeGarden",
@@ -21,7 +22,7 @@ const PROXY_GROUPS: { name: string; items: Record<string, string> }[] = [
   { name: "字幕", items: { subtitles: "在线字幕（VCB、喵萌奶茶屋、OpenSubtitles）" } },
 ];
 
-/** 一键检测 9 个外部站点；未保存的代理与凭据草稿也一并参与检测。 */
+/** 一键检测 10 个外部站点；未保存的代理与凭据草稿也一并参与检测。 */
 function SiteCheck({ form }: { form: Form }) {
   const result = form.result("sites");
   const busy = form.testing("sites");
@@ -152,7 +153,7 @@ export function ProxySection({ form }: { form: Form }) {
       <Card
         panel="sites"
         title="外部站点检测"
-        about="检测 Bangumi、TMDB、TheTVDB、Mikan、AniBT、AnimeGarden、Nyaa、动漫花园和在线字幕这 9 个公共站点能否连通，带上还没保存的代理设置。"
+        about="检测 Bangumi、TMDB、TheTVDB、Mikan、AniBT、AnimeGarden、Nyaa、动漫花园、U2 和在线字幕这 10 个站点能否连通，带上还没保存的代理设置。"
       >
         <SiteCheck form={form} />
       </Card>

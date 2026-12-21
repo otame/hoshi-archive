@@ -64,7 +64,7 @@ export const SECTIONS: Record<
   },
   proxy: {
     name: "网络代理",
-    about: "配置外部服务的代理规则，一键检测 9 个外部站点",
+    about: "配置外部服务的代理规则，一键检测 10 个外部站点",
     icon: "globe",
     panels: ["proxy", "services", "sites"],
   },

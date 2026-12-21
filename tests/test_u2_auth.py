@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import site_checks
 from backend.app import create_app
 from backend.transfers import search, u2_auth
 from backend.transfers.torrents import TransferError
@@ -103,6 +104,33 @@ def test_login_reuses_challenge_once_and_keeps_only_verified_session(u2_server):
     }]
 
 
+def test_direct_u2_requests_follow_the_proxy_choice(u2_server, monkeypatch):
+    client, root, _ = u2_server
+    http, proxies = u2_auth.Http, []
+
+    def record(**kwargs):
+        proxies.append(kwargs.pop("proxy"))
+        return http(**kwargs)
+
+    monkeypatch.setattr(u2_auth, "Http", record)
+    proxy = "http://lan-proxy:8080"
+    for services, expected in ((["u2"], proxy), (["dmhy"], "")):
+        proxies.clear()
+        patch = {"proxy_mode": "custom", "proxy_url": proxy, "proxy_services": services}
+        assert client.put("/api/settings", json=patch).is_success
+        login = {
+            "method": "account", "email": "example@example.invalid", "password": "test-only", "captcha": "ABCD",
+            "challenge_id": client.post("/api/u2/captcha").json()["challenge_id"],
+        }
+        assert client.put("/api/u2", json=login).is_success
+        assert client.post("/api/u2/test").is_success
+        config = client.app.state.config()
+        finish(root, config, search.start(root, config, C, {"sources": ["u2"], "query": "BDRip"}))
+        assert site_checks._CHECKS["u2"](config)[0]
+        # 验证码、提交登录、验证登录、测试、搜索、站点检测
+        assert proxies == [expected] * 6
+
+
 def test_failed_rebinding_preserves_cookie_and_expiry_removes_it(u2_server):
     client, root, _ = u2_server
     valid = {"method": "cookie", "cookie": "uid=temporary-session; pref=abc%20=="}
@@ -145,12 +173,12 @@ def test_expiry_from_old_request_cannot_invalidate_new_session(u2_server, monkey
 
     monkeypatch.setattr(u2_auth.Http, "get", rebind_before_reply)
     with pytest.raises(TransferError) as error:
-        u2_auth.get(old, "/torrents.php")
+        u2_auth.get(old, "/torrents.php", {})
     assert error.value.code == "AUTH_REQUIRED"
     current = u2_auth.read(root)
     assert old["id"] != current["id"] and not current.get("expired")
     with pytest.raises(TransferError) as error:
-        u2_auth.get(old, "/torrents.php")
+        u2_auth.get(old, "/torrents.php", {})
     assert error.value.code == "CONFIG_CHANGED"
     assert u2_auth.read(root) == current
 

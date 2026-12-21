@@ -48,9 +48,9 @@ def _published(cell):
     return timestamp(f"{match[1]}T{match[2]}+08:00") if match else None
 
 
-def query(saved, term, page):
+def query(saved, term, page, config):
     body = u2_auth.get(
-        saved, "/torrents.php",
+        saved, "/torrents.php", config,
         params={
             "search": term, "page": page, "search_area": 0, "search_mode": 0,
             "incldead": 0, "sort": 4, "type": "desc", "notnewword": 1,
@@ -103,12 +103,12 @@ def download(root, config, reference):
 
     # Direct search stores only the verified reference, never the signed download URL.
     tid = reference.rsplit(":", 1)[-1]
-    details = u2_auth.get(saved, "/details.php", params={"id": tid})
+    details = u2_auth.get(saved, "/details.php", config, params={"id": tid})
     page = BeautifulSoup(details.decode("utf-8", "replace"), "html.parser")
     for link in page.select("a[href*='download.php']"):
         params = _params(link["href"], "/download.php")
         if params.get("id") == tid:
-            raw = u2_auth.get(saved, "/download.php", params=params)
+            raw = u2_auth.get(saved, "/download.php", config, params=params)
             if u2_auth.read(root).get("id") != saved["id"]:
                 raise TransferError("CONFIG_CHANGED", "U2 连接已变更，请重新搜索", 409)
             return raw

@@ -16,6 +16,7 @@ SITES = (
     ("animegarden", "AnimeGarden"),
     ("nyaa", "Nyaa"),
     ("dmhy", "动漫花园"),
+    ("u2", "U2 分享园"),
     ("subtitles", "在线字幕（VCB、喵萌奶茶屋）"),
 )
 _REACHABLE_STATUSES = {401, 403, 404}
@@ -91,6 +92,13 @@ def _search_source(service):
     return check
 
 
+def _u2(config):
+    from .transfers import u2_auth
+
+    u2_auth.reachable(config)
+    return True, "连通（未验证登录状态）"
+
+
 def _subtitles(config):
     from .media import network
 
@@ -108,6 +116,7 @@ _CHECKS = {
     "animegarden": _keyword_feed("animegarden"),
     "nyaa": _search_source("nyaa"),
     "dmhy": _search_source("dmhy"),
+    "u2": _u2,
     "subtitles": _subtitles,
 }
 
