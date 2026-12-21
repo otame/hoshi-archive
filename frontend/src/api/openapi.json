@@ -1119,17 +1119,6 @@
             ],
             "title": "Failure"
           },
-          "favorited_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Favorited At"
-          },
           "history": {
             "description": "最近 50 条片单记录，新的在前",
             "items": {
@@ -1293,47 +1282,6 @@
           "history"
         ],
         "title": "CollectionDetail",
-        "type": "object"
-      },
-      "CollectionFavorite": {
-        "additionalProperties": true,
-        "description": "设置片单的本地收藏状态。",
-        "properties": {
-          "favorite": {
-            "title": "Favorite",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "favorite"
-        ],
-        "title": "CollectionFavorite",
-        "type": "object"
-      },
-      "CollectionFavoriteState": {
-        "additionalProperties": true,
-        "properties": {
-          "favorited_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Favorited At"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "favorited_at"
-        ],
-        "title": "CollectionFavoriteState",
         "type": "object"
       },
       "CollectionList": {
@@ -1553,17 +1501,6 @@
             "title": "Episodes",
             "type": "integer"
           },
-          "favorited_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Favorited At"
-          },
           "first_episode": {
             "anyOf": [
               {
@@ -1728,17 +1665,6 @@
               }
             ],
             "title": "Failure"
-          },
-          "favorited_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Favorited At"
           },
           "id": {
             "title": "Id",
@@ -7289,6 +7215,47 @@
         "title": "StoredArtwork",
         "type": "object"
       },
+      "SubjectFavorite": {
+        "additionalProperties": true,
+        "description": "设置海报墙条目的本地收藏状态。",
+        "properties": {
+          "favorite": {
+            "title": "Favorite",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "favorite"
+        ],
+        "title": "SubjectFavorite",
+        "type": "object"
+      },
+      "SubjectFavoriteState": {
+        "additionalProperties": true,
+        "properties": {
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favorited At"
+          },
+          "subject_id": {
+            "title": "Subject Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subject_id",
+          "favorited_at"
+        ],
+        "title": "SubjectFavoriteState",
+        "type": "object"
+      },
       "Subscription": {
         "additionalProperties": true,
         "properties": {
@@ -9404,6 +9371,18 @@
             ],
             "title": "Date"
           },
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本地收藏时间，独立于 Bangumi 收藏",
+            "title": "Favorited At"
+          },
           "in_library": {
             "anyOf": [
               {
@@ -11437,55 +11416,6 @@
         "summary": "Compare Order"
       }
     },
-    "/api/collections/{cid}/favorite": {
-      "put": {
-        "operationId": "set_favorite_api_collections__cid__favorite_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "cid",
-            "required": true,
-            "schema": {
-              "title": "Cid",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CollectionFavorite"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CollectionFavoriteState"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "参数或请求体有误，detail 是中文说明"
-          }
-        },
-        "summary": "Set Favorite"
-      }
-    },
     "/api/collections/{cid}/films": {
       "get": {
         "operationId": "other_films_api_collections__cid__films_get",
@@ -13124,6 +13054,21 @@
               "title": "Bangumi",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "favorite",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "yes",
+                "no"
+              ],
+              "title": "Favorite",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13312,6 +13257,21 @@
               "title": "Bangumi",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "favorite",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "yes",
+                "no"
+              ],
+              "title": "Favorite",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13376,6 +13336,57 @@
           }
         },
         "summary": "Detail"
+      }
+    },
+    "/api/discovery/{subject_id}/favorite": {
+      "put": {
+        "operationId": "set_favorite_api_discovery__subject_id__favorite_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "maximum": 999999999999,
+              "minimum": 1,
+              "title": "Subject Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubjectFavorite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubjectFavoriteState"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Set Favorite"
       }
     },
     "/api/discovery/{subject_id}/matches": {

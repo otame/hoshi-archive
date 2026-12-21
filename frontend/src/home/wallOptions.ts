@@ -58,6 +58,7 @@ export const defaults = {
   sort: "date_desc",
   downloaded: "all",
   source_tier: "all",
+  favorite: "all",
   bangumi: "all",
 };
 export type Filters = typeof defaults;
@@ -88,6 +89,11 @@ export function narrowedFilters(filters: Filters, pickedTypes: string[]) {
     narrowed.push([
       sourceTiers[filters.source_tier] || filters.source_tier,
       restore("source_tier"),
+    ]);
+  if (filters.favorite !== "all")
+    narrowed.push([
+      filters.favorite === "yes" ? "本地已收藏" : "本地未收藏",
+      restore("favorite"),
     ]);
   if (filters.bangumi !== "all")
     narrowed.push([

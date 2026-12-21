@@ -5,7 +5,7 @@
 
 library.sqlite3 —— backend/storage.py
     片单（collections）与整理方案、设置（含网页设置的管理员密码）、登录会话与已记录设备、
-    审计日志、追番订阅与 RSS 条目、保留的下载、洗版监视。
+    审计日志、追番订阅与 RSS 条目、保留的下载、洗版监视、海报墙条目的本地收藏。
 catalog.sqlite3 —— backend/catalog/common.py（db_at）
     番剧目录：Bangumi 年度卡片与元数据缓存、条目对照决定、手动指定的来源与封面/Logo、
     社区数据、目录刷新计划。

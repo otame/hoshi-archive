@@ -36,7 +36,6 @@ export type U2Login = Model<"U2Login">;
 
 // ---- 片单 ----
 export type CollectionList = Model<"CollectionList">;
-export type CollectionFavoriteState = Model<"CollectionFavoriteState">;
 export type ArchiveOptions = Model<"ArchiveOptions">;
 export type ArchiveExpansion = Model<"ArchiveExpansion">;
 export type OtherFilms = Model<"OtherFilms">;
@@ -88,6 +87,7 @@ export type ActivityEvent = Model<"ActivityEvent">;
 export type WallPage = Model<"WallPage">;
 export type AiringPage = Model<"AiringPage">;
 export type WallCard = Model<"WallCard">;
+export type SubjectFavoriteState = Model<"SubjectFavoriteState">;
 /** GET /api/plex/status；同样的对象也嵌在海报墙响应的 plex 里。 */
 export type PlexStatus = Model<"PlexStatus">;
 export type CatalogRefreshStatus = Model<"CatalogRefreshStatus">;
@@ -114,7 +114,7 @@ export type DownloadPolicy = Model<"DownloadPolicy">;
 export type FeedSpec = Model<"FeedSpec">;
 export type TrackingRules = Model<"TrackingRules">;
 export type CollectionCreate = Model<"CollectionCreate">;
-export type CollectionFavorite = Model<"CollectionFavorite">;
+export type SubjectFavorite = Model<"SubjectFavorite">;
 export type SourceCleanupPreview = Model<"SourceCleanupPreview">;
 export type SourceCleanupRun = Model<"SourceCleanupRun">;
 export type CloudBoostMany = Model<"CloudBoostMany">;

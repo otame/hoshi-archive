@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..clock import local_today
+from ..schemas import requests as rq
 from ..schemas import responses as rs
 from ..schemas import uploads
 from ..schemas.base import returns
@@ -348,6 +349,7 @@ def catalog(
     downloaded: str = "all",
     source_tier: str = "all",
     bangumi: str = "all",
+    favorite: Literal["all", "yes", "no"] = "all",
 ):
     root, config = _state(request)
     today = local_today(getattr(getattr(request.app.state, "library", None), "clock", None))
@@ -373,6 +375,7 @@ def catalog(
         downloaded=downloaded,
         source_tier=source_tier,
         bangumi=bangumi,
+        favorite=favorite,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
     )
@@ -395,6 +398,7 @@ def airing(
     downloaded: str = "all",
     source_tier: str = "all",
     bangumi: str = "all",
+    favorite: Literal["all", "yes", "no"] = "all",
 ):
     root, config = _state(request)
     found = _call(
@@ -413,6 +417,7 @@ def airing(
         downloaded=downloaded,
         source_tier=source_tier,
         bangumi=bangumi,
+        favorite=favorite,
         force=refresh,
         activity=getattr(getattr(request.app.state, "library", None), "record_activity", None),
         library=getattr(request.app.state, "library", None),
@@ -436,6 +441,17 @@ def detail(request: Request, subject_id: int = FastAPIPath(..., ge=1, le=999_999
         card=card,
     )
     return {**card, "library_state": library_state}
+
+
+@router.put("/discovery/{subject_id}/favorite", responses=returns(rs.SubjectFavoriteState))
+def set_favorite(
+    request: Request,
+    body: rq.SubjectFavorite,
+    subject_id: int = FastAPIPath(..., ge=1, le=999_999_999_999),
+):
+    return _call(
+        discovery.set_favorite, *_state(request), subject_id, body.favorite, request.app.state.library
+    )
 
 
 class SourceTierOverride(BaseModel):

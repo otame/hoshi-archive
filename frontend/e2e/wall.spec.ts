@@ -82,6 +82,124 @@ test("窄屏可展开地区筛选", async ({ page }) => {
   ).toBeTruthy();
 });
 
+test("目录海报可独立收藏，筛选和标记刷新后保留，取消后移出结果", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem("wall-v3-filter"))
+      sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "10,11,12" }));
+  });
+  await page.goto("/#/wall");
+  const wall = page.locator(".wall-posters");
+  const titles = wall.locator(".poster h3");
+  const add = wall.getByRole("button", { name: "收藏《星路观察局》", exact: true });
+  const remove = wall.getByRole("button", { name: "取消收藏《星路观察局》" });
+  await expect(titles).toHaveCount(4);
+  await expect(add).toHaveAttribute("aria-pressed", "false");
+  await add.click();
+  await expect(remove).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/#\/wall$/);
+
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  const filter = page.getByLabel("本地收藏", { exact: true });
+  await expect(filter).toHaveValue("all");
+  await filter.selectOption("no");
+  await expect(titles).toHaveText(["零号天文台", "群青列车", "轨道来信"]);
+  await filter.selectOption("yes");
+  await expect(titles).toHaveText(["星路观察局"]);
+  await page.reload();
+  await expect(titles).toHaveText(["星路观察局"]);
+  await remove.click();
+  await expect(wall.locator(".poster")).toHaveCount(0);
+  await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
+  await page.getByRole("button", { name: "移除筛选 本地已收藏" }).click();
+  await expect(titles).toHaveCount(4);
+  await expect(add).toHaveAttribute("aria-pressed", "false");
+});
+
+test("窄屏在播海报左上角的本地收藏不遮挡 Bangumi，写入失败后仍可操作", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/discovery/airing?**", (route) => {
+    const only = new URL(route.request().url()).searchParams.get("favorite") === "yes";
+    const items = only ? [] : [{ subject_id: 3101, title: "星路观察局", weekday: 2, bangumi: "watching" }];
+    return route.fulfill({
+      json: {
+        items, bangumi_linked: true, page: 1, complete: true, total: items.length,
+        total_pages: items.length, status: "ready",
+      },
+    });
+  });
+  await page.route("**/api/discovery/3101/favorite", (route) =>
+    route.fulfill({ status: 409, json: { detail: "收藏暂时无法保存" } }),
+  );
+  await page.goto("/#/wall?view=airing");
+  const card = page.locator(".wall-posters .wall-card");
+  const add = card.getByRole("button", { name: "收藏《星路观察局》", exact: true });
+  await expect(add).toBeVisible();
+  const [art, tag, bgm] = await card.evaluate((el) =>
+    [".posterart", ".wall-favorite", ".bgm-mark"].map((s) => el.querySelector(s)!.getBoundingClientRect().toJSON()),
+  );
+  expect(Math.abs(tag.x - art.x)).toBeLessThan(14);
+  expect(Math.abs(tag.y - art.y)).toBeLessThan(14);
+  expect(tag.y + tag.height <= bgm.y || tag.x + tag.width <= bgm.x).toBeTruthy();
+  await add.click();
+  await expect(page.getByText(/收藏暂时无法保存/)).toBeVisible();
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveAttribute("aria-pressed", "false");
+  await expect(card.getByText("在看", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^筛选条件/ }).click();
+  await page.getByLabel("本地收藏", { exact: true }).selectOption("yes");
+  await expect(page.getByLabel("Bangumi 收藏", { exact: true })).toHaveValue("all");
+  await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
+});
+
+test("不同条目可并行收藏，旧的在播页响应不能覆盖收藏结果", async ({ page }) => {
+  const firstWrite = Promise.withResolvers<void>();
+  const poll = Promise.withResolvers<void>();
+  const saved = new Set<number>();
+  const stamp = "2026-10-05T00:00:00Z";
+  let reads = 0;
+  await page.route("**/api/discovery/airing?**", async (route) => {
+    const items = ["星路观察局", "轨道来信"].map((title, i) => ({
+      title, subject_id: 3101 + i, weekday: 2, favorited_at: saved.has(3101 + i) ? stamp : null,
+    }));
+    const read = ++reads;
+    if (read === 2) await poll.promise;
+    await route.fulfill({
+      headers: { "X-Wall-Read": String(read) },
+      json: { items, page: 1, complete: true, total: 2, total_pages: 1, status: "ready", syncing: read === 1 },
+    });
+  });
+  await page.route("**/api/discovery/*/favorite", async (route) => {
+    const id = Number(route.request().url().split("/").at(-2));
+    if (id === 3101) await firstWrite.promise;
+    saved.add(id);
+    await route.fulfill({ json: { subject_id: id, favorited_at: stamp } });
+  });
+  try {
+    await page.goto("/#/wall?view=airing");
+    await expect.poll(() => reads).toBe(2);
+    const wall = page.locator(".wall-posters");
+    const first = wall.getByRole("button", { name: "收藏《星路观察局》", exact: true });
+    await first.click();
+    await expect(first).toBeDisabled();
+    await wall.getByRole("button", { name: "收藏《轨道来信》", exact: true }).click();
+    const marked = wall.getByRole("button", { name: /^取消收藏/, pressed: true });
+    await expect(marked).toHaveCount(1);
+    firstWrite.resolve();
+    await expect(marked).toHaveCount(2);
+    const stale = page.waitForResponse((response) => response.headers()["x-wall-read"] === "2");
+    poll.resolve();
+    await (await stale).finished();
+    await expect(marked).toHaveCount(2);
+    await page.goto("/#/activity");
+    await expect(wall).toHaveCount(0);
+    await page.goBack();
+    await expect(marked).toHaveCount(2);
+  } finally {
+    firstWrite.resolve();
+    poll.resolve();
+  }
+});
+
 test("旧默认值改为 TV，显式多选可保留；可直达任意页", async ({ page }) => {
   await page.addInitScript(() =>
     sessionStorage.setItem(

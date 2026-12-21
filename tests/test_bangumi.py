@@ -152,6 +152,9 @@ def test_the_collection_marks_and_filters_the_wall(linked):
     assert [c["subject_id"] for c in wall(bangumi="any")["items"]] == [3301, 3303, 3304]
     assert wall(bangumi="none")["items"] == []
     assert client.get("/api/discovery", params={"year": 2023, "bangumi": "bogus"}).status_code == 422
+    client.put("/api/discovery/3303/favorite", json={"favorite": True})
+    assert [c["subject_id"] for c in wall(bangumi="wish", favorite="yes")["items"]] == [3303]
+    assert wall(bangumi="watching", favorite="yes")["items"] == []
     # Removing the token hides the collection at once.
     client.put("/api/settings", json={"bangumi_token": ""})
     assert all("bangumi" not in c for c in wall()["items"])

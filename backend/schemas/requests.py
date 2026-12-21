@@ -93,8 +93,8 @@ class CollectionCreate(_Selection):
     """新建片单。"""
 
 
-class CollectionFavorite(JsonBody):
-    """设置片单的本地收藏状态。"""
+class SubjectFavorite(JsonBody):
+    """设置海报墙条目的本地收藏状态。"""
 
     favorite: StrictBool
 
