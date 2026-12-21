@@ -1014,6 +1014,17 @@ test("读完这一季，同一年的邻季已经备好，点箭头切过去不�
   const quarter = Math.floor(new Date().getMonth() / 3);
   const target = quarter > 0 ? quarter - 1 : quarter + 1;
   const months = [1, 2, 3].map((m) => target * 3 + m).join(",");
+  await page.route("**/api/discovery?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("months") !== months)
+      return route.continue();
+    const response = await route.fetch();
+    const data = await response.json();
+    data.items[0].poster = "/neighbour.svg";
+    await route.fulfill({ response, json: data });
+  });
+  await page.route("**/neighbour.svg", (route) =>
+    route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+  );
   const ready = page.waitForResponse(
     (response) =>
       response.url().includes("/api/discovery?") &&
@@ -1021,15 +1032,59 @@ test("读完这一季，同一年的邻季已经备好，点箭头切过去不�
   );
   await page.goto("/#/wall");
   await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
-  await ready;
-  await page
-    .getByRole("button", { name: quarter > 0 ? "上一季" : "下一季", exact: true })
-    .click();
+  await (await ready).finished();
+  const arrow = page.getByRole("button", { name: quarter > 0 ? "上一季" : "下一季", exact: true });
+  const poster = page.waitForRequest("**/neighbour.svg", { timeout: 5000 });
+  await arrow.hover();
+  await poster;
+  // Playwright 的 visible 也会匹配完全透明的卡片。记录换卡时的首帧，避免等动画结束才检查。
+  const firstFrame = await page.locator(".wall-posters").evaluateHandle((grid) => {
+    const sample: number[] = [];
+    const observer = new MutationObserver(() => {
+      const cards = grid.querySelectorAll(".poster");
+      if (!cards.length) return;
+      observer.disconnect();
+      sample.push(...Array.from(cards, (card) => Number(getComputedStyle(card).opacity)));
+    });
+    observer.observe(grid, { childList: true });
+    return sample;
+  });
+  await arrow.click();
   await expect(page.locator(".wall-stepper p")).toContainText(
     ["冬季", "春季", "夏季", "秋季"][target],
   );
   await expect(page.locator(".wall-posters .poster").first()).toBeVisible();
   await expect(page.locator(".wall-posters")).not.toHaveClass(/is-paging/);
+  const opacity = await firstFrame.jsonValue();
+  expect(opacity.length).toBeGreaterThan(0);
+  expect(Math.min(...opacity)).toBe(1);
   // 预读的那一次之后，切过去时没有再问服务器。
   expect(asked.filter((m) => m === months)).toHaveLength(1);
+});
+
+test("切季遇到目录同步时保留上一屏，收到空结果后清除旧卡片", async ({ page }) => {
+  let syncing = true;
+  await page.addInitScript(() => {
+    sessionStorage.setItem("wall-v3-filter", JSON.stringify({ year: 2026, months: "1,2,3" }));
+  });
+  await page.route("**/api/discovery?**", (route) => {
+    const winter = new URL(route.request().url()).searchParams.get("months") === "1,2,3";
+    const waiting = !winter && syncing;
+    return route.fulfill({ json: {
+      status: waiting ? "syncing" : "ready",
+      syncing: waiting,
+      message: waiting ? "正在同步春季目录" : "",
+      items: winter ? [{ subject_id: 1001, title: "冬季作品" }] : [],
+    } });
+  });
+  await page.goto("/#/wall");
+  const grid = page.locator(".wall-posters");
+  await expect(grid).toContainText("冬季作品");
+  await page.getByRole("button", { name: "下一季", exact: true }).click();
+  await expect(page.getByText("正在同步春季目录")).toBeVisible();
+  await expect(grid).toHaveAttribute("aria-busy", "true");
+  expect(await grid.textContent()).toContain("冬季作品");
+  syncing = false;
+  await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
+  await expect(grid.locator(".poster")).toHaveCount(0);
 });

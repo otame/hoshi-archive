@@ -220,6 +220,61 @@ function useScrolled() {
   return scrolled;
 }
 
+// 滚动和角标轮询只更新各自的区域，避免带着当前页面一起重绘。
+function TopBar({ children }: { children: React.ReactNode }) {
+  const scrolled = useScrolled();
+  return <header className={"topbar" + (scrolled ? " is-raised" : "")}>{children}</header>;
+}
+
+function Navigation({ active, badgeTick }: { active: string; badgeTick: number }) {
+  const [changes, setChanges] = useState(0);
+  useEffect(() => {
+    const refresh = () => setChanges((n) => n + 1);
+    window.addEventListener("hoshi:tracking-changed", refresh);
+    return () => window.removeEventListener("hoshi:tracking-changed", refresh);
+  }, []);
+  const badgePoll = usePollTick(12000);
+  const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll + changes);
+  const badgeCounts: Record<string, number> = {
+    tracking: navBadges?.tracking_decisions || 0,
+    collections: navBadges?.collections_issues || 0,
+  };
+  return (
+    <nav aria-label="主导航">
+      {navItems.map(({ route: k, label, icon }) => {
+        const count = badgeCounts[k] || 0;
+        return (
+          <a
+            key={k}
+            className={active === k ? "selected" : ""}
+            href={"#/" + k}
+            aria-current={active === k ? "page" : undefined}
+            aria-label={label}
+            title={label}
+            onPointerEnter={() => warmNav(k)}
+            onPointerDown={() => warmNav(k)}
+            onFocus={() => warmNav(k)}
+          >
+            <Icon name={icon} size={20} />
+            <span>{label}</span>
+            {count > 0 && (
+              <i
+                className={
+                  "nav-badge " +
+                  (k === "tracking" ? "nav-badge-decision" : "nav-badge-issue")
+                }
+                aria-hidden="true"
+              >
+                {count > 99 ? "99+" : count}
+              </i>
+            )}
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
 function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   const [route, setRoute] = useState(location.hash.slice(1) || "/wall");
   const [badgeTick, setBadgeTick] = useState(0);
@@ -268,23 +323,13 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
       if (event instanceof CustomEvent && event.detail) replaceSettings(event.detail);
       else setSettingsTick((n) => n + 1);
     };
-    const refreshBadges = () => setBadgeTick((n) => n + 1);
     window.addEventListener("hoshi:settings-changed", refresh);
-    window.addEventListener("hoshi:tracking-changed", refreshBadges);
     return () => {
       window.removeEventListener("hoshi:settings-changed", refresh);
-      window.removeEventListener("hoshi:tracking-changed", refreshBadges);
     };
   }, [replaceSettings]);
-  const badgePoll = usePollTick(12000);
-  const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll);
   // 外壳画出来以后，趁空闲把分包页面先下好，在慢速 NAS 上切页面也不用等。
   useEffect(() => preloadWhenIdle([...lazyRoutes.values()].map((r) => r.preload)), []);
-  const badgeCounts: Record<string, number> = {
-    tracking: navBadges?.tracking_decisions || 0,
-    collections: navBadges?.collections_issues || 0,
-  };
-  const scrolled = useScrolled();
   const preferred = settings?.default_provider || "tmdb";
   const active = !tab || ["subjects", "work", "search"].includes(tab) ? "wall" : tab;
   const home = !tab || tab === "wall" || tab === "search";
@@ -309,44 +354,13 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
             <small>HOSHI ARCHIVE</small>
           </span>
         </a>
-        <nav aria-label="主导航">
-          {navItems.map(({ route: k, label, icon }) => {
-            const count = badgeCounts[k] || 0;
-            return (
-              <a
-                key={k}
-                className={active === k ? "selected" : ""}
-                href={"#/" + k}
-                aria-current={active === k ? "page" : undefined}
-                aria-label={label}
-                title={label}
-                onPointerEnter={() => warmNav(k)}
-                onPointerDown={() => warmNav(k)}
-                onFocus={() => warmNav(k)}
-              >
-                <Icon name={icon} size={20} />
-                <span>{label}</span>
-                {count > 0 && (
-                  <i
-                    className={
-                      "nav-badge " +
-                      (k === "tracking" ? "nav-badge-decision" : "nav-badge-issue")
-                    }
-                    aria-hidden="true"
-                  >
-                    {count > 99 ? "99+" : count}
-                  </i>
-                )}
-              </a>
-            );
-          })}
-        </nav>
+        <Navigation active={active} badgeTick={badgeTick} />
         <div className="sidebar-foot">
           <ShellLinks onLogout={onLogout} />
         </div>
       </aside>
       <div className="workspace-main">
-        <header className={"topbar" + (scrolled ? " is-raised" : "")}>
+        <TopBar>
           <a className="topbar-brand" href="#/wall" aria-label="星轨片库">
             <LogoMark />
           </a>
@@ -356,7 +370,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
             search={home ? search : ""}
           />
           <TopMenu key={path} onLogout={onLogout} />
-        </header>
+        </TopBar>
         <main
           key={pageKey}
           className={"workspace-content view-" + tab}

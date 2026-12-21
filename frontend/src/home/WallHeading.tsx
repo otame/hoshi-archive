@@ -13,6 +13,7 @@ export function WallSeason({
   pickWeekday,
   unit,
   step,
+  warmStep,
   filters,
   quarter,
   months,
@@ -25,6 +26,7 @@ export function WallSeason({
   pickWeekday: (next: number) => void;
   unit: string;
   step: (delta: number) => void;
+  warmStep: (delta: number) => void;
   filters: Filters;
   quarter: number;
   months: number[];
@@ -74,6 +76,8 @@ export function WallSeason({
           className="quiet icon-btn"
           aria-label={"上一" + unit}
           title={"上一" + unit}
+          onPointerEnter={() => warmStep(-1)}
+          onFocus={() => warmStep(-1)}
           onClick={() => step(-1)}
         >
           <Icon name="left" size={20} />
@@ -92,6 +96,8 @@ export function WallSeason({
           className="quiet icon-btn"
           aria-label={"下一" + unit}
           title={"下一" + unit}
+          onPointerEnter={() => warmStep(1)}
+          onFocus={() => warmStep(1)}
           onClick={() => step(1)}
         >
           <Icon name="right" size={20} />

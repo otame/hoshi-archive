@@ -9,7 +9,7 @@ import { safeSessionSet } from "../lib/session";
 import { sourceRibbon, type SourceTier } from "../lib/source";
 import type { WallCard } from "../api/types";
 import { setWallFavorite } from "./useWallPage";
-import { weekdays, type Filters } from "./wallOptions";
+import { weekdays } from "./wallOptions";
 
 const monthOf = (date: string) => date.slice(5);
 
@@ -53,7 +53,7 @@ function archiveCornerBadge(subject: WallCard): { text: string; tone: string } |
 type Props = {
   subject: WallCard;
   airing: boolean;
-  filters: Filters;
+  year: number;
   eager: boolean;
   showAmbient: (src?: string | null) => void;
 };
@@ -86,7 +86,7 @@ export const WallPoster = memo(function WallPoster({ showAmbient, ...props }: Pr
   );
 });
 
-function PosterButton({ subject, airing, filters, eager }: Omit<Props, "showAmbient">) {
+function PosterButton({ subject, airing, year, eager }: Omit<Props, "showAmbient">) {
   const date: string = subject.date || "";
   return (
     <button
@@ -203,7 +203,7 @@ function PosterButton({ subject, airing, filters, eager }: Omit<Props, "showAmbi
                   .filter(Boolean)
                   .join(" · ") || "未定"
               : date
-                ? date.startsWith(filters.year + "-")
+                ? date.startsWith(year + "-")
                   ? monthOf(date)
                   : date
                 : "未定"}
