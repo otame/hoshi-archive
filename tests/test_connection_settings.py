@@ -10,6 +10,25 @@ from backend.app import create_app
 from backend.catalog import common, metadata
 from backend.settings import defaults, validated
 from backend.transfers.torrents import TransferError
+from backend.transfers.transport import Http
+
+
+@pytest.mark.integration
+def test_u2_existing_indexer_keeps_working_until_explicit_switch(tmp_path):
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        library = client.app.state.library
+        fresh = client.get("/api/settings").json()
+        assert fresh["u2_mode"] == "direct" and fresh["u2_retention"] == "keep_seeding"
+        old = {"prowlarr_url": "http://indexer", "prowlarr_key": "example", "u2_indexer": "5"}
+        with library.store.tx() as run:
+            run("INSERT INTO settings(id, value) VALUES(1,?)", (json.dumps(old),))
+        assert client.get("/api/settings").json()["u2_mode"] == "prowlarr"
+        response = client.put("/api/settings", json={"u2_mode": "direct", "u2_retention": "hours"})
+        assert response.status_code == 200 and "prowlarr_key" not in response.json()
+        assert library.config()["u2_mode"] == "direct" and library.config()["prowlarr_key"] == "example"
+        invalid = client.put("/api/settings", json={"u2_seed_hours": "0"})
+        assert invalid.status_code == 422 and invalid.json()["field"] == "u2_seed_hours"
+        assert library.config()["u2_seed_hours"] == "72"
 
 
 @pytest.mark.integration
@@ -221,7 +240,8 @@ def test_site_check_reports_each_site_independently(monkeypatch, tmp_path):
 
 
 @pytest.mark.integration
-def test_settings_test_sites_endpoint_in_demo_mode(tmp_path):
+def test_settings_test_sites_endpoint_in_demo_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(Http, "get", lambda *a, **kw: pytest.fail("演示模式访问了外部站点"))
     app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
     client = TestClient(app)
     res = client.post(
@@ -240,6 +260,9 @@ def test_settings_test_sites_endpoint_in_demo_mode(tmp_path):
 
     mikan_test = client.post("/api/settings/test", json={"service": "mikan", "draft": {}})
     assert mikan_test.status_code == 200 and mikan_test.json()["ok"] is True
+    assert client.get("/api/u2").json() == {"connected": False}
+    assert client.post("/api/u2/captcha").status_code == 409
+    assert client.put("/api/u2", json={"method": "cookie", "cookie": "uid=test"}).status_code == 409
 
 
 def test_saved_credentials_are_bound_to_normalized_endpoints(tmp_path):

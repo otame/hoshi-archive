@@ -301,6 +301,10 @@ def defaults(folder: Path, mode: str):
         prowlarr_url="",
         prowlarr_key="",
         u2_indexer="",
+        u2_mode="direct",
+        u2_retention="keep_seeding",
+        u2_seed_ratio="1.5",
+        u2_seed_hours="72",
         opensubtitles_key="",
         opensubtitles_username="",
         opensubtitles_password="",
@@ -344,6 +348,8 @@ def defaults(folder: Path, mode: str):
             values[key] = _parse_env_bool(setting, values[key])
         else:
             values[key] = setting
+    if values["prowlarr_url"] and "ANIMEBD_U2_MODE" not in os.environ:
+        values["u2_mode"] = "prowlarr"
     return values
 
 
@@ -513,6 +519,24 @@ def _upgrade_groups(upgrade_web, upgrade_bd, raw_groups, stall_hours):
             related.append("upgrade_bd")
         raise SettingsError("请先填写洗版要换成的指定压制组", "upgrade_groups", *related)
     return ", ".join(wanted_groups)
+
+
+def u2_retention(config):
+    """校验设置并转换为任务保种策略。只启用一个达标条件，避免另一个条件提前触发清理。"""
+    policy = config.get("u2_retention", "keep_seeding")
+    if policy not in ("keep_seeding", "ratio", "hours", "retire_on_publish"):
+        raise SettingsError("请选择有效的 U2 保种方式", "u2_retention")
+    ratio = config.get("u2_seed_ratio", "1.5")
+    hours = config.get("u2_seed_hours", "72")
+    if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", ratio) or not 0 < float(ratio) <= 100:
+        raise SettingsError("U2 分享率须大于 0 且不超过 100", "u2_seed_ratio")
+    if not re.fullmatch(r"[0-9]{1,4}", hours) or not 1 <= int(hours) <= 8760:
+        raise SettingsError("U2 保种时长须为 1 至 8760 的整数小时", "u2_seed_hours")
+    if policy == "ratio":
+        return "seed_until", float(ratio), 0
+    if policy == "hours":
+        return "seed_until", 0.0, int(hours)
+    return policy, 0.0, 0
 
 
 def _check_service_url(name, address):
@@ -719,6 +743,9 @@ def validated(config, patch):
         value["upgrade_groups"],
         value["upgrade_stall_hours"],
     )
+    if value["u2_mode"] not in ("direct", "prowlarr"):
+        raise SettingsError("请选择 U2 直连或 Prowlarr", "u2_mode")
+    u2_retention(value)
     value["tv_episode_template"] = value["tv_episode_template"].strip()
     if "tv_folder_format" in patch or "tv_episode_template" in patch:
         library_naming_examples(value)

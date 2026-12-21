@@ -992,6 +992,17 @@
 .account-form .settings-entry {
   max-width: 400px;
 }
+.u2-captcha {
+  flex-wrap: wrap;
+}
+.u2-captcha input {
+  min-width: 84px;
+}
+.u2-captcha img {
+  max-width: min(100%, 180px);
+  max-height: 64px;
+  border-radius: 6px;
+}
 .account-hint {
   grid-column: 2;
   font-size: 12.5px;
@@ -1253,6 +1264,16 @@
 }
 
 @media (max-width: 680px) {
+  .u2-login .settings-field:not(:has(.u2-captcha)) {
+    grid-template-columns: 5em minmax(0, 1fr);
+    gap: 8px;
+  }
+  .u2-login :is(input, button) {
+    scroll-margin-block: 130px calc(var(--tabbar-h) + 16px + env(safe-area-inset-bottom, 0px));
+  }
+  .u2-captcha img {
+    max-width: min(100%, 150px);
+  }
   .settings-field {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;

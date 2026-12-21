@@ -136,8 +136,88 @@ test("API 草稿可直接测试，密钥有独立显示开关，测试结果标�
   // 下载与字幕分三段，公开源说明在片源索引器一段。
   await expect(page.locator(".settings-subhead")).toHaveText(["下载器", "片源索引器", "在线字幕"]);
   await expect(page.getByText(/U2 只用于手动搜索，不参与自动洗版/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "账号登录" })).toHaveCount(0);
   // 115 云下载只在实际运行模式出现。
   await expect(page.getByLabel("OpenList 地址")).toHaveCount(0);
+});
+
+test("U2 账号登录失效后改用 Cookie，登录凭据不会进设置草稿", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("**/api/settings", async route => {
+    const original = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...original, mode: "live" } });
+  });
+  let images = 0;
+  await page.route("**/api/u2/captcha", route => route.fulfill({ json: {
+    challenge_id: "demo-challenge-" + ++images,
+    image: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+  } }));
+  await page.route("**/api/u2", async route => {
+    if (route.request().method() !== "PUT") return route.fulfill({ json: { connected: false } });
+    const body = route.request().postDataJSON();
+    return route.fulfill({ json: { connected: true, method: body.method, username: "示例账号" } });
+  });
+  await page.route("**/api/u2/test", route => route.fulfill({
+    status: 409, json: { code: "AUTH_REQUIRED", detail: "U2 登录已失效" },
+  }));
+  await page.goto("/#/settings?section=download&panel=prowlarr");
+  const card = page.locator("#settings-panel-prowlarr");
+  await card.getByRole("button", { name: "账号登录" }).click();
+  await expect(card.getByRole("img", { name: "U2 验证码" })).toBeVisible();
+  await expect(card.getByLabel("U2 邮箱")).toBeFocused();
+  await card.getByRole("button", { name: "换一张" }).click();
+  await expect(card.getByLabel("图片验证码")).toBeFocused();
+  await card.getByLabel("U2 邮箱").fill("example@example.invalid");
+  await card.getByLabel("U2 密码").fill("fictional-password");
+  await card.getByLabel("图片验证码").fill("abcd");
+  await card.getByLabel("两步验证码").fill("123456");
+  await expect(dock(page)).toHaveCount(0);
+  const login = card.getByRole("button", { name: "登录 U2", exact: true });
+  const account = page.waitForRequest("**/api/u2");
+  await login.click();
+  expect((await account).postDataJSON()).toEqual({
+    method: "account", email: "example@example.invalid", password: "fictional-password",
+    challenge_id: "demo-challenge-2", captcha: "abcd", otp: "123456",
+  });
+  await expect(card).toContainText("示例账号 · 账号登录");
+  await expect(card.getByLabel("U2 密码")).toHaveCount(0);
+  await card.getByRole("button", { name: "测试 U2" }).click();
+  await expect(card.locator(".pill")).toHaveText("登录已过期");
+  await card.getByRole("button", { name: "Cookie 登录" }).click();
+  await expect(card.getByLabel("U2 Cookie")).toBeFocused();
+  await card.getByLabel("U2 Cookie").fill("uid=example");
+  await expect(dock(page)).toHaveCount(0);
+  const cookie = page.waitForRequest("**/api/u2");
+  await login.click();
+  expect((await cookie).postDataJSON()).toEqual({ method: "cookie", cookie: "uid=example" });
+  await expect(card).toContainText("示例账号 · Cookie 登录");
+  page.once("dialog", dialog => dialog.accept());
+  await card.getByRole("button", { name: "解除绑定" }).click();
+  await expect(card.locator(".pill")).toHaveText("未登录");
+});
+
+test("U2 直连和 Prowlarr 共用保种设置，切换方式时只提交当前阈值", async ({ page }) => {
+  await page.goto("/#/settings?section=download&panel=prowlarr");
+  const card = page.locator("#settings-panel-prowlarr");
+  const mode = card.getByLabel("U2 连接方式");
+  const retention = card.getByLabel("U2 保种方式");
+  await expect(mode).toHaveValue("direct");
+  await expect(retention).toHaveValue("keep_seeding");
+  await mode.selectOption("prowlarr");
+  await expect(card.getByLabel("Prowlarr 地址")).toBeVisible();
+  await retention.selectOption("ratio");
+  await card.getByLabel("目标分享率").fill("0");
+  await retention.selectOption("hours");
+  await card.getByLabel("保种时长（小时）").fill("168");
+  const save = page.waitForRequest(req => req.url().endsWith("/api/settings") && req.method() === "PUT");
+  await dock(page).getByRole("button", { name: "保存设置" }).click();
+  expect((await save).postDataJSON()).toEqual({ u2_mode: "prowlarr", u2_retention: "hours", u2_seed_hours: "168" });
+  await expect(page.getByText("设置已保存")).toBeVisible();
+  await page.reload();
+  await expect(mode).toHaveValue("prowlarr");
+  await mode.selectOption("direct");
+  await expect(card.getByLabel("保种时长（小时）")).toHaveValue("168");
+  await dock(page).getByRole("button", { name: "撤销更改" }).click();
 });
 
 test("每张服务卡各自保留测试结果，只在影响它的字段改动时失效，失败时侧栏标出异常", async ({ page }) => {

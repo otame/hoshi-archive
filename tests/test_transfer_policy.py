@@ -15,6 +15,7 @@ from backend.media import decisions as dec
 from backend.media import ledger, publish, retirement, workflow
 from backend.media.core import stamp
 from backend.media.subtitles import database as operations_db
+from backend.settings import u2_retention
 from backend.transfers import service as transfer_service
 from backend.transfers.client import QBittorrent
 from backend.transfers.store import db as transfer_db
@@ -462,29 +463,23 @@ def test_retirement_tracking_granularity_and_seeding_guards():
     assert retirement._transfer_ready({"kind": "archive"}, row, report) is False
     assert retirement._transfer_ready({"kind": "tracking"}, row, report) is True
 
-    assert retirement._seeding_satisfied({"retention_mode": "retire_on_publish"}, {}) is True
-    assert retirement._seeding_satisfied({"retention_mode": "keep_seeding"}, {"ratio": 99}) is False
-    assert (
-        retirement._seeding_satisfied(
-            {"retention_mode": "seed_until", "seed_ratio": 1.5, "seed_hours": 0},
-            {"ratio": 1.2, "seeding_time": 999999},
-        )
-        is False
-    )
-    assert (
-        retirement._seeding_satisfied(
-            {"retention_mode": "seed_until", "seed_ratio": 1.5, "seed_hours": 0},
-            {"ratio": 1.5, "seeding_time": 10},
-        )
-        is True
-    )
-    assert (
-        retirement._seeding_satisfied(
-            {"retention_mode": "seed_until", "seed_ratio": 0.0, "seed_hours": 24},
-            {"ratio": 0.0, "seeding_time": 24 * 3600},
-        )
-        is True
-    )
+    # 从保存了两项阈值的设置生成任务，只有当前选中的条件能触发清理。
+    def u2_task(policy):
+        mode, ratio, hours = u2_retention({"u2_retention": policy, "u2_seed_ratio": "1.5", "u2_seed_hours": "48"})
+        return {"retention_mode": mode, "seed_ratio": ratio, "seed_hours": hours}
+
+    immediate = u2_task("retire_on_publish")
+    assert immediate == {"retention_mode": "retire_on_publish", "seed_ratio": 0, "seed_hours": 0}
+    assert retirement._seeding_satisfied(immediate, {}) is True
+    assert retirement._seeding_satisfied(u2_task("keep_seeding"), {"ratio": 99}) is False
+    by_ratio = u2_task("ratio")
+    assert by_ratio == {"retention_mode": "seed_until", "seed_ratio": 1.5, "seed_hours": 0}
+    assert retirement._seeding_satisfied(by_ratio, {"ratio": 1.2, "seeding_time": 999999}) is False
+    assert retirement._seeding_satisfied(by_ratio, {"ratio": 1.5, "seeding_time": 10}) is True
+    by_hours = u2_task("hours")
+    assert by_hours == {"retention_mode": "seed_until", "seed_ratio": 0, "seed_hours": 48}
+    assert retirement._seeding_satisfied(by_hours, {"ratio": 99, "seeding_time": 48 * 3600 - 1}) is False
+    assert retirement._seeding_satisfied(by_hours, {"ratio": 0.0, "seeding_time": 48 * 3600}) is True
     assert (
         retirement._seeding_satisfied(
             {"retention_mode": "seed_until", "seed_ratio": 0.0, "seed_hours": 0},

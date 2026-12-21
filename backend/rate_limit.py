@@ -29,6 +29,7 @@ DEFAULT_DOMAIN_LIMITS: dict[str, tuple[float, float]] = {
     "nyaa.si": (0.5, 2.0),
     "www.nyaa.si": (0.5, 2.0),
     "share.dmhy.org": (0.5, 2.0),
+    "u2.dmhy.org": (0.5, 2.0),
     "www.dmhy.org": (0.5, 2.0),
     "dmhy.org": (0.5, 2.0),
     "bbs.acgrip.com": (0.5, 2.0),

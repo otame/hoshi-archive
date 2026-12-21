@@ -6156,6 +6156,62 @@
             ],
             "title": "U2 Indexer"
           },
+          "u2_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "direct",
+                  "prowlarr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "U2 Mode"
+          },
+          "u2_retention": {
+            "anyOf": [
+              {
+                "enum": [
+                  "keep_seeding",
+                  "ratio",
+                  "hours",
+                  "retire_on_publish"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "U2 Retention"
+          },
+          "u2_seed_hours": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "U2 保种时长，1 至 8760 整数小时",
+            "title": "U2 Seed Hours"
+          },
+          "u2_seed_ratio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "U2 保种分享率，大于 0 且不超过 100",
+            "title": "U2 Seed Ratio"
+          },
           "upgrade_bd": {
             "anyOf": [
               {
@@ -6458,6 +6514,32 @@
             "title": "U2 Indexer",
             "type": "string"
           },
+          "u2_mode": {
+            "enum": [
+              "direct",
+              "prowlarr"
+            ],
+            "title": "U2 Mode",
+            "type": "string"
+          },
+          "u2_retention": {
+            "enum": [
+              "keep_seeding",
+              "ratio",
+              "hours",
+              "retire_on_publish"
+            ],
+            "title": "U2 Retention",
+            "type": "string"
+          },
+          "u2_seed_hours": {
+            "title": "U2 Seed Hours",
+            "type": "string"
+          },
+          "u2_seed_ratio": {
+            "title": "U2 Seed Ratio",
+            "type": "string"
+          },
           "upgrade_bd": {
             "title": "Upgrade Bd",
             "type": "boolean"
@@ -6505,6 +6587,10 @@
           "proxy_services",
           "prowlarr_url",
           "u2_indexer",
+          "u2_mode",
+          "u2_retention",
+          "u2_seed_ratio",
+          "u2_seed_hours",
           "opensubtitles_username",
           "subtitle_pack_autofill",
           "download_root",
@@ -8768,6 +8854,124 @@
           }
         },
         "title": "TransferSubmit",
+        "type": "object"
+      },
+      "U2Captcha": {
+        "additionalProperties": true,
+        "properties": {
+          "challenge_id": {
+            "title": "Challenge Id",
+            "type": "string"
+          },
+          "image": {
+            "description": "验证码图片的 data URL",
+            "title": "Image",
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge_id",
+          "image"
+        ],
+        "title": "U2Captcha",
+        "type": "object"
+      },
+      "U2Login": {
+        "properties": {
+          "captcha": {
+            "default": "",
+            "maxLength": 4,
+            "title": "Captcha",
+            "type": "string"
+          },
+          "challenge_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Challenge Id",
+            "type": "string"
+          },
+          "cookie": {
+            "default": "",
+            "maxLength": 16384,
+            "title": "Cookie",
+            "type": "string"
+          },
+          "email": {
+            "default": "",
+            "maxLength": 320,
+            "title": "Email",
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "account",
+              "cookie"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "otp": {
+            "default": "",
+            "maxLength": 6,
+            "title": "Otp",
+            "type": "string"
+          },
+          "password": {
+            "default": "",
+            "maxLength": 1024,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "U2Login",
+        "type": "object"
+      },
+      "U2Status": {
+        "additionalProperties": true,
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "expired": {
+            "default": false,
+            "title": "Expired",
+            "type": "boolean"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "enum": [
+                  "account",
+                  "cookie"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "connected"
+        ],
+        "title": "U2Status",
         "type": "object"
       },
       "UpgradeItem": {
@@ -14442,6 +14646,152 @@
           }
         },
         "summary": "Tracking Season End"
+      }
+    },
+    "/api/u2": {
+      "delete": {
+        "operationId": "disconnect_u2_api_u2_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/U2Status"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Disconnect U2"
+      },
+      "get": {
+        "operationId": "u2_status_api_u2_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/U2Status"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "U2 Status"
+      },
+      "put": {
+        "operationId": "connect_u2_api_u2_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/U2Login"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/U2Status"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Connect U2"
+      }
+    },
+    "/api/u2/captcha": {
+      "post": {
+        "operationId": "u2_captcha_api_u2_captcha_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/U2Captcha"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "U2 Captcha"
+      }
+    },
+    "/api/u2/test": {
+      "post": {
+        "operationId": "test_u2_api_u2_test_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/U2Status"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Test U2"
       }
     },
     "/api/upgrade": {

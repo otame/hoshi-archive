@@ -30,7 +30,10 @@ export function ReleaseDock({
   run: (fn: () => Promise<void>) => Promise<void>;
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
 }) {
-  const detail = chosen?.origins.find((o: Data) => o.id === origin)?.detail_url;
+  const selected = chosen.origins.find((o: Data) => o.id === origin);
+  const detail = selected?.detail_url;
+  const canUseCloud = connected && selected && selected.source !== "u2";
+  const cloud = canUseCloud && useCloud;
   return (
     <>
       <div className="dock-spacer" />
@@ -44,6 +47,7 @@ export function ReleaseDock({
           <h3>确认整包下载 · {bytes(chosen.size_bytes)}</h3>
           {chosen.pack_part && <b className="web-range">{partLabel(chosen.pack_part)}</b>}
           <p title={chosen.title}>{chosen.title}</p>
+          {selected?.source === "u2" && <small>U2 私种仅使用 qBittorrent 下载</small>}
           {["uncertain", "conflict"].includes(chosen.match_level) && (
             <small className="release-match-warning">{chosen.match_reason}，请确认后再下载</small>
           )}
@@ -64,7 +68,7 @@ export function ReleaseDock({
               ))}
             </select>
           </label>
-          {connected && chosen.origins.find((o: Data) => o.id === origin)?.source !== "u2" && (
+          {canUseCloud && (
             <DownloadMethod value={useCloud} change={setUseCloud} hint="消耗配额" />
           )}
           {detail && (
@@ -91,8 +95,8 @@ export function ReleaseDock({
                 submit({
                   release_id: chosen.id,
                   origin_id: origin,
-                  ...(useCloud && connected ? { downloader: "115" as const } : {}),
-                  idempotency_key: "release:" + chosen.id + ":" + origin + (useCloud && connected ? ":115" : ""),
+                  ...(cloud ? { downloader: "115" as const } : {}),
+                  idempotency_key: "release:" + chosen.id + ":" + origin + (cloud ? ":115" : ""),
                   ...(policy ? { policy } : {}),
                 }),
               )

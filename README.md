@@ -23,8 +23,8 @@
 
 - **挑番**：海报墙内置 Bangumi 动画索引和当季放送表，可按年份、类型、评分筛选，也能用 TMDB / TheTVDB 搜索；填上 Bangumi 令牌后同步你的收藏。
 - **追更**：订阅 Mikan 蜜柑、AniBT、AnimeGarden 或自定义 RSS，新一集发布后自动下载、入库，完结后自动停订。
-- **收藏**：从 Nyaa、动漫花园和 U2（经 Prowlarr）搜索 BD 整季包，交给 qBittorrent 或 115 云下载；可自动把 WEB 换成 BD 或指定压制组的版本。
-- **整理**：按 Plex 的目录习惯改名归档，自动匹配字幕、封装外挂音轨；核对通过后停种并删除下载源。
+- **收藏** 支持从 Nyaa、动漫花园和 U2 搜索 BD 整季包，自动把 WEB 换成 BD 或指定压制组的版本。U2 可用账号或 Cookie 直连，私种只交给 qBittorrent。公开资源还可使用 115 云下载。
+- **整理** 按 Plex 的目录习惯改名归档，自动匹配字幕、封装外挂音轨。核对通过后按保种设置清理下载源，U2 默认持续保种。
 - **Plex 联动**：入库后通知 Plex 扫描并读回观看进度，每部作品只看一个状态「Plex 就绪」；Plex 里已有的动画也可以认领进片库。
 - **自托管**：Docker 或群晖套件部署，支持登录、HTTPS、网络代理和在线备份，界面有深浅两套配色。
 
@@ -63,7 +63,7 @@ docker compose up --build -d
 3. **目录**：「设置 → 目录与入库」填下载目录、剧集库和电影库；下载器看到的路径和容器里不一样时，加一条「下载器路径映射」。
 4. **Plex**（可选）：「设置 → 媒体服务器」填 Plex 地址和访问令牌，保存并同步。
 
-Prowlarr（U2）、OpenList（115 云下载）、OpenSubtitles、Bangumi 账号和 Plex Webhook 都是可选的，配置方法见[使用指南](docs/guide.md)。
+在「设置 → 下载与字幕 → U2 分享园」里可以[直连 U2](docs/guide.md#u2-分享园)，也可继续使用原有的 Prowlarr 索引器。OpenList（115 云下载）、OpenSubtitles、Bangumi 账号和 Plex Webhook 的配置方法见[使用指南](docs/guide.md)。
 
 ## 文档
 

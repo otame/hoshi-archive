@@ -21,7 +21,10 @@ PANEL_FIELDS = {
     ("metadata", "poster"): ("poster_language",),
     ("download", "qbittorrent"): ("qb_url", "qb_username", "qb_password", "qb_api_key"),
     ("download", "openlist"): ("url", "folder", "token"),
-    ("download", "prowlarr"): ("prowlarr_url", "prowlarr_key", "u2_indexer"),
+    ("download", "prowlarr"): (
+        "prowlarr_url", "prowlarr_key", "u2_indexer", "u2_mode", "u2_retention",
+        "u2_seed_ratio", "u2_seed_hours",
+    ),
     ("download", "opensubtitles"): (
         "opensubtitles_key", "opensubtitles_username", "opensubtitles_password",
     ),
@@ -59,7 +62,7 @@ _PANEL_LABELS = {
     "tvdb": "TVDB",
     "qbittorrent": "qBittorrent",
     "openlist": "115 云下载 · OpenList",
-    "prowlarr": "Prowlarr",
+    "prowlarr": "U2 分享园",
     "opensubtitles": "OpenSubtitles",
 }
 

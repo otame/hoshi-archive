@@ -61,7 +61,7 @@ docker compose exec archive python -m backend.backup /state/backups/2026-12-10
 
 - 目标目录须不存在或为空；`/state/backups` 与原数据同盘，备份完成后请拷贝到异地存储。
 - 设置了 `PUID` 时命令会自动降权到对应账户读写；备份到状态卷外时需确保该账户有写权限。
-- 备份不包含 TLS 证书/CA 私钥、可重建缓存以及 `openlist.json`。
+- 备份不包含 TLS 证书/CA 私钥、可重建缓存、`openlist.json` 和 U2 直连会话 `u2-session.json`。恢复后需重新登录 U2。备份数据库仍可能包含私种原始数据，请限制访问权限。
 - 退出码：`0` 成功，`1` 失败（无半成品），`2` 参数错误，`3` 已写出但存在完整性校验未通过的数据库。
 
 ### 恢复步骤

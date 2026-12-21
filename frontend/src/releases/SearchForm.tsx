@@ -86,8 +86,10 @@ export function SearchSources({ result, disabled, more }: {
           <b>{sourceNames[s.source]}</b>
           <span>
             {s.message}
-            {s.status === "config_required" && s.source === "u2" && (
-              <a href="#/settings?section=download&panel=prowlarr"> 前往设置</a>
+            {s.source === "u2" && ["config_required", "auth_required"].includes(s.status) && (
+              <a href="#/settings?section=download&panel=prowlarr">
+                {s.status === "auth_required" ? " 重新登录 U2" : " 前往设置"}
+              </a>
             )}
             {s.queries?.length > 0 && (
               <small>搜索词　{s.queries.join(" / ")}</small>

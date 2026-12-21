@@ -105,6 +105,32 @@ test("选择 115 直下，任务列表里可单独加速公开任务或停止已
   await expect.poll(() => cancelled).toBe(true);
 });
 
+test("已连接 115 时 U2 私种仍仅交给 qBittorrent", async ({ page }) => {
+  await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
+  await page.route("**/api/work-searches", route => route.fulfill({ json: {
+    id: "private-search", status: "done", sources: [{ source: "u2", status: "ok" }],
+    items: [{
+      id: "private", title: "星轨档案 BDRip", type: "bdrip", sources: ["u2"],
+      origins: [{ id: "private-origin", source: "u2" }],
+    }],
+  } }));
+  await page.route("**/api/work-searches/*/download", route => route.fulfill({
+    status: 409, json: { detail: "测试任务，未实际提交" },
+  }));
+  await page.goto("/#/work/tmdb/tv/900001");
+  await page.getByLabel("U2", { exact: true }).check();
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  await page.getByRole("button", { name: "选择发行包" }).click();
+  const dock = page.getByRole("region", { name: "确认发行包" });
+  await expect(dock).toContainText("U2 私种仅使用 qBittorrent 下载");
+  await expect(dock.getByLabel("下载方式")).toHaveCount(0);
+  const request = page.waitForRequest("**/api/work-searches/*/download");
+  await dock.getByRole("button", { name: "确认下载" }).click();
+  const body = (await request).postDataJSON();
+  expect(body.origin_id).toBe("private-origin");
+  expect(body.downloader ?? "qb").toBe("qb");
+});
+
 test("手动导入选 115 云下载直接提交，不弹确认框", async ({ page, request }) => {
   await page.route("**/api/openlist", route => route.fulfill({ json: { connected: true } }));
   const collection = await (await request.post("/api/collections", {

@@ -37,6 +37,10 @@ class SettingsView(Shape):
     proxy_services: list[str]
     prowlarr_url: str
     u2_indexer: str
+    u2_mode: Literal["direct", "prowlarr"]
+    u2_retention: Literal["keep_seeding", "ratio", "hours", "retire_on_publish"]
+    u2_seed_ratio: str
+    u2_seed_hours: str
     opensubtitles_username: str
     subtitle_pack_autofill: bool
     download_root: str

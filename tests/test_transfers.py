@@ -295,6 +295,7 @@ def qb_http(tmp_path):
                     f"<rss><channel><item><title>U2 private BDRip</title><link>{url}</link></item></channel></rss>".encode()
                 )
             if path == "/1/download" and self.headers.get("X-Api-Key") == "test-key":
+                state["torrent_requests"] = state.get("torrent_requests", 0) + 1
                 return self.answer(PRIVATE, kind="application/x-bittorrent")
             self.answer(b"", 404)
 
@@ -318,6 +319,7 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
     tmp_path, qb_http
 ):
     state, config = qb_http
+    config.update(u2_retention="ratio", u2_seed_ratio="2.5", u2_seed_hours="48")
     result = search.start(tmp_path, config, C, {"sources": ["u2"], "query": "BDRip"})
     import time
 
@@ -332,17 +334,32 @@ def test_live_private_bytes_response_loss_path_and_concurrent_idempotency(
         and "test-key" not in str(result)
     )
     body = {"release_id": result["items"][0]["id"], "idempotency_key": "click"}
+    with pytest.raises(TransferError, match="115"):
+        service.submit(tmp_path, config, C, {**body, "downloader": "115", "public_confirmed": True})
+    assert "torrent_requests" not in state
     with ThreadPoolExecutor(2) as pool:
         futures = [
             pool.submit(service.submit, tmp_path, config, C, body) for _ in range(2)
         ]
-        assert len({f.result()["id"] for f in futures}) == 1
+        task_ids = {f.result()["id"] for f in futures}
+        assert len(task_ids) == 1
+    task_id = task_ids.pop()
+    # 修改设置后的重试和重新关联都复用原任务，不能混入时长阈值导致提前清理。
+    config["u2_retention"] = "keep_seeding"
+    assert service.submit(tmp_path, config, C, body)["id"] == task_id
+    other = {**body, "idempotency_key": "relink", "retention_mode": "seed_until", "seed_ratio": 0.1, "seed_hours": 1}
+    assert service.submit(tmp_path, config, C, other)["id"] == task_id
+    [saved] = service.list_transfers(tmp_path, config, C["id"])
+    assert (saved["retention_mode"], saved["seed_ratio"], saved["seed_hours"]) == ("seed_until", 2.5, 0)
     first = advance_downloads(tmp_path, config, C)
     assert (
         state["adds"] == 1
         and PRIVATE in state["sent"]
         and first["transfers"][0]["status"] == "checking"
     )
+    # qB 的全局分享限制可能会在入库前停种甚至删除下载，U2 保种任务须独立管理。
+    for field in (b"ratioLimit", b"seedingTimeLimit", b"inactiveSeedingTimeLimit"):
+        assert b'name="' + field + b'"\r\n\r\n-1\r\n' in state["sent"]
     assert not first["assets"] and "test-secret-passkey" not in str(first)
     state["rows"][0]["state"] = "stalledUP"
     wrong = advance_downloads(tmp_path, config, C)

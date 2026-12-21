@@ -134,6 +134,11 @@ function SettingsForm({
       if (key === "plex_url" && normalizeUrl(next) !== normalizeUrl(saved.plex_url))
         delete out.plex_section_tiers;
       if (key === "openlist_url") delete out.openlist_token;
+      // 保种只使用当前选择的阈值，隐藏的输入（包括未填完的数字）不随草稿提交。
+      if (key === "u2_retention") {
+        if (next !== "ratio") delete out.u2_seed_ratio;
+        if (next !== "hours") delete out.u2_seed_hours;
+      }
       return out;
     });
     touched(key);

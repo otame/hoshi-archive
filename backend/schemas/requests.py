@@ -253,6 +253,10 @@ class SettingsPatch(JsonBody):
     prowlarr_url: SkipValidation[str | None] = None
     prowlarr_key: SkipValidation[str | None] = None
     u2_indexer: SkipValidation[str | None] = None
+    u2_mode: SkipValidation[Literal["direct", "prowlarr"] | None] = None
+    u2_retention: SkipValidation[Literal["keep_seeding", "ratio", "hours", "retire_on_publish"] | None] = None
+    u2_seed_ratio: SkipValidation[str | None] = Field(None, description="U2 保种分享率，大于 0 且不超过 100")
+    u2_seed_hours: SkipValidation[str | None] = Field(None, description="U2 保种时长，1 至 8760 整数小时")
     opensubtitles_key: SkipValidation[str | None] = None
     opensubtitles_username: SkipValidation[str | None] = None
     opensubtitles_password: SkipValidation[str | None] = None

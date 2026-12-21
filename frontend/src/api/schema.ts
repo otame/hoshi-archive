@@ -1374,6 +1374,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/u2": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** U2 Status */
+        get: operations["u2_status_api_u2_get"];
+        /** Connect U2 */
+        put: operations["connect_u2_api_u2_put"];
+        post?: never;
+        /** Disconnect U2 */
+        delete: operations["disconnect_u2_api_u2_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/u2/captcha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** U2 Captcha */
+        post: operations["u2_captcha_api_u2_captcha_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/u2/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test U2 */
+        post: operations["test_u2_api_u2_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/upgrade": {
         parameters: {
             query?: never;
@@ -3924,6 +3977,20 @@ export interface components {
             tvdb_pin?: string | null;
             /** U2 Indexer */
             u2_indexer?: string | null;
+            /** U2 Mode */
+            u2_mode?: ("direct" | "prowlarr") | null;
+            /** U2 Retention */
+            u2_retention?: ("keep_seeding" | "ratio" | "hours" | "retire_on_publish") | null;
+            /**
+             * U2 Seed Hours
+             * @description U2 保种时长，1 至 8760 整数小时
+             */
+            u2_seed_hours?: string | null;
+            /**
+             * U2 Seed Ratio
+             * @description U2 保种分享率，大于 0 且不超过 100
+             */
+            u2_seed_ratio?: string | null;
             /** Upgrade Bd */
             upgrade_bd?: boolean | null;
             /**
@@ -4068,6 +4135,20 @@ export interface components {
             tv_root: string;
             /** U2 Indexer */
             u2_indexer: string;
+            /**
+             * U2 Mode
+             * @enum {string}
+             */
+            u2_mode: "direct" | "prowlarr";
+            /**
+             * U2 Retention
+             * @enum {string}
+             */
+            u2_retention: "keep_seeding" | "ratio" | "hours" | "retire_on_publish";
+            /** U2 Seed Hours */
+            u2_seed_hours: string;
+            /** U2 Seed Ratio */
+            u2_seed_ratio: string;
             /** Upgrade Bd */
             upgrade_bd: boolean;
             /** Upgrade Groups */
@@ -4932,6 +5013,72 @@ export interface components {
              * @description 种子文件，最大 16 MiB
              */
             torrent_base64?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** U2Captcha */
+        U2Captcha: {
+            /** Challenge Id */
+            challenge_id: string;
+            /**
+             * Image
+             * @description 验证码图片的 data URL
+             */
+            image: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** U2Login */
+        U2Login: {
+            /**
+             * Captcha
+             * @default
+             */
+            captcha?: string;
+            /**
+             * Challenge Id
+             * @default
+             */
+            challenge_id?: string;
+            /**
+             * Cookie
+             * @default
+             */
+            cookie?: string;
+            /**
+             * Email
+             * @default
+             */
+            email?: string;
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "account" | "cookie";
+            /**
+             * Otp
+             * @default
+             */
+            otp?: string;
+            /**
+             * Password
+             * @default
+             */
+            password?: string;
+        };
+        /** U2Status */
+        U2Status: {
+            /** Connected */
+            connected: boolean;
+            /**
+             * Expired
+             * @default false
+             */
+            expired?: boolean;
+            /** Method */
+            method?: ("account" | "cookie") | null;
+            /** Username */
+            username?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8550,6 +8697,155 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SeasonEndOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    u2_status_api_u2_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["U2Status"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    connect_u2_api_u2_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["U2Login"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["U2Status"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    disconnect_u2_api_u2_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["U2Status"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    u2_captcha_api_u2_captcha_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["U2Captcha"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    test_u2_api_u2_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["U2Status"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

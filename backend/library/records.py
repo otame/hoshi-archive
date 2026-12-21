@@ -26,6 +26,9 @@ class Records:
         ):
             saved.pop("plex_section_tiers", None)
         merged = {**self.default, **saved}
+        # 老版本只支持 Prowlarr，保留已有索引器，直到用户主动切换到直连。
+        if "u2_mode" not in saved and saved.get("prowlarr_url"):
+            merged["u2_mode"] = "prowlarr"
         merged["plex_section_tiers"] = dict(merged.get("plex_section_tiers") or {})
         return merged
 

@@ -179,6 +179,12 @@ class QBittorrent:
         effective_category = (category or getattr(payload, "category", "") or "").strip()
         if effective_category:
             fields.append(('form-data; name="category"', effective_category.encode()))
+        if getattr(payload, "managed_seeding", False):
+            # 只覆盖本任务的分享限制。由星轨在核验成品和做种条件后处理下载源。
+            fields.extend(
+                (f'form-data; name="{name}"', b"-1")
+                for name in ("ratioLimit", "seedingTimeLimit", "inactiveSeedingTimeLimit")
+            )
         if payload.raw:
             fields.append(
                 ('form-data; name="torrents"; filename="original.torrent"', payload.raw)

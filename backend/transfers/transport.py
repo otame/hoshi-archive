@@ -1,5 +1,4 @@
 import http.client
-import http.cookiejar
 import json
 from urllib import error, parse, request
 
@@ -92,13 +91,14 @@ class Http:
         rate_limit=True,
         sibling_hosts=frozenset(),
         field=None,
+        cookie_jar=None,
     ):
         self.field = field
         self.rate_limit = bool(rate_limit)
         self.timeout = timeout
         handlers = [
             SafeRedirect(sibling_hosts),
-            request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+            request.HTTPCookieProcessor(cookie_jar),
         ]
         if proxy:
             handlers.append(request.ProxyHandler({"https": proxy, "http": proxy}))
