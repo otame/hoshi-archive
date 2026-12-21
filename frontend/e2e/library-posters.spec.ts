@@ -77,6 +77,7 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
 
   // 多选：海报整张可点，没有可清理源文件（演示模式也没有 115 加速）的选不了。
   await page.getByRole("button", { name: "多选", exact: true }).click();
+  await expect(page.locator(".lib-posters").getByRole("button", { name: "收藏这张片单" })).toHaveCount(0);
   await expect(page.getByLabel("选择《下到三分之一》")).toBeDisabled();
   await page.locator(".lib-card", { hasText: "看完的整季" }).click();
   await expect(page.getByLabel("选择《看完的整季》")).toBeChecked();
@@ -105,6 +106,100 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   await expect(page.locator(".lib-card")).toHaveCount(3);
 });
 
+test("不同海报可并行收藏，先前的轮询晚到也不会覆盖两次收藏", async ({ page }) => {
+  const poll = Promise.withResolvers<void>();
+  const firstWrite = Promise.withResolvers<void>();
+  const nextRead = Promise.withResolvers<void>();
+  let reads = 0;
+  await page.route("**/api/collections", async (route) => {
+    reads++;
+    if (reads === 2) await poll.promise;
+    else if (reads > 2) await nextRead.promise;
+    await route.fulfill({ json: { items: shelf.slice(0, 2) } });
+  });
+  await page.route("**/api/collections/*/favorite", async (route) => {
+    const id = route.request().url().split("/").at(-2);
+    if (id === "seen") await firstWrite.promise;
+    await route.fulfill({ json: { id, favorited_at: "2026-10-05T00:00:00Z" } });
+  });
+  try {
+    await page.clock.install();
+    await page.goto("/#/collections");
+    const cards = page.locator(".lib-card-wrap");
+    await expect(cards).toHaveCount(2);
+    await page.clock.fastForward(4000);
+    await expect.poll(() => reads).toBe(2);
+    const first = cards.filter({ hasText: "看完的整季" });
+    const second = cards.filter({ hasText: "看到一半的整季" });
+    await first.hover();
+    await first.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(first.getByRole("button")).toBeDisabled();
+    await expect(page.getByRole("button", { name: /^仅看收藏/ })).toHaveText(/仅看收藏\s*0/);
+    await second.hover();
+    await second.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(second.getByRole("button", { name: "取消收藏" })).toBeVisible();
+    firstWrite.resolve();
+    const marked = cards.getByRole("button", { name: "取消收藏" });
+    await expect(marked).toHaveCount(2);
+    const stale = page.waitForResponse("**/api/collections");
+    poll.resolve();
+    await (await stale).finished();
+    await expect(marked).toHaveCount(2);
+    // 再回来时下一次读取还没答复，缓存里也必须是两张都已收藏。
+    await page.goto("/#/activity");
+    await expect(cards).toHaveCount(0);
+    await page.goBack();
+    await expect(marked).toHaveCount(2);
+  } finally {
+    firstWrite.resolve();
+    poll.resolve();
+    nextRead.resolve();
+  }
+});
+
+test("海报收藏尚未完成时进入片单，详情防重复点击并直接显示保存结果", async ({ page, request }) => {
+  const created = await request.post("/api/collections", {
+    data: { work_ref: work, keys, policy: { text_only: true } },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { id } = await created.json();
+  const path = "/api/collections/" + id;
+  const save = Promise.withResolvers<void>();
+  const refresh = Promise.withResolvers<void>();
+  try {
+    await page.goto("/#/collections");
+    const card = page.locator(".lib-card-wrap");
+    const link = card.getByRole("link");
+    const prefetch = page.waitForResponse("**" + path);
+    await link.hover();
+    expect((await (await prefetch).json()).favorited_at).toBeNull();
+    // 详情先用刚刚预取的旧数据。挡住之后的所有读取，只有写入响应能改变页面。
+    await page.route("**" + path, async (route) => {
+      await refresh.promise;
+      await route.continue();
+    });
+    const endpoint = "**" + path + "/favorite";
+    await page.route(endpoint, async (route) => {
+      await save.promise;
+      await route.continue();
+    });
+    const saving = page.waitForRequest(endpoint);
+    await card.getByRole("button", { name: "收藏这张片单" }).click();
+    await saving;
+    await link.click();
+    const hero = page.locator(".hero-meta");
+    await expect(hero.getByRole("button", { name: "收藏这张片单" })).toBeDisabled();
+    save.resolve();
+    const marked = hero.getByRole("button", { name: "取消收藏" });
+    await expect(marked).toHaveText("已收藏");
+    await expect(marked).toBeEnabled();
+  } finally {
+    save.resolve();
+    refresh.resolve();
+    await request.delete(path);
+  }
+});
+
 // 同一部作品的一季：片单按季建，海报墙上合成一张海报。
 const season = (id: string, number: number, overrides: Record<string, unknown>) =>
   order(id, "分了三季的剧", {
@@ -119,6 +214,61 @@ const season = (id: string, number: number, overrides: Record<string, unknown>) 
     targets: [{ key: `S0${number}E01`, season: number, episode: 1, title: "Ep 1" }],
     ...overrides,
   });
+
+test("多季逐张收藏，先做交叉筛选，再按最近收藏排作品并保留季序", async ({ page }) => {
+  const second = season("s2", 2, { source_tier: "web", readiness: readiness(true, "watching") });
+  const items = [
+    { ...shelf[1], favorited_at: "2026-10-03T00:00:00Z" },
+    season("s3", 3, { readiness: readiness(true, "unwatched") }),
+    second,
+    season("s1", 1, { readiness: readiness(true, "watched"), favorited_at: "2026-10-02T00:00:00Z" }),
+    { ...shelf[2], favorited_at: "2026-10-01T00:00:00Z" },
+  ];
+  await page.route("**/api/collections", (route) => route.fulfill({ json: { items } }));
+  await page.route("**/api/collections/s2/favorite", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ favorite: true });
+    second.favorited_at = "2026-10-04T00:00:00Z";
+    return route.fulfill({ json: { id: second.id, favorited_at: second.favorited_at } });
+  });
+  await page.goto("/#/collections?notice=ok");
+  const series = page.locator(".lib-card-wrap", { hasText: "分了三季的剧" });
+  const manage = series.getByRole("button", { name: "管理收藏" });
+  const picker = page.getByRole("dialog", { name: "管理收藏" });
+  await expect(manage).toHaveText("1/3");
+  await manage.click();
+  await expect(picker.getByRole("button", { name: /第 1 季/ })).toHaveAttribute("aria-pressed", "true");
+  await picker.getByRole("button", { name: /第 2 季/ }).click();
+  await expect(manage).toHaveText("2/3");
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  await manage.click();
+  await expect(picker.getByRole("button", { name: /第 2 季/ })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("heading", { name: "片库", exact: true }).click();
+  await expect(picker).toHaveCount(0);
+
+  const only = page.getByRole("button", { name: /^仅看收藏/ });
+  await expect(only).toHaveText(/仅看收藏\s*3/);
+  await only.click();
+  await expect(page).toHaveURL(/#\/collections\?(?=.*notice=ok)(?=.*favorite=1)/);
+  const ready = page.getByRole("region", { name: "已就绪" });
+  await expect(page.getByRole("region", { name: "未就绪" }).getByRole("link")).toContainText("下到三分之一");
+  await expect(ready.getByRole("link")).toContainText([/分了三季的剧/, /看到一半的整季/]);
+  await expect(ready.getByRole("link").first()).toHaveAttribute("href", "#/collections/s1?favorite=1");
+  await expect(series.locator(".poster-tile-sub")).toHaveText("2026 · 2 季 · 24 集");
+  const source = page.getByRole("group", { name: "按片源筛选" });
+  await expect(source.getByRole("button", { name: /BD 压制/ })).toHaveText("BD 压制1");
+  await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+  await expect(only).toHaveText(/仅看收藏\s*4/);
+  await source.getByRole("button", { name: /WEB 源/ }).click();
+  await expect(only).toHaveText(/仅看收藏\s*2/);
+  await expect(page.locator(".download-card")).toHaveCount(2);
+  await expect(page.locator(".download-card").first()).toContainText("第 2 季");
+  await page.getByRole("group", { name: "按观看进度筛选" }).getByRole("button", { name: /没看过/ }).click();
+  await expect(only).toHaveText(/仅看收藏\s*0/);
+  await page.getByRole("button", { name: "重置筛选" }).click();
+  await expect(page).toHaveURL(/#\/collections\?notice=ok$/);
+  await expect(page.locator(".download-card")).toHaveCount(5);
+});
 
 test("同一部作品的几季在海报墙上是一张海报，列表里还是一季一行", async ({ page }) => {
   const items = [
@@ -221,11 +371,16 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
     await expect(seasons.getByRole("link")).toHaveText(["第 1 季", "第 2 季"]);
     await expect(seasons.getByRole("link", { name: "第 1 季" })).toHaveAttribute("aria-current", "page");
     await expect(page.locator(".hero-facts")).toContainText("第 1 季 · 12 集");
+    await page.locator(".hero-meta").getByRole("button", { name: "收藏这张片单" }).click();
+    const marked = seasons.getByRole("link", { name: /第 1 季/ }).locator(".icon-bookmark");
+    await expect(marked).toBeVisible();
 
     await seasons.getByRole("link", { name: "第 2 季" }).click();
     await expect(page).toHaveURL(new RegExp("#/collections/" + second + "$"));
     await expect(seasons.getByRole("link", { name: "第 2 季" })).toHaveAttribute("aria-current", "page");
     await expect(page.locator(".hero-facts")).toContainText("第 2 季 · 2 集");
+    await expect(marked).toBeVisible();
+    await expect(page.locator(".hero-meta").getByRole("button", { name: "收藏这张片单" })).toBeVisible();
 
     // 删掉一季，剩下的那张片单就没有可切换的了。
     expect((await request.delete("/api/collections/" + first)).ok()).toBe(true);

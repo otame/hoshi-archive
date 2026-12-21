@@ -31,10 +31,14 @@ def test_a_collection_lists_every_collection_of_its_work_in_season_order(tmp_pat
         early = order(library, S01[:6])
         alone = order(library, [f"S01E{n:02}" for n in range(1, 7)], "900003")
 
+        stamp = library.set_favorite(late, True)["favorited_at"]
         detail = client.get("/api/collections/" + second).json()
+        assert detail["favorited_at"] is None
         assert [s["id"] for s in detail["siblings"]] == [early, late, second, specials]
+        assert [s["favorited_at"] for s in detail["siblings"]] == [None, stamp, None, None]
         assert detail["siblings"][1] == {
             "id": late,
+            "favorited_at": stamp,
             "kind": "archive",
             "order": "aired",
             "seasons": [1],
@@ -168,6 +172,7 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         # 追更片单在单独的追番目录里，BD 收进剧集库：两张片单各是各的。
         web = _make(library, S01, "tracking", root=str(tmp_path / "anime-tracking"))
         _subscribe(library, web)
+        stamp = library.set_favorite(web, True)["favorited_at"]
         bd = _make(library, S01, "archive")
         second = _make(library, ["S02E01", "S02E02"], "archive")
 
@@ -187,6 +192,10 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         assert merged(bd) == merged(web) == {web: bd, bd: None, second: None}
         assert listed() == {web: bd, bd: None, second: None}
         siblings = {s["id"]: s for s in client.get("/api/collections/" + bd).json()["siblings"]}
+        assert siblings[web]["favorited_at"] == stamp
+        assert siblings[bd]["favorited_at"] is None
+        expected = {web: stamp, bd: None, second: None}
+        assert {c["id"]: c["favorited_at"] for c in client.get("/api/collections").json()["items"]} == expected
         assert siblings[web]["episodes"] == 12
         assert siblings[web]["replaced"] == 0
         assert siblings[web]["web_episodes"] == []
@@ -219,10 +228,14 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         assert bd in shelved and web not in shelved
 
         # 订阅只是暂停，还算在追更：各是各的。
+        # 合并期间先收藏再取消 BD，拆开后追更片单仍保留自己的收藏时间。
+        library.set_favorite(bd, True)
+        library.set_favorite(bd, False)
         _subscribe(library, web)
         with library.store.tx() as run:
             run("UPDATE subscriptions SET enabled=0, status='paused' WHERE collection_id=?", (web,))
         assert listed() == {web: None, bd: None, second: None}
+        assert {c["id"]: c["favorited_at"] for c in client.get("/api/collections").json()["items"]} == expected
 
 
 @pytest.mark.integration

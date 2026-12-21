@@ -14,6 +14,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from legacy_orders import seed_order
+from tracking_fixtures import SEASON
 
 from backend import backup, db, plex
 from backend.app import create_app
@@ -228,13 +230,21 @@ def test_backup_skips_a_file_deleted_between_listing_and_copying(
 def test_restoring_a_backup_gives_the_same_library(state, tmp_path):
     dest = tmp_path / "backup"
     dest.mkdir()
-    manifest = backup.backup(state, dest, log=lambda _: None)
+    library = create_app(state, "demo", start_worker=False).state.library
+    try:
+        cid = seed_order(library, SEASON)["id"]
+        stamp = library.set_favorite(cid, True)["favorited_at"]
+        assert stamp
+        manifest = backup.backup(state, dest, log=lambda _: None)
+    finally:
+        library.close()
     assert (dest / "manifest.json").is_file()
     assert len([f for f in manifest["files"] if f["type"] == "sqlite"]) == 10
     restored = tmp_path / "restored"
     shutil.copytree(dest / "demo", restored / "demo")
     app = create_app(restored, "demo", start_worker=False)
     try:
+        assert app.state.library.collection(cid)["favorited_at"] == stamp
         rows = app.state.library.store.all("SELECT action FROM audit WHERE action='backup-test'")
         assert [r["action"] for r in rows] == ["backup-test"]
     finally:

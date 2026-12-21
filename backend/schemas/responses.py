@@ -467,10 +467,16 @@ class Readiness(Shape):
     episodes: list[EpisodeReadiness] | None = None
 
 
+class CollectionFavoriteState(Shape):
+    id: str
+    favorited_at: str | None
+
+
 class _CollectionBase(Shape):
     id: str
     created: str
     updated: str
+    favorited_at: str | None = None
     library_root: str
     failure: str | None = None
     state: str = Field(description="active、paused、deleting")
@@ -638,6 +644,7 @@ class CollectionSibling(Shape):
     """同一部作品的一张片单：收的是哪几季。"""
 
     id: str
+    favorited_at: str | None = None
     kind: str = Field(description="archive 收藏，tracking 追番")
     order: str = Field(description='集序：aired、dvd 或 "group:<剧集组 ID>"（季号是这个剧集组的）')
     seasons: list[int] = Field(description="收的是哪几季，0 是特别篇；电影为空")

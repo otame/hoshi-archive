@@ -691,6 +691,9 @@ select.reseq-to {
 }
 @media (max-width: 760px) {
   /* 手机上筛选条换行，工具单独一行铺满，搜索框占掉剩下的宽度。 */
+  .collections-filters .segments {
+    margin-inline: 0;
+  }
   .collections-tools {
     width: 100%;
     margin-left: 0;
@@ -1148,6 +1151,130 @@ html[data-theme="dark"] .selection-bar {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(150px, 42%), 1fr));
   gap: 28px 20px;
+}
+
+/* 收藏书签与海报链接平级，列表里则放在整卡链接的点击层之上。 */
+.lib-card-wrap {
+  position: relative;
+  min-width: 0;
+}
+.lib-card-wrap:has(.favorite-picker:popover-open) {
+  z-index: 3;
+}
+.favorite-button {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  min-height: 26px;
+  padding: 2px 10px;
+  gap: 4px;
+  color: var(--body);
+  background: var(--raised);
+  border-radius: 999px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.favorite-button.marked,
+.favorite-button:hover:not(:disabled) {
+  color: var(--favorite);
+  background: color-mix(in srgb, var(--favorite) 11%, transparent);
+}
+.favorite-button.marked:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--favorite) 17%, transparent);
+}
+.favorite-filter .icon-bookmark,
+.favorite-mark {
+  color: var(--favorite);
+}
+.favorite-filter.chosen .icon-bookmark,
+.season-switch .chosen .favorite-mark {
+  color: var(--favorite-on-sel);
+}
+.favorite-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  font-size: 12px;
+  vertical-align: middle;
+}
+.favorite-button.favorite-corner,
+.favorite-button.favorite-corner:hover:not(:disabled) {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  gap: 2px;
+  background: var(--surface-strong);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2);
+  font: 600 12px/1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.favorite-corner::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: inherit;
+}
+@media (hover: hover) {
+  .lib-card-wrap:not(:hover, :focus-within) .favorite-corner:not(.marked, [aria-expanded="true"]) {
+    opacity: 0;
+  }
+}
+@media (hover: none) {
+  .favorite-corner:not(.marked, :focus-visible, [aria-expanded="true"]) {
+    opacity: .8;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .favorite-corner {
+    transition: opacity .16s, color .16s;
+  }
+}
+.favorite-picker {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  max-width: calc(100vw - 16px);
+  max-height: min(60dvh, 400px);
+  overflow: auto;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  backdrop-filter: blur(20px);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+}
+.favorite-picker strong {
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--body);
+}
+.favorite-choices button {
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 10px;
+  justify-content: space-between;
+  text-align: left;
+  font-size: 14px;
+  background: transparent;
+  border-radius: 8px;
+}
+.favorite-choices button:focus-visible {
+  outline-offset: -2px;
+}
+.favorite-picker .favorite-mark {
+  margin-left: auto;
+}
+.favorite-picker [aria-pressed="false"] .favorite-mark {
+  color: var(--muted);
+}
+.favorite-picker button:hover:not(:disabled) {
+  background: var(--raised);
 }
 /* 卡片本身（海报、片名、年份和集数、底部状态条）的样子在 poster.css，和订阅页、首页片架同一套；
    这里只管片库独有的两个角标和多选。 */

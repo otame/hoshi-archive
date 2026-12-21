@@ -1,4 +1,5 @@
-import type { CollectionBase } from "../api/types";
+import type { CollectionBase, CollectionSummary } from "../api/types";
+import { byFavorite, isFavorited } from "./favorites";
 import { sourceTierOf } from "./status";
 
 export type WatchFilter = "all" | "unwatched" | "watching" | "watched";
@@ -48,6 +49,42 @@ export function kindOf(c: CollectionBase): Exclude<KindFilter, "all"> {
 
 export function matchesKindFilter(c: CollectionBase, key: KindFilter): boolean {
   return key === "all" || kindOf(c) === key;
+}
+
+/** 每一排的计数只受其余条件约束。先筛片单、按收藏时间排序，再由海报墙按作品归组。 */
+export function filterLibrary(
+  all: CollectionSummary[],
+  needle: string,
+  kindFilter: KindFilter,
+  watchFilter: WatchFilter,
+  sourceFilter: SourceFilter,
+  favoriteOnly: boolean,
+) {
+  const kindCountBase: CollectionSummary[] = [];
+  const watchCountBase: CollectionSummary[] = [];
+  const sourceCountBase: CollectionSummary[] = [];
+  const favorites: CollectionSummary[] = [];
+  const items: CollectionSummary[] = [];
+  for (const c of all) {
+    if (needle) {
+      const titles = [c.work.title, c.work.original_title, ...(c.work.aliases || [])];
+      if (!titles.join("\n").toLowerCase().includes(needle)) continue;
+    }
+    const favorite = isFavorited(c);
+    if (favoriteOnly && !favorite) continue;
+    const kind = matchesKindFilter(c, kindFilter);
+    const watch = matchesWatchFilter(c, watchFilter);
+    const source = matchesSourceFilter(c, sourceFilter);
+    if (watch && source) kindCountBase.push(c);
+    if (kind && source) watchCountBase.push(c);
+    if (kind && watch) sourceCountBase.push(c);
+    if (kind && watch && source) {
+      items.push(c);
+      if (favorite) favorites.push(c);
+    }
+  }
+  if (favoriteOnly) items.sort(byFavorite);
+  return { kindCountBase, watchCountBase, sourceCountBase, favorites, items };
 }
 
 export function savedKind(): KindFilter {

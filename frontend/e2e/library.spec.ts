@@ -1,5 +1,57 @@
 import { test, expect } from "./fixtures";
 
+test("单季海报收藏后可刷新和往返详情，列表移出最后一条时能撤销", async ({ page, request }) => {
+  const created = await request.post("/api/collections", {
+    data: {
+      work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys: ["S02E01", "S02E02"],
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { id, work } = await created.json();
+  const path = "/api/collections/" + id;
+  try {
+    await page.goto("/#/collections");
+    const card = page.locator(".lib-card-wrap", { hasText: work.title });
+    const only = page.getByRole("button", { name: /^仅看收藏/ });
+    await expect(only).toHaveText(/仅看收藏\s*0/);
+    await card.hover();
+    await expect(card.getByRole("link").getByRole("button")).toHaveCount(0);
+    await card.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(card.getByRole("button", { name: "取消收藏" })).toBeVisible();
+    await expect(page).toHaveURL(/#\/collections$/);
+    await only.click();
+    await expect(page).toHaveURL(/#\/collections\?favorite=1$/);
+    await page.reload();
+    await expect(only).toHaveAttribute("aria-pressed", "true");
+    await card.getByRole("link").click();
+    const hero = page.locator(".hero-meta");
+    await hero.getByRole("button", { name: "取消收藏" }).click();
+    await hero.getByRole("button", { name: "收藏这张片单" }).click();
+    await expect(hero.getByRole("button", { name: "取消收藏" })).toHaveText("已收藏");
+    await page.getByRole("button", { name: "片库", exact: true }).click();
+    await expect(page).toHaveURL(/#\/collections\?favorite=1$/);
+
+    await page.getByRole("group", { name: "片库的看法" }).getByRole("button", { name: "列表" }).click();
+    const remove = page.locator(".collection-badges").getByRole("button", { name: "取消收藏" });
+    await remove.click();
+    await expect(page.locator(".download-card")).toHaveCount(0);
+    await expect(page.locator(".empty")).toContainText("还没有收藏片单");
+    await expect(page.locator(".empty")).toContainText("不会同步到 Bangumi");
+    const notice = page.getByRole("status").filter({ hasText: `已取消收藏《${work.title}》` });
+    await notice.getByRole("button", { name: "撤销" }).click();
+    await expect(remove).toHaveText("已收藏");
+    expect((await (await request.get(path)).json()).favorited_at).toBeTruthy();
+    await remove.click();
+    await page.getByRole("button", { name: "查看全部片单" }).click();
+    await expect(page).toHaveURL(/#\/collections$/);
+    await expect(only).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".collection-badges").getByRole("button", { name: "收藏这张片单" })).toHaveText("收藏");
+  } finally {
+    await request.delete(path);
+  }
+});
+
 test("论坛冷却时可用片名站外检索并读取公开原帖", async ({ page, request }) => {
   const collection = await (await request.post("/api/collections", {
     data: {

@@ -1119,6 +1119,17 @@
             ],
             "title": "Failure"
           },
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favorited At"
+          },
           "history": {
             "description": "最近 50 条片单记录，新的在前",
             "items": {
@@ -1282,6 +1293,47 @@
           "history"
         ],
         "title": "CollectionDetail",
+        "type": "object"
+      },
+      "CollectionFavorite": {
+        "additionalProperties": true,
+        "description": "设置片单的本地收藏状态。",
+        "properties": {
+          "favorite": {
+            "title": "Favorite",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "favorite"
+        ],
+        "title": "CollectionFavorite",
+        "type": "object"
+      },
+      "CollectionFavoriteState": {
+        "additionalProperties": true,
+        "properties": {
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favorited At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "favorited_at"
+        ],
+        "title": "CollectionFavoriteState",
         "type": "object"
       },
       "CollectionList": {
@@ -1501,6 +1553,17 @@
             "title": "Episodes",
             "type": "integer"
           },
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favorited At"
+          },
           "first_episode": {
             "anyOf": [
               {
@@ -1665,6 +1728,17 @@
               }
             ],
             "title": "Failure"
+          },
+          "favorited_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Favorited At"
           },
           "id": {
             "title": "Id",
@@ -11361,6 +11435,55 @@
           }
         },
         "summary": "Compare Order"
+      }
+    },
+    "/api/collections/{cid}/favorite": {
+      "put": {
+        "operationId": "set_favorite_api_collections__cid__favorite_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionFavorite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollectionFavoriteState"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Set Favorite"
       }
     },
     "/api/collections/{cid}/films": {

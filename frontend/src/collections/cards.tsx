@@ -8,6 +8,8 @@ import { PosterBar, PosterFlag, PosterTileBody } from "../components/poster";
 import { cloudView, DownloadActions, DownloadProgress } from "./downloads";
 import { leadOf, tierOf, watchOf, type WorkGroup } from "./groups";
 import { scaleOf, scopeMark, scopeName, scopeOf } from "./scope";
+import { FavoriteButton } from "./FavoriteButton";
+import type { FavoriteControls } from "./useCollectionFavorite";
 import {
   downloadStatus,
   isSettled,
@@ -30,6 +32,8 @@ const tierMarks: Record<SourceTier, string> = {
 // 还有没就绪的，在海报底部说明是哪一季卡在哪一步，正在下载的再画一条进度。
 export const PosterCard = React.memo(function PosterCard({
   group,
+  favorites,
+  suffix,
   selecting,
   chosen,
   toggle,
@@ -37,6 +41,8 @@ export const PosterCard = React.memo(function PosterCard({
   pickable,
 }: {
   group: WorkGroup;
+  favorites: FavoriteControls;
+  suffix: string;
   selecting: boolean;
   chosen: boolean;
   // 多选时整部作品一起选：把这几张片单都选上或都去掉。
@@ -125,20 +131,25 @@ export const PosterCard = React.memo(function PosterCard({
     );
   }
   return (
-    <a
-      className="poster-tile lib-card"
-      href={"#/collections/" + c.id}
-      title={title}
-      aria-label={spoken}
-      {...warmCollection(c.id, work)}
-    >
-      {body}
-    </a>
+    <div className="lib-card-wrap">
+      <a
+        className="poster-tile lib-card"
+        href={"#/collections/" + c.id + suffix}
+        title={title}
+        aria-label={spoken}
+        {...warmCollection(c.id, work)}
+      >
+        {body}
+      </a>
+      <FavoriteButton members={members} controls={favorites} poster />
+    </div>
   );
 });
 
 export function CollectionCard({
   collection: c,
+  favorites,
+  suffix,
   boostable,
   changed,
   removed,
@@ -146,6 +157,8 @@ export function CollectionCard({
   select,
 }: {
   collection: CollectionBase;
+  favorites: FavoriteControls;
+  suffix: string;
   boostable: boolean;
   changed: () => void;
   removed: (message: string) => void;
@@ -177,7 +190,7 @@ export function CollectionCard({
       </div>
       <div className="download-card-title">
         <h2>
-          <a href={"#/collections/" + c.id}>{c.work.title}</a>
+          <a href={"#/collections/" + c.id + suffix}>{c.work.title}</a>
           {isSettled(c) && <ReadyBadge plex={viaPlex(c)} label={settledLabel(c)} />}
         </h2>
         <small>
@@ -187,6 +200,7 @@ export function CollectionCard({
         <div className="collection-badges">
           <StatusPill collection={c} />
           <SourceTierBadge collection={c} />
+          {!select && <FavoriteButton members={[c]} controls={favorites} />}
         </div>
       </div>
       <div className="download-card-state">

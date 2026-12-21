@@ -36,6 +36,7 @@ export type U2Login = Model<"U2Login">;
 
 // ---- 片单 ----
 export type CollectionList = Model<"CollectionList">;
+export type CollectionFavoriteState = Model<"CollectionFavoriteState">;
 export type ArchiveOptions = Model<"ArchiveOptions">;
 export type ArchiveExpansion = Model<"ArchiveExpansion">;
 export type OtherFilms = Model<"OtherFilms">;
@@ -113,6 +114,7 @@ export type DownloadPolicy = Model<"DownloadPolicy">;
 export type FeedSpec = Model<"FeedSpec">;
 export type TrackingRules = Model<"TrackingRules">;
 export type CollectionCreate = Model<"CollectionCreate">;
+export type CollectionFavorite = Model<"CollectionFavorite">;
 export type SourceCleanupPreview = Model<"SourceCleanupPreview">;
 export type SourceCleanupRun = Model<"SourceCleanupRun">;
 export type CloudBoostMany = Model<"CloudBoostMany">;

@@ -231,13 +231,21 @@ export function HistoryList({ entries }: { entries?: CollectionDetail["history"]
 
 /** BD 片单页「记录」里的追更记录：并进来的追更片单当时的订阅、下载和入库记录，
  *  打开「记录」时才去读。要看它的逐集状态、追更规则，点开追更片单本身。 */
-export function TrackingRecord({ sibling }: { sibling: CollectionSibling }) {
+export function TrackingRecord({ sibling, favoriteOnly }: {
+  sibling: CollectionSibling;
+  favoriteOnly: boolean;
+}) {
   const { data } = useLoad<CollectionDetail>("/collections/" + sibling.id);
   return (
     <section className="panel" aria-label="追更记录">
       <div className="sectionline">
-        <h2>追更记录</h2>
-        <a className="textbtn" href={"#/collections/" + sibling.id + "?record=1"}>
+        <h2>
+          追更记录
+          {sibling.favorited_at && (
+            <span className="favorite-mark"><Icon name="bookmark" size={14} filled />已收藏</span>
+          )}
+        </h2>
+        <a className="textbtn" href={"#/collections/" + sibling.id + "?record=1" + (favoriteOnly ? "&favorite=1" : "")}>
           打开追更片单 →
         </a>
       </div>
