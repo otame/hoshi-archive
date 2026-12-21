@@ -80,6 +80,37 @@ async function ready(request: APIRequestContext, id: string) {
   return Boolean(order.readiness?.done);
 }
 
+test("自动清理中止后不再催着核对清单，有问题的下载仍会提示", async ({ page, request }) => {
+  const id = await orderWithDownload(request, movie, ["movie"], { strict_simplified: true }, "web");
+  const message = "自动清理已停止，已保留剩余源文件，请人工核对后点「清理源文件」";
+  let failing = false;
+  try {
+    await expect.poll(() => ready(request, id), { timeout: 30000 }).toBe(true);
+    await page.route("**/api/collections/" + id, async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      const [transfer] = body.report.transfers;
+      Object.assign(transfer, {
+        status: "blocked",
+        message: failing ? "请检查下载器中的任务状态" : message,
+      });
+      body.report.source_cleanup = { status: "protected", message, files: 0, bytes: 0 };
+      await route.fulfill({ response, json: body });
+    });
+    const prompt = page.getByText("下载任务需要核对文件清单或状态。");
+    await page.goto("/#/collections/" + id);
+    await expect(page.locator(".collection-notes")).toContainText("自动清理已停止");
+    await expect(page.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
+    await expect(prompt).toHaveCount(0);
+    failing = true;
+    await page.reload();
+    await expect(prompt).toBeVisible();
+  } finally {
+    await request.delete("/api/collections/" + id).catch(() => {});
+  }
+});
+
 test("片库里多选几张片单后一起清理源文件", async ({ page, request }) => {
   await libraryAsList(page);
   // 两部电影均自动入库，随后一起清理下载源。

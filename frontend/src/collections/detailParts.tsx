@@ -119,10 +119,12 @@ export function NextStep({
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
   );
   const ready = rows.filter((r) => r.status === "ready" && !r.published);
-  const packIssues = (c.report?.transfers || []).filter((t) =>
-    ["pack_review", "pack_incomplete", "conflict", "uncertain", "rejected", "blocked"].includes(
-      t.status,
-    ),
+  // 自动清理中止的下载也是 blocked，但成品已入库，页面上另有清理说明，不用在这里催着核对。
+  const packIssues = (c.report?.transfers || []).filter(
+    (t) =>
+      ["pack_review", "pack_incomplete", "conflict", "uncertain", "rejected", "blocked"].includes(
+        t.status,
+      ) && !(t.status === "blocked" && t.message === c.report?.source_cleanup?.message),
   );
   const collectionIssues = (c.report?.issues || []).filter((i) => !i.key);
   const name = (list: ReportRow[]) =>

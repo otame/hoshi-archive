@@ -7,7 +7,14 @@ from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 from ..transfers import cloud_jobs, controls, review, service
-from ..transfers.client import QBittorrent, actual_files, lookup, map_path, pure_path
+from ..transfers.client import (
+    QBittorrent,
+    actual_files,
+    awaiting_metadata,
+    lookup,
+    map_path,
+    pure_path,
+)
 from ..transfers.service import client_key, list_transfers
 from ..transfers.store import db as transfer_db
 from ..transfers.store import dumps, load
@@ -42,7 +49,7 @@ DISPOSABLE = frozenset(
     ".log .cue .md5 .sfv .sha1 .sha256 .crc .ffp .accurip .m3u .m3u8 .torrent".split()
 )
 DISPOSABLE_NAMES = frozenset({"thumbs.db", "desktop.ini", ".ds_store"})
-MANUAL_REVIEW = "清理凭据已失效，已保留剩余源文件，请人工核对"
+MANUAL_REVIEW = service.CLEANUP_STOPPED
 
 
 def archive_part(name):
@@ -388,7 +395,11 @@ def _check_scope(config, content, remote_hash, torrents):
         )
         if not other.is_absolute():
             _flag("无法确认另一下载任务的目录")
-        if other.is_relative_to(content) or content.is_relative_to(other):
+        # 保存目录通常就是共用的下载根目录。磁力还没有文件时，只看它会不会存进本任务的目录。
+        placeholder = awaiting_metadata(remote)
+        if other.is_relative_to(content) or (
+            not placeholder and content.is_relative_to(other)
+        ):
             _flag("另一下载任务也在使用此目录", "CLEANUP_OVERLAP")
         try:
             local = map_path(str(other), config)
@@ -396,7 +407,9 @@ def _check_scope(config, content, remote_hash, torrents):
             if exc.code != "PATH_UNMAPPED":
                 raise
         else:
-            if pack.is_relative_to(local) or local.is_relative_to(pack):
+            if local.is_relative_to(pack) or (
+                not placeholder and pack.is_relative_to(local)
+            ):
                 _flag("另一下载任务映射到相同目录", "CLEANUP_OVERLAP")
     return base, pack
 
@@ -900,6 +913,20 @@ def _start(library, cfg, tid, journal, version):
                 _flag("下载任务发生变化", "CLEANUP_PENDING")
 
 
+def stopped(folder):
+    """Downloads whose cleanup removed the qB task and was then stopped for a manual check."""
+    with database(folder) as db:
+        return {r[0] for r in db.execute(
+            """SELECT s.id FROM requests s JOIN requests j ON j.id=s.id AND j.collection='source-cleanup'
+               WHERE s.collection='source-schedule' AND s.state='manual'"""
+        )}
+
+
+def stopped_journal(folder, tid):
+    """The journal of a stopped cleanup, for the user to finish it."""
+    return _stored(folder, "source-cleanup", tid) if tid in stopped(folder) else None
+
+
 def protect_remaining(library, tid):
     """Keep the journal and the files. Persist the stop before unlocking user controls."""
     # The command lock excludes another retirement. A ready download can still
@@ -1041,7 +1068,9 @@ def restore_report(folder, cid, report):
 
     fonts = set()
     for transfer in report["transfers"]:
-        if transfer["status"] not in {"retired", "retiring"}:
+        if transfer["status"] not in {"retired", "retiring"} and not (
+            transfer["status"] == "blocked" and transfer.get("message") == MANUAL_REVIEW
+        ):
             continue
         _, proof = _receipt(folder, cid, "source-proof:" + transfer["id"])
         if not proof:

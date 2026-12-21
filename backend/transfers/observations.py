@@ -149,6 +149,13 @@ def sync(worker):
             errors[tid] = "INVALID_RESPONSE"
     if errors:
         worker.record_error("INVALID_RESPONSE")
+    # 星轨清理时自己移除的任务不是丢失的下载，不能引导用户重新提交。
+    lost = {tid for tid, (status, *_) in results.items() if status == "uncertain"}
+    if lost:
+        from ..media.retirement import stopped
+
+        for tid in lost & stopped(worker.root):
+            results[tid] = "blocked", service.CLEANUP_STOPPED, None
     retained = {r["collection"] for r in worker.library.store.all("SELECT collection FROM retained_downloads")}
     # 一次提交后才通知核对，慢任务不能延迟同批其他任务的进度。
     with db(worker.root, "live") as conn:
