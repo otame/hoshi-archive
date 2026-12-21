@@ -321,23 +321,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/collections/{cid}/favorite": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Set Favorite */
-        put: operations["set_favorite_api_collections__cid__favorite_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/collections/{cid}/films": {
         parameters: {
             query?: never;
@@ -809,6 +792,23 @@ export interface paths {
         /** Detail */
         get: operations["detail_api_discovery__subject_id__get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/{subject_id}/favorite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Favorite */
+        put: operations["set_favorite_api_discovery__subject_id__favorite_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2117,8 +2117,6 @@ export interface components {
             download_progress: components["schemas"]["DownloadProgress"];
             /** Failure */
             failure?: string | null;
-            /** Favorited At */
-            favorited_at?: string | null;
             /**
              * History
              * @description 最近 50 条片单记录，新的在前
@@ -2179,25 +2177,6 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * CollectionFavorite
-         * @description 设置片单的本地收藏状态。
-         */
-        CollectionFavorite: {
-            /** Favorite */
-            favorite: boolean;
-        } & {
-            [key: string]: unknown;
-        };
-        /** CollectionFavoriteState */
-        CollectionFavoriteState: {
-            /** Favorited At */
-            favorited_at: string | null;
-            /** Id */
-            id: string;
-        } & {
-            [key: string]: unknown;
-        };
         /** CollectionList */
         CollectionList: {
             /** Items */
@@ -2254,8 +2233,6 @@ export interface components {
              * @description 收几集
              */
             episodes: number;
-            /** Favorited At */
-            favorited_at?: string | null;
             /**
              * First Episode
              * @description 只收一季时，这一季里最早的一集
@@ -2335,8 +2312,6 @@ export interface components {
             download_progress: components["schemas"]["DownloadProgress"];
             /** Failure */
             failure?: string | null;
-            /** Favorited At */
-            favorited_at?: string | null;
             /** Id */
             id: string;
             /**
@@ -4394,6 +4369,25 @@ export interface components {
              */
             url: string;
         };
+        /**
+         * SubjectFavorite
+         * @description 设置海报墙条目的本地收藏状态。
+         */
+        SubjectFavorite: {
+            /** Favorite */
+            favorite: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubjectFavoriteState */
+        SubjectFavoriteState: {
+            /** Favorited At */
+            favorited_at: string | null;
+            /** Subject Id */
+            subject_id: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** Subscription */
         Subscription: {
             /** Air Weekday */
@@ -5262,6 +5256,11 @@ export interface components {
             bangumi?: ("wish" | "done" | "watching" | "on_hold" | "dropped") | null;
             /** Date */
             date?: string | null;
+            /**
+             * Favorited At
+             * @description 本地收藏时间，独立于 Bangumi 收藏
+             */
+            favorited_at?: string | null;
             /** In Library */
             in_library?: boolean | null;
             /** Library Source */
@@ -6407,41 +6406,6 @@ export interface operations {
             };
         };
     };
-    set_favorite_api_collections__cid__favorite_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                cid: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CollectionFavorite"];
-            };
-        };
-        responses: {
-            /** @description 成功 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CollectionFavoriteState"];
-                };
-            };
-            /** @description 参数或请求体有误，detail 是中文说明 */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
     other_films_api_collections__cid__films_get: {
         parameters: {
             query?: never;
@@ -7485,6 +7449,7 @@ export interface operations {
                 downloaded?: string;
                 source_tier?: string;
                 bangumi?: string;
+                favorite?: "all" | "yes" | "no";
             };
             header?: never;
             path?: never;
@@ -7528,6 +7493,7 @@ export interface operations {
                 downloaded?: string;
                 source_tier?: string;
                 bangumi?: string;
+                favorite?: "all" | "yes" | "no";
             };
             header?: never;
             path?: never;
@@ -7573,6 +7539,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    set_favorite_api_discovery__subject_id__favorite_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subject_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubjectFavorite"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubjectFavoriteState"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

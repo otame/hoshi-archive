@@ -13,6 +13,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from ..clock import local_today
+from ..db import readonly_library
 from ..orders import aired_keys
 from ..settings import known_media_roots
 from ..storage import json_dict
@@ -1153,6 +1154,7 @@ _CARD_FIELDS = (
     "archive_badge",
     "weekday",
     "bangumi",
+    "favorited_at",
 )
 
 
@@ -1197,6 +1199,7 @@ class _WallQuery(NamedTuple):
     downloaded: str
     source_tier: str
     bangumi: str  # Bangumi 收藏筛选，由 bangumi.mark_cards 校验
+    favorite: str
 
 
 class _WallSnapshot(NamedTuple):
@@ -1227,6 +1230,7 @@ def _parse_wall_query(
     downloaded,
     source_tier,
     bangumi,
+    favorite,
 ) -> _WallQuery:
     """Validate and normalise wall filters, reporting the first invalid one in a fixed order."""
     if downloaded not in ("all", "yes", "no"):
@@ -1263,6 +1267,7 @@ def _parse_wall_query(
         downloaded,
         source_tier,
         bangumi,
+        favorite,
     )
 
 
@@ -1343,10 +1348,53 @@ def _wall_row_matches(card, query: _WallQuery) -> bool:
     return True
 
 
+def set_favorite(root, config, subject_id, favorite, library):
+    """只认本地目录、同步预览或放送日历中已知的条目，收藏无需访问 Bangumi。"""
+    if favorite:
+        with _airing_lock:
+            cached = _airing_cache.get((str(root), namespace(config)))
+        if not cached or not any(c["subject_id"] == subject_id for c in cached[1]):
+            subject(root, config, subject_id, offline=True)
+    with library.store.tx() as run:
+        if favorite:
+            run(
+                "INSERT OR IGNORE INTO subject_favorites(subject_id, favorited_at) VALUES (?, ?)",
+                (subject_id, library.utcnow()),
+            )
+            stamp = run(
+                "SELECT favorited_at FROM subject_favorites WHERE subject_id=?", (subject_id,)
+            ).scalar_one()
+        else:
+            run("DELETE FROM subject_favorites WHERE subject_id=?", (subject_id,))
+            stamp = None
+    return {"subject_id": subject_id, "favorited_at": stamp}
+
+
+def _mark_favorites(root, library, cards, favorite):
+    """分页前批量读取本地收藏，不修改年度快照和放送日历的共享卡片。"""
+    if not cards:
+        return []
+    sql = """SELECT subject_id, favorited_at FROM subject_favorites
+             WHERE subject_id IN (SELECT value FROM json_each(?))"""
+    args = (compact([card["subject_id"] for card in cards]),)
+    if library is not None:
+        rows = library.store.all(sql, args)
+    else:
+        with readonly_library(root) as conn:
+            rows = conn.execute(sql, args).fetchall() if conn else []
+    stamps = {row["subject_id"]: row["favorited_at"] for row in rows}
+    return [
+        {**card, "favorited_at": stamps.get(card["subject_id"])}
+        for card in cards
+        if favorite == "all" or (card["subject_id"] in stamps) == (favorite == "yes")
+    ]
+
+
 def _annotate_wall_cards(root, config, cards, query: _WallQuery, activity, library):
     """Mark Plex, library and Bangumi collection state, applying each one's filter after it."""
     from .plex_matches import annotate
 
+    cards = _mark_favorites(root, library, cards, query.favorite)
     plex_status, cards = annotate(root, config, cards, activity)
     if query.downloaded != "all":
         cards = [
@@ -1365,11 +1413,11 @@ def _annotate_wall_cards(root, config, cards, query: _WallQuery, activity, libra
 
 def _wall_signature(query: _WallQuery, version, plex_status, config, cards) -> str:
     """Fingerprint of everything that shapes the sorted result; cursors expire when it changes."""
-    local_tier_digest = (
+    membership_digest = (
         hashlib.sha256(
             compact([c["subject_id"] for c in cards]).encode()
         ).hexdigest()[:16]
-        if query.source_tier != "all"
+        if query.source_tier != "all" or query.favorite != "all" or query.bangumi != "all"
         else None
     )
     return hashlib.sha256(
@@ -1387,18 +1435,14 @@ def _wall_signature(query: _WallQuery, version, plex_status, config, cards) -> s
                 query.downloaded,
                 query.source_tier,
                 query.bangumi,
+                query.favorite,
                 plex_status.get("updated")
                 if (query.downloaded != "all" or query.source_tier != "all")
                 else None,
                 sorted((config.get("plex_section_tiers") or {}).items())
                 if (query.source_tier != "all" and isinstance(config, dict))
                 else None,
-                local_tier_digest,
-                hashlib.sha256(
-                    compact(sorted(c["subject_id"] for c in cards)).encode()
-                ).hexdigest()[:16]
-                if query.bangumi != "all"
-                else None,
+                membership_digest,
             ]
         ).encode()
     ).hexdigest()
@@ -1453,6 +1497,7 @@ def listed(
     downloaded="all",
     source_tier="all",
     bangumi="all",
+    favorite="all",
     activity=None,
     library=None,
 ):
@@ -1471,6 +1516,7 @@ def listed(
         downloaded=downloaded,
         source_tier=source_tier,
         bangumi=bangumi,
+        favorite=favorite,
     )
     ns = namespace(config)
     today = _today(library)
@@ -1705,6 +1751,7 @@ def airing(
     downloaded="all",
     source_tier="all",
     bangumi="all",
+    favorite="all",
     force=False,
     activity=None,
     library=None,
@@ -1756,6 +1803,7 @@ def airing(
 
     from .plex_matches import annotate
 
+    filtered = _mark_favorites(root, library, filtered, favorite)
     plex_status, filtered = annotate(root, config, filtered, activity)
     if downloaded != "all":
         filtered = [

@@ -45,6 +45,7 @@ export function wallPaths({
         sort: filters.sort,
         downloaded: filters.downloaded,
         source_tier: filters.source_tier,
+        favorite: filters.favorite,
         bangumi: filters.bangumi,
         weekday: weekday || "",
         limit: pageSize,

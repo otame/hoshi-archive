@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api } from "../api/client";
 import { pollTimeout } from "../lib/polling";
-import type { WallPage } from "../api/types";
+import type { SubjectFavorite, SubjectFavoriteState, WallPage } from "../api/types";
 
 // 当季在播（AiringPage）比年度海报墙多几个字段，这里只读两者共有的部分。
 type Load = { path: string; data?: WallPage; error?: string };
@@ -56,9 +56,22 @@ export async function prefetchPage(path: string) {
   }
 }
 
-function clearWallCache(broadcast = false) {
+function clearWallCache(broadcast = false, saved?: SubjectFavoriteState) {
   cacheGen += 1;
-  pages.clear();
+  // 收藏不会改变未按收藏筛选的页码和排序，直接更新书签即可。筛选页需重读总数并补齐空位。
+  if (saved) {
+    for (const [path, page] of pages) {
+      if (new URLSearchParams(path.split("?")[1]).get("favorite") !== "all") {
+        pages.delete(path);
+        continue;
+      }
+      const index = page.data.items.findIndex((card) => card.subject_id === saved.subject_id);
+      if (index < 0) continue;
+      const items = [...page.data.items];
+      items[index] = { ...items[index], favorited_at: saved.favorited_at };
+      page.data = { ...page.data, items };
+    }
+  } else pages.clear();
   requests.clear();
   if (broadcast) {
     try {
@@ -81,6 +94,12 @@ window.addEventListener("storage", (event) => {
 
 export function invalidateWallPages() {
   clearWallCache(true);
+}
+
+export async function setWallFavorite(id: number, favorite: boolean) {
+  const body: SubjectFavorite = { favorite };
+  const saved = await api<SubjectFavoriteState>(`/discovery/${id}/favorite`, "PUT", body);
+  clearWallCache(true, saved);
 }
 
 function fetchPage(path: string, gen: number) {

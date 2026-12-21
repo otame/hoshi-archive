@@ -145,8 +145,14 @@
   opacity: 0.65;
   transition-delay: 120ms;
 }
+.wall-card {
+  position: relative;
+  min-width: 0;
+  container-type: inline-size;
+}
 .wall-posters button.poster {
   display: flex;
+  width: 100%;
   flex-flow: column nowrap;
   align-items: stretch;
   justify-content: flex-start;
@@ -752,11 +758,71 @@
   max-width: calc(100% - 16px);
 }
 
-/* Bangumi 收藏：海报左上角，和右上角的片单状态同一套样式；在看用 Bangumi 的粉色。 */
-.wall-posters .bgm-mark {
+/* 书签是独立按钮，点按不会打开条目。窄卡只保留图标，给右侧片源留出空间。 */
+.wall-favorite {
   position: absolute;
   z-index: 3;
   top: 8px;
+  left: 8px;
+  min-width: 28px;
+  min-height: 26px;
+  padding: 0 5px;
+  gap: 2px;
+  color: #fff;
+  background: rgba(18, 28, 48, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(10px) saturate(1.6);
+  font: 600 11px/1.5 var(--font);
+  transition: opacity 0.15s, background-color 0.2s, color 0.2s, transform 0.25s var(--spring);
+}
+/* 触屏上保留入口。鼠标移开后，即使刚点过取消收藏也要收起书签。 */
+@media (hover: hover) {
+  .wall-card:not(:hover, :has(:focus-visible)) .wall-favorite[aria-pressed="false"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.wall-favorite::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.wall-favorite:where(:hover:not(:disabled), :focus-visible) {
+  background: rgba(18, 28, 48, 0.92);
+  color: #ffcae7;
+}
+.wall-favorite[aria-pressed="true"] {
+  color: var(--favorite-on-sel);
+  background: var(--favorite);
+  padding-right: 8px;
+}
+@container (max-width: 155px) {
+  .wall-favorite[aria-pressed="true"] {
+    padding-right: 5px;
+  }
+  .wall-favorite span {
+    display: none;
+  }
+}
+.wall-favorite-error {
+  position: absolute;
+  z-index: 3;
+  inset: auto 8px 64px;
+  padding: 6px 8px;
+  color: #fff;
+  background: rgba(118, 30, 52, 0.94);
+  border-radius: 7px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+/* Bangumi 状态放在本地书签下方。 */
+.wall-posters .bgm-mark {
+  position: absolute;
+  z-index: 3;
+  top: 48px;
   left: 8px;
   padding: 2px 8px;
   font: 600 11px/1.5 var(--font);

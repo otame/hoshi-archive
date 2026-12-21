@@ -1,4 +1,6 @@
 import { memo } from "react";
+import { useAction } from "../api/load";
+import { Icon } from "../components/icons";
 import { Cover } from "../components/ui";
 import { BANGUMI_LABELS } from "../lib/bangumi";
 import { yearNow } from "../lib/calendar";
@@ -6,6 +8,7 @@ import { go } from "../lib/navigation";
 import { safeSessionSet } from "../lib/session";
 import { sourceRibbon, type SourceTier } from "../lib/source";
 import type { WallCard } from "../api/types";
+import { setWallFavorite } from "./useWallPage";
 import { weekdays, type Filters } from "./wallOptions";
 
 const monthOf = (date: string) => date.slice(5);
@@ -47,26 +50,48 @@ function archiveCornerBadge(subject: WallCard): { text: string; tone: string } |
   }
 }
 
-export const WallPoster = memo(function WallPoster({
-  subject,
-  airing,
-  filters,
-  eager,
-  showAmbient,
-}: {
+type Props = {
   subject: WallCard;
   airing: boolean;
   filters: Filters;
   eager: boolean;
   showAmbient: (src?: string | null) => void;
-}) {
+};
+
+export const WallPoster = memo(function WallPoster({ showAmbient, ...props }: Props) {
+  const { subject } = props;
+  const marked = !!subject.favorited_at;
+  const action = useAction();
+  return (
+    <div
+      className="wall-card"
+      onMouseEnter={() => showAmbient(subject.poster)}
+      onFocus={() => showAmbient(subject.poster)}
+    >
+      <PosterButton {...props} />
+      <button
+        className="wall-favorite"
+        type="button"
+        aria-label={`${marked ? "取消收藏" : "收藏"}《${subject.title}》`}
+        aria-pressed={marked}
+        title={marked ? "取消收藏" : "加入本地收藏"}
+        disabled={action.busy}
+        onClick={() => action.run(() => setWallFavorite(subject.subject_id, !marked))}
+      >
+        <Icon name="bookmark" size={16} filled={marked} />
+        {marked && <span>已收藏</span>}
+      </button>
+      {action.message && <span className="wall-favorite-error" role="alert">{action.message}</span>}
+    </div>
+  );
+});
+
+function PosterButton({ subject, airing, filters, eager }: Omit<Props, "showAmbient">) {
   const date: string = subject.date || "";
   return (
     <button
       className="poster"
       title={subject.title}
-      onMouseEnter={() => showAmbient(subject.poster)}
-      onFocus={() => showAmbient(subject.poster)}
       onClick={() => {
         safeSessionSet("wall-scroll", String(scrollY));
         go("/subjects/" + subject.subject_id);
@@ -187,4 +212,4 @@ export const WallPoster = memo(function WallPoster({
       </div>
     </button>
   );
-});
+}

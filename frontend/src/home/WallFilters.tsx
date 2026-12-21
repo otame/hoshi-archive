@@ -208,6 +208,18 @@ export function WallFilters({
           <option value="no" disabled={activeData?.plex?.state !== "ready"}>未下载</option>
         </select>
       </label>
+      <label className="wall-field">
+        本地收藏
+        <select
+          aria-label="本地收藏"
+          value={filters.favorite}
+          onChange={(e) => update({ favorite: e.target.value })}
+        >
+          <option value="all">全部</option>
+          <option value="yes">已收藏</option>
+          <option value="no">未收藏</option>
+        </select>
+      </label>
       {(activeData?.bangumi_linked || filters.bangumi !== "all") && (
         <label className="wall-field">
           Bangumi 收藏

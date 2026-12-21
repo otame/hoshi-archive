@@ -144,10 +144,9 @@ class Controls:
                 """UPDATE collections SET state=?,control_note=?,updated=?,next_run=0,lease=NULL,lease_until=0,
                    failure=NULL,control_due=0,
                    identity=CASE WHEN ?='deleted' THEN 'deleted:'||id ELSE identity END,
-                   owner_key=CASE WHEN ?='deleted' THEN NULL ELSE owner_key END,
-                   favorited_at=CASE WHEN ?='deleted' THEN NULL ELSE favorited_at END
+                   owner_key=CASE WHEN ?='deleted' THEN NULL ELSE owner_key END
                    WHERE id=? AND state=? AND control_version=?""",
-                (state, note, stamp, state, state, state, cid, pending, version),
+                (state, note, stamp, state, state, cid, pending, version),
             )
             if not updated.rowcount:
                 raise HTTPException(409, "片单已有新的控制操作")

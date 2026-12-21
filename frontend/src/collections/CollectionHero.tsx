@@ -1,9 +1,7 @@
 import { Cover } from "../components/ui";
 import { go } from "../lib/navigation";
 import { ReadyBadge, ReadyMeter } from "../components/readiness";
-import type { CollectionDetail, CollectionSibling } from "../api/types";
-import { FavoriteButton } from "./FavoriteButton";
-import type { FavoriteControls } from "./useCollectionFavorite";
+import type { CollectionDetail } from "../api/types";
 import { orderName } from "./OrderDiff";
 import { LifecycleBar } from "./detailParts";
 import { DownloadActions, DownloadProgress, useBoostAvailability } from "./downloads";
@@ -20,9 +18,6 @@ import {
 // 片单页横幅下面的那一块：海报、状态行和片单的操作，旁边是就绪情况和下载、字幕、入库的进度。
 export function CollectionHero({
   collection: c,
-  favorites,
-  favoriteOnly,
-  absorbed,
   poster,
   posterFallback,
   later,
@@ -30,9 +25,6 @@ export function CollectionHero({
   changed: change,
 }: {
   collection: CollectionDetail;
-  favorites: FavoriteControls;
-  favoriteOnly: boolean;
-  absorbed: CollectionSibling[];
   poster?: string | null;
   posterFallback?: string | null;
   /** 这一季后面单独播出、还没开始收的那几集。 */
@@ -41,7 +33,6 @@ export function CollectionHero({
   changed: () => void;
 }) {
   const { boostable } = useBoostAvailability([c]);
-  const member = { ...c, absorbed };
   return (
     <section className="hero collection-hero">
       <div className="cover">
@@ -60,7 +51,6 @@ export function CollectionHero({
               )}
               <StatusPill collection={c} />
               <SourceTierBadge collection={c} />
-              <FavoriteButton members={[member]} controls={favorites} />
               {/* 集数和集序是一组：放不下时整组换行，不会在行尾或行首挂一个分隔点 */}
               <span className="hero-facts">
                 {/* 收的是哪一季写在集数前面：没有别的季可切换时，这里是唯一说明。 */}
@@ -81,8 +71,7 @@ export function CollectionHero({
             collection={c}
             boostable={boostable(c)}
             changed={change}
-            removed={(message) => go("/collections?" + (favoriteOnly ? "favorite=1&" : "") +
-              "notice=" + encodeURIComponent(message))}
+            removed={(message) => go("/collections?notice=" + encodeURIComponent(message))}
           />
         </div>
       </div>

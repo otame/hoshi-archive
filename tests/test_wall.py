@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from backend.catalog import discovery
 from backend.catalog.common import CatalogError, db_at
+from backend.clock import ManualClock
 from backend.settings import defaults
 from scripts.build_bangumi_index import build
 
@@ -216,6 +217,54 @@ def test_bundled_archive_filters_and_pages_on_first_request_without_network(
 
 
 @pytest.mark.integration
+def test_wall_favorite_is_idempotent_without_a_collection(tmp_path):
+    clock = ManualClock()
+    with TestClient(create_app(tmp_path, "demo", start_worker=False, clock=clock)) as client:
+        endpoint = "/api/discovery/3303/favorite"
+        library = client.app.state.library
+        audit = library.store.all("SELECT * FROM audit")
+        first = client.put(endpoint, json={"favorite": True}).json()
+        assert first == {"subject_id": 3303, "favorited_at": clock.utcnow()}
+        clock.advance(60)
+        assert client.put(endpoint, json={"favorite": True}).json() == first
+        assert client.put(endpoint, json={"favorite": False}).json() == {"subject_id": 3303, "favorited_at": None}
+        assert client.get("/api/discovery?year=2023&favorite=yes").json()["total"] == 0
+        assert client.put(endpoint, json={"favorite": True}).json()["favorited_at"] == clock.utcnow()
+        assert library.listed() == []
+        assert library.store.all("SELECT * FROM audit") == audit
+
+
+@pytest.mark.integration
+def test_favorite_rejects_unknown_subject_without_contacting_bangumi(tmp_path, monkeypatch):
+    monkeypatch.setattr(discovery, "http_json", lambda *a, **kw: pytest.fail("unexpected network request"))
+    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
+        response = client.put("/api/discovery/999999999/favorite", json={"favorite": True})
+        assert response.status_code == 404
+        assert not client.app.state.library.store.all("SELECT * FROM subject_favorites")
+
+
+@pytest.mark.integration
+def test_favorite_filters_before_paging_and_expires_cursors_on_membership_change(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        def wall(**params):
+            return client.get("/api/discovery", params={"year": 2023, "sort": "date_asc", "limit": 1, **params})
+
+        client.put("/api/discovery/3303/favorite", json={"favorite": True})
+        stamp = client.put("/api/discovery/3304/favorite", json={"favorite": True}).json()["favorited_at"]
+        first = wall(favorite="yes").json()
+        assert (first["total"], first["total_pages"], first["items"][0]["subject_id"]) == (2, 2, 3303)
+        cursor = first["next_cursor"]
+        second = wall(favorite="yes", cursor=cursor).json()["items"][0]
+        assert (second["subject_id"], second["favorited_at"]) == (3304, stamp)
+        remaining = wall(favorite="no").json()
+        assert remaining["total"] == 1 and remaining["items"][0]["subject_id"] == 3301
+        assert wall(favorite="yes", months="5").json()["total"] == 1
+        assert wall(cursor=cursor).status_code == 409
+        client.put("/api/discovery/3304/favorite", json={"favorite": False})
+        assert wall(favorite="yes", cursor=cursor).status_code == 409
+
+
+@pytest.mark.integration
 def test_airing_wall_lists_recent_calendar_shows_and_filters_by_weekday(tmp_path):
     discovery._airing_cache.clear()
     app = create_app(data_dir=tmp_path / "state", mode="demo", start_worker=False)
@@ -241,6 +290,17 @@ def test_airing_wall_lists_recent_calendar_shows_and_filters_by_weekday(tmp_path
 
     assert client.get("/api/discovery/airing?weekday=8").status_code == 422
     assert client.get("/api/discovery/airing?region=XX").status_code == 422
+
+
+@pytest.mark.integration
+def test_airing_and_season_share_favorites(tmp_path):
+    clock = ManualClock(datetime(2026, 10, 20, tzinfo=UTC).timestamp())
+    with TestClient(create_app(tmp_path, "demo", start_worker=False, clock=clock)) as client:
+        client.put("/api/discovery/3101/favorite", json={"favorite": True})
+        airing = client.get("/api/discovery/airing?favorite=yes").json()
+        assert [(c["subject_id"], c["favorited_at"]) for c in airing["items"]] == [(3101, clock.utcnow())]
+        season = client.get("/api/discovery?year=2026&favorite=yes").json()
+        assert [c["subject_id"] for c in season["items"]] == [3101]
 
 
 @pytest.mark.integration

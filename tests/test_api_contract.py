@@ -172,6 +172,8 @@ def test_collection_responses(seeded, kind):
     cid = getattr(seeded, kind)
     detail = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=cid)
     assert detail["history"]
+    assert "favorited_at" not in detail
+    assert "/api/collections/{cid}/favorite" not in seeded.app.openapi()["paths"]
     if kind == "archive":
         # responses= 只写文档，不应过滤整理报告的字段。
         row = detail["report"]["rows"][0]
@@ -189,19 +191,19 @@ def test_settings_contract(seeded):
 def test_documented_write_responses_match_real_ones(seeded):
     client = seeded.client
     check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
-    route = "/api/collections/{cid}/favorite"
-    endpoint = route.format(cid=seeded.archive)
+    route = "/api/discovery/{subject_id}/favorite"
+    endpoint = route.format(subject_id=3303)
     response = seeded.app.openapi()["paths"][route]["put"]["responses"]["200"]
     assert response["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/CollectionFavoriteState"
+        "$ref": "#/components/schemas/SubjectFavoriteState"
     }
     marked = client.put(endpoint, json={"favorite": True})
     assert marked.status_code == 200, marked.text
-    check_shape(rs.CollectionFavoriteState, marked.json())
-    assert marked.json()["id"] == seeded.archive and marked.json()["favorited_at"]
+    check_shape(rs.SubjectFavoriteState, marked.json())
+    assert marked.json()["subject_id"] == 3303 and marked.json()["favorited_at"]
     cleared = client.put(endpoint, json={"favorite": False})
     assert cleared.status_code == 200, cleared.text
-    assert cleared.json() == {"id": seeded.archive, "favorited_at": None}
+    assert cleared.json() == {"subject_id": 3303, "favorited_at": None}
     upgrade = f"/api/collections/{seeded.archive}/upgrade"
     check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": True}).json())
     check_shape(rs.UpgradeWatch, client.put(upgrade, json={"disabled": False}).json())
@@ -217,7 +219,7 @@ MODELLED = [
     ("post", "/api/source-cleanup/preview", rq.SourceCleanupPreview),
     ("post", "/api/source-cleanup", rq.SourceCleanupRun),
     ("post", "/api/collections", rq.CollectionCreate),
-    ("put", "/api/collections/{cid}/favorite", rq.CollectionFavorite),
+    ("put", "/api/discovery/{subject_id}/favorite", rq.SubjectFavorite),
     ("post", "/api/work-transfers", rq.WorkImport),
     ("post", "/api/collections/{cid}/archive-scope", rq.ArchiveExpansion),
     ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
@@ -328,9 +330,16 @@ def test_handlers_keep_their_own_messages(seeded):
 
 @pytest.mark.parametrize("body", [{"favorite": "true"}, {"favorite": 1}, {"favorite": None}, {}])
 def test_favorite_requires_a_json_boolean(seeded, body):
-    response = seeded.client.put(f"/api/collections/{seeded.archive}/favorite", json=body)
+    response = seeded.client.put("/api/discovery/3303/favorite", json=body)
     assert response.status_code == 422
     assert response.json() == {"detail": "字段 favorite 需要是 true 或 false" if body else "缺少字段 favorite"}
+
+
+@pytest.mark.parametrize("route", ["/api/discovery", "/api/discovery/airing"])
+def test_wall_rejects_invalid_favorite_filter(seeded, route):
+    response = seeded.client.get(route, params={"favorite": "invalid"})
+    assert response.status_code == 422
+    assert response.json() == {"detail": "查询参数 favorite 只能是 'all'、'yes'、'no'"}
 
 
 def test_validation_errors_name_the_field_in_chinese(seeded):
@@ -396,17 +405,15 @@ def test_upload_reads_at_most_one_byte_past_the_limit():
 def test_favorite_requires_login_when_password_is_set(tmp_path, monkeypatch):
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "test-owner-password")
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
-        created = client.post(
-            "/api/collections", auth=("admin", "test-owner-password"), json={"work_ref": WORK, "keys": KEYS}
-        ).json()
-        response = client.put(f"/api/collections/{created['id']}/favorite", json={"favorite": True})
+        response = client.put("/api/discovery/3303/favorite", json={"favorite": True})
         assert response.status_code == 401
-        assert client.app.state.library.collection(created["id"])["favorited_at"] is None
+        wall = client.get("/api/discovery?year=2023&favorite=yes", auth=("admin", "test-owner-password"))
+        assert wall.json()["items"] == []
 
 
 def test_json_writes_and_multipart_uploads_need_a_same_origin_page(seeded):
     favorite = seeded.client.put(
-        f"/api/collections/{seeded.archive}/favorite",
+        "/api/discovery/3303/favorite",
         json={"favorite": True},
         headers={"Origin": "https://evil.example"},
     )

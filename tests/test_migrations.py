@@ -363,7 +363,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0012"
+        assert ver == "0013"
     engine2.dispose()
 
 
@@ -426,6 +426,56 @@ def test_favorite_upgrade_resumes_after_column_added(library_0011):
     conn.exec_driver_sql("UPDATE collections SET favorited_at=?", (stamp,))
     command.upgrade(cfg, "0012")
     assert conn.exec_driver_sql("SELECT favorited_at FROM collections").scalar_one() == stamp
+
+
+def test_wall_favorites_migrate_explicit_links_and_preserve_legacy_marks(library_0011):
+    cfg, conn = library_0011
+    command.upgrade(cfg, "0012")
+    first = "2026-01-01T00:00:00+00:00"
+    last = "2026-01-02T00:00:00+00:00"
+    conn.exec_driver_sql("UPDATE collections SET favorited_at=?", (first,))
+    conn.exec_driver_sql(
+        """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                   created,updated,state,link_source,favorited_at)
+           VALUES(?,?,'{}','aired','[]','{}','/tv','2026','2026',?,?,?)""",
+        [
+            ("b", "2", "active", "3101", last),
+            ("c", "3", "paused", '"3101"', first),
+            ("d", "4", "active", '"3102"', first),
+            ("e", "5", "active", "3103bad", last),
+            ("f", "6", "deleted", "3104", last),
+            ("g", "7", "active", "3105", None),
+            ("h", "8", "active", "1000000000000", last),
+        ],
+    )
+    command.upgrade(cfg, "head")
+    assert conn.exec_driver_sql(
+        "SELECT subject_id, favorited_at FROM subject_favorites ORDER BY subject_id"
+    ).all() == [(3101, last), (3102, first)]
+    assert "favorited_at" not in conn.exec_driver_sql("SELECT * FROM collections").keys()
+    assert conn.exec_driver_sql(
+        "SELECT media_revision,updated,next_run FROM collections WHERE id='a'"
+    ).one() == (0, "2026", 15)
+    conn.exec_driver_sql("UPDATE collections SET state='paused' WHERE id='a'")
+    assert conn.exec_driver_sql("SELECT media_revision FROM collections WHERE id='a'").scalar_one() == 1
+
+    command.downgrade(cfg, "0012")
+    assert dict(conn.exec_driver_sql("SELECT id, favorited_at FROM collections").all()) == {
+        "a": first, "b": last, "c": first, "d": first, "e": last, "f": None, "g": None, "h": last,
+    }
+
+
+def test_wall_favorites_upgrade_resumes_after_column_removed(library_0011):
+    cfg, conn = library_0011
+    command.upgrade(cfg, "0012")
+    conn.exec_driver_sql("UPDATE collections SET link_source='3101', favorited_at='2026-01-01'")
+    command.upgrade(cfg, "head")
+    # 模拟 SQLite 已完成结构和数据迁移，但版本号还没写回。
+    conn.exec_driver_sql("UPDATE alembic_version SET version_num='0012'")
+    command.upgrade(cfg, "head")
+    assert conn.exec_driver_sql("SELECT subject_id, favorited_at FROM subject_favorites").all() == [
+        (3101, "2026-01-01"),
+    ]
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):

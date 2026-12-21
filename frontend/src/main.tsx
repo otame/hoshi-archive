@@ -256,13 +256,6 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
     parts = path.split("/"),
     tab = parts[1],
     id = parts[2];
-  // replaceState 不触发 hashchange。同步路由参数，保留当前页、滚动位置和其他筛选。
-  function replaceSearch(query: string) {
-    const next = query ? path + "?" + query : path;
-    history.replaceState(history.state, "", "#" + next);
-    shown.current = next;
-    setRoute(next);
-  }
   const [settingsTick, setSettingsTick] = useState(0);
   const {
     data: settings,
@@ -430,10 +423,9 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
                   id={id}
                   opening={new URLSearchParams(search).get("tab")}
                   record={new URLSearchParams(search).has("record")}
-                  favoriteOnly={new URLSearchParams(search).get("favorite") === "1"}
                 />
               ) : (
-                <Collections search={search} replaceSearch={replaceSearch} />
+                <Collections search={search} />
               )
             ) : tab === "activity" ? (
               <Activity />

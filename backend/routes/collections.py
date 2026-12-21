@@ -46,11 +46,6 @@ def collections(request: Request):
     return JSONResponse({"items": items})
 
 
-@router.put("/collections/{cid}/favorite", responses=returns(rs.CollectionFavoriteState))
-def set_favorite(request: Request, cid: str, payload: rq.CollectionFavorite):
-    return request.app.state.library.set_favorite(cid, payload.favorite)
-
-
 @router.post("/collections/{cid}/pause")
 def pause_download(request: Request, cid: str):
     library = request.app.state.library
