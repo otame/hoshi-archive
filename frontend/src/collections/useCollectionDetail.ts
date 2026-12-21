@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { useLoad } from "../api/load";
 import { pollTimeout, usePollTick } from "../lib/polling";
 import type { CollectionDetail, IssueDecision } from "../api/types";
+import { useCollectionFavorite } from "./useCollectionFavorite";
 
 export type MappingUpdate = {
   payload: IssueDecision;
@@ -43,11 +44,14 @@ export function useCollectionDetail(
   id: string,
   opening: string | null | undefined,
   record: boolean,
+  favoriteOnly: boolean,
 ) {
   const [tick, T] = useState(0);
   const poll = usePollTick(2500, { restartOn: id });
   // keep：在片库或首页片架的卡片上悬停时已经预取过（prefetchCollection），点进来直接用。
-  const { data, error } = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
+  const load = useLoad<CollectionDetail>("/collections/" + id, tick + poll, true);
+  const { data, error } = load;
+  const favorites = useCollectionFavorite(load);
   const [mapping, setMapping] = useState<MappingUpdate | null>(null);
   const change = () => T((v) => v + 1);
   const issueAction = async (payload: IssueDecision) => {
@@ -99,10 +103,11 @@ export function useCollectionDetail(
   // replace：按后退回到原来的页面，不会又被带回这里。地址里带的标签页照旧带过去。
   const host = record ? null : c?.siblings?.find((s) => s.id === id)?.merged_into;
   useEffect(() => {
-    if (host)
-      location.replace(
-        "#/collections/" + host + (opening ? "?tab=" + encodeURIComponent(opening) : ""),
-      );
-  }, [host, opening]);
-  return { c, error, host, change, issueAction, mapping: mapping?.saving || waiting ? mapping : null };
+    if (!host) return;
+    const params = new URLSearchParams();
+    if (opening) params.set("tab", opening);
+    if (favoriteOnly) params.set("favorite", "1");
+    location.replace("#/collections/" + host + (params.size ? "?" + params : ""));
+  }, [host, opening, favoriteOnly]);
+  return { c, error, host, change, issueAction, favorites, mapping: mapping?.saving || waiting ? mapping : null };
 }

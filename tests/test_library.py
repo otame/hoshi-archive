@@ -12,6 +12,7 @@ from legacy_orders import seed_order
 from backend import media
 from backend.app import create_app
 from backend.catalog.common import db_at
+from backend.clock import ManualClock
 from backend.media.subtitles import database as media_database
 from backend.transfers.store import db as transfer_database
 
@@ -72,6 +73,56 @@ def wait_for(client, cid, predicate):
     raise AssertionError(state)
 
 
+def test_favorite_is_idempotent_and_leaves_media_and_audit_untouched(tmp_path):
+    clock = ManualClock()
+    with TestClient(create_app(tmp_path, "demo", start_worker=False, clock=clock)) as client:
+        library = client.app.state.library
+        collection = create(client)
+        cid = collection["id"]
+        assert collection["favorited_at"] is None
+        with library.store.tx() as run:
+            run("UPDATE collections SET next_run=12345 WHERE id=?", (cid,))
+        before = dict(library.store.one("SELECT * FROM collections WHERE id=?", (cid,)))
+        audit = library.store.all("SELECT * FROM audit")
+        clock.advance(5)
+        first = library.set_favorite(cid, True)
+        assert first == {"id": cid, "favorited_at": clock.utcnow()}
+        clock.advance(60)
+        assert library.set_favorite(cid, True) == first
+        assert library.collection(cid)["favorited_at"] == first["favorited_at"]
+        assert library.set_favorite(cid, False) == {"id": cid, "favorited_at": None}
+        assert library.store.one("SELECT * FROM collections WHERE id=?", (cid,)) == before
+        assert library.set_favorite(cid, True)["favorited_at"] == clock.utcnow()
+        assert library.store.one("SELECT * FROM collections WHERE id=?", (cid,)) == {
+            **before, "favorited_at": clock.utcnow(),
+        }
+        assert library.store.all("SELECT * FROM audit") == audit
+
+
+def test_favorite_is_locked_while_deleting(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        library = client.app.state.library
+        cid = create(client)["id"]
+        stamp = library.set_favorite(cid, True)["favorited_at"]
+        with library.store.tx() as run:
+            run("UPDATE collections SET state='deleting' WHERE id=?", (cid,))
+        response = client.put(f"/api/collections/{cid}/favorite", json={"favorite": False})
+        assert response.status_code == 409 and response.json()["detail"] == "片单正在删除"
+        assert library.collection(cid)["favorited_at"] == stamp
+
+
+def test_deletion_clears_favorite_and_blocks_new_marks(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        assert client.put("/api/collections/missing/favorite", json={"favorite": True}).status_code == 404
+        library = client.app.state.library
+        cid = create(client)["id"]
+        library.control_download(cid, "pause")
+        assert library.set_favorite(cid, True)["favorited_at"]
+        assert library.control_download(cid, "delete")["state"] == "deleted"
+        assert client.put(f"/api/collections/{cid}/favorite", json={"favorite": True}).status_code == 404
+        assert library.store.one("SELECT favorited_at FROM collections WHERE id=?", (cid,))["favorited_at"] is None
+
+
 def test_progress_and_review_do_not_wait_for_the_next_media_report(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
         lib = client.app.state.library
@@ -114,7 +165,10 @@ def test_order_diff_and_frozen_snapshots(tmp_path):
         assert diff["changes"][0]["to"] == "S01E04"
         assert diff["verified_keys"] == ["S01E04"]
         assert c.get(p).json()["targets"] == before
-        assert create(c, "810001", "tvdb", keys=["S01E03"])["id"] == col["id"]
+        stamp = c.app.state.library.set_favorite(col["id"], True)["favorited_at"]
+        reused = create(c, "810001", "tvdb", keys=["S01E03"])
+        assert reused["id"] == col["id"]
+        assert reused["favorited_at"] == stamp
 
 
 def test_overlap_is_scoped_to_work_order_and_library(tmp_path):
@@ -227,6 +281,7 @@ def test_restart_preview_apply_and_cancel(tmp_path):
         assert Path(row["source"]).samefile(row["destination"])
         client.post(f"/api/collections/{cid}/cancel")
         assert client.get(f"/api/collections/{cid}").json()["cancelled"]
+        assert client.app.state.library.set_favorite(cid, True)["favorited_at"]
         assert Path(row["source"]).is_file() and Path(row["destination"]).is_file()
 
 

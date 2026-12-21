@@ -94,6 +94,7 @@ class Records:
                 "id",
                 "created",
                 "updated",
+                "favorited_at",
                 "library_root",
                 "failure",
                 "state",
@@ -234,6 +235,22 @@ class Records:
                 self.log(run, cid, *audit)
         self.changed.set()
         self.downloads.wake()
+
+    def set_favorite(self, cid: str, favorite: bool):
+        """本地收藏只改本行的收藏时间，不参与媒体调度或活动日志。"""
+        with self.guard, self.store.tx() as run:
+            row = run(
+                "SELECT state,favorited_at FROM collections WHERE id=?", (cid,)
+            ).mappings().first()
+            if not row or row["state"] == "deleted":
+                raise HTTPException(404, "找不到片单")
+            if row["state"] == "deleting":
+                raise HTTPException(409, "片单正在删除")
+            stamp = row["favorited_at"]
+            if favorite != (stamp is not None):
+                stamp = self.utcnow() if favorite else None
+                run("UPDATE collections SET favorited_at=? WHERE id=?", (stamp, cid))
+            return {"id": cid, "favorited_at": stamp}
 
     def set_web_subtitles(self, cid, assumption):
         """WEB 的字幕决定跟随片单，不参与片单去重或 BD 洗版匹配。"""

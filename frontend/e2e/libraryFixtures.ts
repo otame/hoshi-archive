@@ -27,6 +27,7 @@ export const order = (id: string, title: string, overrides: Record<string, unkno
   id,
   created: "2026-10-01T00:00:00Z",
   updated: "2026-10-01T00:00:00Z",
+  favorited_at: null as string | null,
   library_root: "/tv",
   failure: null,
   state: "active",

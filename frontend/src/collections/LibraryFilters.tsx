@@ -38,6 +38,9 @@ export function LibraryFilters({
     kindCountBase,
     watchCountBase,
     sourceCountBase,
+    favorites,
+    favoriteOnly,
+    setFavoriteOnly,
     tally,
   } = filters;
   const { selecting, setSelecting, stopSelecting } = selection;
@@ -93,6 +96,18 @@ export function LibraryFilters({
             </span>
           </button>
         ))}
+      </div>
+      <div className="segments">
+        <button
+          type="button"
+          className={"favorite-filter" + (favoriteOnly ? " chosen" : "")}
+          aria-pressed={favoriteOnly}
+          onClick={() => setFavoriteOnly(!favoriteOnly)}
+        >
+          <Icon name="bookmark" size={16} filled={favoriteOnly} />
+          仅看收藏
+          <span className="count">{tally(favorites)}</span>
+        </button>
       </div>
       {/* 多选和查找跟筛选放在同一行、靠右，和左边的分段控件上下对齐。 */}
       <div className="collections-tools">

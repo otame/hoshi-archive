@@ -363,7 +363,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0011"
+        assert ver == "0012"
     engine2.dispose()
 
 
@@ -385,6 +385,47 @@ def test_upgrade_keeps_pending_control_retries_separate_from_media(tmp_path):
             "SELECT id,control_due,media_revision,download_seq FROM collections ORDER BY id"
         ).all() == [("a", 0, 0, 0), ("b", 20, 0, 0)]
     engine.dispose()
+
+
+@pytest.fixture
+def library_0011(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'library.sqlite3'}")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "backend/migrations"))
+    try:
+        with engine.begin() as conn:
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "0011")
+            conn.exec_driver_sql(
+                """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                          created,updated,next_run)
+                   VALUES('a','1','{}','aired','[]','{}','/tv','2026','2026',15)"""
+            )
+            yield cfg, conn
+    finally:
+        engine.dispose()
+
+
+def test_favorite_upgrade_keeps_media_revision_and_schedule(library_0011):
+    cfg, conn = library_0011
+    command.upgrade(cfg, "0012")
+    assert conn.exec_driver_sql("SELECT favorited_at FROM collections").scalar_one() is None
+    # 先确认媒体输入触发器还在生效，再验证收藏不会让现有计划过期。
+    conn.exec_driver_sql("UPDATE collections SET state='paused'")
+    assert conn.exec_driver_sql("SELECT media_revision FROM collections").scalar_one() == 1
+    conn.exec_driver_sql("UPDATE collections SET favorited_at='2026-01-01T00:00:00+00:00'")
+    assert conn.exec_driver_sql("SELECT media_revision,updated,next_run FROM collections").one() == (1, "2026", 15)
+    command.downgrade(cfg, "0011")
+    assert "favorited_at" not in conn.exec_driver_sql("SELECT * FROM collections").keys()
+
+
+def test_favorite_upgrade_resumes_after_column_added(library_0011):
+    cfg, conn = library_0011
+    conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN favorited_at TEXT")
+    stamp = "2026-01-01T00:00:00+00:00"
+    conn.exec_driver_sql("UPDATE collections SET favorited_at=?", (stamp,))
+    command.upgrade(cfg, "0012")
+    assert conn.exec_driver_sql("SELECT favorited_at FROM collections").scalar_one() == stamp
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):

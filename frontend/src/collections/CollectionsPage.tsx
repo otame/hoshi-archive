@@ -13,10 +13,12 @@ import { LibraryFilters } from "./LibraryFilters";
 import { SelectionBar } from "./SelectionBar";
 import { useLibraryFilters } from "./useLibraryFilters";
 import { useLibrarySelection } from "./useLibrarySelection";
+import { withMergedFavorites } from "./favorites";
+import { useCollectionFavorite } from "./useCollectionFavorite";
 
 const none: CollectionList["items"] = [];
 
-function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
+function ScopeReminder({ orders, suffix }: { orders: CollectionBase[]; suffix: string }) {
   const [shown, setShown] = useState(true);
   useEffect(() => {
     const timer = window.setTimeout(() => setShown(false), 10000);
@@ -29,7 +31,7 @@ function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
     <div className="toast notice notice-warn scope-reminder" role="alert">
       <Icon name="alert" size={16} />
       <span>{orders.length} 张片单有 {count} 个视频待核对</span>
-      <a href={"#/collections/" + first.id}>去核对</a>
+      <a href={"#/collections/" + first.id + suffix}>去核对</a>
       <button type="button" className="quiet toast-close" aria-label="关闭核对提醒" onClick={() => setShown(false)}>
         <Icon name="close" size={14} />
       </button>
@@ -37,26 +39,32 @@ function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
   );
 }
 
-export function Collections() {
+export function Collections({ search, replaceSearch }: {
+  search: string;
+  replaceSearch: (search: string) => void;
+}) {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
-    () => new URLSearchParams(location.hash.split("?")[1]).get("notice") || "",
+    () => new URLSearchParams(search).get("notice") || "",
   );
   const [receiptTone, setReceiptTone] = useState<Tone>("ok");
   const poll = usePollTick(3500);
   // keep：再次打开片库时先画出上次的结果，后台再刷新；导航上悬停时也会先去取（main.tsx）。
-  const { data, error } = useLoad<CollectionList>("/collections", tick + poll, true);
+  const load = useLoad<CollectionList>("/collections", tick + poll, true);
+  const { data, error } = load;
   const listed = useSameItems(data?.items || none);
   // 已经并进 BD 收藏片单的追更片单只是记录：片库里不单列，海报、列表、筛选和就绪都只算 BD 那张。
   // 要看它，在 BD 片单页的「记录」里点开。
   const all = useMemo(() => {
     const ids = new Set(listed.map((c) => c.id));
-    const shown = listed.filter((c) => !c.merged_into || !ids.has(c.merged_into));
-    return shown.length === listed.length ? listed : shown;
+    return withMergedFavorites(listed).filter((c) => !c.merged_into || !ids.has(c.merged_into));
   }, [listed]);
   const reviews = all.filter(scopePending);
-  const filters = useLibraryFilters(all);
-  const { view, items, hasFilters, showKind, setWatchFilter, setSourceFilter, setName } = filters;
+  const filters = useLibraryFilters(all, search, replaceSearch);
+  const { view, items, hasFilters, favoriteOnly, onlyFavoriteFilter, resetFilters } = filters;
+  const { controls, error: favoriteError, undo } = useCollectionFavorite(load, favoriteOnly);
+  const suffix = favoriteOnly ? "?favorite=1" : "";
+  const emptyFavorites = data && onlyFavoriteFilter && !items.length;
   const selection = useLibrarySelection(items, view);
   const { selecting, selected, boostable, pickable, blocked, toggle, toggleWork } = selection;
   const works = useMemo(() => countWorks(all), [all]);
@@ -76,14 +84,34 @@ export function Collections() {
   return (
     <>
       <Frame title="片库" tag={all.length ? `${works} 部作品` : undefined} />
-      {all.length > 0 && (
+      {(all.length > 0 || emptyFavorites) && (
         <LibraryFilters filters={filters} selection={selection} all={all} />
       )}
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
-      {!selecting && reviews.length > 0 && (
-        <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} />
+      <Notice tone="error">{favoriteError}</Notice>
+      {favoriteOnly && undo && (
+        <Notice>
+          已取消收藏《{undo.title}》
+          <button
+            type="button"
+            className="textbtn"
+            disabled={controls.busyIds.has(undo.id)}
+            onClick={() => controls.setFavorite(undo.id, true, undo.title)}
+          >
+            撤销
+          </button>
+        </Notice>
       )}
-      {data && !all.length && (
+      {!selecting && reviews.length > 0 && (
+        <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} suffix={suffix} />
+      )}
+      {emptyFavorites && (
+        <Empty>
+          还没有收藏片单。点击片单上的收藏按钮即可标记，仅保存在本地片库，不会同步到 Bangumi。
+          <button type="button" onClick={resetFilters}>查看全部片单</button>
+        </Empty>
+      )}
+      {data && !all.length && !emptyFavorites && (
         <Empty>
           片库还是空的。在首页挑一部作品，订阅追更或整季下载后就能在这里查看进度。
           <button className="primary" onClick={() => go("/wall")}>
@@ -91,19 +119,11 @@ export function Collections() {
           </button>
         </Empty>
       )}
-      {all.length > 0 && !items.length && (
+      {all.length > 0 && !items.length && !emptyFavorites && (
         <Empty>
           这里没有符合条件的片单。
           {hasFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                showKind("all");
-                setWatchFilter("all");
-                setSourceFilter("all");
-                setName("");
-              }}
-            >
+            <button type="button" onClick={resetFilters}>
               重置筛选
             </button>
           )}
@@ -129,6 +149,8 @@ export function Collections() {
                   <PosterCard
                     key={g.key}
                     group={g}
+                    favorites={controls}
+                    suffix={suffix}
                     selecting={selecting}
                     chosen={able && g.members.filter(pickable).every((c) => selected.has(c.id))}
                     toggle={toggleWork}
@@ -146,6 +168,8 @@ export function Collections() {
             <CollectionCard
               key={c.id}
               collection={c}
+              favorites={controls}
+              suffix={suffix}
               boostable={boostable(c)}
               select={
                 selecting

@@ -117,6 +117,15 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         assert failures == {first: "磁盘已满", second: None}
         assert parsed[2:] == [first]
 
+        # 收藏也应只刷新对应的行，不依赖 updated 变化。
+        updated = {c["id"]: c["updated"] for c in again}
+        library.clock.advance(5)
+        stamp = library.set_favorite(second, True)["favorited_at"]
+        listed = library.listed()
+        assert {c["id"]: c["updated"] for c in listed} == updated
+        assert {c["id"]: c["favorited_at"] for c in listed} == {first: None, second: stamp}
+        assert parsed[3:] == [second]
+
         # 首页会独立加载片单，读完后列表缓存仍应原样保留。
         snapshot = deepcopy(library.listed())
         get(client, "/spotlight")
