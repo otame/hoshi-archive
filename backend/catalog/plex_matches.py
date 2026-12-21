@@ -203,6 +203,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                     "sec_spec": _section_specificity(work, cfile),
                     "sec_key": sec_key,
                     "rating_key": str(work.get("rating_key") or ""),
+                    "work_ids": work.get("ids") or (),
                     "plex_slot": slot,
                 }
             )
@@ -218,6 +219,7 @@ def _work_slot_observations(work, slot, section_tiers=None) -> list[dict]:
                 "sec_spec": 0,
                 "sec_key": sec_key,
                 "rating_key": str(work.get("rating_key") or ""),
+                "work_ids": work.get("ids") or (),
                 "plex_slot": slot,
             }
         )
@@ -840,6 +842,12 @@ def annotate(root, config, cards, activity=None):
                     slot_reasons.append((stier, sreason))
 
             summary_tier = summarize_tier(slot_tiers.values()) if slot_tiers else None
+            plex_ids = {
+                ("movie" if slot == "movie" else "tv", ident)
+                for slot, obs_list in slot_obs.items()
+                for o in obs_list
+                for ident in o["work_ids"]
+            }
             # What the Plex account has already seen of this card's episodes.
             watched, plex_key, watched_slots = 0, "", []
             for slot, obs_list in slot_obs.items():
@@ -866,6 +874,7 @@ def annotate(root, config, cards, activity=None):
                     ),
                     "_plex_slot_tiers": slot_tiers,
                     "_plex_slot_files": slot_files,
+                    "_plex_ids": plex_ids,
                     "_plex_watched_slots": watched_slots,
                     "_plex_starts": starts,
                 }

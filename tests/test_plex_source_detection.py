@@ -850,6 +850,85 @@ def test_p1_1_stale_web_ledger_replaced_by_bd_and_bd_aac_not_false_mixed(tmp_pat
         }
         assert cards[3303]["library_source"] == "bd"
         assert cards[3303]["library_source_count"] == 3
+        # 3301 covers the same files, but both collections are bound to 3303.
+        assert cards[3301]["library_source"] == "bd"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("ledger_work", "source", "reason"),
+    [("900001", "bd", "app_ledger"), ("900003", "web", "mkv_softsub")],
+    ids=["same-work", "same-file-name-in-another-work"],
+)
+def test_unbound_ledger_corrects_plex_guess_for_its_own_work_only(
+    tmp_path, ledger_work, source, reason
+):
+    """A renamed BD with AAC and embedded subtitles looks like WEB to Plex; the ledger knows better."""
+    from backend.media.subtitles import database as ops_db
+
+    with (
+        rich_plex_server() as (base, state),
+        TestClient(create_app(tmp_path, "demo", start_worker=False)) as client,
+    ):
+        state["episodes"]["1"] = [
+            {
+                "ratingKey": "508",
+                "grandparentRatingKey": "100",
+                "parentIndex": 1,
+                "index": 8,
+                "Media": [
+                    {
+                        "container": "mkv",
+                        "audioCodec": "aac",
+                        "Part": [
+                            {
+                                "id": 8,
+                                "exists": 1,
+                                "file": "/media/TV Shows/Show/S01/S01E08.mkv",
+                                "Stream": [
+                                    {"streamType": 1, "codec": "hevc"},
+                                    {"streamType": 2, "codec": "aac"},
+                                    {"streamType": 3, "codec": "ass"},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+        client.put(
+            "/api/settings", json={"plex_url": base, "plex_token": state["auth"]}
+        ).raise_for_status()
+        assert settled(client)["state"] == "ready"
+
+        # Reaches past Season 1, so title and year cannot tie it to any subject.
+        lib = client.app.state.library
+        collection = lib.create(
+            {"provider": "tmdb", "kind": "tv", "source_id": ledger_work, "title": "星轨档案", "year": "2023"},
+            "aired",
+            [
+                {"key": "S01E08", "season": 1, "episode": 8, "title": "Ep 8"},
+                {"key": "S02E01", "season": 2, "episode": 1, "title": "Ep 1"},
+            ],
+            {},
+            kind="archive",
+            lifecycle="archived",
+        )
+        with ops_db(lib.folder) as db:
+            # Same file as Plex's, seen through another mount.
+            ledger.record_installed_version(
+                db, collection["id"], "S01E08", source="/dl/e08.mkv", dest="/tv/Show/S01/S01E08.mkv", tier="bdrip"
+            )
+
+        card = next(
+            c
+            for c in client.get("/api/discovery?year=2023").json()["items"]
+            if c["subject_id"] == 3304
+        )
+        assert (card["library_source"], card["library_source_reason"]) == (source, reason)
+        assert card["library_source_count"] == 1
+        # Evidence about a file is not a claim on the subject.
+        assert "archive_badge" not in card
 
 
 @pytest.mark.integration

@@ -640,6 +640,7 @@ class _CollectionIndex(NamedTuple):
 
     by_subject: dict  # Bangumi subject id -> metas explicitly bound via link_source
     unbound_by_key: dict  # (work_kind, folded title, year) -> unbound metas
+    by_work: dict  # (work_kind, "tmdb:<id>" / "tvdb:<id>") -> metas, bound or not
     meta_by_cid: dict
 
 
@@ -762,11 +763,14 @@ def _index_collection_headers(headers) -> _CollectionIndex:
     """Split collections into explicitly bound ones and title/year-indexed unbound ones."""
     by_subject = {}
     unbound_by_key = {}
+    by_work = {}
     meta_by_cid = {}
     for row in headers:
         work = json_dict(row["work"])
         meta = _collection_meta(row, work)
         meta_by_cid[meta["id"]] = meta
+        for ident in inventory.work_identities(work):
+            by_work.setdefault((meta["work_kind"], ident), []).append(meta)
         bound_sid = inventory.parse_subject_link(row["link_source"])
         if bound_sid is not None:
             # Explicitly bound collections NEVER leak via title/year fallback to other subjects.
@@ -774,7 +778,7 @@ def _index_collection_headers(headers) -> _CollectionIndex:
             continue
         for key in _unbound_fallback_keys(work, meta):
             unbound_by_key.setdefault(key, []).append(meta)
-    return _CollectionIndex(by_subject, unbound_by_key, meta_by_cid)
+    return _CollectionIndex(by_subject, unbound_by_key, by_work, meta_by_cid)
 
 
 def _fallback_candidates(card: dict, year_str: str, unbound_by_key: dict) -> dict:
@@ -828,6 +832,23 @@ def _match_card_collections(card: dict, scope, index: _CollectionIndex) -> list:
         seen_cids.add(meta["id"])
         matches.append((meta, False))
     return matches
+
+
+def _same_work_collections(card: dict, matches, index: _CollectionIndex) -> list:
+    """同一作品里没有认领这个条目的片单，只用来核对 Plex 猜的片源。
+
+    片单可能没绑定条目，或绑在作品的另一个条目上，但它记下的入库文件是什么片源不会因此改变。
+    """
+    if not inventory.has_weak_plex_guess(card.get("_plex_slot_files") or {}):
+        return []
+    claimed = {meta["id"] for meta, _ in matches}
+    found = {
+        meta["id"]: meta
+        for key in card.get("_plex_ids") or ()
+        for meta in index.by_work.get(key, ())
+        if meta["id"] not in claimed
+    }
+    return list(found.values())
 
 
 def _scoped_collection_view(meta: dict, is_direct: bool, scope, summary: dict) -> _ScopedCollection:
@@ -963,11 +984,18 @@ def _plex_slot_candidates(slot, plex: _PlexEvidence) -> list:
     return []
 
 
-def _merge_slot_sources(local_slot_entries: dict, plex: _PlexEvidence, existing_roots: list):
+def _merge_slot_sources(
+    local_slot_entries: dict, plex: _PlexEvidence, existing_roots: list, ledger_files: list
+):
     """Reconcile local ledger and Plex evidence for each episode or movie."""
+    known_files = inventory.ledger_entries_for_plex_files(
+        plex.slot_files, local_slot_entries, ledger_files
+    )
     return {
         slot: inventory.reconcile_slot_sources(
-            local_slot_entries.get(slot, []), _plex_slot_candidates(slot, plex), existing_roots
+            [*local_slot_entries.get(slot, ()), *known_files.get(slot, ())],
+            _plex_slot_candidates(slot, plex),
+            existing_roots,
         )
         for slot in plex.slot_tiers.keys() | local_slot_entries.keys()
     }
@@ -987,12 +1015,33 @@ def _proven_source_count(library_source, library_source_reason, merged_slots, lo
     return None
 
 
-def _card_library_entry(card: dict, scope, matches, evidence: _LibraryEvidence) -> dict:
+def _ledger_files(metas, summaries: dict) -> list[tuple[str, str, str]]:
+    """Every published file these collections recorded, as (tier, dest, library_root)."""
+    files = []
+    for meta in metas:
+        summary = summaries.get(meta["id"]) or {}
+        dests = summary.get("episode_dests") or {}
+        files.extend(
+            (tier, str(dests[key]), meta["library_root"])
+            for key, tier in (summary.get("episode_tiers") or {}).items()
+            if dests.get(key)
+        )
+    return files
+
+
+def _card_library_entry(
+    card: dict, scope, matches, same_work, evidence: _LibraryEvidence
+) -> dict:
     """Aggregate active badge + file-reconciled local/Plex inventory for one card."""
     local = _card_local_inventory(matches, scope, evidence.summaries, evidence.reports_by_cid)
     plex = _plex_evidence(card)
     in_library = local.published_count > 0 or plex.downloaded
-    merged_slots = _merge_slot_sources(local.slot_entries, plex, evidence.existing_roots)
+    merged_slots = _merge_slot_sources(
+        local.slot_entries,
+        plex,
+        evidence.existing_roots,
+        _ledger_files(same_work, evidence.summaries),
+    )
     reasons = list(merged_slots.values())
     reasons.extend((tier, "app_ledger") for tier in local.fallback_tiers)
     if not merged_slots and plex.tier in {"bd", "web", "mixed"}:
@@ -1045,8 +1094,10 @@ def _attach_library_state(root, cards, config=None, library=None):
     for card in cards:
         scope = scopes.get(card.get("subject_id"))
         matches = _match_card_collections(card, scope, index)
+        same_work = _same_work_collections(card, matches, index)
         matched_cids.update(meta["id"] for meta, _ in matches)
-        card_matches.append((card, scope, matches))
+        matched_cids.update(meta["id"] for meta in same_work)
+        card_matches.append((card, scope, matches, same_work))
 
     # Phase 2: Batch-fetch reports & ledger ONLY for matched collections.
     known_roots = known_media_roots(config)
@@ -1058,8 +1109,8 @@ def _attach_library_state(root, cards, config=None, library=None):
 
     # Phase 3: Aggregate active badge + file-reconciled local/Plex inventory per card.
     return [
-        _card_library_entry(card, scope, matches, evidence)
-        for card, scope, matches in card_matches
+        _card_library_entry(card, scope, matches, same_work, evidence)
+        for card, scope, matches, same_work in card_matches
     ]
 
 
