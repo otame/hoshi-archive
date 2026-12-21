@@ -120,10 +120,59 @@ test("旧默认值改为 TV，显式多选可保留；可直达任意页", async
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("在播海报墙在滚入视口前加载前排，接近分页栏时预读同一星期的下一页和海报", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => sessionStorage.setItem("wall-weekday", "3"));
+  const reads: string[] = [];
+  const posters = new Set<string>();
+  page.on("request", (request) => {
+    const poster = new URL(request.url()).searchParams.get("wall-poster");
+    if (poster) posters.add(poster);
+  });
+  await page.route("**/api/discovery/airing?**", async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const current = Number(q.get("page"));
+    reads.push(q.get("weekday") + "/" + current);
+    // 模拟上方有多排片架，海报墙在浏览器原生懒加载范围以外。
+    if (current === 1)
+      await page.addStyleTag({ content: ".wall-view { padding-top: 3000px }" });
+    const items = Array.from({ length: 24 }, (_, i) => {
+      const id = (current - 1) * 24 + i + 1;
+      return {
+        subject_id: id,
+        title: "周三新番 " + id,
+        weekday: 3,
+        poster: "/art/logo.svg?wall-poster=" + id,
+      };
+    });
+    await route.fulfill({
+      json: { items, page: current, total: 48, total_pages: 2, complete: true, status: "ready" },
+    });
+  });
+  await page.goto("/#/wall?view=airing");
+  const nav = page.getByRole("navigation", { name: "海报墙分页" });
+  await expect(nav).toContainText("第 1 / 2 页");
+  await expect.poll(() => posters.has("4")).toBe(true);
+  expect(posters.has("24")).toBe(false);
+  expect(reads).toEqual(["3/1"]);
+  await nav.scrollIntoViewIfNeeded();
+  // 翻页不改变滚动位置，首先看到的是靠近页码的最后一排。
+  await expect.poll(() => posters.has("48")).toBe(true);
+  await expect(nav).toContainText("第 1 / 2 页");
+  await nav.getByRole("button", { name: "下一页" }).click();
+  await expect(page.locator(".poster h3").last()).toHaveText("周三新番 48");
+  await expect.poll(() => page.locator(".posterart img").last().evaluate(
+    (img: HTMLImageElement) => img.complete && img.naturalWidth > 0,
+  )).toBe(true);
+  expect(reads).toEqual(["3/1", "3/2"]);
+});
+
 test("筛选浮层无查看结果按钮，点击外部自动收起；未满页和首次翻页时页码位置不跳动", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  let release = () => {};
+  const secondPage = new Promise<void>((resolve) => (release = resolve));
   const data = Array.from({ length: 60 }, (_, i) => ({
     subject_id: 2000 + i,
     title: `稳定翻页测试 ${i + 1}`,
@@ -136,8 +185,8 @@ test("筛选浮层无查看结果按钮，点击外部自动收起；未满页�
     const q = new URL(route.request().url()).searchParams;
     const size = Number(q.get("limit")) || 24;
     const current = Number(q.get("page")) || 1;
-    // 模拟首次翻到第二页时的网络延迟，验证页码栏不会因骨架屏闪烁或高度变化而抖动。
-    if (current === 2) await new Promise((r) => setTimeout(r, 180));
+    // 预读可能早于点击，测完加载中的位置才放行。
+    if (current === 2) await secondPage;
     await route.fulfill({
       json: {
         items: data.slice((current - 1) * size, current * size),
@@ -153,15 +202,15 @@ test("筛选浮层无查看结果按钮，点击外部自动收起；未满页�
   await expect(page.locator(".wall-posters .poster")).toHaveCount(24);
   // 首页以主视觉开场，海报墙在其下：先滚到海报墙，再测页码栏的基准位置。
   await page.locator(".wall-view").evaluate((wall) => wall.scrollIntoView());
-  // 等待入场动画结束再测基准位置。
-  await page.waitForTimeout(650);
   const nav = page.getByRole("navigation", { name: "海报墙分页" });
+  await nav.scrollIntoViewIfNeeded();
   const boxPage1 = (await nav.boundingBox())!;
 
   // 首次点击第二页：加载期间与加载完成后页码位置都应保持稳定。
   await nav.getByRole("button", { name: "第 2 页", exact: true }).click();
-  await page.waitForTimeout(40);
+  await expect(page.locator(".wall-posters")).toHaveAttribute("aria-busy", "true");
   const boxLoading = (await nav.boundingBox())!;
+  release();
   expect(Math.abs(boxLoading.y - boxPage1.y)).toBeLessThanOrEqual(1);
   expect(Math.abs(boxLoading.x - boxPage1.x)).toBeLessThanOrEqual(1);
   await expect(page.locator(".wall-posters .poster").first()).toHaveAttribute(
@@ -297,6 +346,7 @@ test("当季在播：某天只有几部也留着满页高度和页码，翻页�
   const all = Array.from({ length: 60 }, (_, i) => ({
     subject_id: 3000 + i,
     title: `在播一致性 ${i + 1}`,
+    poster: "/art/logo.svg?airing=" + (i + 1),
     type: "TV",
     date: "2026-10-01",
     weekday: (i % 7) + 1,
@@ -322,6 +372,7 @@ test("当季在播：某天只有几部也留着满页高度和页码，翻页�
       },
     });
   });
+  const nextCover = page.waitForRequest("**/art/logo.svg?airing=25");
   await page.goto("/#/wall?view=airing");
   const nav = page.getByRole("navigation", { name: "海报墙分页" });
   const posters = page.locator(".wall-posters .poster");
@@ -332,7 +383,8 @@ test("当季在播：某天只有几部也留着满页高度和页码，翻页�
   await page
     .locator(".wall-view")
     .evaluate((wall) => scrollTo(0, wall.getBoundingClientRect().top + scrollY - 420));
-  await page.waitForTimeout(650);
+  // 桌面端页码吸附在视口底部，此处能看到的是首排，预读也要从首排开始。
+  await nextCover;
   const scrolled = await page.evaluate(() => scrollY);
   const fullHeight = (await grid.boundingBox())!.height;
   const navBox = (await nav.boundingBox())!;

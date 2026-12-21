@@ -39,19 +39,21 @@ function keepPage(path: string, data: WallPage) {
   pages.delete(path);
   pages.set(path, { data, at: Date.now() });
   if (pages.size > 48) pages.delete(pages.keys().next().value!);
+  return data;
 }
 
-// Read a page the user is likely to open next (the neighbouring season) ahead of time.
-export function prefetchPage(path: string) {
+// 邻季、翻页预读和正式打开共用请求。只用仍然有效的缓存结果预热图片。
+export async function prefetchPage(path: string) {
   const saved = cachedPage(path);
-  if ((saved && saved.at + FRESH_MS > Date.now()) || requests.has(path)) return;
+  if (saved && saved.at + FRESH_MS > Date.now()) return saved.data;
   const gen = cacheGen;
-  fetchPage(path, gen).then(
-    (data) => {
-      if (gen === cacheGen) keepPage(path, data);
-    },
-    () => {},
-  );
+  try {
+    const data = await fetchPage(path, gen);
+    if (gen !== cacheGen) return;
+    return keepPage(path, data);
+  } catch {
+    // 预读失败不影响当前页，用户打开时照常请求。
+  }
 }
 
 function clearWallCache(broadcast = false) {

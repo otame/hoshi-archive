@@ -29,6 +29,8 @@ function initialFilters(): Filters {
   };
 }
 
+const sizeFor = (columns: number) => columns ? Math.ceil(24 / columns) * columns : 0;
+
 // 海报墙现在停在哪一屏：筛选、视图、星期、页码，以及按栅格列数定的每页张数。
 // 页码和每页张数放在一起，是因为列数一变要把页码换算到新的张数上。
 export function useWallSelection() {
@@ -61,19 +63,19 @@ export function useWallSelection() {
   }, []);
   const grid = useRef<HTMLDivElement>(null);
   const previousSize = useRef(Number(safeSessionGet("wall-page-size")) || 24);
-  const [pageSize, setPageSize] = useState(0);
+  const [columns, setColumns] = useState(0);
   useLayoutEffect(() => {
     const element = grid.current!;
     function measure() {
       const columns = getComputedStyle(element).gridTemplateColumns.split(/\s+/).length;
-      const size = Math.ceil(24 / columns) * columns;
+      const size = sizeFor(columns);
       const before = previousSize.current;
       if (size !== before) {
         setPage((current) => Math.floor(((current - 1) * before) / size) + 1);
       }
       previousSize.current = size;
       safeSessionSet("wall-page-size", String(size));
-      setPageSize(size);
+      setColumns(columns);
     }
     measure();
     const observer = new ResizeObserver(measure);
@@ -108,7 +110,8 @@ export function useWallSelection() {
     view,
     weekday,
     grid,
-    pageSize,
+    columns,
+    pageSize: sizeFor(columns),
     setPage,
     update,
     switchView,

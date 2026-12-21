@@ -25,6 +25,7 @@ export function Wall() {
     view,
     weekday,
     grid,
+    columns,
     pageSize,
     setPage,
     update,
@@ -33,7 +34,7 @@ export function Wall() {
     resetFilters,
   } = useWallSelection();
   const airing = view === "airing";
-  const { filterWarning, query, seasonPath } = wallPaths({
+  const { filterWarning, query, pagePath, seasonPath } = wallPaths({
     filters,
     airing,
     weekday,
@@ -95,6 +96,9 @@ export function Wall() {
     : activeData?.items || [];
   const firstPoster = cards[0]?.poster;
   const { ambient, showAmbient } = useWallAmbient(firstPoster);
+  // 海报墙上方还有主视觉和多排片架，提前准备约一屏，省流模式仍按需加载。
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  const warmCount = connection?.saveData ? 0 : Math.min(columns * 3, 18);
   const waiting =
     !error &&
     !cards.length &&
@@ -149,10 +153,11 @@ export function Wall() {
             ref={grid}
             aria-busy={waiting || paging}
           >
-            {cards.map((subject) => (
+            {cards.map((subject, index) => (
               <WallPoster
                 key={subject.subject_id}
                 subject={subject}
+                eager={index < warmCount}
                 airing={airing}
                 filters={filters}
                 showAmbient={showAmbient}
@@ -188,6 +193,9 @@ export function Wall() {
               count={totalPages}
               current={data?.complete ? data.page : page}
               select={setPage}
+              grid={grid}
+              pagePath={pagePath}
+              warmCount={data?.status === "ready" && !data.syncing ? warmCount : 0}
             />
           )}
         </div>

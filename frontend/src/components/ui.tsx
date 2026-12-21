@@ -117,16 +117,25 @@ export function Cover({
   src,
   fallback,
   alt,
+  eager = false,
 }: {
   src?: string | null;
   fallback?: string | null;
   alt: string;
+  eager?: boolean;
 }) {
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => setFailed((urls) => urls.length ? [] : urls), [src, fallback]);
   const image = [src, fallback].find((url) => url && !failed.includes(url));
   return image ? (
-    <img src={image} alt={alt} onError={() => setFailed((urls) => [...urls, image])} loading="lazy" />
+    <img
+      src={image}
+      alt={alt}
+      onError={() => setFailed((urls) => [...urls, image])}
+      loading={eager ? "eager" : "lazy"}
+      fetchPriority={eager ? "low" : undefined}
+      decoding={eager ? "async" : undefined}
+    />
   ) : (
     <div className="nocover" aria-label={alt}>
       暂无封面
