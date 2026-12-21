@@ -243,6 +243,22 @@ def pure_path(text):
     )
 
 
+def awaiting_metadata(remote):
+    """磁力取得元数据前没有内容名和文件，qB 只给出共用的保存目录。
+
+    此时 content_path 为空，部分版本填保存目录。缺少该字段不能说明没有文件。"""
+    content, save = remote.get("content_path"), remote.get("save_path")
+    if not save:
+        return False
+    if content == "":
+        return True
+    return (
+        remote.get("state") in ("metaDL", "forcedMetaDL")
+        and content is not None
+        and pure_path(str(content)) == pure_path(str(save))
+    )
+
+
 def map_path(remote, config, *, lexical=False):
     path = pure_path(str(remote))
     if not path.is_absolute() or ".." in path.parts:

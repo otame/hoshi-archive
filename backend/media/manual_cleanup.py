@@ -24,7 +24,13 @@ from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
 from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
-from .retirement import _check_scope, _member_path, retired_result, summarize
+from .retirement import (
+    _check_scope,
+    _member_path,
+    retired_result,
+    stopped_journal,
+    summarize,
+)
 from .subtitles import database
 
 # Receipt namespace for a cleanup that removed the downloader task but was interrupted
@@ -140,6 +146,26 @@ class _Downloader:
         return self.client, self.torrents
 
 
+def _stopped_job(config, journal, torrents, roots):
+    """Finish an automatic cleanup that stopped after it had removed the downloader task."""
+    base, pack = _check_scope(
+        config, pure_path(journal["content"]), journal["remote_hash"], torrents
+    )
+    if str(base) != journal["base"] or str(pack) != journal["pack"]:
+        raise Skip("下载目录映射已变化，已保留源文件")
+    _check_library(pack, roots)
+    records, kept = {}, []
+    for name, sig in journal["records"].items():
+        path = Path(name)
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path.is_symlink() or not path.is_file() or path.resolve() != path or not same_stamp(stamp(path), sig):
+            kept.append({"name": path.name, "reason": "文件在入库后有变化"})
+            continue
+        records[name] = sig
+    return {"base": base, "pack": pack, "records": records, "kept": kept, "hash": ""}
+
+
 def _job(library, config, qb, c, row, roots):
     folder, tid = library.folder, row["id"]
     if config["mode"] != "live":
@@ -186,6 +212,8 @@ def _job(library, config, qb, c, row, roots):
             }
         if lookup(torrents, load(row["hashes"]), row["tag"]):
             raise Skip("下载器里的这个任务不是由片库添加的，已保留源文件")
+        if journal := stopped_journal(folder, tid):
+            return _stopped_job(config, journal, torrents, roots)
         raise Skip("下载器中已找不到这个任务，无法确认源文件位置")
     progress = float(remote.get("progress") or 0)
     state = str(remote.get("state") or "")

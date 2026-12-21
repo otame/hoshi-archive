@@ -184,12 +184,14 @@ def test_shared_download_waits_for_every_library(setup, tmp_path):
     assert len(list((tmp_path / "tv").rglob("*.mkv"))) == 4
 
 
-def test_overlapping_download_keeps_both_sources(setup):
+@pytest.mark.parametrize("resolved", [True, False], ids=["files", "awaiting-metadata"])
+def test_overlapping_download_keeps_both_sources(setup, resolved):
     _lib, root, qb, add, refresh = setup
     cid, _ = add()
-    qb.jobs.append(
-        {**qb.jobs[0], "hash": "bb" * 20, "content_path": str(root / "Scans")}
-    )
+    scans = str(root / "Scans")
+    other = {"content_path": scans} if resolved else {
+        "state": "metaDL", "content_path": "", "save_path": scans}
+    qb.jobs.append({**qb.jobs[0], "hash": "bb" * 20, "tags": "", **other})
     assert refresh(cid)["source_cleanup"]["status"] == "protected"
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
     assert (root / "Scans/scan.jpg").exists()
@@ -271,6 +273,26 @@ def test_cleanup_rechecks_mount_after_publication(setup):
     assert not qb.commands and (root / "Show S01E01.mkv").exists()
 
 
+@pytest.mark.parametrize("state, named", [
+    ("metaDL", False), ("metaDL", True), ("checkingResumeData", False),
+])
+def test_magnet_awaiting_metadata_does_not_stop_cleanup(setup, state, named):
+    """磁力取得元数据前只有共用的保存目录，不能当成占用了整个下载目录。"""
+    lib, root, qb, add, refresh = setup
+    cid, tid = add()
+    assert refresh(cid, cleanup=False)["complete"]
+    save = str(root.parent)
+    with ThreadPoolExecutor() as pool, lib.work:
+        assert pool.submit(lib.cleanup._step).result(timeout=10) == 0
+        assert qb.commands == ["delete"] and not qb.jobs
+        qb.jobs.append({"hash": "bb" * 20, "state": state, "save_path": save,
+                        "content_path": save if named else ""})
+    lib.clock.advance(60)
+    assert refresh(cid)["source_cleanup"]["status"] == "completed"
+    assert service.list_transfers(lib.folder, lib.config(), cid)[0]["status"] == "retired"
+    assert [p.name for p in root.rglob("*") if p.is_file()] == ["keep.txt"]
+
+
 def test_new_download_in_pack_during_another_publication_stops_local_unlink(setup):
     lib, root, qb, add, refresh = setup
     cid, _ = add()
@@ -284,7 +306,14 @@ def test_new_download_in_pack_during_another_publication_stops_local_unlink(setu
     assert lib.cleanup._step() == 0
     assert (root / "Show S01E01.mkv").exists() and (root / "Scans/scan.jpg").exists()
     assert qb.commands == ["delete"]
-    assert "人工核对" in refresh(cid)["source_cleanup"]["message"]
+    report = refresh(cid)
+    assert "人工核对" in report["source_cleanup"]["message"]
+    # qB 任务是清理时移除的，成品都在。不能报成丢了任务，引导重新下载。
+    [transfer] = report["transfers"]
+    assert transfer["status"] == "blocked" and "人工核对" in transfer["message"]
+    assert transfer["verified_keys"] == ["S01E01"]
+    assert report["complete"] and not report["issues"]
+    assert lib.collection(cid)["lifecycle"] == "archived"
     assert lib.control_download(cid, "pause")["state"] == "paused"
     assert lib.control_download(cid, "delete")["state"] == "deleted"
     assert qb.commands == ["delete"] and (root / "Scans/scan.jpg").exists()

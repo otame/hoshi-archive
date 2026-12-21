@@ -192,6 +192,31 @@ def test_lost_downloader_reply_is_finished_by_the_next_request(cleaning):
     assert transfer["status"] == "retired"
 
 
+def test_stopped_automatic_cleanup_is_finished_on_confirmation(cleaning):
+    lib, root, qb, add, refresh = cleaning
+    cid, _ = add()
+    qb.lost = True
+    assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    qb.lost = False
+    scan = root / "Scans/scan.jpg"
+    qb.jobs.append({"hash": "bb" * 20, "content_path": str(scan.parent)})
+    lib.clock.advance(60)
+    assert "人工核对" in refresh(cid)["source_cleanup"]["message"]
+
+    blocked = manual_cleanup.preview(lib, [cid])
+    assert blocked["files"] == 0
+    assert "另一下载任务" in blocked["items"][0]["skipped"][0]["reason"]
+    qb.jobs.clear()
+    scan.write_bytes(b"my photo")
+    preview = manual_cleanup.preview(lib, [cid])
+    assert preview["files"] == 3 and preview["items"][0]["kept"] == 1
+    result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["files"] == 3 and qb.commands == ["delete"]
+    assert files_in(root) == ["Scans/scan.jpg", "keep.txt"]
+    report = refresh(cid)
+    assert report["transfers"][0]["status"] == "retired" and report["complete"]
+
+
 def test_uncollected_fonts_survive_manual_cleanup(cleaning, tmp_path, monkeypatch):
     lib, root, qb, add, _refresh = cleaning
     member(qb, root, "Fonts/Example.ttf", b"font sample")

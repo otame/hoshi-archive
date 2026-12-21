@@ -26,6 +26,8 @@ _VALID_TIERS = {"tv", "web", "bdrip", "remux", "disc", "unknown"}
 # Seconds a just-submitted torrent may stay missing from qBittorrent's list before it
 # counts as lost: the add call returns before qBittorrent has finished taking it in.
 SUBMIT_GRACE = 60
+# 自动清理移除 qB 任务后中止时的任务提示。成品已入库，剩余源文件由用户确认后清理。
+CLEANUP_STOPPED = "自动清理已停止，已保留剩余源文件，请人工核对后点「清理源文件」"
 
 
 def _merge_retention(existing_row, mode, ratio, hours):
@@ -1034,6 +1036,8 @@ def _snapshot_assets(root, config, row, collection):
     if row["cloud_phase"] in cloud_jobs.LOCKED:
         return [], None
     status = row["status"]
+    if status == "blocked" and row["message"] == CLEANUP_STOPPED:
+        return [], None  # 和保留源文件的片单一样，不影响已入库的成品。
     if direct and status == "blocked" and row["review_issue"] and row["fingerprint"] == review_fingerprint(config, row, collection):
         return [], load(row["review_issue"])
     if status in ("uncertain", "rejected", "conflict", "blocked"):
