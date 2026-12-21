@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from ..bd_structure import bonus_material, seasons_in
+from ..bd_structure import bonus_material, episode_evidence, seasons_in
 from ..media.ledger import classify_release_source
 from ..release_seasons import named_part, part_offset
 from ..release_titles import CHAPTER, film_marked, other_chapter, plain_text
@@ -99,7 +99,7 @@ def analyze(item, collection, offset=0):
         scope = season_pack.web_scope(collection, title, offset)
     except TransferError as exc:
         return {"skip_reason": exc.message}
-    status = season_pack.status(title, scope)
+    status, evidence = season_pack.title_evidence(title, scope)
     part = scope.get("pack_part")
     if is_batch_title(title) or status == "season":
         if status == "incompatible" or (pointed and not named and parts):
@@ -110,6 +110,17 @@ def analyze(item, collection, offset=0):
         return result
     decision = evaluate_item(item, {"episode_offset": offset}, collection)
     parsed = decision["parsed"]
+    # 有些 WEB 整季包只写片名和压制参数。先排除单集、特典和集号冲突，
+    # 再把没写集数的包交给下载时的文件清单核对。
+    if (
+        evidence == "vague"
+        and not pointed
+        and decision["verdict"] == "skipped_unparsed"
+        and parsed["source_kind"] == "web"
+        and not film_marked(title)
+        and episode_evidence(title, work=collection["work"]).reason == "MAPPING_REQUIRED"
+    ):
+        return {"web_role": "pack", "pack_status": status, "type": "web"}
     if decision["verdict"] in ("submit", "skipped_out_of_scope", "skipped_before_start"):
         raw = parsed["raw_episode"]
         if named or parsed["season"] != season:

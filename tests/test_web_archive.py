@@ -1,5 +1,6 @@
 """电影和整季 WEB 搜索、下载、入库、原片单洗版。"""
 
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -307,6 +308,31 @@ def submit(client, result, picks, status=202, **options):
     if status == 202:
         WebAccepted.model_validate(response.json())
     return response.json()
+
+
+@pytest.mark.integration
+def test_unnumbered_web_pack_requires_full_manifest(app, monkeypatch):
+    title = "[Orbit] 星轨档案 春之章 ／ Hoshi Kiroku - Haru [WEBRip 1080p HEVC-10bit AAC][简繁内封]"
+    release = sources.make_item("mikan", title, "/Home/Episode/1", "/Download/1.torrent")
+    monkeypatch.setattr(demo, "web_search", lambda *args: ([release], False))
+    client = TestClient(app)
+    result = find(client, MIKAN)
+    (item,) = result["items"]
+    assert item.get("web_role") == "pack" and item["pack_status"] == "review"
+    assert not item.get("target_key") and not item.get("skip_reason")
+
+    paths = [f"{key}.mkv" for key in KEYS[:-1]]
+    monkeypatch.setattr(
+        feeds, "fetch_torrent_bytes", lambda *args: base64.b64decode(torrent(title, paths, False))
+    )
+    rejected = submit(client, result, [pick(item)], 422)
+    assert rejected["detail"]["code"] == "NOT_SEASON_PACK"
+    assert not app.state.library.store.one("SELECT 1 FROM collections")
+    paths.append(f"{KEYS[-1]}.mkv")
+    accepted = submit(client, result, [pick(item)])
+    lib = app.state.library
+    (task,) = service.list_transfers(lib.folder, lib.config(), accepted["collection_id"])
+    assert task["link_role"] == "pack" and task["tier"] == "web"
 
 
 @pytest.mark.integration
@@ -652,6 +678,10 @@ def test_web_match_offset_and_exclusions():
     title = "[字幕组] 示例 [01v2][简体内嵌][1080p]"
     assert web.analyze({"title": title}, c, 12)["target_key"] == "S01E13"
     assert web.analyze({"title": title}, c)["target_key"] is None
+    assert web.analyze({"title": "示例 #01 [WEBRip]"}, c, 12)["target_key"] == "S01E13"
+    for label in ("S02", "剧场版", "PV", "[01.5]", "#01 #03"):
+        assert "web_role" not in web.analyze({"title": f"示例 {label} [WEBRip]"}, c), label
+    assert "web_role" not in web.analyze({"title": "示例 [1080p][简繁内封]"}, c)
     for suffix in ("[01.5]", "[总集篇 01]", "[01][BDRip]", "[01][Remux]", "S02E01", "[01-03]"):
         assert "web_role" not in web.analyze({"title": "示例 " + suffix}, c, 12)
     assert sources.classify("示例 [01-12 合集][简体内嵌]") == "web"
