@@ -96,14 +96,15 @@ test("目录海报可独立收藏，筛选和标记刷新后保留，取消后�
   const remove = wall.getByRole("button", { name: "取消收藏《星路观察局》" });
   await expect(titles).toHaveCount(4);
   await expect(add).toHaveAttribute("aria-pressed", "false");
-  // 将整张海报放在固定顶栏和底部分页栏之间，确保能直接点到左上角。
-  await poster.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  // 先等海报位置稳定再悬停，避免入场动画期间的悬停重试把书签滚到固定顶栏下。
+  await poster.scrollIntoViewIfNeeded();
   await expect(add).toHaveCSS("opacity", "0");
   await poster.hover();
   await expect(add).toHaveCSS("opacity", "1");
   await page.mouse.move(0, 0);
   await expect(add).toHaveCSS("opacity", "0");
   await poster.hover();
+  await expect(add).toHaveCSS("opacity", "1");
   await add.click();
   await expect(remove).toHaveAttribute("aria-pressed", "true");
   await expect(page).toHaveURL(/#\/wall$/);
@@ -120,7 +121,7 @@ test("目录海报可独立收藏，筛选和标记刷新后保留，取消后�
   await expect(titles).toHaveText(["星路观察局"]);
   await page.reload();
   await expect(titles).toHaveText(["星路观察局"]);
-  await poster.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await poster.scrollIntoViewIfNeeded();
   await remove.click();
   await expect(wall.locator(".poster")).toHaveCount(0);
   await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
@@ -201,7 +202,9 @@ test("不同条目可并行收藏，旧的在播页响应不能覆盖收藏结�
     await expect.poll(() => reads).toBe(2);
     const wall = page.locator(".wall-posters");
     const first = wall.getByRole("button", { name: "收藏《星路观察局》", exact: true });
-    await wall.locator(".poster", { hasText: "星路观察局" }).hover();
+    const firstPoster = wall.locator(".poster", { hasText: "星路观察局" });
+    await firstPoster.scrollIntoViewIfNeeded();
+    await firstPoster.hover();
     await first.click();
     await expect(first).toBeDisabled();
     await wall.locator(".poster", { hasText: "轨道来信" }).hover();
