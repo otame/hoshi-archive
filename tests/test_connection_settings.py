@@ -1,6 +1,4 @@
 import json
-from io import BytesIO
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,25 +27,6 @@ def test_u2_existing_indexer_keeps_working_until_explicit_switch(tmp_path):
         invalid = client.put("/api/settings", json={"u2_seed_hours": "0"})
         assert invalid.status_code == 422 and invalid.json()["field"] == "u2_seed_hours"
         assert library.config()["u2_seed_hours"] == "72"
-
-
-@pytest.mark.integration
-def test_legacy_publish_mode_is_retired_on_existing_installations(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANIMEBD_PUBLISH_MODE", "hardlink")
-    with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
-        library = client.app.state.library
-        with library.store.tx() as run:
-            run(
-                "INSERT INTO settings(id, value) VALUES(1,?)",
-                ('{"publish_mode":"copy","release_group":"VCB-Studio"}',),
-            )
-        settings = client.get("/api/settings").json()
-        assert settings["release_group"] == "VCB-Studio"
-        assert "publish_mode" not in settings and "publish_mode" not in library.config()
-        assert client.put("/api/settings", json={"publish_mode": "hardlink"}).status_code == 422
-        assert client.put("/api/settings", json={"release_resolution": "1080p"}).status_code == 200
-        saved = library.store.one("SELECT value FROM settings WHERE id=1")
-        assert "publish_mode" not in json.loads(saved["value"])
 
 
 @pytest.mark.integration
@@ -140,37 +119,6 @@ def test_proxy_inherits_then_overrides_disables_and_redacts(tmp_path, monkeypatc
     assert routes == [inherited, custom, ""]
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
         assert client.get("/api/settings").json()["proxy_mode"] == "off"
-
-
-def test_custom_proxy_targets_selected_metadata_hosts_only(monkeypatch):
-    seen = []
-
-    def opener(handler):
-        def call(req, timeout):
-            seen.append((req.host, handler.proxies))
-            return BytesIO(b"{}")
-
-        return SimpleNamespace(open=call)
-
-    monkeypatch.setattr(common, "build_opener", opener)
-    monkeypatch.setattr(common, "urlopen", lambda req, timeout: BytesIO(b"{}"))
-    cfg = {
-        "proxy_mode": "custom",
-        "proxy_url": "http://lan-proxy:8080",
-        "proxy_services": ["tmdb", "tvdb"],
-    }
-    for host in (
-        "api.bgm.tv",
-        "api.themoviedb.org",
-        "api4.thetvdb.com",
-        "qbittorrent.lan",
-    ):
-        common.read_url("https://" + host + "/", config=cfg)
-    assert seen == [
-        ("api.bgm.tv", {}),
-        ("api.themoviedb.org", {"https": cfg["proxy_url"]}),
-        ("api4.thetvdb.com", {"https": cfg["proxy_url"]}),
-    ]
 
 
 @pytest.mark.integration

@@ -274,29 +274,6 @@ def test_real_multitrack_mux_preserves_streams_metadata_and_source(features, tmp
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_tied_channels_keep_original_and_errors_leave_no_output(features, tmp_path, ff):
-    video, _ = features
-    ff(
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=r=48000:cl=stereo:d=0.4",
-        "-c:a",
-        "ac3",
-        "stereo.ac3",
-    )
-    audio = tmp_path / "stereo.ac3"
-    assert mux_episode(video, [audio], tmp_path / "tied.mkv", {})["track"] == 1
-    bad = tmp_path / "bad.mka"
-    bad.write_bytes(b"Invalid MKA")
-    out = tmp_path / "failed.mkv"
-    with pytest.raises(MediaError):
-        mux_episode(video, [bad], out, {})
-    assert not out.exists() and bad.read_bytes() == b"Invalid MKA"
-
-
-@pytest.mark.integration
-@pytest.mark.slow
 def test_highest_channel_internal_default_beats_external_tracks(features, tmp_path, ff):
     video, two_tracks = features
     primary = tmp_path / "original-surround.mkv"
@@ -333,6 +310,8 @@ def test_highest_channel_internal_default_beats_external_tracks(features, tmp_pa
         (2, 0),
         (6, 0),
     ]
+    # 声道数相同时，保留原来的默认音轨。
+    assert mux_episode(video, [stereo], tmp_path / "tied.mkv", {})["track"] == 1
 
 
 @pytest.mark.integration
@@ -386,12 +365,18 @@ def test_mux_copies_coded_packets_and_keeps_audio_time_offset(features, tmp_path
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_verification_failure_discards_partial_mux(features, tmp_path, monkeypatch):
+def test_bad_audio_or_failed_verification_leaves_no_output(features, tmp_path, monkeypatch):
+    out = tmp_path / "failed.mkv"
+    bad = tmp_path / "bad.mka"
+    bad.write_bytes(b"Invalid MKA")
+    with pytest.raises(MediaError):
+        mux_episode(features[0], [bad], out, {})
+    assert not out.exists() and bad.read_bytes() == b"Invalid MKA"
+
     def reject(*args):
         raise MediaError("AUDIO_MUX_VERIFY_FAILED", "验证失败")
 
     monkeypatch.setattr("backend.media.episode_audio._validate_output", reject)
-    out = tmp_path / "failed.mkv"
     originals = [digest(p) for p in features]
     with pytest.raises(MediaError, match="验证失败"):
         mux_episode(features[0], [features[1]], out, {})

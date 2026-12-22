@@ -67,7 +67,7 @@ def test_finished_after_the_new_season_started_waits_seven_days():
     assert _assess(show, done, last + 7 * 86400)["state"] == "due"
 
 
-def test_a_show_that_premieres_early_counts_for_the_next_season():
+def test_the_premiere_or_first_download_decides_the_next_season():
     # Starts on 25 September, two weeks before the autumn season: an autumn show.
     late_september = _assess(_show("2026-09-25"), _installed(KEYS, _local(2026, 12, 20)), 0)
     assert late_september["due"] == _local(2027, 1, 1)
@@ -75,8 +75,6 @@ def test_a_show_that_premieres_early_counts_for_the_next_season():
     winter = _assess(_show("2026-12-22"), _installed(KEYS, _local(2027, 3, 20)), 0)
     assert winter["due"] == _local(2027, 4, 1)
 
-
-def test_without_air_dates_the_first_download_stands_in_for_the_premiere():
     show = _show("")
     item = _assess(show, _installed(KEYS, _local(2026, 10, 5)), 0, created="2026-10-04T00:00:00+00:00")
     assert item["due"] == _local(2027, 1, 1)

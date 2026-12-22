@@ -66,7 +66,8 @@ def services():
         service.close(timeout=2)
 
 
-def test_start_is_idempotent_and_runs_one_named_daemon_thread(services):
+@pytest.mark.filterwarnings('ignore::pytest.PytestUnhandledThreadExceptionWarning')
+def test_start_runs_one_named_daemon_thread_and_revives_a_dead_one(services):
     service = Scripted()
     services.append(service)
     assert service.health() == "disabled" and service.thread is None
@@ -81,8 +82,20 @@ def test_start_is_idempotent_and_runs_one_named_daemon_thread(services):
     assert [t for t in threading.enumerate() if t not in before] == [first]
     assert service.health() == "running"
 
+    # SystemExit is not an Exception: it ends the thread like an unexpected crash would.
+    service = Scripted([SystemExit()], idle=600)
+    services.append(service)
+    service.start()
+    dead = service.thread
+    dead.join(WAIT)
+    assert service.health() == "stopped"
+    service.start()
+    assert service.thread is not dead and service.started == 2
+    assert eventually(lambda: service.steps >= 2)
+    assert service.health() == "running"
 
-def test_close_wakes_the_idle_wait_and_start_after_close_does_nothing(services):
+
+def test_close_wakes_the_idle_wait_and_reports_a_stuck_thread(services):
     service = Scripted(idle=600)
     services.append(service)
     service.start()
@@ -96,8 +109,6 @@ def test_close_wakes_the_idle_wait_and_start_after_close_does_nothing(services):
     service.start()
     assert service.thread is thread and service.started == 1
 
-
-def test_close_reports_a_thread_that_did_not_stop_in_time(services):
     release = threading.Event()
 
     class Stuck(Scripted):
@@ -169,22 +180,7 @@ def test_debug_level_keeps_the_full_traceback_and_it_is_redacted(services, caplo
     assert "SECRET" not in text
 
 
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_health_reports_a_dead_thread_and_start_revives_it(services):
-    # SystemExit is not an Exception: it ends the thread like an unexpected crash would.
-    service = Scripted([SystemExit()], idle=600)
-    services.append(service)
-    service.start()
-    dead = service.thread
-    dead.join(WAIT)
-    assert service.health() == "stopped"
-    service.start()
-    assert service.thread is not dead and service.started == 2
-    assert eventually(lambda: service.steps >= 2)
-    assert service.health() == "running"
-
-
-def test_backoff_can_ignore_wake_until_close(services):
+def test_wake_can_be_ignored_in_backoff_or_kept_while_busy(services):
     class Strict(Scripted):
         wake_interrupts_backoff = False
 
@@ -199,8 +195,6 @@ def test_backoff_can_ignore_wake_until_close(services):
     assert service.close() is True
     assert time.monotonic() - began < WAIT
 
-
-def test_wake_received_while_busy_can_be_kept_for_the_next_idle_wait(services):
     class Busy(Scripted):
         clear_wake_before_step = False
 

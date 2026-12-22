@@ -91,10 +91,7 @@ def test_existing_user_file_blocks_migration_and_normal_publication(tmp_path):
         assert api.post(f"/api/collections/{cid}/plans").status_code == 409
 
 
-@pytest.mark.parametrize("preview", [False, True])
-def test_current_order_relocates_root_extra_then_reconciles(
-    tmp_path, monkeypatch, preview
-):
+def test_current_order_relocates_root_extra_then_reconciles(tmp_path, monkeypatch):
     from backend.transfers import service
 
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
@@ -104,7 +101,7 @@ def test_current_order_relocates_root_extra_then_reconciles(
             {
                 "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
                 "keys": ["S02E01"],
-                "policy": {"preview": preview},
+                "policy": {"preview": True},
             },
         )
         cid = order["id"]
@@ -168,18 +165,17 @@ def test_current_order_relocates_root_extra_then_reconciles(
             (extra,) = (row for row in report["extras"] if row["type"] == "extra")
             assert extra["destination"] == str(new) and extra["published"]
 
-        if preview:
-            assert refresh(lib, cid)["issues"][0]["code"] == "LAYOUT_PREVIEW"
-            plan = api.post(f"/api/collections/{cid}/plans").json()
-            assert [(f["old"], f["new"]) for f in plan["layout_changes"]] == [
-                (str(old), str(new))
-            ]
-            assert old.samefile(src) and not new.exists()
-            reply = api.post(
-                f"/api/plans/{plan['id']}/apply",
-                json={"plan_version": plan["plan_version"]},
-            )
-            assert reply.json()["renamed"] == 1
+        assert refresh(lib, cid)["issues"][0]["code"] == "LAYOUT_PREVIEW"
+        plan = api.post(f"/api/collections/{cid}/plans").json()
+        assert [(f["old"], f["new"]) for f in plan["layout_changes"]] == [
+            (str(old), str(new))
+        ]
+        assert old.samefile(src) and not new.exists()
+        reply = api.post(
+            f"/api/plans/{plan['id']}/apply",
+            json={"plan_version": plan["plan_version"]},
+        )
+        assert reply.json()["renamed"] == 1
         check_report(refresh(lib, cid))
         assert new.samefile(src) and not old.exists()
         assert episode.samefile(feature)

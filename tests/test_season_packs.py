@@ -29,7 +29,7 @@ def test_full_range_and_single_episode_are_distinct(whole, single, subtests):
         assert season_pack.status(single, SEASON) == "incompatible"
 
 
-def test_complete_pack_for_another_season_is_rejected_even_with_the_right_count(subtests):
+def test_another_season_is_rejected_and_encoding_details_prove_nothing(subtests):
     wrong_season = ("incompatible", "season")
     with subtests.test("大写数字"):
         assert season_pack.title_evidence("アニメ 第弐期 全十二話", SEASON) == wrong_season
@@ -38,8 +38,6 @@ def test_complete_pack_for_another_season_is_rejected_even_with_the_right_count(
     with subtests.test("英文序数"):
         assert season_pack.title_evidence("Show 2nd Season Complete", SEASON) == wrong_season
 
-
-def test_dates_and_encoding_details_are_not_episode_evidence():
     title = "Maou 2099 [720] 2026-02-01 10-bit AAC 2.0-5.1"
     assert season_pack.title_evidence(title, SEASON) == ("review", "vague")
 

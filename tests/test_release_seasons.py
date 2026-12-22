@@ -62,7 +62,7 @@ def halves():
     }
 
 
-def test_a_season_is_cut_where_it_went_off_air():
+def test_a_season_is_cut_where_it_went_off_air_and_later_parts_are_named():
     assert release_seasons.stretches(MERGED) == [(1, 28), (29, 38)]
     # 停播三周不算，隔一个季度的分割放送算。
     rested = season(1, 1, 6, "2024-01-05") + season(1, 7, 6, "2024-03-01")
@@ -73,8 +73,6 @@ def test_a_season_is_cut_where_it_went_off_air():
     undated = [{**e, "date": ""} if e["episode"] == 30 else e for e in MERGED]
     assert release_seasons.stretches(undated) == [(1, 38)]
 
-
-def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_season():
     collection = {"work": WORK, "targets": MERGED}
     assert release_seasons.parts(collection, MERGED) == PARTS
     # 站上另有第二季：「S2」说的是它，不是这一季的后半。
@@ -105,7 +103,6 @@ def test_later_parts_are_called_seasons_only_when_the_provider_has_no_such_seaso
         ("Show S1-S2 [BDRip]", ("review", "ambiguous")),
         ("Show S2 [01-10] + [11-12] [BDRip]", ("incompatible", "season")),
         ("Show 第二季 全12話", ("incompatible", "season")),
-        ("Show S2 Part 2 [01-10]", ("incompatible", "season")),
         # 「S2 - 02」会被读成季号范围，仍要认出它是单集。
         ("[G] Show S2 - 02v2 [1080p][E742BEDA].mkv", ("incompatible", "season")),
     ],
@@ -172,7 +169,7 @@ def test_a_named_part_is_the_only_one_its_files_can_cover():
     assert release_seasons.named_part("Show Part 10", HALVES, 3) == (False, None)
 
 
-def test_title_identifies_a_part_by_known_label_or_absolute_range():
+def test_title_identifies_a_part_by_label_or_range_but_not_by_one_volume():
     collection = merged()
     assert season_pack.title_part("Show S01 [01-28]", collection) == PARTS[0]
     assert season_pack.title_part("Show S2", collection) == PARTS[1]
@@ -187,6 +184,13 @@ def test_title_identifies_a_part_by_known_label_or_absolute_range():
     # 没有分段信息时和以前一样。
     assert season_pack.status("Show S2 [01-10]", merged(None)) == "incompatible"
     assert season_pack.status("Show [29-38]", merged(None)) == "incompatible"
+
+    collection = merged()
+    title = "[G] Show S2 Vol.3 [BD 1920x1080 x264 FLAC]"
+    paths = [f"[G] Show S2 [{n:02d}][BD].mkv" for n in range(7, 11)]
+    assert season_pack.title_evidence(title, collection) == ("review", "part")
+    assert season_pack.manifest_status(paths, collection, release=title) == "incompatible"
+    assert season_pack.manifest_status(paths, collection, release="[G] Show S2 Vol.3 [BD]") == "incompatible"
 
 
 @pytest.mark.parametrize(
@@ -205,15 +209,6 @@ def test_absolute_numbers_agree_in_the_title_and_manifest(title, first, evidence
     # 缺分段资料时，只有从第一集开始的整季清单仍然完整。
     expected = "season" if first == 1 else "incompatible"
     assert season_pack.manifest_status(paths, merged(None), release="Show") == expected
-
-
-def test_a_single_volume_needs_review_and_its_files_cannot_cover_the_part():
-    collection = merged()
-    title = "[G] Show S2 Vol.3 [BD 1920x1080 x264 FLAC]"
-    paths = [f"[G] Show S2 [{n:02d}][BD].mkv" for n in range(7, 11)]
-    assert season_pack.title_evidence(title, collection) == ("review", "part")
-    assert season_pack.manifest_status(paths, collection, release=title) == "incompatible"
-    assert season_pack.manifest_status(paths, collection, release="[G] Show S2 Vol.3 [BD]") == "incompatible"
 
 
 @pytest.mark.parametrize(

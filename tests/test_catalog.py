@@ -80,7 +80,7 @@ def test_download_season_suggestion_is_separate_from_verified_scope(client):
     assert split["suggested_season"] is None
 
 
-def test_download_season_ignores_specials_and_future_fallback():
+def test_download_season_suggestion_rules():
     today = date(2025, 4, 1)
     rows = [
         {"season": 0, "date": "2025-04-01"},
@@ -100,8 +100,6 @@ def test_download_season_ignores_specials_and_future_fallback():
         }
     assert suggest({"title": "Part 1"}, rows, today)["season"] == 2
 
-
-def test_download_season_ties_and_missing_dates():
     today = date(2025, 4, 1)
     rows = [{"season": s, "date": "2024-04-01"} for s in (1, 1, 2)]
     card = {"date": "2024-04-01", "episode_count": 2}
@@ -159,6 +157,19 @@ def test_tvdb_auth_paging_real_schema(monkeypatch):
     with pytest.raises(CatalogError) as err:
         metadata.get_work({"mode": "live"}, "tmdb", "tv", "123")
     assert err.value.status == 409
+
+    # 空的一页就是结尾，即使 links.next 还有值。
+    monkeypatch.setattr(
+        metadata,
+        "get_work",
+        lambda *a, **k: {"orders": ["aired"], "source_id": "10", "title": "X", "date": ""},
+    )
+    monkeypatch.setattr(
+        metadata,
+        "tvdb",
+        lambda *a, **k: {"data": {"episodes": []}, "links": {"next": "http://loop"}},
+    )
+    assert metadata.get_episodes({"mode": "live"}, "tvdb", "tv", "10", "aired") == []
 
 
 @pytest.mark.integration
@@ -558,7 +569,10 @@ def test_suggested_ranges_and_changed_locks_are_never_preselected(client, monkey
 
 @pytest.mark.integration
 def test_active_search_returns_usable_pagination(monkeypatch):
+    called = []
+
     def fake(config, path, **args):
+        called.append(path)
         return {
             "results": [
                 {
@@ -576,9 +590,12 @@ def test_active_search_returns_usable_pagination(monkeypatch):
     first = metadata.search_page(cfg, "tmdb", "月影", "movie", page=1)
     assert first["has_more"] and first["items"][0]["year"] == 1990
     assert not metadata.search_page(cfg, "tmdb", "月影", "movie", page=2)["has_more"]
+    # 「00」是片名，不当成编号 0。
+    assert metadata.search_page(cfg, "tmdb", "00", kind="tv")["items"]
+    assert called[-1] == "/search/tv"
 
 
-def test_configured_proxy_only_routes_the_bangumi_api(monkeypatch):
+def test_proxy_routes_only_the_configured_sources(monkeypatch):
     from io import BytesIO
     from types import SimpleNamespace
 
@@ -613,9 +630,33 @@ def test_configured_proxy_only_routes_the_bangumi_api(monkeypatch):
         ("direct", "api.themoviedb.org"),
         ("direct", "api.bgm.tv.example.org"),
     ]
+    # 自定义代理只用于勾选的来源。
+    routes.clear()
+    seen = []
+
+    def custom(handler):
+        def fetch(request, timeout):
+            seen.append((request.host, handler.proxies))
+            return BytesIO(b"{}")
+
+        return SimpleNamespace(open=fetch)
+
+    monkeypatch.setattr(common, "build_opener", custom)
+    cfg = {
+        "proxy_mode": "custom",
+        "proxy_url": "http://lan-proxy:8080",
+        "proxy_services": ["tmdb", "tvdb"],
+    }
+    for host in ("api.bgm.tv", "api.themoviedb.org", "api4.thetvdb.com", "qbittorrent.lan"):
+        common.read_url("https://" + host + "/", config=cfg)
+    assert seen == [
+        ("api.bgm.tv", {}),
+        ("api.themoviedb.org", {"https": cfg["proxy_url"]}),
+        ("api4.thetvdb.com", {"https": cfg["proxy_url"]}),
+    ]
 
 
-def test_tvdb_search_uses_poster_thumbnail_and_translated_summary():
+def test_tvdb_rows_use_thumbnails_translations_and_release_dates():
     raw = {
         "id": "series-432847",
         "name": "Demon Lord 2099",
@@ -645,18 +686,7 @@ def test_tvdb_search_uses_poster_thumbnail_and_translated_summary():
         )["poster"]
         is None
     )
-
-
-def test_catalog_safe_redirect_strips_cross_host_auth():
-    handler = common._SafeAuthRedirectHandler()
-    req = Request("https://api.themoviedb.org/3/tv/1", headers={"Authorization": "Bearer secret"})
-    cross = handler.redirect_request(req, None, 302, "Found", {}, "https://evil.invalid/x")
-    assert "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
-    same = handler.redirect_request(req, None, 302, "Found", {}, "https://api.themoviedb.org/3/tv/2")
-    assert same.get_header("Authorization") == "Bearer secret"
-
-
-def test_catalog_metadata_tvdb_nulls_movie_date_and_zero_query(monkeypatch):
+    # 电影取上映日期，TVDB 用 null 表示没有的字段。
     row = metadata.metadata_row(
         "tvdb",
         "movie",
@@ -672,27 +702,14 @@ def test_catalog_metadata_tvdb_nulls_movie_date_and_zero_query(monkeypatch):
     )
     assert row["date"] == "2024-07-19" and row["year"] == 2024
 
-    called = []
-    monkeypatch.setattr(
-        metadata,
-        "tmdb",
-        lambda cfg, path, **p: (called.append((path, p)), {"results": [], "total_pages": 0})[1],
-    )
-    res = metadata.search_page({"mode": "live"}, "tmdb", "00", kind="tv")
-    assert res["items"] == [] and called[0][0] == "/search/tv"
 
-    # TVDB empty episodes page must terminate cleanly even when links.next is truthy.
-    monkeypatch.setattr(
-        metadata,
-        "get_work",
-        lambda *a, **k: {"orders": ["aired"], "source_id": "10", "title": "X", "date": ""},
-    )
-    monkeypatch.setattr(
-        metadata,
-        "tvdb",
-        lambda *a, **k: {"data": {"episodes": []}, "links": {"next": "http://loop"}},
-    )
-    assert metadata.get_episodes({"mode": "live"}, "tvdb", "tv", "10", "aired") == []
+def test_catalog_safe_redirect_strips_cross_host_auth():
+    handler = common._SafeAuthRedirectHandler()
+    req = Request("https://api.themoviedb.org/3/tv/1", headers={"Authorization": "Bearer secret"})
+    cross = handler.redirect_request(req, None, 302, "Found", {}, "https://evil.invalid/x")
+    assert "Authorization" not in cross.headers and "Authorization" not in cross.unredirected_hdrs
+    same = handler.redirect_request(req, None, 302, "Found", {}, "https://api.themoviedb.org/3/tv/2")
+    assert same.get_header("Authorization") == "Bearer secret"
 
 
 def test_subject_rejects_oversized_id():

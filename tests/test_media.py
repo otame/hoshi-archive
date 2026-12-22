@@ -887,7 +887,7 @@ def test_bundled_subtitles_keep_languages_and_unassigned_files(library):
     assert len(list((dst.parent / "Other" / "Subtitles").glob("different-*.srt"))) == 1
 
 
-def test_a09_embedded_coverage():
+def test_a09_embedded_language_purpose_and_script():
     from backend.media.workflow import _embedded
 
     tracks = _embedded(
@@ -920,8 +920,6 @@ def test_a09_embedded_coverage():
     assert inspect_text("unknown.chs.srt", SRT)["purpose"] == "unknown"
     assert inspect_text("known.chs.full.srt", SRT)["purpose"] == "dialogue"
 
-
-def test_a09_embedded_script_comes_from_the_ietf_tag():
     from backend.media.workflow import _embedded
 
     def lang(**tags):
@@ -1024,7 +1022,7 @@ def _mkvmerge_subtitles(config, path, scripts):
     built.unlink()
 
 
-def test_a09_mkvmerge_script_tags_satisfy_untitled_embedded_tracks(library):
+def test_a09_mkvmerge_script_tags_count_only_when_the_header_lines_up(library, monkeypatch):
     data, config, coll, video = library
     episode = video(1)
     _mkvmerge_subtitles(config, Path(episode["path"]), ["zh-Hans", "zh-Hant"])
@@ -1040,8 +1038,6 @@ def test_a09_mkvmerge_script_tags_satisfy_untitled_embedded_tracks(library):
     coll["policy"] = {"strict_simplified": True}
     assert build_plan(data, config, coll, [episode])["rows"][0]["subtitle_satisfied"]
 
-
-def test_a09_track_header_that_does_not_line_up_is_ignored(library, monkeypatch):
     from backend.media import matroska
 
     data, config, coll, video = library
@@ -1332,7 +1328,25 @@ def test_a14_stale_and_recovery(library, monkeypatch):
     assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
     assert not dest.exists() and dest.with_suffix(".zh.srt").exists()
     monkeypatch.setattr(publish, "_write", raw)
-    assert apply_plan(data, cfg, c, p)["published"]
+    # 视频只复制了一半：不能露出残缺文件。
+    copy = shutil.copyfileobj
+
+    def interrupt(src, out, size):
+        out.write(src.read(16))
+        raise OSError(errno.EIO, "test interruption")
+
+    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
+    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
+    assert not dest.exists()
+    monkeypatch.setattr(publish.shutil, "copyfileobj", copy)
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    # 文件已改名到位，还没来得及登记所属片单就中断。
+    from backend.media.subtitles import database
+
+    with database(data) as db:
+        db.execute("DELETE FROM published")
+    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
+    assert len(list(Path(cfg["tv_root"]).rglob("*.mkv"))) == 1
     Path(a["path"]).write_bytes(b"changed")
     assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "STALE_PLAN"
 
@@ -1350,34 +1364,6 @@ def test_a17_unknown_download_result_is_not_charged_twice(library):
             network._once(data, c, "paid:123", lost, charge=True)
         assert err.value.code == expected
     assert len(calls) == 1
-
-
-def test_a14_partial_copy_is_not_visible(library, monkeypatch):
-    from backend.media import publish
-
-    data, cfg, c, video = library
-    a = video(1)
-    cfg["publish_mode"] = "copy"
-    d = {"waivers": ["S01E01"]}
-    p = build_plan(data, cfg, c, [a], d)
-    raw = shutil.copyfileobj
-
-    def interrupt(src, out, size):
-        out.write(src.read(16))
-        raise OSError(errno.EIO, "test interruption")
-
-    monkeypatch.setattr(publish.shutil, "copyfileobj", interrupt)
-    assert apply_plan(data, cfg, c, p)["issues"][0]["code"] == "WRITE_FAILED"
-    assert not Path(p["rows"][0]["destination"]).exists()
-    monkeypatch.setattr(publish.shutil, "copyfileobj", raw)
-    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
-    # Simulate a crash after link/rename, before recording the owning collection.
-    from backend.media.subtitles import database
-
-    with database(data) as db:
-        db.execute("DELETE FROM published")
-    assert apply_plan(data, cfg, c, p)["published"] == ["S01E01"]
-    assert len(list(Path(cfg["tv_root"]).rglob("*.mkv"))) == 1
 
 
 def test_a03_same_plex_work_order_conflict(library):

@@ -155,7 +155,7 @@ def test_which_downloads_the_current_primary_subgroup_replaces():
     assert not limited.replaceable({"feed_key": "anibt:旧关键词", "group": "LoliHouse"})
 
 
-def test_backup_release_never_replaces_an_installed_episode():
+def test_installed_episodes_are_not_replaced_by_a_backup_or_when_not_from_a_backup():
     # 即使已入库的是另一个备用组，也不应发起替换。
     [d] = _decide(
         [_item("喵萌奶茶屋", 1, backup=True)],
@@ -163,8 +163,6 @@ def test_backup_release_never_replaces_an_installed_episode():
     )
     assert d["verdict"] == "skipped_backup"
 
-
-def test_primary_never_replaces_versions_the_subscription_did_not_get_from_a_backup():
     # Plex 里认领的、以前手动下的：主字幕组的发布不去洗它们。
     installed = {"S01E01": _web("SomeGroup", backup=False)}
     [d] = _decide([_item("LoliHouse", 1)], installed_versions=installed)

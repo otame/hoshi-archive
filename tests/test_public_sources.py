@@ -90,7 +90,7 @@ DOSANKO = {
 }
 
 
-def test_every_spelling_is_searched_even_when_there_are_many():
+def test_every_spelling_is_searched_within_each_site_limit():
     nyaa = search.source_terms("nyaa", DOSANKO, season=1)
     assert nyaa == [
         "Hokkaido Gals Are Super Adorable! S01",
@@ -111,43 +111,6 @@ def test_every_spelling_is_searched_even_when_there_are_many():
     web = search.source_terms("dmhy", DOSANKO, target="web")
     assert web[0] == "北海道辣妹贼拉可爱|Dosanko 合集"
 
-
-def test_title_cores_need_several_spellings_and_a_distinctive_start():
-    cores = search.title_cores
-    # Nyaa 按词的开头匹配，「Oji」也搜得到「Ojisan」；dmhy 只认整词，剩下的「Isekai」太常见。
-    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=True) == ["Isekai Oji"]
-    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=False) == []
-    # 不以 no、wa 这类小词结尾，也不只剩「Kimi」这种常见的开头。
-    assert cores(["Kimi no Na wa", "Kimi no Nawa"], partial=True) == []
-    assert cores(
-        ["Boku no Kokoro no Yabai Yatsu", "Boku no Kokoro no Yabaiyatsu"], partial=False
-    ) == ["Boku no Kokoro"]
-    # 只有一种写法时没有核心词；原名里的标点照旧保留。
-    assert cores(["Sousou no Frieren"], partial=True) == []
-    assert cores(
-        ["Tensei shitara Slime Datta Ken", "Tensei Shitara Suraimu Datta Ken"], partial=True
-    ) == ["Tensei shitara"]
-
-
-def test_nyaa_terms_never_exclude_words_of_the_title():
-    # Nyaa 把「-Starting」读成「不要 Starting」，这个片名以前一条结果也搜不到。
-    zero = {"title": "Re:从零开始的异世界生活", "english_title": "Re:ZERO -Starting Life in Another World-"}
-    assert search.source_terms("nyaa", zero) == [
-        "Re:ZERO Starting Life in Another World- BDRip",
-        "Re:ZERO Starting Life in Another World-",
-    ]
-    # 引号里的「-」是普通字符；片名里的引号去掉，免得把合并的搜索词拆坏。
-    quoted = {"title": "示例", "english_title": "Other Name", "aliases": ['Say "Hello" -World']}
-    assert search.source_terms("nyaa", quoted)[1] == '"Other Name"|"Say Hello -World"'
-
-
-def test_nyaa_searches_the_japanese_title_when_there_is_no_latin_one():
-    only = {"title": "葬送的芙莉莲", "original_title": "葬送のフリーレン", "aliases": []}
-    assert search.source_terms("nyaa", only, season=1) == ["葬送のフリーレン"]
-    assert search.source_terms("nyaa", {"title": "葬送的芙莉莲"}) == []
-
-
-def test_merged_terms_stay_within_each_site_limit():
     many = {
         "title": "很长的中文片名第一部分",
         "english_title": "A Rather Long English Title Number " + "X" * 20,
@@ -168,7 +131,38 @@ def test_merged_terms_stay_within_each_site_limit():
     assert search.source_terms("dmhy", spaced) == ["间谍过家家 代号：白 BDRip", "间谍过家家 代号：白"]
 
 
-def test_tvdb_expanded_translation_is_usable_for_nyaa():
+def test_title_cores_need_several_spellings_and_a_distinctive_start():
+    cores = search.title_cores
+    # Nyaa 按词的开头匹配，「Oji」也搜得到「Ojisan」；dmhy 只认整词，剩下的「Isekai」太常见。
+    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=True) == ["Isekai Oji"]
+    assert cores(["Isekai Ojisan", "Isekai Oji-san"], partial=False) == []
+    # 不以 no、wa 这类小词结尾，也不只剩「Kimi」这种常见的开头。
+    assert cores(["Kimi no Na wa", "Kimi no Nawa"], partial=True) == []
+    assert cores(
+        ["Boku no Kokoro no Yabai Yatsu", "Boku no Kokoro no Yabaiyatsu"], partial=False
+    ) == ["Boku no Kokoro"]
+    # 只有一种写法时没有核心词；原名里的标点照旧保留。
+    assert cores(["Sousou no Frieren"], partial=True) == []
+    assert cores(
+        ["Tensei shitara Slime Datta Ken", "Tensei Shitara Suraimu Datta Ken"], partial=True
+    ) == ["Tensei shitara"]
+
+
+def test_nyaa_terms_escape_titles_and_fall_back_to_the_japanese_one():
+    # Nyaa 把「-Starting」读成「不要 Starting」，这个片名以前一条结果也搜不到。
+    zero = {"title": "Re:从零开始的异世界生活", "english_title": "Re:ZERO -Starting Life in Another World-"}
+    assert search.source_terms("nyaa", zero) == [
+        "Re:ZERO Starting Life in Another World- BDRip",
+        "Re:ZERO Starting Life in Another World-",
+    ]
+    # 引号里的「-」是普通字符；片名里的引号去掉，免得把合并的搜索词拆坏。
+    quoted = {"title": "示例", "english_title": "Other Name", "aliases": ['Say "Hello" -World']}
+    assert search.source_terms("nyaa", quoted)[1] == '"Other Name"|"Say Hello -World"'
+
+    only = {"title": "葬送的芙莉莲", "original_title": "葬送のフリーレン", "aliases": []}
+    assert search.source_terms("nyaa", only, season=1) == ["葬送のフリーレン"]
+    assert search.source_terms("nyaa", {"title": "葬送的芙莉莲"}) == []
+
     row = metadata.metadata_row(
         "tvdb",
         "tv",

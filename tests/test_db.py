@@ -69,7 +69,7 @@ def test_connect_applies_pragmas_and_row_factory(tmp_path):
         assert conn.execute("SELECT x FROM t").fetchone() == (1,)
 
 
-def test_readonly_cannot_write_and_never_creates_the_file(tmp_path):
+def test_readonly_and_immutable_cannot_write_or_create_the_file(tmp_path):
     path = tmp_path / "a.sqlite3"
     with pytest.raises(sqlite3.OperationalError):
         db.connect(path, readonly=True)
@@ -83,8 +83,6 @@ def test_readonly_cannot_write_and_never_creates_the_file(tmp_path):
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             conn.execute("CREATE TABLE u(y)")
 
-
-def test_immutable_reads_and_cannot_write(tmp_path):
     path = tmp_path / "bundled.sqlite3"
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE t(x)")
@@ -99,11 +97,26 @@ def test_immutable_reads_and_cannot_write(tmp_path):
     assert not missing.exists()
 
 
-def test_bundled_archive_missing_file_is_still_none(tmp_path, monkeypatch):
+def test_bundled_archive_missing_or_lfs_pointer_reads_as_unavailable(
+    tmp_path, monkeypatch, caplog
+):
     monkeypatch.setattr(archive, "PATH", tmp_path / "bangumi.sqlite3")
     assert archive.year(2024) is None
     assert archive.subject(1) is None
     assert not (tmp_path / "bangumi.sqlite3").exists()
+
+    # 没装 git-lfs 就克隆时，索引文件只是一段 LFS 指针文本。
+    pointer = tmp_path / "bangumi.sqlite3"
+    pointer.write_text(
+        "version https://git-lfs.github.com/spec/v1\n"
+        "oid sha256:dc056c4a75197909c11368b22396782fe6dcd003b6ba37ccaee85b68c630e3b2\n"
+        "size 8159232\n"
+    )
+    monkeypatch.setattr(archive, "PATH", pointer)
+    with caplog.at_level("WARNING", logger=archive.__name__):
+        assert archive.year(2024) is None
+        assert archive.subject(1) is None
+    assert "git lfs pull" in caplog.text
 
 
 def test_open_migrated_closes_the_connection_when_setup_fails(tmp_path, monkeypatch):
@@ -152,7 +165,9 @@ def fresh_thread_cache():
     db.release_connections()
 
 
-def test_transaction_reuses_the_connection_and_commits(tmp_path, fresh_thread_cache):
+def test_transaction_commits_or_rolls_back_on_one_reused_connection(
+    tmp_path, fresh_thread_cache
+):
     path = tmp_path / "aux.sqlite3"
     with _tx(path) as conn:
         conn.execute("INSERT INTO t VALUES (1)")
@@ -164,21 +179,17 @@ def test_transaction_reuses_the_connection_and_commits(tmp_path, fresh_thread_ca
         conn.execute("INSERT INTO t VALUES (2)")
     assert _rows(path) == [1, 2]
 
-
-def test_transaction_rolls_back_on_error_and_the_connection_stays_usable(
-    tmp_path, fresh_thread_cache
-):
-    path = tmp_path / "aux.sqlite3"
+    # 出错时整笔回滚，连接照常可用。
     with pytest.raises(RuntimeError), _tx(path) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("INSERT INTO t VALUES (1)")
+        conn.execute("INSERT INTO t VALUES (3)")
         failed = conn
         raise RuntimeError("boom")
-    assert _rows(path) == []
+    assert _rows(path) == [1, 2]
     with _tx(path) as conn:
         assert conn is failed and not conn.in_transaction
-        conn.execute("INSERT INTO t VALUES (2)")
-    assert _rows(path) == [2]
+        conn.execute("INSERT INTO t VALUES (4)")
+    assert _rows(path) == [1, 2, 4]
 
 
 def test_nested_transactions_on_one_file_stay_separate(tmp_path, fresh_thread_cache):
@@ -304,7 +315,7 @@ def test_readonly_library_reads_committed_rows_beside_a_writer(tmp_path):
         store.engine.dispose()
 
 
-def test_call_sites_without_a_library_database(tmp_path):
+def test_call_sites_with_and_without_a_library_database(tmp_path):
     with db.readonly_library(tmp_path) as conn:
         assert conn is None
     collection = {"id": "c1", "work": WORK, "order": "aired", "library_root": "/lib"}
@@ -318,8 +329,6 @@ def test_call_sites_without_a_library_database(tmp_path):
     assert ledger._load_transfer_metadata(tmp_path, {"t1"}) == {}
     assert list(tmp_path.iterdir()) == []
 
-
-def test_call_sites_read_the_library_database(tmp_path):
     root = tmp_path / "lib"
     store = Storage(tmp_path)
     try:
@@ -387,21 +396,6 @@ def test_transfer_metadata_reads_both_transfer_databases(tmp_path):
         "t-live": {"id": "t-live", "title": "标题 live", "tier": "bd"},
         "t-demo": {"id": "t-demo", "title": "标题 demo", "tier": "bd"},
     }
-
-
-def test_bundled_archive_lfs_pointer_reads_as_unavailable(tmp_path, monkeypatch, caplog):
-    # 没装 git-lfs 就克隆时，索引文件只是一段 LFS 指针文本。
-    pointer = tmp_path / "bangumi.sqlite3"
-    pointer.write_text(
-        "version https://git-lfs.github.com/spec/v1\n"
-        "oid sha256:dc056c4a75197909c11368b22396782fe6dcd003b6ba37ccaee85b68c630e3b2\n"
-        "size 8159232\n"
-    )
-    monkeypatch.setattr(archive, "PATH", pointer)
-    with caplog.at_level("WARNING", logger=archive.__name__):
-        assert archive.year(2024) is None
-        assert archive.subject(1) is None
-    assert "git lfs pull" in caplog.text
 
 
 def test_bundled_archive_is_a_real_database_in_this_checkout():

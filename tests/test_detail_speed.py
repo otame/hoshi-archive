@@ -68,19 +68,17 @@ def test_episodes_reuse_the_season_list_and_ask_for_every_season_at_once(tmp_pat
     assert len(calls) == 2
 
 
-def test_a_season_missing_from_the_bundle_is_asked_for_on_its_own(tmp_path, monkeypatch):
+def test_seasons_the_bundle_did_not_return_are_asked_for_one_by_one(tmp_path, monkeypatch):
     calls = fake_tmdb(monkeypatch, lambda wanted: {"season/0": season(0, 1)})
     rows = metadata.get_episodes(live(tmp_path), "tmdb", "tv", "77")
     assert [r["key"] for r in rows] == ["S00E01", "S01E01", "S01E02", "S01E03"]
     assert calls[-1] == ("/tv/77/season/1", None)
 
-
-def test_a_rejected_bundle_falls_back_to_one_request_per_season(tmp_path, monkeypatch):
     def refused(wanted):
         raise CatalogError("目标不存在或已移除", 404)
 
     calls = fake_tmdb(monkeypatch, refused)
-    rows = metadata.get_episodes(live(tmp_path), "tmdb", "tv", "77")
+    rows = metadata.get_episodes(live(tmp_path / "rejected"), "tmdb", "tv", "77")
     assert len(rows) == 6
     assert ("/tv/77/season/0", None) in calls and ("/tv/77/season/1", None) in calls
 

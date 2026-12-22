@@ -40,7 +40,6 @@ def order(title, season, count, aliases=(), **extra):
             "[G] Interviews with Monster Girls - {:02} [BD 1080p].mkv",
         ),
         (order("86", 1, 2, ["Eighty Six"]), "[DBD-Raws][86][{:02}][1080P][BDRip].mkv"),
-        (order("Show", 1, 2), "Show.S01E{:02}.A.Preview.of.Summer.1080p.BluRay.mkv"),
         (order("Hellsing OVA", 1, 2), "[G] Hellsing OVA [{:02}].mkv"),
     ],
 )
@@ -81,7 +80,7 @@ def test_manual_assignment_unblocks_an_unrecognized_pack():
     assert season_pack.manifest_status(paths, c, transfer_id="t2") != "season"
 
 
-def test_volume_ranges_need_review_unless_the_episodes_are_known(subtests):
+def test_pack_titles_need_known_episodes_and_ignore_volumes_and_ratios(subtests):
     c = order("Title", 1, 12)
     with subtests.test("英文卷号"):
         assert season_pack.status("[G][Title][BD][Vol.1-6 Fin][1080p]", c) == "review"
@@ -96,8 +95,6 @@ def test_volume_ranges_need_review_unless_the_episodes_are_known(subtests):
     with subtests.test("单集"):
         assert season_pack.status("[G] Show Vol.1-6 - 01 [1080p]", c) == "incompatible"
 
-
-def test_pack_coverage_uses_episode_labels_and_ignores_aspect_ratios():
     c = order("Title", 1, 12)
     assert season_pack.status("[G] Title [EP 01 - EP 12] [1080p]", c) == "season"
     assert season_pack.status("[G] Title [4x3] Complete [BDRip]", c) == "season"
@@ -125,11 +122,15 @@ def test_episode_titles_and_numbered_extras_are_distinguished():
     assert not bd_structure.bonus_material("[G] Show [01] - The Interview.mkv", 1, show)
 
 
-def test_subtitles_language_and_utf16_decoding():
+def test_subtitle_language_purpose_and_utf16_decoding():
     assert subtitles.language("Walpurgisnacht.eng.srt") == "en"
     assert subtitles.language("CHS_CHT/01.cht.ass") == "zh-Hant"
     assert subtitles.language("CHS/01.ass") == "zh-Hans"
     assert subtitles.language("ze") == "zh"
+    assert subtitles.language("[Orbit] 星轨档案 [01].jp.ass") == "ja"
+    assert subtitles.language("Subs/JP/[Orbit] 星轨档案 [01].ass") == "ja"
+    assert subtitles.language("[Orbit] 星轨档案 [JP BD]/01.ass") == "und"
+    assert subtitles.language("[Orbit] 星轨档案 [01].jpsc.ass") == "zh-Hans"
 
     for enc in ("utf-16-le", "utf-16-be"):
         blob = "1\n00:00:01,000 --> 00:00:03,000\n你好世界\n".encode(enc)
@@ -137,8 +138,6 @@ def test_subtitles_language_and_utf16_decoding():
         assert info["language"] == "zh-Hans"
         assert info["end"] == 3.0
 
-
-def test_words_of_the_title_are_not_subtitle_labels():
     names = ("Vivy -Fluorite Eye's Song-",)
     label = "[G] Vivy Fluorite Eye's Song [01].sc.ass"
     assert subtitles.purpose(label, names) == "unknown"

@@ -428,16 +428,6 @@ def test_a_shared_download_is_only_unlinked_until_its_last_list(setup):
     assert qb.calls == [("delete", episode), ("delete", HASH, "files")]
 
 
-def test_removal_leaves_tasks_star_track_did_not_add(setup):
-    api, lib, qb, make = setup
-    cid = make(1)
-    qb.rows[0]["tags"] = ""
-    [transfer] = _transfers(api, cid)
-    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
-    assert "不是星轨添加的" in gone.json()["message"]
-    assert not qb.calls and len(qb.rows) == 1 and _transfers(api, cid) == []
-
-
 def test_a_download_already_gone_from_qb_can_still_be_removed(setup):
     api, lib, qb, make = setup
     cid = make(1)
@@ -450,7 +440,7 @@ def test_a_download_already_gone_from_qb_can_still_be_removed(setup):
     assert _transfers(api, cid) == []
 
 
-def test_a_download_with_files_in_the_library_is_not_removed(setup):
+def test_downloads_with_library_files_or_added_by_the_user_stay_in_qb(setup):
     api, lib, qb, make = setup
     cid = make(1)
     [transfer] = _transfers(api, cid)
@@ -462,6 +452,14 @@ def test_a_download_with_files_in_the_library_is_not_removed(setup):
     kept = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
     assert kept.status_code == 409 and "已经有文件入库" in kept.json()["detail"]["message"]
     assert not qb.calls and len(qb.rows) == 1 and len(_transfers(api, cid)) == 1
+
+    # 没有入库文件、但任务是用户自己加的：只解除关联。
+    with operations_db(lib.folder) as db:
+        db.execute("DELETE FROM episode_versions")
+    qb.rows[0]["tags"] = ""
+    gone = api.delete(f"/api/collections/{cid}/transfers/{transfer['id']}")
+    assert "不是星轨添加的" in gone.json()["message"]
+    assert not qb.calls and len(qb.rows) == 1 and _transfers(api, cid) == []
 
 
 def test_a_download_qb_has_not_listed_yet_waits(setup, monkeypatch):

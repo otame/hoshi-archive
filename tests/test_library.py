@@ -116,8 +116,6 @@ def test_order_diff_and_frozen_snapshots(tmp_path):
         assert c.get(p).json()["targets"] == before
         assert create(c, "810001", "tvdb", keys=["S01E03"])["id"] == col["id"]
 
-
-def test_overlap_is_scoped_to_work_order_and_library(tmp_path):
     with TestClient(create_app(tmp_path, start_worker=False)) as client:
         original = create(client, keys=["S01E01", "S01E02"])
         create(client, "810001", "tvdb", keys=["S01E03"])

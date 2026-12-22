@@ -308,46 +308,6 @@ def test_plex_on_another_machine_reports_its_own_paths_for_the_same_files(tmp_pa
         assert {path: after[path] for path in before} == before
 
 
-@pytest.mark.slow
-def test_adopted_bd_is_washed_into_the_named_group_and_keeps_the_subtitles(
-    tmp_path, monkeypatch
-):
-    app, client, _, tv, movies, sections = _library(tmp_path)
-    library, scan = app.state.library, app.state.upgrade_scanner
-    with fake_plex(sections) as base:
-        _connect(client, base, plex_section_tiers={"1": "bd"})
-        _adopt(client, ["1:tmdb:tv:900001:1"])
-        _drain(library, rounds=4)
-        cid = client.get("/api/collections").json()["items"][0]["id"]
-        saved = client.put(
-            "/api/settings", json={"upgrade_bd": True, "upgrade_groups": "VCB-Studio"}
-        )
-        assert saved.status_code == 200, saved.text
-        watch = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
-        assert watch["rule"] == "group" and watch["accept"] == ["VCB-Studio"]
-
-        season = tv / SHOW / "S01"
-        old = {p.name: p.read_bytes() for p in season.glob("*.mkv")}
-        others = _tree(season)
-        _with_group_pack(monkeypatch, "VCB-Studio", year=2023)
-        hit = scan.run_once()
-        assert hit[0]["submitted"] and hit[0]["target_collection"] == cid
-        _drain(library, rounds=8)
-
-        after = ledger.active_versions(library.folder, cid)
-        assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
-        # 新正片沿用原来的文件名，内容换成了新版本；字幕、音轨和特典原样留着。
-        assert {p.name for p in season.glob("*.mkv")} == set(old)
-        assert all((season / name).read_bytes() != data for name, data in old.items())
-        now = _tree(season)
-        for path, stat in others.items():
-            if not path.endswith(".mkv") or "/Other/" in path:
-                assert now[path] == stat
-        final = client.get(f"/api/collections/{cid}").json()
-        assert final["progress"]["published"] == 12
-        assert final["upgrade_watch"]["state"] == "done"
-
-
 def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
@@ -376,24 +336,12 @@ def test_plex_lists_one_existing_path_per_season_or_movie(tmp_path, monkeypatch)
         assert plex_import.work_files(library, c) == []
 
 
-def test_a_movie_with_a_second_version_beside_it_is_not_adopted(tmp_path):
-    app, client, _, tv, movies, sections = _library(tmp_path)
-    stray = _video(movies / "星轨档案 剧场版 (2025)" / "[Another][星轨档案 剧场版][WEB-DL].mkv", "stray")
-    with fake_plex(sections) as base:
-        _connect(client, base, plex_section_tiers={"2": "bd"})
-        before = _tree(tv, movies)
-        job = _adopt(client, ["2:tmdb:movie:900002:movie"])
-        assert job["imported"] == 0
-        assert "文件夹里还有这部电影的别的文件：" + stray.name in job["skipped"][0]["reason"]
-        _drain(app.state.library, rounds=4)
-        assert _tree(tv, movies) == before
-
-
-def test_a_season_with_a_second_copy_of_an_episode_is_not_adopted(tmp_path):
+def test_a_season_or_movie_with_a_second_copy_beside_it_is_not_adopted(tmp_path):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library = app.state.library
     # Plex 不知道的另一份第 3 集：登记成 BD 之后它会被当成旧版本清掉，所以整季不认领。
     stray = _video(tv / SHOW / "S01" / "Another Release - S01E03.mkv", "stray")
+    another = _video(movies / "星轨档案 剧场版 (2025)" / "[Another][星轨档案 剧场版][WEB-DL].mkv", "another")
     # 另一部分段电影。
     part = _video(movies / "分段 (2025)" / "Split (2025) - pt1.mkv", "pt1")
     sections[1]["movies"].append(
@@ -406,14 +354,16 @@ def test_a_season_with_a_second_copy_of_an_episode_is_not_adopted(tmp_path):
         }
     )
     with fake_plex(sections) as base:
-        _connect(client, base, plex_section_tiers={"1": "bd"})
+        _connect(client, base, plex_section_tiers={"1": "bd", "2": "bd"})
         units = _units(client)
         split = units["2:tmdb:movie:900003:movie"]
         assert split["status"] == "blocked" and "分段电影" in split["reason"]
         before = _tree(tv, movies)
-        job = _adopt(client, ["1:tmdb:tv:900001:1"])
+        job = _adopt(client, ["1:tmdb:tv:900001:1", "2:tmdb:movie:900002:movie"])
         assert job["imported"] == 0
-        assert "Another Release - S01E03.mkv" in job["skipped"][0]["reason"]
+        reasons = {s["id"]: s["reason"] for s in job["skipped"]}
+        assert "Another Release - S01E03.mkv" in reasons["1:tmdb:tv:900001:1"]
+        assert "文件夹里还有这部电影的别的文件：" + another.name in reasons["2:tmdb:movie:900002:movie"]
         _drain(library, rounds=4)
         assert _tree(tv, movies) == before and stray.is_file()
         assert client.get("/api/collections").json()["items"] == []
@@ -531,7 +481,7 @@ def test_units_that_cannot_be_adopted_say_why(tmp_path):
 
 
 @pytest.mark.slow
-def test_a_batch_can_be_adopted_without_joining_the_wash(tmp_path, monkeypatch):
+def test_adopted_bd_joins_the_wash_only_when_allowed_and_keeps_the_subtitles(tmp_path, monkeypatch):
     app, client, _, tv, movies, sections = _library(tmp_path)
     library, scan = app.state.library, app.state.upgrade_scanner
     with fake_plex(sections) as base:
@@ -562,7 +512,27 @@ def test_a_batch_can_be_adopted_without_joining_the_wash(tmp_path, monkeypatch):
         # 在片单页恢复之后照常洗版。
         resumed = client.put(f"/api/collections/{cid}/upgrade", json={"disabled": False})
         assert resumed.status_code == 200 and resumed.json()["disabled"] is False
-        assert scan.run_once()[0]["submitted"]
+        watch = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+        assert watch["rule"] == "group" and watch["accept"] == ["VCB-Studio"]
+        season = tv / SHOW / "S01"
+        old = {p.name: p.read_bytes() for p in season.glob("*.mkv")}
+        others = _tree(season)
+        hit = scan.run_once()
+        assert hit[0]["submitted"] and hit[0]["target_collection"] == cid
+        _drain(library, rounds=8)
+
+        after = ledger.active_versions(library.folder, cid)
+        assert {v["release_group"] for v in after.values()} == {"VCB-Studio"}
+        # 新正片沿用原来的文件名，内容换成了新版本；字幕、音轨和特典原样留着。
+        assert {p.name for p in season.glob("*.mkv")} == set(old)
+        assert all((season / name).read_bytes() != data for name, data in old.items())
+        now = _tree(season)
+        for path, stat in others.items():
+            if not path.endswith(".mkv") or "/Other/" in path:
+                assert now[path] == stat
+        final = client.get(f"/api/collections/{cid}").json()
+        assert final["progress"]["published"] == 12
+        assert final["upgrade_watch"]["state"] == "done"
 
 
 def _split_cours(monkeypatch, starts):

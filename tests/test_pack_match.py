@@ -93,19 +93,24 @@ def test_translated_long_title_broadens_once_and_checks_both_ends(tmp_path, monk
     assert PackMatcher(movie, movie["work"]["title"]).related(SUBJECT)
 
 
-def test_keyword_does_not_erase_chapter_or_expand_to_unrelated_aliases():
+def test_matcher_keeps_chapters_volumes_and_seasons_apart():
     matcher = PackMatcher(MOVIE, "虹咲")
     assert matcher.related(SUBJECT)
     assert matcher.rank(SUBJECT, ARCHIVE)[0] == "exact"
     assert matcher.rank(SUBJECT.replace("第2章", "第１章"))[0] == "conflict"
     assert not PackMatcher(MOVIE, "另一部电影").related(SUBJECT)
 
-
-def test_movie_volume_matches_the_series_but_does_not_confirm_a_chapter():
     matcher = PackMatcher(MOVIE)
     title = "虹咲學園學園偶像同好會 Vol.2"
     assert matcher.related(title)
     assert matcher.rank(title)[0] == "uncertain"
+
+    work = {"title": "魔王2099 第二季", "kind": "tv"}
+    matcher = PackMatcher({"work": work, "targets": [{"season": 2}]})
+    assert matcher.related("魔王 2099 S02")
+    assert matcher.rank("魔王 2099 S02")[0] == "exact"
+    assert matcher.rank("魔王 2099 S01")[0] == "conflict"
+    assert work == {"title": "魔王2099 第二季", "kind": "tv"}
 
 
 def test_full_title_replaces_truncated_cached_label(tmp_path, monkeypatch):
@@ -161,12 +166,3 @@ def test_later_season_query_continues_past_unmarked_post(tmp_path, monkeypatch):
     matcher = PackMatcher(tv)
     assert matcher.rank("星軌檔案", "S02_SC.zip")[0] == "exact"
     assert matcher.rank("星軌檔案 第一季", "S02_SC.zip")[0] == "conflict"
-
-
-def test_spaced_numbers_and_season_aliases_are_preserved():
-    work = {"title": "魔王2099 第二季", "kind": "tv"}
-    matcher = PackMatcher({"work": work, "targets": [{"season": 2}]})
-    assert matcher.related("魔王 2099 S02")
-    assert matcher.rank("魔王 2099 S02")[0] == "exact"
-    assert matcher.rank("魔王 2099 S01")[0] == "conflict"
-    assert work == {"title": "魔王2099 第二季", "kind": "tv"}

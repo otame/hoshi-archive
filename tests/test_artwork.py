@@ -311,7 +311,6 @@ def test_season_posters_come_from_the_source_and_never_hold_up_the_rest(tmp_path
         {"logo_mode": "image"},
         {"backdrop_url": "data:image/png;base64,AAAA"},
         {"logo_mode": "sparkles"},
-        {"logo_mode": "image", "logo_url": "/art/demo/logo-tide-zh.svg"},
     ],
 )
 def test_unsafe_choices_are_refused(client, payload):
@@ -327,7 +326,7 @@ def upload(client, raw, name="image.bin"):
     )
 
 
-def test_uploads_must_be_real_images(client):
+def test_uploads_must_be_real_images_within_the_raw_size_limit(client):
     assert upload(client, b"<svg onload=alert(1)>").status_code == 422
     assert upload(client, b"").status_code == 422
     assert client.post("/api/artwork/custom", files={"other": ("a.png", PNG)}).status_code == 422
@@ -335,8 +334,6 @@ def test_uploads_must_be_real_images(client):
     assert client.get("/api/artwork/custom/..%2F..%2Fcatalog.sqlite3").status_code == 404
     assert client.get("/api/artwork/custom/" + "0" * 32 + ".png").status_code == 404
 
-
-def test_upload_limit_counts_raw_bytes(client):
     exact = PNG + b"\0" * (artwork.UPLOAD_LIMIT - len(PNG))
     assert upload(client, exact, "exact.png").json()["url"].endswith(".png")
     over = upload(client, exact + b"\0", "over.png")

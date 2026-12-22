@@ -47,7 +47,7 @@ def test_a_folder_plex_sees_under_the_same_path_is_scanned_alone():
     assert targets == [("1", "/data/TV Shows/星轨档案"), ("2", "/data/Movies/剧场版")]
 
 
-def test_the_tracking_folder_is_translated_to_the_path_plex_sees():
+def test_tracked_shows_are_scanned_under_the_plex_tracking_folder():
     targets = plex.scan_targets(
         config(tracking_root="/data/追番", plex_tracking_root="D:\\Anime\\追番"),
         ["/data/追番/星轨档案"],
@@ -55,8 +55,6 @@ def test_the_tracking_folder_is_translated_to_the_path_plex_sees():
     )
     assert targets == [("3", "D:\\Anime\\追番\\星轨档案")]
 
-
-def test_tracked_shows_in_the_tv_library_use_the_plex_tracking_folder_too():
     targets = plex.scan_targets(
         config(plex_tracking_root="/media/tv"),
         ["/data/TV Shows/星轨档案"],
@@ -65,7 +63,7 @@ def test_tracked_shows_in_the_tv_library_use_the_plex_tracking_folder_too():
     assert targets == [("1", "/media/tv/星轨档案")]
 
 
-def test_a_path_plex_cannot_see_scans_every_section_of_that_kind():
+def test_unseen_paths_or_many_folders_become_full_scans(monkeypatch):
     other_tv = {**TV, "key": "4", "locations": ["/elsewhere"]}
     targets = plex.scan_targets(
         config(),
@@ -75,6 +73,11 @@ def test_a_path_plex_cannot_see_scans_every_section_of_that_kind():
     )
     # Never a movie section for an episode; no partial scan beside a full one.
     assert targets == [("1", None), ("4", None)]
+
+    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
+    folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
+    assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
+    assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
 
 
 def test_plex_on_another_machine_scans_the_folder_under_its_own_path():
@@ -143,13 +146,6 @@ def test_mounts_come_from_files_both_sides_can_see(tmp_path):
     assert plex.library_mounts(settings, works) == [("/Volumes/video", str(share))]
     # Plex 和本应用看到的路径一样时不需要对照。
     assert plex.library_mounts(settings, [show("31", str(episode))]) == []
-
-
-def test_many_folders_in_one_section_become_one_full_scan(monkeypatch):
-    monkeypatch.setattr(plex.scan, "_scan_max_paths", 2)
-    folders = [f"/data/TV Shows/作品{n}" for n in range(3)]
-    assert plex.scan_targets(config(), folders, [TV]) == [("1", None)]
-    assert len(plex.scan_targets(config(), folders[:2], [TV])) == 2
 
 
 @contextmanager

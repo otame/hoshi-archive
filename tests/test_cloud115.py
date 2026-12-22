@@ -319,11 +319,22 @@ def _ready_direct(lib, c):
     return tid, Path(poll(lib, c)["assets"][0]["path"])
 
 
-def test_lost_direct_video_is_rechecked_only_after_background_refresh_and_can_retry(setup):
+def test_direct_recheck_waits_for_mount_retries_lost_video_and_protects_replaced_one(setup, tmp_path):
     from backend.library.diagnostics import queues
 
     lib, c, _, _ = setup
     tid, path = _ready_direct(lib, c)
+    # 下载盘整个不见了：等它回来，不当成文件丢失。
+    root = tmp_path / "downloads"
+    away = root.rename(tmp_path / "away")
+    root.mkdir()
+    assert lib._work_once()
+    assert step(lib, tid)["phase"] == "ready"
+    root.rmdir()
+    away.rename(root)
+    assert step(lib, tid)["phase"] == "ready"
+    # 只丢了视频：后台刷新之后才重新核对，可以重试。
+    lib.wake(c["id"])
     path.rename(path.with_suffix(".bak"))
     before = cloud_jobs.job_for(lib.folder, tid)
     assert lib.preview(c["id"])["issues"][0]["code"] == "CLOUD115"
@@ -341,19 +352,11 @@ def test_lost_direct_video_is_rechecked_only_after_background_refresh_and_can_re
         step(lib, tid)
     assert step(lib, tid)["phase"] == "ready"
     assert path.read_bytes() == VIDEO and path.with_suffix(".bak").read_bytes() == VIDEO
-
-
-def test_direct_recheck_waits_for_mount_then_protects_replaced_video(setup, tmp_path):
-    lib, c, _, _ = setup
-    tid, path = _ready_direct(lib, c)
-    root = tmp_path / "downloads"
-    away = root.rename(tmp_path / "away")
-    root.mkdir()
-    assert lib._work_once()
-    assert step(lib, tid)["phase"] == "ready"
-    root.rmdir()
-    away.rename(root)
+    # 被换成别的内容：停下，不覆盖。
+    poll(lib, c)
     path.write_bytes(b"replacement")
+    lib.wake(c["id"])
+    assert lib._work_once()
     assert step(lib, tid)["phase"] == "failed"
     assert path.read_bytes() == b"replacement"
 
@@ -458,7 +461,7 @@ def test_worker_reclaims_only_completed_boost_staging(setup):
     assert not poll(lib, c)["assets"]
 
 
-def test_rejected_private_unconfirmed_and_pure_v2(setup):
+def test_sources_that_openlist_may_download_or_boost(setup):
     lib, c, _, _ = setup
     with pytest.raises(TransferError):
         service.submit(lib.folder, lib.config(), c, {"magnet": MAGNET, "downloader": "115"})
@@ -470,6 +473,32 @@ def test_rejected_private_unconfirmed_and_pure_v2(setup):
         with pytest.raises(TransferError):
             cloud_jobs.check(lib.folder, lib.config(), source, scope, hashes, "pack", True)
     assert not service.list_transfers(lib.folder, lib.config(), c["id"])
+
+    lib, *_ = setup
+    # 公开索引共用同一校验。手动添加的额外确认由 WEB 导入用例覆盖。
+    args = (lib.folder, lib.config(), "nyaa")
+    assert (
+        cloud_jobs.check(*args, "public", [HASH, "b" * 64], "episode", True, kind="boost")[0]
+        == HASH
+    )
+    with pytest.raises(TransferError, match="直下"):
+        cloud_jobs.check(*args, "public", [HASH], "episode", True)
+    assert cloud_jobs.check(*args, "public", [HASH], "episode", True, tier="web")[0] == HASH
+    for scope, hashes in [
+        ("private", [HASH]),
+        ("public", ["b" * 64]),
+        ("public", [HASH, "c" * 40]),
+    ]:
+        with pytest.raises(TransferError):
+            cloud_jobs.check(*args, scope, hashes, "episode", True, kind="boost")
+    # 蜜柑和动漫花园的种子也要先确认是公开的。
+    for source in ("mikan", "dmhy"):
+        args = (lib.folder, lib.config(), source)
+        with pytest.raises(TransferError):
+            cloud_jobs.check(*args, "private", [HASH], "pack")
+        with pytest.raises(TransferError, match="公开"):
+            cloud_jobs.check(*args, "private", [HASH], "episode", tier="web")
+        assert cloud_jobs.check(*args, "public", [HASH], "pack")[0] == HASH
 
 
 def test_ambiguous_add_never_resubmits_or_sends_tracker(setup, monkeypatch):
@@ -505,17 +534,6 @@ def test_ambiguous_add_never_resubmits_or_sends_tracker(setup, monkeypatch):
     row = service.list_transfers(lib.folder, lib.config(), c["id"])[0]
     assert row["client"] == service.client_key(lib.config()) and row["status"] == "queued"
     assert cloud_jobs.job_for(lib.folder, tid) is None
-
-
-def test_bad_hash_never_reaches_media(setup, monkeypatch):
-    lib, c, _, _ = setup
-    tid = direct(lib, c)
-    step(lib, tid)
-    poll(lib, c)
-    monkeypatch.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
-    assert step(lib, tid)["phase"] == "failed"
-    assert poll(lib, c)["issues"][0]["code"] == "CLOUD115"
-    assert not poll(lib, c)["assets"]
 
 
 @pytest.mark.parametrize("valid", [True, False])
@@ -774,26 +792,6 @@ def test_single_file_boost_with_sibling_and_rollback(setup, monkeypatch, valid):
         assert step(lib, tid)["phase"] == "failed"
         assert video.read_bytes() == b"partial" and task["state"] == "downloading"
     assert sibling.read_bytes() == b"untouched"
-
-
-def test_public_episode_boost_and_web_direct(setup):
-    lib, *_ = setup
-    # 公开索引共用同一校验。手动添加的额外确认由 WEB 导入用例覆盖。
-    args = (lib.folder, lib.config(), "nyaa")
-    assert (
-        cloud_jobs.check(*args, "public", [HASH, "b" * 64], "episode", True, kind="boost")[0]
-        == HASH
-    )
-    with pytest.raises(TransferError, match="直下"):
-        cloud_jobs.check(*args, "public", [HASH], "episode", True)
-    assert cloud_jobs.check(*args, "public", [HASH], "episode", True, tier="web")[0] == HASH
-    for scope, hashes in [
-        ("private", [HASH]),
-        ("public", ["b" * 64]),
-        ("public", [HASH, "c" * 40]),
-    ]:
-        with pytest.raises(TransferError):
-            cloud_jobs.check(*args, scope, hashes, "episode", True, kind="boost")
 
 
 def test_web_episode_boost_waits_for_public_qb_metadata(setup, monkeypatch):
@@ -1125,7 +1123,7 @@ def test_openlist_failure_and_cloud_error_do_not_leak_details(setup, monkeypatch
     assert "private-access" not in str(error.value)
 
 
-def test_lost_response_recovered_by_exact_task_and_path(setup, monkeypatch):
+def test_lost_response_and_retry_reuse_the_exact_task_and_never_resubmit(setup, monkeypatch):
     lib, c, task, calls = setup
     tid = direct(lib, c)
     request = openlist._request
@@ -1142,7 +1140,20 @@ def test_lost_response_recovered_by_exact_task_and_path(setup, monkeypatch):
     assert step(lib, tid)["phase"] == "cloud"
     job = step(lib, tid)
     assert job["phase"] == "review" and job["remote_id"] == "remote-1"
+    # 内容校验不过就不交给媒体库。重试沿用已完成的云端任务，不再提交。
+    poll(lib, c)
+    good = openlist.stream
+    monkeypatch.setattr(openlist, "stream", lambda url, offset, size, **kw: [b"x" * size])
+    assert step(lib, tid)["phase"] == "failed"
+    batch = poll(lib, c)
+    assert batch["issues"][0]["code"] == "CLOUD115" and not batch["assets"]
+    monkeypatch.setattr(openlist, "stream", good)
+    cloud_jobs.action(lib, c["id"], tid, "retry")
+    assert step(lib, tid)["phase"] == "review"
     assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
+    openlist.disconnect(lib.folder)
+    poll(lib, c)
+    assert step(lib, tid)["phase"] == "failed"
 
 
 def test_directory_pagination_and_missing_integrity(monkeypatch):
@@ -1179,19 +1190,6 @@ def test_directory_pagination_and_missing_integrity(monkeypatch):
         )
         with pytest.raises(TransferError):
             client.manifest("/115/x", {})
-
-
-def test_retry_reuses_completed_task_and_does_not_resubmit(setup):
-    lib, c, task, calls = setup
-    tid = direct(lib, c)
-    assert step(lib, tid)["phase"] == "review"
-    cloud_jobs.update(lib.folder, tid, phase="failed")
-    cloud_jobs.action(lib, c["id"], tid, "retry")
-    assert step(lib, tid)["phase"] == "review"
-    assert len([u for u, _ in calls if u.endswith("add_offline_download")]) == 1
-    openlist.disconnect(lib.folder)
-    poll(lib, c)
-    assert step(lib, tid)["phase"] == "failed"
 
 
 def test_http_openlist_subpath_and_proxy_only_authenticate_api():

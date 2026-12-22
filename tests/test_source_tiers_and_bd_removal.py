@@ -206,10 +206,12 @@ def test_alembic_0008_drops_release_watches_and_normalizes_legacy_lifecycles(tmp
     engine.dispose()
 
 
-def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_path):
+def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANIMEBD_PUBLISH_MODE", "hardlink")
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
         library = client.app.state.library
         legacy_payload = {
+            "publish_mode": "copy",
             "release_group": "VCB-Studio",
             "mikan_base_url": "https://mikanime.tv",
             "rss_v2_enabled": True,
@@ -233,6 +235,7 @@ def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_pa
         assert cfg["mikan_base_url"] == "https://mikanime.tv"
         assert cfg["rss_v2_enabled"] is True
         for retired in (
+            "publish_mode",
             "bd_tracking_enabled",
             "bd_tracking_mode",
             "bd_disk_budget_gb",
@@ -249,6 +252,7 @@ def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_pa
         body = res.json()
         assert body["mikan_base_url"] == "https://mikanime.tv"
         assert "bd_tracking_enabled" not in body
+        assert "publish_mode" not in body
         assert "plex_path_mappings" not in body
 
         # Saving an unrelated setting must succeed and scrub retired keys from SQLite.
@@ -259,11 +263,13 @@ def test_legacy_bd_upgrade_settings_silently_ignored_and_stripped_on_save(tmp_pa
         )
         assert stored["rss_default_category"] == "anime-rss"
         assert "bd_tracking_enabled" not in stored
+        assert "publish_mode" not in stored
         assert "quarantine_hours" not in stored
         assert "plex_path_mappings" not in stored
 
         # Submitting a retired key via API returns 422.
         assert client.put("/api/settings", json={"bd_tracking_enabled": True}).status_code == 422
+        assert client.put("/api/settings", json={"publish_mode": "hardlink"}).status_code == 422
 
 
 # ---------------------------------------------------------------------------

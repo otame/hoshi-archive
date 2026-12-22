@@ -23,6 +23,7 @@ def _error_cases(base):
         ({"ffprobe": "/bin/sh"}, "未知或只读设置字段"),
         ({"default_provider": "bangumi"}, "元数据源无效"),
         ({"title_logo": "fr"}, "标题 Logo 语言无效"),
+        ({"poster_language": "off"}, "海报语言无效"),
         ({"qb_url": 5}, "qb_url 需要文本"),
         ({"upgrade_bd": "yes"}, "upgrade_bd 需要布尔开关"),
         (

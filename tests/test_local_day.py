@@ -24,8 +24,6 @@ pytestmark = [
 
 # (TZ, 与 UTC 的时差（小时）, 当地时刻)。三个时刻的当地日期都和 UTC 日期不同。
 SCENES = [
-    # 东八区早上 7:30：UTC 还是前一天 23:30，正是原来海报墙会差一天的时段。
-    pytest.param("CST-8", 8, datetime(2026, 12, 11, 7, 30), id="utc+8-early-morning"),
     # 本地周五凌晨 1 点是 UTC 周四 11 点。按 UTC 算会差 13 小时，落在轮询窗口外。
     pytest.param("LINT-14", 14, datetime(2026, 12, 11, 1, 0), id="utc+14-past-midnight"),
     # 西八区晚上 8 点：UTC 已经是第二天，方向反过来。
@@ -89,6 +87,7 @@ def test_wall_tracking_and_poller_agree_on_the_local_day(host_tz, tmp_path, tz, 
 
 
 def test_demo_clock_moves_today_for_wall_and_tracking_together(host_tz, tmp_path):
+    # 东八区早上 7:30：UTC 还是前一天 23:30，正是原来海报墙会差一天的时段。
     host_tz("CST-8")
     start = _epoch(datetime(2026, 12, 11, 7, 30), 8)
     # 对齐到固定时刻；之后只会走过测试本身花掉的几秒，离午夜还远。

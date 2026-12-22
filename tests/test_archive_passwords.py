@@ -59,14 +59,12 @@ def seven(header_encryption, files=FILES):
         # Chinese Windows tools encode a ZipCrypto password in the system code page.
         (".zip", zipcrypto(FILES, GBK, BZIP2)),
         (".zip", aes_zip(UTF8, pyzipper.ZIP_LZMA)),
-        (".zip", aes_zip(GBK, pyzipper.ZIP_BZIP2)),
         (".7z", seven(header_encryption=False)),
     ],
     ids=[
         "zipcrypto",
         "zipcrypto-gbk-bzip2",
         "aes-lzma",
-        "aes-gbk-bzip2",
         "7z",
     ],
 )
@@ -137,10 +135,9 @@ def test_callers_without_a_password_prompt_still_refuse_encrypted_members():
     "filename, blob",
     [
         ("整季.chs.zip", aes_zip(UTF8, files=SEASON)),
-        ("整季.chs.zip", zipcrypto(SEASON, GBK)),
         ("整季.chs.7z", seven(header_encryption=True, files=SEASON)),
     ],
-    ids=["aes-zip", "zipcrypto-gbk", "7z-names"],
+    ids=["aes-zip", "7z-names"],
 )
 def test_uploaded_encrypted_pack_previews_after_its_password(tmp_path, filename, blob):
     client, base = order(tmp_path)

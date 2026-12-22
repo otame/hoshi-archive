@@ -396,7 +396,7 @@ def test_anibt_feed_reads_infohash_from_torrent_block_and_drops_foreign_enclosur
     assert item["group"] == "SweetSub&LoliHouse"
 
 
-def test_animegarden_feed_decodes_base32_magnet_hash():
+def test_magnet_feeds_decode_base32_hash_and_ignore_placeholder_sizes():
     items = feeds.parse_tracking_feed(ANIMEGARDEN_XML, "animegarden")
     assert len(items) == 1
     item = items[0]
@@ -406,8 +406,6 @@ def test_animegarden_feed_decodes_base32_magnet_hash():
     # AnimeGarden writes length="0" and dmhy length="1": placeholders, not sizes.
     assert item["size_bytes"] is None
 
-
-def test_dmhy_feed_placeholder_length_is_not_a_size():
     xml = f"""<rss><channel><item><title>{TITLE}</title>
     <link>http://share.dmhy.org/topics/view/731690_x.html</link>
     <enclosure url="magnet:?xt=urn:btih:{GARDEN_BTIH}" length="1" type="application/x-bittorrent" />
