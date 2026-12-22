@@ -49,7 +49,7 @@ def _tracking(collection):
     )
 
 
-def describe(collection, *, by_id=None, watch=None, machine="", web=""):
+def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", web=""):
     """`by_id` is the Plex index, or None while no Plex library has been read."""
     work = collection.get("work") or {}
     movie = work.get("kind") == "movie"
@@ -68,9 +68,9 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
         if isinstance(row, dict) and row.get("key")
     }
     transfers = collection.get("download_progress") or {}
-    # A running transfer is the collection's, not any one episode's. For a show still being
-    # followed, the episodes not here yet are mostly ones that have not aired.
-    busy = not _tracking(collection) and int(transfers.get("count") or 0) > int(
+    # 追更时只把单集下载明确关联的集标为下载中，后面还没播的集继续等待。
+    tracking = _tracking(collection)
+    busy = not tracking and int(transfers.get("count") or 0) > int(
         transfers.get("finished") or 0
     )
 
@@ -98,7 +98,8 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
         elif row.get("downloaded"):
             stage = "organizing"
         else:
-            stage = "downloading" if busy else "waiting"
+            in_progress = target.get("key") in downloading if tracking else busy
+            stage = "downloading" if in_progress else "waiting"
         seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
         if holder is not None:
             holds[id(holder)] += 1
@@ -123,7 +124,7 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
     # A pack may still need review even when Plex has every selected episode.
     # Preserve the per-episode counts: these files aren't confirmed targets yet.
     reviewing = report.get("scope_candidates") and not collection.get("cancelled")
-    done = bool(settled) and settled >= expected and not _tracking(collection) and not reviewing
+    done = bool(settled) and settled >= expected and not tracking and not reviewing
 
     viewing = None
     playable = [episode for episode in counted if episode["in_plex"]]
@@ -179,8 +180,14 @@ def describe(collection, *, by_id=None, watch=None, machine="", web=""):
     }
 
 
-def annotate(root, config, collections, *, activity=None):
-    """Add `readiness` to each collection. Their `download_progress` should already be set."""
+def annotate(root, config, collections, *, mode=None, activity=None):
+    """从同一份下载状态计算片单进度和逐集就绪状态。"""
+    from .transfers import controls
+
+    downloading = {}
+    cid = collections[0]["id"] if len(collections) == 1 else None
+    sizes = controls.summaries(root, mode or namespace(config), cid, downloading=downloading)
+    empty = controls.summary([])
     status, works = plex.snapshot(root, config, with_works=True, activity=activity)
     by_id = watch = None
     machine = ""
@@ -190,23 +197,27 @@ def annotate(root, config, collections, *, activity=None):
         watch = plex.watch_index(root, config)
         machine = plex.machine(root, config)
     for collection in collections:
-        collection["readiness"] = describe(collection, by_id=by_id, watch=watch, machine=machine, web=web)
+        cid = collection["id"]
+        collection["download_progress"] = sizes.get(cid, empty)
+        # 刚开始追更，后台还没刷新收藏报告时，后半季也要立即计入进度。
+        # 列表缓存共用原报告，只在页面返回的副本上清掉过时的归档标记。
+        report = collection.get("report") or {}
+        if _tracking(collection) and report.get("later"):
+            collection["report"] = {**report, "later": [], "complete": False}
+        collection["readiness"] = describe(
+            collection, downloading=downloading.get(cid, ()),
+            by_id=by_id, watch=watch, machine=machine, web=web,
+        )
     return collections
 
 
 def collections(library, *, limit=200, activity=None):
     """The library's collections, newest first, each with its readiness."""
-    from .transfers import controls
-
     rows = library.store.all(
         "SELECT * FROM collections WHERE state<>'deleted' ORDER BY updated DESC LIMIT ?",
         (limit,),
     )
-    sizes = controls.summaries(library.folder, namespace(library.config()))
-    empty = controls.summary([])
     found = [library.from_row(row) for row in rows]
-    for collection in found:
-        collection["download_progress"] = sizes.get(collection["id"], empty)
     return annotate(library.folder, library.config(), found, activity=activity)
 
 

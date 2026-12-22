@@ -787,11 +787,11 @@ def _write_subscription_row(run, cid: str, settings: _SubscriptionSettings, stam
 
 
 def _tracking_lifecycle(collection: dict, enabled: bool) -> tuple[str, str]:
-    """保存订阅后片单的生命周期和目标模式：启用即回到追更（已归档的除外）。"""
+    """分段播出的前半季可能已归档。启用订阅后，复用的片单也要继续追更。"""
+    if enabled:
+        return "tracking", "dynamic"
     next_lifecycle = collection.get("lifecycle") or "tracking"
     next_target_mode = collection.get("target_mode") or "dynamic"
-    if next_lifecycle != "archived" and enabled:
-        return "tracking", "dynamic"
     if next_lifecycle not in {"tracking", "aired", "collecting", "archived"}:
         next_lifecycle = "aired"
     return next_lifecycle, next_target_mode

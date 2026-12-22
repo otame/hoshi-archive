@@ -122,7 +122,6 @@ def create_collection(request: Request, payload: rq.CollectionCreate):
 def detail(request: Request, cid: str):
     from ..media.ledger import collection_source_tiers
     from ..tracking.service import get_subscription
-    from ..transfers import controls
 
     library = request.app.state.library
     mode = request.app.state.mode
@@ -136,14 +135,11 @@ def detail(request: Request, cid: str):
     c["source_tier"] = collection_source_tiers(
         library.folder, [c], roots=known_roots
     ).get(cid)
-    c["download_progress"] = controls.summaries(library.folder, mode, cid).get(
-        cid, controls.summary([])
-    )
     c["subscription"] = get_subscription(library, cid, include_items=False)
+    readiness.annotate(library.folder, cfg, [c], mode=mode, activity=library.record_activity)
     c["upgrade_watch"] = upgrade_scanner.describe(c)
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
-    readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
     c["staging"] = library.staging.progress(cid)
     c["history"] = [
         {**r, **description(r)}
