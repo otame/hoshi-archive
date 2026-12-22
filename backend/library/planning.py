@@ -363,7 +363,8 @@ class Planning:
             return {**plan, "id": pid, "issues": [*plan.get("issues", []), *issues]}
 
     def apply(self, pid, version):
-        from ..media import apply_plan
+        """确认预览。只记下用户同意的内容并安排入库，写入由后台完成。"""
+        from ..media import approval
 
         record = self.store.one("SELECT collection_id FROM plans WHERE id=?", (pid,))
         if not record:
@@ -383,24 +384,31 @@ class Planning:
                 from ..media.layout_migration import migrate_layout
 
                 layout = migrate_layout(self.folder, config, c, apply=True)
-                result = {
-                    "renamed": layout["count"],
-                    "published": [],
-                    "ancillary": [],
-                    "issues": [],
-                }
-            else:
-                result = apply_plan(
-                    self.folder,
-                    config,
-                    c,
-                    plan,
-                    lease.current,
-                    clock=self.clock,
-                )
-                self._after_publish(c, config, plan, result, lease.current)
-            self.wake(cid, lease=lease)
-            return result
+                self.wake(cid, lease=lease)
+                return {"scheduled": False, "renamed": layout["count"]}
+            if c["policy"].get("preview"):
+                approval.confirm(self.folder, cid, plan)
+            try:
+                self.wake(cid, lease=lease)
+            except Interrupted:
+                approval.withdraw(self.folder, cid)  # 接口会要求重新预览，这次确认不能生效。
+                raise
+            return {"scheduled": True, "renamed": 0}
+
+    def _approved(self, cid, plan, issues):
+        """需要预览的片单，现在的计划是否还是用户确认过的那一份。"""
+        from ..media import approval
+
+        if approval.finished(plan):
+            approval.withdraw(self.folder, cid)
+            return False
+        state = approval.check(self.folder, cid, plan)
+        if state == "stale":
+            issues.append({
+                "code": "PREVIEW_CHANGED",
+                "message": "确认入库后，文件、选集或设置有变化，其余文件没有写入。请重新生成预览并确认",
+            })
+        return state == "active"
 
     def _after_publish(self, c, config, plan, result, proceed):
         # 复制或替换期间租约可能已失效。通知已经落盘的变更，下一轮复用成品时不会再写。

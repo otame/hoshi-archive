@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 
 import pytest
+from media_fixtures import StagingQueue
 from test_media import MOVIE as SAMPLE_MKV
 from test_media import library  # noqa: F401
 from tracking_fixtures import _demo_config, record_web_v1, revision_files
 
 from backend.clock import ManualClock
-from backend.media import ledger, publish, replace, supersede
+from backend.media import ledger, publish, replace, staging, supersede
 from backend.media.core import MediaError, stamp, stamp_tokens, token
 from backend.media.subtitles import database as operations_db
 
@@ -188,6 +189,38 @@ def test_copy_shares_blocks_where_the_file_system_can(env, monkeypatch, supporte
     assert dst.read_bytes() == video.read_bytes()
     # 克隆共用同一份数据，不用再读。不支持时退回普通复制，并照常回读核验。
     assert (len(copied), len(read)) == ((0, 0) if supported else (1, 1))
+
+
+def test_shared_staged_file_outlives_the_collection_that_gave_up(env):
+    data, config, collection = env
+    config["publish_mode"] = "copy"
+    video, dst = _video(data, config)
+    queue = StagingQueue(data, config, deferred=True)
+    other = {**collection, "id": "other"}
+    plans = {c["id"]: _plan(config, c, [_op(KEY, "video", video, dst)]) for c in (collection, other)}
+
+    def publish_for(c):
+        stager = queue.stager(c)
+        return publish.apply_plan(data, config, c, plans[c["id"]], stager=stager), stager
+
+    # 两张片单要同一个文件，只写一份。其中一张不要了，另一张照样用得上。
+    assert publish_for(collection)[0]["staging"] == publish_for(other)[0]["staging"] == [KEY]
+    queue.stager(collection).settle()
+    staging.collect(data)
+    job = queue.write()
+    assert staging.waiting(data, job["id"]) == {"other"} and not queue.write()
+    assert {n["collection"] for n in staging.notices(data)} == {"other"}
+    staging.delivered(data, staging.notices(data))
+    # 又要了：共用已经写好的文件。先入库的用掉它，同时通知另一张来登记。
+    ready, stager = publish_for(collection)
+    assert ready["published"] == [KEY] and dst.read_bytes() == video.read_bytes()
+    assert "other" in {n["collection"] for n in staging.notices(data)}
+    assert publish_for(other)[0]["published"] == [KEY]
+    assert not staging.waiting(data) and not list(stager_folder(config).glob("*.part"))
+
+
+def stager_folder(config):
+    return Path(config["tv_root"]) / ".anime-bd-staging"
 
 
 def test_file_already_in_library_needs_matching_published_record(env):

@@ -81,14 +81,17 @@ class Worker:
     def _publish_ready(self, c, config, batch, plan, issues, *, lease=None):
         """Write what is ready. Returns the report and whether the order is done, or None
         in place of the latter when it stopped halfway to let other orders go first."""
-        from ..media import apply_plan, build_plan
+        from ..media import apply_plan, approval, build_plan
+        from ..media.staging import Stager
 
         cid = c["id"]
-        paused = False
+        paused = staging = False
         proceed = lease.current if lease else lambda: self.runnable(cid)
         preview_only = bool(c["policy"].get("preview"))
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
-        if not preview_only and not order_conflict:
+        stager = Stager(self.folder, config, c, self.staging)
+        writing = not order_conflict and (not preview_only or self._approved(cid, plan, issues))
+        if writing:
             if lease:
                 self._show_manual_matches(c, lease, batch, plan, issues)
                 lease.check()
@@ -106,9 +109,12 @@ class Worker:
                 proceed,
                 pause=pause if lease else None,
                 clock=self.clock,
+                stager=stager,
             )
+            self.staging.notified.set()  # 共用的成品已入库，等它的其他片单也要唤醒。
             self._after_publish(c, config, plan, result, proceed)
             paused = bool(result.get("paused"))
+            staging = bool(result.get("staging"))
             issues.extend(result.get("issues", []))
             if (
                 result.get("published")
@@ -120,6 +126,10 @@ class Worker:
                 plan = build_plan(
                     self.folder, config, enriched, batch.get("assets", []), c["decisions"]
                 )
+                if preview_only and approval.finished(plan):
+                    approval.withdraw(self.folder, cid)
+        if not paused and proceed():
+            stager.settle()
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
             from ..media.fonts import collect
@@ -127,11 +137,11 @@ class Worker:
 
             assets = batch.get("assets", [])
             restore_report(self.folder, cid, report)
-        if paused:
+        if paused or staging:
             # The rest of the season is still to be written. Fonts and the evidence for
             # removing download sources wait for the pass that finishes it.
             self._keep_results(c["report"], report)
-            return report, None
+            return report, None if paused else False
         if config["mode"] == "live":
             fonts = None
             if not proceed():
@@ -475,12 +485,53 @@ class Worker:
             self.downloads.step()
             while self.download_events._step() == 0:
                 pass
+            self.staging.step()
+        self._wake_prepared()
         token = uuid.uuid4().hex
         cid = self._claim(token)
         if not cid:
             return False
         self.refresh(cid, token)
         return True
+
+    def _wake_prepared(self):
+        """唤醒等暂存文件的片单。通知先落盘，交付后才删掉：文件写好时片单可能正在整理，
+        结束时会改写排期，所以等租约放开再唤醒。不推进输入版本，用户手里的预览仍然有效。"""
+        from ..media import staging
+
+        if not self.staging.notified.is_set():
+            return
+        self.staging.notified.clear()
+        now, delivered = self.now(), []
+        rows = staging.notices(self.folder)
+        for row in rows:
+            key = (row["collection"], now)
+            with self.store.tx() as run:
+                run("UPDATE collections SET next_run=0 WHERE id=? AND lease_until<=?", key)
+                leased = run("SELECT 1 FROM collections WHERE id=? AND lease_until>?", key).first()
+            if not leased:
+                delivered.append(row)
+        if delivered:
+            staging.delivered(self.folder, delivered)
+        if len(delivered) < len(rows):
+            self.staging.notified.set()
+
+    def _sweep_staging(self):
+        """启动后清一次上次中断留下的暂存文件。入库线程是这些名字的唯一写入者。"""
+        from ..media import staging
+
+        config = self.config()
+        roots = {config.get(name) for name in ("tv_root", "movie_root", "tracking_root")}
+        roots |= {r["library_root"] for r in self.store.all("SELECT DISTINCT library_root FROM collections")}
+        folders = {Path(root) / ".anime-bd-staging" for root in roots if root}
+        if config.get("staging_root"):
+            folders.add(Path(config["staging_root"]))
+        with self.work:
+            for folder in folders:
+                try:
+                    staging.sweep(self.folder, folder)
+                except OSError as exc:
+                    log.warning("无法清理暂存目录：%s", type(exc).__name__)
 
     def _season_end(self):
         """Hand one finished subscription to 季度完结处理 when it is due (at most every 10 minutes)."""
@@ -494,6 +545,9 @@ class Worker:
         return done
 
     def _step(self):
+        if not self._swept:
+            self._swept = True
+            self._sweep_staging()
         return 0 if self._work_once() else 0.6
 
     def _failure_delay(self, failures):
@@ -503,9 +557,11 @@ class Worker:
 
     def _before_start(self):
         try:
+            from ..media.publish import load_verified
             from ..media.supersede import recover_pending_swaps
 
             recover_pending_swaps(self.folder, clock=self.clock)
+            load_verified(self.folder)
         except Exception as exc:
             log.error("启动恢复未完成洗集事务失败：%s", type(exc).__name__)
         try:

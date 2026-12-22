@@ -275,7 +275,7 @@ def test_schedule_diagnostics_use_existing_auth_and_only_expose_fixed_codes(tmp_
             ("worker", "scheduler", "rss_poller", "upgrade_scanner", "cloud_worker",
              "subtitle_autofill", "bangumi", "download_events", "download_sync",
              "download_commands", "download_review", "source_cleanup", "online_subtitles",
-             "season_end", "maintenance", "archive_inspection"), "disabled"
+             "season_end", "maintenance", "archive_inspection", "media_staging"), "disabled"
         )
 
 

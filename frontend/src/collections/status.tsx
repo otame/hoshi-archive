@@ -50,6 +50,8 @@ function awaitsPreview(c: CollectionBase) {
   if ("awaiting_preview" in c && typeof c.awaiting_preview === "boolean") {
     return c.awaiting_preview;
   }
+  // 已经确认过，后台正在写入。
+  if ("staging" in c && c.staging) return false;
   return (
     !!c.policy?.preview &&
     reportRows(c).some((r) => r.status === "ready" && !r.published)

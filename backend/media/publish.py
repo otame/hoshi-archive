@@ -1,12 +1,12 @@
 """Publish verified sidecars before videos, without overwriting any existing entry."""
 
 import errno
-import hashlib
 import json
 import os
 import shutil
 import threading
 import time
+import uuid
 from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,6 +17,7 @@ from ..settings_ui import settings_path
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
+    Watched,
     confined,
     digest,
     folded_path,
@@ -56,6 +57,9 @@ def library_root(config, collection):
 _digests = OrderedDict()
 # Clones made by copy_to_staging(): identity of the clone -> identity of its source.
 _clones = OrderedDict()
+# The `verified` table: destination -> (its identity, source, identity of the source). After
+# a restart it spares reading both files in full again while neither has changed.
+_verified = {}
 _digests_lock = threading.Lock()
 
 
@@ -100,6 +104,44 @@ def _follow_rename(before, dst):
             _remember(cache, after, value)
 
 
+def load_verified(data_dir):
+    with database(data_dir) as db:
+        rows = db.execute("SELECT dest,identity,source,source_identity FROM verified").fetchall()
+    with _digests_lock:
+        _verified.update((dest, tuple(known)) for dest, *known in rows)
+
+
+def _verified_pair(ours, theirs):
+    """What `verified` holds for a file and its copy, given their identities. The device is
+    left out: its number can change with every mount."""
+    return token([0, *theirs[2:]]), ours[0], token([0, *ours[2:]])
+
+
+def _known_same(ours, theirs):
+    with _digests_lock:
+        if _clones.get(theirs) == ours:
+            return True
+        known = _verified.get(folded_path(theirs[0]))
+    return known is not None and known == _verified_pair(ours, theirs)
+
+
+def _remember_verified(db, src, dst):
+    """Store that `dst` was just found to be a copy of `src`. A hard link needs no record."""
+    if src.samefile(dst):
+        return
+    key, pair = _path_key(dst), _verified_pair(_identity(src), _identity(dst))
+    with _digests_lock:
+        if _verified.get(key) == pair:
+            return
+        _verified[key] = pair
+    db.execute("INSERT OR REPLACE INTO verified VALUES(?,?,?,?)", (key, *pair))
+
+
+def remember_copy(src, copy):
+    """Note a copy that was verified earlier, as its stored identity shows."""
+    _remember(_clones, _identity(copy), _identity(src))
+
+
 def same_content(src, dest):
     try:
         if not dest.is_file() or dest.is_symlink():
@@ -109,9 +151,8 @@ def same_content(src, dest):
         ours, theirs = _identity(src), _identity(dest)
         if ours[3] != theirs[3]:
             return False
-        with _digests_lock:
-            if _clones.get(theirs) == ours:
-                return True
+        if _known_same(ours, theirs):
+            return True
         return _digest(src) == _digest(dest)
     except FileNotFoundError:
         return False
@@ -156,7 +197,11 @@ def staging_directory(dst, root, config, required):
     if not configured:
         _validate_destination(staging, root)
     staging.mkdir(parents=True, exist_ok=True)
-    if staging.stat().st_dev != dst.parent.stat().st_dev:
+    # The season folder may not exist yet when its files are prepared in advance.
+    parent = dst.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if staging.stat().st_dev != parent.stat().st_dev:
         raise MediaError("STAGING_INVALID", "请将暂存目录设在与目标库相同的文件系统上")
     if shutil.disk_usage(staging).free < required:
         raise MediaError("NO_SPACE", "目标卷空间不足")
@@ -281,6 +326,7 @@ def _record_write(db, src, dst, expected):
         "UPDATE writes SET phase='done', source=?, identity=? WHERE dest=?",
         (str(src), token(stamp(dst)), _path_key(dst)),
     )
+    _remember_verified(db, src, dst)
 
 
 def _link(src, dst, mode):
@@ -302,19 +348,6 @@ def _link(src, dst, mode):
                 "HARDLINK_UNAVAILABLE", "该位置不支持硬链接，已保留做种源文件"
             ) from err
         return False
-
-
-class _Hashing:
-    """Hash a file while it is being copied, so the source is read only once."""
-
-    def __init__(self, stream):
-        self.stream, self.name = stream, stream.name
-        self.sha = hashlib.sha256()
-
-    def read(self, size=-1):
-        data = self.stream.read(size)
-        self.sha.update(data)
-        return data
 
 
 def _clone(source, out):
@@ -340,7 +373,7 @@ def copy_to_staging(src: Path, tmp: Path) -> None:
     with tmp.open("xb") as out, src.open("rb") as source:
         cloned = _clone(source, out)
         if not cloned:
-            reader = _Hashing(source)
+            reader = Watched(source)
             shutil.copyfileobj(reader, out, 1024 * 1024)
         out.flush()
         os.fsync(out.fileno())
@@ -410,6 +443,32 @@ def _write(data_dir, config, root, src, dst, expected, mode):
             _record_write(db, src, dst, expected)
             return
     _publish_copy(data_dir, config, root, src, dst, expected)
+
+
+def _install_staged(data_dir, root, staged, src, dst, expected):
+    """Give a file prepared by the staging thread its place in the library. Only the rename
+    and the ledger are left to do, so this holds the locks for a moment."""
+    from .staging import claim, consumed
+
+    with database(data_dir) as db:
+        db.execute(
+            "INSERT OR IGNORE INTO writes VALUES(?,?,?,'prepared')",
+            (_path_key(dst), str(src), token(expected)),
+        )
+    try:
+        with _copy_lock(staged.path.parent), database(data_dir) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _check_target(src, dst, root, expected)
+            if not dst.exists():
+                claim(db, staged)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                _validate_destination(dst, root)
+                _rename_new(staged.path, dst)
+            _record_write(db, src, dst, expected)
+            consumed(db, staged)
+    except FileExistsError:
+        raise MediaError("TARGET_CONFLICT", "另一个任务写入了不同的目标文件") from None
+    staged.path.unlink(missing_ok=True)  # Left over when the same file was there already.
 
 
 def owns_file(db, dst: Path) -> bool:
@@ -651,6 +710,9 @@ class _PublishRun:
     mode: str
     now: object  # The clock reading when publishing started, or None without a clock.
     clock: object
+    # Prepares files that take a long write (see backend/media/staging.py). Without it they
+    # are written here.
+    stager: object = None
 
 
 def _ensure_plan_current(config, collection, plan):
@@ -782,8 +844,9 @@ def _check_audio(roots, audio):
             raise MediaError("STALE_PLAN", "外挂音频已变化，请重新预览")
 
 
-def _check_group(run, key, ops, mux_owner):
-    """Refuse a changed source or a conflict in the video before publishing its subtitles."""
+def _check_group(run, key, ops, mux_owner, clearing=()):
+    """Refuse a changed source or a conflict in the video before publishing its subtitles.
+    `clearing` holds the old files that will move away first."""
     from .mux_publish import mux_status
 
     for f in ops:
@@ -794,6 +857,9 @@ def _check_group(run, key, ops, mux_owner):
             raise MediaError("STALE_PLAN", "源文件已更新或不存在，请重新预览")
         if "audio" in f:
             _check_audio(run.roots, f["audio"])
+        if dst.exists() and _path_key(dst) in clearing:
+            continue
+        if "audio" in f:
             with database(run.data_dir) as db:
                 mux_status(db, mux_owner, src, dst, f["audio"])
         elif dst.exists() and not same_content(src, dst):
@@ -815,7 +881,48 @@ def _adopt_current_identity(data_dir, dst):
         )
 
 
-def _publish_files(run, ops, mux_owner):
+def _can_link(run, src, dst):
+    """Whether the library takes a hard link of `src`. A mount boundary inside one file
+    system only shows when it is tried, which leaves no trace outside the staging folder."""
+    try:
+        staging = staging_directory(dst, run.root, run.config, 0)
+    except MediaError:
+        return True  # Reported by the write itself, if it needs that folder at all.
+    probe = staging / f"link-{uuid.uuid4().hex}.part"
+    try:
+        return _link(src, probe, run.mode)
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def _needs_staging(run, f, clearing):
+    """Whether publishing `f` takes a long write. `clearing` holds the old files that move
+    away first. Anything wrong with the file is left for `_check_group` to report."""
+    src, dst = Path(f["source"]), Path(f["destination"])
+    if f["kind"] not in {"video", "extra"} or "audio" in f or src == dst:
+        return False
+    if not src.is_file() or stamp(src) != f["stamp"]:
+        return False
+    if dst.exists() and (_path_key(dst) not in clearing or same_content(src, dst)):
+        return False
+    return run.mode == "copy" or run.mode != "hardlink" and not _can_link(run, src, dst)
+
+
+def _stage_group(run, key, ops, mux_owner):
+    """The prepared files of this group by destination, or None while one is still being
+    written. Raises the error of a file that could not be prepared."""
+    clearing = {
+        _path_key(Path(p)) for f in ops for r in f.get("replaces") or () for p in r["files"]
+    }
+    needed = [f for f in ops if _needs_staging(run, f, clearing)]
+    if needed:
+        # A conflict would only show up after minutes of copying otherwise.
+        _check_group(run, key, ops, mux_owner, clearing)
+    files = {f["destination"]: run.stager.file(key, f, run.root) for f in needed}
+    return None if None in files.values() else files
+
+
+def _publish_files(run, ops, mux_owner, staged):
     """Write each file of the group, subtitles first and the video or extra last."""
     from .mux_publish import publish_mux
 
@@ -824,6 +931,10 @@ def _publish_files(run, ops, mux_owner):
         dst = Path(f["destination"])
         if "audio" in f:
             publish_mux(run.data_dir, run.config, mux_owner, run.root, run.roots, f)
+        elif f["destination"] in staged:
+            _install_staged(
+                run.data_dir, run.root, staged[f["destination"]], src, dst, f["stamp"]
+            )
         elif src != dst:
             if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
                 _replace_owned_subtitle(
@@ -904,15 +1015,37 @@ def _finish_replacement(run, key, job, extras, result):
         )
 
 
+def _waits_for_others(key, ops, result):
+    """Whether a group has to wait for one that is still being prepared: new extras come
+    after the episodes and the old extras, and an old file shared by several episodes can
+    only make room once the others are published."""
+    waiting = {k for k in result["staging"] if not str(k).startswith("extra:")}
+    if str(key).startswith("extra:"):
+        return bool(waiting)
+    return any(
+        waiting.intersection(r.get("sharing", ()))
+        and any(Path(f["destination"]).exists() for f in ops if f["destination"] in r["files"])
+        for f in ops
+        for r in f.get("replaces") or ()
+    )
+
+
 def _apply_group(run, key, ops, extras, result, video_keys):
     """Publish the files of one episode or extra. Failures become issues for `key`."""
-    job = None
+    job, staged = None, {}
+    video = next((f for f in ops if f["kind"] == "video"), None)
+    mux_owner = str(run.collection["id"]) if video else None
     try:
+        if run.stager is not None:
+            # The whole group waits, so the old version keeps its place until the new
+            # file only has to be renamed.
+            staged = _stage_group(run, key, ops, mux_owner)
+            if staged is None or _waits_for_others(key, ops, result):
+                result["staging"].append(key)
+                return
         if str(key).startswith("extra:"):
             if entry := extras.run():
                 result["replaced"].append(entry)
-        video = next((f for f in ops if f["kind"] == "video"), None)
-        mux_owner = str(run.collection["id"]) if video else None
         if video and video.get("replaces"):
             # One merged video can cover several keys at once, including when
             # it needs to move the old file off the very same destination.
@@ -926,7 +1059,7 @@ def _apply_group(run, key, ops, extras, result, video_keys):
         writes = any(
             f.get("replace_owned") or not Path(f["destination"]).exists() for f in ops
         )
-        _publish_files(run, ops, mux_owner)
+        _publish_files(run, ops, mux_owner, staged)
         if writes:
             result["written"].append(key)
         if video is None:
@@ -975,11 +1108,15 @@ def _apply_swaps(run, swaps, proceed, pause, result):
             )
 
 
-def apply_plan(data_dir, config, collection, plan, proceed=None, *, pause=None, clock=None):
+def apply_plan(
+    data_dir, config, collection, plan, proceed=None, *, pause=None, clock=None, stager=None
+):
     """Publish each group of files. `proceed` is asked before every group, so that pausing
     or deleting an order takes effect between files instead of after the whole season.
     `pause` is asked before the next group that writes a file; when it says so, the rest
-    is left to a later pass and the result has `paused`."""
+    is left to a later pass and the result has `paused`.
+    With a `stager`, files that take a long write are prepared elsewhere. Until they are
+    ready, their groups are left alone and listed in `staging`."""
     root = library_root(config, collection)
     _ensure_plan_current(config, collection, plan)
     roots = source_roots(data_dir, config)
@@ -993,6 +1130,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, pause=None, 
         "written": [],
         "swapped": [],
         "replaced": [],
+        "staging": [],
         "issues": [],
     }
     swaps = list(plan.get("swaps") or [])
@@ -1014,6 +1152,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, pause=None, 
         mode=config.get("publish_mode", "auto"),
         now=clock.now() if clock is not None else None,
         clock=clock,
+        stager=stager,
     )
     extras = _ExtrasSweep(data_dir, collection, plan, run.now)
 
@@ -1032,7 +1171,7 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, pause=None, 
         if any(f.get("mode") != "existing" for f in ops) and _gives_way(pause, result):
             return result
         _apply_group(run, key, ops, extras, result, video_keys)
-    if proceed is None or proceed():
+    if not result["staging"] and (proceed is None or proceed()):
         try:
             if entry := extras.run():
                 result["replaced"].append(entry)

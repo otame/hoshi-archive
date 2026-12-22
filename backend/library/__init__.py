@@ -72,6 +72,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         from .inspection import Inspection
         from .online import OnlineSubtitles
         from .periodic import Maintenance, SeasonEnd
+        from .staging import Staging
 
         self.folder = Path(folder).resolve()
         self.clock = clock or SystemClock()
@@ -99,9 +100,11 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.online = OnlineSubtitles(self)
         self.season_end = SeasonEnd(self)
         self.maintenance = Maintenance(self)
+        self.staging = Staging(self)
         self.services = (
             self.download_events,
             *self.downloads.services,
+            self.staging,
             self.online,
             self.cleanup,
             self.inspection,
@@ -114,6 +117,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self._parsed = {}
         # 见 _fill_from_plex()：片单 id → (看过的 Plex 快照, 缺的集, 上次说明的原因)。
         self._plex_filled = {}
+        self._swept = False  # 见 _sweep_staging()。
         # 见 _pace()：片单 id → 上一次没有变化的处理之后等了几秒。
         self._quiet = {}
 

@@ -2159,6 +2159,8 @@ export interface components {
             siblings: components["schemas"]["CollectionSibling"][];
             /** Source Tier */
             source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
+            /** @description 没有等待写入的文件时为空 */
+            staging?: components["schemas"]["StagingProgress"] | null;
             /**
              * State
              * @description active、paused、deleting
@@ -4358,6 +4360,45 @@ export interface components {
             shelves: components["schemas"]["Shelf"][];
             /** Today Weekday */
             today_weekday?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * StagingProgress
+         * @description 正在复制到媒体库的文件。能硬链接的文件不经过这一步。
+         */
+        StagingProgress: {
+            /**
+             * Done
+             * @description 这一批里已经入库的几项
+             */
+            done: number;
+            /**
+             * Episodes
+             * @description 这一批全是正片，可以按「集」说
+             * @default true
+             */
+            episodes?: boolean;
+            /**
+             * Item
+             * @description 正在写入的集或特典
+             */
+            item?: string | null;
+            /**
+             * Percent
+             * @description 当前文件写到百分之几，含写完后的核对
+             */
+            percent?: number | null;
+            /**
+             * State
+             * @description scheduled 已确认、等后台整理，waiting 排在其他片单之后，writing 正在写入，retrying 写入出错、稍后重试
+             */
+            state: string;
+            /**
+             * Total
+             * @description 这一批共几项，确认后还没开始时为 0
+             */
+            total: number;
         } & {
             [key: string]: unknown;
         };

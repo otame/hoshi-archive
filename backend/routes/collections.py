@@ -144,6 +144,7 @@ def detail(request: Request, cid: str):
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
     readiness.annotate(library.folder, cfg, [c], activity=library.record_activity)
+    c["staging"] = library.staging.progress(cid)
     c["history"] = [
         {**r, **description(r)}
         for r in library.store.all(
@@ -277,6 +278,7 @@ def retry(request: Request, cid: str):
         if c["cancelled"] or c["state"] != "active":
             raise HTTPException(409, "请先恢复片单，再重新检查")
         library.downloads.login.clear()
+        library.staging.retry(cid)
         library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
         library.invalidate_reviews(cid)  # 已完成的任务可能隔半小时才复核，这里要求马上核对。
     return {"accepted": True}

@@ -143,7 +143,7 @@ export function NextStep({
             ? { text: name(blocked) + " 需要处理，展开该集可看原因。", to: "targets", label: "查看逐集状态" }
             : collectionIssues.length
               ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
-              : c.policy?.preview && ready.length
+              : c.policy?.preview && ready.length && !c.staging
                 ? { text: "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
                 : unsubbed.length
                   ? { text: name(unsubbed) + " 还缺中文对白字幕。", to: "subs", label: "去补字幕" }
@@ -160,6 +160,27 @@ export function NextStep({
       </button>
     </div>
   ) : null;
+}
+
+// 跨盘复制在后台进行，写到第几集在这里看。能硬链接的一步就好，不会出现。
+export function StagingStrip({ staging }: { staging: CollectionDetail["staging"] }) {
+  if (!staging) return null;
+  const { state, done, total, item, percent } = staging;
+  const unit = staging.episodes ? "集" : "个文件";
+  const name = !item || item === "movie" ? "正片" : item.startsWith("extra:") ? "特典" : item;
+  const text =
+    state === "scheduled"
+      ? "已安排，稍后开始写入媒体库。"
+      : state === "writing"
+        ? `正在写入 ${name}，第 ${done + 1} ${unit}，共 ${total} ${unit}，当前文件 ${percent ?? 0}%。`
+        : (state === "retrying" ? "写入出错，稍后自动重试。" : "排队等待写入。") +
+          `已入库 ${done} ${unit}，共 ${total} ${unit}。`;
+  return (
+    <div className="upgrade-strip" role="group" aria-label="入库进度">
+      <Pill tone={state === "retrying" ? "warn" : "info"}>入库进度</Pill>
+      <span className="upgrade-strip-text">{text}</span>
+    </div>
+  );
 }
 
 // 自动洗版在这张片单上的状态：在等什么、正在下什么，或者为什么不洗。

@@ -117,6 +117,7 @@ def _snapshot(conn, library):
         "download_events": _queue(),
         "cloud_worker": _queue(),
         "source_cleanup": _queue(),
+        "media_staging": _queue(),
         "qb": {"status": "idle", "errors": Counter(), "last_observed_at": None},
         "transfers": Counter(),
         "waiting": {"qb": 0, "manifest": 0, "files": 0, "publication": 0},
@@ -130,9 +131,15 @@ def _snapshot(conn, library):
         seen = library.downloads.sync.observed_at
         if seen and result["qb"]["last_observed_at"]:
             result["qb"]["last_observed_at"] = max(seen, result["qb"]["last_observed_at"])
-        operations = db.operations_path(library.folder)
-        if mode == "live" and operations.is_file():
-            conn.execute("ATTACH DATABASE ? AS media", (operations.as_uri() + "?mode=ro",))
+    operations = db.operations_path(library.folder)
+    if operations.is_file():
+        conn.execute("ATTACH DATABASE ? AS media", (operations.as_uri() + "?mode=ro",))
+        if conn.execute("PRAGMA media.user_version").fetchone()[0] >= 6:
+            # 写好等入库的不算积压。
+            result["media_staging"] = _due(conn, now, """SELECT due FROM media.staging_jobs j
+                WHERE state<>'ready' AND EXISTS (
+                    SELECT 1 FROM media.staging_wants WHERE job=j.id AND done=0)""")
+        if mode == "live" and transfers.is_file():
             result["source_cleanup"] = _due(conn, now, """
                 SELECT coalesce(r.result->>'due',r.updated,0) AS due FROM downloads.transfers t
                 LEFT JOIN media.requests r ON r.collection='source-schedule' AND r.id=t.id

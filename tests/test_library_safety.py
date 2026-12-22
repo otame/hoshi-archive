@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,7 @@ from backend.media import (
     network,
     publish,
     retirement,
+    staging,
     subtitles,
     workflow,
 )
@@ -97,60 +97,78 @@ def test_snapshot_preview_and_confirmation_reject_superseded_inputs(setup, monke
     assert stale.value.status_code == 409
     assert not list(Path(lib.config()["tv_root"]).rglob("*.mkv"))
     current = lib.preview(cid)
-    assert lib.apply(current["id"], current["plan_version"])["published"] == ["S01E01"]
+    # 确认后立即返回，由后台写入。
+    assert lib.apply(current["id"], current["plan_version"])["scheduled"]
+    assert lib.collection(cid)["progress"]["published"] == 0
+    assert lib._claim("confirmed") == cid
+    lib.refresh(cid, "confirmed")
+    assert lib.collection(cid)["progress"]["published"] == 1
 
 
 @pytest.mark.parametrize("manual", [False, True])
-def test_new_decision_during_copy_keeps_the_wake_and_reuses_installed_files(
+def test_new_decision_during_copy_keeps_the_file_but_not_a_confirmation(
     setup, monkeypatch, manual  # noqa: F811
 ):
     lib, root, qb, add, _ = setup
     lib.default["publish_mode"] = "copy"
+    lib.staging.start()
     scans = []
     monkeypatch.setattr(plex, "request_scan", lambda folder, cfg, paths, log: scans.append(paths))
     cid, _ = add(preview=manual)
+    qb.members = qb.members[:1]
     if manual:
-        qb.members = qb.members[:1]  # Only one video, so the second pass has no new files to publish.
         assert lib._work_once()
         preview = lib.preview(cid)
-    before = lib.collection(cid)["report"] if manual else {}
-    copying = threading.Event()
-    resume = threading.Event()
-    copy = publish.copy_to_staging
+        assert lib.apply(preview["id"], preview["plan_version"])["scheduled"]
+    copying, resume, staged = threading.Event(), threading.Event(), threading.Event()
+    copy, wrote = publish.copy_to_staging, staging.write
     videos = []
 
-    def paused(src, staging):
-        copy(src, staging)
-        if src == root / "Show S01E01.mkv":
+    def paused(src, tmp):
+        copy(src, tmp)
+        if src.suffix == ".mkv":
             videos.append(src)
             copying.set()
             assert resume.wait(10)
 
-    monkeypatch.setattr(publish, "copy_to_staging", paused)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        if manual:
-            task = pool.submit(lib.apply, preview["id"], preview["plan_version"])
-        else:
-            task = pool.submit(lib._work_once)
+    def write(*args):
         try:
-            assert copying.wait(10)
-            lib.decide(cid, "waive", {"key": "S01E01"})
+            return wrote(*args)
         finally:
-            resume.set()
-        if manual:
-            with pytest.raises(HTTPException) as stale:
-                task.result(timeout=10)
-            assert stale.value.status_code == 409
-        else:
-            assert task.result(timeout=10)
-    assert lib.collection(cid)["report"] == before and not qb.commands
-    assert len(scans) == 1
-    assert lib._work_once()
-    assert lib.collection(cid)["progress"]["published"] == 1
-    assert len(videos) == 1
+            staged.set()
+
+    monkeypatch.setattr(publish, "copy_to_staging", paused)
+    monkeypatch.setattr(staging, "write", write)
+    try:
+        # 复制在暂存线程里等着，入库这一轮照常结束，决定也能马上保存。
+        assert lib._work_once() and copying.wait(10)
+        assert not lib.collection(cid)["report"]["complete"]
+        lib.decide(cid, "waive", {"key": "S01E01"})
+    finally:
+        resume.set()
+    assert staged.wait(10)
+    while lib._work_once():
+        pass
+    tv = Path(lib.config()["tv_root"])
+    current = lib.collection(cid)
     if manual:
-        dest = Path(lib.collection(cid)["report"]["rows"][0]["destination"])
-        assert scans == [[str(dest.parent.parent)]]
+        # 确认的是改动之前的计划：文件已经写好也不能放进媒体库，要重新预览。
+        assert [i["code"] for i in current["report"]["issues"]] == ["PREVIEW_CHANGED"]
+        assert not list(tv.rglob("*.mkv")) and not scans
+        lib.staging.close()
+        lib.staging.thread = None
+        lib.staging.step()
+        assert not list(tv.rglob("*.part"))
+        preview = lib.preview(cid)
+        assert lib.apply(preview["id"], preview["plan_version"])["scheduled"]
+        lib.staging.stopped.clear()
+        assert lib._work_once()
+        current = lib.collection(cid)
+    # 源文件没变，已经写好的副本直接用，不再复制。
+    assert len(videos) == 1 + manual
+    assert current["progress"]["published"] == 1 and not qb.commands
+    dest = Path(current["report"]["rows"][0]["destination"])
+    assert scans == [[str(dest.parent.parent)]]
 
 
 def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811
