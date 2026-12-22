@@ -43,14 +43,16 @@ export function Wall() {
   });
   const { result, retry } = useWallPage(query);
   const { data, error } = result;
-  const [settled, setSettled] = useState<WallPage | null>(null);
+  const [settled, setSettled] = useState<WallPage>();
   useEffect(() => {
     if (data && (data.items?.length || data.status === "ready")) setSettled(data);
   }, [data]);
   // 翻页、切星期、改筛选时，新的一页回来之前先留着上一屏（稍后变暗），不闪成骨架屏；
   // 骨架屏只在还没有任何内容可显示时出现。
-  const activeData = data ?? (!error && query ? settled ?? undefined : undefined);
-  const paging = !data && !error && Boolean(activeData);
+  const syncingEmpty =
+    data?.status === "syncing" && !data.items?.length && !data.preview_items?.length;
+  const paging = Boolean(!error && query && settled?.items?.length && (!data || syncingEmpty));
+  const activeData = paging ? settled : data;
   const totalPages = (activeData?.complete ? activeData.total_pages : 0) ?? 0;
   // 只有「当季在播」的 AiringPage 带这个字段，季度视图的 WallPage 没有。
   const servedWeekday =
@@ -81,7 +83,7 @@ export function Wall() {
     onSheetTouchEnd,
   } = useWallFilterSheet();
   const pickedTypes = filters.types.split(",");
-  const { months, quarter, step, unit, isNow } = useWallSeason({
+  const { months, quarter, step, warmStep, unit, isNow } = useWallSeason({
     filters,
     update,
     airing,
@@ -118,6 +120,7 @@ export function Wall() {
           pickWeekday={pickWeekday}
           unit={unit}
           step={step}
+          warmStep={(delta) => warmStep(delta, warmCount > 0)}
           filters={filters}
           quarter={quarter}
           months={months}
@@ -159,7 +162,7 @@ export function Wall() {
                 subject={subject}
                 eager={index < warmCount}
                 airing={airing}
-                filters={filters}
+                year={filters.year}
                 showAmbient={showAmbient}
               />
             ))}

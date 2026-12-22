@@ -329,8 +329,7 @@ def test_queued_download_survives_a_cleared_client_address(tmp_path, monkeypatch
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("resume", ["settings", "connection_test", "retry"])
-def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, monkeypatch, resume):
+def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, monkeypatch):
     from test_download_controls import DownloadClient
 
     from backend.transfers import service
@@ -371,14 +370,16 @@ def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, mon
             assert tries() == 0
             lib.clock.advance(1)
         assert tries() == 1
+        # 用户保存设置后马上再试。密码还是错的，就从 1 分钟重新计时。
+        assert client.put("/api/settings", json={}).status_code == 200
+        assert tries() == 1 and lib.downloads.sync._step() == 60
+        # 点「重新检查」同样马上再试。
+        assert client.post(f"/api/collections/{c['id']}/retry").status_code == 200
+        assert tries() == 1 and lib.downloads.sync._step() == 60
+        # 用户在 qB 里改好密码。后台仍在等待，连接测试通过后才立即恢复。
         refused = False
         assert tries() == 0
-        if resume == "settings":
-            assert client.put("/api/settings", json={}).status_code == 200
-        elif resume == "connection_test":
-            assert client.post("/api/settings/test", json={"service": "qb"}).json()["ok"]
-        else:
-            assert client.post(f"/api/collections/{c['id']}/retry").status_code == 200
+        assert client.post("/api/settings/test", json={"service": "qb"}).json()["ok"]
         assert tries() >= 1 and len(qb.rows) == 2
 
 

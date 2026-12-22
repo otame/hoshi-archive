@@ -441,6 +441,7 @@ def test_qb5_login_accepts_status_only_success(qb_http):
     config.update(qb_username="local-test", qb_password="temporary-test-value")
     state["login_reply"] = b""
     assert service.test_connection(config, "qb")["ok"]
+    # 上次登录的会话还有效，也要核实现在的密码。
     state["login_reply"] = b"Fails."
     with pytest.raises(TransferError) as error:
         service.test_connection(config, "qb")
@@ -462,13 +463,6 @@ def test_qb_workers_share_one_login_and_renew_it_once(qb_http):
     with ThreadPoolExecutor(3) as pool:
         assert list(pool.map(lambda qb: qb.torrents(), clients)) == [[], [], []]
     assert state["logins"] == 2
-    # 连接测试要核实现在的密码，不能因为旧会话还有效就报成功。
-    state["login_reply"] = b"Fails."
-    with pytest.raises(TransferError) as error:
-        service.test_connection(config, "qb")
-    assert error.value.code == "AUTH_REQUIRED" and state["logins"] == 3
-    state["login_reply"] = b"Ok."
-    assert service.test_connection(config, "qb")["ok"] and state["logins"] == 4
 
 
 def test_magnet_rejects_newline_injection():

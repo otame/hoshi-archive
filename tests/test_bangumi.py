@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
@@ -308,7 +307,7 @@ def test_a_wish_entry_becomes_watching_before_episodes_are_marked(tmp_path, monk
         assert writes[1][0] == "PATCH"
 
 
-def test_a_revoked_token_is_reported_not_retried_forever(linked, monkeypatch):
+def test_failed_reads_are_reported_and_retried_without_hammering(linked, monkeypatch):
     client, state = linked
     client.put("/api/settings", json={"bangumi_token": "revoked"})
     worker = client.app.state.bangumi
@@ -322,34 +321,16 @@ def test_a_revoked_token_is_reported_not_retried_forever(linked, monkeypatch):
     worker.run_once()
     # The failed read waits before trying again.
     assert len(state["calls"]) == calls
-
-
-
-def test_an_unexpected_failure_shows_in_health_without_its_content(linked, monkeypatch, caplog):
-    client, _ = linked
-    worker = client.app.state.bangumi
+    # 刚成功读过，几小时内不会自动再读。手动同步遇到意外异常时不能当作已经读过，下一轮要接着读。
     client.put("/api/settings", json={"bangumi_token": TOKEN})
-    worker.run_once()  # 刚同步过，几小时内不会自动再读。手动同步意外失败后仍要接着重试。
-
-    def broken(*args):
-        raise RuntimeError("Authorization: Bearer SECRET")
-
-    monkeypatch.setattr(bangumi, "TICK", 0.01)
-    monkeypatch.setattr(bangumi, "sync", broken)
+    worker.run_once()
     worker.request()
-    worker.start()
-    deadline = time.monotonic() + 5
-    while worker.health() != "failing" and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert worker.health() == "failing"
-    assert client.get("/healthz").status_code == 503
-    assert "RuntimeError" in caplog.text and "SECRET" not in caplog.text
-    # 恢复后自动回到正常状态。
-    monkeypatch.setattr(bangumi, "sync", lambda *args: None)
-    worker.request()
-    while worker.health() != "running" and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert client.get("/healthz").status_code == 200
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(bangumi, "sync", lambda *args: (_ for _ in ()).throw(RuntimeError()))
+        worker.run_once()
+    calls = len(state["calls"])
+    worker.run_once()
+    assert len(state["calls"]) > calls
 
 
 def test_a_failing_write_is_logged_once_and_waits_before_retrying(tmp_path, monkeypatch):

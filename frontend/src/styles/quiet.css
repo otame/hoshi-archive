@@ -230,19 +230,6 @@ html:root:root[data-theme="dark"] .wall-pagination {
 }
 .wall-chip span { transition: background-color .2s, color .2s, transform .25s var(--spring) !important; }
 .wall-chip input:active + span { transform: scale(.94); }
-/* 切季：标题按方向滑动（View Transitions） */
-.wall-stepper p { view-transition-name: wall-title; }
-::view-transition-old(wall-title), ::view-transition-new(wall-title) { animation-duration: .45s; animation-timing-function: var(--spring); }
-@keyframes title-out-next { to { opacity: 0; transform: translateX(-28px); filter: blur(3px); } }
-@keyframes title-in-next { from { opacity: 0; transform: translateX(28px); filter: blur(3px); } }
-@keyframes title-out-prev { to { opacity: 0; transform: translateX(28px); filter: blur(3px); } }
-@keyframes title-in-prev { from { opacity: 0; transform: translateX(-28px); filter: blur(3px); } }
-html[data-step="next"]::view-transition-old(wall-title) { animation-name: title-out-next; }
-html[data-step="next"]::view-transition-new(wall-title) { animation-name: title-in-next; }
-html[data-step="prev"]::view-transition-old(wall-title) { animation-name: title-out-prev; }
-html[data-step="prev"]::view-transition-new(wall-title) { animation-name: title-in-prev; }
-::view-transition-group(root) { animation: none; }
-::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 } /* @layer quiet */
 /* 细化默认值，放 base 层 */
 @layer base {
@@ -655,12 +642,12 @@ input[type="checkbox"] { accent-color: var(--sel-bg); }
    只用 backwards 填充，动画结束后不留 transform，不影响固定定位的浮层。
    ====================================================================== */
 @keyframes app-bar-in { from { opacity: 0; transform: translateY(-10px); } }
-@keyframes app-page-in { from { opacity: 0; transform: translateY(14px); } }
+@keyframes app-page-in { from { transform: translateY(4px); } }
 @keyframes app-fade-in { from { opacity: 0; } }
 .sidebar > .brand, .sidebar nav, .topbar { animation: app-bar-in .55s var(--spring) backwards; }
 .sidebar nav { animation-name: app-fade-in; animation-delay: .06s; }
 .topbar { animation-delay: .1s; }
-.workspace-content { animation: app-page-in .55s var(--spring) .08s backwards; }
+.workspace-content { animation: app-page-in .18s var(--ease-out) backwards; }
 @media (min-width: 761px) {
   /* 导航在桌面上靠 transform 居中，只做淡入，避免覆盖居中位移 */
   .sidebar nav { animation-name: app-fade-in; }
