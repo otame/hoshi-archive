@@ -3,7 +3,7 @@ import type { WallCard } from "../api/types";
 import { preloadWhenIdle } from "../lib/lazy";
 import { prefetchPage } from "./useWallPage";
 
-function warmPoster(card: WallCard) {
+export function warmPoster(card: WallCard) {
   const src = card.poster || card.poster_fallback;
   if (!src) return;
   const image = new Image();
