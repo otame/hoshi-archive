@@ -367,8 +367,9 @@ test("统一保存：海报墙间隔与设置一起提交，部分失败分别�
     await dock(page).getByRole("button", { name: "保存设置" }).click();
     await expect(page.getByText("设置已保存")).toBeVisible();
     await expect(dock(page)).toHaveCount(0);
+    // 先换到不带 panel 的地址再刷新。停在出错的卡片上刷新，页面会自动滚过去，侧栏跟着移动，点分区可能点空。
+    await page.goto("/#/settings?section=bangumi");
     await page.reload();
-    await page.getByRole("button", { name: "海报墙与收藏" }).click();
     await expect(page.getByRole("spinbutton", { name: "更新间隔（天）" })).toHaveValue("4");
   } finally {
     await request.put("/api/settings", { data: { rss_global_exclude: original } });
