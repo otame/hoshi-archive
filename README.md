@@ -64,7 +64,7 @@ docker compose up --build -d
 3. **目录**：「设置 → 目录与入库」填下载目录、剧集库和电影库；下载器看到的路径和容器里不一样时，加一条「下载器路径映射」。
 4. **Plex**（可选）：「设置 → 媒体服务器」填 Plex 地址和访问令牌，保存并同步。
 
-在「设置 → 下载与字幕 → U2 分享园」里可以[直连 U2](docs/guide.md#u2-分享园)，也可继续使用原有的 Prowlarr 索引器。OpenList（115 云下载）、OpenSubtitles、Bangumi 账号和 Plex Webhook 的配置方法见[使用指南](docs/guide.md)。
+在「设置 → 下载与字幕 → U2 分享园」里可以[直连 U2](docs/guide.md#u2-分享园)，也可继续使用原有的 Prowlarr 索引器。115 云下载和百度网盘的 OpenList 连接统一在「设置 → 下载与字幕 → 网盘连接」管理。OpenSubtitles、Bangumi 账号和 Plex Webhook 的配置方法见[使用指南](docs/guide.md)。
 
 ## 文档
 

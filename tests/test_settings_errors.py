@@ -55,6 +55,7 @@ def test_registry_covers_each_writable_field_once():
     fields = [name for names in PANEL_FIELDS.values() for name in names]
     assert len(fields) == len(set(fields))
     assert set(fields) == set(SettingsPatch.model_fields) | {
+        "baidu_url", "baidu_folder", "baidu_token",
         "days", "url", "token", "folder", "current_password", "new_password", "confirm_password",
     }
     for (section, panel), names in PANEL_FIELDS.items():

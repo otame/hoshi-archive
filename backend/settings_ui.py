@@ -20,6 +20,7 @@ PANEL_FIELDS = {
     ("metadata", "logo"): ("title_logo",),
     ("metadata", "poster"): ("poster_language",),
     ("download", "qbittorrent"): ("qb_url", "qb_username", "qb_password", "qb_api_key"),
+    ("download", "baidu"): ("baidu_url", "baidu_folder", "baidu_token"),
     ("download", "openlist"): ("url", "folder", "token"),
     ("download", "prowlarr"): (
         "prowlarr_url", "prowlarr_key", "u2_indexer", "u2_mode", "u2_retention",
@@ -61,6 +62,7 @@ _PANEL_LABELS = {
     "tmdb": "TMDB",
     "tvdb": "TVDB",
     "qbittorrent": "qBittorrent",
+    "baidu": "百度网盘 · OpenList",
     "openlist": "115 云下载 · OpenList",
     "prowlarr": "U2 分享园",
     "opensubtitles": "OpenSubtitles",

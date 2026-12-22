@@ -28,9 +28,9 @@ export const SECTIONS: Record<
   },
   download: {
     name: "下载与字幕",
-    about: "下载器、片源索引器、整季字幕包自动补全与在线字幕",
+    about: "下载器、115 与百度网盘、片源索引器、整季字幕包自动补全与在线字幕",
     icon: "download",
-    panels: ["qbittorrent", "openlist", "prowlarr", "autofill", "opensubtitles"],
+    panels: ["qbittorrent", "openlist", "baidu", "prowlarr", "autofill", "opensubtitles"],
   },
   library: {
     name: "目录与入库",
@@ -117,8 +117,14 @@ export function settingsRoute(section: SectionKey, panel?: string) {
 
 // 不在 /settings 里、但也进同一份草稿的几项：海报墙更新间隔和 OpenList 连接。
 export const CATALOG_DAYS = "catalog_interval_days";
-export const OPENLIST_KEYS = ["openlist_url", "openlist_token", "openlist_folder"];
-export const EXTRA_KEYS = new Set([CATALOG_DAYS, ...OPENLIST_KEYS]);
+export const DRIVES = {
+  openlist: { name: "115 云下载", endpoint: "/openlist", folder: "/115/AnimeBD", label: "115 保存目录" },
+  baidu: { name: "百度网盘", endpoint: "/baidu/connection", folder: "/Baidu/Anime", label: "百度挂载路径" },
+};
+export type Drive = keyof typeof DRIVES;
+export const driveNames = Object.keys(DRIVES) as Drive[];
+export const driveKeys = (id: Drive) => [id + "_url", id + "_token", id + "_folder"];
+export const EXTRA_KEYS = new Set([CATALOG_DAYS, ...driveNames.flatMap(driveKeys)]);
 
 type FieldInfo = SettingsSpot & { panel: string; label: string };
 const at = (section: SectionKey, panel: string, label: string): FieldInfo => ({
@@ -138,8 +144,11 @@ export const FIELDS: Record<string, FieldInfo> = {
 
   qb_url: at("download", "qbittorrent", "qBittorrent 地址"),
   qb_api_key: at("download", "qbittorrent", "qBittorrent API Key"),
-  openlist_url: at("download", "openlist", "OpenList 地址"),
-  openlist_token: at("download", "openlist", "OpenList 令牌"),
+  baidu_url: at("download", "baidu", "百度网盘 · OpenList 地址"),
+  baidu_token: at("download", "baidu", "百度网盘 · OpenList 令牌"),
+  baidu_folder: at("download", "baidu", "百度挂载路径"),
+  openlist_url: at("download", "openlist", "115 · OpenList 地址"),
+  openlist_token: at("download", "openlist", "115 · OpenList 令牌"),
   openlist_folder: at("download", "openlist", "115 保存目录"),
   u2_mode: at("download", "prowlarr", "U2 连接方式"),
   u2_retention: at("download", "prowlarr", "U2 保种方式"),
@@ -245,7 +254,8 @@ const TEST_FIELDS: Record<string, string[]> = {
   plex: ["plex_url", "plex_token"],
   bangumi: ["bangumi_token"],
   mikan: ["mikan_base_url"],
-  openlist: OPENLIST_KEYS,
+  openlist: driveKeys("openlist"),
+  baidu: driveKeys("baidu"),
   // 一键检测外部站点：未保存的代理与凭据草稿也一并参与。
   sites: ["mikan_base_url", "tmdb_token", "tvdb_key", "tvdb_pin"],
 };

@@ -9,6 +9,8 @@ import {
   ActionKey,
   ACTION_DEPENDS,
   CATALOG_DAYS,
+  DRIVES,
+  driveNames,
   fieldLabel,
   FIELDS,
   sameValue,
@@ -53,6 +55,7 @@ const SERVICE_SECTION: Record<string, SectionKey> = {
   qb: "download",
   u2: "download",
   openlist: "download",
+  baidu: "download",
   plex: "plex",
   bangumi: "bangumi",
   mikan: "tracking",
@@ -89,8 +92,7 @@ function SettingsForm({
     bangumiLoad,
     setBangumiTick,
     catalog,
-    openlist,
-    loadOpenlist,
+    drives,
   } = modules;
   const tests = useConnectionTests(draftRef);
   const { results, running, invalidate, runProbe, probe } = tests;
@@ -114,14 +116,16 @@ function SettingsForm({
   // ---- 读写草稿
   function savedValue(key: string): unknown {
     if (key === CATALOG_DAYS) return catalog.status?.interval_days;
-    if (key === "openlist_url") return openlist.data?.url ?? "";
-    if (key === "openlist_folder") return openlist.data?.folder ?? "/115/AnimeBD";
-    if (key === "openlist_token") return "";
+    for (const id of driveNames) {
+      if (key === id + "_url") return drives[id].data?.url ?? "";
+      if (key === id + "_folder") return drives[id].data?.folder ?? DRIVES[id].folder;
+      if (key === id + "_token") return "";
+    }
     return savedFields[key];
   }
   const value = (key: string) => draft[key] ?? savedValue(key) ?? "";
   const boolValue = (key: string) => Boolean(draft[key] ?? savedFields[key]);
-  const secrets = new Set([...Object.keys(saved.configured ?? {}), "openlist_token"]);
+  const secrets = new Set([...Object.keys(saved.configured ?? {}), ...driveNames.map(id => id + "_token")]);
 
   function edit(key: string, next: unknown) {
     // 换 OpenList 地址时清掉刚填的令牌；换 Plex 地址时旧服务器的媒体库规则作废。
@@ -133,7 +137,7 @@ function SettingsForm({
       else out[key] = next;
       if (key === "plex_url" && normalizeUrl(next) !== normalizeUrl(saved.plex_url))
         delete out.plex_section_tiers;
-      if (key === "openlist_url") delete out.openlist_token;
+      for (const id of driveNames) if (key === id + "_url") delete out[id + "_token"];
       // 保种只使用当前选择的阈值，隐藏的输入（包括未填完的数字）不随草稿提交。
       if (key === "u2_retention") {
         if (next !== "ratio") delete out.u2_seed_ratio;
@@ -169,6 +173,8 @@ function SettingsForm({
       .filter((s): s is SectionKey => Boolean(s)),
   );
   const alertSections = new Set<SectionKey>();
+  if (driveNames.some(id => drives[id].error || (drives[id].data?.managed && !drives[id].data?.connected)))
+    alertSections.add("download");
   if (saved.plex_url && plexLoad.data?.state === "error") alertSections.add("plex");
   if (bangumiLoad.data?.error || catalog.error || catalog.status?.error) alertSections.add("bangumi");
   for (const [service, r] of Object.entries(results))
@@ -207,7 +213,7 @@ function SettingsForm({
       refresh: () => setBangumiTick((n) => n + 1),
     },
     catalog,
-    openlist: { ...openlist, refresh: loadOpenlist },
+    drives,
     naming: {
       open: naming,
       toggle: (kind) => setNaming((open) => ({ ...open, [kind]: !open[kind] })),

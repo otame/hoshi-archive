@@ -101,7 +101,9 @@ async def settings_error(_request: Request, exc: SettingsError) -> JSONResponse:
     return JSONResponse({"detail": exc.detail, **exc.metadata}, exc.status_code)
 
 
+_BAIDU_BODIES = {"/api/baidu/connection", "/api/baidu/connection/test"}
 _SETTINGS_BODIES = {
+    *_BAIDU_BODIES,
     "/api/settings", "/api/settings/naming-preview", "/api/settings/test",
     "/api/settings/test-sites", "/api/catalog-refresh", "/api/openlist", "/api/openlist/test",
 }
@@ -117,5 +119,8 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
         # JSON 解析失败时 loc[1] 是解析位置，不能当成列表下标。
         if len(loc) > 1 and loc[0] == "body" and isinstance(loc[1], str):
             index = next((part for part in loc[2:] if isinstance(part, int)), None)
-            body.update(settings_metadata(loc[1], index=index))
+            field = loc[1]
+            if request.url.path in _BAIDU_BODIES and field in {"url", "token", "folder"}:
+                field = "baidu_" + field
+            body.update(settings_metadata(field, index=index))
     return JSONResponse(body, 422)

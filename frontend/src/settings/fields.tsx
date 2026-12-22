@@ -46,7 +46,7 @@ export interface Form {
   plex: { data: PlexState | null; error: string; refresh: () => void; revision: number };
   bangumi: { data: Data | null; error: string; refresh: () => void };
   catalog: CatalogRefreshHook;
-  openlist: { data: Data | null; error: string; loading: boolean; refresh: () => Promise<void> };
+  drives: import("./useModuleStatus").ModuleStatusHook["drives"];
   naming: { open: Record<NamingKind, boolean>; toggle: (kind: NamingKind) => void };
 }
 

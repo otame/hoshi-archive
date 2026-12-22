@@ -52,7 +52,7 @@ def connection(root):
         token = os.getenv("ANIMEBD_BAIDU_TOKEN")
         if not url and not token:
             saved = openlist.read(root)
-            url, token = saved.get("url"), saved.get("token")
+            return {**saved, "folder": os.environ["ANIMEBD_BAIDU_MOUNT"], "uses_115": True}
         return {"url": url, "token": token, "folder": os.environ["ANIMEBD_BAIDU_MOUNT"]}
     return openlist.read(Path(root) / "baidu-connection")
 
@@ -60,34 +60,46 @@ def connection(root):
 def public_connection(root):
     config = connection(root)
     managed = bool(os.getenv("ANIMEBD_BAIDU_MOUNT"))
+    status = {"managed": managed}
+    if config.get("uses_115"):
+        status["uses_115"] = True
     if managed:
         try:
             Disk(root, config)
         except TransferError:
-            return {"managed": True, "connected": False, "folder": config["folder"]}
-    return {"managed": managed, **openlist.public(config)}
+            return {**status, "connected": False, "folder": config["folder"]}
+    return {**status, **openlist.public(config)}
 
 
-def configure(root, body):
+def configure(root, body, *, save=True):
     if os.getenv("ANIMEBD_BAIDU_MOUNT"):
         fail("连接由服务端环境变量管理")
     directory = Path(root) / "baidu-connection"
-    with CONFIG_LOCK:
-        if body is None:
-            openlist.disconnect(directory)
-        else:
-            config = openlist._configuration(body, openlist.read(directory))
-            Disk(root, config).query("list", "", page=1, per_page=1, refresh=True)
+    if body is None:
+        with CONFIG_LOCK:
+            return {"managed": False, **openlist.disconnect(directory)}
+    previous = openlist.read(directory)
+    try:
+        config = openlist._configuration(body, previous)
+        disk = Disk(root, config)
+    except TransferError as exc:
+        field = "baidu_" + (exc.field or "folder")
+        raise TransferError("BAIDU", exc.message, exc.status, field=field) from None
+    disk.query("list", "", page=1, per_page=1, refresh=True)
+    if save:
+        with CONFIG_LOCK:
+            if openlist.read(directory) != previous:
+                fail("百度连接已更新，请刷新后重试")
             directory.mkdir(mode=0o700, exist_ok=True)
             openlist._save(directory, config)
-    return public_connection(root)
+    return {"managed": False, **openlist.public(config)}
 
 
 class Disk(openlist.Client):
     def __init__(self, root, config=None):
         config = config or connection(root)
         folder = mount(config.get("folder", ""))
-        url, token = config["url"], config["token"]
+        url, token = config.get("url"), config.get("token")
         if not url or not token or not re.fullmatch(r"[!-~]+", token):
             fail("请配置百度网盘的 OpenList 地址和令牌")
         super().__init__({"url": base_url(url, "url"), "token": token, "folder": folder})
@@ -99,10 +111,13 @@ class Disk(openlist.Client):
             data = self._call("fs/" + route, json={
                 "path": self.folder + ("/" + path if path else ""), **params,
             })
-        except TransferError:
-            fail("OpenList 请求失败，请检查百度网盘挂载、令牌和目录权限")
+        except TransferError as exc:
+            raise TransferError(
+                "BAIDU", "OpenList 请求失败，请检查百度网盘挂载、令牌和目录权限",
+                field="baidu_" + (exc.field or "folder"),
+            ) from None
         if not isinstance(data, dict) or data.get("provider") != "BaiduNetdisk":
-            fail("请选择 OpenList 的 BaiduNetdisk 挂载")
+            raise TransferError("BAIDU", "请选择 OpenList 的 BaiduNetdisk 挂载", field="baidu_folder")
         return data
 
     def entries(self, path):

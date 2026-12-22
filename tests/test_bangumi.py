@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -136,14 +137,21 @@ def test_a_token_is_checked_kept_secret_and_names_the_account(linked):
     assert state["agents"] == {bangumi.USER_AGENT}
 
 
-def test_the_collection_marks_and_filters_the_wall(linked):
+def test_the_collection_marks_and_filters_the_wall(linked, monkeypatch):
     client, _ = linked
     def wall(**params):
         return client.get("/api/discovery", params={"year": 2023, "sort": "date_asc", **params}).json()
 
     assert all("bangumi" not in c for c in wall()["items"])
     client.put("/api/settings", json={"bangumi_token": TOKEN})
-    status = client.post("/api/bangumi/sync").json()
+    monkeypatch.setattr(bangumi, "_PAGE", 2)
+    with patch.object(bangumi, "read_url", wraps=bangumi.read_url) as read:
+        status = client.post("/api/bangumi/sync").json()
+    assert [(urlsplit(c.args[0]).path, c.kwargs["timeout"]) for c in read.call_args_list] == [
+        ("/v0/me", 15),
+        ("/v0/users/hoshi/collections", 45),
+        ("/v0/users/hoshi/collections", 45),
+    ]
     assert status["account"] == {"username": "hoshi", "nickname": "星轨"}
     assert (status["counts"]["watching"], status["counts"]["wish"], status["counts"]["done"]) == (1, 1, 1)
     marks = {c["subject_id"]: c.get("bangumi") for c in wall()["items"]}

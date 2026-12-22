@@ -10680,7 +10680,7 @@
   },
   "info": {
     "title": "星轨片库",
-    "version": "0.8.0"
+    "version": "0.8.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11058,6 +11058,42 @@
           }
         },
         "summary": "Connect"
+      }
+    },
+    "/api/baidu/connection/test": {
+      "post": {
+        "operationId": "probe_connection_api_baidu_connection_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenListConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Probe Connection"
       }
     },
     "/api/bangumi/status": {
