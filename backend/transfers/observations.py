@@ -84,8 +84,17 @@ def _same(row, status, message, remote, info, counts):
 def _observe(conn, row, status, message, remote, now, cfg, retained):
     """保存一条观测。返回（是否需要重新核对或通知，是否等着停种）。"""
     tid = row["id"]
-    info = dumps(remote_info(row, remote.task) if remote else {})
+    details = remote_info(row, remote.task) if remote else {}
+    info = dumps(details)
     counts = _counts(remote) if remote else None
+    # 核对后再查仍在运行，或已下载正文，之后的暂停归用户控制。即使列表没变化也要核销。
+    has_data = remote and (remote.progress > 0 or (counts and counts[0] > 0))
+    confirmed = status == "downloading" or (status == "paused_remote" and has_data)
+    if (row["held_review"] and row["exclusive"] and confirmed
+            and details.get("owned") and remote.hash == row["remote_hash"]):
+        conn.execute("""DELETE FROM season_metadata_holds WHERE transfer_id=? AND EXISTS (
+            SELECT 1 FROM transfer_reviews WHERE collection=? AND transfer_id=?
+            AND fingerprint=? AND issue IS NULL)""", (tid, row["collection"], tid, row["held_review"]))
     stop = bool(remote and row["exclusive"] and row["collection"] not in retained
                 and service._stops_when_complete(
                     {"stop_completed": cfg.get("stop_completed", True)}, row, remote, True, status))
@@ -130,9 +139,15 @@ def sync(worker):
     """读一次下载器。返回（下次同步前的秒数，有没有需要核对或通知的变化）。"""
     active = worker.active()
     with db(worker.root, "live") as conn:
+        # 查 qB 之前就已通过清单核对的暂扣任务，避免把在途的旧列表当成核对后的确认。
         rows = conn.execute("""SELECT t.id,t.status,t.client,t.tag,t.hashes,t.submitted,
             t.scope,t.remote_hash,t.message,t.progress,t.retention_mode,l.collection,
             o.observed,o.info,o.sync_error,o.requested,o.action,o.stop_due,s.completed,s.total,
+            CASE WHEN t.status='downloading' THEN (
+                SELECT r.fingerprint FROM season_metadata_holds h
+                JOIN transfer_reviews r ON r.transfer_id=h.transfer_id AND r.collection=l.collection
+                WHERE h.transfer_id=t.id AND r.issue IS NULL
+            ) END AS held_review,
             NOT EXISTS (SELECT 1 FROM links other WHERE other.transfer_id=t.id
                         AND other.collection<>l.collection) AS exclusive
             FROM transfers t JOIN links l ON t.id=l.transfer_id

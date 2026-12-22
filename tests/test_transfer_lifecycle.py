@@ -496,6 +496,52 @@ def scheduled(tmp_path, monkeypatch):
     lib.close()
 
 
+@pytest.fixture
+def reviewed_magnet(scheduled):
+    """清单比下一次 qB 任务列表先到，上次列表仍显示零进度下载中。"""
+    lib, c, qb = scheduled
+    service.submit(lib.folder, lib.config(), c, {"magnet": magnet("a", "Show Complete")})
+    lib.downloads.commands.run(manual=True)
+    payload, tag = qb.added[0]
+    assert payload.stop_at_metadata
+    qb.rows = [remote_row("a", tag, state="downloading", progress=0, completed=0, size=8)]
+    lib.downloads.sync._step()
+    lib.downloads.review.run(manual=True)
+    lib.clock.advance(2)
+    qb.file_rows = [{"name": f"Show S01E0{n}.mkv", "size": 4} for n in (1, 2)]
+    lib.downloads.review.run(manual=True)
+    assert any(e["status"] == "verified" for e in store.pending_events(lib.folder, "live"))
+    assert "qb.control:start" not in qb.events
+    lib.clock.advance(3)
+    return lib, qb
+
+
+def test_metadata_stop_reported_after_review_still_releases_once(reviewed_magnet):
+    lib, qb = reviewed_magnet
+    qb.rows[0].update(state="stoppedDL", content_path="/downloads/Show")
+    lib.downloads.step()
+    assert qb.events.count("qb.control:start") == 1
+    # qB 的列表暂时还没更新，不能反复请求启动。
+    lib.clock.advance(30)
+    lib.downloads.step()
+    assert qb.events.count("qb.control:start") == 1
+
+
+def test_running_after_review_preserves_later_manual_stop_at_zero_progress(reviewed_magnet):
+    lib, qb = reviewed_magnet
+    lib.downloads.sync._step()
+    qb.rows[0]["state"] = "stoppedDL"
+    lib.downloads.step()
+    assert "qb.control:start" not in qb.events
+
+
+def test_stop_after_first_bytes_is_not_a_metadata_stop(reviewed_magnet):
+    lib, qb = reviewed_magnet
+    qb.rows[0].update(state="stoppedDL", completed=1)
+    lib.downloads.step()
+    assert "qb.control:start" not in qb.events
+
+
 def test_resume_during_metadata_fetch_keeps_the_body_on_hold(scheduled, monkeypatch):
     lib, c, qb = scheduled
     monkeypatch.setattr(controls, "QBittorrent", lambda _: qb)
