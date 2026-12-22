@@ -20,9 +20,12 @@ def record_size(root, mode, ident, completed, total):
         )
 
 
-def summaries(root, mode, cid=None):
+def summaries(root, mode, cid=None, *, downloading: dict[str, set[str]] | None = None):
+    """按片单汇总进度。需要逐集进度时，从同一份下载快照填入正在下载的单集。"""
     with db(root, mode) as con:
         query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source, t.tier,
+                   CASE WHEN l.role='episode' AND t.status='downloading' AND json_valid(l.target_keys)
+                        THEN json_extract(l.target_keys, '$[0]') END AS episode_key,
                    t.hashes, s.completed, s.total, j.kind AS cloud_kind, j.phase AS cloud_phase,
                    j.message AS cloud_message, j.cloud_progress, j.done AS cloud_done,
                    j.total AS cloud_total, r.issue AS review_issue
@@ -39,6 +42,9 @@ def summaries(root, mode, cid=None):
         if row["review_issue"] and row["status"] not in ("retired", "retiring"):
             row = {**row, "status": review_status(load(row["review_issue"]))}
         groups.setdefault(row["collection"], []).append(row)
+        # 单集任务只关联一个目标。核对未通过的任务不能计入下载中。
+        if downloading is not None and row["episode_key"] and row["status"] == "downloading":
+            downloading.setdefault(row["collection"], set()).add(row["episode_key"])
     found = {}
     for key, items in groups.items():
         found[key] = {

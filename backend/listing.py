@@ -10,7 +10,7 @@ from . import readiness
 from .media import approval
 from .media.ledger import collection_source_tiers
 from .settings import known_media_roots
-from .transfers import controls, service
+from .transfers import service
 from .transfers.store import public_transfer
 
 # 列表不画逐集明细：这几项按集、按文件或按任务展开，占了片单数据的大半，只在详情里给。
@@ -164,8 +164,6 @@ def entries(library, mode, cols, *, config=None, sub_rows=None):
         return []
     cfg = config if config is not None else library.config()
     subs = _subscriptions(library, sub_rows)
-    sizes = controls.summaries(library.folder, mode)
-    empty = controls.summary([])
     tiers = collection_source_tiers(library.folder, cols, roots=known_media_roots(cfg))
     merged = merged_into(
         cols, following({"collection_id": cid, **s} for cid, s in subs.items())
@@ -174,7 +172,6 @@ def entries(library, mode, cols, *, config=None, sub_rows=None):
         {
             **col,
             "source_tier": tiers.get(col["id"]),
-            "download_progress": sizes.get(col["id"], empty),
             "subscription": subs.get(col["id"]),
             "merged_into": merged.get(col["id"]),
         }
@@ -186,7 +183,7 @@ def entries(library, mode, cols, *, config=None, sub_rows=None):
         by_id[host]["source_tier"] = _combined_tier(
             by_id[host]["source_tier"], by_id[web]["source_tier"]
         )
-    readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
+    readiness.annotate(library.folder, cfg, items, mode=mode, activity=library.record_activity)
     confirmed = approval.active(library.folder)
     for item in items:
         report = item.get("report") or {}

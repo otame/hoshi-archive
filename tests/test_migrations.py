@@ -364,7 +364,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0013"
+        assert ver == "0014"
     engine2.dispose()
 
 
@@ -477,6 +477,54 @@ def test_wall_favorites_upgrade_resumes_after_column_removed(library_0011):
     assert conn.exec_driver_sql("SELECT subject_id, favorited_at FROM subject_favorites").all() == [
         (3101, "2026-01-01"),
     ]
+
+
+def test_upgrade_restores_archived_collections_with_enabled_subscriptions(library_0011):
+    cfg, conn = library_0011
+    command.upgrade(cfg, "0013")
+    conn.exec_driver_sql(
+        """INSERT INTO collections(id,identity,work,ordering,targets,policy,library_root,
+                                   created,updated,kind,lifecycle,state,cancelled,next_run)
+           VALUES(?1,?1,'{}','aired','[]','{}','/tv','2026','2026',?2,?3,?4,?5,1200)""",
+        [
+            ("following", "tracking", "archived", "active", 0),
+            ("retry", "tracking", "archived", "active", 0),
+            ("paused", "tracking", "archived", "paused", 0),
+            ("cancelled", "tracking", "archived", "active", 1),
+            ("deleted", "tracking", "archived", "deleted", 0),
+            ("disabled", "tracking", "archived", "active", 0),
+            ("completed", "tracking", "archived", "active", 0),
+            ("archive", "archive", "archived", "active", 0),
+            ("aired", "tracking", "aired", "active", 0),
+            ("unsubscribed", "tracking", "archived", "active", 0),
+        ],
+    )
+    conn.exec_driver_sql(
+        """INSERT INTO subscriptions(id,collection_id,enabled,status,start_episode,next_poll_at,created,updated)
+           VALUES(?1,?1,?2,?3,15,600,'2026','2026')""",
+        [
+            ("following", 1, "active"),
+            ("retry", 1, "error"),
+            ("paused", 1, "active"),
+            ("cancelled", 1, "active"),
+            ("deleted", 1, "active"),
+            ("disabled", 0, "active"),
+            ("completed", 1, "completed"),
+            ("archive", 1, "active"),
+            ("aired", 1, "active"),
+        ],
+    )
+    subscriptions = conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all()
+    command.upgrade(cfg, "head")
+    assert conn.exec_driver_sql(
+        """SELECT id,lifecycle,target_mode,state,next_run FROM collections
+           WHERE lifecycle='tracking' OR target_mode='dynamic' OR next_run=0 ORDER BY id"""
+    ).all() == [
+        ("following", "tracking", "dynamic", "active", 0),
+        ("paused", "tracking", "dynamic", "paused", 0),
+        ("retry", "tracking", "dynamic", "active", 0),
+    ]
+    assert conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all() == subscriptions
 
 
 def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):

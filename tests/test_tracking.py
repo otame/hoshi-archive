@@ -749,6 +749,60 @@ def test_subtitle_setting_changed_during_refresh_replans_retired_downloads(tmp_p
     assert not library.collection(cid)["report"]["rows"][0].get("subtitle_assumed")
 
 
+def test_subscribing_to_a_later_part_reopens_the_archived_season(tmp_path):
+    app, _ = _make_demo_app(tmp_path)
+    client = TestClient(app)
+    library = app.state.library
+    archive = library.create(**selection.resolve(library, SEASON), lifecycle="archived")
+    cid = archive["id"]
+    # 前半已收齐，收藏片单把尚未开始收的后半段排除在就绪进度外。
+    report = {
+        "complete": True,
+        "rows": [
+            {"key": key, "published": True, "subtitle_satisfied": True}
+            for key in SEASON["keys"][:3]
+        ],
+        "later": SEASON["keys"][3:],
+    }
+    with library.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps(report), cid))
+
+    res = client.post("/api/subscriptions", json={**SUBSCRIPTION, "start_episode": 4})
+    assert res.status_code == 200, res.text
+    assert res.json()["collection"]["id"] == cid
+    detail = client.get(f"/api/collections/{cid}").json()
+    assert detail["subscription"]["enabled"] and detail["subscription"]["start_episode"] == 4
+    assert (detail["lifecycle"], detail["target_mode"]) == ("tracking", "dynamic")
+    assert not detail["report"]["complete"] and not detail["report"].get("later")
+    assert detail["readiness"]["stages"] == {"ready": 3, "waiting": 3}
+    dashboard = client.get("/api/tracking/dashboard").json()
+    assert dashboard["tracking_summary"]["tracking_count"] == 1
+    (card,) = [item for day in dashboard["schedule"] for item in day["items"]]
+    assert (card["collection_id"], card["published"], card["total"]) == (cid, 3, 6)
+
+
+def test_tracking_progress_only_counts_episodes_being_downloaded(tmp_path):
+    from backend.transfers.store import db as transfer_db
+
+    app, data_dir = _make_demo_app(tmp_path)
+    client = TestClient(app)
+    res = client.post("/api/subscriptions", json={**SUBSCRIPTION, "start_episode": 4, "episode_offset": 3})
+    cid = res.json()["collection"]["id"]
+    url = f"/api/collections/{cid}"
+    assert client.post(url + "/subscription/poll").json()["submitted"] == 2
+    # 下载器已更新，片单还没重新入库核对。仅第 5 集在下，第 6 集尚无任务。
+    with transfer_db(data_dir, "demo") as conn:
+        conn.execute("UPDATE transfers SET status='retired'")
+        conn.execute("""UPDATE transfers SET status='downloading' WHERE id IN (
+                        SELECT transfer_id FROM links WHERE json_extract(target_keys, '$[0]')='S01E05')""")
+
+    detail = client.get(url).json()["readiness"]
+    assert detail["stages"] == {"downloading": 1, "waiting": 5}
+    assert [e["key"] for e in detail["episodes"] if e["stage"] == "downloading"] == ["S01E05"]
+    (card,) = client.get("/api/tracking/dashboard").json()["collections"]
+    assert card["readiness"] == detail
+
+
 def test_existing_season_collection_keeps_its_folder(tmp_path):
     app, _ = _make_demo_app(tmp_path)
     client = TestClient(app)
