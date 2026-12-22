@@ -328,6 +328,61 @@ def _watch_passes(monkeypatch, *workers):
     return wait_for
 
 
+def test_a_long_season_lets_waiting_collections_go_between_episodes(setup, monkeypatch):  # noqa: F811
+    import errno
+    import shutil
+
+    from test_bd_cleanup import HASH, SAMPLE
+
+    from backend.media import publish, retirement
+    from backend.transfers import service
+
+    lib, root, qb, _, _ = setup
+    names = [f"Show S01E{n:02d}.mkv" for n in (1, 2, 3)]
+    qb.members = []
+    for n, name in enumerate(names):
+        shutil.copyfile(SAMPLE, root / name)
+        qb.members.append({"name": "Show/" + name, "size": (root / name).stat().st_size,
+                           "priority": 1, "index": n, "progress": 1})
+    work = {**WORK, "title": "Show", "year": 2026}
+    season = lib.create(work, "aired", _targets("S01E01", "S01E02", "S01E03"), {})["id"]
+    tid = service.submit(lib.folder, lib.config(), lib.collection(season),
+                         {"magnet": f"magnet:?xt=urn:btih:{HASH}&dn=Show"})["id"]
+    qb.jobs.append({"hash": HASH, "tags": "animebd-" + tid, "size": 100, "amount_left": 0, "progress": 1,
+                    "state": "stoppedUP", "save_path": str(root.parent), "content_path": str(root)})
+    other = lib.create({**work, "source_id": "900002"}, "aired", _targets("S01E01"), {})["id"]
+    copy, copied = publish.copy_to_staging, []
+    broken = True
+
+    def slow(src, tmp):
+        lib.clock.advance(5)
+        if broken and src.name == names[0]:
+            raise OSError(errno.EIO, "read error")
+        copy(src, tmp)
+        if src.suffix == ".mkv":
+            copied.append(src.name)
+
+    monkeypatch.setattr(publish, "_link", lambda *a: False)
+    monkeypatch.setattr(publish, "copy_to_staging", slow)
+
+    def state():
+        c = lib.collection(season)
+        return c["progress"]["published"], c["report"]["complete"], c["lifecycle"]
+
+    # 第一集读不出来也要继续试后面的。写完一集后有片单在等，就先停下。
+    assert lib._work_once()
+    assert copied == [names[1]] and state() == (1, False, "collecting")
+    assert _row(lib, season)["next_run"] == lib.now() and _row(lib, other)["next_run"] == 0
+    assert not retirement._stored(lib.folder, season, "source-proof:" + tid)
+    assert lib._work_once()
+    assert copied == [names[1]] and _row(lib, other)["next_run"] > lib.now()
+    # 没有别的片单在等，剩下的一次做完，这时才生成清理下载源的凭据。
+    broken = False
+    assert lib._work_once()
+    assert copied == [names[1], names[0], names[2]] and state() == (3, True, "archived")
+    assert retirement._stored(lib.folder, season, "source-proof:" + tid)
+
+
 def test_new_mapping_survives_an_inflight_manifest_commit(setup, monkeypatch):  # noqa: F811
     from backend.transfers import review, service
 
