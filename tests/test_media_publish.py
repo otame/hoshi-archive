@@ -124,22 +124,6 @@ def test_replace_owned_subtitle_is_replaced_only_when_this_app_wrote_it(env):
     assert foreign.read_bytes() == b"user file"
 
 
-def test_copy_reads_the_source_once_and_still_verifies_the_copy(env, monkeypatch):
-    data, config, collection = env
-    config["publish_mode"] = "copy"
-    video, dst = _video(data, config)
-    plan = _plan(config, collection, [_op(KEY, "video", video, dst)])
-    read = []
-    real = publish.digest
-    monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path)) or real(path))
-    assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
-    # 源文件在复制时顺便算摘要，只回读暂存副本。改名后不再读，尤其不能占着写事务读。
-    [copy] = read
-    assert copy.suffix == ".part" and dst.read_bytes() == video.read_bytes()
-    assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
-    assert len(read) == 1
-
-
 @pytest.mark.parametrize("fault", ["damaged_copy", "source_changed"])
 def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, fault):
     data, config, collection = env
@@ -166,7 +150,7 @@ def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, 
 
 
 @pytest.mark.parametrize("supported", [True, False])
-def test_copy_shares_blocks_where_the_file_system_can(env, monkeypatch, supported):
+def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supported):
     fcntl = pytest.importorskip("fcntl")
     data, config, collection = env
     config["publish_mode"] = "copy"
@@ -183,11 +167,13 @@ def test_copy_shares_blocks_where_the_file_system_can(env, monkeypatch, supporte
 
     monkeypatch.setattr(fcntl, "ioctl", ioctl)
     monkeypatch.setattr(publish.shutil, "copyfileobj", lambda *a: copied.append(1) or copyfileobj(*a))
-    monkeypatch.setattr(publish, "digest", lambda path: read.append(path) or digest(path))
-    assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
-    assert dst.read_bytes() == video.read_bytes()
-    # 克隆共用同一份数据，不用再读。不支持时退回普通复制，并照常回读核验。
-    assert (len(copied), len(read)) == ((0, 0) if supported else (1, 1))
+    monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path).suffix) or digest(path))
+    for _ in range(2):  # 第二次成品已在位，不能再读。
+        assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
+        assert dst.read_bytes() == video.read_bytes()
+        # 克隆共用同一份数据，不用再读。不支持时退回普通复制，复制时顺便算源文件摘要，只回读
+        # 暂存副本。改名后不再读，尤其不能占着写事务读。
+        assert (len(copied), read) == ((0, []) if supported else (1, [".part"]))
 
 
 def test_file_already_in_library_needs_matching_published_record(env):
