@@ -230,7 +230,7 @@ def _review(worker, tid):
         if direct and info["phase"] == "review":
             _handoff(conn, tid, rows, results)
         elif not demo_mode and not direct and len(rows) == 1 and info.get("owned"):
-            _suggest_action(conn, tid, status, results[row["collection"]][1])
+            _suggest_action(conn, row, results[row["collection"]][1])
     worker.notify()
     if direct and worker.owner.cloud_worker:
         worker.owner.cloud_worker.wake_event.set()
@@ -280,12 +280,14 @@ def _handoff(conn, tid, rows, results):
                      (issue["message"], tid))
 
 
-def _suggest_action(conn, tid, status, issue):
+def _suggest_action(conn, row, issue):
+    tid, status = row["id"], row["status"]
     if issue and status == "downloading":
         conn.execute("UPDATE transfer_observations SET action='stop' WHERE transfer_id=?", (tid,))
     elif not issue and status == "paused_remote":
         conn.execute("""UPDATE transfer_observations SET action='start' WHERE transfer_id=?
             AND (EXISTS (SELECT 1 FROM season_metadata_holds WHERE transfer_id=?)
               OR EXISTS (SELECT 1 FROM controlled_stops WHERE transfer_id=?))""", (tid, tid, tid))
-    elif not issue and status in ("downloading", "ready"):
+    # 零进度的「下载中」可能来自取得元数据前的列表。等核对后的下一次同步确认。
+    elif not issue and (status == "ready" or (status == "downloading" and row["progress"] > 0)):
         conn.execute("DELETE FROM season_metadata_holds WHERE transfer_id=?", (tid,))
