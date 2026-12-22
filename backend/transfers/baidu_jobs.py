@@ -1,0 +1,237 @@
+"""每个任务一份原子快照。已完成文件只读保留，停止监控不会删除网盘或本地文件。"""
+
+import hashlib
+import json
+import os
+import secrets
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from ..background import BackgroundService
+from . import baidu, cloud_jobs
+from .torrents import TransferError
+
+LOCK = threading.RLock()
+RUNNING = {}
+
+
+def jobs(root, cid=None):
+    for file in (Path(root) / "baidu").glob("*.json"):
+        job = json.loads(file.read_text("utf-8"))
+        if cid is None or job["cid"] == cid:
+            yield job
+
+
+def save(root, job):
+    folder = Path(root) / "baidu"
+    folder.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as f:
+        json.dump(job, f)
+    os.replace(f.name, folder / (job["id"] + ".json"))
+
+
+def public(job):
+    return {**{k: job[k] for k in ("id", "path", "message", "watch", "active", "subtitles")},
+            "count": len(job["files"]), "choices": list(job["files"]) if job["subtitles"] else []}
+
+
+def create(lib, cid, body):
+    if not lib.runnable(cid):
+        baidu.fail("请先恢复片单")
+    disk = baidu.Disk(lib.folder)
+    root = cloud_jobs.destination(lib.config())
+    source = body.source.strip()
+    code = body.code.strip()
+    subtitles = body.subtitles
+    ident = "baidu-" + secrets.token_hex(12)
+    path = body.path
+    receipt = None
+    if source:
+        disk.entries("")
+        if source.startswith("https://bbs.acgrip.com/"):
+            source, found = baidu.forum_share(source, lib.config())
+            code = code or found
+            subtitles = True
+        if source.startswith("magnet:"):
+            source = baidu.public_magnet(source, body.public_confirmed)
+        elif not baidu.SHARE.fullmatch(source):
+            baidu.fail("请填写有效的百度分享链接")
+        # 仅记录来源摘要，链接内的提取码和磁力附加参数不进入持久状态。
+        receipt = hashlib.sha256(source.split("?pwd=")[0].encode()).hexdigest()
+        path = ident
+    else:
+        if not baidu.path_parts(path):
+            baidu.fail("请选择文件或专用子目录")
+        item = disk.query("get", path)
+        if item["is_dir"] == body.single:
+            baidu.fail("文件类型已变化，请重新选择")
+        if body.single and Path(path).suffix.lower() not in (baidu.SUBS if subtitles else baidu.MEDIA):
+            baidu.fail("不支持此文件类型")
+    job = dict(id=ident, cid=cid, path=path, single=body.single and not source,
+               subtitles=subtitles, watch=body.watch and not body.single and not source,
+               receipt=receipt, root=root, account=disk.identity, files={}, pending={},
+               active=True, due=0, message="等待网盘文件")
+    if not source:
+        with LOCK:
+            return reuse(lib.folder, job) or register(lib.folder, job)
+    # 串行操作独立的 PCS 工作目录。不要在网络请求期间持有本地任务锁。
+    with baidu.PCS_LOCK:
+        with LOCK:
+            prior = reuse(lib.folder, job)
+        if prior:
+            return prior
+        baidu.submit(source, code, body.public_confirmed, ident)
+        return register(lib.folder, job)
+
+
+def register(root, job):
+    save(root, job)
+    return public(job)
+
+
+def reuse(root, job):
+    for prior in jobs(root, job["cid"]):
+        if prior["account"] != job["account"] or prior["subtitles"] != job["subtitles"]:
+            continue
+        if prior["path"] == job["path"] or (
+            job["receipt"] and prior.get("receipt") == job["receipt"]
+        ):
+            if not prior["active"]:
+                prior.update(active=True, watch=job["watch"], due=0, message="等待重新扫描")
+                save(root, prior)
+            return public(prior)
+
+
+def stop(lib, cid, ident):
+    with LOCK:
+        for job in jobs(lib.folder, cid):
+            if job["id"] == ident:
+                if ident in RUNNING:
+                    RUNNING[ident].set()
+                job.update(active=False, message="已停止回传，保留已导入文件")
+                save(lib.folder, job)
+                return public(job)
+    baidu.fail("找不到此片单的百度任务")
+
+
+def local(job, name):
+    baidu.path_parts(name)
+    path = Path(job["root"]) / ".hoshi-baidu" / job["id"] / name
+    if path.resolve() != path:
+        baidu.fail("本地目录包含符号链接")
+    return path
+
+
+def assets(root, config, cid):
+    for job in jobs(root, cid):
+        if job["subtitles"] or not job["files"]:
+            continue
+        if job["root"] != cloud_jobs.destination(config):
+            baidu.fail("百度网盘下载目录已变更，请恢复原目录")
+        files = []
+        for name, entry in job["files"].items():
+            path = local(job, name)
+            if not path.is_file() or cloud_jobs.stamp(path) != entry["stamp"]:
+                baidu.fail("百度网盘本地文件缺失或已变化，请核对下载目录")
+            files.append({"name": name, "index": len(files), "size": entry["size"]})
+        yield from cloud_jobs.direct_assets(
+            {"id": job["id"], "title": Path(job["path"]).name},
+            Path(job["root"]) / ".hoshi-baidu" / job["id"], files, False,
+        )
+
+
+class BaiduWorker(BackgroundService):
+    thread_name = "baidu-import"
+    failure_message = "百度网盘导入失败"
+
+    def __init__(self, library):
+        super().__init__()
+        self.lib = library
+
+    def _step(self):
+        lib = self.lib
+        for job in jobs(lib.folder):
+            cid = job["cid"]
+            if not job["active"] or job["due"] > time.time() or not lib.runnable(cid):
+                continue
+            original = len(job["files"])
+            with LOCK:
+                if not self.current(job):
+                    continue
+                cancel = RUNNING[job["id"]] = threading.Event()
+            try:
+                self.sync(job, cancel)
+            except Exception as exc:
+                # 网络异常可能包含签名地址，不能将异常文本或调用栈送入日志。
+                job["message"] = (exc.message if isinstance(exc, TransferError) and exc.code == "BAIDU"
+                                  else "回传失败，请检查授权、文件及剩余空间")
+                job["message"] += "，稍后重试"
+                self.record_error("BAIDU")
+            job["due"] = time.time() + (300 if job["watch"] else 60)
+            with LOCK:
+                RUNNING.pop(job["id"], None)
+                if not cancel.is_set() and self.current(job):
+                    save(lib.folder, job)
+                    if len(job["files"]) > original:
+                        lib.wake(cid)
+            return 0
+        return 30
+
+    def current(self, job):
+        return not self.stopped.is_set() and self.lib.runnable(job["cid"]) and any(
+            j["id"] == job["id"] and j["active"] for j in jobs(self.lib.folder, job["cid"])
+        )
+
+    def sync(self, job, cancel):
+        disk = baidu.Disk(self.lib.folder)
+        if disk.identity != job["account"] or cloud_jobs.destination(self.lib.config()) != job["root"]:
+            baidu.fail("连接或下载目录已变更")
+        listing = list(disk.files(job["path"], job["single"], job["subtitles"]))
+        if not listing:
+            job["message"] = "暂未发现可导入文件，将继续检查"
+            return
+        complete = {}
+        for remote, size, modified in listing:
+            if cancel.is_set() or self.stopped.is_set():
+                return
+            name = Path(remote).name if job["single"] else remote.removeprefix(job["path"] + "/")
+            dest = local(job, name)
+            pending = job["pending"].get(name)
+            if pending and dest.exists():
+                if cloud_jobs.stamp(dest) != pending["stamp"]:
+                    baidu.fail("未完成的本地文件已被替换")
+                complete[name] = pending
+            old = job["files"].get(name) or complete.get(name)
+            if old:
+                if old["size"] != size or old["modified"] != modified:
+                    baidu.fail("发现同名文件变更，已保留原文件，请另选目录")
+                continue
+            if job["subtitles"] and size > 36 * 1024**2:
+                baidu.fail("单份字幕包不能超过 36 MiB")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                baidu.fail("本地存在未登记的同名文件，已停止写入")
+            with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".part") as tmp:
+                disk.fetch(remote, size, modified, tmp, lambda: not (cancel.is_set() or self.stopped.is_set()))
+                tmp.flush()
+                with LOCK:
+                    if cancel.is_set() or not self.current(job):
+                        return
+                    # 先记下临时文件的身份，重启后只认自己已完成的硬链接。
+                    entry = dict(size=size, modified=modified, stamp=cloud_jobs.stamp(Path(tmp.name)))
+                    job["pending"][name] = entry
+                    job["message"] = f"回传中，已下载 {len(job['pending'])} 个文件"
+                    save(self.lib.folder, job)
+                    os.link(tmp.name, dest)
+                    complete[name] = entry
+        if complete.keys() != job["pending"].keys():
+            baidu.fail("下载期间云端清单发生变化")
+        job["files"].update(complete)
+        job["pending"].clear()
+        if job["subtitles"]:
+            job["message"] = "字幕已下载，请选择文件生成整季预览"
+        else:
+            job["message"] = "正在监控新增文件" if job["watch"] else "已回传，交由片单整理"
+        job["active"] = job["watch"]

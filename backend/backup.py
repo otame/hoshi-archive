@@ -19,7 +19,7 @@
 
 不备份：
 
-* OpenList 连接文件 openlist.json。恢复后在「设置 → 下载与字幕 → 115 云下载 · OpenList」中重新配置。
+* 百度网盘连接 baidu-connection/openlist.json 和 115 连接 openlist.json。恢复后在「设置 → 下载与字幕 → 115 云下载 · OpenList」中重新配置。
 * U2 直连会话 u2-session.json。恢复后在「设置 → 下载与字幕 → U2 分享园」中重新登录。
 * 媒体库和下载目录。正式模式的媒体在 ANIMEBD_MEDIA_DIR（容器里是 /data），演示模式
   状态文件夹里的 Movies、TV Shows、downloads 是程序生成的演示文件。媒体请另行备份。
@@ -73,6 +73,7 @@ EXTRA_FILES = {
     "artwork": re.compile(r"[a-f0-9]{32}\.(?:png|jpg|webp)"),
     # backend/media/subtitles.py 的 import_subtitles：sha256 + 小写扩展名
     "media/subtitles": re.compile(r"[a-f0-9]{64}\.[a-z0-9]+"),
+    "baidu": re.compile(r"baidu-[a-f0-9]{24}\.json"),
     "tracking-demo-state.json": None,
 }
 TIMEOUT = 30

@@ -52,6 +52,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
+    from .transfers import baidu_routes
+    from .transfers.baidu_jobs import BaiduWorker
     from .transfers.cloud_worker import CloudWorker
 
     published_bind = os.environ.get("ANIMEBD_BIND")
@@ -71,6 +73,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     upgrade_scanner = upgrade.UpgradeScanner(library)
     subtitle_filler = subtitle_autofill.SubtitleAutofill(library)
     bangumi_worker = bangumi.BangumiWorker(library)
+    baidu_worker = BaiduWorker(library)
     cloud_worker = CloudWorker(library)
     library.downloads.cloud_worker = cloud_worker
 
@@ -85,9 +88,11 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
             bangumi_worker.start()
             if mode == "live":
                 cloud_worker.start()
+                baidu_worker.start()
         try:
             yield
         finally:
+            baidu_worker.close()
             cloud_worker.close()
             bangumi_worker.close()
             subtitle_filler.close()
@@ -119,6 +124,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.upgrade_scanner = upgrade_scanner
     app.state.subtitle_autofill = subtitle_filler
     app.state.bangumi = bangumi_worker
+    app.state.baidu_worker = baidu_worker
     app.state.cloud_worker = cloud_worker
     app.state.plex_importer = plex_import.PlexImporter(library, upgrade_scanner)
 
@@ -153,6 +159,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(catalog.router, prefix="/api")
     app.include_router(scheduler.router, prefix="/api")
     app.include_router(activity_router, prefix="/api")
+    app.include_router(baidu_routes.router, prefix="/api")
     app.include_router(transfers.router, prefix="/api")
     app.include_router(tracking.router, prefix="/api")
     app.include_router(upgrade.router, prefix="/api")

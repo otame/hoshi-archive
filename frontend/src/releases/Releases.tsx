@@ -23,6 +23,7 @@ import { mergeTransfers, occupiedKeys, publishedTransfers } from "./transferMode
 import { useTransferBatch } from "./useTransferBatch";
 import { SearchForm, SearchSources } from "./SearchForm";
 import { ReleaseList } from "./ReleaseList";
+import { BaiduImport } from "./BaiduImport";
 import { ManualImport } from "./ManualImport";
 import { TransferList } from "./TransferList";
 import { ReleaseDock } from "./ReleaseDock";
@@ -366,6 +367,7 @@ export default function Releases({
           </>
         )}
       </section>
+      {!selection && <BaiduImport prefix={prefix} disabled={!!disabled} />}
       {(!selection || !movie || web) && (
         <ManualImport web={web} movie={movie} draft={!!selection} targets={targets} occupied={occupied}
           manualKey={manualKey} setManualKey={setManualKey}

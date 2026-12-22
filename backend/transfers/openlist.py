@@ -349,9 +349,9 @@ class Client:
         return urljoin(self.url + "/", data["raw_url"])
 
 
-def stream(url, offset, size, *, base=""):
+def stream(url, offset, size, *, base="", baidu=False):
     """No Authorization header, credentials or cookies forwarded to a download host."""
-    headers = {"User-Agent": UA, "Accept-Encoding": "identity"}
+    headers = {"User-Agent": "pan.baidu.com" if baidu else UA, "Accept-Encoding": "identity"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
     with requests.Session() as session:
@@ -378,9 +378,11 @@ def stream(url, offset, size, *, base=""):
                 or parts.port not in (None, 443)
                 # Current direct links point at cdnfhnfile.115cdn.net.
                 or not (parts.hostname or "").endswith(
-                    (".115.com", ".115cdn.net", ".115cdn.com", ".anxia.com")
+                    (".baidupcs.com", ".baidu.com", ".bcebos.com") if baidu else (".115.com", ".115cdn.net", ".115cdn.com", ".anxia.com")
                 )
             ):
+                if baidu:
+                    fail("百度下载地址不受信任，请启用 OpenList 本地代理")
                 fail("请使用同一 OpenList 服务的代理下载地址或受信任的 115 HTTPS 下载地址")
             with session.get(
                 url, stream=True, headers=headers, allow_redirects=False, timeout=(8, 30)
