@@ -950,7 +950,7 @@ def protect_remaining(library, tid):
                 """INSERT INTO transfer_events(collection,transfer_id,kind,media)
                    SELECT collection,transfer_id,'input',1 FROM links WHERE transfer_id=?""", (tid,)
             )
-    library.download_events.wake_event.set()
+    library.downloads.wake()
     return True
 
 
@@ -964,8 +964,11 @@ def retire(library, tid, status):
                        or journal.get("proofs", version) != version):
         _flag("清理日志缺失或入库凭据已变化", "CLEANUP_CHANGED")
     direct = row["client"] == cloud_jobs.DIRECT
-    qb = None if direct else QBittorrent(cfg)
-    torrents = [] if direct else qb.torrents()
+    qb, torrents = None, []
+    if not direct:
+        with library.downloads.login.watch(cfg):
+            qb = QBittorrent(cfg)
+            torrents = qb.torrents()
     current = lookup(torrents, load(row["hashes"]), row["tag"])
     try:
         _check_mounts(library, proofs)

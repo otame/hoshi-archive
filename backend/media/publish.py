@@ -1,6 +1,7 @@
 """Publish verified sidecars before videos, without overwriting any existing entry."""
 
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -53,30 +54,50 @@ def library_root(config, collection):
 # Keyed by resolved path plus stat identity so filesystems without unique inodes
 # (exFAT, FAT32, some SMB/FUSE shares) can never collide across distinct files.
 _digests = OrderedDict()
+# Clones made by copy_to_staging(): identity of the clone -> identity of its source.
+_clones = OrderedDict()
 _digests_lock = threading.Lock()
 
 
-def _digest(path):
-    resolved = str(Path(path).resolve())
+def _identity(path):
     st = path.stat()
-    key = (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    return str(Path(path).resolve()), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _remember(cache, key, value):
+    with _digests_lock:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > 8192:
+            cache.popitem(last=False)
+
+
+def _digest(path):
+    key = _identity(path)
     with _digests_lock:
         if key in _digests:
             _digests.move_to_end(key)
             return _digests[key]
     value = digest(path)
-    st_after = path.stat()
-    if (st_after.st_dev, st_after.st_ino, st_after.st_size, st_after.st_mtime_ns) == (
-        st.st_dev,
-        st.st_ino,
-        st.st_size,
-        st.st_mtime_ns,
-    ):
-        with _digests_lock:
-            _digests[key] = value
-            while len(_digests) > 8192:
-                _digests.popitem(last=False)
+    if _identity(path) == key:
+        _remember(_digests, key, value)
     return value
+
+
+def _follow_rename(before, dst):
+    """Keep what was verified under the old name. A rename does not touch the content, so
+    the same inode, size and time under the new name need no second read of the file."""
+    try:
+        after = _identity(dst)
+    except OSError:
+        return
+    if after[1:] != before[1:]:
+        return
+    for cache in (_digests, _clones):
+        with _digests_lock:
+            value = cache.get(before)
+        if value is not None:
+            _remember(cache, after, value)
 
 
 def same_content(src, dest):
@@ -85,9 +106,13 @@ def same_content(src, dest):
             return False
         if src.samefile(dest):
             return True
-        return src.stat().st_size == dest.stat().st_size and _digest(src) == _digest(
-            dest
-        )
+        ours, theirs = _identity(src), _identity(dest)
+        if ours[3] != theirs[3]:
+            return False
+        with _digests_lock:
+            if _clones.get(theirs) == ours:
+                return True
+        return _digest(src) == _digest(dest)
     except FileNotFoundError:
         return False
 
@@ -205,6 +230,12 @@ def _copy_lock(staging, timeout=120):
 
 def _rename_new(tmp, dst):
     """Rename without ever replacing a file that another writer published."""
+    before = _identity(tmp)
+    _rename_exclusive(tmp, dst)
+    _follow_rename(before, dst)
+
+
+def _rename_exclusive(tmp, dst):
     if os.name == "nt":
         os.rename(tmp, dst)
         return
@@ -273,12 +304,52 @@ def _link(src, dst, mode):
         return False
 
 
+class _Hashing:
+    """Hash a file while it is being copied, so the source is read only once."""
+
+    def __init__(self, stream):
+        self.stream, self.name = stream, stream.name
+        self.sha = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.sha.update(data)
+        return data
+
+
+def _clone(source, out):
+    """Share the blocks of `source` (btrfs, XFS) instead of copying them. The file system
+    does this in one step, also between subvolumes, and later writes to either file stay
+    separate. False means that the caller has to copy."""
+    try:
+        import fcntl
+
+        fcntl.ioctl(out.fileno(), fcntl.FICLONE, source.fileno())
+        return True
+    except (ImportError, AttributeError, OSError):
+        # Another volume, a file system without clones, or mismatched checksum settings.
+        # A real read or write error will show up again in the copy.
+        out.seek(0)
+        out.truncate()
+        return False
+
+
 def copy_to_staging(src: Path, tmp: Path) -> None:
     """Exclusively create and flush the temporary copy before the caller verifies it."""
+    before = _identity(src)
     with tmp.open("xb") as out, src.open("rb") as source:
-        shutil.copyfileobj(source, out, 1024 * 1024)
+        cloned = _clone(source, out)
+        if not cloned:
+            reader = _Hashing(source)
+            shutil.copyfileobj(reader, out, 1024 * 1024)
         out.flush()
         os.fsync(out.fileno())
+    # Noted for the source as it was before. If it changed meanwhile, its identity no longer
+    # matches and the caller compares both files in full.
+    if cloned:
+        _remember(_clones, _identity(tmp), before)
+    else:
+        _remember(_digests, before, reader.sha.hexdigest())
 
 
 def _publish_copy(data_dir, config, root, src, dst, expected):
@@ -873,12 +944,23 @@ def _apply_group(run, key, ops, extras, result, video_keys):
             _finish_replacement(run, key, job, extras, result)
 
 
-def _apply_swaps(run, swaps, proceed, result):
+def _gives_way(pause, result):
+    """Whether to stop here for other orders. Only after this pass has written something:
+    an order that fails on the same file each time must still get to its other files."""
+    if pause is None or not (result["written"] or result["swapped"]) or not pause():
+        return False
+    result["paused"] = True
+    return True
+
+
+def _apply_swaps(run, swaps, proceed, pause, result):
     """Run the planned same-group v2 replacements. Failures become issues for their key."""
     from .supersede import execute_v2_swap
 
     for swap_op in swaps:
         if proceed is not None and not proceed():
+            break
+        if _gives_way(pause, result):
             break
         try:
             execute_v2_swap(
@@ -893,9 +975,11 @@ def _apply_swaps(run, swaps, proceed, result):
             )
 
 
-def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
+def apply_plan(data_dir, config, collection, plan, proceed=None, *, pause=None, clock=None):
     """Publish each group of files. `proceed` is asked before every group, so that pausing
-    or deleting an order takes effect between files instead of after the whole season."""
+    or deleting an order takes effect between files instead of after the whole season.
+    `pause` is asked before the next group that writes a file; when it says so, the rest
+    is left to a later pass and the result has `paused`."""
     root = library_root(config, collection)
     _ensure_plan_current(config, collection, plan)
     roots = source_roots(data_dir, config)
@@ -945,6 +1029,8 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
     for key, ops in groups.items():
         if proceed is not None and not proceed():
             break
+        if any(f.get("mode") != "existing" for f in ops) and _gives_way(pause, result):
+            return result
         _apply_group(run, key, ops, extras, result, video_keys)
     if proceed is None or proceed():
         try:
@@ -955,5 +1041,5 @@ def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None):
                 {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
             )
     if swaps:
-        _apply_swaps(run, swaps, proceed, result)
+        _apply_swaps(run, swaps, proceed, pause, result)
     return result

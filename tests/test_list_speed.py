@@ -122,6 +122,13 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         get(client, "/spotlight")
         assert library.listed() == snapshot
 
+        # 新的在前，时间相同的保持录入顺序。
+        with library.store.tx() as run:
+            run("UPDATE collections SET created='2026-01-01', updated='2026-01-01'")
+            run("UPDATE collections SET updated='2026-01-02' WHERE id=?", (second,))
+        assert [c["id"] for c in library.listed()] == [first, second]
+        assert [c["id"] for c in library.listed("updated")] == [second, first]
+
         # 删掉的片单不留在内存里。
         with library.store.tx() as run:
             run("UPDATE collections SET state='deleted' WHERE id=?", (second,))

@@ -307,20 +307,30 @@ def test_a_wish_entry_becomes_watching_before_episodes_are_marked(tmp_path, monk
         assert writes[1][0] == "PATCH"
 
 
-def test_a_revoked_token_is_reported_not_retried_forever(linked, monkeypatch):
+def test_failed_reads_are_reported_and_retried_without_hammering(linked, monkeypatch):
     client, state = linked
     client.put("/api/settings", json={"bangumi_token": "revoked"})
     worker = client.app.state.bangumi
     worker.run_once()
     status = client.get("/api/bangumi/status").json()
     assert "令牌无效" in status["error"]
+    assert worker.diagnostics()["errors"] == {"AUTH_REQUIRED": 1}
     log = client.get("/api/activity").json()["items"]
     assert log[0]["label"] == "Bangumi 同步失败" and log[0]["attention"]
     calls = len(state["calls"])
     worker.run_once()
     # The failed read waits before trying again.
     assert len(state["calls"]) == calls
-
+    # 刚成功读过，几小时内不会自动再读。手动同步遇到意外异常时不能当作已经读过，下一轮要接着读。
+    client.put("/api/settings", json={"bangumi_token": TOKEN})
+    worker.run_once()
+    worker.request()
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):
+        patch.setattr(bangumi, "sync", lambda *args: (_ for _ in ()).throw(RuntimeError()))
+        worker.run_once()
+    calls = len(state["calls"])
+    worker.run_once()
+    assert len(state["calls"]) > calls
 
 
 def test_a_failing_write_is_logged_once_and_waits_before_retrying(tmp_path, monkeypatch):

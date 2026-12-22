@@ -12,6 +12,7 @@ from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
 from backend.background import BackgroundService
+from backend.clock import ManualClock
 from backend.transfers.torrents import TransferError
 
 WAIT = 5.0
@@ -325,6 +326,61 @@ def test_queued_download_survives_a_cleared_client_address(tmp_path, monkeypatch
         lib.configure({"qb_url": cfg["qb_url"]})
         assert eventually(lambda: len(qb.rows) == 1 and worker.diagnostics()["last_success_at"])
         assert client.get("/healthz").status_code == 200
+
+
+@pytest.mark.integration
+def test_refused_login_is_held_for_all_workers_until_the_user_acts(tmp_path, monkeypatch):
+    from test_download_controls import DownloadClient
+
+    from backend.transfers import service
+
+    qb, attempts, refused = DownloadClient(), [], False
+
+    def connect(config):
+        attempts.append(1)
+        if refused:
+            raise TransferError("AUTH_REQUIRED", "账号或密码无效", 502, field="qb_username")
+        return qb
+
+    qb.version = lambda: "v5.1.0"
+    monkeypatch.setattr(service, "QBittorrent", connect)
+    app = create_app(tmp_path, "live", start_worker=False, clock=ManualClock())
+    with TestClient(app) as client:
+        lib = app.state.library
+        cfg = lib.configure({"qb_url": "http://localhost:18913", "qb_username": "u", "qb_password": "p"})
+        c = lib.create({"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "1"},
+                       "aired", [{"key": "S01E01", "season": 1, "episode": 1}], {})
+        service.submit(lib.folder, cfg, c, {"magnet": "magnet:?xt=urn:btih:" + "a" * 40})
+        lib.downloads.step()
+        service.submit(lib.folder, cfg, c, {"magnet": "magnet:?xt=urn:btih:" + "b" * 40})
+
+        def tries():
+            """唤醒全部线程各跑一轮，返回实际登录了几次。"""
+            attempts.clear()
+            lib.downloads.wake()
+            lib.downloads.step()
+            return len(attempts)
+
+        refused = True
+        # qB 默认连续失败 5 次就封禁来源。一轮里只试一次，之后按 1、5、25 分钟拉长。
+        for hold in (60, 300, 1500):
+            assert tries() == 1
+            assert lib.downloads.sync._step() == hold
+            lib.clock.advance(hold - 1)
+            assert tries() == 0
+            lib.clock.advance(1)
+        assert tries() == 1
+        # 用户保存设置后马上再试。密码还是错的，就从 1 分钟重新计时。
+        assert client.put("/api/settings", json={}).status_code == 200
+        assert tries() == 1 and lib.downloads.sync._step() == 60
+        # 点「重新检查」同样马上再试。
+        assert client.post(f"/api/collections/{c['id']}/retry").status_code == 200
+        assert tries() == 1 and lib.downloads.sync._step() == 60
+        # 用户在 qB 里改好密码。后台仍在等待，连接测试通过后才立即恢复。
+        refused = False
+        assert tries() == 0
+        assert client.post("/api/settings/test", json={"service": "qb"}).json()["ok"]
+        assert tries() >= 1 and len(qb.rows) == 2
 
 
 @pytest.mark.integration

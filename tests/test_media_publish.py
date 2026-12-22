@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,58 @@ def test_replace_owned_subtitle_is_replaced_only_when_this_app_wrote_it(env):
     )
     assert publish.apply_plan(data, config, collection, other)["issues"] == [conflict]
     assert foreign.read_bytes() == b"user file"
+
+
+@pytest.mark.parametrize("fault", ["damaged_copy", "source_changed"])
+def test_copy_that_differs_from_the_source_is_never_published(env, monkeypatch, fault):
+    data, config, collection = env
+    config["publish_mode"] = "copy"
+    video, dst = _video(data, config)
+    plan = _plan(config, collection, [_op(KEY, "video", video, dst)])
+    copyfileobj = publish.shutil.copyfileobj
+
+    def copy(source, out, size):
+        copyfileobj(source, out, size)
+        if fault == "damaged_copy":
+            out.seek(100)
+            out.write(b"damaged")
+        else:
+            # 复制快结束时源文件被原地改写，大小不变。边复制边算的摘要不能再当作它的内容。
+            with video.open("r+b") as changed:
+                changed.write(b"changed")
+
+    monkeypatch.setattr(publish.shutil, "copyfileobj", copy)
+    result = publish.apply_plan(data, config, collection, plan)
+    assert not result["published"] and not dst.exists()
+    assert [i["code"] for i in result["issues"]] == ["COPY_VERIFY"]
+    assert not list(Path(config["tv_root"]).rglob("*.part"))
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_copy_shares_blocks_or_reads_the_source_only_once(env, monkeypatch, supported):
+    fcntl = pytest.importorskip("fcntl")
+    data, config, collection = env
+    config["publish_mode"] = "copy"
+    video, dst = _video(data, config)
+    plan = _plan(config, collection, [_op(KEY, "video", video, dst)])
+    copied, read = [], []
+    copyfileobj, digest = publish.shutil.copyfileobj, publish.digest
+
+    def ioctl(out, request, source):
+        assert request == fcntl.FICLONE
+        os.write(out, video.read_bytes() if supported else b"partial")
+        if not supported:
+            raise OSError(errno.EXDEV, "cross-device")
+
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    monkeypatch.setattr(publish.shutil, "copyfileobj", lambda *a: copied.append(1) or copyfileobj(*a))
+    monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path).suffix) or digest(path))
+    for _ in range(2):  # 第二次成品已在位，不能再读。
+        assert publish.apply_plan(data, config, collection, plan)["published"] == [KEY]
+        assert dst.read_bytes() == video.read_bytes()
+        # 克隆共用同一份数据，不用再读。不支持时退回普通复制，复制时顺便算源文件摘要，只回读
+        # 暂存副本。改名后不再读，尤其不能占着写事务读。
+        assert (len(copied), read) == ((0, []) if supported else (1, [".part"]))
 
 
 def test_file_already_in_library_needs_matching_published_record(env):

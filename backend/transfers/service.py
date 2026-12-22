@@ -14,7 +14,7 @@ from ..release_groups import credited_groups
 from ..settings import u2_retention
 from ..settings_ui import settings_metadata, settings_path
 from . import cloud_jobs, controls, search, season_pack, u2, web
-from .client import QBittorrent, actual_files, lookup, torrent_identity
+from .client import QBittorrent, actual_files, forget_login, lookup, torrent_identity
 from .sources import BASES, classify, digest, source_http
 from .store import db, dumps, load, public_transfer
 from .torrents import Payload, TransferError, magnet_payload, torrent_payload
@@ -1155,6 +1155,7 @@ def test_connection(config, service):
     if config.get("mode") == "demo":
         return {"ok": True, "message": "演示模式使用本地夹具"}
     if service in ("qb", "qbittorrent", "downloader"):
+        forget_login(config)
         version = QBittorrent(config).version()
         return {"ok": True, "message": "qBittorrent " + version}
     if service in ("u2", "prowlarr"):

@@ -23,6 +23,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 
+from .background import BackgroundService
 from .catalog.common import CatalogError, read_url
 from .schemas import responses as rs
 from .schemas.base import returns
@@ -528,58 +529,44 @@ def status(root, config, worker=None):
         }
 
 
-class BangumiWorker:
+class BangumiWorker(BackgroundService):
     """Re-reads the collection every few hours and follows Plex progress as it changes."""
 
+    thread_name = "bangumi"
+    failure_message = "Bangumi 同步失败"
+    logger = log
+
     def __init__(self, library):
+        super().__init__()
         self.library = library
-        self.wake = threading.Event()
-        self.stopped = threading.Event()
-        self.guard = threading.Lock()
-        self.thread = None
         self.busy = False
-        self.failures = 0
         self._sync_now = False
         self._plex_seen = None
         self._token_seen = None
         self._push_retry_at = 0.0
         self._push_error = ""
 
-    def health(self):
-        if self.thread is None:
-            return "disabled"
-        return "running" if self.thread.is_alive() else "stopped"
-
-    def start(self):
-        with self.guard:
-            if self.stopped.is_set() or (self.thread and self.thread.is_alive()):
-                return
-            self.thread = threading.Thread(target=self._loop, daemon=True, name="bangumi")
-            self.thread.start()
-
-    def close(self):
-        self.stopped.set()
-        self.wake.set()
-        if self.thread:
-            self.thread.join(timeout=5)
-
     def request(self):
         """Read the collection again now (after the token changed, or on request)."""
         self._sync_now = True
         # Shown as "syncing" only when a thread will actually pick the request up.
         self.busy = bool(self.thread and self.thread.is_alive())
-        self.wake.set()
+        self.wake_event.set()
 
-    def _loop(self):
-        while not self.stopped.is_set():
-            self.wake.clear()
-            try:
-                self.run_once()
-                self.failures = 0
-            except Exception:  # A background thread must outlive one bad response.
-                self.failures += 1
-                log.exception("Bangumi 同步失败")
-            self.wake.wait(TICK * min(1 + self.failures, 20))
+    def _step(self):
+        self.run_once()
+        return TICK
+
+    def _failure_delay(self, failures):
+        return TICK * min(1 + failures, 20)
+
+    def _note(self, exc):
+        """Count a handled failure for /api/health/scheduling."""
+        if isinstance(exc, sqlite3.Error):
+            self.record_error("DATABASE_ERROR")
+        else:
+            denied = getattr(exc, "status", 0) in (401, 403)
+            self.record_error("AUTH_REQUIRED" if denied else "UPSTREAM_UNAVAILABLE")
 
     def run_once(self):
         from . import plex
@@ -606,9 +593,14 @@ class BangumiWorker:
             try:
                 sync(root, config, self.library.record_activity)
             except (BangumiError, CatalogError, sqlite3.Error) as exc:
+                self._note(exc)
                 _record_error(root, str(exc))
                 self.library.record_activity("bangumi_error", str(exc))
                 return
+            except Exception:
+                # Nothing was noted for this attempt, so it must not count as done.
+                self._sync_now = True
+                raise
             finally:
                 self.busy = False
             self._plex_seen = None
@@ -623,6 +615,7 @@ class BangumiWorker:
             self._plex_seen = seen
             self._push_error = ""
         except (BangumiError, CatalogError) as exc:
+            self._note(exc)
             message = f"未能在 Bangumi 标记看过：{exc}"
             _record_error(root, message)
             if message != self._push_error:

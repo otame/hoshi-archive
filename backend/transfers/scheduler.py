@@ -1,7 +1,8 @@
 """下载器的三条独立执行路径。队列和核对结果在下载库，Event 只用来缩短等待。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from contextlib import contextmanager
+from threading import Event, Lock
 
 from ..background import BackgroundService
 from . import cloud_jobs, controls, service
@@ -9,11 +10,71 @@ from .commands import command, protect_links
 from .store import db, load
 from .torrents import TransferError
 
+# 下载器连不上时的重试间隔：5、10、20、40、60 秒。
+_RETRY, _RETRY_MAX = 5, 60
+
+
+class LoginGuard:
+    """账号或密钥被拒绝后，后台停一段时间再试，每次更久。
+
+    qB 默认连续认证失败 5 次就封禁来源地址，不能按同步的节奏反复登录。同步、指令、核对和
+    源文件清理共用这一份等待期。保存设置、连接测试通过或手动重新检查后立即再试。用户直接
+    操作下载器的请求不经过这里。
+    """
+
+    _FIELDS = ("qb_url", "qb_username", "qb_password", "qb_api_key")
+    _HOLD, _HOLD_MAX = 60, 3600
+
+    def __init__(self, clock):
+        self.clock = clock
+        self._lock = Lock()
+        self.clear()
+
+    def clear(self):
+        with self._lock:
+            self._account = self._error = None
+            self._until = self._count = 0
+
+    @contextmanager
+    def watch(self, config):
+        """包住后台对下载器的访问。还在等待期内就直接报上次的错误，不发请求。"""
+        with self._lock:
+            if self._held(config):
+                raise self._error.with_traceback(None)
+        try:
+            yield
+        except TransferError as exc:
+            if exc.code == "AUTH_REQUIRED":
+                self._refuse(config, exc)
+            raise
+
+    def remaining(self, config):
+        """等待期还剩几秒，不在等待期内时是 0。"""
+        with self._lock:
+            return self._until - self.clock.monotonic() if self._held(config) else 0
+
+    def _refuse(self, config, exc):
+        with self._lock:
+            if self._held(config):
+                return  # 几个线程同时被拒绝，只算一次。
+            account = self._of(config)
+            self._count = self._count + 1 if account == self._account else 1
+            self._account, self._error = account, exc
+            hold = min(self._HOLD_MAX, self._HOLD * 5 ** (self._count - 1))
+            self._until = self.clock.monotonic() + hold
+
+    def _held(self, config):
+        return self.clock.monotonic() < self._until and self._account == self._of(config)
+
+    def _of(self, config):
+        return tuple(config.get(k) for k in self._FIELDS)
+
 
 class Downloads:
     def __init__(self, library, cloud_worker=None):
         self.library = library
         self.cloud_worker = cloud_worker
+        self.login = LoginGuard(library.clock)
         self.commands = Commands(self)
         self.sync = Sync(self)
         self.review = Review(self)
@@ -54,6 +115,14 @@ class _Worker(BackgroundService):
         self.library = owner.library
         self.root = self.library.folder
         self.mode = self.library.default["mode"]
+        self.misses = 0
+
+    def retry_delay(self, config):
+        """访问下载器失败后隔多久再试。唤醒仍会立即重试，只有认证失败必须等。"""
+        if held := self.owner.login.remaining(config):
+            return held
+        self.misses += 1
+        return min(_RETRY_MAX, _RETRY << min(self.misses - 1, 4))
 
     def notify(self):
         self.library.download_events.wake_event.set()
@@ -122,14 +191,16 @@ class Commands(_Worker):
                     future.add_done_callback(lambda _: self.wake_event.set())
             if not pending:
                 return self.library.control_delay()
-            qb = service.QBittorrent(cfg)
-            torrents = qb.torrents()
+            with self.owner.login.watch(cfg):
+                qb = service.QBittorrent(cfg)
+                torrents = qb.torrents()
+            self.misses = 0
         except TransferError as exc:
             from .observations import sync_failed
 
             self.record_error(exc.code)
             sync_failed(self.root, pending, exc.code)
-            return min(5, self.library.control_delay())
+            return min(self.retry_delay(cfg), self.library.control_delay())
         # 批量查一次远端，每条指令仍须在自己的锁内重读意图、归属和控制状态。
         batch = list(pending) if manual else list(pending)[:6]
         for tid in batch:
@@ -152,8 +223,9 @@ class Commands(_Worker):
         try:
             if self.stopped.is_set() or cfg != self.library.config():
                 return
-            qb = service.QBittorrent(cfg)
-            files = _manifest(qb.files(remote_hash), ready=False)
+            with self.owner.login.watch(cfg):
+                qb = service.QBittorrent(cfg)
+                files = _manifest(qb.files(remote_hash), ready=False)
             with command(self.library, tid), protect_links(self.library, tid):
                 self._execute(tid, cfg, qb, qb.torrents(), selection=(remote_hash, files))
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -238,6 +310,7 @@ class Commands(_Worker):
                     conn.execute("""UPDATE transfer_observations SET action=NULL,review_due=0
                                   WHERE transfer_id=? AND action='start' AND version=?""",
                                  (tid, row["version"]))
+                self.owner.review.wake_event.set()
                 return
             with db(self.root, self.mode) as conn:
                 held = conn.execute(
@@ -260,20 +333,25 @@ class Commands(_Worker):
             conn.execute("""UPDATE transfer_observations SET action=NULL,
                 review_due=CASE WHEN ? THEN ? ELSE review_due END WHERE transfer_id=?""",
                 (retry, self.library.now()+5, tid))
+        if retry:
+            self.owner.review.wake_event.set()  # 核对线程按到期时间休眠，要重新计时。
 
 
 class Sync(_Worker):
     thread_name = "download-sync"
     failure_message = "同步下载器状态失败"
+    #: 最近一次读到下载器任务列表的时间。没有变化时不写库，诊断用它判断同步是否正常。
+    observed_at = None
 
     def _step(self):
         from .observations import sync
 
         if self.mode == "demo":
             return 60
-        delay = sync(self)
-        self.owner.review.wake_event.set()
-        self.notify()
+        delay, changed = sync(self)
+        if changed:
+            self.owner.review.wake_event.set()
+            self.notify()
         return delay
 
 
@@ -285,6 +363,9 @@ class Review(_Worker):
     def __init__(self, owner):
         super().__init__(owner)
         self.running = {}
+        # 见 review._recheck()：已完成的任务 → 上次核对后等了几秒。
+        self.quiet = {}
+        self.next_due = 0
         self.refresh = Event()
         self.refresh.set()
         self.pool = ThreadPoolExecutor(max_workers=self.parallelism, thread_name_prefix="manifest")
@@ -322,4 +403,7 @@ class Review(_Worker):
                         if recheck:
                             self.refresh.set()
                         break
-        return 2 if self.mode == "live" else 30
+        if self.mode != "live":
+            return 30
+        # 睡到最近一条到期。到期时间提前时都会唤醒，上限只用来兜底。
+        return max(2, min(15, self.next_due - self.library.now()))
