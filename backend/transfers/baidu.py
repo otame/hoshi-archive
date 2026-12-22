@@ -59,7 +59,13 @@ def connection(root):
 
 def public_connection(root):
     config = connection(root)
-    return {"managed": bool(os.getenv("ANIMEBD_BAIDU_MOUNT")), **openlist.public(config)}
+    managed = bool(os.getenv("ANIMEBD_BAIDU_MOUNT"))
+    if managed:
+        try:
+            Disk(root, config)
+        except TransferError:
+            return {"managed": True, "connected": False, "folder": config["folder"]}
+    return {"managed": managed, **openlist.public(config)}
 
 
 def configure(root, body):

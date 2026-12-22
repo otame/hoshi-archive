@@ -51,7 +51,7 @@ def library(request, cid):
 def status(request: Request, cid: str):
     lib = library(request, cid)
     return {
-        "configured": bool(baidu.connection(lib.folder)),
+        "configured": baidu.public_connection(lib.folder)["connected"],
         "pcs": bool(os.getenv("ANIMEBD_BAIDU_PCS") and os.getenv("ANIMEBD_BAIDU_PCS_ROOT")),
         "jobs": [baidu_jobs.public(job) for job in baidu_jobs.jobs(lib.folder, cid)],
     }

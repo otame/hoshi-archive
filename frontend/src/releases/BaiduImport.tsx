@@ -145,7 +145,7 @@ function Connection({ onChange }: { onChange: () => void }) {
     return () => ctrl.abort();
   }, []);
   if (!info) return <Notice tone="error">{error}</Notice>;
-  if (info.managed) return <p>由服务端环境变量管理 · {info.folder}</p>;
+  if (info.managed) return <p>由服务端环境变量管理 · {info.folder}{!info.connected && "，请检查服务地址、挂载路径和令牌"}</p>;
   const update = (body?: {url: string; folder: string; token: string}) => action.run(async () => {
     const next = await api<ConnectionInfo>(endpoint, body ? "PUT" : "DELETE", body);
     setToken("");

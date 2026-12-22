@@ -236,3 +236,13 @@ def test_saved_connection_works_without_environment_and_keeps_token_private(disk
     }).status_code == 409
     assert client.delete("/api/baidu/connection").is_success
     assert not client.get(route).json()["configured"]
+
+
+def test_incomplete_managed_connection_is_not_reported_as_connected(disk, monkeypatch):
+    client, route, *_ = disk
+    monkeypatch.delenv("ANIMEBD_BAIDU_TOKEN")
+    assert not client.get(route).json()["configured"]
+    assert client.get("/api/baidu/connection").json() == {
+        "managed": True, "connected": False, "folder": "/Baidu/Anime",
+    }
+    assert client.get(route + "/files").status_code == 409
