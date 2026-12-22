@@ -1021,11 +1021,12 @@ def _finish_replacement(run, key, job, extras, result):
         extras.releases.update(
             (g["collection"], g["transfer_id"], season_of(g["target"]))
             for g in groups
-            if g.get("collection") and g.get("transfer_id")
+            if g.get("collection") and g.get("transfer_id") and not g.get("chosen")
         )
         result["replaced"].append(
             {
                 "key": key,
+                "chosen": all(g.get("chosen") for g in groups),
                 "removed": removed,
                 "from": sorted({g["tier"] for g in groups}),
                 "tier": str(job["plan"].get("tier") or ""),

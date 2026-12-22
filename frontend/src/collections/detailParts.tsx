@@ -29,7 +29,11 @@ const stateNames: Record<string, string> = {
 };
 
 export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } {
-  if (r.replaced) return { label: "已换成 BD 版", tone: "muted" };
+  if (r.replaced)
+    return {
+      label: ["web", "tv", "unknown"].includes(r.tier || "") ? "已换成其他版本" : "已换成 BD 版",
+      tone: "muted",
+    };
   if (r.status === "ready" && r.replaces?.length)
     return { label: "待替换旧版", tone: "info" };
   if (r.published) return { label: "已入库", tone: "ok" };
@@ -39,6 +43,8 @@ export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } 
 }
 
 export function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
+  // 先定下留哪个文件，才检查它的字幕。
+  if (r.conflict) return { label: "字幕未检查", tone: "muted" };
   if (r.local_simplified && r.subtitle_satisfied)
     return { label: "自带简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
@@ -116,7 +122,7 @@ export function NextStep({
   const missing = rows.filter((r) => !r.downloaded);
   const blocked = rows.filter((r) => r.downloaded && r.issues?.length);
   const unsubbed = rows.filter(
-    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   );
   const ready = rows.filter((r) => r.status === "ready" && !r.published);
   // 自动清理中止的下载也是 blocked，但成品已入库，页面上另有清理说明，不用在这里催着核对。
@@ -140,7 +146,9 @@ export function NextStep({
         : packIssues.length
           ? { text: "下载任务需要核对文件清单或状态。", to: "releases", label: "查看下载任务" }
           : blocked.length
-            ? { text: name(blocked) + " 需要处理，展开该集可看原因。", to: "targets", label: "查看逐集状态" }
+            ? { text: name(blocked) + (blocked.every((r) => r.conflict)
+                ? " 在媒体库里已有其他版本，请选择留下哪个。"
+                : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
             : collectionIssues.length
               ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
               : c.policy?.preview && ready.length && !c.staging

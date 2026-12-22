@@ -204,6 +204,42 @@ class ReportRow(Shape):
     subtitle_assumption: str | None = None
     replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
     replaced_by: str | None = None
+    conflict: str | None = Field(
+        None, description="目标位置上另一个文件的标识；有值时由用户选留哪个，字幕还没检查"
+    )
+
+
+class ConflictFile(Shape):
+    """目标冲突里的一个文件。新下载的文件只在指定了集号时才读画面和字幕。"""
+
+    path: str
+    size: int
+    tier: str | None = None
+    release_group: str | None = None
+    managed: bool | None = Field(None, description="现有文件是否登记在片库里")
+    width: int | None = None
+    height: int | None = None
+    codec: str | None = None
+    subtitles: list[str] | None = Field(None, description="内封对白字幕的语言代码，und 为未标明")
+    sidecars: list[str] | None = Field(None, description="旁边同名外挂字幕的语言代码")
+    problem: str | None = Field(None, description="读不出画面信息的原因")
+
+
+class Conflict(Shape):
+    """新下载的文件要放的位置上已经有另一个文件。"""
+
+    keys: list[str] = Field(description="这个下载文件包含的集")
+    source_identity: str
+    existing_identity: str
+    incoming: ConflictFile
+    existing: ConflictFile
+    removes: list[str] = Field(description="换成新下载的时会删除的文件")
+    replace_blocked: str | None = Field(None, description="不能替换的原因")
+    keep_blocked: str | None = Field(None, description="不能保留的原因")
+
+
+class ConflictList(Shape):
+    items: list[Conflict]
 
 
 class ReportTransfer(Shape):

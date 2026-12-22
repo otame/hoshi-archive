@@ -66,6 +66,7 @@ from .replace import (
     film_subtitles,
     is_bd,
     plan_episode,
+    plan_occupant,
     plan_outside,
     replaced_items,
     sibling_collections,
@@ -956,6 +957,29 @@ def _plan_replacement(ctx, row, ep):
         _adopt_candidate_version(ctx, row, ep)
     ep.doomed = {p for r in ep.replaces for p in r["files"]}
     ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
+    _plan_chosen_replacement(ctx, row, ep)
+
+
+def _plan_chosen_replacement(ctx, row, ep):
+    """Clear the file on this episode's path when the user picked the download over it.
+    The choice names both files, so it lapses as soon as either of them changes."""
+    seen = (ctx.decisions.get("replace_existing") or {}).get(row["source_identity"])
+    if (
+        not seen
+        or ep.retired
+        or not ep.dest.is_file()
+        or _path_key(ep.dest) in ep.doomed_keys
+        or seen != token(stamp(ep.dest))
+    ):
+        return
+    groups, _ = plan_occupant(
+        ctx.data_dir, ctx.collection, ep.key, ep.item["keys"], ep.dest, ctx.listings
+    )
+    if any(g["own"] for g in groups):
+        _adopt_candidate_version(ctx, row, ep)
+    ep.replaces = [*ep.replaces, *groups]
+    ep.doomed = {p for r in ep.replaces for p in r["files"]}
+    ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
 
 
 def _plan_group_swap(ctx, row, ep):
@@ -1032,13 +1056,24 @@ def _prior_video(ep):
 def _check_mux_destination(ctx, row, ep, audio, prior_video):
     _validate_destination(ep.dest, ctx.root)
     if ep.dest.exists() and _path_key(ep.dest) not in ep.doomed_keys:
-        with database(ctx.data_dir) as db:
-            summary = mux_status(db, ctx.cid, ep.path, ep.dest, audio)
+        try:
+            with database(ctx.data_dir) as db:
+                summary = mux_status(db, ctx.cid, ep.path, ep.dest, audio)
+        except MediaError as exc:
+            if exc.code == "TARGET_CONFLICT":
+                _mark_conflict(row, ep)
+            raise
         if summary:
             row["audio_mux"] = summary
             row["published"] = not prior_video
     elif not audio:
         raise MediaError("AUDIO_FILE_UNAVAILABLE", "需要原有外挂音轨才能重新生成视频")
+
+
+def _mark_conflict(row, ep):
+    """Another file stands on this episode's path: the user picks which one stays."""
+    if not ep.retired and ep.dest.is_file() and not ep.dest.is_symlink():
+        row["conflict"] = token(stamp(ep.dest))
 
 
 def _probe_if_available(path, config):
@@ -1071,6 +1106,7 @@ def _check_existing_destination(ctx, row, ep):
             if media is not None and _media_is_bd(media):
                 _treat_as_bd(ctx, row, ep)
         if _path_key(ep.dest) not in ep.doomed_keys:
+            _mark_conflict(row, ep)
             raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
     return False, media
 
@@ -1314,8 +1350,10 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     # BD already in place counts on its recorded tier / source evidence.
     if is_bd(ep.effective_tier):
         _plan_replacement(ctx, row, ep)
-    elif ep.group_swap:
-        _plan_group_swap(ctx, row, ep)
+    else:
+        if ep.group_swap:
+            _plan_group_swap(ctx, row, ep)
+        _plan_chosen_replacement(ctx, row, ep)
     mux = _publishes_as_mux(ctx, ep, audio)
     prior_video = _prior_video(ep) if mux else None
     need_v2_swap, media = False, None

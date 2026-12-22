@@ -120,6 +120,9 @@ export type SourceCleanupRun = Model<"SourceCleanupRun">;
 export type CloudBoostMany = Model<"CloudBoostMany">;
 export type CompareOrderRequest = Model<"CompareOrderRequest">;
 export type IssueDecision = Model<"IssueDecision">;
+export type Conflict = Model<"Conflict">;
+export type ConflictFile = Model<"ConflictFile">;
+export type ConflictList = Model<"ConflictList">;
 export type PlanApply = Model<"PlanApply">;
 export type SubtitleInputJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-inputs"]["post"]

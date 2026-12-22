@@ -426,6 +426,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Conflicts
+         * @description 目标冲突的集；给了 key 时只看这一集，也读出新下载的文件的画面和字幕。
+         */
+        get: operations["conflicts_api_collections__cid__conflicts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/films": {
         parameters: {
             query?: never;
@@ -2534,6 +2554,107 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * Conflict
+         * @description 新下载的文件要放的位置上已经有另一个文件。
+         */
+        Conflict: {
+            existing: components["schemas"]["ConflictFile"];
+            /** Existing Identity */
+            existing_identity: string;
+            incoming: components["schemas"]["ConflictFile"];
+            /**
+             * Keep Blocked
+             * @description 不能保留的原因
+             */
+            keep_blocked?: string | null;
+            /**
+             * Keys
+             * @description 这个下载文件包含的集
+             */
+            keys: string[];
+            /**
+             * Removes
+             * @description 换成新下载的时会删除的文件
+             */
+            removes: string[];
+            /**
+             * Replace Blocked
+             * @description 不能替换的原因
+             */
+            replace_blocked?: string | null;
+            /** Source Identity */
+            source_identity: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ConflictFile
+         * @description 目标冲突里的一个文件。新下载的文件只在指定了集号时才读画面和字幕。
+         */
+        ConflictFile: {
+            /** Codec */
+            codec?: string | null;
+            /** Height */
+            height?: number | null;
+            /**
+             * Managed
+             * @description 现有文件是否登记在片库里
+             */
+            managed?: boolean | null;
+            /** Path */
+            path: string;
+            /**
+             * Problem
+             * @description 读不出画面信息的原因
+             */
+            problem?: string | null;
+            /** Release Group */
+            release_group?: string | null;
+            /**
+             * Sidecars
+             * @description 旁边同名外挂字幕的语言代码
+             */
+            sidecars?: string[] | null;
+            /** Size */
+            size: number;
+            /**
+             * Subtitles
+             * @description 内封对白字幕的语言代码，und 为未标明
+             */
+            subtitles?: string[] | null;
+            /** Tier */
+            tier?: string | null;
+            /** Width */
+            width?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ConflictList */
+        ConflictList: {
+            /** Items */
+            items: components["schemas"]["Conflict"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ConflictPick
+         * @description 一处目标冲突里的两个文件，取自 GET /collections/{cid}/conflicts。
+         */
+        ConflictPick: {
+            /**
+             * Existing Identity
+             * @description 媒体库里现有文件的标识
+             */
+            existing_identity: string;
+            /**
+             * Source Identity
+             * @description 新下载的文件的标识
+             */
+            source_identity: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ConnectionTest */
         ConnectionTest: {
             /**
@@ -2893,16 +3014,22 @@ export interface components {
         /**
          * IssueDecision
          * @description 处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
-         *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。
+         *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
+         *     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。
          */
         IssueDecision: {
             /** Action */
-            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence") | null;
+            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing") | null;
             /**
              * Candidate Id
              * @description subtitle：字幕候选 ID
              */
             candidate_id?: string | null;
+            /**
+             * Conflicts
+             * @description replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时整批返回 409
+             */
+            conflicts?: components["schemas"]["ConflictPick"][] | null;
             /**
              * Extras
              * @description resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略
@@ -3724,6 +3851,11 @@ export interface components {
             audio_mux?: components["schemas"]["AudioMux"] | null;
             /** Candidates */
             candidates?: components["schemas"]["SubtitleCandidate"][] | null;
+            /**
+             * Conflict
+             * @description 目标位置上另一个文件的标识；有值时由用户选留哪个，字幕还没检查
+             */
+            conflict?: string | null;
             /**
              * Covering Transfers
              * @description 含有这一集的下载任务
@@ -6868,6 +7000,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    conflicts_api_collections__cid__conflicts_get: {
+        parameters: {
+            query?: {
+                key?: string | null;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConflictList"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

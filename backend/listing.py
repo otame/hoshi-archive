@@ -294,7 +294,10 @@ def _web_record(library, cid):
         report = {}
     rows = report.get("rows") if isinstance(report, dict) else None
     rows = [r for r in rows or () if isinstance(r, dict)]
-    replaced = sum(1 for r in rows if r.get("replaced"))
+    # 用户手动选了另一个 WEB 版的集也算被换掉，但那不是 BD。
+    replaced = sum(
+        1 for r in rows if r.get("replaced") and r.get("tier") not in {"web", "tv", "unknown"}
+    )
     on_web = [
         {k: r[k] for k in _WEB_FIELDS if r.get(k) is not None}
         for r in rows

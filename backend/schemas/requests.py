@@ -161,12 +161,29 @@ class CompareOrderRequest(JsonBody):
     )
 
 
+class ConflictPick(Shape):
+    """一处目标冲突里的两个文件，取自 GET /collections/{cid}/conflicts。"""
+
+    source_identity: str = Field(description="新下载的文件的标识")
+    existing_identity: str = Field(description="媒体库里现有文件的标识")
+
+
 class IssueDecision(JsonBody):
     """处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
-    map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。"""
+    map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
+    replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。"""
 
     action: SkipValidation[
-        Literal["waive", "hard_sub", "subtitle", "map", "resequence"] | None
+        Literal[
+            "waive",
+            "hard_sub",
+            "subtitle",
+            "map",
+            "resequence",
+            "replace_existing",
+            "keep_existing",
+        ]
+        | None
     ] = None
     key: SkipValidation[str | None] = Field(None, description="目标集，例如 S01E03")
     version_id: SkipValidation[str | None] = Field(
@@ -192,6 +209,11 @@ class IssueDecision(JsonBody):
     extras: SkipValidation[list[str] | None] = Field(
         None,
         description="resequence：mappings 里没有对应集的文件中，哪些作为花絮放进 Other，其余的忽略",
+    )
+    conflicts: SkipValidation[list[ConflictPick] | None] = Field(
+        None,
+        description="replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时"
+        "整批返回 409",
     )
 
 
