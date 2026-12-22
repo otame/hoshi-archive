@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
@@ -314,6 +315,7 @@ def test_a_revoked_token_is_reported_not_retried_forever(linked, monkeypatch):
     worker.run_once()
     status = client.get("/api/bangumi/status").json()
     assert "令牌无效" in status["error"]
+    assert worker.diagnostics()["errors"] == {"AUTH_REQUIRED": 1}
     log = client.get("/api/activity").json()["items"]
     assert log[0]["label"] == "Bangumi 同步失败" and log[0]["attention"]
     calls = len(state["calls"])
@@ -321,6 +323,33 @@ def test_a_revoked_token_is_reported_not_retried_forever(linked, monkeypatch):
     # The failed read waits before trying again.
     assert len(state["calls"]) == calls
 
+
+
+def test_an_unexpected_failure_shows_in_health_without_its_content(linked, monkeypatch, caplog):
+    client, _ = linked
+    worker = client.app.state.bangumi
+    client.put("/api/settings", json={"bangumi_token": TOKEN})
+    worker.run_once()  # 刚同步过，几小时内不会自动再读。手动同步意外失败后仍要接着重试。
+
+    def broken(*args):
+        raise RuntimeError("Authorization: Bearer SECRET")
+
+    monkeypatch.setattr(bangumi, "TICK", 0.01)
+    monkeypatch.setattr(bangumi, "sync", broken)
+    worker.request()
+    worker.start()
+    deadline = time.monotonic() + 5
+    while worker.health() != "failing" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert worker.health() == "failing"
+    assert client.get("/healthz").status_code == 503
+    assert "RuntimeError" in caplog.text and "SECRET" not in caplog.text
+    # 恢复后自动回到正常状态。
+    monkeypatch.setattr(bangumi, "sync", lambda *args: None)
+    worker.request()
+    while worker.health() != "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert client.get("/healthz").status_code == 200
 
 
 def test_a_failing_write_is_logged_once_and_waits_before_retrying(tmp_path, monkeypatch):

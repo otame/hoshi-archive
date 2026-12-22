@@ -129,6 +129,19 @@ def test_unchanged_collections_are_not_parsed_again(tmp_path, monkeypatch):
         assert set(library._parsed) == {first}
 
 
+def test_collections_are_listed_newest_first(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        library = client.app.state.library
+        a, b, c = (order(library, source_id) for source_id in ("900001", "900022", "900003"))
+        with library.store.tx() as run:
+            for cid, created, updated in ((a, 2, 1), (b, 1, 3), (c, 2, 2)):
+                run("UPDATE collections SET created=?, updated=? WHERE id=?",
+                    (f"2026-01-0{created}T00:00:00+00:00", f"2026-01-0{updated}T00:00:00+00:00", cid))
+        # 创建时间相同的保持录入顺序。
+        assert [x["id"] for x in library.listed()] == [a, c, b]
+        assert [x["id"] for x in library.listed("updated")] == [b, c, a]
+
+
 def test_the_tracking_page_gets_its_collections_with_the_dashboard(tmp_path):
     clock = ManualClock(1_791_000_000.0)
     app = create_app(data_dir=tmp_path, mode="demo", start_worker=False, clock=clock)

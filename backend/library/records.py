@@ -70,9 +70,9 @@ class Records:
         """按入库目录、作品与选集的唯一标识索引，含已停用但未删除的接收片单。"""
         if order not in ("created", "updated"):
             raise ValueError(order)
-        rows = self.store.all(
-            f"SELECT * FROM collections WHERE state<>'deleted' ORDER BY {order} DESC"
-        )
+        # 在内存里排序。交给 SQLite 排，整行 JSON 会一起进临时表，片单多时每次都要写临时文件。
+        rows = self.store.all("SELECT * FROM collections WHERE state<>'deleted' ORDER BY rowid")
+        rows.sort(key=lambda row: row[order], reverse=True)
         known = self._parsed
         fresh = {}
         found = {}

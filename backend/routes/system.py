@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..background import HEALTHY, BackgroundService
+from ..background import HEALTHY
 from ..library.diagnostics import queues
 
 router = APIRouter()
@@ -79,9 +79,7 @@ def scheduling(request: Request):
     state = request.app.state
     return {
         "services": {
-            name: service.diagnostics() if isinstance(service, BackgroundService)
-            else {"status": service.health()}
-            for name, service in _services(state).items()
+            name: service.diagnostics() for name, service in _services(state).items()
         },
         "queues": queues(state.library),
     }
