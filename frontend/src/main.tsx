@@ -18,6 +18,7 @@ import { Theme, useTheme } from "./lib/theme";
 import { Back, Frame, Notice } from "./components/ui";
 import { prefetch, useLoad } from "./api/load";
 import { mayLeave } from "./lib/navigation";
+import { trackTouchInput } from "./lib/pointer";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
 import { usePollTick } from "./lib/polling";
 import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lib/lazy";
@@ -445,6 +446,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
 }
 // 直接打开（或刷新）分包页面时，页面代码和登录状态检查一起下载，不必等外壳渲染完才开始。
 lazyRoutes.get(location.hash.slice(1).split(/[/?]/)[1])?.preload();
+trackTouchInput();
 createRoot(document.getElementById("root")!).render(
   <ErrorBoundary>
     <SessionGate>{(logout) => <App onLogout={logout} />}</SessionGate>
