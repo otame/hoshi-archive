@@ -1918,6 +1918,244 @@
         "title": "CompareOrderRequest",
         "type": "object"
       },
+      "Conflict": {
+        "additionalProperties": true,
+        "description": "新下载的文件要放的位置上已经有另一个文件。",
+        "properties": {
+          "existing": {
+            "$ref": "#/components/schemas/ConflictFile"
+          },
+          "existing_identity": {
+            "title": "Existing Identity",
+            "type": "string"
+          },
+          "incoming": {
+            "$ref": "#/components/schemas/ConflictFile"
+          },
+          "keep_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "不能保留的原因",
+            "title": "Keep Blocked"
+          },
+          "keys": {
+            "description": "这个下载文件包含的集",
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "removes": {
+            "description": "换成新下载的时会删除的文件",
+            "items": {
+              "type": "string"
+            },
+            "title": "Removes",
+            "type": "array"
+          },
+          "replace_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "不能替换的原因",
+            "title": "Replace Blocked"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "source_identity",
+          "existing_identity",
+          "incoming",
+          "existing",
+          "removes"
+        ],
+        "title": "Conflict",
+        "type": "object"
+      },
+      "ConflictFile": {
+        "additionalProperties": true,
+        "description": "目标冲突里的一个文件。新下载的文件只在指定了集号时才读画面和字幕。",
+        "properties": {
+          "codec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codec"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "现有文件是否登记在片库里",
+            "title": "Managed"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "读不出画面信息的原因",
+            "title": "Problem"
+          },
+          "release_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Group"
+          },
+          "sidecars": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "旁边同名外挂字幕的语言代码",
+            "title": "Sidecars"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "subtitles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "内封对白字幕的语言代码，und 为未标明",
+            "title": "Subtitles"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width"
+          }
+        },
+        "required": [
+          "path",
+          "size"
+        ],
+        "title": "ConflictFile",
+        "type": "object"
+      },
+      "ConflictList": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Conflict"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ConflictList",
+        "type": "object"
+      },
+      "ConflictPick": {
+        "additionalProperties": true,
+        "description": "一处目标冲突里的两个文件，取自 GET /collections/{cid}/conflicts。",
+        "properties": {
+          "existing_identity": {
+            "description": "媒体库里现有文件的标识",
+            "title": "Existing Identity",
+            "type": "string"
+          },
+          "source_identity": {
+            "description": "新下载的文件的标识",
+            "title": "Source Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_identity",
+          "existing_identity"
+        ],
+        "title": "ConflictPick",
+        "type": "object"
+      },
       "ConnectionTest": {
         "additionalProperties": true,
         "properties": {
@@ -2758,7 +2996,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。",
         "properties": {
           "action": {
             "anyOf": [
@@ -2768,7 +3006,9 @@
                   "hard_sub",
                   "subtitle",
                   "map",
-                  "resequence"
+                  "resequence",
+                  "replace_existing",
+                  "keep_existing"
                 ],
                 "type": "string"
               },
@@ -2789,6 +3029,21 @@
             ],
             "description": "subtitle：字幕候选 ID",
             "title": "Candidate Id"
+          },
+          "conflicts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ConflictPick"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时整批返回 409",
+            "title": "Conflicts"
           },
           "extras": {
             "anyOf": [
@@ -4830,6 +5085,18 @@
               }
             ],
             "title": "Candidates"
+          },
+          "conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "目标位置上另一个文件的标识；有值时由用户选留哪个，字幕还没检查",
+            "title": "Conflict"
           },
           "covering_transfers": {
             "anyOf": [
@@ -11842,6 +12109,62 @@
           }
         },
         "summary": "Compare Order"
+      }
+    },
+    "/api/collections/{cid}/conflicts": {
+      "get": {
+        "description": "目标冲突的集；给了 key 时只看这一集，也读出新下载的文件的画面和字幕。",
+        "operationId": "conflicts_api_collections__cid__conflicts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictList"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Conflicts"
       }
     },
     "/api/collections/{cid}/films": {

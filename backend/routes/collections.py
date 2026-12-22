@@ -258,6 +258,16 @@ def compare_order(request: Request, cid: str, payload: rq.CompareOrderRequest):
     }
 
 
+@router.get("/collections/{cid}/conflicts", responses=returns(rs.ConflictList))
+def conflicts(request: Request, cid: str, key: str | None = None):
+    """目标冲突的集；给了 key 时只看这一集，也读出新下载的文件的画面和字幕。"""
+    from ..media.conflicts import compare
+
+    library = request.app.state.library
+    c = library.collection(cid)
+    return {"items": compare(library.folder, library._config_for(c), c, key)}
+
+
 @router.post("/issues/{issue_id}/resolve")
 def resolve(request: Request, issue_id: str, payload: rq.IssueDecision):
     body = payload.raw()

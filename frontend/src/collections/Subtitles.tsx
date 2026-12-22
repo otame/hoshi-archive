@@ -488,7 +488,7 @@ function SeasonPacks({ collection, onChange }: Props) {
   const [password, setPassword] = useState("");
   const rows: Data[] = collection.report?.rows || [];
   const wanting = rows.filter(
-    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   );
   const allLocal = rows.length > 0 && rows.every((r) => r.local_simplified && r.subtitle_satisfied);
   const action = useAction();

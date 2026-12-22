@@ -420,7 +420,13 @@ def _outside_extras(data_dir, collection, replacing, listings):
 
 def retiring_extras(ctx, replacing):
     """Extras that go with the episodes this plan replaces: the doomed paths, the
-    ``(collection, transfer, season)`` packs to clean up, and outside extras."""
+    ``(collection, transfer, season)`` packs to clean up, and outside extras.
+    A file the user chose to replace takes no extras with it."""
+    replacing = {
+        key: kept
+        for key, group in replacing.items()
+        if (kept := [r for r in group if not r.get("chosen")])
+    }
     extra_doomed, extra_cleanup = doomed_extras(
         ctx.data_dir,
         ctx.cid,

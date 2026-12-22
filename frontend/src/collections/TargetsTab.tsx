@@ -1,6 +1,7 @@
 import { Notice } from "../components/ui";
 import type { useAction } from "../api/load";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { ConflictBatch, useConflictChoices } from "./ConflictChoice";
 import { EpisodeRow } from "./EpisodeRow";
 import { MappingFix } from "./MappingFix";
 import type { MappingUpdate } from "./useCollectionDetail";
@@ -46,6 +47,8 @@ export function TargetsTab({
   setMapKeys: (keys: string) => void;
 }) {
   const report = c.report || {};
+  const conflicts = useConflictChoices(action, issueAction);
+  const undecided = rows.filter((r) => r.conflict && !conflicts.chosen[r.source_identity || ""]);
   return (
     <section className="panel">
       <div className="sectionline">
@@ -89,6 +92,10 @@ export function TargetsTab({
               )}
           </Notice>
         ))}
+      {undecided.length > 1 && (
+        <ConflictBatch collection={c.id} count={undecided.length} disabled={disabled}
+          settle={conflicts.settle} />
+      )}
       <div className="ep-list">
         {rows.map((r) => (
           <EpisodeRow
@@ -102,6 +109,7 @@ export function TargetsTab({
             disabled={disabled}
             action={action}
             issueAction={issueAction}
+            conflicts={conflicts}
           />
         ))}
       </div>

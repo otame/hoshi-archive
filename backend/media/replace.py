@@ -40,6 +40,7 @@ from ..bd_structure import (
 )
 from ..db import readonly_library
 from ..release_titles import same_film
+from ..storage import json_dict
 from .core import VIDEO_SUFFIXES, classify_in, episode_key, folded_path, source_keys, stamp, token
 from .ledger import tier_rank
 from .publish import (
@@ -530,6 +531,97 @@ def plan_outside(
     return groups
 
 
+def _live_titles(data_dir, ids):
+    """Titles of the collections among ``ids`` that have not been deleted."""
+    if not ids:
+        return {}
+    marks = ",".join("?" for _ in ids)
+    with readonly_library(data_dir, timeout=30, row_factory=None) as db:
+        rows = [] if db is None else db.execute(
+            f"SELECT id, work FROM collections WHERE state<>'deleted' AND id IN ({marks})",
+            sorted(ids),
+        ).fetchall()
+    return {str(cid): str((json_dict(work)).get("title") or "") for cid, work in rows}
+
+
+def _occupying_group(key, dest, files, **fields):
+    return {
+        "chosen": True,
+        "collection": "",
+        "version": "file:" + _path_key(dest),
+        "target": str(key),
+        "tier": "unknown",
+        "transfer_id": "",
+        "dest": str(dest),
+        "source": "",
+        "own": False,
+        "sharing": [str(key)],
+        "identities": {str(p): _identity(p) for p in files},
+        "files": [str(p) for p in files],
+        **fields,
+    }
+
+
+def plan_occupant(data_dir, collection, key, keys, dest, listings=None):
+    """The one file standing on the path of a new episode, once a person chose to replace
+    it: ``(groups, "")``, or ``([], reason)`` when it may not be removed here.
+
+    ``keys`` are the episodes the new file brings. Unlike a BD replacement this takes the
+    file on that very path only, with its subtitles, and never any extras.
+    """
+    dest, listings = Path(dest), {} if listings is None else listings
+    cid = str(collection["id"])
+    if dest.is_symlink() or not dest.is_file():
+        return [], "媒体库里的这个文件已经不在原处"
+    with database(data_dir) as db:
+        if not _is_owned_write(db, dest):
+            videos = [
+                n for n in _listing(dest.parent, listings) if Path(n).suffix.lower() in VIDEO_SUFFIXES
+            ]
+            files = [dest, *_outside_subtitles(db, dest, videos, listings)]
+            return [_occupying_group(key, dest, files, outside=True, tier="outside")], ""
+        if not owns_file(db, dest):
+            return [], "这个文件由星轨入库后又被改动过，为避免误删，不能在这里替换"
+        rows = [
+            dict(r)
+            for r in db.execute(
+                "SELECT * FROM episode_versions WHERE state='installed' AND dest=?", (str(dest),)
+            )
+        ]
+        files = [dest, *_sidecars(db, dest, (), listings)]
+    owners = {str(r["collection"]) for r in rows}
+    siblings = sibling_collections(data_dir, collection)
+    foreign = _live_titles(data_dir, owners - siblings)
+    if foreign:
+        return [], f"这个文件归片单《{next(iter(foreign.values()))}》管理，请先在那张片单里处理"
+    sharing = {str(r["target"]) for r in rows if str(r["collection"]) in siblings}
+    if beyond := sorted(sharing - set(keys)):
+        return [], f"这个文件还包含 {'、'.join(beyond)}，新下载的文件里没有"
+    if not rows:
+        # Written by this app for an order whose ledger entry is gone.
+        return [_occupying_group(key, dest, files, orphan=True)], ""
+    chosen = {}
+    for row in rows:
+        if row["target"] == key or row["collection"] not in chosen:
+            chosen[row["collection"]] = row
+    return [
+        _occupying_group(
+            key,
+            dest,
+            files,
+            collection=str(row["collection"]),
+            version=str(row["id"]),
+            target=str(row["target"]),
+            tier=str(row["tier"] or "unknown"),
+            transfer_id=str(row["transfer_id"] or ""),
+            source=str(row["source"] or ""),
+            own=str(row["collection"]) == cid,
+            sharing=sorted(sharing) or [str(key)],
+        )
+        for row in chosen.values()
+    ], ""
+
+
 def film_subtitles(data_dir, replaced, listings=None):
     """Subtitles another tool left beside an old film that this app has registered, each
     as a group of its own. The new film can take over the old one's name, so they would
@@ -783,13 +875,15 @@ def begin_episode(
                     snap["incoming"] = incoming.get(_path_key(Path(snap["path"])), "")
                 groups.append({**old, "files": files})
                 continue
-            row = db.execute(
-                "SELECT state, dest FROM episode_versions WHERE id=?", (old["version"],)
-            ).fetchone()
-            if not row or row["state"] != "installed" or row["dest"] != old["dest"]:
-                continue  # Already handled, or the version changed since the preview.
+            if not old.get("orphan"):
+                row = db.execute(
+                    "SELECT state, dest FROM episode_versions WHERE id=?", (old["version"],)
+                ).fetchone()
+                if not row or row["state"] != "installed" or row["dest"] != old["dest"]:
+                    continue  # Already handled, or the version changed since the preview.
             head = _snapshot_file(db, old["dest"])
-            if head is None:
+            seen = (old.get("identities") or {}).get(old["dest"])
+            if head is None or (seen and head["identity"] != seen):
                 continue  # The old episode file was changed by someone else.
             files = [head]
             for name in old["files"][1:]:
@@ -1076,7 +1170,9 @@ def _releases_to_check(db, cid, releases):
     releases = {tuple(r) for r in releases}
     # Releases this collection replaced earlier, so an interrupted cleanup finishes later.
     for r in db.execute(
-        "SELECT collection, item, transfer FROM replaced WHERE by_collection=?",
+        # A person replacing single episodes keeps the old release's extras.
+        """SELECT collection, item, transfer FROM replaced
+           WHERE by_collection=? AND tier NOT IN ('web','tv','unknown')""",
         (str(cid),),
     ):
         if not str(r["item"]).startswith(EXTRA_PREFIX):

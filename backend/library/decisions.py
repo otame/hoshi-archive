@@ -1,4 +1,5 @@
-"""用户对片单里某一集、某个文件的决定：放行、确认硬字幕、选字幕、指定或重排集号。"""
+"""用户对片单里某一集、某个文件的决定：放行、确认硬字幕、选字幕、指定或重排集号，
+以及目标冲突时留哪个文件。"""
 
 from fastapi import HTTPException
 
@@ -80,6 +81,26 @@ def _assign_a_run(c, d, data):
         record_sequence(d, files, sequence)
 
 
+def _settle_conflicts(library, c, action, data):
+    """目标冲突的选择，返回写进记录的说明。"""
+    from ..media import MediaError
+    from ..media.conflicts import settle
+
+    picks = data.get("conflicts")
+    if not (isinstance(picks, list) and picks and all(isinstance(p, dict) for p in picks)):
+        raise HTTPException(422, "请选择要处理的冲突")
+    try:
+        keys = settle(
+            library.folder, library._config_for(c), c, c["decisions"], action, picks
+        )
+    except MediaError as exc:
+        raise HTTPException(409, exc.message) from exc
+    names = "、".join("电影" if k == "movie" else k for k in keys)
+    if action == "keep_existing":
+        return f"{names} 保留媒体库里的版本，忽略新下载的文件"
+    return f"{names} 选择换成新下载的版本，等待入库"
+
+
 class Decisions:
     def decide(self, cid, action, data):
         from ..media.decisions import record_hardsub, record_subtitle, record_waive
@@ -108,7 +129,10 @@ class Decisions:
                 and data.get("version_id") != version_id
             ):
                 raise HTTPException(409, "版本状态已变化，请刷新后重新操作")
-            if action == "waive":
+            detail = str(key or data.get("relative", ""))
+            if action in ("replace_existing", "keep_existing"):
+                detail = _settle_conflicts(self, c, action, data)
+            elif action == "waive":
                 record_waive(d, key, version_id=version_id)
             elif action == "hard_sub":
                 identity = row.get("source_identity")
@@ -149,11 +173,15 @@ class Decisions:
                 self.log(
                     run,
                     cid,
-                    "map" if action == "resequence" else action,
-                    str(key or data.get("relative", "")),
+                    {
+                        "resequence": "map",
+                        "replace_existing": "version_chosen",
+                        "keep_existing": "version_chosen",
+                    }.get(action, action),
+                    detail,
                     now=stamp,
                 )
             self.changed.set()
-        if action in ("map", "resequence"):
+        if action in ("map", "resequence", "replace_existing", "keep_existing"):
             self.invalidate_reviews(cid)
         return self.collection(cid)

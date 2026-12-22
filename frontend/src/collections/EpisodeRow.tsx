@@ -3,6 +3,7 @@ import { Notice, Pill } from "../components/ui";
 import type { useAction } from "../api/load";
 import { Icon } from "../components/icons";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
 import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
 
 // 逐集状态里的一集：一行说这一集走到哪一步，点开看文件和字幕。
@@ -16,6 +17,7 @@ export function EpisodeRow({
   disabled,
   action,
   issueAction,
+  conflicts,
 }: {
   row: ReportRow;
   collection: CollectionDetail;
@@ -27,6 +29,7 @@ export function EpisodeRow({
   disabled: boolean;
   action: ReturnType<typeof useAction>;
   issueAction: (payload: IssueDecision) => Promise<void>;
+  conflicts: ReturnType<typeof useConflictChoices>;
 }) {
   const open = expand === r.key;
   const web = r.published ? undefined : webByKey.get(r.key);
@@ -74,7 +77,19 @@ export function EpisodeRow({
         </span>
         <Icon name="down" size={16} />
       </button>
-      {open && (
+      {open && r.conflict && (
+        <div className="ep-detail">
+          <ConflictChoice
+            key={r.source_identity + r.conflict}
+            collection={c.id}
+            row={r}
+            chosen={conflicts.chosen[r.source_identity || ""]}
+            disabled={disabled}
+            settle={conflicts.settle}
+          />
+        </div>
+      )}
+      {open && !r.conflict && (
         <EpisodeDetail
           row={r}
           web={web}

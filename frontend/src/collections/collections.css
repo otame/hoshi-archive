@@ -375,6 +375,53 @@ button.ep-row:focus-visible {
 .ep-detail dl:empty {
   display: none;
 }
+.conflict table {
+  width: 100%;
+  margin: 12px 0;
+  font-size: 14px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.conflict :is(th, td) {
+  padding: 6px 16px 6px 0;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.conflict thead > tr > :first-child {
+  width: 4rem;
+}
+.conflict tbody th {
+  font-weight: 400;
+  color: var(--muted);
+}
+.conflict-batch {
+  margin-top: 12px;
+}
+.conflict-batch-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.conflict-batch-line > span {
+  margin-right: auto;
+}
+.conflict-confirm {
+  max-width: 68ch;
+  margin-top: 12px;
+}
+.conflict-confirm ul {
+  max-height: 12rem;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 13px;
+}
+.conflict-confirm li {
+  overflow-wrap: anywhere;
+}
 .map-title {
   margin: 18px 0 8px;
   font-size: 14px;

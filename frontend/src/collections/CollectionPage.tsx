@@ -91,7 +91,7 @@ export function Collection({
     ? unresolvedPackFiles(c).map((v) => v.asset_id)
     : [];
   const unsubbed = rows.filter(
-    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived,
+    (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   ).length;
   // 并进这张 BD 片单的追更片单（同一季先追更收的 WEB 版），和正在看的这张若就是被并进去的那张。
   const absorbed = (c.siblings || []).filter((s) => s.merged_into === c.id);

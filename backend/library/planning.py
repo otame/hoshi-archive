@@ -429,6 +429,15 @@ class Planning:
         done = result.get("replaced") or []
         if not done:
             return
+        chosen = [r for r in done if r.get("chosen")]
+        if chosen:
+            files = sum(len(r["removed"]) for r in chosen)
+            names = "、".join("电影" if r["key"] == "movie" else r["key"] for r in chosen)
+            self.record_activity(
+                "version_chosen", f"{names} 换成了新下载的版本，删除 {files} 个旧文件", c["id"]
+            )
+            self._wake_replaced(c, chosen)
+            done = [r for r in done if r not in chosen]
         swapped = [
             r for r in done if r["key"] != "extras" and r.get("tier") == "web"
         ]
@@ -441,8 +450,8 @@ class Planning:
                 c["id"],
             )
             done = [r for r in done if r not in swapped]
-            if not done:
-                return
+        if not done:
+            return
         episodes = [r for r in done if r["key"] != "extras"]
         files = sum(len(r["removed"]) for r in done)
         tiers = sorted({t for r in episodes for t in r.get("from", ())})
@@ -463,6 +472,10 @@ class Planning:
         if any(r["key"] == "extras" for r in done):
             parts.append("清理旧版特典")
         self.record_activity("replaced", "，".join(parts), c["id"])
+        self._wake_replaced(c, done)
+
+    def _wake_replaced(self, c, done):
+        """Plan the other orders again whose files were replaced."""
         for other in sorted({x for r in done for x in r.get("collections", ())}):
             if other != c["id"] and self.store.one(
                 "SELECT 1 FROM collections WHERE id=?", (other,)
