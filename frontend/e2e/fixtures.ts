@@ -145,4 +145,11 @@ export const test = base.extend<{ pack: Pack }, { backends: Record<Pack, Backend
     await provide(await backend.serve(testInfo.file + "#" + testInfo.repeatEachIndex));
     await attachLog(testInfo, backend);
   },
+  // 页面的轮询不会随用例一起停下。用例跑完时可能还有请求停在 page.route 的处理函数里，
+  // 上下文一关，route.fetch() 拿到的响应随之作废，已经通过的用例会因此失败。
+  // 所以关页面前先撤掉所有 route，只忽略这时还没处理完的请求；用例进行中抛出的错误照常算失败。
+  page: async ({ page }, provide) => {
+    await provide(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  },
 });
