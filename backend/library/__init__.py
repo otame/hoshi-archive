@@ -123,6 +123,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self._quiet = {}
 
     def start(self):
+        self.staging.start()  # 先于入库线程：没有暂存线程时，入库线程会就地写文件。
         super().start()
         for service in self.services:
             service.start()

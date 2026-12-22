@@ -82,10 +82,12 @@ class Worker:
             if lease:
                 self._show_manual_matches(c, lease, batch, plan, issues)
                 lease.check()
-            result = apply_plan(
-                self.folder, config, c, plan, proceed, clock=self.clock, stager=stager
-            )
-            self.staging.notified.set()  # 共用的成品已入库，等它的其他片单也要唤醒。
+            try:
+                result = apply_plan(
+                    self.folder, config, c, plan, proceed, clock=self.clock, stager=stager
+                )
+            finally:
+                self.staging.notified.set()  # 共用的成品可能已入库，等它的其他片单也要唤醒。
             self._after_publish(c, config, plan, result, proceed)
             staging = bool(result.get("staging"))
             issues.extend(result.get("issues", []))

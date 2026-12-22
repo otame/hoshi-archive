@@ -420,6 +420,8 @@ def test_a_long_season_is_written_while_other_collections_go_on(setup, monkeypat
 
 
 def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypatch):  # noqa: F811
+    from backend.media import staging
+
     lib, root, qb, _, _ = setup
     season, _, _ = _season_download(lib, root, qb, 1)
     lib.default["publish_mode"] = "copy"
@@ -442,6 +444,19 @@ def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypat
     # 唤醒已经落盘，重启后也会补上。
     assert lib._work_once()
     assert lib.collection(season)["progress"]["published"] == 1
+
+    def fail(*args, **kwargs):
+        # 用掉共用的成品、登记好唤醒之后，这一轮才出错。
+        with staging.database(lib.folder) as db:
+            db.execute("INSERT INTO staging_notices VALUES(?,'shared')", (season,))
+        raise RuntimeError
+
+    lib.wake(season)
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.media.apply_plan", fail)
+        assert lib._work_once()
+    assert _row(lib, season)["next_run"] > lib.now()
+    assert lib._work_once()  # 不用等到出错后的重试时间。
 
 
 @pytest.mark.parametrize("reason, kind", [("pause", "copy"), ("shutdown", "remux")])

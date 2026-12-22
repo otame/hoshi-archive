@@ -432,9 +432,18 @@ def test_maintenance_runs_while_publication_and_season_checks_are_busy(tmp_path,
     monkeypatch.setattr(lib, "_work_once", lambda: block(media))
     monkeypatch.setattr("backend.tracking.season_end.step", lambda _: block(season))
     monkeypatch.setattr("backend.maintenance.prune", lambda *_: pruned.set())
+    others, staging = lib.download_events.start, []
+
+    def start_others():
+        # 入库线程已经开始工作，其余线程才陆续启动。这时没有暂存线程，它就会自己写大文件。
+        assert media.wait(WAIT)
+        staging.append(lib.staging.health())
+        others()
+
+    monkeypatch.setattr(lib.download_events, "start", start_others)
     lib.start()
     try:
-        assert media.wait(WAIT)
+        assert staging == ["running"]
         assert season.wait(WAIT)
         assert pruned.wait(WAIT)
     finally:
