@@ -2,12 +2,13 @@
 
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from media_fixtures import ASS, _file, _run, _targets, media_library  # noqa: F401
+from media_fixtures import ASS, _file, _run, _targets, idle_thread, media_library  # noqa: F401
 from test_bd_cleanup import setup  # noqa: F401
 
 from backend.app import create_app
@@ -328,59 +329,204 @@ def _watch_passes(monkeypatch, *workers):
     return wait_for
 
 
-def test_a_long_season_lets_waiting_collections_go_between_episodes(setup, monkeypatch):  # noqa: F811
-    import errno
-    import shutil
-
+def _season_download(lib, root, qb, count):
+    """已下载好的一季，还没入库。返回片单、下载任务和各集文件名。"""
     from test_bd_cleanup import HASH, SAMPLE
+
+    from backend.transfers import service
+
+    names = [f"Show S01E{n:02d}.mkv" for n in range(1, count + 1)]
+    qb.members = []
+    for n, name in enumerate(names):
+        (root / name).write_bytes(SAMPLE.read_bytes())
+        qb.members.append({"name": "Show/" + name, "size": (root / name).stat().st_size,
+                           "priority": 1, "index": n, "progress": 1})
+    work = {**WORK, "title": "Show", "year": 2026}
+    season = lib.create(work, "aired", _targets(*KEYS[:count]), {})["id"]
+    tid = service.submit(lib.folder, lib.config(), lib.collection(season),
+                         {"magnet": f"magnet:?xt=urn:btih:{HASH}&dn=Show"})["id"]
+    qb.jobs.append({"hash": HASH, "tags": "animebd-" + tid, "size": 100, "amount_left": 0, "progress": 1,
+                    "state": "stoppedUP", "save_path": str(root.parent), "content_path": str(root)})
+    return season, tid, names
+
+
+def test_a_long_season_is_written_while_other_collections_go_on(setup, monkeypatch):  # noqa: F811
+    import errno
+
+    from test_bd_cleanup import HASH
 
     from backend.media import publish, retirement
     from backend.transfers import service
 
     lib, root, qb, _, _ = setup
-    names = [f"Show S01E{n:02d}.mkv" for n in (1, 2, 3)]
-    qb.members = []
-    for n, name in enumerate(names):
-        shutil.copyfile(SAMPLE, root / name)
-        qb.members.append({"name": "Show/" + name, "size": (root / name).stat().st_size,
-                           "priority": 1, "index": n, "progress": 1})
-    work = {**WORK, "title": "Show", "year": 2026}
-    season = lib.create(work, "aired", _targets("S01E01", "S01E02", "S01E03"), {})["id"]
-    tid = service.submit(lib.folder, lib.config(), lib.collection(season),
-                         {"magnet": f"magnet:?xt=urn:btih:{HASH}&dn=Show"})["id"]
-    qb.jobs.append({"hash": HASH, "tags": "animebd-" + tid, "size": 100, "amount_left": 0, "progress": 1,
-                    "state": "stoppedUP", "save_path": str(root.parent), "content_path": str(root)})
-    other = lib.create({**work, "source_id": "900002"}, "aired", _targets("S01E01"), {})["id"]
+    season, tid, names = _season_download(lib, root, qb, 3)
+    # 另一张片单只要第二集，用同一个下载，放在另一个媒体库。
+    other = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", _targets("S01E02"), {},
+                       root=str(root.parents[1] / "other"))["id"]
+    service.submit(lib.folder, lib.config(), lib.collection(other),
+                   {"magnet": f"magnet:?xt=urn:btih:{HASH}&dn=Show"})
     copy, copied = publish.copy_to_staging, []
     broken = True
 
     def slow(src, tmp):
-        lib.clock.advance(5)
+        if src.suffix != ".mkv":
+            return copy(src, tmp)  # 字幕很小，入库时就地写。
+        # 复制期间入库线程照常处理其他片单。
+        while lib._work_once():
+            pass
+        assert _row(lib, other)["next_run"] > lib.now()
         if broken and src.name == names[0]:
             raise OSError(errno.EIO, "read error")
         copy(src, tmp)
-        if src.suffix == ".mkv":
-            copied.append(src.name)
+        copied.append(src.name)
 
     monkeypatch.setattr(publish, "_link", lambda *a: False)
     monkeypatch.setattr(publish, "copy_to_staging", slow)
+    monkeypatch.setattr(lib.staging, "thread", idle_thread())
 
     def state():
+        while lib._work_once():
+            pass
         c = lib.collection(season)
         return c["progress"]["published"], c["report"]["complete"], c["lifecycle"]
 
-    # 第一集读不出来也要继续试后面的。写完一集后有片单在等，就先停下。
-    assert lib._work_once()
-    assert copied == [names[1]] and state() == (1, False, "collecting")
-    assert _row(lib, season)["next_run"] == lib.now() and _row(lib, other)["next_run"] == 0
+    # 先只安排，不在入库线程里写。
+    assert state() == (0, False, "collecting") and not copied
+    # 第一集读不出来：原因写到片单上，后面的集照样继续，写好一集入库一集。
+    lib.staging._step()
+    assert state() == (0, False, "collecting")
+    [issue] = lib.collection(season)["report"]["issues"]
+    assert (issue["key"], issue["code"]) == ("S01E01", "WRITE_FAILED")
+    # 各片单轮流，一季不会让只差一集的片单排到最后。
+    lib.staging._step()
+    assert state() == (0, False, "collecting") and copied == [names[1]]
+    assert lib.collection(other)["report"]["complete"]
+    lib.staging._step()
+    assert state() == (1, False, "collecting") and copied == [names[1]] * 2
+    assert lib.staging.progress(season) == {
+        "state": "waiting", "done": 1, "total": 3, "episodes": True
+    }
+    lib.staging._step()
+    assert state() == (2, False, "collecting") and copied == [names[1], *names[1:]]
+    # 还差一集，不能生成清理下载源的凭据。出错的一集按次数退避，到时间自动再试。
     assert not retirement._stored(lib.folder, season, "source-proof:" + tid)
-    assert lib._work_once()
-    assert copied == [names[1]] and _row(lib, other)["next_run"] > lib.now()
-    # 没有别的片单在等，剩下的一次做完，这时才生成清理下载源的凭据。
     broken = False
-    assert lib._work_once()
-    assert copied == [names[1], names[0], names[2]] and state() == (3, True, "archived")
+    assert lib.staging._step() > 0 and len(copied) == 3
+    lib.clock.advance(30)
+    lib.staging._step()
+    assert state() == (3, True, "archived") and copied[3:] == [names[0]]
     assert retirement._stored(lib.folder, season, "source-proof:" + tid)
+    assert lib.staging.progress(season) is None
+
+
+def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypatch):  # noqa: F811
+    from backend.media import staging
+
+    lib, root, qb, _, _ = setup
+    season, _, _ = _season_download(lib, root, qb, 1)
+    lib.default["publish_mode"] = "copy"
+    monkeypatch.setattr(lib.staging, "thread", idle_thread())
+    save, notified = lib._save_refresh, lib.staging.notified
+
+    def finish_just_before_saving(*args):
+        # 文件在这一轮看过它之后才写好，而这一轮结束时会把排期写成「等唤醒」。
+        monkeypatch.setattr(lib, "_save_refresh", save)
+        lib.staging._step()
+        lib._wake_prepared()
+        assert notified.is_set()  # 片单还在处理，唤醒先留着。
+        args = list(args)
+        args[-2] = UNTIL_WOKEN
+        save(*args)
+
+    monkeypatch.setattr(lib, "_save_refresh", finish_just_before_saving)
+    assert lib._work_once()
+    assert _row(lib, season)["next_run"] == UNTIL_WOKEN
+    # 唤醒已经落盘，重启后也会补上。
+    assert lib._work_once()
+    assert lib.collection(season)["progress"]["published"] == 1
+
+    def fail(*args, **kwargs):
+        # 用掉共用的成品、登记好唤醒之后，这一轮才出错。
+        with staging.database(lib.folder) as db:
+            db.execute("INSERT INTO staging_notices VALUES(?,'shared')", (season,))
+        raise RuntimeError
+
+    lib.wake(season)
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.media.apply_plan", fail)
+        assert lib._work_once()
+    assert _row(lib, season)["next_run"] > lib.now()
+    assert lib._work_once()  # 不用等到出错后的重试时间。
+
+
+@pytest.mark.parametrize("reason, kind", [("pause", "copy"), ("shutdown", "remux")])
+def test_a_long_write_stops_midway_and_can_be_made_again(setup, monkeypatch, reason, kind):  # noqa: F811
+    import sys
+
+    from backend.media import episode_audio, mux_publish, publish, staging
+
+    lib, root, qb, _, _ = setup
+    season, _, [name] = _season_download(lib, root, qb, 1)
+    lib.default["publish_mode"] = "copy"
+    if kind == "remux":
+        sound = root / Path(name).with_suffix(".mka")
+        sound.write_bytes(b"sound")
+        qb.members.append({"name": "Show/" + sound.name, "size": 5, "priority": 1, "index": 1, "progress": 1})
+    monkeypatch.setattr(lib.staging, "thread", idle_thread())
+    monkeypatch.setattr("backend.library.staging.CHECK_SECONDS", 0)
+    copyfileobj = publish.shutil.copyfileobj
+    folder = Path(lib.config()["tv_root"]) / ".anime-bd-staging"
+    parts = []
+
+    def interrupt():
+        parts.extend(folder.glob("stage-*.part"))
+        if reason == "pause":
+            assert lib.control_download(season, "pause")["state"] == "paused"
+        else:
+            lib.staging.stopped.set()
+
+    def copy(source, out, size):
+        out.write(source.read(1000))
+        interrupt()
+        copyfileobj(source, out, size)
+        pytest.fail("没有停下来")
+
+    def remux(video, audio, part, config):
+        assert (video, audio) == (root / name, [sound])
+        part.touch()
+        interrupt()
+        # 封装由外部程序写文件，停下时要结束它，不能等它写完。
+        episode_audio._run_ffmpeg([sys.executable, "-c", "import time; time.sleep(60)"], part)
+        pytest.fail("没有停下来")
+
+    def finish_remux(video, audio, part, config):
+        publish.shutil.copyfile(video, part)
+        return {"channels": 6, "track": 1, "added": 1}
+
+    assert lib._work_once()  # 入库线程只登记任务，不在这里写。
+    monkeypatch.setattr(publish.shutil, "copyfileobj", copy)
+    monkeypatch.setattr(mux_publish, "mux_episode", remux)
+    began = time.monotonic()
+    lib.staging._step()
+    assert time.monotonic() - began < 30
+    assert parts and not parts[0].exists()
+    lib.staging._step() if reason == "pause" else lib.staging.stopped.clear()
+    # 暂停后不再需要这个文件。关闭程序时任务留着，下次启动接着做。
+    assert len(staging.waiting(lib.folder)) == (reason == "shutdown")
+    monkeypatch.setattr(publish.shutil, "copyfileobj", copyfileobj)
+    monkeypatch.setattr(mux_publish, "mux_episode", finish_remux)
+    if reason == "pause":
+        assert not lib._work_once()
+        lib.control_download(season, "resume")
+        assert lib._work_once()
+    lib.staging._step()
+    # 成品已经写好，入库线程只剩改名。
+    monkeypatch.setattr(mux_publish, "mux_episode", remux)
+    assert lib._work_once()
+    report = lib.collection(season)["report"]
+    assert report["progress"]["published"] == 1
+    assert bool(report["rows"][0].get("audio_mux")) == (kind == "remux")
+    assert not list(folder.glob("*.part"))
 
 
 def test_new_mapping_survives_an_inflight_manifest_commit(setup, monkeypatch):  # noqa: F811
@@ -535,6 +681,9 @@ def test_web_batch_runs_during_archive_backlog_and_publication(setup, monkeypatc
         return {t["target_keys"][0]: (t["status"], t["progress"])
                 for t in current_transfers(lib, lib.config(), lib.collection(cid))}
 
+    def planned():
+        return sum(call.args[2]["id"] == cid for call in plan.call_args_list)
+
     def media_state():
         return lib.store.one("SELECT media_revision,download_seq FROM collections WHERE id=?", (cid,))
 
@@ -548,13 +697,15 @@ def test_web_batch_runs_during_archive_backlog_and_publication(setup, monkeypatc
         assert reading.wait(15)
         expected = {f"S01E{n:02d}": ("downloading", 0.2) for n in range(2, 14)}
         expected["S01E01"] = ("paused_remote", 0)
-        assert wait_for(lambda: progress() == expected and not store.pending_events(lib.folder, "live"))
+        # 复制期间入库线程照常处理归档片单和这一批，等它看过这一批为止。
+        assert wait_for(lambda: progress() == expected and not store.pending_events(lib.folder, "live")
+                        and _row(lib, cid)["next_run"] == UNTIL_WOKEN)
         assert sorted(submitted) == hashes
         assert commands("start") == hashes[1:]
 
         # 第一集清单仍未返回，第二轮批量进度也必须已持久化。
         previous = media_state()
-        plans = plan.call_count
+        plans = planned()
         assert plans > 0
         for row in qb.rows:
             if row["hash"] in hashes[1:]:
@@ -562,7 +713,7 @@ def test_web_batch_runs_during_archive_backlog_and_publication(setup, monkeypatc
         lib.downloads.sync.wake_event.set()
         assert wait_for(lambda: controls.summaries(lib.folder, "live", cid)[cid]["completed_bytes"] == 12 * 21)
         assert not store.pending_events(lib.folder, "live")
-        assert media_state() == previous and plan.call_count == plans
+        assert media_state() == previous and planned() == plans
         release_manifest.set()
         assert wait_for(lambda: progress()["S01E01"] == ("downloading", 0.2))
         assert commands("start") == hashes

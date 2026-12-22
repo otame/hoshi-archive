@@ -659,7 +659,22 @@ class CollectionSibling(Shape):
     )
 
 
+class StagingProgress(Shape):
+    """正在复制到媒体库的文件。能硬链接的文件不经过这一步。"""
+
+    state: str = Field(
+        description="scheduled 已确认、等后台整理，waiting 排在其他片单之后，writing 正在写入，"
+        "retrying 写入出错、稍后重试"
+    )
+    done: int = Field(description="这一批里已经入库的几项")
+    total: int = Field(description="这一批共几项，确认后还没开始时为 0")
+    episodes: bool = Field(True, description="这一批全是正片，可以按「集」说")
+    item: str | None = Field(None, description="正在写入的集或特典")
+    percent: int | None = Field(None, description="当前文件写到百分之几，含写完后的核对")
+
+
 class CollectionDetail(_CollectionBase):
+    staging: StagingProgress | None = Field(None, description="没有等待写入的文件时为空")
     subscription: Subscription | None = None
     upgrade_watch: UpgradeWatch
     subtitle_autofill: SubtitleAutofill

@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -107,9 +109,48 @@ def stamp_tokens(path):
     return token(current), token([Path(path).stat().st_dev, *current[1:]])
 
 
+_watch = threading.local()
+
+
+@contextmanager
+def watching(callback):
+    """Call `callback` with the size of every block read here by this thread. It may raise
+    to stop a long copy, comparison or remux."""
+    _watch.callback = callback
+    try:
+        yield
+    finally:
+        _watch.callback = None
+
+
+def progressed(size=0):
+    callback = getattr(_watch, "callback", None)
+    if callback is not None:
+        callback(size)
+
+
+class Watched:
+    """Hash a file while it is being read, and report every block to `watching`."""
+
+    def __init__(self, stream):
+        self.stream, self.name = stream, stream.name
+        self.sha = hashlib.sha256()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.sha.update(data)
+        progressed(len(data))
+        return data
+
+
 def digest(path):
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        if getattr(_watch, "callback", None) is None:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        reader = Watched(stream)
+        while reader.read(1024 * 1024):
+            pass
+        return reader.sha.hexdigest()
 
 
 def confined(path, roots):

@@ -14,7 +14,8 @@ plex.sqlite3 —— backend/plex/store.py
 transfer.sqlite3 / transfer-demo.sqlite3 —— backend/transfers/store.py
     下载任务、搜索结果、任务与片单的关联；演示模式（模拟下载器）用 transfer-demo。
 media/operations.sqlite3 —— backend/media/subtitles.py（database），backend/media/ledger.py 等读写
-    整理与发布账本：字幕池、已发布文件、各集版本、替换与回滚记录、字体等。
+    整理与发布账本：字幕池、已发布文件、各集版本、替换与回滚记录、字体、暂存任务、
+    确认过的入库计划等。
 
 backend/media 等模块还会用 :func:`readonly_library` 只读 library.sqlite3。
 

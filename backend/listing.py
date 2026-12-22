@@ -7,6 +7,7 @@
 import json
 
 from . import readiness
+from .media import approval
 from .media.ledger import collection_source_tiers
 from .settings import known_media_roots
 from .transfers import controls, service
@@ -186,9 +187,10 @@ def entries(library, mode, cols, *, config=None, sub_rows=None):
             by_id[host]["source_tier"], by_id[web]["source_tier"]
         )
     readiness.annotate(library.folder, cfg, items, activity=library.record_activity)
+    confirmed = approval.active(library.folder)
     for item in items:
         report = item.get("report") or {}
-        item["awaiting_preview"] = _awaiting_preview(item)
+        item["awaiting_preview"] = item["id"] not in confirmed and _awaiting_preview(item)
         item["report"] = {k: v for k, v in report.items() if k not in _DETAIL_ONLY_REPORT}
     return items
 

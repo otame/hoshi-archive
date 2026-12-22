@@ -1216,6 +1216,17 @@
             ],
             "title": "Source Tier"
           },
+          "staging": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StagingProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没有等待写入的文件时为空"
+          },
           "state": {
             "description": "active、paused、deleting",
             "title": "State",
@@ -7199,6 +7210,64 @@
           "shelves"
         ],
         "title": "Spotlight",
+        "type": "object"
+      },
+      "StagingProgress": {
+        "additionalProperties": true,
+        "description": "正在复制到媒体库的文件。能硬链接的文件不经过这一步。",
+        "properties": {
+          "done": {
+            "description": "这一批里已经入库的几项",
+            "title": "Done",
+            "type": "integer"
+          },
+          "episodes": {
+            "default": true,
+            "description": "这一批全是正片，可以按「集」说",
+            "title": "Episodes",
+            "type": "boolean"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "正在写入的集或特典",
+            "title": "Item"
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "当前文件写到百分之几，含写完后的核对",
+            "title": "Percent"
+          },
+          "state": {
+            "description": "scheduled 已确认、等后台整理，waiting 排在其他片单之后，writing 正在写入，retrying 写入出错、稍后重试",
+            "title": "State",
+            "type": "string"
+          },
+          "total": {
+            "description": "这一批共几项，确认后还没开始时为 0",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "done",
+          "total"
+        ],
+        "title": "StagingProgress",
         "type": "object"
       },
       "StoredArtwork": {

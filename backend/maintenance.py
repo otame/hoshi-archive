@@ -32,6 +32,7 @@ def prune(folder, store, mode, now=None):
                 "DELETE FROM requests WHERE id LIKE ? AND state<>'pending' AND updated<?",
                 (pattern, now - CACHE_DAYS * DAY),
             )
+        db.execute("DELETE FROM verified WHERE dest NOT IN (SELECT dest FROM writes)")
     with db_at(folder) as db:
         db.execute(
             "DELETE FROM metadata_cache WHERE updated<?", (now - CACHE_DAYS * DAY,)

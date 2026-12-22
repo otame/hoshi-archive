@@ -141,6 +141,67 @@ def _migrate_operations_v5(conn):
     )
 
 
+def _migrate_operations_v6(conn):
+    # Files being prepared in the staging folder (see backend/media/staging.py). `request`
+    # identifies the inputs and the destination, so orders that need the same file share it.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS staging_jobs (
+            id TEXT PRIMARY KEY,
+            request TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL,
+            root TEXT NOT NULL,
+            dest TEXT NOT NULL,
+            inputs TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
+            state TEXT NOT NULL DEFAULT 'queued',
+            file TEXT NOT NULL DEFAULT '',
+            identity TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '{}',
+            code TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            due REAL NOT NULL DEFAULT 0
+        )"""
+    )
+    # Which orders wait for a job. `done` rows only count finished items for the progress
+    # shown, until the order has nothing left to wait for.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS staging_wants (
+            collection TEXT NOT NULL,
+            item TEXT NOT NULL,
+            job TEXT NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(collection, item, job)
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_staging_wants ON staging_wants(job)")
+    # Orders to wake. Kept until the wake-up is stored in the library database, because an
+    # order being processed right now would overwrite it.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS staging_notices (
+            collection TEXT PRIMARY KEY,
+            id TEXT NOT NULL
+        )"""
+    )
+    # The plan a user confirmed for an order that must not be written without a preview.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS approvals (
+            collection TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'active'
+        )"""
+    )
+    # Copies whose content was compared with the source, by the identity of both files.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS verified (
+            dest TEXT PRIMARY KEY,
+            identity TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_identity TEXT NOT NULL
+        )"""
+    )
+
+
 def database(data_dir):
     """media/operations.sqlite3 上的一次事务（见 backend.db.transaction）。"""
     path = operations_path(data_dir)
@@ -148,7 +209,11 @@ def database(data_dir):
     return transaction(
         path,
         _OPERATIONS_BASE_SCHEMA,
-        {4: _migrate_operations_v4, 5: _migrate_operations_v5},
+        {
+            4: _migrate_operations_v4,
+            5: _migrate_operations_v5,
+            6: _migrate_operations_v6,
+        },
         base_version=3,
         timeout=30,
     )

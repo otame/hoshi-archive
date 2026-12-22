@@ -7,10 +7,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from media_fixtures import ASS, WORK, _file, _run, _targets, media_library  # noqa: F401
+from media_fixtures import (  # noqa: F401
+    ASS,
+    WORK,
+    StagingQueue,
+    _file,
+    _run,
+    _targets,
+    media_library,
+)
 
-from backend.media import ledger, publish, replace, workflow
-from backend.media.core import media_executable, probe
+from backend.media import ledger, publish, replace, staging, workflow
+from backend.media.core import media_executable, probe, stamp
 from backend.media.subtitles import database as operations_db
 
 pytestmark = pytest.mark.integration
@@ -249,6 +257,26 @@ def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
     assert after["rows"][0]["audio_mux"] == {"added": 1, "channels": 6, "track": 1}
     tracks = [s for s in probe(dest, {})["streams"] if s["codec_type"] == "audio"]
     assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [(6, 1)]
+
+    # 再来一版同名的 BD：封装期间旧成品留在原处，封装好以后才换下来。
+    release = "[GroupB] Hoshi Archive - S01E01 [BDRip]"
+    newer = [_file(lib, release + suffix, data, "tr_b", "bdrip", release)
+             for suffix, data in ((".mkv", sample.read_bytes()), (".mka", surround))]
+    c = lib.collection(c["id"])
+    cfg = lib._config_for(c)
+    queue = StagingQueue(lib.folder, cfg, deferred=True)
+
+    def publish_once():
+        plan = workflow.build_plan(lib.folder, cfg, c, [old, feature, sidecar, *newer], c["decisions"])
+        assert plan["rows"][0]["source"] == newer[0]["path"]
+        return publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock, stager=queue.stager(c))
+
+    installed = stamp(dest)
+    assert publish_once()["staging"] == ["S01E01"] and stamp(dest) == installed
+    assert queue.write() and stamp(dest) == installed
+    result = publish_once()
+    assert result["published"] == ["S01E01"] and result["replaced"][0]["key"] == "S01E01"
+    assert stamp(dest) != installed and _videos(dest.parent) == [dest.name]
 
 
 def test_web_download_never_replaces_an_installed_bd(lib):
@@ -526,6 +554,44 @@ def test_unexpected_error_still_puts_old_files_back_before_propagating(lib, monk
     assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
     with operations_db(lib.folder) as db:
         assert db.execute("SELECT phase FROM replace_jobs").fetchone()[0] == "restored"
+
+
+def test_old_version_keeps_its_place_while_the_new_copy_is_made(lib, monkeypatch):
+    web, web_plan, bd, bd_assets = _web_then_bd_plan(lib)
+    dest = Path(web_plan["rows"][0]["destination"])
+    old_files = {p: p.read_bytes() for p in dest.parent.iterdir()}
+    bd_assets = _bd(lib, "VCB-Studio", "S01E01", b"bd", "tr_bd", extra=b"OP")
+    c = lib.collection(bd["id"])
+    cfg = lib._config_for(c)
+    # 正片要复制，特典能直接链接，但要等旧版本换下来才放进去。
+    link = publish._link
+    monkeypatch.setattr(publish, "_link", lambda src, dst, mode: src.name == "NCOP1.mkv" and link(src, dst, mode))
+    queue = StagingQueue(lib.folder, cfg, deferred=True)
+
+    def publish_once():
+        plan = workflow.build_plan(lib.folder, cfg, c, bd_assets, c["decisions"])
+        return publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock, stager=queue.stager(c))
+
+    # 等待、出错和复制期间，同名的旧正片和它的字幕都留在原处。
+    copy = publish.copy_to_staging
+    monkeypatch.setattr(publish, "copy_to_staging", lambda src, tmp: copy(src, tmp) or tmp.write_bytes(b"xx"))
+    first = publish_once()["staging"]
+    assert first[0] == "S01E01" and first[1].startswith("extra:")
+    assert {p: p.read_bytes() for p in dest.parent.iterdir()} == old_files
+    assert queue.write()
+    assert [i["code"] for i in publish_once()["issues"]] == ["COPY_VERIFY"]
+    monkeypatch.setattr(publish, "copy_to_staging", copy)
+    queue.run(staging.next_job(lib.folder, 60, {})[0]["id"])
+    assert {p: p.read_bytes() for p in old_files} == old_files
+    with operations_db(lib.folder) as db:
+        assert not db.execute("SELECT * FROM replace_jobs").fetchall()
+    # 新文件就绪后只剩改名。
+    monkeypatch.setattr(publish, "copy_to_staging", lambda *a: pytest.fail("不应再复制"))
+    result = publish_once()
+    assert not result["issues"] and result["published"] == ["S01E01"]
+    assert [r["key"] for r in result["replaced"]] == ["S01E01"]
+    assert dest.read_bytes() == b"bd" and _replace_rows(lib)
+    assert (dest.parent / "Other" / "NCOP1.mkv").read_bytes() == b"OP"
 
 
 def test_interrupted_replacement_is_undone_then_redone(lib):

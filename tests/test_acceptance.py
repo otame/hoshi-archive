@@ -15,12 +15,14 @@ from threading import Barrier, Event
 import pytest
 from fastapi.testclient import TestClient
 from legacy_orders import seed_order
+from media_fixtures import StagingQueue
 
 from backend.app import create_app
 from backend.catalog import discovery, matching, metadata
 from backend.catalog.common import CatalogError
-from backend.media import apply_plan, build_plan, network, publish
+from backend.media import apply_plan, build_plan, network, publish, staging
 from backend.media.core import infer_keys
+from backend.media.subtitles import database as operations_db
 from backend.transfers import search as release_search
 from backend.transfers import sources
 from backend.transfers.torrents import TransferError
@@ -644,9 +646,11 @@ def interrupted_publish(tmp_path, source, stage):
     """End only the child publishing a private synthetic file, with no cleanup."""
     real_copy = shutil.copyfileobj
     real_write = publish._write
+    real_stage = staging.write
+    real_rename = publish._rename_new
 
     def copy(input_file, output_file, length=0):
-        if stage == "mid-copy" and Path(input_file.name).suffix == ".mkv":
+        if stage.endswith("mid-copy") and Path(input_file.name).suffix == ".mkv":
             output_file.write(input_file.read(20))
             output_file.flush()
             os._exit(56)
@@ -660,15 +664,37 @@ def interrupted_publish(tmp_path, source, stage):
             os._exit(56)
         return result
 
+    def prepare(*args):
+        real_stage(*args)
+        if stage in {"staged-ready", "staged-lost"}:
+            os._exit(56)
+
+    def rename(tmp, dst):
+        real_rename(tmp, dst)
+        if stage == "staged-renamed" and dst.suffix == ".mkv":
+            os._exit(56)
+
     shutil.copyfileobj = copy
     publish._write = write
+    staging.write = prepare
+    publish._rename_new = rename
     config, collection, plan = publishing_case(tmp_path, source, "first")
-    apply_plan(tmp_path, config, collection, plan)
+    apply_plan(tmp_path, config, collection, plan, stager=stager_for(tmp_path, config, collection, stage))
+
+
+def stager_for(tmp_path, config, collection, stage):
+    if stage.startswith("staged-"):
+        return StagingQueue(tmp_path, config).stager(collection)
+    return None
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("stage", ["mid-copy", "after-subtitle", "after-video"])
-def test_restart_reconciles_actual_interrupted_process(tmp_path, stage):
+@pytest.mark.parametrize(
+    "stage",
+    ["mid-copy", "after-subtitle", "after-video",
+     "staged-mid-copy", "staged-ready", "staged-lost", "staged-renamed"],
+)
+def test_restart_reconciles_actual_interrupted_process(tmp_path, stage, monkeypatch):
     src = one_video(tmp_path)
     src.with_suffix(".chs.full.srt").write_bytes(SRT)
     config, collection, initial = publishing_case(tmp_path, src, "first")
@@ -682,13 +708,57 @@ def test_restart_reconciles_actual_interrupted_process(tmp_path, stage):
         proc.terminate()
         proc.join()
     assert proc.exitcode == 56
-    assert dst.exists() == (stage == "after-video")
-    assert all(p.parent == tmp_path / "TV" / ".anime-bd-staging" for p in (tmp_path / "TV").rglob("*.part"))
+    assert dst.exists() == (stage in {"after-video", "staged-renamed"})
+    folder = tmp_path / "TV" / ".anime-bd-staging"
+    assert all(p.parent == folder for p in (tmp_path / "TV").rglob("*.part"))
+    # Only names this app gives and no job refers to are removed.
+    folder.mkdir(exist_ok=True)
+    # So are leftovers of the remuxes and swaps that earlier versions wrote in place.
+    orphans = [folder / f"stage-{'0' * 32}.part", folder / f"{'0' * 64}.mux.part",
+               folder / f"swap-{'0' * 32}/Show.mkv"]
+    foreign = [folder / "stage-notes.part", folder / f"stage-{'0' * 32}.mkv",
+               folder / f"swap-{'1' * 32}/Show.mkv", folder / f"swap-{'2' * 32}/notes.txt"]
+    for path in (*orphans, *foreign):
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"file")
+    with operations_db(tmp_path) as db:  # Still in the log: left for the swap recovery.
+        db.execute(
+            """INSERT INTO swaps(id,collection,target,from_version,to_version,phase)
+               VALUES(?,'first','S01E03','a','b','staged')""",
+            ("1" * 32,),
+        )
+    staged = set(folder.glob("stage-*.part")) - {*orphans, *foreign}
+    if stage == "staged-lost":  # A restored backup knows a file that is gone.
+        staged.pop().unlink()
+    staging.sweep(tmp_path, folder)
+    assert not any(p.exists() for p in orphans) and not orphans[2].parent.exists()
+    assert all(p.exists() for p in (*staged, *foreign))
+    copies, copy = [], publish.copy_to_staging
+    monkeypatch.setattr(publish, "copy_to_staging", lambda a, b: copies.append(a) or copy(a, b))
     _, _, recovered = publishing_case(tmp_path, src, "first")
-    assert not apply_plan(tmp_path, config, collection, recovered)["issues"]
-    assert not list((tmp_path / "TV").rglob("*.part"))
+    stager = stager_for(tmp_path, config, collection, stage)
+    assert not apply_plan(tmp_path, config, collection, recovered, stager=stager)["issues"]
+    assert set((tmp_path / "TV").rglob("*.part")) == {foreign[0]}
     assert len(list(dst.parent.iterdir())) == 2 and sha(dst) == sha(src) == sha(SAMPLE)
     assert dst.with_suffix(".zh.srt").read_bytes() == SRT
+    # A complete staged file is used as it is; only an interrupted one is written again.
+    again = {"mid-copy", "after-subtitle", "staged-mid-copy", "staged-lost"}
+    assert (src in copies) == (stage in again)
+    if stager:
+        stager.settle()
+    with operations_db(tmp_path) as db:
+        assert not db.execute("SELECT * FROM staging_jobs").fetchall()
+
+    # The next start knows from the ledger that both files are the same, until one changes.
+    read, digest = [], publish.digest
+    monkeypatch.setattr(publish, "digest", lambda path: read.append(Path(path)) or digest(path))
+    for cache in (publish._digests, publish._clones, publish._verified):
+        cache.clear()
+    publish.load_verified(tmp_path)
+    assert publishing_case(tmp_path, src, "first")[2]["rows"][0]["published"] and not read
+    os.utime(dst)
+    assert publishing_case(tmp_path, src, "first")[2]["rows"][0]["published"]
+    assert set(read) == {src, dst}
 
 
 @pytest.mark.parametrize("different", [True, False])

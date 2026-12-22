@@ -377,13 +377,19 @@ def test_subtitle_replacement_requires_ownership_and_explicit_choice(lib, monkey
 def test_partial_bd_upgrade_keeps_the_other_episodes_video_and_subtitle(lib, monkeypatch):
     keys = ["S01E01", "S01E02"]
     c = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
-    batch = {}
+    batch, results = {}, []
     monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: batch)
+    monkeypatch.setattr("backend.media.apply_plan",
+                        lambda *a, **k: results.append(publish.apply_plan(*a, **k)) or results[-1])
 
     def install(*assets):
         batch["assets"] = list(assets)
         plan = lib.preview(c["id"])
-        result = lib.apply(plan["id"], plan["plan_version"])
+        assert lib.apply(plan["id"], plan["plan_version"])["scheduled"]
+        with lib.store.tx() as run:
+            run("UPDATE collections SET lease='test',lease_until=? WHERE id=?", (lib.now() + 120, c["id"]))
+        lib.refresh(c["id"], "test")
+        result = results[-1]
         assert not result["issues"] and result["published"] == keys
         return plan, result
 

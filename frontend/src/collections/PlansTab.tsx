@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import type { useAction } from "../api/load";
@@ -22,6 +23,7 @@ export function PlansTab({
   action: ReturnType<typeof useAction>;
   changed: () => void;
 }) {
+  const [outcome, setOutcome] = useState("");
   return (
     <section className="panel">
       <div className="sectionline">
@@ -35,9 +37,10 @@ export function PlansTab({
           <button
             disabled={disabled}
             onClick={() =>
-              action.run(async () =>
-                V(await api("/collections/" + id + "/plans", "POST", {})),
-              )
+              action.run(async () => {
+                setOutcome("");
+                V(await api("/collections/" + id + "/plans", "POST", {}));
+              })
             }
           >
             生成预览
@@ -55,9 +58,14 @@ export function PlansTab({
               }
               onClick={() =>
                 action.run(async () => {
-                  await api("/plans/" + plan.id + "/apply", "POST", {
-                    plan_version: plan.plan_version,
-                  } satisfies PlanApply);
+                  const { scheduled } = await api<{ scheduled: boolean }>(
+                    "/plans/" + plan.id + "/apply",
+                    "POST",
+                    { plan_version: plan.plan_version } satisfies PlanApply,
+                  );
+                  setOutcome(
+                    scheduled ? "已安排入库，后台会依次写入，进度显示在页面上方。" : "已更新文件命名。",
+                  );
                   V(null);
                   change();
                 })
@@ -68,6 +76,7 @@ export function PlansTab({
           )}
         </div>
       </div>
+      <Notice>{outcome}</Notice>
       {c.work.kind === "movie" &&
         c.work.provider === "tvdb" &&
         !(c.work.external_ids?.tmdb || c.work.external_ids?.imdb) && (

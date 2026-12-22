@@ -1,12 +1,13 @@
 """入库测试共用的演示片库、下载文件和完整的发布流程。"""
 
 import json
+import threading
 
 import pytest
 
 from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import publish, workflow
+from backend.media import publish, staging, workflow
 
 ASS = (
     "[Script Info]\nScriptType: v4.00+\n[Events]\n"
@@ -57,6 +58,36 @@ def _file(lib, relative, data, transfer, tier, release):
         "transfer_id": transfer,
         "tier": tier,
     }
+
+
+class StagingQueue:
+    """没有后台线程的暂存器。默认在请求时就地写完，deferred 时等测试调用 write()。"""
+
+    def __init__(self, folder, config, *, deferred=False):
+        self.folder, self.config = folder, config
+        self.thread = threading.current_thread() if deferred else None
+        self.wake_event = threading.Event()
+
+    def stager(self, collection):
+        return staging.Stager(self.folder, self.config, collection, self)
+
+    def run(self, job_id):
+        staging.write(self.folder, self.config, staging.load(self.folder, job_id), 0)
+
+    def write(self):
+        """写一个文件，返回它的任务，没有可写的返回 None。"""
+        job, _ = staging.next_job(self.folder, 0, {})
+        if job is not None:
+            self.run(job["id"])
+        return job
+
+
+def idle_thread():
+    """一个已经结束的线程。放进 lib.staging.thread，暂存就由测试调用 _step() 推进。"""
+    thread = threading.Thread(target=lambda: None)
+    thread.start()
+    thread.join()
+    return thread
 
 
 def _run(lib, c, assets):
