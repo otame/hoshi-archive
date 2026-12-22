@@ -19,9 +19,6 @@ SEASON_END_INTERVAL = 600
 # A pass that changes nothing waits twice as long as the one before, up to these (see `_pace`).
 QUIET_REFRESH = 1800
 QUIET_DOWNLOAD = 60  # 远端已就绪但本地还看不到文件时的重试上限。
-# How long one order may keep writing files while others wait. Then it stops after the
-# current episode and continues behind them.
-TURN_SECONDS = 3
 
 
 def waits_for_rss(report, needs_search=False):
@@ -46,7 +43,7 @@ def _manual_mappings(report):
 
 class Worker:
     def _show_manual_matches(self, c, lease, batch, plan, issues):
-        """Show the verified matches while a large file is still being copied or muxed."""
+        """Show the verified matches before anything is published."""
         if not plan.get("swaps") and all(f.get("mode") == "existing" for f in plan["files"]):
             return
         previous = c["report"]
@@ -68,24 +65,14 @@ class Worker:
             if field in previous:
                 report[field] = previous[field]
 
-    def _others_waiting(self, cid):
-        """Whether `_claim` would now pick another order before one due at this moment."""
-        now = self.now()
-        return self.store.one(
-            """SELECT 1 FROM collections WHERE cancelled=0 AND state='active' AND id<>?
-               AND next_run<=? AND lease_until<=? AND (next_run<=0 OR lifecycle<>'archived')
-               LIMIT 1""",
-            (cid, now, now),
-        ) is not None
-
     def _publish_ready(self, c, config, batch, plan, issues, *, lease=None):
-        """Write what is ready. Returns the report and whether the order is done, or None
-        in place of the latter when it stopped halfway to let other orders go first."""
+        """Write what is ready. Returns the report and whether the order is done. Files that
+        take long are left to the staging thread, which wakes the order when one is ready."""
         from ..media import apply_plan, approval, build_plan
         from ..media.staging import Stager
 
         cid = c["id"]
-        paused = staging = False
+        staging = False
         proceed = lease.current if lease else lambda: self.runnable(cid)
         preview_only = bool(c["policy"].get("preview"))
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
@@ -95,25 +82,11 @@ class Worker:
             if lease:
                 self._show_manual_matches(c, lease, batch, plan, issues)
                 lease.check()
-            began = self.clock.monotonic()
-
-            def pause():
-                return (self.clock.monotonic() - began >= TURN_SECONDS
-                        and self._others_waiting(cid))
-
             result = apply_plan(
-                self.folder,
-                config,
-                c,
-                plan,
-                proceed,
-                pause=pause if lease else None,
-                clock=self.clock,
-                stager=stager,
+                self.folder, config, c, plan, proceed, clock=self.clock, stager=stager
             )
             self.staging.notified.set()  # 共用的成品已入库，等它的其他片单也要唤醒。
             self._after_publish(c, config, plan, result, proceed)
-            paused = bool(result.get("paused"))
             staging = bool(result.get("staging"))
             issues.extend(result.get("issues", []))
             if (
@@ -128,7 +101,7 @@ class Worker:
                 )
                 if preview_only and approval.finished(plan):
                     approval.withdraw(self.folder, cid)
-        if not paused and proceed():
+        if proceed():
             stager.settle()
         report, done = self._record(c, batch, plan, issues)
         if config["mode"] == "live":
@@ -137,11 +110,11 @@ class Worker:
 
             assets = batch.get("assets", [])
             restore_report(self.folder, cid, report)
-        if paused or staging:
+        if staging:
             # The rest of the season is still to be written. Fonts and the evidence for
             # removing download sources wait for the pass that finishes it.
             self._keep_results(c["report"], report)
-            return report, None if paused else False
+            return report, False
         if config["mode"] == "live":
             fonts = None
             if not proceed():
@@ -320,12 +293,6 @@ class Worker:
             config, batch, plan, issues = self.compute(c)
             report, done = self._publish_ready(c, config, batch, plan, issues, lease=lease)
             lease.check()
-            if done is None:
-                # Due again at once, behind the orders that are waiting now.
-                self._quiet.pop(cid, None)
-                self._save_refresh(c, config, lease, report, previous_report,
-                                   c.get("lifecycle", "collecting"), self.now(), False)
-                return
             filled = self._fill_from_plex(c, batch, report, lease=lease)
             next_lifecycle = c.get("lifecycle", "collecting")
             if c.get("kind", "archive") == "archive" and next_lifecycle in {

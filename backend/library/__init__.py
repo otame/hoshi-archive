@@ -87,9 +87,10 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
                 Path(self.default[k]).mkdir(parents=True, exist_ok=True)
         self.changed = threading.Event()
         BackgroundService.__init__(self, wake=self.changed)
-        # `guard` protects order state and is only held briefly. `work` is held while
-        # files are hashed, copied or muxed, which can take an hour. Always take `work`
-        # first, and never wait for it while holding `guard`.
+        # `guard` protects order state and is only held briefly. `work` is held while a
+        # pass plans and publishes, which can take minutes when files have to be compared
+        # or a whole library folder moves to another volume. Always take `work` first,
+        # and never wait for it while holding `guard`.
         self.guard = threading.RLock()
         self.work = threading.RLock()
         self.download_commands = CommandLocks()

@@ -1,4 +1,4 @@
-"""暂存线程：把跨盘复制这类耗时写入放在入库线程之外，一次只写一个文件。
+"""暂存线程：把跨盘复制、音轨封装和 v2 新版本的写入放在入库线程之外，一次只写一个文件。
 
 它只写私有暂存目录和操作库里的暂存任务表（见 backend/media/staging.py），不碰媒体库、
 台账和片单，也不取 `work`、片单租约或发布互斥。改名、登记和唤醒片单都由入库线程完成。
@@ -64,8 +64,7 @@ class Staging(BackgroundService):
     def _write(self, job):
         folder = self.library.folder
         self._take_turn(job)
-        # 源文件读一遍，写好的副本再回读一遍。
-        self.active = {"job": job["id"], "done": 0, "total": 2 * job["size"]}
+        self.active = {"job": job["id"], "done": 0, "total": staging.work_size(job)}
         try:
             with watching(self._watch(job)):
                 code = staging.write(folder, self.library.config(), job, self.library.now())

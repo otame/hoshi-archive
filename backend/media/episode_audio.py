@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+import time
 import unicodedata
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,7 @@ from .core import (
     confined,
     media_executable,
     probe,
+    progressed,
     source_keys,
     stamp,
     transfer_continuations,
@@ -317,6 +319,34 @@ def _validate_output(output, expected, primary, best, config):
         raise MediaError("AUDIO_MUX_VERIFY_FAILED", "封装后章节信息不符")
 
 
+def _run_ffmpeg(cmd, output, timeout=600):
+    """Run FFmpeg and return its exit status and messages. Several times a second the growth
+    of `output` goes to `core.watching`, which may raise to end the process early."""
+    deadline, written = time.monotonic() + timeout, 0
+    with subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    ) as process:
+        try:
+            while True:
+                try:
+                    _, errors = process.communicate(timeout=0.2)
+                    return process.returncode, errors
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise MediaError("AUDIO_MUX_FAILED", "FFmpeg 封装超时") from None
+                size = output.stat().st_size
+                progressed(max(0, size - written))
+                written = max(written, size)
+        except BaseException:
+            process.kill()
+            raise
+
+
 def mux_episode(video, audio, output, config):
     """Create a new staging file. Never modify the inputs or overwrite an existing file."""
     video, output = Path(video), Path(output)
@@ -413,24 +443,13 @@ def mux_episode(video, audio, output, config):
         with output.open("xb"):
             pass
         try:
-            try:
-                run = subprocess.run(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=600,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                raise MediaError("AUDIO_MUX_FAILED", "FFmpeg 封装超时") from None
-            if run.returncode or run.stderr.strip():
-                detail = run.stderr.strip().splitlines()
+            status, errors = _run_ffmpeg(cmd, output)
+            if status or errors.strip():
+                detail = errors.strip().splitlines()
                 raise MediaError(
                     "AUDIO_MUX_FAILED",
                     "FFmpeg 封装失败："
-                    + (detail[-1][:240] if detail else str(run.returncode)),
+                    + (detail[-1][:240] if detail else str(status)),
                 )
             _validate_output(output, expected, primary, best, config)
             if signatures != [stamp(p) for p in paths]:

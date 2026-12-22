@@ -308,11 +308,12 @@ def test_same_release_can_be_downloaded_again_after_its_files_are_lost(
 
 
 def stamped_modules():
-    from backend.media import cleanup, episode_audio, matroska, release_assets
+    from backend.media import cleanup, episode_audio, matroska, release_assets, staging
 
     return (
         core,
         publish,
+        staging,
         mux_publish,
         workflow,
         matroska,

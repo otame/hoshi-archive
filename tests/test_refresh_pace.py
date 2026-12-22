@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -443,44 +444,73 @@ def test_a_file_staged_during_a_pass_still_wakes_its_collection(setup, monkeypat
     assert lib.collection(season)["progress"]["published"] == 1
 
 
-@pytest.mark.parametrize("reason", ["pause", "shutdown"])
-def test_a_copy_stops_midway_and_can_be_made_again(setup, monkeypatch, reason):  # noqa: F811
-    from backend.media import publish, staging
+@pytest.mark.parametrize("reason, kind", [("pause", "copy"), ("shutdown", "remux")])
+def test_a_long_write_stops_midway_and_can_be_made_again(setup, monkeypatch, reason, kind):  # noqa: F811
+    import sys
+
+    from backend.media import episode_audio, mux_publish, publish, staging
 
     lib, root, qb, _, _ = setup
-    season, _, _ = _season_download(lib, root, qb, 1)
+    season, _, [name] = _season_download(lib, root, qb, 1)
     lib.default["publish_mode"] = "copy"
+    if kind == "remux":
+        sound = root / Path(name).with_suffix(".mka")
+        sound.write_bytes(b"sound")
+        qb.members.append({"name": "Show/" + sound.name, "size": 5, "priority": 1, "index": 1, "progress": 1})
     monkeypatch.setattr(lib.staging, "thread", idle_thread())
     monkeypatch.setattr("backend.library.staging.CHECK_SECONDS", 0)
     copyfileobj = publish.shutil.copyfileobj
     folder = Path(lib.config()["tv_root"]) / ".anime-bd-staging"
     parts = []
 
-    def stop(source, out, size):
-        out.write(source.read(1000))
+    def interrupt():
         parts.extend(folder.glob("stage-*.part"))
         if reason == "pause":
             assert lib.control_download(season, "pause")["state"] == "paused"
         else:
             lib.staging.stopped.set()
+
+    def copy(source, out, size):
+        out.write(source.read(1000))
+        interrupt()
         copyfileobj(source, out, size)
         pytest.fail("没有停下来")
 
-    assert lib._work_once()
-    monkeypatch.setattr(publish.shutil, "copyfileobj", stop)
+    def remux(video, audio, part, config):
+        assert (video, audio) == (root / name, [sound])
+        part.touch()
+        interrupt()
+        # 封装由外部程序写文件，停下时要结束它，不能等它写完。
+        episode_audio._run_ffmpeg([sys.executable, "-c", "import time; time.sleep(60)"], part)
+        pytest.fail("没有停下来")
+
+    def finish_remux(video, audio, part, config):
+        publish.shutil.copyfile(video, part)
+        return {"channels": 6, "track": 1, "added": 1}
+
+    assert lib._work_once()  # 入库线程只登记任务，不在这里写。
+    monkeypatch.setattr(publish.shutil, "copyfileobj", copy)
+    monkeypatch.setattr(mux_publish, "mux_episode", remux)
+    began = time.monotonic()
     lib.staging._step()
+    assert time.monotonic() - began < 30
     assert parts and not parts[0].exists()
     lib.staging._step() if reason == "pause" else lib.staging.stopped.clear()
     # 暂停后不再需要这个文件。关闭程序时任务留着，下次启动接着做。
     assert len(staging.waiting(lib.folder)) == (reason == "shutdown")
     monkeypatch.setattr(publish.shutil, "copyfileobj", copyfileobj)
+    monkeypatch.setattr(mux_publish, "mux_episode", finish_remux)
     if reason == "pause":
         assert not lib._work_once()
         lib.control_download(season, "resume")
         assert lib._work_once()
     lib.staging._step()
+    # 成品已经写好，入库线程只剩改名。
+    monkeypatch.setattr(mux_publish, "mux_episode", remux)
     assert lib._work_once()
-    assert lib.collection(season)["progress"]["published"] == 1
+    report = lib.collection(season)["report"]
+    assert report["progress"]["published"] == 1
+    assert bool(report["rows"][0].get("audio_mux")) == (kind == "remux")
     assert not list(folder.glob("*.part"))
 
 

@@ -7,7 +7,14 @@ from pathlib import Path
 
 from .core import MediaError, confined, same_stamp, stamp, stamp_tokens, token
 from .episode_audio import mux_episode
-from .publish import _path_key, _validate_destination, same_content, staging_directory
+from .publish import (
+    _copy_lock,
+    _path_key,
+    _validate_destination,
+    same_content,
+    staging_directory,
+)
+from .staging import claim, consumed
 from .subtitles import database
 
 
@@ -109,10 +116,9 @@ def _adopt_identity(db, dst, src=None):
 
 
 @contextmanager
-def _stage_lock(staging, dst):
+def stage_lock(staging, name):
     # The OS releases this per-destination lock even after a worker crash. The
     # next attempt can then safely reclaim an interrupted, potentially large MKV.
-    name = token(_path_key(dst))
     lock = staging / (name + ".mux.lock")
     if lock.is_symlink():
         _conflict()
@@ -153,7 +159,7 @@ def _check_inputs(src, op, roots):
             raise MediaError("STALE_PLAN", "视频或外挂音频已变化，请重新预览")
 
 
-def _check_prior(db, cid, src, dst, prior, root):
+def check_prior(db, cid, src, dst, prior, root):
     if not prior:
         return None
     path = Path(prior["path"])
@@ -167,7 +173,78 @@ def _check_prior(db, cid, src, dst, prior, root):
     return path
 
 
-def publish_mux(data_dir, config, cid, root, roots, op):
+def write_mux(src, audio, part, config):
+    """Make the remux in a private file. Returns the summary for its receipt."""
+    summary = mux_episode(src, audio, part, config)
+    with part.open("rb+") as stream:
+        os.fsync(stream.fileno())
+    return summary
+
+
+def _record_receipt(data_dir, op, signature, summary):
+    """Persist the identity before installing the new inode. A restart between the
+    filesystem operation and SQL commit can recognize it."""
+    with database(data_dir) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO episode_mux VALUES(?,?,?,?,?,?)",
+            (
+                _path_key(Path(op["destination"])),
+                signature,
+                str(Path(op["source"])),
+                token(op["stamp"]),
+                json.dumps({a["path"]: a["stamp"] for a in op["audio"]}),
+                json.dumps(summary),
+            ),
+        )
+
+
+def _install(db, cid, root, roots, op, part, staged=None):
+    """Give the finished remux its place and retire what it replaces, in the caller's
+    transaction. `staged` is set when the staging thread made `part`."""
+    src, dst = Path(op["source"]), Path(op["destination"])
+    _check_inputs(src, op, roots)
+    old = check_prior(db, cid, src, dst, op.get("prior_video"), root)
+    _validate_destination(dst, root)
+    if not mux_status(db, cid, src, dst, op["audio"]):
+        if staged is not None:
+            claim(db, staged)
+        elif not part.is_file():
+            _conflict()
+        if dst.exists():
+            os.replace(part, dst)
+        else:
+            from .layout_migration import _new_name
+
+            _new_name(part, dst)
+        # The no-replace fallback can leave two links to the same file.
+        # Retire the private link before committing a completed receipt.
+        part.unlink(missing_ok=True)
+    db.execute(
+        "INSERT OR REPLACE INTO writes VALUES(?,?,?,'done')",
+        (_path_key(dst), str(src), token(stamp(dst))),
+    )
+    if old:
+        old.unlink(missing_ok=True)
+        db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
+        if cid is not None:
+            from .ledger import update_installed_dest
+
+            db.execute(
+                "UPDATE published SET dest=? WHERE collection=? AND dest=?",
+                (str(dst), cid, str(old)),
+            )
+            update_installed_dest(db, cid, str(old), str(dst))
+    db.execute(
+        "DELETE FROM episode_mux WHERE dest=? AND output<>?",
+        (_path_key(dst), token(stamp(dst))),
+    )
+    if staged is not None:
+        consumed(db, staged)
+
+
+def publish_mux(data_dir, config, cid, root, roots, op, staged=None):
+    """Publish the remux of one video with its external tracks. `staged` is the file the
+    staging thread made for this operation; without it the remux is made here."""
     src, dst = Path(op["source"]), Path(op["destination"])
     audio = op["audio"]
     prior = op.get("prior_video")
@@ -188,12 +265,19 @@ def publish_mux(data_dir, config, cid, root, roots, op):
             ).fetchone()
         ):
             return
-        _check_prior(db, cid, src, dst, prior, root)
+        check_prior(db, cid, src, dst, prior, root)
     _check_inputs(src, op, roots)
     dst.parent.mkdir(parents=True, exist_ok=True)
     _validate_destination(dst, root)
+    if staged is not None:
+        _record_receipt(data_dir, op, staged.identity, staged.detail)
+        with _copy_lock(staged.path.parent), database(data_dir) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _install(db, cid, root, roots, op, staged.path, staged)
+        staged.path.unlink(missing_ok=True)  # Left over when another writer was first.
+        return
     staging = staging_directory(dst, root, config, 0)
-    with _stage_lock(staging, dst) as part:
+    with stage_lock(staging, token(_path_key(dst))) as part:
         with database(data_dir) as db:
             summary = check(db)
         if not summary:
@@ -201,56 +285,8 @@ def publish_mux(data_dir, config, cid, root, roots, op):
                 raise MediaError("AUDIO_FILE_UNAVAILABLE", "缺少生成此集所需的外挂音频")
             required = op["stamp"][2] + sum(a["stamp"][2] for a in audio)
             staging_directory(dst, root, config, required)
-            summary = mux_episode(src, [Path(a["path"]) for a in audio], part, config)
-            with part.open("rb+") as stream:
-                os.fsync(stream.fileno())
-            signature = token(stamp(part))
-            # Persist the identity before installing the new inode. A restart
-            # between the filesystem operation and SQL commit can recognize it.
-            with database(data_dir) as db:
-                db.execute(
-                    "INSERT OR REPLACE INTO episode_mux VALUES(?,?,?,?,?,?)",
-                    (
-                        _path_key(dst),
-                        signature,
-                        str(src),
-                        token(op["stamp"]),
-                        json.dumps({a["path"]: a["stamp"] for a in audio}),
-                        json.dumps(summary),
-                    ),
-                )
+            summary = write_mux(src, [Path(a["path"]) for a in audio], part, config)
+            _record_receipt(data_dir, op, token(stamp(part)), summary)
         with database(data_dir) as db:
             db.execute("BEGIN IMMEDIATE")
-            _check_inputs(src, op, roots)
-            old = _check_prior(db, cid, src, dst, prior, root)
-            if not check(db):
-                if not part.is_file():
-                    _conflict()
-                if dst.exists():
-                    os.replace(part, dst)
-                else:
-                    from .layout_migration import _new_name
-
-                    _new_name(part, dst)
-                # The no-replace fallback can leave two links to the same file.
-                # Retire the private link before committing a completed receipt.
-                part.unlink(missing_ok=True)
-            db.execute(
-                "INSERT OR REPLACE INTO writes VALUES(?,?,?,'done')",
-                (_path_key(dst), str(src), token(stamp(dst))),
-            )
-            if old:
-                old.unlink(missing_ok=True)
-                db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
-                if cid is not None:
-                    from .ledger import update_installed_dest
-
-                    db.execute(
-                        "UPDATE published SET dest=? WHERE collection=? AND dest=?",
-                        (str(dst), cid, str(old)),
-                    )
-                    update_installed_dest(db, cid, str(old), str(dst))
-            db.execute(
-                "DELETE FROM episode_mux WHERE dest=? AND output<>?",
-                (_path_key(dst), token(stamp(dst))),
-            )
+            _install(db, cid, root, roots, op, part)

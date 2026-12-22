@@ -1,9 +1,9 @@
 """Files prepared in the private staging folder before they are published.
 
-A copy between volumes takes minutes. It is made here by the staging thread
-(`backend/library/staging.py`), which writes to two places only: the staging folder and the
-`staging_*` tables. Publishing asks for a file with `Stager.file` and leaves that episode
-alone until the file is ready. All that is left then is a rename and the ledger.
+A copy between volumes, a remux or a revised version takes minutes. It is made here by the
+staging thread (`backend/library/staging.py`), which writes to two places only: the staging
+folder and the `staging_*` tables. Publishing asks for a file with `Stager.file` and leaves
+that episode alone until the file is ready. All that is left then is a rename and the ledger.
 
 A job is identified by its inputs and destination, so orders that need the same file share
 it and every other change makes a new job. It lives as long as an order wants it.
@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import publish
-from .core import MediaError, stamp, token
+from .core import VIDEO_SUFFIXES, MediaError, stamp, token
 from .library_roots import ensure_root
 from .subtitles import database
 
@@ -26,6 +26,9 @@ RETRY = 30
 RETRY_LIMIT = 900
 
 _FILE = re.compile(r"stage-([0-9a-f]{32})\.part")
+# Written by earlier versions, and wherever publishing runs without a stager.
+_REMUX = re.compile(r"([0-9a-f]{64})\.mux\.part")
+_SWAP = re.compile(r"swap-([0-9a-f]{32})")
 # Names used by writes that run under the copy lock, and by the test for hard links.
 _LOCKED = re.compile(r"(?:[0-9a-f]{64}(?:\.sub)?|link-[0-9a-f]{32})\.part|[0-9a-f]{64}\.move")
 
@@ -73,15 +76,26 @@ class Stager:
 
     def file(self, item, f, root, kind="copy"):
         """The prepared file for one planned file, or None while it is being written.
-        Raises the error of the last attempt; the staging thread tries again by itself."""
-        inputs = [{"path": str(f["source"]), "stamp": f["stamp"]}]
+        Raises the error of the last attempt; the staging thread tries again by itself.
+
+        `kind` is "copy", "mux" (the video with all its external tracks) or "swap" (a new
+        version, linked when possible, with its checksum)."""
+        tracks = f["audio"] if kind == "mux" else ()
+        inputs = [
+            {"path": str(path), "stamp": signature}
+            for path, signature in [
+                (f["source"], f["stamp"]),
+                *((a["path"], a["stamp"]) for a in tracks),
+            ]
+        ]
         job = self._job(item, f, root, kind, inputs)
         if job["state"] != "ready" and self.service.thread is None:
             self.service.run(job["id"])
             job = self._job(item, f, root, kind, inputs)
         if job["state"] == "ready":
             path = Path(job["file"])
-            publish.remember_copy(Path(f["source"]), path)
+            if kind != "mux":
+                publish.remember_copy(Path(f["source"]), path)
             return Staged(job["id"], path, job["identity"], json.loads(job["detail"]))
         if job["code"]:
             raise MediaError(job["code"], job["message"])
@@ -90,9 +104,10 @@ class Stager:
 
     def _job(self, item, f, root, kind, inputs):
         dst = Path(f["destination"])
-        request = token(
-            [kind, publish._path_key(dst), inputs, str(self.config.get("staging_root") or "")]
-        )
+        request = [kind, publish._path_key(dst), inputs, str(self.config.get("staging_root") or "")]
+        if kind == "swap":  # Linked or copied, as the setting says.
+            request.append(self.config.get("publish_mode", "auto"))
+        request = token(request)
         find = """SELECT j.*, w.job IS NOT NULL AS wanted FROM staging_jobs j
                   LEFT JOIN staging_wants w ON w.job=j.id AND w.collection=? AND w.item=?
                   WHERE j.request=?"""
@@ -292,9 +307,8 @@ def _discard(data_dir, job):
 def write(data_dir, config, job, now):
     """Prepare one file. The outcome is stored with the wake-ups for the orders that wait.
     Returns the error code, if any."""
-    failure = None
+    root, dst, inputs = Path(job["root"]), Path(job["dest"]), json.loads(job["inputs"])
     try:
-        root, dst, inputs = Path(job["root"]), Path(job["dest"]), json.loads(job["inputs"])
         ensure_root(data_dir, root, demo=config.get("mode") == "demo", register=False)
         folder = publish.staging_directory(dst, root, config, 0)
         file = folder / f"stage-{job['id']}.part"
@@ -302,10 +316,9 @@ def write(data_dir, config, job, now):
         _update(data_dir, job, state="writing", file=str(file))
         job = load(data_dir, job["id"])
         file.unlink(missing_ok=True)  # From an attempt that was interrupted.
-        publish.staging_directory(dst, root, config, job["size"])
         if not inputs_current(inputs):
             raise SourceChanged
-        detail = _copy(Path(inputs[0]["path"]), file)
+        detail = _WRITERS[job["kind"]](config, root, dst, inputs, file)
         if not inputs_current(inputs):
             raise SourceChanged
         _update(
@@ -320,12 +333,8 @@ def write(data_dir, config, job, now):
     except SourceChanged:
         _discard(data_dir, job)
         return None
-    except MediaError as exc:
-        failure = exc.issue()
-    except OSError as exc:
-        failure = publish._write_issue(None, exc, "无法写入暂存目录")
-    except Exception as exc:  # Must not come up again and again before every other file.
-        failure = {"code": "WRITE_FAILED", "message": f"无法准备文件 ({type(exc).__name__})"}
+    except Exception as exc:  # None may come up again and again before every other file.
+        failure = _failure(exc)
     _unlink(job)
     attempts = job["attempts"] + 1
     _update(
@@ -336,11 +345,47 @@ def write(data_dir, config, job, now):
     return failure["code"]
 
 
-def _copy(src, file):
+def _failure(exc):
+    if isinstance(exc, MediaError):
+        return exc.issue()
+    if isinstance(exc, OSError):
+        return publish._write_issue(None, exc, "无法写入暂存目录")
+    return {"code": "WRITE_FAILED", "message": f"无法准备文件 ({type(exc).__name__})"}
+
+
+# One function for each kind of job. It returns what publishing needs to know (`detail`).
+
+
+def _copy(config, root, dst, inputs, file):
+    src = Path(inputs[0]["path"])
+    publish.staging_directory(dst, root, config, inputs[0]["stamp"][2])
     publish.copy_to_staging(src, file)
     if not publish.same_content(src, file):
         raise MediaError("COPY_VERIFY", "复制后校验失败")
     return {}
+
+
+def _mux(config, root, dst, inputs, file):
+    from .mux_publish import write_mux
+
+    publish.staging_directory(dst, root, config, sum(i["stamp"][2] for i in inputs))
+    video, *tracks = (Path(i["path"]) for i in inputs)
+    return write_mux(video, tracks, file, config)
+
+
+def _swap(config, root, dst, inputs, file):
+    from .supersede import write_new_file
+
+    return {"sha256": write_new_file(Path(inputs[0]["path"]), file, dst, root, config)}
+
+
+_WRITERS = {"copy": _copy, "mux": _mux, "swap": _swap}
+
+
+def work_size(job):
+    """How many bytes the job reports to `core.watching`: a copy is read once more to verify
+    it, a remux reports the growth of its file."""
+    return job["size"] if job["kind"] == "mux" else 2 * job["size"]
 
 
 # ---- Shown in the collection -------------------------------------------------------
@@ -389,13 +434,30 @@ def sweep(data_dir, folder):
     this app gives and that no job refers to; anything else is not touched.
 
     The caller holds the lock for publishing, so none of these names is in use here."""
+    from .mux_publish import stage_lock
+
     folder = Path(folder)
     if folder.is_symlink() or not folder.is_dir():
         return
-    names = [e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False)]
+    names, swaps = [], []
+    for entry in os.scandir(folder):
+        if entry.is_file(follow_symlinks=False):
+            names.append(entry.name)
+        elif entry.is_dir(follow_symlinks=False) and _SWAP.fullmatch(entry.name):
+            swaps.append(entry.name)
     # Read after the listing: a job is stored before its file is created.
     with database(data_dir) as db:
         jobs = {r["id"] for r in db.execute("SELECT id FROM staging_jobs")}
+        pending = {
+            "swap-" + r["id"]
+            for r in db.execute("SELECT id FROM swaps WHERE phase IN ('planned','staged')")
+        }
+    for name in swaps:
+        if name not in pending:
+            _remove_swap(folder / name)
+    for match in filter(None, map(_REMUX.fullmatch, names)):
+        with suppress(MediaError), stage_lock(folder, match[1]):
+            pass  # Taking the lock removes what the last holder left.
     for name in names:
         match = _FILE.fullmatch(name)
         if match and match[1] not in jobs:
@@ -405,3 +467,17 @@ def sweep(data_dir, folder):
         with suppress(MediaError), publish._copy_lock(folder, timeout=1):
             for name in locked:
                 (folder / name).unlink(missing_ok=True)
+
+
+def _remove_swap(directory):
+    """Such a folder only ever holds the new version of one episode. With anything else in
+    it, it is left as it is."""
+    entries = list(os.scandir(directory))
+    if len(entries) > 1 or any(
+        not e.is_file(follow_symlinks=False) or Path(e.name).suffix.lower() not in VIDEO_SUFFIXES
+        for e in entries
+    ):
+        return
+    for entry in entries:
+        os.unlink(entry.path)
+    directory.rmdir()

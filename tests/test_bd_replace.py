@@ -18,7 +18,7 @@ from media_fixtures import (  # noqa: F401
 )
 
 from backend.media import ledger, publish, replace, staging, workflow
-from backend.media.core import media_executable, probe
+from backend.media.core import media_executable, probe, stamp
 from backend.media.subtitles import database as operations_db
 
 pytestmark = pytest.mark.integration
@@ -257,6 +257,26 @@ def test_same_collection_bd_with_audio_replaces_old_mp4(lib):
     assert after["rows"][0]["audio_mux"] == {"added": 1, "channels": 6, "track": 1}
     tracks = [s for s in probe(dest, {})["streams"] if s["codec_type"] == "audio"]
     assert [(s["channels"], s["disposition"]["default"]) for s in tracks] == [(6, 1)]
+
+    # 再来一版同名的 BD：封装期间旧成品留在原处，封装好以后才换下来。
+    release = "[GroupB] Hoshi Archive - S01E01 [BDRip]"
+    newer = [_file(lib, release + suffix, data, "tr_b", "bdrip", release)
+             for suffix, data in ((".mkv", sample.read_bytes()), (".mka", surround))]
+    c = lib.collection(c["id"])
+    cfg = lib._config_for(c)
+    queue = StagingQueue(lib.folder, cfg, deferred=True)
+
+    def publish_once():
+        plan = workflow.build_plan(lib.folder, cfg, c, [old, feature, sidecar, *newer], c["decisions"])
+        assert plan["rows"][0]["source"] == newer[0]["path"]
+        return publish.apply_plan(lib.folder, cfg, c, plan, clock=lib.clock, stager=queue.stager(c))
+
+    installed = stamp(dest)
+    assert publish_once()["staging"] == ["S01E01"] and stamp(dest) == installed
+    assert queue.write() and stamp(dest) == installed
+    result = publish_once()
+    assert result["published"] == ["S01E01"] and result["replaced"][0]["key"] == "S01E01"
+    assert stamp(dest) != installed and _videos(dest.parent) == [dest.name]
 
 
 def test_web_download_never_replaces_an_installed_bd(lib):

@@ -321,7 +321,7 @@ def test_swap_failures_become_issues_per_swap(env, monkeypatch):
     ]
     plan = _plan(config, collection, [], swaps=swaps)
 
-    def fake(data_dir, cfg, coll, swap_op, *, clock=None):
+    def fake(data_dir, cfg, coll, swap_op, *, clock=None, prepared=None):
         key = swap_op["key"]
         if key == "S01E01":
             raise MediaError("FILE_BUSY", "目标视频文件正在被占用，稍后将自动重试")

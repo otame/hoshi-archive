@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from media_fixtures import StagingQueue, idle_thread
 from tracking_fixtures import (
     SAMPLE_MKV,
     SUBSCRIPTION,
@@ -16,7 +17,7 @@ from tracking_fixtures import (
 
 from backend.clock import ManualClock
 from backend.library import Library
-from backend.media import ledger, retirement, supersede
+from backend.media import ledger, retirement, staging, supersede
 from backend.media.core import MediaError
 from backend.media.subtitles import database as operations_db
 from backend.transfers.demo import _write_mkv_variant
@@ -24,7 +25,7 @@ from backend.transfers.demo import _write_mkv_variant
 pytestmark = pytest.mark.integration
 
 
-def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path):
+def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path, monkeypatch):
     clock = ManualClock(1_791_000_000.0)
     app, data_dir = _make_demo_app(tmp_path, clock=clock)
     client = TestClient(app)
@@ -61,7 +62,16 @@ def test_v2_supersede_gated_and_atomic_swap_with_superseded_retirement(tmp_path)
     poll_v2 = client.post(f"/api/collections/{cid}/subscription/poll").json()
     assert poll_v2["submitted_v2"] == 1
 
-    library._work_once()
+    # The ingest thread only asks for the new file. Until it is ready v1 stays, and the
+    # order is not complete.
+    monkeypatch.setattr(library.staging, "thread", idle_thread())
+    while library._work_once():
+        pass
+    assert ep2_dst.read_bytes() == v1_bytes and not library.collection(cid)["report"]["complete"]
+    library.staging._step()
+    assert ep2_dst.read_bytes() == v1_bytes
+    while library._work_once():
+        pass
     v2_bytes = ep2_dst.read_bytes()
     assert v2_bytes != v1_bytes
     assert b"HOSHI-REV-2" in v2_bytes
@@ -145,7 +155,7 @@ def test_v2_supersede_guards_reject_unowned_diff_group_and_cross_suffix(tmp_path
     assert dst.read_bytes() == user_bytes
 
 
-def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path):
+def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path, monkeypatch):
     cfg = _demo_config(tmp_path, rss_v2_enabled=True)
     data_dir = tmp_path / "data"
     dst, src_v1, src_v2 = revision_files(data_dir, cfg)
@@ -154,6 +164,7 @@ def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path):
     clock = ManualClock(1_791_000_000.0)
 
     def _seed_v1():
+        dst.unlink()  # After a swap it is a hard link to the source.
         dst.write_bytes(v1_bytes)
         with operations_db(data_dir) as db:
             db.execute("DELETE FROM swaps")
@@ -224,6 +235,53 @@ def test_v2_supersede_crash_recovery_rollback_and_rollforward(tmp_path):
         assert active["source"] == str(src_v2)
         old_row = db.execute("SELECT state FROM episode_versions WHERE id=?", (v1_id,)).fetchone()
         assert old_row["state"] == "superseded"
+
+    # Case C: the staging thread made the new file. Nothing before the replacement may cost
+    # it, and a crash after the replacement still rolls forward.
+    swap_op["old_version_id"] = _seed_v1()
+    cfg = {**cfg, "publish_mode": "copy"}
+    stager = StagingQueue(data_dir, cfg).stager(col)
+    prepared = supersede.prepare_v2_swap(data_dir, cfg, col, swap_op, stager)
+    staging_root = prepared.path.parent
+
+    def swap(on_phase=None):
+        again = supersede.prepare_v2_swap(data_dir, cfg, col, swap_op, stager)
+        assert again == prepared  # Not written a second time.
+        supersede.execute_v2_swap(
+            data_dir, cfg, col, swap_op, clock=clock, on_phase=on_phase, prepared=again
+        )
+
+    def tamper(phase, *_rest):
+        prepared.path.unlink()
+        prepared.path.write_bytes(b"another file")
+
+    with pytest.raises(MediaError, match="暂存文件已变化"):
+        swap(tamper)
+    assert dst.read_bytes() == v1_bytes
+    prepared = supersede.prepare_v2_swap(data_dir, cfg, col, swap_op, stager)
+    with pytest.raises(RuntimeError, match="after staged"):
+        swap(crash_on_staged)
+    assert len(supersede.recover_pending_swaps(data_dir, clock=clock)["rolled_back"]) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(supersede, "_is_transient_busy", lambda exc: True)
+        patch.setattr(supersede.time, "sleep", lambda _: None)
+        patch.setattr(supersede.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("busy")))
+        with pytest.raises(MediaError, match="正在被占用"):
+            swap()
+    assert dst.read_bytes() == v1_bytes
+    with pytest.raises(RuntimeError, match="after os.replace"):
+        swap(crash_on_replaced)
+    assert len(supersede.recover_pending_swaps(data_dir, clock=clock)["rolled_forward"]) == 1
+    assert dst.read_bytes() == v2_bytes and not prepared.path.exists()
+    with operations_db(data_dir) as db:
+        assert ledger.active_version(db, "c1", "S01E02")["revision"] == 2
+    assert not list(staging_root.glob("swap-*")) and not list(staging_root.glob("*.part"))
+
+    # Without a crash the job is finished together with the ledger.
+    swap_op["old_version_id"] = _seed_v1()
+    prepared = supersede.prepare_v2_swap(data_dir, cfg, col, swap_op, stager)
+    swap()
+    assert dst.read_bytes() == v2_bytes and staging.load(data_dir, prepared.job) is None
 
 
 def test_v2_supersede_rejects_published_sidecar_and_cleans_staging_on_busy(tmp_path, monkeypatch):

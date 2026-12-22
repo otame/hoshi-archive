@@ -713,15 +713,26 @@ def test_restart_reconciles_actual_interrupted_process(tmp_path, stage, monkeypa
     assert all(p.parent == folder for p in (tmp_path / "TV").rglob("*.part"))
     # Only names this app gives and no job refers to are removed.
     folder.mkdir(exist_ok=True)
-    orphan = folder / f"stage-{'0' * 32}.part"
-    foreign = [folder / "stage-notes.part", folder / f"stage-{'0' * 32}.mkv"]
-    for path in (orphan, *foreign):
+    # So are leftovers of the remuxes and swaps that earlier versions wrote in place.
+    orphans = [folder / f"stage-{'0' * 32}.part", folder / f"{'0' * 64}.mux.part",
+               folder / f"swap-{'0' * 32}/Show.mkv"]
+    foreign = [folder / "stage-notes.part", folder / f"stage-{'0' * 32}.mkv",
+               folder / f"swap-{'1' * 32}/Show.mkv", folder / f"swap-{'2' * 32}/notes.txt"]
+    for path in (*orphans, *foreign):
+        path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"file")
-    staged = {p for p in folder.glob("stage-*.part") if p not in (orphan, *foreign)}
+    with operations_db(tmp_path) as db:  # Still in the log: left for the swap recovery.
+        db.execute(
+            """INSERT INTO swaps(id,collection,target,from_version,to_version,phase)
+               VALUES(?,'first','S01E03','a','b','staged')""",
+            ("1" * 32,),
+        )
+    staged = set(folder.glob("stage-*.part")) - {*orphans, *foreign}
     if stage == "staged-lost":  # A restored backup knows a file that is gone.
         staged.pop().unlink()
     staging.sweep(tmp_path, folder)
-    assert not orphan.exists() and all(p.exists() for p in (*staged, *foreign))
+    assert not any(p.exists() for p in orphans) and not orphans[2].parent.exists()
+    assert all(p.exists() for p in (*staged, *foreign))
     copies, copy = [], publish.copy_to_staging
     monkeypatch.setattr(publish, "copy_to_staging", lambda a, b: copies.append(a) or copy(a, b))
     _, _, recovered = publishing_case(tmp_path, src, "first")

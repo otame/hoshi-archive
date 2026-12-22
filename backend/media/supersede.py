@@ -16,6 +16,8 @@ from .library_roots import ensure_root
 from .publish import (
     _copy_lock,
     _digest,
+    _follow_rename,
+    _identity,
     _link,
     _path_key,
     _validate_destination,
@@ -26,6 +28,7 @@ from .publish import (
     source_roots,
     staging_directory,
 )
+from .staging import claim, consumed
 from .subtitles import database
 
 _POSIX_BUSY_ERRNOS = frozenset(
@@ -208,18 +211,16 @@ def _ensure_replaceable(db, dst: Path, from_version) -> None:
         )
 
 
-def _stage_new_file(
-    src: Path, staged_file: Path, dst: Path, root: Path, config: dict, mode, expected_stamp
-) -> _StagedFile:
-    """Step 1: Prepare verified v2 artifact inside same-volume staging directory."""
+def write_new_file(src: Path, staged_file: Path, dst: Path, root: Path, config: dict) -> str:
+    """Link or copy the new version into the staging folder. Returns its verified checksum."""
+    mode = config.get("publish_mode", "auto")
     linked = mode != "copy" and _link(src, staged_file, mode)
     if not linked:
-        staging_directory(dst, root, config, expected_stamp[2])
+        staging_directory(dst, root, config, src.stat().st_size)
         copy_to_staging(src, staged_file)
     if not same_content(src, staged_file):
         raise MediaError("COPY_VERIFY", "洗集暂存文件校验失败")
-    staged_stamp = stamp(staged_file)
-    return _StagedFile(staged_stamp, token(staged_stamp), _digest(staged_file))
+    return _digest(staged_file)
 
 
 def _swap_plan(
@@ -233,7 +234,7 @@ def _swap_plan(
     expected_stamp,
     dst: Path,
     staged_file: Path,
-    swap_dir: Path,
+    swap_dir: Path | None,
     staged: _StagedFile,
 ) -> dict:
     """The WAL plan that recover_pending_swaps rolls forward or back from."""
@@ -251,7 +252,7 @@ def _swap_plan(
         "source_stamp": token(expected_stamp),
         "dest": str(dst),
         "staged_path": str(staged_file),
-        "swap_dir": str(swap_dir),
+        "swap_dir": str(swap_dir or ""),
         "expected_new_stamp": staged.stamp,
         "expected_new_identity": staged.identity,
         "expected_new_sha256": staged.sha256,
@@ -309,6 +310,7 @@ def _replace_under_lock(
     dst: Path,
     staged_file: Path,
     plan: dict,
+    prepared=None,
 ) -> None:
     """Step 3: Atomic os.replace under library copy lock with second ownership check."""
     with _copy_lock(staging_root):
@@ -321,11 +323,16 @@ def _replace_under_lock(
                     "SUPERSEDE_UNOWNED",
                     "目标视频在替换前已被外部修改，拒绝覆盖",
                 )
+            if prepared is not None:
+                claim(db, prepared)
+        before = _identity(staged_file)
         _atomic_replace_retry(staged_file, dst)
+        _follow_rename(before, dst)
 
 
-def _abort_staged_swap(data_dir, swap_id: str, swap_dir: Path, clock) -> None:
-    """Mark the WAL row aborted and purge staging so no hardlink leaks."""
+def _abort_staged_swap(data_dir, swap_id: str, swap_dir: Path | None, clock) -> None:
+    """Mark the WAL row aborted and purge staging so no hardlink leaks. A file from the
+    staging thread stays: its job keeps it for the next attempt."""
     abort_now = _now(clock)
     with database(data_dir) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -333,10 +340,13 @@ def _abort_staged_swap(data_dir, swap_id: str, swap_dir: Path, clock) -> None:
             "UPDATE swaps SET phase='aborted', updated=? WHERE id=? AND phase='staged'",
             (abort_now, swap_id),
         )
-    shutil.rmtree(swap_dir, ignore_errors=True)
+    if swap_dir is not None:
+        shutil.rmtree(swap_dir, ignore_errors=True)
 
 
-def _commit_swap(data_dir, *, swap_id: str, cid: str, key: str, plan: dict, dst: Path, clock) -> None:
+def _commit_swap(
+    data_dir, *, swap_id: str, cid: str, key: str, plan: dict, dst: Path, clock, prepared=None
+) -> None:
     """Step 4: Single BEGIN IMMEDIATE transaction committing all 4 ledger tables."""
     commit_now = _now(clock)
     with database(data_dir) as db:
@@ -350,6 +360,26 @@ def _commit_swap(data_dir, *, swap_id: str, cid: str, key: str, plan: dict, dst:
             dst=dst,
             now=commit_now,
         )
+        if prepared is not None:
+            consumed(db, prepared)
+
+
+def _check_swap(data_dir, config: dict, collection: dict, swap_op: dict) -> tuple:
+    """Refuse an unsupported or outdated swap, or a target that is not ours, before
+    touching disk or staging."""
+    versions = _supported_versions(swap_op)
+    root, src, dst = _swap_paths(data_dir, config, collection, swap_op)
+    expected_stamp = _planned_source_stamp(src, swap_op.get("stamp"))
+    from_version = swap_op.get("from_version") or swap_op.get("old_version_id")
+    with database(data_dir) as db:
+        _ensure_replaceable(db, dst, from_version)
+    return versions, root, src, dst, expected_stamp, from_version
+
+
+def prepare_v2_swap(data_dir, config: dict, collection: dict, swap_op: dict, stager):
+    """The new version from the staging thread, or None while it is being written."""
+    _, root, _, _, expected_stamp, _ = _check_swap(data_dir, config, collection, swap_op)
+    return stager.file(swap_op["key"], {**swap_op, "stamp": expected_stamp}, root, "swap")
 
 
 def execute_v2_swap(
@@ -360,34 +390,39 @@ def execute_v2_swap(
     *,
     clock=None,
     on_phase=None,
+    prepared=None,
 ) -> dict:
-    """Execute a restricted same-group, same-WEB-tier, same-suffix v2 atomic replacement."""
+    """Execute a restricted same-group, same-WEB-tier, same-suffix v2 atomic replacement.
+    `prepared` comes from `prepare_v2_swap`; without it the new version is written here."""
     cid = str(collection["id"])
     key = str(swap_op["key"])
-    versions = _supported_versions(swap_op)
-    root, src, dst = _swap_paths(data_dir, config, collection, swap_op)
-    expected_stamp = _planned_source_stamp(src, swap_op.get("stamp"))
-
-    # Pre-check ownership and absence of published sidecars before touching disk or staging.
-    from_version = swap_op.get("from_version") or swap_op.get("old_version_id")
-    with database(data_dir) as db:
-        _ensure_replaceable(db, dst, from_version)
+    versions, root, src, dst, expected_stamp, from_version = _check_swap(
+        data_dir, config, collection, swap_op
+    )
 
     swap_id = uuid.uuid4().hex
-    staging_root = staging_directory(dst, root, config, 0)
-    _ensure_plexignore(staging_root)
-    swap_dir = staging_root / f"swap-{swap_id}"
-    staged_file = swap_dir / dst.name
-    mode = config.get("publish_mode", "auto")
     now = _now(clock)
-
-    if swap_dir.is_symlink():
-        raise MediaError("PATH_ESCAPE", "暂存目录包含符号链接")
-    swap_dir.mkdir(parents=True, exist_ok=True)
+    swap_dir = None
+    if prepared is not None:
+        staging_root, staged_file = prepared.path.parent, prepared.path
+    else:
+        staging_root = staging_directory(dst, root, config, 0)
+        _ensure_plexignore(staging_root)
+        swap_dir = staging_root / f"swap-{swap_id}"
+        staged_file = swap_dir / dst.name
+        if swap_dir.is_symlink():
+            raise MediaError("PATH_ESCAPE", "暂存目录包含符号链接")
+        swap_dir.mkdir(parents=True, exist_ok=True)
 
     staged_ready = False
     try:
-        staged = _stage_new_file(src, staged_file, dst, root, config, mode, expected_stamp)
+        # Step 1: a verified copy of the new version on the volume of the library.
+        if prepared is not None:
+            sha256 = prepared.detail["sha256"]
+        else:
+            sha256 = write_new_file(src, staged_file, dst, root, config)
+        staged_stamp = stamp(staged_file)
+        staged = _StagedFile(staged_stamp, token(staged_stamp), sha256)
         to_version = str(swap_op.get("to_version") or ("ver:" + uuid.uuid4().hex))
         plan_payload = _swap_plan(
             swap_op,
@@ -429,6 +464,7 @@ def execute_v2_swap(
                 dst=dst,
                 staged_file=staged_file,
                 plan=plan_payload,
+                prepared=prepared,
             )
         except (MediaError, OSError):
             _abort_staged_swap(data_dir, swap_id, swap_dir, clock)
@@ -437,10 +473,16 @@ def execute_v2_swap(
         if on_phase is not None:
             on_phase("replaced", swap_id, plan_payload)
 
-        _commit_swap(data_dir, swap_id=swap_id, cid=cid, key=key, plan=plan_payload, dst=dst, clock=clock)
+        _commit_swap(
+            data_dir, swap_id=swap_id, cid=cid, key=key, plan=plan_payload, dst=dst,
+            clock=clock, prepared=prepared,
+        )
 
         # Step 5: Immediate 0h cleanup for same-group same-tier v2 swaps.
-        shutil.rmtree(swap_dir, ignore_errors=True)
+        if swap_dir is not None:
+            shutil.rmtree(swap_dir, ignore_errors=True)
+        else:  # A rename onto another link of the same file leaves both names.
+            staged_file.unlink(missing_ok=True)
         return {
             "swap_id": swap_id,
             "key": key,
@@ -450,7 +492,7 @@ def execute_v2_swap(
             "destination": str(dst),
         }
     except Exception:
-        if not staged_ready:
+        if not staged_ready and swap_dir is not None:
             shutil.rmtree(swap_dir, ignore_errors=True)
         raise
 

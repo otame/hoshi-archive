@@ -10,14 +10,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from media_fixtures import StagingQueue
 
 from backend.media import (
     MediaError,
     apply_plan,
     build_plan,
     import_subtitles,
+    mux_publish,
     network,
     search_online,
+    staging,
 )
 from backend.media.core import (
     media_executable,
@@ -294,6 +297,17 @@ def test_late_audio_replaces_owned_library_copy_and_resumes(
         == source.stat().st_size + Path(audio["path"]).stat().st_size
     )
     assert plan["progress"]["published"] == 0
+    if old.suffix == ".mp4":
+        # 用户改过的旧文件不能替换，也不能先白白封装一遍才发现。
+        old.unlink()
+        old.write_bytes(b"edited")
+        queue = StagingQueue(data, config, deferred=True)
+        edited = build_plan(data, config, coll, assets)
+        result = apply_plan(data, config, coll, edited, stager=queue.stager(coll))
+        assert [i["code"] for i in result["issues"]] == ["TARGET_CONFLICT"]
+        assert not queue.write() and old.read_bytes() == b"edited"
+        old.unlink()
+        os.link(source, old)
     assert not apply_plan(data, config, coll, plan)["issues"]
     dest = Path(op["destination"])
     assert dest.suffix == ".mkv" and not dest.samefile(source)
@@ -361,10 +375,40 @@ def test_audio_stale_manifest_and_foreign_files_are_preserved(library):
     assets = [entry, audio]
     plan = build_plan(data, config, coll, assets)
     dest = Path(plan["rows"][0]["destination"])
+    queue = StagingQueue(data, config, deferred=True)
+
+    def publish_staged(plan):
+        stager = queue.stager(coll)
+        result = apply_plan(data, config, coll, plan, stager=stager)
+        stager.settle()
+        staging.collect(data)
+        return result
+
+    assert publish_staged(plan)["staging"] == ["S01E01"]
+    prepared = Path(staging.load(data, queue.write()["id"])["file"])
+    assert prepared.is_file()
     _surround_asset(config, entry, "stereo")
-    assert apply_plan(data, config, coll, plan)["issues"][0]["code"] == "STALE_PLAN"
+    assert publish_staged(plan)["issues"][0]["code"] == "STALE_PLAN"
     assert not dest.exists()
     current = build_plan(data, config, coll, assets)
+    # 写好的成品含有旧音轨，不能给新计划用。
+    assert publish_staged(current)["staging"] == ["S01E01"]
+    assert not dest.exists() and not prepared.exists()
+    # 取用后、改名前又被改动的成品同样不能入库。
+    queue.write()
+    op = next(f for f in current["files"] if f["kind"] == "video")
+    root, roots = Path(config["tv_root"]), [config["download_root"]]
+    ready = queue.stager(coll).file("S01E01", op, root, "mux")
+    ready.path.write_bytes(b"changed")
+    with pytest.raises(MediaError, match="暂存文件已变化"):
+        mux_publish.publish_mux(data, config, "c1", root, roots, op, ready)
+    assert not dest.exists()
+    assert publish_staged(current)["staging"] == ["S01E01"]
+    queue.write()
+    ready = queue.stager(coll).file("S01E01", op, root, "mux")
+    mux_publish.publish_mux(data, config, "c1", root, roots, op, ready)
+    assert dest.is_file() and staging.load(data, ready.job) is None
+    dest.unlink()
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(entry["path"], dest)
     before = stamp(dest)
@@ -380,8 +424,6 @@ def test_audio_stale_manifest_and_foreign_files_are_preserved(library):
 
 @pytest.mark.slow
 def test_two_workers_install_only_one_remux(library, monkeypatch):
-    from backend.media import mux_publish
-
     data, config, coll, video = library
     episode = video(1)
     assets = [episode, _surround_asset(config, episode)]
@@ -415,7 +457,7 @@ def _crash_during_audio_install(data, config, coll, plan, old, point):
     real_unlink = Path.unlink
 
     def interrupted(path, *args, **kwargs):
-        if point == "linked" and path.name.endswith(".mux.part") and path.is_file():
+        if point == "linked" and path.name.startswith("stage-") and path.is_file():
             if Path(plan["rows"][0]["destination"]).exists():
                 os._exit(71)
         result = real_unlink(path, *args, **kwargs)
@@ -424,13 +466,13 @@ def _crash_during_audio_install(data, config, coll, plan, old, point):
         return result
 
     with patch.object(Path, "unlink", interrupted):
-        apply_plan(data, config, coll, plan)
+        apply_plan(data, config, coll, plan, stager=StagingQueue(data, config).stager(coll))
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("point", ["linked", "retired"])
 def test_interrupt_after_output_install_recovers_staging_and_old_receipts(
-    library, point
+    library, monkeypatch, point
 ):
     from backend.media.publish import _path_key
     from backend.media.subtitles import database
@@ -455,11 +497,16 @@ def test_interrupt_after_output_install_recovers_staging_and_old_receipts(
     assert child.exitcode == 71
     dst = old.with_suffix(".mkv")
     installed = stamp(dst)
-    assert not apply_plan(data, config, coll, build_plan(data, config, coll, assets))[
-        "issues"
-    ]
+    # 成品已经改名到位，重启后只补登记，不再封装，留在暂存目录里的另一个名字也要清掉。
+    monkeypatch.setattr(
+        "backend.media.mux_publish.mux_episode", lambda *args: pytest.fail("duplicate remux")
+    )
+    stager = StagingQueue(data, config).stager(coll)
+    resumed = apply_plan(data, config, coll, build_plan(data, config, coll, assets), stager=stager)
+    assert not resumed["issues"]
+    stager.settle()
     assert stamp(dst) == installed and not old.exists()
-    assert not list(Path(config["staging_root"]).glob("*.mux.part"))
+    assert not list(Path(config["staging_root"]).glob("*.part"))
     with database(data) as db:
         assert not db.execute(
             "SELECT 1 FROM writes WHERE dest=?", (_path_key(old),)

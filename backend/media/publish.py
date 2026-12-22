@@ -847,7 +847,7 @@ def _check_audio(roots, audio):
 def _check_group(run, key, ops, mux_owner, clearing=()):
     """Refuse a changed source or a conflict in the video before publishing its subtitles.
     `clearing` holds the old files that will move away first."""
-    from .mux_publish import mux_status
+    from .mux_publish import check_prior, mux_status
 
     for f in ops:
         dst = Path(f["destination"])
@@ -862,6 +862,7 @@ def _check_group(run, key, ops, mux_owner, clearing=()):
         if "audio" in f:
             with database(run.data_dir) as db:
                 mux_status(db, mux_owner, src, dst, f["audio"])
+                check_prior(db, mux_owner, src, dst, f.get("prior_video"), run.root)
         elif dst.exists() and not same_content(src, dst):
             if not (
                 f["kind"] == "subtitle"
@@ -895,17 +896,31 @@ def _can_link(run, src, dst):
         probe.unlink(missing_ok=True)
 
 
-def _needs_staging(run, f, clearing):
+def _needs_staging(run, f, clearing, mux_owner):
     """Whether publishing `f` takes a long write. `clearing` holds the old files that move
     away first. Anything wrong with the file is left for `_check_group` to report."""
     src, dst = Path(f["source"]), Path(f["destination"])
-    if f["kind"] not in {"video", "extra"} or "audio" in f or src == dst:
+    if f["kind"] not in {"video", "extra"} or src == dst:
         return False
     if not src.is_file() or stamp(src) != f["stamp"]:
         return False
+    if "audio" in f:
+        return bool(f["audio"]) and _needs_remux(run, f, clearing, mux_owner)
     if dst.exists() and (_path_key(dst) not in clearing or same_content(src, dst)):
         return False
     return run.mode == "copy" or run.mode != "hardlink" and not _can_link(run, src, dst)
+
+
+def _needs_remux(run, f, clearing, mux_owner):
+    from .mux_publish import mux_status
+
+    src, dst = Path(f["source"]), Path(f["destination"])
+    try:
+        with database(run.data_dir) as db:
+            return mux_status(db, mux_owner, src, dst, f["audio"]) is None
+    except MediaError:
+        # Not a file of this episode, which is a conflict unless it moves away first.
+        return _path_key(dst) in clearing
 
 
 def _stage_group(run, key, ops, mux_owner):
@@ -914,11 +929,14 @@ def _stage_group(run, key, ops, mux_owner):
     clearing = {
         _path_key(Path(p)) for f in ops for r in f.get("replaces") or () for p in r["files"]
     }
-    needed = [f for f in ops if _needs_staging(run, f, clearing)]
+    needed = [f for f in ops if _needs_staging(run, f, clearing, mux_owner)]
     if needed:
         # A conflict would only show up after minutes of copying otherwise.
         _check_group(run, key, ops, mux_owner, clearing)
-    files = {f["destination"]: run.stager.file(key, f, run.root) for f in needed}
+    files = {
+        f["destination"]: run.stager.file(key, f, run.root, "mux" if "audio" in f else "copy")
+        for f in needed
+    }
     return None if None in files.values() else files
 
 
@@ -930,7 +948,10 @@ def _publish_files(run, ops, mux_owner, staged):
         src = Path(f["source"])
         dst = Path(f["destination"])
         if "audio" in f:
-            publish_mux(run.data_dir, run.config, mux_owner, run.root, run.roots, f)
+            publish_mux(
+                run.data_dir, run.config, mux_owner, run.root, run.roots, f,
+                staged.get(f["destination"]),
+            )
         elif f["destination"] in staged:
             _install_staged(
                 run.data_dir, run.root, staged[f["destination"]], src, dst, f["stamp"]
@@ -1077,44 +1098,36 @@ def _apply_group(run, key, ops, extras, result, video_keys):
             _finish_replacement(run, key, job, extras, result)
 
 
-def _gives_way(pause, result):
-    """Whether to stop here for other orders. Only after this pass has written something:
-    an order that fails on the same file each time must still get to its other files."""
-    if pause is None or not (result["written"] or result["swapped"]) or not pause():
-        return False
-    result["paused"] = True
-    return True
-
-
-def _apply_swaps(run, swaps, proceed, pause, result):
+def _apply_swaps(run, swaps, proceed, result):
     """Run the planned same-group v2 replacements. Failures become issues for their key."""
-    from .supersede import execute_v2_swap
+    from .supersede import execute_v2_swap, prepare_v2_swap
 
     for swap_op in swaps:
         if proceed is not None and not proceed():
             break
-        if _gives_way(pause, result):
-            break
+        key, prepared = swap_op["key"], None
         try:
+            if run.stager is not None:
+                prepared = prepare_v2_swap(
+                    run.data_dir, run.config, run.collection, swap_op, run.stager
+                )
+                if prepared is None:
+                    result["staging"].append(key)
+                    continue
             execute_v2_swap(
-                run.data_dir, run.config, run.collection, swap_op, clock=run.clock
+                run.data_dir, run.config, run.collection, swap_op,
+                clock=run.clock, prepared=prepared,
             )
-            result["swapped"].append(swap_op["key"])
+            result["swapped"].append(key)
         except MediaError as exc:
-            result["issues"].append(exc.issue(key=swap_op["key"]))
+            result["issues"].append(exc.issue(key=key))
         except OSError as exc:
-            result["issues"].append(
-                _write_issue(swap_op["key"], exc, "无法替换媒体库文件")
-            )
+            result["issues"].append(_write_issue(key, exc, "无法替换媒体库文件"))
 
 
-def apply_plan(
-    data_dir, config, collection, plan, proceed=None, *, pause=None, clock=None, stager=None
-):
+def apply_plan(data_dir, config, collection, plan, proceed=None, *, clock=None, stager=None):
     """Publish each group of files. `proceed` is asked before every group, so that pausing
     or deleting an order takes effect between files instead of after the whole season.
-    `pause` is asked before the next group that writes a file; when it says so, the rest
-    is left to a later pass and the result has `paused`.
     With a `stager`, files that take a long write are prepared elsewhere. Until they are
     ready, their groups are left alone and listed in `staging`."""
     root = library_root(config, collection)
@@ -1168,8 +1181,6 @@ def apply_plan(
     for key, ops in groups.items():
         if proceed is not None and not proceed():
             break
-        if any(f.get("mode") != "existing" for f in ops) and _gives_way(pause, result):
-            return result
         _apply_group(run, key, ops, extras, result, video_keys)
     if not result["staging"] and (proceed is None or proceed()):
         try:
@@ -1180,5 +1191,5 @@ def apply_plan(
                 {"code": "WRITE_FAILED", "message": f"无法清理旧版特典 ({exc.errno})"}
             )
     if swaps:
-        _apply_swaps(run, swaps, proceed, pause, result)
+        _apply_swaps(run, swaps, proceed, result)
     return result
