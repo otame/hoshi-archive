@@ -41,6 +41,7 @@ class Records:
             )
             run("UPDATE collections SET media_revision=media_revision+1,next_run=0 WHERE cancelled=0")
             self.log(run, None, "settings", "已保存片库配置")
+        self.downloads.login.clear()  # 用户可能刚在下载器里改好了密码。
         self.season_checked = 0.0  # 刚打开季度完结处理时马上看一次。
         self.season_end.wake_event.set()
         self.changed.set()

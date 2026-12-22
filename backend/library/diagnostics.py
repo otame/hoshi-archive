@@ -126,6 +126,10 @@ def _snapshot(conn, library):
     if transfers.is_file():
         conn.execute("ATTACH DATABASE ? AS downloads", (transfers.as_uri() + "?mode=ro",))
         _downloads(conn, now, mode, result)
+        # 状态没变时同步不写库，库里只有上次变化的时间。
+        seen = library.downloads.sync.observed_at
+        if seen and result["qb"]["last_observed_at"]:
+            result["qb"]["last_observed_at"] = max(seen, result["qb"]["last_observed_at"])
         operations = db.operations_path(library.folder)
         if mode == "live" and operations.is_file():
             conn.execute("ATTACH DATABASE ? AS media", (operations.as_uri() + "?mode=ro",))

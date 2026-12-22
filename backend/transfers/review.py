@@ -8,6 +8,8 @@ from .store import db, dumps, load, review_status
 from .torrents import TransferError
 
 _CHECKABLE = {"ready", "downloading", "paused_remote"}
+# 已完成的任务核对通过后的复核间隔。结论不变就逐次加倍，最长半小时。
+_READY_RECHECK, _READY_RECHECK_MAX = 60, 1800
 
 
 def candidates(worker, recheck):
@@ -24,11 +26,14 @@ def candidates(worker, recheck):
     cfg = worker.library.config()
     scopes = {}
     pending = set()
+    worker.next_due = float("inf")
     for row in rows:
         tid = row["id"]
         if tid in pending or row["collection"] not in active or row["phase"] in cloud_jobs.LOCKED:
             continue
         due = (row["review_due"] or 0) <= now
+        if not due:
+            worker.next_due = min(worker.next_due, row["review_due"])
         if worker.mode == "demo":
             needed = due
         elif row["client"] == cloud_jobs.DIRECT:
@@ -160,7 +165,8 @@ def _review(worker, tid):
         if (row["status"] not in _CHECKABLE or row["client"] != service.client_key(cfg)
                 or row["sync_error"] or not row["remote_hash"]):
             return
-        files = service.QBittorrent(cfg).files(row["remote_hash"])
+        with worker.owner.login.watch(cfg):
+            files = service.QBittorrent(cfg).files(row["remote_hash"])
         info = load(row["info"])
         status, message = row["status"], row["message"]
     files = _manifest(files, ready=status == "ready")
@@ -170,6 +176,7 @@ def _review(worker, tid):
         return
     manifest = dumps(files)
     version = digest(manifest)
+    steady = version == row["version"]
     results = {}
     for link in rows:
         cid = link["collection"]
@@ -183,6 +190,7 @@ def _review(worker, tid):
         link.update(status=status, version=version)
         fingerprint = service.review_fingerprint(cfg, link, scopes[cid])
         results[cid] = (fingerprint, issue, specials)
+        steady = steady and not issue and fingerprint == link["fingerprint"]
     with db(worker.root, worker.mode) as conn:
         conn.execute("BEGIN IMMEDIATE")
         # 映射和设置先在片单库提交，再由 invalidate_reviews 写下载库。
@@ -212,9 +220,7 @@ def _review(worker, tid):
                 if total:
                     conn.execute("INSERT OR REPLACE INTO transfer_stats VALUES(?,?,?)",
                                  (tid, total, total))
-        interval = 60 if status == "ready" else 30
-        if status == "ready" and any(not f["progress"] for f in files):
-            interval = 2
+        interval = _recheck(worker, tid, status, files, steady)
         conn.execute("""INSERT INTO transfer_observations(transfer_id,observed,info,manifest,version,review_due)
             VALUES(?,?,?,?,?,?) ON CONFLICT(transfer_id) DO UPDATE SET
             info=excluded.info,manifest=excluded.manifest,version=excluded.version,attempts=0,
@@ -230,6 +236,17 @@ def _review(worker, tid):
         worker.owner.cloud_worker.wake_event.set()
     if not demo_mode and not direct:
         worker.owner.commands.wake_event.set()
+
+
+def _recheck(worker, tid, status, files, steady):
+    """下次核对前的秒数。保存位置、大小、状态或选集变化时会立即重新核对，不等这里到期。"""
+    if status == "ready" and all(f["progress"] for f in files):
+        last = worker.quiet.get(tid) if steady else None
+        delay = min(_READY_RECHECK_MAX, 2 * last) if last else _READY_RECHECK
+        worker.quiet[tid] = delay
+        return delay
+    worker.quiet.pop(tid, None)
+    return 2 if status == "ready" else 30
 
 
 def _save_reviews(conn, tid, rows, results, now):

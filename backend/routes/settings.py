@@ -129,7 +129,11 @@ def test_config(request: Request, payload: rq.ConnectionTest):
         except common.CatalogError as exc:
             return {"ok": False, "message": str(exc), **settings_metadata("proxy_url")}
     if service in ("qb", "qbittorrent", "u2", "prowlarr", "nyaa", "dmhy"):
-        return transfers.test_connection(config, service)
+        result = transfers.test_connection(config, service)
+        if service in ("qb", "qbittorrent"):
+            library.downloads.login.clear()
+            library.downloads.wake()
+        return result
     if service == "mikan":
         from ..tracking.feeds import test_mikan_connection
 

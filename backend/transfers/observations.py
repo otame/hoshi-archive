@@ -5,11 +5,15 @@ from .client import torrent_identity
 from .store import db, dumps, load
 from .torrents import TransferError
 
+# 全部下载完、只在保种时的同步间隔。
+SEEDING_INTERVAL = 30
+
 
 def _failed(conn, tid, code):
     conn.execute("""INSERT INTO transfer_observations(transfer_id,sync_error)
         SELECT id,? FROM transfers WHERE id=? AND status NOT IN ('retired','retiring')
-        ON CONFLICT(transfer_id) DO UPDATE SET sync_error=excluded.sync_error,action=NULL""",
+        ON CONFLICT(transfer_id) DO UPDATE SET sync_error=excluded.sync_error,action=NULL
+        WHERE sync_error IS NOT excluded.sync_error OR action IS NOT NULL""",
         (code, tid))
 
 
@@ -57,8 +61,36 @@ def remote_info(row, task):
     return info
 
 
+def _counts(remote):
+    completed, total = service._byte_counts(remote.task)
+    if isinstance(total, int) and total > 0 and isinstance(completed, int):
+        return max(0, min(total, completed)), total
+
+
+def _same(row, status, message, remote, info, counts):
+    """和上次保存的一样，也没有等着核销的指令。这时整条跳过，保种期间不反复写盘。"""
+    return (
+        row["observed"] is not None
+        and not row["sync_error"]
+        and row["requested"] is None
+        and row["action"] != "stop_ready"
+        and not row["stop_due"]
+        and (row["status"], row["message"], row["info"]) == (status, message, info)
+        and (not remote or (row["progress"], row["remote_hash"]) == (remote.progress, remote.hash))
+        and (not counts or (row["completed"], row["total"]) == counts)
+    )
+
+
 def _observe(conn, row, status, message, remote, now, cfg, retained):
+    """保存一条观测。返回（是否需要重新核对或通知，是否等着停种）。"""
     tid = row["id"]
+    info = dumps(remote_info(row, remote.task) if remote else {})
+    counts = _counts(remote) if remote else None
+    stop = bool(remote and row["exclusive"] and row["collection"] not in retained
+                and service._stops_when_complete(
+                    {"stop_completed": cfg.get("stop_completed", True)}, row, remote, True, status))
+    if not stop and _same(row, status, message, remote, info, counts):
+        return False, False
     changed = conn.execute("""UPDATE transfers SET status=?,message=?,
         progress=COALESCE(?,progress),remote_hash=COALESCE(?,remote_hash)
         WHERE id=? AND client=? AND status=? AND remote_hash IS ?
@@ -67,20 +99,11 @@ def _observe(conn, row, status, message, remote, now, cfg, retained):
         (status, message, remote and remote.progress, remote and remote.hash,
          tid, row["client"], row["status"], row["remote_hash"], tid))
     if not changed.rowcount:
-        return
-    info = {}
-    if remote:
-        info = remote_info(row, remote.task)
-        completed, total = service._byte_counts(remote.task)
-        if isinstance(total, int) and total > 0 and isinstance(completed, int):
-            conn.execute("INSERT OR REPLACE INTO transfer_stats VALUES(?,?,?)",
-                         (tid, max(0, min(total, completed)), total))
-    info = dumps(info)
+        return False, stop
+    if counts:
+        conn.execute("INSERT OR REPLACE INTO transfer_stats VALUES(?,?,?)", (tid, *counts))
     # 进度和字节数不改变清单。下载器完成、迁移保存路径或文件选择变化时再复核。
-    refresh = row["status"] != status or row["info"] != info or row["sync_error"]
-    stop = remote and row["exclusive"] and row["collection"] not in retained and service._stops_when_complete(
-        {"stop_completed": cfg.get("stop_completed", True)}, row, remote, True, status
-    )
+    refresh = bool(row["status"] != status or row["info"] != info or row["sync_error"])
     if row["requested"] is not None and status in ("downloading", "ready"):
         # 启动响应丢失后，确认已运行才能核销旧凭据。保留新暂停请求的凭据。
         conn.execute("""DELETE FROM controlled_stops WHERE transfer_id=? AND EXISTS (
@@ -100,24 +123,28 @@ def _observe(conn, row, status, message, remote, now, cfg, retained):
     if (row["info"] != info or (row["status"] == "ready" and status != "ready")
             or status in ("metadata", "blocked", "conflict", "uncertain")):
         conn.execute("DELETE FROM transfer_reviews WHERE transfer_id=?", (tid,))
+    return refresh, stop
 
 
 def sync(worker):
+    """读一次下载器。返回（下次同步前的秒数，有没有需要核对或通知的变化）。"""
     active = worker.active()
     with db(worker.root, "live") as conn:
         rows = conn.execute("""SELECT t.id,t.status,t.client,t.tag,t.hashes,t.submitted,
-            t.scope,t.remote_hash,t.message,t.retention_mode,l.collection,o.info,o.sync_error,o.requested,
+            t.scope,t.remote_hash,t.message,t.progress,t.retention_mode,l.collection,
+            o.observed,o.info,o.sync_error,o.requested,o.action,o.stop_due,s.completed,s.total,
             NOT EXISTS (SELECT 1 FROM links other WHERE other.transfer_id=t.id
                         AND other.collection<>l.collection) AS exclusive
             FROM transfers t JOIN links l ON t.id=l.transfer_id
             LEFT JOIN transfer_observations o ON t.id=o.transfer_id
+            LEFT JOIN transfer_stats s ON t.id=s.transfer_id
             LEFT JOIN cloud_jobs j ON t.id=j.transfer_id
             WHERE t.status NOT IN ('queued','retiring','retired','rejected')
               AND t.client<>? AND COALESCE(j.phase,'') NOT IN ('installing','checking','restoring')
             """, (cloud_jobs.DIRECT,)).fetchall()
     linked = {r["id"]: dict(r) for r in rows if r["collection"] in active}
     if not linked:
-        return 60
+        return 60, False
     cfg = worker.library.config()
     try:
         client = service.client_key(cfg)
@@ -128,15 +155,17 @@ def sync(worker):
             for tid in changed:
                 del linked[tid]
         if not linked:
-            return 60
-        torrents = _index(service.QBittorrent(cfg).torrents())
+            return 60, False
+        with worker.owner.login.watch(cfg):
+            torrents = _index(service.QBittorrent(cfg).torrents())
+        worker.misses = 0
     except TransferError as exc:
         worker.record_error(exc.code)
         sync_failed(worker.root, linked, exc.code)
-        return 5
+        return worker.retry_delay(cfg), False
     now = worker.library.now()
     if worker.stopped.is_set() or worker.library.config() != cfg:
-        return 2
+        return 2, False
     active = worker.active()
     results = {}
     errors = {}
@@ -158,16 +187,22 @@ def sync(worker):
             results[tid] = "blocked", service.CLEANUP_STOPPED, None
     retained = {r["collection"] for r in worker.library.store.all("SELECT collection FROM retained_downloads")}
     # 一次提交后才通知核对，慢任务不能延迟同批其他任务的进度。
+    changed = stopping = False
     with db(worker.root, "live") as conn:
         for tid, result in results.items():
-            _observe(conn, linked[tid], *result, now, cfg, retained)
+            refresh, stop = _observe(conn, linked[tid], *result, now, cfg, retained)
+            changed, stopping = changed or refresh, stopping or stop
         for tid, code in errors.items():
             _failed(conn, tid, code)
         pending = conn.execute(
             "SELECT 1 FROM transfer_observations WHERE action IS NOT NULL LIMIT 1"
         ).fetchone()
+    worker.observed_at = now
     if pending:
         worker.owner.commands.wake_event.set()
-    if any(status in ("submitting", "metadata", "paused_remote") for status, *_ in results.values()):
-        return 2
-    return 5
+    states = {status for status, *_ in results.values()}
+    if states & {"submitting", "metadata", "paused_remote"}:
+        return 2, changed
+    # 只剩保种的任务时放慢。等着停种、出错或还在下载的照常每 5 秒看一次。
+    seeding = states == {"ready"} and not (pending or stopping or errors)
+    return SEEDING_INTERVAL if seeding else 5, changed

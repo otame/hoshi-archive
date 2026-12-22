@@ -276,7 +276,9 @@ def retry(request: Request, cid: str):
         c = library.collection(cid)
         if c["cancelled"] or c["state"] != "active":
             raise HTTPException(409, "请先恢复片单，再重新检查")
+        library.downloads.login.clear()
         library.wake(cid, audit=("retry", "已安排重新检查下载、字幕和入库进度"))
+        library.invalidate_reviews(cid)  # 已完成的任务可能隔半小时才复核，这里要求马上核对。
     return {"accepted": True}
 
 

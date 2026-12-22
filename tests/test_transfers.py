@@ -245,14 +245,22 @@ def qb_http(tmp_path):
         def log_message(self, *args):
             pass
 
-        def answer(self, payload, code=200, kind="application/json"):
+        def answer(self, payload, code=200, kind="application/json", cookie=None):
             self.send_response(code)
             self.send_header("Content-Type", kind)
+            if cookie:
+                self.send_header("Set-Cookie", f"SID={cookie}; path=/")
             self.end_headers()
             self.wfile.write(payload)
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path.endswith("/auth/login"):
+                state["logins"] = state.get("logins", 0) + 1
+                reply = state.get("login_reply", b"Ok.")
+                if reply != b"Fails.":
+                    state["sid"] = f"session-{state['logins']}"
+                return self.answer(reply, kind="text/plain", cookie=state.get("sid"))
             if self.path.endswith("/torrents/add"):
                 state["adds"] += 1
                 state["sent"] = body
@@ -275,10 +283,12 @@ def qb_http(tmp_path):
                     self.close_connection = True
                     return
                 return self.answer(b"Ok.", kind="text/plain")
-            self.answer(state.get("login_reply", b"Ok."), kind="text/plain")
+            self.answer(b"Ok.", kind="text/plain")
 
         def do_GET(self):
             path = urlsplit(self.path).path
+            if "sid" in state and "/api/v2/" in path and self.headers.get("Cookie") != f"SID={state['sid']}":
+                return self.answer(b"Forbidden", 403, kind="text/plain")
             if path.endswith("/torrents/info"):
                 return self.answer(json.dumps(state["rows"]).encode())
             if path.endswith("/torrents/files"):
@@ -435,6 +445,30 @@ def test_qb5_login_accepts_status_only_success(qb_http):
     with pytest.raises(TransferError) as error:
         service.test_connection(config, "qb")
     assert error.value.code == "AUTH_REQUIRED"
+
+
+@pytest.mark.integration
+def test_qb_workers_share_one_login_and_renew_it_once(qb_http):
+    state, config = qb_http
+    config.update(qb_username="shared-test", qb_password="temporary-test-value")
+
+    def read(_=None):
+        return service.QBittorrent(config).torrents()
+
+    assert [read() for _ in range(3)] == [[], [], []] and state["logins"] == 1
+    # qB 重启后旧会话失效。同时被拒绝的几个线程只重新登录一次，各自的请求都要补发成功。
+    clients = [service.QBittorrent(config) for _ in range(3)]
+    state["sid"] = "restarted"
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(lambda qb: qb.torrents(), clients)) == [[], [], []]
+    assert state["logins"] == 2
+    # 连接测试要核实现在的密码，不能因为旧会话还有效就报成功。
+    state["login_reply"] = b"Fails."
+    with pytest.raises(TransferError) as error:
+        service.test_connection(config, "qb")
+    assert error.value.code == "AUTH_REQUIRED" and state["logins"] == 3
+    state["login_reply"] = b"Ok."
+    assert service.test_connection(config, "qb")["ok"] and state["logins"] == 4
 
 
 def test_magnet_rejects_newline_injection():

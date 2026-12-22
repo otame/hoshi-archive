@@ -585,6 +585,7 @@ def test_stop_completed_retries_until_the_downloader_confirms(scheduled, monkeyp
     lib.downloads.step()
     lib.downloads.step()
     assert len(attempts) == 1
+    assert lib.downloads.sync._step() == 5  # 还没停下来，不能按保种的节奏放慢。
     lib.clock.advance(5)
     lib.downloads.step()
     assert len(attempts) == 2
@@ -744,6 +745,82 @@ def test_deselected_files_invalidate_the_ready_snapshot(scheduled, tmp_path):
     lib.downloads.step()
     assert not service.load_assets(tmp_path, cfg, c)["assets"]
     assert store.pending_events(tmp_path, "live")[-1]["media"] == 1
+
+
+@pytest.fixture
+def seeding(scheduled, tmp_path):
+    """已下载完、只在保种的任务。"""
+    lib, c, qb = scheduled
+    cfg = lib.config()
+    tid = service.submit(tmp_path, cfg, c, {
+        "magnet": magnet("a", "Show Complete"), "retention_mode": "keep_seeding",
+    })["id"]
+    lib.downloads.step()
+    qb.rows = [remote_row("a", qb.added[0][1], state="uploading", progress=1, completed=8, size=8,
+                          save_path=cfg["download_root"])]
+    qb.file_rows = disk_files(tmp_path, ["Show S01E01.mkv", "Show S01E02.mkv"])
+    lib.downloads.step()
+    assert len(service.load_assets(tmp_path, cfg, c)["assets"]) == 2
+    return lib, tid, qb
+
+
+def test_seeding_task_is_watched_slowly_and_only_changes_are_saved(seeding, tmp_path, trace):
+    lib, tid, qb = seeding
+    sync, review_wake = lib.downloads.sync, lib.downloads.review.wake_event
+    observed = "SELECT observed FROM transfer_observations"
+    [(before,)] = sql(tmp_path, "live", observed)
+
+    def step():
+        trace.clear()
+        review_wake.clear()
+        return sync._step()
+
+    lib.clock.advance(30)
+    qb.rows[0].update(ratio=2.5, upspeed=1024, seeding_time=600)
+    assert step() == 30 and not trace and not review_wake.is_set()
+    assert sql(tmp_path, "live", observed) == [(before,)]
+    from backend.library.diagnostics import queues
+
+    assert queues(lib)["qb"]["last_observed_at"] == lib.now()  # 不写库也要能看出同步正常。
+    # 用户在 qB 里重新校验，完成后又挪了位置：每次变化都保存并立即安排核对。
+    qb.rows[0].update(state="checkingUP")
+    assert step() == 5 and trace == ["db:commit"] and review_wake.is_set()
+    assert stored(tmp_path, "live", tid)["status"] == "checking"
+    qb.rows[0].update(state="uploading", save_path=str(tmp_path / "moved"))
+    assert step() == 30 and trace == ["db:commit"] and review_wake.is_set()
+    # 断线时逐次拉长重试。恢复后即使任务没变，也要清掉错误并重新核对。
+    listed = qb.torrents
+    qb.torrents = lambda: (_ for _ in ()).throw(TransferError("UPSTREAM_TIMEOUT", "timeout", 502))
+    assert [step() for _ in range(6)] == [5, 10, 20, 40, 60, 60]
+    assert sql(tmp_path, "live", "SELECT sync_error FROM transfer_observations") == [("UPSTREAM_TIMEOUT",)]
+    qb.torrents = listed
+    assert step() == 30 and trace == ["db:commit"] and review_wake.is_set()
+
+
+def test_finished_manifest_is_reread_less_often_until_something_changes(seeding, tmp_path):
+    lib, _, qb = seeding
+    due = "SELECT review_due FROM transfer_observations"
+
+    def wait():
+        """到期前不读清单，到期时读一次。返回这次等了多久。"""
+        [(at,)] = sql(tmp_path, "live", due)
+        delay = at - lib.now()
+        for step, reads in ((delay - 1, 0), (1, 1)):
+            qb.events.clear()
+            lib.clock.advance(step)
+            lib.downloads.step()
+            assert qb.events.count("qb.files") == reads
+        return delay
+
+    assert [wait() for _ in range(7)] == [60, 120, 240, 480, 960, 1800, 1800]
+    qb.rows[0]["save_path"] = str(tmp_path / "moved")
+    qb.events.clear()
+    lib.downloads.step()
+    assert "qb.files" in qb.events
+    assert [wait(), wait()] == [60, 120]
+    # 同等大小的改选不会反映在任务列表里，靠复核发现，之后重新从短间隔开始。
+    qb.file_rows[0]["priority"] = 0
+    assert [wait(), wait()] == [240, 60]
 
 
 @pytest.mark.parametrize("action", ["pause", "delete"])
