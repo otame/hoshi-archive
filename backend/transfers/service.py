@@ -1079,6 +1079,13 @@ def load_assets(root, config, collection):
         rows = linked_rows(conn, cid=collection["id"], snapshot=True, compact=True)
     assets, issues, verify_local = [], [], []
     if not collection.get("cancelled") and collection.get("state", "active") == "active":
+        if config["mode"] == "live":
+            from . import baidu_jobs
+
+            try:
+                assets.extend(baidu_jobs.assets(root, config, collection["id"]))
+            except (TransferError, OSError):
+                issues.append({"code": "BAIDU", "message": "请检查百度网盘本地文件和下载目录"})
         for row in rows:
             if row["status"] in ("retiring", "retired"):
                 continue
