@@ -4,6 +4,30 @@ import { pollTimeout } from "../lib/polling";
 import { api, Data } from "../api/client";
 import { useLoad } from "../api/load";
 import type { PlexStatus as PlexState } from "../api/types";
+import { DRIVES } from "./settingsModel";
+
+function useDrive(live: boolean, endpoint: string) {
+  const [status, setStatus] = useState<{ data: Data | null; error: string; loading: boolean }>({
+    data: null,
+    error: "",
+    loading: live,
+  });
+  const refresh = useCallback(async () => {
+    if (!live) return;
+    setStatus((old) => ({ ...old, loading: true }));
+    try {
+      const data = await api(endpoint);
+      setStatus({ data, error: "", loading: false });
+    } catch (e) {
+      setStatus((old) => ({ ...old, error: (e as Error).message, loading: false }));
+    }
+  }, [live, endpoint]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { ...status, refresh };
+}
 
 /** 各模块的状态：侧栏异常标记和各分区共用，切换分区不重读。live 为 false（演示模式）时不读 OpenList。 */
 export function useModuleStatus(live: boolean) {
@@ -29,24 +53,18 @@ export function useModuleStatus(live: boolean) {
 
   const catalog = useCatalogRefresh();
 
-  const [openlist, setOpenlist] = useState<{ data: Data | null; error: string; loading: boolean }>({
-    data: null,
-    error: "",
-    loading: live,
-  });
-  const loadOpenlist = useCallback(async () => {
-    if (!live) return;
-    setOpenlist((old) => ({ ...old, loading: true }));
-    try {
-      const data = await api("/openlist");
-      setOpenlist({ data, error: "", loading: false });
-    } catch (e) {
-      setOpenlist((old) => ({ ...old, error: (e as Error).message, loading: false }));
-    }
-  }, [live]);
-  useEffect(() => {
-    void loadOpenlist();
-  }, [loadOpenlist]);
+  const openlist = useDrive(live, DRIVES.openlist.endpoint);
+  const baidu = useDrive(live, DRIVES.baidu.endpoint);
+  const drives = {
+    openlist: {
+      ...openlist,
+      async refresh() {
+        await openlist.refresh();
+        if (baidu.data?.uses_115) await baidu.refresh();
+      },
+    },
+    baidu,
+  };
 
   return {
     plexLoad,
@@ -56,8 +74,7 @@ export function useModuleStatus(live: boolean) {
     bangumiLoad,
     setBangumiTick,
     catalog,
-    openlist,
-    loadOpenlist,
+    drives,
   };
 }
 

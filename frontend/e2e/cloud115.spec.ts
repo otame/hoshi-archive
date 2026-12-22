@@ -23,11 +23,11 @@ test("OpenList 先测试再随底部保存栏保存，令牌不回显且不能�
   await page.goto("/#/settings?section=download&panel=openlist");
   const card = page.locator("#settings-panel-openlist");
   await expect(card).toBeInViewport();
-  const address = page.getByLabel("OpenList 地址");
-  const token = page.getByLabel("OpenList 令牌", { exact: true });
+  const address = card.getByLabel("OpenList 地址");
+  const token = card.getByLabel("OpenList 令牌", { exact: true });
   const dock = page.getByRole("group", { name: "未保存的更改" });
   const save = dock.getByRole("button", { name: "保存设置" });
-  const check = page.getByRole("button", { name: "测试 OpenList" });
+  const check = card.getByRole("button", { name: "测试 OpenList" });
   // 不再有单独的「保存 OpenList」：和其他设置一起由底部保存栏提交。
   await expect(page.getByRole("button", { name: "保存 OpenList" })).toHaveCount(0);
   await address.fill(url);
@@ -52,7 +52,7 @@ test("OpenList 先测试再随底部保存栏保存，令牌不回显且不能�
   await expect(dock.getByRole("alert")).toHaveText("更换 OpenList 地址后需要重新填写令牌");
   await expect(token).toBeFocused();
   page.once("dialog", dialog => dialog.accept());
-  await page.getByRole("button", { name: "断开 OpenList" }).click();
+  await card.getByRole("button", { name: "断开 OpenList" }).click();
   await expect(address).toHaveValue("");
   await expect(dock).toHaveCount(0);
 });

@@ -246,3 +246,43 @@ def test_incomplete_managed_connection_is_not_reported_as_connected(disk, monkey
         "managed": True, "connected": False, "folder": "/Baidu/Anime",
     }
     assert client.get(route + "/files").status_code == 409
+
+
+def test_connection_probe_is_private_and_never_replaces_saved_mount(disk, monkeypatch):
+    client, _, worker, *_ = disk
+    endpoint = "/api/baidu/connection"
+    for key in ("MOUNT", "URL", "TOKEN"):
+        monkeypatch.delenv("ANIMEBD_BAIDU_" + key)
+    body = {"url": "http://openlist:5244", "token": "secret", "folder": "/Baidu/Anime"}
+    result = client.post(endpoint + "/test", json=body)
+    assert result.is_success and "secret" not in result.text
+    assert not client.get(endpoint).json()["connected"]
+    assert not (worker.lib.folder / "baidu-connection").exists()
+    assert client.put(endpoint, json=body).is_success
+    draft = {**body, "folder": "/Baidu/Anime/Show", "token": ""}
+    assert client.post(endpoint + "/test", json=draft).is_success
+    assert client.get(endpoint).json()["folder"] == body["folder"]
+    error = client.post(endpoint + "/test", json={**draft, "url": "http://other.invalid"})
+    assert error.status_code == 409
+    assert error.json()["field"] == "baidu_token"
+    assert error.json()["settings"] == {"section": "download", "panel": "baidu"}
+    invalid = client.put(endpoint, json={**draft, "folder": 1})
+    assert invalid.status_code == 422 and invalid.json()["field"] == "baidu_folder"
+
+
+def test_managed_mount_shows_dependency_on_115_without_accepting_edits(disk, monkeypatch):
+    client, route, worker, *_ = disk
+    for key in ("URL", "TOKEN"):
+        monkeypatch.delenv("ANIMEBD_BAIDU_" + key)
+    body = {"url": "http://openlist:5244", "folder": "/115/AnimeBD", "token": "secret"}
+    openlist._save(worker.lib.folder, {**body, "id": "fixture"})
+    endpoint = "/api/baidu/connection"
+    response = client.get(endpoint)
+    assert response.json()["uses_115"] and "secret" not in response.text
+    assert response.json()["folder"] == "/Baidu/Anime"
+    assert client.get(route + "/files").is_success
+    assert client.put(endpoint, json=body).status_code == 409
+    assert client.delete(endpoint).status_code == 409
+    assert client.delete("/api/openlist").is_success
+    assert not client.get(endpoint).json()["connected"]
+    assert client.get(endpoint).json()["uses_115"]

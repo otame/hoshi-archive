@@ -7,7 +7,10 @@ import {
   EXTRA_KEYS,
   FIELDS,
   locateError,
-  OPENLIST_KEYS,
+  DRIVES,
+  driveNames,
+  driveKeys,
+  type Drive,
   PLEX_RESYNC_KEYS,
   testFields,
 } from "./settingsModel";
@@ -41,7 +44,7 @@ export function useSettingsSave({
   tests: ConnectionTestsHook;
   reveal: (spot: ErrorSpot) => void;
 }) {
-  const { setPlexTick, setPlexRevision, setBangumiTick, catalog, openlist, loadOpenlist } = modules;
+  const { setPlexTick, setPlexRevision, setBangumiTick, catalog, drives } = modules;
   const { invalidate, setResults } = tests;
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState("");
@@ -55,7 +58,7 @@ export function useSettingsSave({
     setInvalid((old) => (old?.field === key ? null : old));
   }
 
-  // ---- 保存：按 /settings → /catalog-refresh → /openlist 的顺序提交改动过的部分，各自汇报。
+  // ---- 保存：按 /settings → /catalog-refresh → 各网盘连接 的顺序提交改动过的部分，各自汇报。
   async function saveSettings(patchDraft: Data) {
     const patch: SettingsPatch = Object.fromEntries(
       Object.entries(patchDraft).map(([k, v]) => [k, v === null ? "" : v]),
@@ -98,21 +101,22 @@ export function useSettingsSave({
     return "";
   }
 
-  async function saveOpenlist(submitted: Data) {
-    const data = openlist.data;
-    const url = String(submitted.openlist_url ?? data?.url ?? "").trim();
-    const folder = String(submitted.openlist_folder ?? data?.folder ?? "/115/AnimeBD").trim();
-    const token = String(submitted.openlist_token ?? "");
+  async function saveOpenlist(id: Drive, submitted: Data) {
+    const { data, refresh } = drives[id];
+    const drive = DRIVES[id];
+    const url = String(submitted[id + "_url"] ?? data?.url ?? "").trim();
+    const folder = String(submitted[id + "_folder"] ?? data?.folder ?? drive.folder).trim();
+    const token = String(submitted[id + "_token"] ?? "");
     const canReuse = Boolean(data?.connected) && url.replace(/\/+$/, "") === data?.url;
-    if (!url) throw draftError("请填写 OpenList 地址", "openlist_url");
-    if (!folder) throw draftError("请填写 115 保存目录", "openlist_folder");
+    if (!url) throw draftError("请填写 OpenList 地址", id + "_url");
+    if (!folder) throw draftError("请填写" + drive.label, id + "_folder");
     if (!canReuse && !token.trim())
       throw draftError(
         data?.connected ? "更换 OpenList 地址后需要重新填写令牌" : "请填写 OpenList 令牌",
-        "openlist_token",
+        id + "_token",
       );
-    await api("/openlist", "PUT", { url, folder, token });
-    await loadOpenlist();
+    await api(drive.endpoint, "PUT", { url, folder, token });
+    await refresh();
     return "";
   }
 
@@ -120,7 +124,6 @@ export function useSettingsSave({
     if (saving) return;
     const submitted = { ...draftRef.current };
     const settingsKeys = Object.keys(submitted).filter((k) => !EXTRA_KEYS.has(k));
-    const openKeys = OPENLIST_KEYS.filter((k) => k in submitted);
     const parts: { keys: string[]; label: string; run: () => Promise<string> }[] = [];
     if (settingsKeys.length)
       parts.push({
@@ -134,8 +137,10 @@ export function useSettingsSave({
         label: "海报墙更新间隔",
         run: () => saveCatalog(submitted[CATALOG_DAYS]),
       });
-    if (openKeys.length)
-      parts.push({ keys: openKeys, label: "OpenList 连接", run: () => saveOpenlist(submitted) });
+    for (const id of driveNames) {
+      const keys = driveKeys(id).filter(k => k in submitted);
+      if (keys.length) parts.push({ keys, label: DRIVES[id].name, run: () => saveOpenlist(id, submitted) });
+    }
     setSaving(true);
     setFailure(null);
     setInvalid(null);

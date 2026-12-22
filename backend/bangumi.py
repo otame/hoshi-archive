@@ -101,7 +101,7 @@ def _set_meta(conn, **values):
     )
 
 
-def _call(config, method, path, *, params=None, data=None):
+def _call(config, method, path, *, params=None, data=None, timeout=None):
     token = str(config.get("bangumi_token") or "").strip()
     if not token:
         raise BangumiError(_TOKEN_REQUIRED, 409)
@@ -115,7 +115,7 @@ def _call(config, method, path, *, params=None, data=None):
             data=data,
             method=method,
             config=config,
-            timeout=int(config.get("probe_timeout") or 15),
+            timeout=timeout if timeout is not None else int(config.get("probe_timeout") or 15),
         )
     except CatalogError as exc:
         if exc.status == 401:
@@ -177,6 +177,7 @@ def sync(root, config, activity=None):
             "GET",
             f"/v0/users/{user['username']}/collections",
             params={"subject_type": 2, "limit": _PAGE, "offset": offset},
+            timeout=45,
         )
         items = page.get("data") if isinstance(page, dict) else None
         if not isinstance(items, list):

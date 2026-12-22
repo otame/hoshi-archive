@@ -31,6 +31,11 @@ def connection(request: Request):
     return baidu.public_connection(live_library(request).folder)
 
 
+@router.post("/baidu/connection/test")
+def probe_connection(request: Request, body: OpenListConnection):
+    return baidu.configure(live_library(request).folder, body.model_dump(), save=False)
+
+
 @router.put("/baidu/connection")
 def connect(request: Request, body: OpenListConnection):
     return baidu.configure(live_library(request).folder, body.model_dump())
