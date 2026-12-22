@@ -515,14 +515,15 @@ test("当季在播：某天只有几部也留着满页高度和页码，翻页�
     score: 7.1,
     votes: 100,
   }));
+  const weekdayPage = Promise.withResolvers<void>();
   await page.route("**/api/discovery/airing?**", async (route) => {
     const q = new URL(route.request().url()).searchParams;
     const size = Number(q.get("limit")) || 24;
     const current = Number(q.get("page")) || 1;
     const weekday = Number(q.get("weekday") || 0);
-    // 单看某一天时只有三部，一行都排不满；接口慢一点，好看清第一次切过去时的加载过程。
+    // 单看某一天时只有三部，一行都排不满；测完第一次切过去时的加载过程才放行。
     const pool = weekday ? all.filter((c) => c.weekday === weekday).slice(0, 3) : all;
-    if (weekday) await new Promise((r) => setTimeout(r, 500));
+    if (weekday) await weekdayPage.promise;
     await route.fulfill({
       json: {
         items: pool.slice((current - 1) * size, current * size),
@@ -566,10 +567,11 @@ test("当季在播：某天只有几部也留着满页高度和页码，翻页�
   const other = ["周一", "周二"].find((label) => label !== todayLabel)!;
   await days.getByRole("button", { name: other, exact: true }).click();
   // 第一次点这一天、数据还没回来：留着上一屏，不闪成一整页骨架屏，页码也不消失。
-  await page.waitForTimeout(150);
+  await expect(grid).toHaveAttribute("aria-busy", "true");
   expect(await page.locator(".poster-skeleton").count()).toBe(0);
   expect(await posters.count()).toBe(full);
   await expect(nav).toBeVisible();
+  weekdayPage.resolve();
   await expect(posters).toHaveCount(3);
   await expect(nav).toContainText("第 1 / 1 页");
   await expect(nav.getByRole("button", { name: "第 1 页", exact: true })).toHaveAttribute(
