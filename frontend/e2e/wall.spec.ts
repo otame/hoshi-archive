@@ -172,6 +172,23 @@ test.describe("触屏海报墙", () => {
     await expect(page.getByLabel("Bangumi 收藏", { exact: true })).toHaveValue("all");
     await expect(page.getByText("当前筛选范围内没有作品。")).toBeVisible();
   });
+
+  test("浏览器误报没有鼠标时，实际用鼠标仍会收起未收藏的书签，改用触摸后恢复显示", async ({ page }) => {
+    await page.goto("/#/wall");
+    const poster = page.locator(".wall-posters .poster", { hasText: "星路观察局" });
+    const add = page.getByRole("button", { name: "收藏《星路观察局》", exact: true });
+    expect(await page.evaluate(() => matchMedia("(any-hover: hover)").matches)).toBe(false);
+    await expect(add).toHaveCSS("opacity", "1");
+    await page.mouse.move(1, 1);
+    await expect(add).toHaveCSS("opacity", "0");
+    await poster.scrollIntoViewIfNeeded();
+    await poster.hover();
+    await expect(add).toHaveCSS("opacity", "1");
+    await page.mouse.move(1, 1);
+    await expect(add).toHaveCSS("opacity", "0");
+    await page.touchscreen.tap(2, 400);
+    await expect(add).toHaveCSS("opacity", "1");
+  });
 });
 
 test("不同条目可并行收藏，旧的在播页响应不能覆盖收藏结果", async ({ page }) => {
