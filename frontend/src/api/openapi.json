@@ -971,6 +971,52 @@
         "title": "CloudDownloadAction",
         "type": "object"
       },
+      "CloudFailure": {
+        "additionalProperties": true,
+        "description": "115 任务停在哪一步。",
+        "properties": {
+          "actual": {
+            "description": "实际回传到本地的字节数",
+            "title": "Actual",
+            "type": "integer"
+          },
+          "code": {
+            "description": "OFFLINE_FAILED、QB_RECHECK 等错误码，取不到时为空",
+            "title": "Code",
+            "type": "string"
+          },
+          "expected": {
+            "description": "需要回传的字节数",
+            "title": "Expected",
+            "type": "integer"
+          },
+          "stage": {
+            "description": "失败时的阶段，取值同 CloudProgress.phase",
+            "title": "Stage",
+            "type": "string"
+          },
+          "valid": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "qB 校验后的有效进度，仅回传后校验失败时有",
+            "title": "Valid"
+          }
+        },
+        "required": [
+          "stage",
+          "code",
+          "expected",
+          "actual"
+        ],
+        "title": "CloudFailure",
+        "type": "object"
+      },
       "CloudProgress": {
         "additionalProperties": true,
         "properties": {
@@ -983,6 +1029,17 @@
             "description": "已回传到本地的字节数",
             "title": "Done",
             "type": "integer"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "失败或正在恢复原文件时，停在哪一步"
           },
           "kind": {
             "description": "direct：115 直接下载；boost：给 qB 任务加速",
@@ -1158,6 +1215,7 @@
           },
           "decisions": {
             "additionalProperties": true,
+            "description": "用户对这张片单的手动决定；列表接口不带",
             "title": "Decisions",
             "type": "object"
           },
@@ -1333,7 +1391,6 @@
           "work",
           "targets",
           "policy",
-          "decisions",
           "order",
           "cancelled",
           "kind",
@@ -1343,6 +1400,7 @@
           "progress",
           "download_progress",
           "readiness",
+          "decisions",
           "upgrade_watch",
           "subtitle_autofill",
           "siblings",
@@ -1714,11 +1772,6 @@
             "title": "Created",
             "type": "string"
           },
-          "decisions": {
-            "additionalProperties": true,
-            "title": "Decisions",
-            "type": "object"
-          },
           "download_progress": {
             "$ref": "#/components/schemas/DownloadProgress"
           },
@@ -1870,7 +1923,6 @@
           "work",
           "targets",
           "policy",
-          "decisions",
           "order",
           "cancelled",
           "kind",
@@ -2004,6 +2056,21 @@
         "additionalProperties": true,
         "description": "目标冲突里的一个文件。新下载的文件只在指定了集号时才读画面和字幕。",
         "properties": {
+          "audio": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "各条音轨的语言、编码和声道",
+            "title": "Audio"
+          },
           "codec": {
             "anyOf": [
               {
@@ -2404,6 +2471,54 @@
         "title": "DownloadProgress",
         "type": "object"
       },
+      "EntryPlan": {
+        "additionalProperties": true,
+        "description": "入库预览。确认时把 plan_version 原样交回。",
+        "properties": {
+          "files": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "plan_version": {
+            "title": "Plan Version",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只更新文件命名时没有"
+          }
+        },
+        "required": [
+          "id",
+          "plan_version",
+          "files",
+          "issues"
+        ],
+        "title": "EntryPlan",
+        "type": "object"
+      },
       "EpisodeReadiness": {
         "additionalProperties": true,
         "properties": {
@@ -2416,12 +2531,14 @@
             "type": "number"
           },
           "stage": {
+            "description": "library：这张片单没有收，Plex 里原本就有",
             "enum": [
               "waiting",
               "downloading",
               "organizing",
               "subtitle",
               "plex",
+              "library",
               "ready"
             ],
             "title": "Stage",
@@ -3008,7 +3125,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除。",
         "properties": {
           "action": {
             "anyOf": [
@@ -3020,7 +3137,11 @@
                   "map",
                   "resequence",
                   "replace_existing",
-                  "keep_existing"
+                  "keep_existing",
+                  "replace_subtitle",
+                  "keep_subtitle",
+                  "keep_extras",
+                  "remove_extras"
                 ],
                 "type": "string"
               },
@@ -3054,7 +3175,7 @@
                 "type": "null"
               }
             ],
-            "description": "replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时整批返回 409",
+            "description": "replace_existing、keep_existing、replace_subtitle、keep_subtitle：要处理的冲突；任何一处的文件有变化时整批返回 409",
             "title": "Conflicts"
           },
           "extras": {
@@ -3084,7 +3205,7 @@
                 "type": "null"
               }
             ],
-            "description": "resequence：按先后排好的文件，用报告 videos 里的 asset_id",
+            "description": "resequence：按先后排好的文件，用报告 videos 里的 asset_id；keep_extras、remove_extras：旧版特典的完整路径，取自入库预览的 summary.old_extras",
             "title": "Files"
           },
           "key": {
@@ -3113,6 +3234,23 @@
             ],
             "description": "map：这个文件对应的集",
             "title": "Keys"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "zh-Hans",
+                  "zh-Hant",
+                  "zh"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "subtitle：纠正这份字幕的语言，写入时用在文件名上",
+            "title": "Language"
           },
           "mappings": {
             "anyOf": [
@@ -3182,6 +3320,53 @@
           }
         },
         "title": "IssueDecision",
+        "type": "object"
+      },
+      "ManifestWait": {
+        "additionalProperties": true,
+        "description": "下载在等文件清单：清单核对通过后按原来的下载继续。",
+        "properties": {
+          "attempts": {
+            "description": "读取清单失败的次数",
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "上次尝试读取清单的时间",
+            "title": "Checked"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "交给下载器的时间",
+            "title": "Since"
+          }
+        },
+        "required": [
+          "since",
+          "attempts",
+          "checked",
+          "reason"
+        ],
+        "title": "ManifestWait",
         "type": "object"
       },
       "MatchDecision": {
@@ -3324,6 +3509,43 @@
           "collections_issues"
         ],
         "title": "NavBadges",
+        "type": "object"
+      },
+      "OldExtra": {
+        "additionalProperties": true,
+        "description": "旧版的一个特典。",
+        "properties": {
+          "kept": {
+            "description": "已选择保留在媒体库",
+            "title": "Kept",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "unique": {
+            "description": "新发行包里没有对应的特典",
+            "title": "Unique",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "size",
+          "unique",
+          "kept"
+        ],
+        "title": "OldExtra",
         "type": "object"
       },
       "OpenListConnection": {
@@ -3678,6 +3900,209 @@
           }
         },
         "title": "PlanApply",
+        "type": "object"
+      },
+      "PlanReplacement": {
+        "additionalProperties": true,
+        "description": "一集的旧版换成新版：路径、音轨和字幕各有什么变化。",
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "new_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "New Subtitles",
+            "type": "array"
+          },
+          "old": {
+            "items": {
+              "$ref": "#/components/schemas/ReplacedFile"
+            },
+            "title": "Old",
+            "type": "array"
+          },
+          "old_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Old Subtitles",
+            "type": "array"
+          },
+          "tracks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "新文件的音轨和内封字幕"
+          }
+        },
+        "required": [
+          "key",
+          "destination",
+          "old",
+          "old_subtitles",
+          "new_subtitles"
+        ],
+        "title": "PlanReplacement",
+        "type": "object"
+      },
+      "PlanSummary": {
+        "additionalProperties": true,
+        "description": "入库预览的汇总，同名和异名的替换都算在内。",
+        "properties": {
+          "added": {
+            "description": "新增的正片",
+            "title": "Added",
+            "type": "integer"
+          },
+          "conflicts": {
+            "description": "等你选择保留哪个文件的集",
+            "title": "Conflicts",
+            "type": "integer"
+          },
+          "extras_added": {
+            "title": "Extras Added",
+            "type": "integer"
+          },
+          "kept": {
+            "description": "已入库、这次不动的正片",
+            "title": "Kept",
+            "type": "integer"
+          },
+          "old_extras": {
+            "items": {
+              "$ref": "#/components/schemas/OldExtra"
+            },
+            "title": "Old Extras",
+            "type": "array"
+          },
+          "removed_bytes": {
+            "title": "Removed Bytes",
+            "type": "integer"
+          },
+          "removed_files": {
+            "description": "随旧版移除的文件，含旧片、字幕和特典",
+            "title": "Removed Files",
+            "type": "integer"
+          },
+          "removed_subtitles": {
+            "title": "Removed Subtitles",
+            "type": "integer"
+          },
+          "replaced": {
+            "description": "替换旧版的正片",
+            "title": "Replaced",
+            "type": "integer"
+          },
+          "replacements": {
+            "items": {
+              "$ref": "#/components/schemas/PlanReplacement"
+            },
+            "title": "Replacements",
+            "type": "array"
+          }
+        },
+        "required": [
+          "added",
+          "replaced",
+          "kept",
+          "conflicts",
+          "extras_added",
+          "removed_files",
+          "removed_bytes",
+          "removed_subtitles",
+          "replacements",
+          "old_extras"
+        ],
+        "title": "PlanSummary",
+        "type": "object"
+      },
+      "PlanTask": {
+        "additionalProperties": true,
+        "description": "排队中的入库预览。同一张片单重复提交得到同一个任务。",
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "number"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "失败的原因",
+            "title": "Message"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntryPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "排在第几个，1 表示正在整理的片单之后就轮到",
+            "title": "Position"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "失败时的 HTTP 状态码",
+            "title": "Status"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "state",
+          "created"
+        ],
+        "title": "PlanTask",
         "type": "object"
       },
       "PlexCounts": {
@@ -4351,6 +4776,17 @@
             "title": "Ready",
             "type": "integer"
           },
+          "requested": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestedEpisodes"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "整季的进度仍看 ready 和 total"
+          },
           "settled": {
             "title": "Settled",
             "type": "integer"
@@ -4786,6 +5222,36 @@
           "reason"
         ],
         "title": "RemovalSkipped",
+        "type": "object"
+      },
+      "ReplacedFile": {
+        "additionalProperties": true,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "tracks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrackList"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "读不出媒体信息时为空"
+          }
+        },
+        "required": [
+          "path",
+          "size"
+        ],
+        "title": "ReplacedFile",
         "type": "object"
       },
       "ReplacedVersion": {
@@ -5371,6 +5837,21 @@
             ],
             "title": "Subtitle Assumption"
           },
+          "subtitle_conflicts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SubtitleConflict"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "还没决定的同名字幕冲突；处理完之前这一集的字幕不会写入",
+            "title": "Subtitle Conflicts"
+          },
           "subtitle_published": {
             "anyOf": [
               {
@@ -5380,6 +5861,7 @@
                 "type": "null"
               }
             ],
+            "description": "选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了",
             "title": "Subtitle Published"
           },
           "subtitle_satisfied": {
@@ -5468,6 +5950,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "manifest_wait": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManifestWait"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "还没拿到文件清单时的等待情况"
           },
           "message": {
             "anyOf": [
@@ -5630,6 +6123,34 @@
           "keys"
         ],
         "title": "ReportVideo",
+        "type": "object"
+      },
+      "RequestedEpisodes": {
+        "additionalProperties": true,
+        "description": "只下单集的片单，这次指定的集完成了几集。",
+        "properties": {
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "done",
+          "total",
+          "keys"
+        ],
+        "title": "RequestedEpisodes",
         "type": "object"
       },
       "ScheduleDay": {
@@ -8444,6 +8965,18 @@
             "title": "Id",
             "type": "string"
           },
+          "invalid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "不能用的原因，例如对白超出视频时长",
+            "title": "Invalid"
+          },
           "key": {
             "anyOf": [
               {
@@ -8475,6 +9008,18 @@
               }
             ],
             "title": "Language"
+          },
+          "language_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签",
+            "title": "Language Source"
           },
           "name": {
             "anyOf": [
@@ -8548,6 +9093,18 @@
               }
             ],
             "title": "Trusted"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "可以用，但建议核对的地方，例如片尾说明超出时长",
+            "title": "Warning"
           }
         },
         "required": [
@@ -8555,6 +9112,112 @@
           "label"
         ],
         "title": "SubtitleCandidate",
+        "type": "object"
+      },
+      "SubtitleConflict": {
+        "additionalProperties": true,
+        "description": "匹配到的字幕要写的位置上已有另一份同名字幕，由用户选留哪份。",
+        "properties": {
+          "existing": {
+            "$ref": "#/components/schemas/SubtitleFile"
+          },
+          "existing_identity": {
+            "description": "媒体库里现有字幕的标识",
+            "title": "Existing Identity",
+            "type": "string"
+          },
+          "incoming": {
+            "$ref": "#/components/schemas/SubtitleFile"
+          },
+          "keep_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "不能保留现有字幕的原因",
+            "title": "Keep Blocked"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "source_identity": {
+            "description": "新匹配的字幕的标识",
+            "title": "Source Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "source_identity",
+          "existing_identity",
+          "existing",
+          "incoming"
+        ],
+        "title": "SubtitleConflict",
+        "type": "object"
+      },
+      "SubtitleFile": {
+        "additionalProperties": true,
+        "description": "同名字幕冲突里的一份字幕。",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "description": "按内容识别或文件名标明的语言，und 为认不出",
+            "title": "Language",
+            "type": "string"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "现有字幕是否由片库写入",
+            "title": "Managed"
+          },
+          "preview": {
+            "description": "开头几句对白",
+            "items": {
+              "type": "string"
+            },
+            "title": "Preview",
+            "type": "array"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这份字幕不能用的原因，例如空文件",
+            "title": "Problem"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "size",
+          "language",
+          "preview"
+        ],
+        "title": "SubtitleFile",
         "type": "object"
       },
       "Target": {
@@ -8640,6 +9303,31 @@
           "key"
         ],
         "title": "Target",
+        "type": "object"
+      },
+      "TrackList": {
+        "additionalProperties": true,
+        "properties": {
+          "audio": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "audio",
+          "subtitles"
+        ],
+        "title": "TrackList",
         "type": "object"
       },
       "TrackingArrival": {
@@ -12825,6 +13513,7 @@
     },
     "/api/collections/{cid}/plans": {
       "post": {
+        "description": "生成入库预览。整理繁忙时返回 202 和任务号，用下面的接口查询；同一张片单不会重复排队。",
         "operationId": "preview_api_collections__cid__plans_post",
         "parameters": [
           {
@@ -12841,10 +13530,22 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EntryPlan"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanTask"
+                }
+              }
+            },
+            "description": "片库正在整理，预览已排队"
           },
           "422": {
             "content": {
@@ -12858,6 +13559,55 @@
           }
         },
         "summary": "Preview"
+      }
+    },
+    "/api/collections/{cid}/plans/{task}": {
+      "get": {
+        "description": "排队中的入库预览走到哪一步；完成后带着预览内容。",
+        "operationId": "preview_task_api_collections__cid__plans__task__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task",
+            "required": true,
+            "schema": {
+              "title": "Task",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanTask"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Preview Task"
       }
     },
     "/api/collections/{cid}/resume": {

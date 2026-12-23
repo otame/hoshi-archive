@@ -17,8 +17,6 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from fastapi import HTTPException
-
 from ..background import BackgroundService
 from ..clock import SystemClock
 from ..settings import defaults
@@ -26,6 +24,7 @@ from ..storage import Storage
 from .controls import Controls
 from .decisions import Decisions
 from .folders import Folders
+from .plan_jobs import Busy, PlanJobs
 from .planning import Interrupted, Planning
 from .records import Records, progress
 from .worker import (
@@ -102,6 +101,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.season_end = SeasonEnd(self)
         self.maintenance = Maintenance(self)
         self.staging = Staging(self)
+        self.plan_jobs = PlanJobs(self)
         self.services = (
             self.download_events,
             *self.downloads.services,
@@ -149,7 +149,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
     @contextmanager
     def working(self):
         if not self.work.acquire(timeout=BUSY_TIMEOUT):
-            raise HTTPException(409, "后台正在整理其他文件，请稍后再试")
+            raise Busy("后台正在整理其他文件，请稍后再试")
         try:
             yield
         finally:

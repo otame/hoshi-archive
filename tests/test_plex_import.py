@@ -739,7 +739,8 @@ def test_a_collection_registers_the_episodes_plex_already_has(tmp_path):
         versions = ledger.active_versions(library.folder, cid)
         assert sorted(versions) == here and {v["tier"] for v in versions.values()} == {"bdrip"}
         # 片库：登记过的几集不再是「未下载」，只差字幕（外挂字幕没标语言）。
-        assert detail["readiness"]["stages"] == {"waiting": 7, "subtitle": 5}
+        # 第 4 集登记不了，但 Plex 里能看，也不算缺。
+        assert detail["readiness"]["stages"] == {"waiting": 6, "library": 1, "subtitle": 5}
         history = _history(client, cid)
         assert any(
             m.startswith("Plex 里已有 S01E01–S01E06（5 集），原样登记进片单")

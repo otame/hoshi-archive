@@ -3,6 +3,7 @@ import type { useAction } from "../api/load";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { ConflictBatch, useConflictChoices } from "./ConflictChoice";
 import { EpisodeRow } from "./EpisodeRow";
+import { SubtitleBatch } from "./SubtitleChoice";
 import { MappingFix } from "./MappingFix";
 import type { MappingUpdate } from "./useCollectionDetail";
 
@@ -49,12 +50,16 @@ export function TargetsTab({
   const report = c.report || {};
   const conflicts = useConflictChoices(action, issueAction);
   const undecided = rows.filter((r) => r.conflict && !conflicts.chosen[r.source_identity || ""]);
+  const sameName = rows.filter((r) =>
+    r.subtitle_conflicts?.some((s) => !conflicts.chosen[s.source_identity]));
+  // Plex 里原本就有的集不用再选片源。
+  const had = new Set(c.readiness?.episodes?.filter((e) => e.stage === "library").map((e) => e.key));
   return (
     <section className="panel">
       <div className="sectionline">
         <h2>逐集状态</h2>
         <button
-          className={rows.some((r) => !r.downloaded && !later.has(r.key)) ? "primary" : ""}
+          className={rows.some((r) => !r.downloaded && !later.has(r.key) && !had.has(r.key)) ? "primary" : ""}
           disabled={disabled}
           onClick={() => B("releases")}
         >
@@ -95,6 +100,9 @@ export function TargetsTab({
       {undecided.length > 1 && (
         <ConflictBatch collection={c.id} count={undecided.length} disabled={disabled}
           settle={conflicts.settle} />
+      )}
+      {sameName.length > 1 && (
+        <SubtitleBatch rows={sameName} disabled={disabled} settle={conflicts.settle} />
       )}
       <div className="ep-list">
         {rows.map((r) => (

@@ -9,10 +9,12 @@ import os
 import re
 import stat
 import struct
+import subprocess
 import tempfile
 import unicodedata
 import zipfile
 import zlib
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from ..bd_structure import mask_titles, titles_of
@@ -22,6 +24,7 @@ from .core import (
     WRONG_OR_DAMAGED,
     MediaError,
     infer_keys,
+    media_executable,
     password_needed,
     password_wrong,
     stamp,
@@ -33,6 +36,10 @@ from .season_subtitles import match_season
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024
 LIMIT_ARCHIVE = 512 * 1024 * 1024
+# How many of the last cues are kept to tell closing notes from dialogue (see `overrun`).
+TAIL = 4
+# How much of an episode is read to tell what an unlabelled embedded track contains.
+SAMPLE_SECONDS = 180
 
 _OPERATIONS_BASE_SCHEMA = """
   CREATE TABLE IF NOT EXISTS subtitles (collection TEXT, id TEXT, item TEXT, PRIMARY KEY(collection,id));
@@ -323,6 +330,41 @@ def allowed(candidate, policy):
     return candidate.get("purpose") == "dialogue" and not candidate.get("invalid")
 
 
+@lru_cache(maxsize=8192)
+def _script_of(char):
+    """1 for a character only simplified Chinese uses, -1 for a traditional one, else 0."""
+    if _converter("s2t").convert(char) != char:
+        return 1
+    return -1 if _converter("t2s").convert(char) != char else 0
+
+
+@lru_cache(maxsize=2)
+def _converter(direction):
+    from opencc import OpenCC
+
+    return OpenCC(direction)
+
+
+def text_language(lines):
+    """Chinese and its script read from the dialogue itself, for a subtitle whose name does
+    not say; "und" without enough evidence. Japanese lines of a bilingual one don't count."""
+    chinese = japanese = script = marked = 0
+    for line in lines:
+        for part in re.split(r"\\[Nn]|\n", re.sub(r"\{[^}]*\}", "", line)):
+            if re.search(r"[\u3040-\u30ff]", part):
+                japanese += 1
+            elif len(han := re.findall(r"[\u3400-\u9fff]", part)) >= 2:
+                chinese += 1
+                signs = [_script_of(c) for c in han]
+                script += sum(signs)
+                marked += sum(map(abs, signs))
+    if chinese < 20 or chinese < 0.3 * (chinese + japanese):
+        return "und"
+    if marked >= 10 and abs(script) >= 0.6 * marked:
+        return "zh-Hans" if script > 0 else "zh-Hant"
+    return "zh"
+
+
 def _seconds(value):
     parts = re.split(r"[:,.]", value.strip())
     if len(parts) != 4:
@@ -365,7 +407,7 @@ def inspect_text(name, content, names=()):
     if not content or len(content) > LIMIT_FILE:
         raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
     text = _decode_subtitle_bytes(name, content)
-    ends, dialogue, samples = [], False, []
+    ends, dialogue, samples, lines = [], False, [], []
     ext = Path(name).suffix.lower()
     if ext == ".srt":
         blocks = re.split(r"\n\s*\n", text.replace("\r", "").strip())
@@ -378,6 +420,7 @@ def inspect_text(name, content, names=()):
             if m and _seconds(m[2]) > _seconds(m[1]):
                 ends.append(_seconds(m[2]))
                 samples.append(m[3][:100])
+                lines.append(m[3])
         # A valid SRT timecode provides no distinction between dialogue, lyrics
         # and signs. A release label, provider declaration or user can confirm it.
     elif ext in {".ass", ".ssa"}:
@@ -422,11 +465,14 @@ def inspect_text(name, content, names=()):
                     ):
                         dialogue = True
                     samples.append(value["text"][:100])
+                    lines.append(value["text"])
     if not ends:
         raise MediaError("SUBTITLE_INVALID", "字幕中未找到有效且非空的时间轴")
     kind = purpose(name, names)
     if kind == "unknown" and dialogue:
         kind = "dialogue"
+    named = language(name)
+    read = text_language(lines) if named in ("und", "zh") else "und"
     return {
         "purpose": kind,
         "dialogue_timeline": (
@@ -438,9 +484,83 @@ def inspect_text(name, content, names=()):
             and len({int(t // 120) for t in ends}) >= 5
         ),
         "end": max(ends),
+        "tail": sorted(ends)[-TAIL:],
+        "cues": len(ends),
         "preview": samples[:3],
-        "language": language(name),
+        "language": named if read == "und" else read,
+        **({"language_source": "content"} if read != "und" else {}),
     }
+
+
+def overrun(item, duration):
+    """Whether a subtitle runs past the end of its video: "body" when the dialogue does,
+    "tail" when only a few closing notes (staff, credits) do and the dialogue fits."""
+    limit = duration + max(2, duration * 0.005)
+    if not duration or item.get("end", 0) <= limit:
+        return None
+    tail = item.get("tail") or ()
+    late = sum(t > limit for t in tail)
+    return "tail" if late < len(tail) and item.get("cues", 0) >= 10 * late else "body"
+
+
+def sample_tracks(path, indexes, duration, config):
+    """Some dialogue from embedded text tracks, as {stream index: [line]}. Reads one or two
+    short windows instead of the whole file; empty where a track cannot be read."""
+    return dict(
+        _sampled_tracks(
+            str(path), tuple(stamp(path)), tuple(indexes), float(duration or 0),
+            media_executable("ffmpeg", config),
+        )
+    )
+
+
+@lru_cache(maxsize=512)
+def _sampled_tracks(path, signature, indexes, duration, exe):
+    found = {}
+    # Past the opening, then past the middle for an episode that starts out quiet.
+    starts = (duration * 0.25, duration * 0.6) if duration > 2 * SAMPLE_SECONDS else (0,)
+    for start in starts:
+        wanted = [i for i in indexes if len(found.get(i, ())) < 20]
+        if not wanted:
+            break
+        with tempfile.TemporaryDirectory() as folder:
+            command = [
+                exe, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+                "-ss", f"{start:.0f}", "-t", str(SAMPLE_SECONDS), "-i", str(Path(path).resolve()),
+            ]
+            for i in wanted:
+                command += ["-map", f"0:{i}", "-c:s", "srt", "-f", "srt", str(Path(folder, f"{i}.srt"))]
+            try:
+                subprocess.run(command, capture_output=True, timeout=60, check=False)
+            except (OSError, subprocess.SubprocessError):
+                break
+            for i in wanted:
+                try:
+                    text = Path(folder, f"{i}.srt").read_text("utf-8", "replace")
+                except OSError:
+                    continue
+                blocks = re.findall(r"-->[^\n]*\n(.+?)(?=\n\s*\n|\Z)", text.replace("\r", ""), re.S)
+                lines = [re.sub(r"<[^>]+>|\{[^}]*\}", "", b).strip() for b in blocks]
+                found.setdefault(i, []).extend(dict.fromkeys(filter(None, lines)))
+    return tuple(found.items())
+
+
+def describe_subtitle(path, label):
+    """Size, language and first lines of a subtitle file, or why it cannot be read."""
+    path = Path(path)
+    size = path.stat().st_size
+    found = {"label": label, "size": size, "language": language(label), "preview": []}
+    if not size:
+        return {**found, "problem": "文件是空的"}
+    if path.suffix.lower() not in TEXT:
+        return found
+    if size > LIMIT_FILE:
+        return {**found, "problem": "超过单个字幕的大小限制"}
+    try:
+        text = inspect_text(label, path.read_bytes())
+    except MediaError as exc:
+        return {**found, "problem": exc.message}
+    return {**found, "language": text["language"], "preview": text["preview"]}
 
 
 def decoded_name(member):

@@ -375,6 +375,9 @@ button.ep-row:focus-visible {
 .ep-detail dl:empty {
   display: none;
 }
+.ep-detail .conflict + dl {
+  margin-top: 16px;
+}
 .conflict table {
   width: 100%;
   margin: 12px 0;
@@ -397,6 +400,27 @@ button.ep-row:focus-visible {
 }
 .conflict-batch {
   margin-top: 12px;
+}
+.sub-options {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.sub-options li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.sub-options small {
+  flex-basis: 100%;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sub-options small.is-warn {
+  color: var(--warn);
 }
 .conflict-batch-line {
   display: flex;
@@ -508,6 +532,50 @@ select.reseq-to {
 }
 .plan > p {
   margin-bottom: 10px;
+}
+.plan-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 0 0 14px;
+}
+.plan-counts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.plan-counts dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+.plan-counts dd {
+  margin: 0;
+  font-family: var(--font-num);
+  font-weight: 600;
+}
+.plan-counts .is-warn dd {
+  color: var(--warn);
+}
+.plan-extras {
+  margin: 0 0 14px;
+}
+.plan-extras ul {
+  max-height: 20rem;
+  margin: 8px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 13px;
+}
+.plan-extras li label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.plan-extras li code {
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 .plan-kind {
   display: flex;
@@ -781,6 +849,24 @@ select.reseq-to {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.cleanup-state {
+  color: var(--muted);
+}
+.cleanup-files {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.cleanup-files ul {
+  max-height: 14rem;
+  margin: 6px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.cleanup-files li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
 .cleanup-confirm .notice {
   margin: 0 0 10px;
 }
@@ -889,7 +975,8 @@ html[data-theme="dark"] .selection-bar {
   border-radius: 99px;
   box-shadow: none;
 }
-.ready-meter .meter-track > i.s-ready {
+.ready-meter .meter-track > i.s-ready,
+.ready-meter .meter-track > i.s-library {
   background: var(--ok);
 }
 .ready-meter .meter-track > i.s-plex {
@@ -924,6 +1011,9 @@ html[data-theme="dark"] .selection-bar {
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.6;
+}
+.ready-asked {
+  color: var(--body);
 }
 .ready-stages {
   display: flex;

@@ -284,7 +284,13 @@ def test_unrelated_season_ambiguous_versions_and_incomplete_unseasoned_pack(tmp_
     c = series()
     info = {"attribution": "魔王 2099 / Maou 2099", "package_script": "zh-Hans"}
     names = [(f"Maou 2099 - {i:02d}.srt", episode(i)) for i in range(1, 13)]
+    # 34(01)：全剧第 34 集、本季第 1 集。差值全包一致才能认定是后面的季。
+    second = {t["key"] for t in series(2)["targets"]}
+    paired = [(f"Maou 2099 {i + 33}({i:02d}).srt", episode(i)) for i in range(1, 13)]
+    mixed = [*paired[:-1], ("Maou 2099 46(12).srt", episode(12))]
     for coll, files, matched in [
+        (series(2), paired, second),
+        (series(2), mixed, set()),
         (series(2), names, set()),
         (c, names[:6], set()),
         (c, [(f"Other Series - {i:02d}.srt", episode(i)) for i in range(1, 13)], set()),

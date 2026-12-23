@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from media_fixtures import (  # noqa: F401
     ASS,
     WORK,
@@ -17,7 +18,7 @@ from media_fixtures import (  # noqa: F401
     media_library,
 )
 
-from backend.media import ledger, publish, replace, staging, workflow
+from backend.media import approval, ledger, publish, replace, staging, workflow
 from backend.media.core import media_executable, probe, stamp
 from backend.media.subtitles import database as operations_db
 
@@ -745,6 +746,48 @@ def test_bd_clears_outside_old_files_and_that_seasons_outside_extras(lib):
     assert not any(p.exists() for p in [*old, op])
     assert all(Path(r["destination"]).read_bytes() == f"bd-{r['key']}".encode() for r in after["rows"])
     assert report["complete"] is True
+
+
+def test_preview_counts_renamed_replacements_and_lets_old_extras_stay(lib, monkeypatch):
+    keys = ("S01E01", "S01E02")
+    c, assets, season, show = _season_layout(lib, keys)
+    old = [_outside(season / _old_name(k)) for k in keys]
+    old_sub = _outside(season / (Path(_old_name("S01E01")).stem + ".chs.ass"))
+    op = _outside(show / "Other" / "S01-NCOP1.mkv", b"old-op")
+    digest = _outside(show / "Other" / "S01-Digest 1.mkv", b"old-digest")
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": assets})
+
+    plan = lib.preview(c["id"])
+    assert not plan["swaps"]
+    found = plan["summary"]
+    counts = {k: found[k] for k in ("added", "replaced", "kept", "conflicts", "extras_added")}
+    assert counts == {"added": 0, "replaced": 2, "kept": 0, "conflicts": 0, "extras_added": 1}
+    assert [r["old"][0]["path"] for r in found["replacements"]] == [str(p) for p in old]
+    assert found["replacements"][0]["old_subtitles"] == [old_sub.name]
+    assert (found["removed_files"], found["removed_subtitles"]) == (5, 1)
+    assert found["removed_bytes"] == sum(p.stat().st_size for p in [*old, old_sub, op, digest])
+    # 新发行包里有对应的片头，没有总集篇：移除后就没有了，要单独标出来。
+    extras = {Path(x["path"]): (x["unique"], x["kept"]) for x in found["old_extras"]}
+    assert extras == {op: (False, False), digest: (True, False)}
+
+    lib.decide(c["id"], "keep_extras", {"files": [str(digest)]})
+    with pytest.raises(HTTPException) as stale:
+        lib.apply(plan["id"], plan["plan_version"])
+    assert stale.value.status_code == 409
+    plan = lib.preview(c["id"])
+    extras = {Path(x["path"]): x["kept"] for x in plan["summary"]["old_extras"]}
+    assert extras == {op: False, digest: True} and plan["summary"]["removed_files"] == 4
+
+    # 确认以后旧特典换过内容：确认作废，照旧计划执行也不会删掉没见过的文件。
+    approval.confirm(lib.folder, c["id"], plan)
+    assert approval.check(lib.folder, c["id"], plan) == "active"
+    op.write_bytes(b"another opening")
+    assert approval.check(lib.folder, c["id"], lib.preview(c["id"])) == "stale"
+    c = lib.collection(c["id"])
+    result = publish.apply_plan(lib.folder, lib._config_for(c), c, plan, clock=lib.clock)
+    assert not result["issues"] and result["published"] == list(keys)
+    assert not any(p.exists() for p in [*old, old_sub])
+    assert (op.read_bytes(), digest.read_bytes()) == (b"another opening", b"old-digest")
 
 
 def test_partial_bd_keeps_the_rest_of_the_outside_season(lib):

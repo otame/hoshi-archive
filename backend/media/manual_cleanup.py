@@ -36,6 +36,8 @@ from .subtitles import database
 # Receipt namespace for a cleanup that removed the downloader task but was interrupted
 # before its files were gone. The next attempt finishes it from this list.
 JOURNAL = "manual-cleanup"
+# What a confirmed preview did, by its token, for a repeated request.
+RESULTS = "manual-cleanup-result"
 CONTROLS = {"pausing", "resuming", "deleting"}
 FONT_ARCHIVES = {".zip", ".7z", ".rar"}
 UNSETTLED = {"moving", "error", "missingFiles", "unknown"}
@@ -227,7 +229,8 @@ def _job(library, config, qb, c, row, roots):
         config, remote, client.files(remote["hash"]), torrents
     )
     _check_library(pack, roots)
-    return {"base": base, "pack": pack, "records": records, "kept": kept, "hash": remote["hash"]}
+    return {"base": base, "pack": pack, "records": records, "kept": kept, "hash": remote["hash"],
+            "seeding": not state.startswith(("stopped", "paused"))}
 
 
 def _unlinked_videos(folder, paths):
@@ -246,6 +249,17 @@ def _unlinked_videos(folder, paths):
             ):
                 known.update(r[0] for r in db.execute(query, chunk))
     return [p for p in videos if p not in known]
+
+
+def _label(job, path):
+    pack = Path(job["pack"])
+    path = Path(path)
+    return path.relative_to(pack).as_posix() if path != pack and path.is_relative_to(pack) else path.name
+
+
+def _published(order):
+    rows = [r for r in (order["report"] or {}).get("rows") or () if isinstance(r, dict)]
+    return {"done": sum(bool(r.get("published")) for r in rows), "total": len(rows)}
 
 
 def _inspect(library, ids):
@@ -316,11 +330,12 @@ def _inspect(library, ids):
                 and _has_fonts(Path(p))
             )
         ]
-        job["shared"] = 0
+        job["shared"], job["linked"] = 0, set()
         for name, sig in job["records"].items():
             try:
                 if os.stat(name).st_nlink > 1:
                     job["shared"] += sig[2]
+                    job["linked"].add(name)
             except OSError:
                 pass
     preview = {
@@ -337,6 +352,9 @@ def _inspect(library, ids):
         "files": sum(len(j["records"]) for j in jobs.values()),
         "bytes": sum(sig[2] for j in jobs.values() for sig in j["records"].values()),
         "shared_bytes": sum(j["shared"] for j in jobs.values()),
+        "free_bytes": sum(
+            sig[2] for j in jobs.values() for sig in j["records"].values()
+        ) - sum(j["shared"] for j in jobs.values()),
         "font_root": bool(config.get("font_root")),
         "items": [],
     }
@@ -351,6 +369,14 @@ def _inspect(library, ids):
                 "bytes": sum(sig[2] for j in own for sig in j["records"].values()),
                 "unlinked": unlinked[:5],
                 "unlinked_count": len(unlinked),
+                "protected": [
+                    {"name": _label(j, p), "bytes": j["records"][p][2], "reason": "没有入库记录"}
+                    for j in own
+                    for p in j["unlinked"]
+                ]
+                + [{**k, "bytes": None} for j in own for k in j["kept"]],
+                "seeding": sum(j.get("seeding", False) for j in own),
+                "published": _published(orders[item["id"]]),
                 "fonts": sum(len(j["fonts"]) for j in own),
                 "kept": sum(len(j["kept"]) for j in own),
             }
@@ -508,6 +534,10 @@ def run(library, raw_ids, expected):
     config = library.config()
     mode = config["mode"]
     with library.working(), library.guard:
+        # 响应丢失后重复提交：同一份预览已经清理完，直接给出当时的结果。
+        state, saved = _receipt(library.folder, RESULTS, expected)
+        if state == "done" and saved["ids"] == ids:
+            return {**saved["result"], "repeated": True}
         result, jobs = _inspect(library, ids)
         if result["token"] != expected:
             raise HTTPException(409, "下载内容已有变化，请重新确认要清理的文件")
@@ -545,14 +575,24 @@ def run(library, raw_ids, expected):
             if mode == "live" and job["row"].get("cloud_kind") == "direct":
                 cloud_jobs.cleanup_finished(library.folder, config, job["tid"])
         items = _note(library, config, ids, jobs)
+        done = [j for j in jobs if not j.get("error")]
+        outcome = {
+            "files": sum(len(j["deleted"]) for j in done),
+            "bytes": sum(sig[2] for j in done for sig in j["deleted"].values()),
+            # 还有其他硬链接的文件删掉以后，磁盘空间不会变。
+            "free_bytes": sum(
+                sig[2]
+                for j in done
+                for name, sig in j["deleted"].items()
+                if name not in j["linked"]
+            ),
+            "transfers": len(done),
+            "failed": len(jobs) - len(done),
+            "items": items,
+        }
+        if len(done) == len(jobs):
+            _receipt(library.folder, RESULTS, expected, {"ids": ids, "result": outcome}, "done")
     for cid in ids:
         if library.runnable(cid):
             library.wake(cid)
-    done = [j for j in jobs if not j.get("error")]
-    return {
-        "files": sum(len(j["deleted"]) for j in done),
-        "bytes": sum(sig[2] for j in done for sig in j["deleted"].values()),
-        "transfers": len(done),
-        "failed": len(jobs) - len(done),
-        "items": items,
-    }
+    return outcome

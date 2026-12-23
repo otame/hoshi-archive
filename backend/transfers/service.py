@@ -685,11 +685,14 @@ def linked_rows(conn, *, cid=None, tid=None, snapshot=False, compact=False):
                       p.confirmed AS pack_confirmed,
                       j.kind AS cloud_kind, j.phase AS cloud_phase, j.message AS cloud_message,
                       j.cloud_progress AS cloud_progress, j.done AS cloud_done, j.total AS cloud_total,
-                      o.observed, o.sync_error, o.requested, r.issue AS review_issue {extra}
+                      j.failure AS cloud_failure,
+                      o.observed, o.sync_error, o.requested, o.review_due, o.attempts AS review_attempts,
+                      r.issue AS review_issue, h.transfer_id IS NOT NULL AS held {extra}
                FROM links l JOIN transfers t ON t.id=l.transfer_id
                LEFT JOIN transfer_observations o ON o.transfer_id=t.id
                LEFT JOIN transfer_reviews r ON r.collection=l.collection AND r.transfer_id=t.id
                LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
+               LEFT JOIN season_metadata_holds h ON h.transfer_id=t.id
                LEFT JOIN season_pack_links p ON p.collection=l.collection AND p.transfer_id=t.id
                WHERE {'l.collection' if cid is not None else 'l.transfer_id'}=?
                  AND l.role IN ('pack', 'episode')

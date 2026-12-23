@@ -57,7 +57,7 @@
 | `POST /collections/{id}/transfers` | 候选来源、上传的 .torrent 或 magnet，附幂等键 → transfer_id，可复用已有下载。 |
 | `GET /collections/{id}/issues`、`POST /issues/{id}/resolve` | 查询原因；提交映射、字幕选择、单集放行、保留现有等动作 → 展示更新后的行。 |
 | `POST /collections/{id}/subtitle-inputs` | 帖子 URL 或字幕/压缩包 → 候选、归属待定或逐集处理结果。 |
-| `POST /collections/{id}/plans`、`POST /plans/{id}/apply` | 生成只读预览；以 plan_version 确认 → 逐项状态、冲突与清单。自动执行也走相同写入服务。 |
+| `POST /collections/{id}/plans`、`POST /plans/{id}/apply` | 生成只读预览；以 plan_version 确认 → 逐项状态、冲突与清单。自动执行也走相同写入服务。整理繁忙时生成预览返回 202 和任务号，用 `GET /collections/{id}/plans/{task}` 查询排队位置和结果。 |
 | `POST /collections/{id}/retry`、`POST /collections/{id}/cancel`、`POST /settings/test` | 指定对象和阶段 → 重试/停止应用跟踪/检查单项连接与路径，各自返回可读原因。 |
 
 HTTP 202 仅表示受理。幂等键相同而请求载荷不同返回 409；鉴权或配置错误可定位到具体连接。统一问题结构示例：`{"code":"PATH_UNMAPPED","asset_id":"a11","stage":"inspect","actions":["edit_path_mapping","retry"]}`。页面轮询后台状态即可完成首版。

@@ -10,6 +10,7 @@ export type Stage =
   | "organizing"
   | "subtitle"
   | "plex"
+  | "library"
   | "ready";
 
 // 离「就绪」最近的排在前面。
@@ -22,6 +23,8 @@ export const stageLabels: Record<Stage, string> = {
   organizing: "整理中",
   subtitle: "缺字幕",
   plex: "等 Plex 扫描",
+  // 这张片单没有收，Plex 里原本就有。
+  library: "库内已有",
   ready: "就绪",
 };
 /** 还没选过片源，和「等待下载」是两回事：要人来选。 */
@@ -30,7 +33,22 @@ export const UNPICKED = "待选片源";
 function stageName(stage: Stage, c: Data): string {
   if (stage !== "waiting") return stageLabels[stage];
   if (c.lifecycle === "tracking" && !c.cancelled) return trackingPaused(c) ? "已暂停" : "追更中";
+  // 只补几集的片单，点名的都到了，剩下的是没人下载过的。
+  const asked = c.readiness?.requested;
+  if (asked && asked.done >= asked.total) return UNPICKED;
   return c.download_progress?.count ? stageLabels.waiting : UNPICKED;
+}
+
+/** 只补了几集的片单：「本次补 1/1 集 · 12 集库内已有」。整季收的没有前半句。 */
+export function requestedText(c: Data): string {
+  const asked = c.readiness?.requested;
+  const had = c.readiness?.stages?.library || 0;
+  return [
+    asked && `本次补 ${asked.done}/${asked.total} 集`,
+    had > 0 && (c.work?.kind === "movie" ? "库内已有" : `${had} 集库内已有`),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function trackingPaused(c: Data): boolean {
@@ -121,11 +139,12 @@ export function ReadyBadge({
 }
 
 // 进度条上从左到右的顺序，和一集往前走的顺序相反：已经到位的在前。
-const drawn: Stage[] = ["ready", "plex", "subtitle", "organizing", "downloading", "waiting"];
+const drawn: Stage[] = ["ready", "library", "plex", "subtitle", "organizing", "downloading", "waiting"];
 
 /**
  * 一条进度加一行说明。颜色只有三种意思：绿＝文件已经到位（实心是 Plex 也看到了，
  * 浅色是还在等它扫描），琥珀＝等你处理，灰＝还在路上。下面那行是图例，也是待办。
+ * 库里原本就有的集也算到位，下面另外写明有几集，和这张片单收来的分得开。
  * 观看进度来自 Plex，只写字，不往进度条上叠。
  */
 export function ReadyMeter({ collection: c, link = false }: { collection: Data; link?: boolean }) {
@@ -136,6 +155,7 @@ export function ReadyMeter({ collection: c, link = false }: { collection: Data; 
   const stages: Record<string, number> = r.stages || {};
   const full = total > 0 && done >= total;
   const pending = pendingStages(c);
+  const asked = requestedText(c);
   const watch = watchText(r, c.work?.kind === "movie");
   const url: string = link ? r.open_url || "" : "";
   return (
@@ -173,8 +193,9 @@ export function ReadyMeter({ collection: c, link = false }: { collection: Data; 
                 <i key={stage} className={"s-" + stage} style={{ flexGrow: stages[stage] }} />
               ))}
       </div>
-      {(pending.length > 0 || watch || url) && (
+      {(asked || pending.length > 0 || watch || url) && (
         <div className="ready-foot">
+          {asked && <span className="ready-asked">{asked}</span>}
           {pending.length > 0 && (
             <ul className="ready-stages">
               {pending.map((item) => (

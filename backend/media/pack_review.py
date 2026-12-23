@@ -13,7 +13,7 @@ from ..orders import follows_broadcast
 from ..transfers.season_pack import bonus_material, seasons_in
 from .core import PASSWORD_CODES, infer_keys, source_keys, token
 from .season_subtitles import numbered_member, pack_script
-from .subtitles import database, purpose
+from .subtitles import database, overrun, purpose
 
 RECEIPT = "season-package-preview-v1"
 
@@ -97,7 +97,7 @@ def _too_long(item, row):
         duration = float(row.get("duration_seconds") or 0)
     except (TypeError, ValueError):
         return False
-    return bool(duration and item["end"] > duration + max(2, duration * 0.005))
+    return overrun(item, duration) == "body"
 
 
 def make_draft(library, collection, name, result):

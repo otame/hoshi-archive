@@ -1,6 +1,8 @@
 """用户对片单里某一集、某个文件的决定：放行、确认硬字幕、选字幕、指定或重排集号，
 以及目标冲突时留哪个文件。"""
 
+from pathlib import Path
+
 from fastapi import HTTPException
 
 from ..storage import dump
@@ -101,8 +103,41 @@ def _settle_conflicts(library, c, action, data):
     return f"{names} 选择换成新下载的版本，等待入库"
 
 
+def _settle_subtitles(c, action, data):
+    """同名字幕留哪一份，返回写进记录的说明。"""
+    from ..media import MediaError
+    from ..media.conflicts import settle_subtitles
+
+    picks = data.get("conflicts")
+    if not (isinstance(picks, list) and picks and all(isinstance(p, dict) for p in picks)):
+        raise HTTPException(422, "请选择要处理的字幕")
+    try:
+        keys = settle_subtitles(c, c["decisions"], action, picks)
+    except MediaError as exc:
+        raise HTTPException(409, exc.message) from exc
+    names = "、".join("电影" if k == "movie" else k for k in keys)
+    if action == "keep_subtitle":
+        return f"{names} 保留媒体库里现有的字幕"
+    return f"{names} 选择换成新匹配的字幕，等待写入"
+
+
+def _settle_extras(c, action, data):
+    """旧版特典里哪些留下、哪些随旧版移除，返回写进记录的说明。"""
+    files = data.get("files")
+    if not (isinstance(files, list) and files and all(isinstance(f, str) and f for f in files)):
+        raise HTTPException(422, "请选择旧版特典")
+    root = Path(c["library_root"])
+    if any(not Path(f).is_relative_to(root) or ".." in Path(f).parts for f in files):
+        raise HTTPException(422, "只能选择媒体库里的特典")
+    kept = set(c["decisions"].get("kept_extras") or ())
+    kept = kept | set(files) if action == "keep_extras" else kept - set(files)
+    c["decisions"]["kept_extras"] = sorted(kept)
+    return f"{len(files)} 个旧版特典" + ("保留在媒体库" if action == "keep_extras" else "随旧版移除")
+
+
 class Decisions:
     def decide(self, cid, action, data):
+        from ..media.core import source_matches, stamp, token
         from ..media.decisions import record_hardsub, record_subtitle, record_waive
         from ..media.ledger import legacy_version_id
 
@@ -132,13 +167,19 @@ class Decisions:
             detail = str(key or data.get("relative", ""))
             if action in ("replace_existing", "keep_existing"):
                 detail = _settle_conflicts(self, c, action, data)
+            elif action in ("replace_subtitle", "keep_subtitle"):
+                detail = _settle_subtitles(c, action, data)
+            elif action in ("keep_extras", "remove_extras"):
+                detail = _settle_extras(c, action, data)
             elif action == "waive":
                 record_waive(d, key, version_id=version_id)
             elif action == "hard_sub":
                 identity = row.get("source_identity")
                 if not identity or identity != data.get("source_identity"):
                     raise HTTPException(409, "视频或任务状态已变化，请重新查看并确认")
-                record_hardsub(d, key, identity, version_id=version_id)
+                # 清理下载源后成品换了路径，凭文件本身的标识沿用这次确认。
+                file = token(stamp(row["source"])) if source_matches(row) else None
+                record_hardsub(d, key, identity, version_id=version_id, file=file)
             elif (
                 action == "subtitle"
                 and isinstance(data.get("candidate_id"), str)
@@ -148,6 +189,10 @@ class Decisions:
 
                 if not can_assign(self.folder, c, data["candidate_id"], key):
                     raise HTTPException(422, "该字幕候选不属于所选目标集，请核对集号")
+                if spoken := data.get("language"):
+                    if spoken not in ("zh-Hans", "zh-Hant", "zh"):
+                        raise HTTPException(422, "请选择简体、繁体或中文")
+                    d.setdefault("subtitle_languages", {})[data["candidate_id"]] = spoken
                 record_subtitle(d, key, data["candidate_id"], version_id=version_id)
             elif (
                 action == "map"
@@ -177,6 +222,10 @@ class Decisions:
                         "resequence": "map",
                         "replace_existing": "version_chosen",
                         "keep_existing": "version_chosen",
+                        "replace_subtitle": "subtitle_chosen",
+                        "keep_subtitle": "subtitle_chosen",
+                        "keep_extras": "extras_chosen",
+                        "remove_extras": "extras_chosen",
                     }.get(action, action),
                     detail,
                     now=stamp,

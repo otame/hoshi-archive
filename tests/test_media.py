@@ -1050,6 +1050,39 @@ def test_a09_mkvmerge_script_tags_count_only_when_the_header_lines_up(library, m
         assert not row["subtitle_satisfied"]
 
 
+def test_a09_untitled_chinese_tracks_are_told_apart_by_their_dialogue(library, tmp_path):
+    data, config, coll, video = library
+    episode = video(1)
+    texts = {"hans": "这个问题我们还没说过几句话", "hant": "這個問題我們還沒說過幾句話"}
+    tracks = []
+    for name, text in texts.items():
+        cues = (
+            f"{n}\n00:00:00,{n * 10:03} --> 00:00:00,{n * 10 + 9:03}\n{text}{n}\n" for n in range(1, 31)
+        )
+        tracks.append(tmp_path / f"{name}.srt")
+        tracks[-1].write_text("\n".join(cues), encoding="utf-8")
+    output = tmp_path / "muxed.mkv"
+    subprocess.run(
+        [
+            media_executable("ffmpeg", config), "-nostdin", "-v", "error", "-i", episode["path"],
+            *(arg for t in tracks for arg in ("-i", str(t))),
+            "-map", "0:v:0", "-map", "1:0", "-map", "2:0", "-c", "copy", "-c:s", "srt",
+            "-metadata:s:s", "language=chi", str(output),
+        ],
+        check=True,
+    )
+    os.replace(output, episode["path"])
+    row = build_plan(data, config, coll, [episode])["rows"][0]
+    assert [(t["language"], t["purpose"], t["language_source"]) for t in row["candidates"]] == [
+        ("zh-Hans", "dialogue", "content"), ("zh-Hant", "dialogue", "content"),
+    ]
+    assert row["candidates"][1]["preview"][0] == texts["hant"] + "1"
+    assert row["subtitle"]["id"] == "track:1"
+    # 手动选过的那条不会因为识别出简体而换掉。
+    chosen = {"subtitles": {"S01E01": "track:2"}}
+    assert build_plan(data, config, coll, [episode], chosen)["rows"][0]["subtitle"]["id"] == "track:2"
+
+
 def test_a09_hardsubs_bound_to_inspected_edition(library):
     data, cfg, c, video = library
     a = video(1)

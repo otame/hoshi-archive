@@ -1,5 +1,6 @@
 """Persistent 115 jobs. A direct job owns a local download, a boost belongs to qB."""
 
+import hashlib
 import logging
 import re
 import time
@@ -11,7 +12,7 @@ from . import openlist
 from .commands import command as download_command
 from .commands import protect_links
 from .openlist import fail
-from .store import PUBLIC_SOURCES, boostable, db, load, v1_hash
+from .store import PUBLIC_SOURCES, boostable, db, dumps, load, v1_hash
 from .torrents import TransferError
 
 DIRECT = "115-cloud"
@@ -71,6 +72,12 @@ def update(root, tid, **values):
             + " WHERE transfer_id=?",
             (*values.values(), tid),
         )
+
+
+def manifest_digest(files):
+    """115 上这批文件的内容标识：换过文件就不同，重新提交同一个种子则不变。"""
+    rows = sorted([f.get("target") or f["name"], f["size"], f["sha1"]] for f in files)
+    return hashlib.sha256(dumps(rows).encode()).hexdigest()
 
 
 def job_for(root, tid):
@@ -171,6 +178,10 @@ def _action(library, cid, tid, command, batch):
             if job:
                 con.execute("DELETE FROM cloud_jobs WHERE transfer_id=?", (tid,))
             create(con, tid, kind, checked, message=message)
+            if job:
+                con.execute(
+                    "UPDATE cloud_jobs SET rejected=? WHERE transfer_id=?", (job["rejected"], tid)
+                )
             if job and job["account"] == checked[1] and job["submitted"]:
                 # Reconcile a previous submission before spending quota again.
                 con.execute(

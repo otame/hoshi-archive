@@ -189,6 +189,7 @@ def entries(library, mode, cols, *, config=None, sub_rows=None):
         report = item.get("report") or {}
         item["awaiting_preview"] = item["id"] not in confirmed and _awaiting_preview(item)
         item["report"] = {k: v for k, v in report.items() if k not in _DETAIL_ONLY_REPORT}
+        del item["decisions"]  # 逐个文件的手动决定，只有片单页用得上。
     return items
 
 

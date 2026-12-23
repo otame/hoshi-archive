@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from ..settings import known_media_roots
 from ..storage import dump, fingerprint, json_dict
+from .plan_jobs import Busy
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
 LEASE_SECONDS = 120
@@ -81,7 +82,7 @@ class Planning:
                 if row["cancelled"] or row["state"] != "active":
                     raise HTTPException(409, "请先恢复片单")
                 if row["lease_until"] > now:
-                    raise HTTPException(409, "后台正在整理这张片单，请稍后再试")
+                    raise Busy("后台正在整理这张片单，请稍后再试")
                 run("UPDATE collections SET lease=?,lease_until=? WHERE id=?",
                     (token, now + LEASE_SECONDS, cid))
         else:
@@ -350,9 +351,14 @@ class Planning:
         config, _, plan, issues = self.compute(c)
         return config, plan, issues
 
-    def preview(self, cid):
+    def preview(self, cid, *, started=None):
+        """生成入库预览。拿到片库、真正开始时调用 ``started``。"""
+        from ..media.plan_summary import summarize
+
         with self.working(), self._media_session(cid) as (c, lease):
-            _, plan, issues = self._manual_plan(c)
+            if started:
+                started()
+            config, plan, issues = self._manual_plan(c)
             pid = fingerprint([cid, lease.revision, plan["plan_version"]])
             with lease.write() as run:
                 run("DELETE FROM plans WHERE collection_id=? AND id<>?", (cid, pid))
@@ -360,6 +366,8 @@ class Planning:
                     "INSERT OR REPLACE INTO plans VALUES(?,?,?,?)",
                     (pid, cid, plan["plan_version"], dump(plan)),
                 )
+            if not plan.get("layout_changes"):
+                plan = {**plan, "summary": summarize(plan, config)}
             return {**plan, "id": pid, "issues": [*plan.get("issues", []), *issues]}
 
     def apply(self, pid, version):

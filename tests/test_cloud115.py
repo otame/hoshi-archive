@@ -605,6 +605,16 @@ def test_boost_skips_complete_files_and_rolls_back_failed_recheck(setup, monkeyp
         assert step(lib, tid)["phase"] == "failed"
         assert subtitle.read_bytes() == b"partial"
         assert commands == ["stop", "recheck", "recheck", "start"]
+        # 回传是完整的，是内容没有通过校验：原任务继续，115 上还是这批文件时不再传一遍。
+        cloud = controls.summaries(lib.folder, "live")[c["id"]]["cloud"]
+        assert "校验没有通过" in cloud["message"] and cloud["failure"] == {
+            "stage": "checking", "code": "QB_RECHECK",
+            "expected": len(SUB), "actual": len(SUB), "valid": 0.8,
+        }
+        cloud_jobs.action(lib, c["id"], tid, "retry")
+        job = step(lib, tid)
+        assert job["phase"] == "failed" and json.loads(job["failure"])["code"] == "SAME_FILES"
+        assert remote["state"] == "downloading" and subtitle.read_bytes() == b"partial"
     assert video.read_bytes() == VIDEO
     assert len([url for url, _ in calls if url.endswith("/get")]) == 1
     with db(lib.folder, "live") as con:
@@ -697,6 +707,22 @@ def test_boost_many_starts_each_boostable_download_once(setup, monkeypatch):
     def accelerable():
         return controls.summaries(lib.folder, "live")[c["id"]]["accelerable"]
 
+    assert accelerable() == 1
+    # qB 排队中的磁力显示为下载中，其实还没有清单：按钮和执行条件要一致。
+    with db(lib.folder, "live") as con:
+        con.execute("INSERT INTO season_metadata_holds VALUES(?)", (tid,))
+    row = service.list_transfers(lib.folder, lib.config(), c["id"])[0]
+    waiting = service.public_transfer(
+        {**row, "submitted": 900, "review_attempts": 3, "review_due": 1000}
+    )
+    assert accelerable() == 0 and not waiting["boostable"]
+    assert waiting["manifest_wait"] == {
+        "since": 900, "attempts": 3, "checked": 992,
+        "reason": "下载器还没有返回文件清单，可能仍在排队获取元数据",
+    }
+    assert not cloud_jobs.boost_many(lib, [c["id"]])["boosted"]
+    with db(lib.folder, "live") as con:
+        con.execute("DELETE FROM season_metadata_holds")
     assert accelerable() == 1
     result = cloud_jobs.boost_many(lib, [c["id"]])
     assert result["boosted"] == 0 and "公开" in result["skipped"][0]["reason"]

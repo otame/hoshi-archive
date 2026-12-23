@@ -14,7 +14,8 @@ from .catalog.common import namespace
 from .catalog.plex_matches import _build_or_get_index
 
 # In the order an episode moves through them.
-STAGES = ("waiting", "downloading", "organizing", "subtitle", "plex", "ready")
+# `library`: Plex already has the episode although this collection holds no file for it.
+STAGES = ("waiting", "downloading", "organizing", "subtitle", "plex", "library", "ready")
 _SLOT = re.compile(r"S(\d{1,3})E(\d{1,4})", re.I)
 
 
@@ -49,8 +50,39 @@ def _tracking(collection):
     )
 
 
-def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", web=""):
-    """`by_id` is the Plex index, or None while no Plex library has been read."""
+def _on_its_way(collection, activity):
+    """Which missing episodes a running download may still bring: a test for a target key.
+
+    A followed show only counts what the downloader is fetching right now; its later
+    episodes have not aired. Otherwise a season download may bring any episode, while a
+    download of single episodes brings just those."""
+    if activity is None:
+        transfers = collection.get("download_progress") or {}
+        running = int(transfers.get("count") or 0) > int(transfers.get("finished") or 0)
+        return lambda key: running and not _tracking(collection)
+    if _tracking(collection):
+        return lambda key: key in activity.downloading
+    return lambda key: activity.season or key in activity.keys
+
+
+def _requested(collection, activity, episodes):
+    """How far the episodes this collection was asked to download have got, when it only
+    ever downloaded single ones. The season as a whole is counted separately."""
+    if activity is None or activity.packs or _tracking(collection):
+        return None
+    wanted = [e for e in episodes if e["key"] in activity.requested]
+    if not wanted or len(wanted) == len(episodes):
+        return None
+    return {
+        "done": sum(e["stage"] in ("ready", "plex", "library") for e in wanted),
+        "total": len(wanted),
+        "keys": [e["key"] for e in wanted],
+    }
+
+
+def describe(collection, *, activity=None, by_id=None, watch=None, machine="", web=""):
+    """`by_id` is the Plex index, or None while no Plex library has been read.
+    `activity` says which episodes the downloads are for (`controls.Activity`)."""
     work = collection.get("work") or {}
     movie = work.get("kind") == "movie"
     connected = by_id is not None
@@ -67,12 +99,8 @@ def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", 
         for row in report.get("rows") or []
         if isinstance(row, dict) and row.get("key")
     }
-    transfers = collection.get("download_progress") or {}
-    # 追更时只把单集下载明确关联的集标为下载中，后面还没播的集继续等待。
     tracking = _tracking(collection)
-    busy = not tracking and int(transfers.get("count") or 0) > int(
-        transfers.get("finished") or 0
-    )
+    on_its_way = _on_its_way(collection, activity)
 
     episodes = []
     holds = Counter()
@@ -92,14 +120,19 @@ def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", 
             None,
         )
         if row.get("published") and (row.get("subtitle_satisfied") or row.get("waived")):
-            stage = "ready" if holder is not None or not connected else "plex"
+            if row.get("subtitle_published") is False and not row.get("waived"):
+                # A subtitle was matched but is not in the library yet, or cannot be written.
+                stage = "subtitle" if row.get("issues") else "organizing"
+            else:
+                stage = "ready" if holder is not None or not connected else "plex"
         elif row.get("published"):
             stage = "subtitle"
         elif row.get("downloaded"):
             stage = "organizing"
+        elif on_its_way(target.get("key")):
+            stage = "downloading"
         else:
-            in_progress = target.get("key") in downloading if tracking else busy
-            stage = "downloading" if in_progress else "waiting"
+            stage = "library" if holder is not None and not tracking else "waiting"
         seen = ((watch or {}).get(holder.get("rating_key") or "") or {}).get(slot) if holder else None
         if holder is not None:
             holds[id(holder)] += 1
@@ -118,13 +151,15 @@ def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", 
     later = set(report.get("later") or ())
     counted = [episode for episode in episodes if episode["key"] not in later]
     stages = Counter(episode["stage"] for episode in counted)
-    settled = stages["ready"] + stages["plex"]
+    own = stages["ready"] + stages["plex"]
+    settled = own + stages["library"]
     # Once tracking is stopped, episodes that never arrived are no longer expected.
     expected = len(counted) - (stages["waiting"] if collection.get("cancelled") else 0)
     # A pack may still need review even when Plex has every selected episode.
     # Preserve the per-episode counts: these files aren't confirmed targets yet.
     reviewing = report.get("scope_candidates") and not collection.get("cancelled")
-    done = bool(settled) and settled >= expected and not tracking and not reviewing
+    # Episodes Plex already had never finish a collection that has brought none itself.
+    done = bool(own) and settled >= expected and not tracking and not reviewing
 
     viewing = None
     playable = [episode for episode in counted if episode["in_plex"]]
@@ -151,10 +186,12 @@ def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", 
             else None,
             "last_viewed": max(episode["viewed"] for episode in playable),
         }
+    requested = _requested(collection, activity, episodes)
     return {
         "total": len(counted),
-        "ready": stages["ready"],
+        "ready": stages["ready"] + stages["library"],
         "settled": settled,
+        **({"requested": requested} if requested else {}),
         "stages": {stage: stages[stage] for stage in STAGES if stages[stage]},
         "done": done,
         # off: no Plex library to compare with; unseen: Plex does not list this work yet.
@@ -192,9 +229,10 @@ def annotate(root, config, collections, *, mode=None, activity=None):
     """从同一份下载状态计算片单进度和逐集就绪状态。"""
     from .transfers import controls
 
-    downloading = {}
+    transfers = {}
     cid = collections[0]["id"] if len(collections) == 1 else None
-    sizes = controls.summaries(root, mode or namespace(config), cid, downloading=downloading)
+    sizes = controls.summaries(root, mode or namespace(config), cid, activity=transfers)
+    idle = controls.Activity()
     empty = controls.summary([])
     by_id = plex_index(root, config, activity=activity)
     watch = None
@@ -212,7 +250,7 @@ def annotate(root, config, collections, *, mode=None, activity=None):
         if _tracking(collection) and report.get("later"):
             collection["report"] = {**report, "later": [], "complete": False}
         collection["readiness"] = describe(
-            collection, downloading=downloading.get(cid, ()),
+            collection, activity=transfers.get(cid, idle),
             by_id=by_id, watch=watch, machine=machine, web=web,
         )
     return collections

@@ -216,13 +216,17 @@ class CloudWorker(BackgroundService):
             return
         except TransferError as exc:
             transient = exc.code == "CLOUD_RETRY" or exc.status >= 500
-            self._error(job, exc.message, transient, wait=exc.code == "CLOUD_WAIT")
-        except (OSError, requests.RequestException):
-            self._error(job, "115 回传中断，请检查网络、磁盘空间及写入权限", True)
+            self._error(job, exc.message, transient, wait=exc.code == "CLOUD_WAIT", code=exc.code)
+        except (OSError, requests.RequestException) as exc:
+            self._error(
+                job, "115 回传中断，请检查网络、磁盘空间及写入权限", True, code=type(exc).__name__
+            )
         except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-            self._error(job, "OpenList 或 qB 返回了不完整的数据，请核对任务", False)
+            self._error(
+                job, "OpenList 或 qB 返回了不完整的数据，请核对任务", False, code="INVALID_RESPONSE"
+            )
 
-    def _error(self, job, message, transient, wait=False):
+    def _error(self, job, message, transient, wait=False, *, code=""):
         """wait: qB is fetching metadata or moving files. Do not use up retries."""
         tid = job["transfer_id"]
         with command(self.library, tid):
@@ -251,7 +255,13 @@ class CloudWorker(BackgroundService):
                     due=time.time() + min(120, 2 ** min(n, 7)),
                 )
             else:
-                update(self.root, tid, message=message, phase="failed")
+                failure = {
+                    "stage": current["phase"],
+                    "code": code,
+                    "expected": current["total"],
+                    "actual": current["done"],
+                }
+                update(self.root, tid, message=message, phase="failed", failure=dumps(failure))
         self._wake(job)
 
     def _cloud(self, client, job, cfg, row):
@@ -284,7 +294,13 @@ class CloudWorker(BackgroundService):
             self._move(job, remote_id=task["id"])
         status = int(task["state"])
         if status in (4, 7):
-            fail("OpenList 离线任务已取消或失败，请核对 115 配额及任务详情")
+            if status == 4:
+                fail("115 离线任务已取消，没有回传任何文件", "OFFLINE_CANCELLED")
+            fail(
+                "115 离线任务失败，没有回传任何文件。原因请在 OpenList 的任务详情里查看，"
+                "可能是资源无法下载或离线配额不足",
+                "OFFLINE_FAILED",
+            )
         if status != 2:
             if now - job["submitted"] > 1200:
                 fail("115 云下载已等待 20 分钟，云端任务保留，可稍后重试")
@@ -299,6 +315,11 @@ class CloudWorker(BackgroundService):
         if job["kind"] == "boost":
             _, selected = acceleration.inspect(self.root, cfg, row)
             files = acceleration.match(files, selected)
+            if job["rejected"] and cloud_jobs.manifest_digest(files) == job["rejected"]:
+                fail(
+                    "115 上还是上次那批文件，它们回传后没有通过 qB 校验，不再重复回传。原 qB 任务继续下载",
+                    "SAME_FILES",
+                )
         total = sum(f["size"] for f in files)
         self._move(
             job,

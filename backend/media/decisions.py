@@ -34,6 +34,12 @@ def is_hardsub_confirmed(decisions, key, identities, *, version_id=None):
     return False
 
 
+def hardsub_file(decisions, key, *, version_id=None):
+    """确认硬字幕时那份视频文件的标识，和它的路径、所属下载无关。"""
+    files = ((decisions or {}).get("hardsub_files") or {}).get(key)
+    return files.get(str(version_id)) if version_id and isinstance(files, dict) else None
+
+
 def record_waive(decisions, key, *, version_id=None):
     if version_id:
         v2 = decisions.setdefault("waivers_v2", {})
@@ -62,7 +68,12 @@ def record_subtitle(decisions, key, candidate_id, *, version_id=None):
     return decisions
 
 
-def record_hardsub(decisions, key, source_identity, *, version_id=None):
+def record_hardsub(decisions, key, source_identity, *, version_id=None, file=None):
+    if version_id and file:
+        files = decisions.setdefault("hardsub_files", {})
+        if not isinstance(files, dict):
+            files = decisions["hardsub_files"] = {}
+        files[key] = {**(files.get(key) or {}), str(version_id): file}
     if version_id:
         v2 = decisions.setdefault("hardsubs_v2", {})
         if not isinstance(v2, dict):
@@ -77,6 +88,26 @@ def record_hardsub(decisions, key, source_identity, *, version_id=None):
             legacy = decisions["hardsubs"] = {}
         legacy[key] = source_identity
     return decisions
+
+
+def subtitle_choice(decisions, conflict):
+    """What the user picked for a subtitle that stands on another one's path, if both are
+    still the files the choice was made for."""
+    chosen = ((decisions or {}).get("subtitle_targets") or {}).get(conflict["path"])
+    names = ("source_identity", "existing_identity")
+    if chosen and all(chosen.get(n) == conflict[n] for n in names):
+        return chosen["action"]
+    return None
+
+
+def record_subtitle_choices(decisions, action, conflicts):
+    targets = decisions.setdefault("subtitle_targets", {})
+    for conflict in conflicts:
+        targets[conflict["path"]] = {
+            "action": action,
+            "source_identity": conflict["source_identity"],
+            "existing_identity": conflict["existing_identity"],
+        }
 
 
 def sanitize_subtitles(decisions, loaded, fits_episode):

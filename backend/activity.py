@@ -51,6 +51,8 @@ LABELS = {
     "relocated": "调整入库位置",
     "group_swapped": "换成主字幕组版本",
     "version_chosen": "选定入库版本",
+    "subtitle_chosen": "选定同名字幕",
+    "extras_chosen": "处理旧版特典",
     "adopted": "从 Plex 认领",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
@@ -85,7 +87,7 @@ CATEGORIES = {
         "upgrade_stalled", "upgrade_mismatch",
     },
     "subtitle": {
-        "local_subtitles", "fonts", "waive", "hard_sub", "subtitle",
+        "local_subtitles", "fonts", "waive", "hard_sub", "subtitle", "subtitle_chosen",
         "subtitle_preview", "subtitle_confirm", "subtitle_error",
         "subtitle_autofill", "subtitle_waive_lifted",
     },
@@ -94,7 +96,7 @@ CATEGORIES = {
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
         "source_override", "replaced", "relocated", "group_swapped",
-        "version_chosen", "adopted",
+        "version_chosen", "extras_chosen", "adopted",
     },
 }
 

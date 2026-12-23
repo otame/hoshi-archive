@@ -491,6 +491,53 @@ def test_manual_plan_reports_a_busy_worker(setup, monkeypatch):  # noqa: F811
     assert busy.value.status_code == 409
 
 
+def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.library.plan_jobs.START_WAIT", 0.05)
+    monkeypatch.setattr("backend.library.BUSY_TIMEOUT", 0.1)  # 等不到就重排，不报错。
+    app = create_app(tmp_path, "demo", start_worker=False)
+    lib = app.state.library
+    first, second = (
+        lib.create({**WORK, "source_id": str(n)}, "aired", TARGET, {"preview": True})["id"]
+        for n in (5, 6)
+    )
+    planned = []
+    monkeypatch.setattr(
+        lib, "_manual_plan", lambda c, plan=lib._manual_plan: planned.append(c["id"]) or plan(c)
+    )
+    held, release = threading.Event(), threading.Event()
+
+    def organise():
+        with lib.work:
+            held.set()
+            release.wait(10)
+
+    worker = threading.Thread(target=organise)
+    worker.start()
+    held.wait(5)
+    with TestClient(app) as client:
+        urls = [f"/api/collections/{cid}/plans" for cid in (first, second)]
+        waiting = [client.post(url) for url in (urls[0], urls[0], urls[1])]
+        assert [r.status_code for r in waiting] == [202] * 3
+        one, again, two = (r.json() for r in waiting)
+        assert one["task"] == again["task"] and (one["state"], one["position"]) == ("queued", 1)
+        assert two["position"] == 2 and not planned
+        listed = client.get("/api/collections")
+        assert "decisions" not in listed.json()["items"][0]
+        parts = [p.split(";")[0] for p in listed.headers["server-timing"].split(", ")]
+        assert parts == ["queue", "read", "assemble", "json"]
+        release.set()
+        worker.join()
+        for url, task in zip(urls, (one["task"], two["task"])):
+            deadline = time.monotonic() + 10
+            while (job := client.get(f"{url}/{task}").json())["state"] in ("queued", "running"):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            assert job["state"] == "done" and job["plan"]["plan_version"]
+        assert planned == [first, second]
+        assert client.get(f"{urls[1]}/{one['task']}").status_code == 404
+        assert client.post(urls[0]).json()["id"]  # 空闲时当场返回预览。
+
+
 def test_old_lookups_are_pruned_and_receipts_are_kept(tmp_path):
     lib = Library(tmp_path, "live")
     now = time.time()

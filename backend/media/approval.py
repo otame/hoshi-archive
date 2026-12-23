@@ -80,7 +80,12 @@ def _content(plan):
         "swaps": _swaps(plan),
         "releases": sorted(releases),
         "outside": sorted(outside),
+        "outside_stamps": _outside_stamps(plan),
     }
+
+
+def _outside_stamps(plan):
+    return {p: s for e in plan.get("outside_extras") or () for p, s in e.get("stamps", {}).items()}
 
 
 def _covers(content, plan):
@@ -99,6 +104,9 @@ def _covers(content, plan):
         ):
             return False
     if any(content["swaps"].get(key) != swap for key, swap in _swaps(plan).items()):
+        return False
+    known = content.get("outside_stamps") or {}
+    if any(known.get(p, s) != s for p, s in _outside_stamps(plan).items()):
         return False
     releases, outside = _cleanup(plan)
     return releases <= set(content["releases"]) and outside <= set(content["outside"])

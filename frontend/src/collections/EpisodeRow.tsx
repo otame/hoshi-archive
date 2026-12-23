@@ -5,6 +5,8 @@ import { Icon } from "../components/icons";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
 import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
+import { SubtitleChoice, SubtitleOptions } from "./SubtitleChoice";
+import { stageLabels } from "../components/readiness";
 
 // 逐集状态里的一集：一行说这一集走到哪一步，点开看文件和字幕。
 export function EpisodeRow({
@@ -40,6 +42,8 @@ export function EpisodeRow({
   const seen = (c.readiness?.episodes || []).find(
     (e) => e.key === r.key,
   );
+  // 这张片单没有收，Plex 里原本就有：不是缺片，也不用再下载。
+  const had = seen?.stage === "library";
   return (
     <div className={"ep" + (open ? " is-open" : "")}>
       <button
@@ -51,7 +55,9 @@ export function EpisodeRow({
         <b className="ep-key">{r.key === "movie" ? "电影" : r.key}</b>
         <span className="ep-title">{r.title}</span>
         <span className="ep-states">
-          {web ? (
+          {had ? (
+            <Pill tone="ok">{stageLabels.library}</Pill>
+          ) : web ? (
             <Pill tone="info">追更 {tierBadge(web) || "WEB"}</Pill>
           ) : (
             <>
@@ -68,8 +74,8 @@ export function EpisodeRow({
               )}
             </>
           )}
-          {sub.label !== state.label && <Pill tone={sub.tone}>{sub.label}</Pill>}
-          <Pill tone={state.tone}>{state.label}</Pill>
+          {!had && sub.label !== state.label && <Pill tone={sub.tone}>{sub.label}</Pill>}
+          {!had && <Pill tone={state.tone}>{state.label}</Pill>}
           {web && <BdStep row={r} />}
           {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}
           {seen?.watched ? (
@@ -96,9 +102,11 @@ export function EpisodeRow({
         <EpisodeDetail
           row={r}
           web={web}
+          had={had}
           disabled={disabled}
           action={action}
           issueAction={issueAction}
+          conflicts={conflicts}
         />
       )}
     </div>
@@ -109,23 +117,38 @@ export function EpisodeRow({
 function EpisodeDetail({
   row: r,
   web,
+  had,
   disabled,
   action,
   issueAction,
+  conflicts,
 }: {
   row: ReportRow;
   /** 这一集在库里还是追更的 WEB 版时，那一版的情况。 */
   web: ReportRow | undefined;
+  /** 这张片单没有收，Plex 里原本就有。 */
+  had: boolean;
   disabled: boolean;
   action: ReturnType<typeof useAction>;
   issueAction: (payload: IssueDecision) => Promise<void>;
+  conflicts: ReturnType<typeof useConflictChoices>;
 }) {
   return (
     <div className="ep-detail">
-      {r.issues?.map((i, n) => (
+      {/* 同名字幕的说明写在下面的对比里，不重复提示。 */}
+      {r.issues?.filter((i) => !(i.code === "TARGET_CONFLICT" && r.subtitle_conflicts?.length)).map((i, n) => (
         <Notice key={n} tone="warn">
           {i.message}
         </Notice>
+      ))}
+      {r.subtitle_conflicts?.map((s) => (
+        <SubtitleChoice
+          key={s.source_identity + s.existing_identity}
+          conflict={s}
+          chosen={conflicts.chosen[s.source_identity]}
+          disabled={disabled}
+          settle={conflicts.settle}
+        />
       ))}
       <dl>
         {r.source && (
@@ -182,59 +205,50 @@ function EpisodeDetail({
       {!r.source &&
         !r.destination &&
         !r.issues?.length && (
-          <p className="muted">还没有对应这一集的文件。</p>
+          <p className="muted">
+            {had
+              ? "Plex 里已经有这一集，这张片单没有收，也不会改动它。"
+              : "还没有对应这一集的文件。"}
+          </p>
         )}
-      {((r.candidates?.length ?? 0) > 0 ||
-        (!r.subtitle_satisfied && r.downloaded)) && (
+      <SubtitleOptions
+        row={r}
+        disabled={disabled}
+        pick={(candidate_id, language) =>
+          action.run(() =>
+            issueAction({ action: "subtitle", key: r.key, candidate_id, ...(language ? { language } : {}) }),
+          )
+        }
+      />
+      {!r.subtitle_satisfied && r.downloaded && (
         <div className="actions">
-          {r.candidates?.map((s) => (
-            <button
-              key={s.id}
-              disabled={disabled}
-              onClick={() =>
-                action.run(() =>
-                  issueAction({
-                    action: "subtitle",
-                    key: r.key,
-                    candidate_id: s.id,
-                  }),
-                )
-              }
-            >
-              {s.label || s.name || s.id} · 选用
-            </button>
-          ))}
-          {!r.subtitle_satisfied && r.downloaded && (
-            <>
-              <button
-                disabled={disabled}
-                onClick={() =>
-                  action.run(() =>
-                    issueAction({
-                      action: "waive",
-                      key: r.key,
-                    }),
-                  )
-                }
-              >
-                不再为此集补字幕
-              </button>
-              <button
-                disabled={disabled}
-                onClick={() =>
-                  action.run(() =>
-                    issueAction({
-                      action: "hard_sub",
-                      key: r.key,
-                      source_identity: r.source_identity,
-                    }),
-                  )
-                }
-              >
-                确认含目标硬字幕
-              </button>
-            </>
-          )}
+          <button
+            disabled={disabled}
+            onClick={() =>
+              action.run(() =>
+                issueAction({
+                  action: "waive",
+                  key: r.key,
+                }),
+              )
+            }
+          >
+            不再为此集补字幕
+          </button>
+          <button
+            disabled={disabled}
+            onClick={() =>
+              action.run(() =>
+                issueAction({
+                  action: "hard_sub",
+                  key: r.key,
+                  source_identity: r.source_identity,
+                }),
+              )
+            }
+          >
+            确认含目标硬字幕
+          </button>
         </div>
       )}
     </div>

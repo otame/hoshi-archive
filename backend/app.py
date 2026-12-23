@@ -1,4 +1,5 @@
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,6 +18,18 @@ from .library import Library
 from .schemas.base import ERRORS
 from .schemas.errors import SettingsError, settings_error, validation_error
 from .settings_ui import settings_metadata
+
+
+class Received:
+    """记下请求到达的时刻。工作线程都忙时请求要排队，处理函数自己看不到这段等待。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            scope.setdefault("state", {})["received"] = time.perf_counter()
+        await self.app(scope, receive, send)
 
 
 class FrontendFiles(StaticFiles):
@@ -142,6 +155,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     # NAS 时差别很明显。图片、压缩包、音视频在 Starlette 的默认排除列表里，不会再压一遍。
     # 压缩级别取中间值：再高也小不了多少，却更吃 NAS 的 CPU。
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+    app.add_middleware(Received)  # 最后加的在最外层，记下的是请求刚到的时刻。
 
     # 请求校验失败（422）：detail 是一句指明字段的中文，不是 FastAPI 默认的英文错误列表。
     app.add_exception_handler(RequestValidationError, validation_error)
