@@ -428,7 +428,7 @@ def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
         tracked = by_root[str(tracking)]
         assert (tracked["kind"], tracked["lifecycle"], tracked["source_tier"]) == (
             "tracking",
-            "aired",
+            "collecting",  # 没追更过：不是「已完结」，缺两集也不是「已停止追更」
             "web",
         )
         # 一季 6 集里 Plex 只有 4 集：片单照整季建，缺的两集照实显示。
@@ -634,7 +634,7 @@ def test_a_later_cour_filed_as_its_own_season_is_matched_to_the_single_season(
         # 剧集库里的前半段照旧管整季；追番目录里的后半段只管它这一段。
         assert (archive["progress"]["published"], archive["progress"]["total"]) == (6, 13)
         assert [t["key"] for t in later["targets"]] == [f"S01E{n:02d}" for n in range(7, 14)]
-        assert (later["kind"], later["lifecycle"], later["source_tier"]) == ("tracking", "aired", "web")
+        assert (later["kind"], later["lifecycle"], later["source_tier"]) == ("tracking", "collecting", "web")
         assert (later["progress"]["published"], later["progress"]["total"]) == (7, 7)
         versions = ledger.active_versions(library.folder, later["id"])
         assert versions["S01E07"]["dest"] == str(back / "[LoliHouse] Hokan S02E07.mkv")

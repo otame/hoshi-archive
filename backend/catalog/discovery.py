@@ -687,6 +687,8 @@ class _LibraryEvidence(NamedTuple):
     summaries: dict
     reports_by_cid: dict
     existing_roots: list
+    paused: set  # 订阅已暂停的片单
+    ready_slots: object  # meta -> 这张片单已就绪的集（播出集序）
 
 
 def _collection_meta(row, work: dict) -> dict:
@@ -734,6 +736,8 @@ def _collection_meta(row, work: dict) -> dict:
             "aired" if targets and len(aired) == len(targets) else col_ordering,
         ),
         "aired_keys": aired,
+        "work": work,
+        "targets": targets,
         "target_count": len(targets),
         "target_slots": target_slots,
         "target_seasons": target_seasons,
@@ -922,13 +926,41 @@ def _collection_badge(meta: dict, view: _ScopedCollection, scope, reports_by_cid
     }
 
 
-def _card_local_inventory(matches, scope, summaries: dict, reports_by_cid: dict) -> _LocalInventory:
+def _ready_slots(root, config, reports_by_cid: dict):
+    """按需算出一张片单已就绪的集，口径和片库的进度（readiness）相同；同一次请求里只算一遍。"""
+    from .. import readiness
+
+    known = {}
+    index = []
+
+    def ready_slots(meta: dict) -> list:
+        if meta["id"] not in known:
+            if not index:
+                # 卡片刚按这份 Plex 快照标记过，这里只读现成的，不再触发同步。
+                index.append(readiness.plex_index(root, config, cached_only=True))
+            state = readiness.describe(
+                {**meta, "report": reports_by_cid.get(meta["id"])}, by_id=index[0]
+            )
+            aired = meta["aired_keys"]
+            known[meta["id"]] = [
+                inventory.key_to_slot(aired.get(episode["key"], episode["key"]))
+                for episode in state["episodes"]
+                if episode["stage"] == "ready"
+            ]
+        return known[meta["id"]]
+
+    return ready_slots
+
+
+def _card_local_inventory(matches, scope, evidence: _LibraryEvidence) -> _LocalInventory:
     """Fold a card's matched collections into per-slot ledger entries, fallbacks and best badge."""
+    summaries, reports_by_cid = evidence.summaries, evidence.reports_by_cid
     local_slot_entries: dict[object, list[tuple[str, str, str]]] = {}
     fallback_published_count = 0
     fallback_tiers = []
     best_badge = None
     best_rank = None
+    best_match = None
     for meta, is_direct in matches:
         summary = summaries.get(meta["id"]) or {
             "installed_keys": [],
@@ -955,6 +987,14 @@ def _card_local_inventory(matches, scope, summaries: dict, reports_by_cid: dict)
             if best_rank is None or rank < best_rank:
                 best_rank = rank
                 best_badge = badge
+                best_match = (meta, view, effective)
+    if best_badge is not None:
+        meta, view, effective = best_match
+        best_badge["ready"] = sum(
+            not view.trimmed or inventory.slot_in_scope(slot, effective)
+            for slot in evidence.ready_slots(meta)
+        )
+        best_badge["paused"] = meta["lifecycle"] == "tracking" and meta["id"] in evidence.paused
     return _LocalInventory(
         local_slot_entries, fallback_published_count, fallback_tiers, best_badge
     )
@@ -1034,7 +1074,7 @@ def _card_library_entry(
     card: dict, scope, matches, same_work, evidence: _LibraryEvidence
 ) -> dict:
     """Aggregate active badge + file-reconciled local/Plex inventory for one card."""
-    local = _card_local_inventory(matches, scope, evidence.summaries, evidence.reports_by_cid)
+    local = _card_local_inventory(matches, scope, evidence)
     plex = _plex_evidence(card)
     in_library = local.published_count > 0 or plex.downloaded
     merged_slots = _merge_slot_sources(
@@ -1106,7 +1146,14 @@ def _attach_library_state(root, cards, config=None, library=None):
     reports_by_cid, summaries = inventory.load_matched_reports_and_summaries(
         root, library, matched_cids, index.meta_by_cid, known_roots
     )
-    evidence = _LibraryEvidence(overrides, summaries, reports_by_cid, existing_roots)
+    evidence = _LibraryEvidence(
+        overrides,
+        summaries,
+        reports_by_cid,
+        existing_roots,
+        inventory.paused_subscriptions(root, library) if matched_cids else set(),
+        _ready_slots(root, config or {}, reports_by_cid),
+    )
 
     # Phase 3: Aggregate active badge + file-reconciled local/Plex inventory per card.
     return [

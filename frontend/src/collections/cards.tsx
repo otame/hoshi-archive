@@ -1,10 +1,10 @@
 import React from "react";
 import { Cover, Tone } from "../components/ui";
-import type { SourceTier } from "../lib/source";
+import { TIER_LABELS } from "../lib/source";
 import { warmCollection } from "../work/artwork";
 import { ReadyBadge, ReadyMeter, scopePending } from "../components/readiness";
 import type { CollectionBase } from "../api/types";
-import { PosterBar, PosterFlag, PosterTileBody } from "../components/poster";
+import { PosterBar, PosterFlag, PosterTileBody, SourcePill } from "../components/poster";
 import { cloudView, DownloadActions, DownloadProgress } from "./downloads";
 import { leadOf, tierOf, watchOf, type WorkGroup } from "./groups";
 import { scaleOf, scopeMark, scopeName, scopeOf } from "./scope";
@@ -13,18 +13,11 @@ import {
   isSettled,
   settledFault,
   settledLabel,
-  SourceTierBadge,
+  sourceTierOf,
   StatusPill,
   statusTone,
   viaPlex,
 } from "./status";
-
-const tierMarks: Record<SourceTier, string> = {
-  bd: "BD",
-  web: "WEB",
-  mixed: "BD/WEB",
-  unknown: "",
-};
 
 // 海报墙上的一张：一部作品。海报、片名、年份和季数集数，右上角片源、右下角看到哪了。
 // 还有没就绪的，在海报底部说明是哪一季卡在哪一步，正在下载的再画一条进度。
@@ -78,9 +71,7 @@ export const PosterCard = React.memo(function PosterCard({
       fallback={work.poster_fallback}
       overlay={
         <>
-          {tier && tierMarks[tier] && (
-            <span className={"source-pill source-pill-" + tier + " lib-tier"}>{tierMarks[tier]}</span>
-          )}
+          <SourcePill tier={tier} className="lib-tier" />
           {flag && (
             <PosterFlag tone={settled ? "warn" : statusTone(c)} percent={percent}>
               {flag}
@@ -100,7 +91,7 @@ export const PosterCard = React.memo(function PosterCard({
   const spoken = [
     work.title,
     facts,
-    tier && tierMarks[tier],
+    tier && tier !== "unknown" && TIER_LABELS[tier],
     state + (!settled && percent !== null ? " " + percent + "%" : ""),
     watch?.text,
   ]
@@ -186,7 +177,7 @@ export function CollectionCard({
         </small>
         <div className="collection-badges">
           <StatusPill collection={c} />
-          <SourceTierBadge collection={c} />
+          <SourcePill tier={sourceTierOf(c)} />
         </div>
       </div>
       <div className="download-card-state">

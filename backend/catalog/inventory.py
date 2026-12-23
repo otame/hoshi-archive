@@ -87,6 +87,20 @@ def load_collection_reports(root, cids, library=None):
         return {}
 
 
+def paused_subscriptions(root, library=None) -> set[str]:
+    """订阅还在、但已经暂停的片单。完结停订的也会关掉订阅，它们的片单不再是追更中，由调用方按 lifecycle 区分。"""
+    query = "SELECT collection_id FROM subscriptions WHERE enabled=0 OR status='paused'"
+    try:
+        if library is not None:
+            rows = library.store.all(query)
+        else:
+            with readonly_library(root, timeout=5) as con:
+                rows = [] if con is None else con.execute(query).fetchall()
+    except Exception:
+        return set()
+    return {str(row["collection_id"]) for row in rows}
+
+
 _STRONG_PLEX_REASONS = frozenset(
     {
         "plex_section",

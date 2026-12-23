@@ -1,4 +1,5 @@
 import { quarterMonths, quarterNow, yearNow } from "../lib/calendar";
+import { TIER_LABELS } from "../lib/source";
 
 // 海报墙的筛选项、默认筛选和星期的叫法。
 
@@ -31,9 +32,9 @@ export const sorts = [
 ];
 export const sourceTiers: Record<string, string> = {
   all: "全部",
-  bd: "BD 压制源",
-  web: "WEB 源",
-  unknown: "已入库（未区分片源）",
+  bd: TIER_LABELS.bd,
+  web: TIER_LABELS.web,
+  unknown: TIER_LABELS.unknown,
   none: "未入库",
 };
 // Bangumi 收藏筛选：连了 Bangumi 账号才出现。

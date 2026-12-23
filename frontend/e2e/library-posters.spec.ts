@@ -215,7 +215,7 @@ test("片单页顶上可以在同一部作品的几季之间切换", async ({ pa
     await expect(page.locator(".lib-card")).toHaveCount(1);
     const card = page.locator("a.lib-card");
     await expect(card).toHaveAttribute("href", "#/collections/" + first);
-    await expect(card.locator(".poster-flag")).toHaveText("S1 · 等待选择片源");
+    await expect(card.locator(".poster-flag")).toHaveText("S1 · 待选片源");
     await expect(card.locator(".poster-tile-sub")).toContainText("2 季 · 14 集");
     await card.click();
 
@@ -343,8 +343,8 @@ test("番剧、剧场版、特别篇可以分开看，选过的类型下次还�
   await expect(page.getByRole("link", { name: /一部剧场版/ })).toBeVisible();
   // 其余几排按钮上的数字跟着只数剧场版。
   await expect(
-    page.getByRole("group", { name: "按片源筛选" }).getByRole("button", { name: /WEB 源/ }),
-  ).toHaveText("WEB 源0");
+    page.getByRole("group", { name: "按片源筛选" }).getByRole("button", { name: /^WEB/ }),
+  ).toHaveText("WEB0");
 
   // 只看番剧时，那部剧的海报只代表正片两季；特别篇那张片单单独在「特别篇 · OVA」里。
   await kinds.getByRole("button", { name: /番剧/ }).click();
@@ -398,7 +398,7 @@ test("真实片单出现在海报墙上，点海报进片单；订阅页不再�
 
     await page.goto("/#/collections");
     const card = page.locator('a.lib-card[href="#/collections/' + id + '"]');
-    await expect(card.locator(".poster-flag")).toHaveText("等待选择片源");
+    await expect(card.locator(".poster-flag")).toHaveText("待选片源");
     await card.click();
     await expect(page.getByRole("button", { name: "去选片源" })).toBeVisible();
 

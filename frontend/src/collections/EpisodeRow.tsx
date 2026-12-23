@@ -60,12 +60,15 @@ export function EpisodeRow({
                   {tierBadge(r)}
                 </Pill>
               )}
-              <Pill tone={r.downloaded ? "ok" : "muted"}>
-                {r.downloaded ? "已下载" : "未下载"}
-              </Pill>
+              {/* 已入库的一定下载过，不用再说一遍。 */}
+              {!r.published && (
+                <Pill tone={r.downloaded ? "ok" : "muted"}>
+                  {r.downloaded ? "已下载" : "未下载"}
+                </Pill>
+              )}
             </>
           )}
-          <Pill tone={sub.tone}>{sub.label}</Pill>
+          {sub.label !== state.label && <Pill tone={sub.tone}>{sub.label}</Pill>}
           <Pill tone={state.tone}>{state.label}</Pill>
           {web && <BdStep row={r} />}
           {seen?.stage === "plex" && <Pill tone="info">等 Plex 扫描</Pill>}

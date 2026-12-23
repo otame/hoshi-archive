@@ -36,7 +36,7 @@ test("搜索结果按已入库片源显示 BD / WEB 角标", async ({ page }) =>
   const results = page.getByRole("region", {name: "搜索结果"});
   const card = (title: string) => results.locator(".work-result-card", {hasText: title});
   await expect(card("角标蓝光").locator(".library-check-bd")).toHaveText("BD");
-  await expect(card("角标蓝光").locator(".library-check")).toHaveAttribute("title", "Plex 已入库 · BD 压制源（文件名/压制组特征） · 12 集");
+  await expect(card("角标蓝光").locator(".library-check")).toHaveAttribute("title", "Plex 已入库 · BD（文件名/压制组特征） · 12 集");
   await expect(card("角标蓝光")).toHaveAccessibleName(/已入库 BD/);
   await expect(card("角标网络").locator(".library-check-web")).toHaveText("WEB");
   await expect(card("角标混合").locator(".library-check-mixed")).toHaveText("BD/WEB");

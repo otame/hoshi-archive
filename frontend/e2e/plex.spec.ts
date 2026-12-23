@@ -136,6 +136,9 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     await expect(page.getByRole("button", { name: /S01E07/ })).toContainText("已看");
     await expect(page.getByRole("button", { name: /S01E08/ })).toContainText("看到 25%");
     await expect(page.getByRole("button", { name: /S01E02/ })).toContainText("等 Plex 扫描");
+    // 已入库的集不再重复写「已下载」；Plex 扫到的集也不说还在等扫描。
+    await expect(page.getByRole("button", { name: /S01E07/ })).toContainText("已入库");
+    await expect(page.getByRole("button", { name: /S01E07/ })).not.toContainText(/已下载|Plex 扫描/);
 
     // 设置页给出 Webhook 地址。
     await page.goto("/#/settings");
@@ -177,7 +180,7 @@ test("Plex 的观看进度显示在海报和片单上，Webhook 通知后几秒�
     // 列表卡片只说看到哪了：没有眼睛图标，去 Plex 的入口只在详情页。
     await expect(card.locator(".icon-eye")).toHaveCount(0);
     await expect(card.getByRole("link", { name: "在 Plex 中打开" })).toHaveCount(0);
-    if (filed) await expect(card.locator(".pill")).toHaveText("已入库 · 等 Plex 扫描");
+    if (filed) await expect(card.locator(".pill")).toHaveText("等 Plex 扫描");
 
     // 海报墙上也看得到。
     await page.goto("/#/wall");

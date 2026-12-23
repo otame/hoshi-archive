@@ -1,16 +1,10 @@
 import React, { useEffect, useState } from "react";
+import { SourcePill } from "../components/poster";
 import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import { useAction } from "../api/load";
-import { sourceReasonLabel, SubjectLibraryState } from "../lib/source";
+import { sourceReasonLabel, SubjectLibraryState, TIER_LABELS } from "../lib/source";
 import type { SourceTierOverride } from "../api/types";
-
-function tierTagText(tier?: string | null): string {
-  if (tier === "bd") return "BD";
-  if (tier === "web") return "WEB";
-  if (tier === "mixed") return "BD/WEB";
-  return "待确认";
-}
 
 export function SourceTierControl({
   subjectId,
@@ -64,7 +58,7 @@ export function SourceTierControl({
       return (
         <div className="work-source-bar" aria-label="已入库片源标注">
           <div className="work-source-info">
-            <span className="work-source-pill work-source-pill-unknown">同步中</span>
+            <SourcePill tier="unknown" unknown>同步中</SourcePill>
             <span className="work-source-meta">正在读取 Plex 媒体库片源状态…</span>
           </div>
         </div>
@@ -78,10 +72,11 @@ export function SourceTierControl({
     state.library_source_override === "bd" || state.library_source_override === "web"
       ? state.library_source_override
       : "auto";
-  const reason = sourceReasonLabel(state.library_source_reason);
+  // 认不出片源时胶囊已经写了「片源未知」，不再重复当作依据。
+  const reason = effective === "unknown" ? "" : sourceReasonLabel(state.library_source_reason);
   const autoTag =
     state.library_source_override && state.library_source_auto
-      ? `自动识别：${tierTagText(state.library_source_auto)}`
+      ? `自动识别：${TIER_LABELS[state.library_source_auto]}`
       : "";
   const presence = state.plex_downloaded
     ? isMovie || !state.plex_count
@@ -114,9 +109,7 @@ export function SourceTierControl({
   return (
     <div className="work-source-bar" aria-label="已入库片源标注">
       <div className="work-source-info">
-        <span className={`work-source-pill work-source-pill-${effective}`}>
-          {tierTagText(effective)}
-        </span>
+        <SourcePill tier={effective} unknown />
         <span className="work-source-meta">{infoParts.join(" · ")}</span>
       </div>
       <div className="segments work-source-switch" role="group" aria-label="调整已入库片源">

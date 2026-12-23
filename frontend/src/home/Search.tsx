@@ -3,13 +3,12 @@ import { Cover, Empty, Notice } from "../components/ui";
 import type { Data } from "../api/client";
 import { useLoad } from "../api/load";
 import { go, params } from "../lib/navigation";
-import { sourceRibbon } from "../lib/source";
+import { sourceRibbon, type SourceTier } from "../lib/source";
 import { Icon } from "../components/icons";
-// 封面上的入库胶囊和首页、片库的片源胶囊同一种配色。
-import "../components/poster.css";
+import { SourcePill } from "../components/poster";
 
 /** 搜索结果的已入库片源角标；未入库返回 null。 */
-function libraryBadge(work: Data): { text: string; tone: string; detail: string } | null {
+function libraryBadge(work: Data): { text: string; tone: SourceTier; detail: string } | null {
   const state = work.library_state;
   if (!state?.in_library) return null;
   const ribbon = sourceRibbon(state.library_source, state.library_source_reason);
@@ -209,14 +208,16 @@ export function SearchResults({ search }: { search: string }) {
               <span className="result-cover">
                 <Cover src={work.poster} fallback={work.poster_fallback} alt="" />
                 {badge && (
-                  <span
-                    className={"source-pill source-pill-" + badge.tone + " library-check library-check-" + badge.tone}
+                  <SourcePill
+                    tier={badge.tone}
+                    unknown
+                    className={"library-check library-check-" + badge.tone}
                     title={badge.detail}
                     aria-hidden="true"
                   >
                     <Icon name="check" size={12} />
                     {badge.text}
-                  </span>
+                  </SourcePill>
                 )}
               </span>
               <span className="result-copy">

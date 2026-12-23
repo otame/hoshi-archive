@@ -84,6 +84,8 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
   const id = await orderWithDownload(request, movie, ["movie"], { strict_simplified: true }, "web");
   const message = "自动清理已停止，已保留剩余源文件，请人工核对后点「清理源文件」";
   let failing = false;
+  let cleanup = "pending";
+  let plex = "off";
   try {
     await expect.poll(() => ready(request, id), { timeout: 30000 }).toBe(true);
     await page.route("**/api/collections/" + id, async (route) => {
@@ -95,11 +97,23 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
         status: "blocked",
         message: failing ? "请检查下载器中的任务状态" : message,
       });
-      body.report.source_cleanup = { status: "protected", message, files: 0, bytes: 0 };
+      body.report.source_cleanup = { status: cleanup, message, files: 0, bytes: 0 };
+      body.readiness.plex = plex;
       await route.fulfill({ response, json: body });
     });
     const prompt = page.getByText("下载任务需要核对文件清单或状态。");
     await page.goto("/#/collections/" + id);
+    // 每一集都就绪了：不再说还在等 Plex 扫描。会自己重试的清理不贴标签，原因写在说明里。
+    await expect(page.locator(".ready-line")).toHaveText("已就绪");
+    await expect(page.locator(".hero-meta .pill")).toHaveCount(0);
+    await expect(page.locator(".collection-notes")).toContainText("自动清理已停止");
+    // 要人处理的才贴，连没连 Plex 都一样。
+    cleanup = "protected";
+    await expect(page.locator(".hero-meta .pill")).toHaveText("源文件待处理");
+    plex = "listed";
+    await expect(page.locator(".ready-line")).toHaveText("Plex 就绪");
+    await expect(page.locator(".hero-meta .pill")).toHaveText("源文件待处理");
+    await expect(page.locator("main").getByText(/Plex 扫描/)).toHaveCount(0);
     await expect(page.locator(".collection-notes")).toContainText("自动清理已停止");
     await expect(page.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
     await expect(prompt).toHaveCount(0);

@@ -378,8 +378,18 @@
             "title": "Lifecycle",
             "type": "string"
           },
+          "paused": {
+            "description": "还在追更，但订阅已暂停",
+            "title": "Paused",
+            "type": "boolean"
+          },
           "published": {
             "title": "Published",
+            "type": "integer"
+          },
+          "ready": {
+            "description": "就绪的集数：连着 Plex 时 Plex 已扫到的，没连时文件和字幕都已入库的",
+            "title": "Ready",
             "type": "integer"
           },
           "source_tier": {
@@ -409,7 +419,9 @@
           "kind",
           "lifecycle",
           "published",
-          "total"
+          "ready",
+          "total",
+          "paused"
         ],
         "title": "ArchiveBadge",
         "type": "object"
@@ -7403,6 +7415,30 @@
             ],
             "title": "Open Url"
           },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "还在追更，但订阅已暂停",
+            "title": "Paused"
+          },
+          "picked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已经选过片源，有下载任务",
+            "title": "Picked"
+          },
           "plex": {
             "anyOf": [
               {
@@ -11373,7 +11409,7 @@
   },
   "info": {
     "title": "星轨片库",
-    "version": "0.9.0"
+    "version": "0.9.1"
   },
   "openapi": "3.1.0",
   "paths": {

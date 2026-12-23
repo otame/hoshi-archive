@@ -366,7 +366,7 @@ def test_alembic_0007_dirty_rows_and_half_migrated_recovery(tmp_path):
         conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN owner_key TEXT")
         command.upgrade(cfg, "head")
         ver = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
-        assert ver == "0014"
+        assert ver == "0015"
     engine2.dispose()
 
 
@@ -497,6 +497,9 @@ def test_upgrade_restores_archived_collections_with_enabled_subscriptions(librar
             ("archive", "archive", "archived", "active", 0),
             ("aired", "tracking", "aired", "active", 0),
             ("unsubscribed", "tracking", "archived", "active", 0),
+            ("imported", "tracking", "aired", "active", 0),
+            ("imported_then_followed", "tracking", "aired", "active", 0),
+            ("stopped", "tracking", "aired", "active", 0),
         ],
     )
     conn.exec_driver_sql(
@@ -514,8 +517,26 @@ def test_upgrade_restores_archived_collections_with_enabled_subscriptions(librar
             ("aired", 1, "active"),
         ],
     )
+    conn.exec_driver_sql(
+        "INSERT INTO audit(collection_id,time,action,detail) VALUES(?,'2026',?,'')",
+        [
+            ("imported", "adopted"),
+            ("imported_then_followed", "adopted"),
+            ("imported_then_followed", "tracking_deleted"),
+            ("stopped", "tracking_deleted"),
+        ],
+    )
     subscriptions = conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all()
     command.upgrade(cfg, "head")
+    # 从 Plex 认领、没订阅过的不算追更结束；订阅过又取消的照旧。
+    assert conn.exec_driver_sql(
+        "SELECT id,lifecycle FROM collections WHERE kind='tracking' AND lifecycle IN ('aired','collecting') ORDER BY id"
+    ).all() == [
+        ("aired", "aired"),
+        ("imported", "collecting"),
+        ("imported_then_followed", "aired"),
+        ("stopped", "aired"),
+    ]
     assert conn.exec_driver_sql(
         """SELECT id,lifecycle,target_mode,state,next_run FROM collections
            WHERE lifecycle='tracking' OR target_mode='dynamic' OR next_run=0 ORDER BY id"""
