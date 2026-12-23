@@ -63,6 +63,8 @@ class SettingsView(Shape):
     upgrade_groups: str
     upgrade_stall_hours: Literal["0", "24", "48", "72", "168"]
     bangumi_sync_watched: bool
+    update_channel: Literal["stable", "prerelease"]
+    update_mirror: str
     ffprobe: str
     configured: dict[str, bool] = Field(description="各密钥字段是否已填写")
     supported_release_groups: list[str]
@@ -70,6 +72,70 @@ class SettingsView(Shape):
     default_movie_template: str
     proxy_inherited_address: str = Field(description="部署环境给的代理地址（隐去凭据）")
     proxy_custom_address: str = Field(description="自定义代理地址（隐去凭据）")
+
+
+# ---- 应用内更新 ----
+
+
+class UpdateAvailable(Shape):
+    version: str
+    channel: Literal["stable", "prerelease"]
+    published_at: str
+    notes: str = Field(description="更新说明，Markdown 原文")
+    url: str = Field(description="GitHub 上的发行页面")
+    download_size: int | None = Field(None, description="预计下载的字节数，本机已有的层不计")
+    requires_full_upgrade: bool = Field(description="不能在应用内更新，要更新镜像或套件")
+    full_upgrade_reason: str
+
+
+class UpdateTask(Shape):
+    key: str
+    label: str
+    count: int
+
+
+class UpdateJob(Shape):
+    version: str
+    backup: bool = Field(description="换槽前是否备份数据库")
+    phase: Literal[
+        "verifying", "downloading", "extracting", "waiting", "backing_up", "restarting",
+        "failed", "cancelled",
+    ]
+    done: int = Field(description="已下载的字节数")
+    total: int
+    waiting: list[UpdateTask] = Field(description="正在等哪些任务做完")
+    error: str
+    cancellable: bool
+
+
+class UpdateResult(Shape):
+    result: Literal["success", "rolled_back", "base", "incompatible"] = Field(
+        description="success 更新成功；rolled_back 新版本起不来，已换回；"
+        "base 底座更新后接管；incompatible 槽位和底座不兼容，已改用底座"
+    )
+    from_version: str
+    to_version: str
+    at: float
+    reason: str | None = None
+    backup: str | None = Field(None, description="升级前备份，相对状态文件夹")
+    failed_state: str | None = Field(None, description="回滚时移开留证的数据文件夹")
+    restore_error: str | None = Field(None, description="没能自动还原数据的原因")
+
+
+class UpdateStatus(Shape):
+    supported: bool
+    unsupported_reason: str
+    install_method: Literal["docker", "spk", "source"]
+    version: str
+    base_version: str = Field(description="镜像或套件自带的版本")
+    channel: Literal["stable", "prerelease"]
+    available: UpdateAvailable | None = None
+    checked_at: float | None = None
+    check_error: str
+    busy: list[UpdateTask]
+    job: UpdateJob | None = Field(None, description="本次进程里最近一次更新的进度")
+    last: UpdateResult | None = Field(None, description="最近一次换版本的结果")
+    confirming: bool = Field(description="刚换上新版本，引导器正在确认它能正常运行")
 
 
 # ---- 片单 ----

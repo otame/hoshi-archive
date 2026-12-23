@@ -1,7 +1,7 @@
 # 打包群晖套件（.spk，x86_64），打包和安装说明见 packaging/synology/README.md。
 # - 推送 v* 标签：打包、冒烟测试，把 .spk 挂到同名的 GitHub Release（没有就新建）。
 # - 手动运行：可以改端口和共享文件夹，.spk 在这次运行的 Artifacts 里。
-# - 改了套件、Python 依赖或版本号的 PR：只打包和冒烟测试，比如依赖升级后没有 Python 3.14 的轮子，
+# - 改了套件、引导器、Python 依赖或版本号的 PR：只打包和冒烟测试，比如依赖升级后没有 Python 3.14 的轮子，
 #   在合并前就会失败，而不是等到发版。
 name: Synology package
 
@@ -10,7 +10,9 @@ on:
     tags: ['v*']
   pull_request:
     paths:
-      - packaging/synology/**
+      - packaging/**
+      - backend/launcher.py
+      - backend/selfupdate/layout.py
       - pyproject.toml
       - uv.lock
       - frontend/package.json

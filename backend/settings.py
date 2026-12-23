@@ -26,6 +26,11 @@ PROXY_HOSTS = {
     # Bangumi 条目和 TMDB 作品的对照表发布在 GitHub Releases 上。没有它就对不上 TMDB，
     # 首页也拿不到标题 Logo 和横幅图，所以它和 TMDB 走同一条路。
     "github.com": "tmdb",
+    # 应用内更新自己决定路由（backend/selfupdate/releases.py）：它访问的 github.com 和下载
+    # 跳转到的域名都看 github 这一项，不看上面给对照表用的 tmdb。
+    "api.github.com": "github",
+    "objects.githubusercontent.com": "github",
+    "release-assets.githubusercontent.com": "github",
     "api4.thetvdb.com": "tvdb",
     "nyaa.si": "nyaa",
     "share.dmhy.org": "dmhy",
@@ -298,7 +303,7 @@ def defaults(folder: Path, mode: str):
         plex_scan=True,
         proxy_mode="inherit",
         proxy_url="",
-        proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden"],
+        proxy_services=["bangumi", "nyaa", "dmhy", "mikan", "anibt", "animegarden", "github"],
         prowlarr_url="",
         prowlarr_key="",
         u2_indexer="",
@@ -339,6 +344,9 @@ def defaults(folder: Path, mode: str):
         upgrade_bd=False,
         upgrade_groups="",
         upgrade_stall_hours="48",
+        # 应用内更新：stable 只看正式版，prerelease 也看预发布版。镜像前缀拼在 GitHub 下载地址前。
+        update_channel="stable",
+        update_mirror="",
         ffprobe=os.environ.get("FFPROBE_PATH", ""),
     )
     for key in values.keys() - {"mode", *LIST_FIELDS, *DICT_FIELDS}:
@@ -538,6 +546,16 @@ def u2_retention(config):
     if policy == "hours":
         return "seed_until", 0.0, int(hours)
     return policy, 0.0, 0
+
+
+def _update_mirror(raw):
+    """去掉首尾空白和末尾斜杠；只接受 HTTPS，因为它决定更新包从哪里下载。"""
+    mirror = raw.strip().rstrip("/")
+    if mirror:
+        _check_service_url("update_mirror", mirror)
+        if urlsplit(mirror).scheme != "https":
+            raise SettingsError("下载镜像需要 HTTPS 地址", "update_mirror")
+    return mirror
 
 
 def _check_service_url(name, address):
@@ -756,6 +774,9 @@ def validated(config, patch):
     value["plex_web_url"] = str(value["plex_web_url"]).strip()
     for name in ("qb_url", "prowlarr_url", "plex_url", "plex_web_url"):
         _check_service_url(name, value[name])
+    if value["update_channel"] not in ("stable", "prerelease"):
+        raise SettingsError("请选择有效的更新渠道", "update_channel")
+    value["update_mirror"] = _update_mirror(value["update_mirror"])
     value.update(_credentials_to_clear(config, patch, value))
     if "bangumi_token" in patch:
         value["bangumi_token"] = _bangumi_token(value["bangumi_token"])

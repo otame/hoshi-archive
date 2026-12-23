@@ -41,7 +41,7 @@ packaging/synology/build.sh
 - **PR 改了套件、`pyproject.toml`、`uv.lock` 或版本号**：只打包和冒烟测试。依赖升级后没有 Python 3.14 的 Linux 轮子之类的问题在这里就会失败。
 
 冒烟测试是 [`smoke-test.sh`](smoke-test.sh)：在 Linux 上把套件解到 `/var/packages`，用套件自己的
-`postinst` 和 `start-stop-status` 启动到健康检查通过，再停掉。它查得出随包依赖导入失败、启动脚本出错、
+`postinst` 和 `start-stop-status` 启动到健康检查通过，再停掉，并确认引导器和服务都已退出。它查得出随包依赖导入失败、启动脚本出错、
 前端没打进去；查不出 DSM 自己那部分（套件账号、共享文件夹授权、安装向导），这些仍要在 NAS 上装一次确认。
 
 ## 安装
@@ -64,12 +64,19 @@ packaging/synology/build.sh
 下载目录和媒体库不在同一个共享文件夹时不能硬链接（群晖的每个共享文件夹是独立的子卷）。同一存储空间是 btrfs 时会先尝试
 共用数据块的克隆，系统不允许时改用复制。想让入库稳定地瞬间完成，请把下载目录和媒体库放在同一个共享文件夹下。
 
+## 更新
+
+「设置 → 系统更新」可以直接在网页里更新，不用重新安装套件，套件中心显示的仍是安装时的版本。
+页面提示要更新套件时（例如启动脚本有变化），从 GitHub Release 下载新的 `.spk` 手动安装，数据会保留。
+细节见[应用内更新](../../docs/deployment.md#应用内更新)。
+
 ## 文件在哪
 
 | 位置 | 内容 |
 | --- | --- |
 | `/var/packages/hoshi-archive/target` | 程序（升级时整体替换） |
 | `/var/packages/hoshi-archive/var/state` | 数据库和设置（升级时保留） |
+| `/var/packages/hoshi-archive/var/state/updates` | 在网页里更新的版本；套件升级到更高版本后自动清理 |
 | `/var/packages/hoshi-archive/var/hoshi-archive.log` | 运行日志 |
 
 卸载不会动共享文件夹里的任何媒体文件，也不会收回已经授予的共享文件夹权限（在 控制面板 → 共享文件夹 里可以手动去掉）。

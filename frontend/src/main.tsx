@@ -21,10 +21,13 @@ import { mayLeave } from "./lib/navigation";
 import { trackTouchInput } from "./lib/pointer";
 import type { NavBadges, Settings as SettingsView } from "./api/types";
 import { usePollTick } from "./lib/polling";
+import { useUpdates, versionSeen } from "./lib/updates";
+import { UpdateWatch } from "./components/UpdateWatch";
 import { ChunkLoadError, lazyModule, preloadWhenIdle, reloadOnce } from "./lib/lazy";
 import "./styles/quiet.css";
 // 调色与收尾效果在 starlight 层，按 @layer 声明压过各页样式，与引入先后无关。
 import "./styles/starlight.css";
+import "./components/update-watch.css";
 
 // 首页首屏用不到的页面按页面分包：打开时才下载，首屏之后也会趁空闲提前下好。
 const trackingModule = lazyModule(() => import("./tracking/Tracking"));
@@ -165,9 +168,16 @@ function ThemeSwitch() {
 }
 
 function ShellLinks({ onLogout }: { onLogout?: () => Promise<void> }) {
+  const available = useUpdates().status?.available;
   return (
     <>
       <ThemeSwitch />
+      {available && (
+        <a href="#/settings?section=system">
+          <Icon name="refresh" />
+          <span>新版本 {available.version}</span>
+        </a>
+      )}
       <a href="/licenses.html" target="_blank" rel="noreferrer">
         <Icon name="info" />
         <span>数据来源</span>
@@ -236,6 +246,7 @@ function Navigation({ active, badgeTick }: { active: string; badgeTick: number }
   }, []);
   const badgePoll = usePollTick(12000);
   const { data: navBadges } = useLoad<NavBadges>("/tracking/badges", badgeTick + badgePoll + changes);
+  const fresh = useUpdates().status?.available?.version;
   const badgeCounts: Record<string, number> = {
     tracking: navBadges?.tracking_decisions || 0,
     collections: navBadges?.collections_issues || 0,
@@ -244,6 +255,8 @@ function Navigation({ active, badgeTick }: { active: string; badgeTick: number }
     <nav aria-label="主导航">
       {navItems.map(({ route: k, label, icon }) => {
         const count = badgeCounts[k] || 0;
+        // 有新版本时在「设置」上点一个小圆点，打开过「系统更新」就不再提示这个版本。
+        const news = k === "settings" && fresh && !versionSeen(fresh);
         return (
           <a
             key={k}
@@ -251,13 +264,15 @@ function Navigation({ active, badgeTick }: { active: string; badgeTick: number }
             href={"#/" + k}
             aria-current={active === k ? "page" : undefined}
             aria-label={label}
-            title={label}
+            aria-description={news ? "有新版本" : undefined}
+            title={news ? `${label}（有新版本 ${fresh}）` : label}
             onPointerEnter={() => warmNav(k)}
             onPointerDown={() => warmNav(k)}
             onFocus={() => warmNav(k)}
           >
             <Icon name={icon} size={20} />
             <span>{label}</span>
+            {news && <i className="nav-badge nav-dot" aria-hidden="true" />}
             {count > 0 && (
               <i
                 className={
@@ -347,6 +362,7 @@ function App({ onLogout }: { onLogout?: () => Promise<void> }) {
   return (
     <div className="workspace-shell">
       <StarTrails />
+      <UpdateWatch />
       <aside className="sidebar" aria-label="应用导航">
         <a className="brand" href="#/wall" aria-label="星轨片库首页">
           <LogoMark className="brand-mark" />

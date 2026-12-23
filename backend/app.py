@@ -52,6 +52,8 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     from .catalog import scheduler
     from .media.pack_routes import router as subtitle_pack_router
     from .routes import collections, settings, system
+    from .selfupdate import routes as update_routes
+    from .selfupdate.service import UpdateError, Updater
     from .transfers import baidu_routes
     from .transfers.baidu_jobs import BaiduWorker
     from .transfers.cloud_worker import CloudWorker
@@ -92,6 +94,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
         try:
             yield
         finally:
+            app.state.updater.close()
             baidu_worker.close()
             cloud_worker.close()
             bangumi_worker.close()
@@ -127,6 +130,10 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.state.baidu_worker = baidu_worker
     app.state.cloud_worker = cloud_worker
     app.state.plex_importer = plex_import.PlexImporter(library, upgrade_scanner)
+    app.state.updater = Updater(
+        library, mode,
+        lambda: {**system.background_services(app.state), "baidu_worker": baidu_worker},
+    )
 
     install_auth(
         app, library.store, os.environ.get("ANIMEBD_ADMIN_PASSWORD", ""), published_bind
@@ -154,6 +161,10 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     async def media_error(_, exc):
         return JSONResponse({"detail": exc.message, "code": exc.code, **exc.metadata}, 409)
 
+    @app.exception_handler(UpdateError)
+    async def update_error(_, exc):
+        return JSONResponse({"detail": exc.message, "code": exc.code, **exc.extra}, exc.status)
+
     # 注册顺序就是匹配顺序：同一方法下路径能重叠的接口（例如 GET /api/collections/scopes
     # 和 GET /api/collections/{cid}）要保持先后不变。
     app.include_router(catalog.router, prefix="/api")
@@ -168,6 +179,7 @@ def create_app(data_dir=None, mode=None, start_worker=True, clock=None):
     app.include_router(plex_import.router, prefix="/api")
     app.include_router(bangumi.router, prefix="/api")
     app.include_router(system.router)
+    app.include_router(update_routes.router, prefix="/api")
     app.include_router(settings.router, prefix="/api")
     app.include_router(collections.router, prefix="/api")
 

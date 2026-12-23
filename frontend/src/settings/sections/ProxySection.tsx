@@ -20,6 +20,7 @@ const PROXY_GROUPS: { name: string; items: Record<string, string> }[] = [
     },
   },
   { name: "字幕", items: { subtitles: "在线字幕（VCB、喵萌奶茶屋、OpenSubtitles）" } },
+  { name: "应用更新", items: { github: "GitHub（检查和下载新版本）" } },
 ];
 
 /** 一键检测 10 个外部站点；未保存的代理与凭据草稿也一并参与检测。 */

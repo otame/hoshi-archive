@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 const dock = (page: import("@playwright/test").Page) =>
   page.getByRole("group", { name: "未保存的更改" });
 
-test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接和别名都能落到新分区", async ({ page }) => {
+test("4 组 10 个分区：侧栏分组、地址同步分区与卡片，旧链接和别名都能落到新分区", async ({ page }) => {
   await page.goto("/#/settings");
   const nav = page.getByRole("navigation", { name: "设置分类" });
   await expect(nav.getByRole("heading")).toHaveText(["基础配置", "媒体同步", "获取规则", "系统"]);
@@ -16,6 +16,7 @@ test("4 组 9 个分区：侧栏分组、地址同步分区与卡片，旧链接
     "新番追更",
     "片源偏好与洗版",
     "网络代理",
+    "系统更新",
     "账户管理",
   ]);
   // 左侧不再显示「已配置 N / 5 项连接」
@@ -490,6 +491,7 @@ test("网络代理按组勾选服务，用一个按钮检测外部站点，并�
     "mikan",
     "anibt",
     "animegarden",
+    "github",
     "tmdb",
     "u2",
   ]);

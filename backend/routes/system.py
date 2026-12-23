@@ -7,13 +7,14 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from .. import __version__
 from ..background import HEALTHY
 from ..library.diagnostics import queues
 
 router = APIRouter()
 
 
-def _services(state):
+def background_services(state):
     return {
         "worker": state.library,
         "scheduler": state.catalog_schedule,
@@ -28,7 +29,7 @@ def _services(state):
 
 def component_states(state):
     """两个探针只检查进程内线程状态，保留原四个字段。"""
-    states = {name: service.health() for name, service in _services(state).items()}
+    states = {name: service.health() for name, service in background_services(state).items()}
     components = {k: states.pop(k) for k in ("worker", "scheduler", "rss_poller", "upgrade_scanner")}
     for status in ("stopped", "failing"):
         if status in states.values() or components["worker"] == status:
@@ -60,6 +61,8 @@ def health(request: Request):
         {
             "status": "ok" if ok else "error",
             "mode": request.app.state.mode,
+            "version": __version__,
+            "base_version": request.app.state.updater.base_version,
             **components,
         },
         200 if ok else 503,
@@ -79,7 +82,7 @@ def scheduling(request: Request):
     state = request.app.state
     return {
         "services": {
-            name: service.diagnostics() for name, service in _services(state).items()
+            name: service.diagnostics() for name, service in background_services(state).items()
         },
         "queues": queues(state.library),
     }

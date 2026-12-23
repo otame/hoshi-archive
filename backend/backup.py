@@ -61,6 +61,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__, db
+from .selfupdate.layout import active_version
 
 # 与 backend/app.py 中 FastAPI(version=...) 一致（测试会核对）。
 APP_VERSION = __version__
@@ -317,7 +318,8 @@ def backup(state, dest, *, log=print):
             )
         manifest = {
             "format": 1,
-            "app_version": APP_VERSION,
+            # 应用内更新过时，数据由槽位里的版本使用，不一定是执行这条命令的版本。
+            "app_version": active_version(state, APP_VERSION),
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "state_dir": str(state.resolve()),
             "modes": [folder.name for folder, _ in plan],

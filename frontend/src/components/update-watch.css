@@ -1,0 +1,83 @@
+/* 应用更新：重启时盖住页面的提示、回滚说明，以及导航上的新版本圆点。 */
+@layer pages {
+dialog.update-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(84dvh, 640px);
+  padding: 24px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--body);
+  background: var(--surface-solid);
+  border: 0;
+  outline: none;
+  border-radius: 20px;
+  box-shadow:
+    0 0 0 0.5px var(--line-strong),
+    0 40px 120px rgba(0, 0, 0, 0.42);
+}
+dialog.update-dialog::backdrop {
+  background: rgba(8, 9, 14, 0.46);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.update-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.update-dialog p {
+  margin: 0 0 10px;
+}
+.update-dialog code {
+  overflow-wrap: anywhere;
+}
+.update-reason {
+  max-height: 180px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--raised);
+  border-radius: 10px;
+}
+.update-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.update-restart {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  text-align: center;
+}
+.update-spinner {
+  width: 28px;
+  height: 28px;
+  margin: 4px 0 12px;
+  border: 3px solid var(--track);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: update-spin 0.9s linear infinite;
+}
+@keyframes update-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+} /* @layer pages */
+@layer starlight {
+/* 只有一个点，不带数字；角标的尺寸写在 quiet 层，这里压过它。 */
+.nav-badge.nav-dot {
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+}
+} /* @layer starlight */

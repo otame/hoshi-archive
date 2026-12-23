@@ -34,6 +34,13 @@ export type U2Status = Model<"U2Status">;
 export type U2Captcha = Model<"U2Captcha">;
 export type U2Login = Model<"U2Login">;
 
+// ---- 应用内更新 ----
+export type UpdateStatus = Model<"UpdateStatus">;
+export type UpdateAvailable = Model<"UpdateAvailable">;
+export type UpdateJob = Model<"UpdateJob">;
+export type UpdateResult = Model<"UpdateResult">;
+export type UpdateInstall = Model<"UpdateInstall">;
+
 // ---- 片单 ----
 export type CollectionList = Model<"CollectionList">;
 export type ArchiveOptions = Model<"ArchiveOptions">;

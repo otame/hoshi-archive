@@ -6534,6 +6534,33 @@
             "description": "U2 保种分享率，大于 0 且不超过 100",
             "title": "U2 Seed Ratio"
           },
+          "update_channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stable",
+                  "prerelease"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Update Channel"
+          },
+          "update_mirror": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "更新包下载镜像的前缀（HTTPS），拼在 GitHub 下载地址前；留空直接下载",
+            "title": "Update Mirror"
+          },
           "upgrade_bd": {
             "anyOf": [
               {
@@ -6862,6 +6889,18 @@
             "title": "U2 Seed Ratio",
             "type": "string"
           },
+          "update_channel": {
+            "enum": [
+              "stable",
+              "prerelease"
+            ],
+            "title": "Update Channel",
+            "type": "string"
+          },
+          "update_mirror": {
+            "title": "Update Mirror",
+            "type": "string"
+          },
           "upgrade_bd": {
             "title": "Upgrade Bd",
             "type": "boolean"
@@ -6935,6 +6974,8 @@
           "upgrade_groups",
           "upgrade_stall_hours",
           "bangumi_sync_watched",
+          "update_channel",
+          "update_mirror",
           "ffprobe",
           "configured",
           "supported_release_groups",
@@ -9395,6 +9436,391 @@
         "title": "U2Status",
         "type": "object"
       },
+      "UpdateAvailable": {
+        "additionalProperties": true,
+        "properties": {
+          "channel": {
+            "enum": [
+              "stable",
+              "prerelease"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "download_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "预计下载的字节数，本机已有的层不计",
+            "title": "Download Size"
+          },
+          "full_upgrade_reason": {
+            "title": "Full Upgrade Reason",
+            "type": "string"
+          },
+          "notes": {
+            "description": "更新说明，Markdown 原文",
+            "title": "Notes",
+            "type": "string"
+          },
+          "published_at": {
+            "title": "Published At",
+            "type": "string"
+          },
+          "requires_full_upgrade": {
+            "description": "不能在应用内更新，要更新镜像或套件",
+            "title": "Requires Full Upgrade",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "GitHub 上的发行页面",
+            "title": "Url",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "channel",
+          "published_at",
+          "notes",
+          "url",
+          "requires_full_upgrade",
+          "full_upgrade_reason"
+        ],
+        "title": "UpdateAvailable",
+        "type": "object"
+      },
+      "UpdateInstall": {
+        "additionalProperties": false,
+        "description": "开始应用内更新。只收版本号，下载地址由服务端拼出。",
+        "properties": {
+          "backup": {
+            "default": true,
+            "description": "换槽前备份数据库，新版本起不来时用它还原",
+            "title": "Backup",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "检查更新得到的版本号，例如 1.2.0",
+            "maxLength": 100,
+            "title": "Version",
+            "type": "string"
+          },
+          "when": {
+            "anyOf": [
+              {
+                "enum": [
+                  "idle",
+                  "now"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "有任务在处理时：idle 等手头的做完，now 尽快重启；不填则返回 409",
+            "title": "When"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "UpdateInstall",
+        "type": "object"
+      },
+      "UpdateJob": {
+        "additionalProperties": true,
+        "properties": {
+          "backup": {
+            "description": "换槽前是否备份数据库",
+            "title": "Backup",
+            "type": "boolean"
+          },
+          "cancellable": {
+            "title": "Cancellable",
+            "type": "boolean"
+          },
+          "done": {
+            "description": "已下载的字节数",
+            "title": "Done",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "verifying",
+              "downloading",
+              "extracting",
+              "waiting",
+              "backing_up",
+              "restarting",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "waiting": {
+            "description": "正在等哪些任务做完",
+            "items": {
+              "$ref": "#/components/schemas/UpdateTask"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "version",
+          "backup",
+          "phase",
+          "done",
+          "total",
+          "waiting",
+          "error",
+          "cancellable"
+        ],
+        "title": "UpdateJob",
+        "type": "object"
+      },
+      "UpdateResult": {
+        "additionalProperties": true,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "backup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "升级前备份，相对状态文件夹",
+            "title": "Backup"
+          },
+          "failed_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "回滚时移开留证的数据文件夹",
+            "title": "Failed State"
+          },
+          "from_version": {
+            "title": "From Version",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "restore_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没能自动还原数据的原因",
+            "title": "Restore Error"
+          },
+          "result": {
+            "description": "success 更新成功；rolled_back 新版本起不来，已换回；base 底座更新后接管；incompatible 槽位和底座不兼容，已改用底座",
+            "enum": [
+              "success",
+              "rolled_back",
+              "base",
+              "incompatible"
+            ],
+            "title": "Result",
+            "type": "string"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "from_version",
+          "to_version",
+          "at"
+        ],
+        "title": "UpdateResult",
+        "type": "object"
+      },
+      "UpdateStatus": {
+        "additionalProperties": true,
+        "properties": {
+          "available": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateAvailable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base_version": {
+            "description": "镜像或套件自带的版本",
+            "title": "Base Version",
+            "type": "string"
+          },
+          "busy": {
+            "items": {
+              "$ref": "#/components/schemas/UpdateTask"
+            },
+            "title": "Busy",
+            "type": "array"
+          },
+          "channel": {
+            "enum": [
+              "stable",
+              "prerelease"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "check_error": {
+            "title": "Check Error",
+            "type": "string"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "confirming": {
+            "description": "刚换上新版本，引导器正在确认它能正常运行",
+            "title": "Confirming",
+            "type": "boolean"
+          },
+          "install_method": {
+            "enum": [
+              "docker",
+              "spk",
+              "source"
+            ],
+            "title": "Install Method",
+            "type": "string"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateJob"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本次进程里最近一次更新的进度"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UpdateResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次换版本的结果"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "unsupported_reason": {
+            "title": "Unsupported Reason",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "supported",
+          "unsupported_reason",
+          "install_method",
+          "version",
+          "base_version",
+          "channel",
+          "check_error",
+          "busy",
+          "confirming"
+        ],
+        "title": "UpdateStatus",
+        "type": "object"
+      },
+      "UpdateTask": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "count"
+        ],
+        "title": "UpdateTask",
+        "type": "object"
+      },
       "UpgradeItem": {
         "additionalProperties": true,
         "properties": {
@@ -10947,7 +11373,7 @@
   },
   "info": {
     "title": "星轨片库",
-    "version": "0.8.1"
+    "version": "0.9.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -15713,6 +16139,129 @@
           }
         },
         "summary": "Test U2"
+      }
+    },
+    "/api/updates": {
+      "get": {
+        "operationId": "update_status_api_updates_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Update Status"
+      }
+    },
+    "/api/updates/cancel": {
+      "post": {
+        "operationId": "cancel_update_api_updates_cancel_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "取消后的状态"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Cancel Update"
+      }
+    },
+    "/api/updates/check": {
+      "post": {
+        "operationId": "check_updates_api_updates_check_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "检查后的状态"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Check Updates"
+      }
+    },
+    "/api/updates/install": {
+      "post": {
+        "description": "开始更新。有任务在处理而没有指定 when 时返回 409（UPDATE_BUSY）和任务列表。",
+        "operationId": "install_update_api_updates_install_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateInstall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Install Update"
       }
     },
     "/api/upgrade": {

@@ -56,6 +56,7 @@ docker compose up --build -d
 - **不想本地构建**：把 `compose.yaml` 里的 `build: .` 换成 `image: ghcr.io/otame/hoshi-archive:latest`（amd64 / arm64）。
 - **群晖**：每个 Release 附带 DSM 7.2+（x86_64）的 `.spk`，见[群晖套件](packaging/synology/README.md)。
 - **登录**：管理员账号是 `admin`，没设密码时免登录；在 `.env` 里设置 `ANIMEBD_ADMIN_PASSWORD` 后重启容器即开启登录。
+- **更新**：带内置引导器的版本可以在「设置 → 系统更新」里直接更新，见[应用内更新](docs/deployment.md#应用内更新)；更早的版本先更新一次镜像或套件。
 
 ## 接入自己的媒体环境
 
@@ -71,7 +72,7 @@ docker compose up --build -d
 | 文档 | 内容 |
 | --- | --- |
 | [使用指南](docs/guide.md) | 新番追更、整季下载、多季合集、自动洗版、115 云下载、字幕、Plex 联动与认领、Bangumi 账号、入库规则、常见问题 |
-| [部署与运维](docs/deployment.md) | 网络代理、局域网访问与 HTTPS、权限与安全、日志、备份与恢复、重置密码 |
+| [部署与运维](docs/deployment.md) | 网络代理、局域网访问与 HTTPS、应用内更新、权限与安全、日志、备份与恢复、重置密码 |
 | [群晖套件](packaging/synology/README.md) | 打包、安装和装完后的设置 |
 | [开发与测试](docs/development.md) | 本地启动、项目约定、测试与 CI、更新内置数据 |
 | [下载、入库与巡检的独立调度](docs/11-scheduling.md) | 任务流转、调度诊断和中断恢复 |
