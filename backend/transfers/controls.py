@@ -20,19 +20,47 @@ def record_size(root, mode, ident, completed, total):
         )
 
 
-def summaries(root, mode, cid=None, *, downloading: dict[str, set[str]] | None = None):
-    """按片单汇总进度。需要逐集进度时，从同一份下载快照填入正在下载的单集。"""
+class Activity:
+    """一张片单的下载各自管哪些集，给逐集状态用。"""
+
+    def __init__(self):
+        self.season = False  # 还有没下完的整季或合集下载，每一集都可能由它带来。
+        self.keys = set()  # 没下完的单集下载指定的集。
+        self.downloading = set()  # 其中下载器正在下的。
+        self.requested = set()  # 片单只下单集时，这些下载指定过的全部集。
+        self.packs = False
+
+    def add(self, row):
+        keys = load(row["target_keys"]) if row["link_role"] == "episode" else []
+        self.requested.update(keys)
+        self.packs = self.packs or row["link_role"] != "episode"
+        # 源文件清理以后任务只剩记录，不算还在下载。
+        if row["status"] in ("retired", "retiring") or (
+            row["total"] and row["completed"] >= row["total"]
+        ):
+            return
+        if row["link_role"] == "episode":
+            self.keys.update(keys)
+            if row["status"] == "downloading":
+                self.downloading.update(keys)
+        else:
+            self.season = True
+
+
+def summaries(root, mode, cid=None, *, activity: dict[str, Activity] | None = None):
+    """按片单汇总进度。需要逐集进度时，从同一份下载快照填入每张片单的 Activity。"""
     with db(root, mode) as con:
         query = """SELECT l.collection, l.role AS link_role, t.status, t.scope, t.source, t.tier,
-                   CASE WHEN l.role='episode' AND t.status='downloading' AND json_valid(l.target_keys)
-                        THEN json_extract(l.target_keys, '$[0]') END AS episode_key,
+                   CASE WHEN json_valid(l.target_keys) THEN l.target_keys ELSE '[]' END AS target_keys,
                    t.hashes, s.completed, s.total, j.kind AS cloud_kind, j.phase AS cloud_phase,
                    j.message AS cloud_message, j.cloud_progress, j.done AS cloud_done,
-                   j.total AS cloud_total, r.issue AS review_issue
+                   j.total AS cloud_total, j.failure AS cloud_failure, r.issue AS review_issue,
+                   h.transfer_id IS NOT NULL AS held
                    FROM links l JOIN transfers t ON t.id=l.transfer_id
                    LEFT JOIN transfer_reviews r ON r.collection=l.collection AND r.transfer_id=t.id
                    LEFT JOIN transfer_stats s ON s.transfer_id=t.id
                    LEFT JOIN cloud_jobs j ON j.transfer_id=t.id
+                   LEFT JOIN season_metadata_holds h ON h.transfer_id=t.id
                    WHERE l.role IN ('pack', 'episode')"""
         rows = con.execute(
             query + (" AND l.collection=?" if cid else ""), (cid,) if cid else ()
@@ -42,9 +70,9 @@ def summaries(root, mode, cid=None, *, downloading: dict[str, set[str]] | None =
         if row["review_issue"] and row["status"] not in ("retired", "retiring"):
             row = {**row, "status": review_status(load(row["review_issue"]))}
         groups.setdefault(row["collection"], []).append(row)
-        # 单集任务只关联一个目标。核对未通过的任务不能计入下载中。
-        if downloading is not None and row["episode_key"] and row["status"] == "downloading":
-            downloading.setdefault(row["collection"], set()).add(row["episode_key"])
+        # 核对未通过的任务这里已换成核对状态，不会计入下载中。
+        if activity is not None:
+            activity.setdefault(row["collection"], Activity()).add(row)
     found = {}
     for key, items in groups.items():
         found[key] = {
@@ -78,7 +106,9 @@ def cloud_summary(rows):
         else len(CLOUD_STAGES),
     )
     active = [r for r in live if r["cloud_phase"] != "failed"] or live
+    failure = load(row["cloud_failure"]) if row["cloud_failure"] else None
     return {
+        **({"failure": failure} if failure and row["cloud_phase"] in ("failed", "restoring") else {}),
         "kind": row["cloud_kind"],
         "phase": row["cloud_phase"],
         "message": row["cloud_message"],

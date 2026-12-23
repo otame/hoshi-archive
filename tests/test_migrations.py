@@ -145,7 +145,7 @@ def test_transfer_upgrade_recovers_missed_media_changes_without_releasing_holds(
             DELETE FROM transfer_events;
         """)
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         assert not conn.execute("SELECT 1 FROM transfer_reviews WHERE transfer_id='a'").fetchone()
         assert conn.execute("SELECT 1 FROM controlled_stops WHERE transfer_id='e'").fetchone()
         assert conn.execute("SELECT 1 FROM season_metadata_holds WHERE transfer_id='e'").fetchone()
@@ -177,7 +177,7 @@ def test_transfer_v4_upgrade_fills_safe_defaults_and_retention_merge(tmp_path):
         )
 
     with transfer_db(tmp_path, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         row = dict(conn.execute("SELECT * FROM transfers WHERE id='t1'").fetchone())
         assert row["tier"] == "unknown"
         assert row["submitted"] == 0

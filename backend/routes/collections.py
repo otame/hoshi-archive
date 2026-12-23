@@ -6,6 +6,7 @@ import binascii
 import json
 import logging
 import sqlite3
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -30,10 +31,38 @@ SUBTITLE_UPLOAD_LIMIT = 36 * 1024 * 1024
 _ARCHIVES = {".zip", ".7z", ".rar"}
 
 
+class Timing:
+    """把一次请求花在排队、读取和序列化上的时间写进 Server-Timing，浏览器的网络面板能看到。
+    太慢的另记一条日志，不用等到有人盯着才知道慢在哪一段。"""
+
+    SLOW = 2.0
+
+    def __init__(self, request):
+        self.path = request.scope["route"].path
+        self.last = time.perf_counter()
+        self.parts = [("queue", self.last - getattr(request.state, "received", self.last))]
+
+    def mark(self, name):
+        now = time.perf_counter()
+        self.parts.append((name, now - self.last))
+        self.last = now
+
+    def json(self, body, status=200):
+        response = JSONResponse(body, status)
+        self.mark("json")
+        response.headers["Server-Timing"] = ", ".join(f"{n};dur={s * 1000:.1f}" for n, s in self.parts)
+        if sum(seconds for _, seconds in self.parts) > self.SLOW:
+            log.warning("%s 响应较慢：%s", self.path, response.headers["Server-Timing"])
+        return response
+
+
 @router.get("/collections", responses=returns(rs.CollectionList))
 def collections(request: Request):
+    timing = Timing(request)
     library = request.app.state.library
-    items = listing.entries(library, request.app.state.mode, library.listed())
+    cols = library.listed()
+    timing.mark("read")
+    items = listing.entries(library, request.app.state.mode, cols)
     try:
         # 片库的海报按「设置 → 元数据 → 海报语言」换；还没查到的在后台查，下一次轮询就换上。
         items = posters.apply_collections(
@@ -41,9 +70,10 @@ def collections(request: Request):
         )
     except (CatalogError, sqlite3.Error, KeyError, TypeError, ValueError):
         log.warning("片库换海报语言失败", exc_info=True)
+    timing.mark("assemble")
     # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
     # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
-    return JSONResponse({"items": items})
+    return timing.json({"items": items})
 
 
 @router.post("/collections/{cid}/pause")
@@ -297,10 +327,32 @@ def cancel(request: Request, cid: str):
     return library.collection(cid)
 
 
-@router.post("/collections/{cid}/plans")
+@router.post(
+    "/collections/{cid}/plans",
+    responses={
+        **returns(rs.EntryPlan),
+        202: {"model": rs.PlanTask, "description": "片库正在整理，预览已排队"},
+    },
+)
 def preview(request: Request, cid: str):
+    """生成入库预览。整理繁忙时返回 202 和任务号，用下面的接口查询；同一张片单不会重复排队。"""
+    timing = Timing(request)
     library = request.app.state.library
-    return library.preview(cid)
+    library.collection(cid)
+    job = library.plan_jobs.submit(cid)
+    timing.mark("wait")
+    if job.error is not None:
+        raise job.error
+    if job.finished.is_set():
+        return timing.json(job.plan)
+    return timing.json(library.plan_jobs.describe(job), 202)
+
+
+@router.get("/collections/{cid}/plans/{task}", responses=returns(rs.PlanTask))
+def preview_task(request: Request, cid: str, task: str):
+    """排队中的入库预览走到哪一步；完成后带着预览内容。"""
+    jobs = request.app.state.library.plan_jobs
+    return JSONResponse(jobs.describe(jobs.find(cid, task)))
 
 
 @router.post("/plans/{pid}/apply")

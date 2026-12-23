@@ -545,6 +545,7 @@ class Worker:
             worker.wake_event.set()
         for service in self.services:
             service.close(timeout)
+        self.plan_jobs.close(self.join_timeout if timeout is None else timeout)
         # 线程真的停了才释放数据库连接；还在处理文件时交给进程退出收尾。
         if super().close(timeout) and all(w.thread is None or not w.thread.is_alive() for w in workers):
             self.store.engine.dispose()

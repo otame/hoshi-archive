@@ -178,6 +178,12 @@ def _migrate_transfer_v12(conn):
         WHERE t.status IN ('ready','checking','blocked','conflict','rejected','uncertain')""")
 
 
+def _migrate_transfer_v13(conn):
+    """115 任务失败在哪一步、收发了多少字节，以及被 qB 校验否定过的文件清单。"""
+    add_column_if_missing(conn, "cloud_jobs", "failure", "TEXT NOT NULL DEFAULT ''")
+    add_column_if_missing(conn, "cloud_jobs", "rejected", "TEXT NOT NULL DEFAULT ''")
+
+
 def pending_events(root, mode, limit=256):
     with db(root, mode) as conn:
         return [dict(r) for r in conn.execute(
@@ -207,6 +213,7 @@ def db(data_dir, mode="demo"):
             10: _migrate_transfer_v10,
             11: _migrate_transfer_v11,
             12: _migrate_transfer_v12,
+            13: _migrate_transfer_v13,
         },
         base_version=4,
         timeout=20,
@@ -238,13 +245,27 @@ def awaiting_episode_metadata(row):
     )
 
 
+def boost_waits(row):
+    """还没核对完清单，但可以先登记加速的单集。清单核对与下载器同步各自运行，
+    暂扣中的单集可能已经显示为下载中或已暂停。"""
+    return awaiting_episode_metadata(row) or bool(
+        row["held"]
+        and row["link_role"] == "episode"
+        and not row["review_issue"]
+        and row["status"] in ("downloading", "paused_remote")
+    )
+
+
 def accelerable(row):
-    """Public qB task eligible for a boost. Needs the cloud_jobs join."""
+    """Public qB task eligible for a boost. Needs the cloud_jobs join.
+
+    Mirrors what `acceleration._eligible` accepts: a held download has no reviewed file
+    list yet, and only a single episode may queue for a boost while it waits for one."""
     return (
         row["scope"] == "public"
         and row["source"] in PUBLIC_SOURCES
         and row["link_role"] in ("pack", "episode")
-        and (row["status"] == "downloading" or awaiting_episode_metadata(row))
+        and (boost_waits(row) or (row["status"] == "downloading" and not row["held"]))
         and row["cloud_kind"] != "direct"
         and v1_hash(load(row["hashes"])) is not None
     )
@@ -262,6 +283,30 @@ def review_status(issue):
     }.get(issue["code"], "blocked")
 
 
+def manifest_wait(row):
+    """暂扣中的下载在等文件清单：从什么时候开始等、试过几次、卡在哪里。"""
+    if not row["held"] or row["review_issue"] or row["status"] not in (
+        "submitting", "metadata", "downloading", "paused_remote"
+    ):
+        return None
+    attempts, due = row["review_attempts"] or 0, row["review_due"] or 0
+    if row["sync_error"]:
+        reason = "暂时读不到下载器，恢复后自动继续"
+    elif row["status"] in ("submitting", "metadata"):
+        reason = "下载器还没有取得种子元数据，可能暂时没有人做种"
+    elif attempts:
+        reason = "下载器还没有返回文件清单，可能仍在排队获取元数据"
+    else:
+        reason = "正在核对文件清单"
+    return {
+        "since": row["submitted"] or None,
+        "attempts": attempts,
+        # 核对失败时按次数推迟下一次（见 review._reschedule），倒推就是上次尝试的时间。
+        "checked": due - min(120, 2 << min(attempts - 1, 6)) if attempts and due else None,
+        "reason": reason,
+    }
+
+
 def public_transfer(row):
     data = {
         key: row[key]
@@ -273,10 +318,14 @@ def public_transfer(row):
         data["target_keys"] = load(row["link_target_keys"] or "[]")
     if "cloud_kind" in row.keys():
         data["boostable"] = boostable(row)
+        if wait := manifest_wait(row):
+            data["manifest_wait"] = wait
         if row["cloud_kind"]:
             data["cloud"] = {
                 k: row["cloud_" + k] for k in ("kind", "phase", "message", "progress", "done", "total")
             }
+            if row["cloud_failure"]:
+                data["cloud"]["failure"] = load(row["cloud_failure"])
     if "review_issue" in row.keys() and data["status"] not in ("retired", "retiring"):
         if row["review_issue"]:
             issue = load(row["review_issue"])

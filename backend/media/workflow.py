@@ -23,13 +23,16 @@ from .core import (
     plex_path,
     probe,
     stamp,
+    stamp_tokens,
     token,
 )
 from .decisions import (
     chosen_subtitle_id,
+    hardsub_file,
     is_hardsub_confirmed,
     is_waived,
     sanitize_subtitles,
+    subtitle_choice,
 )
 from .episode_audio import indexed_audio
 from .extras import add_extras, extra_video_ids, retiring_extras
@@ -50,6 +53,7 @@ from .publish import (
     _validate_destination,
     library_root,
     order_allowed,
+    owns_file,
     plan_version,
     same_content,
     settings_stamp,
@@ -75,10 +79,14 @@ from .source_files import bundled_subtitles, nearby_subtitles, source_entries
 from .subtitles import (
     allowed,
     database,
+    describe_subtitle,
     fits_episode,
     language,
+    overrun,
     pool,
     purpose,
+    sample_tracks,
+    text_language,
 )
 
 
@@ -264,13 +272,20 @@ def _collect_candidates(
             item["needs_assignment"] = not manual
         options.append(item)
         seen.add(item["id"])
+    corrected = decisions.get("subtitle_languages") or {}
+    for item in options:
+        if item["id"] in corrected:
+            item.update(language=corrected[item["id"]], language_source="user")
     try:
         duration = float(media["format"].get("duration") or 0)
     except (KeyError, ValueError):
         duration = 0
     for item in options:
-        if duration and item.get("end", 0) > duration + max(2, duration * 0.005):
+        past = overrun(item, duration)
+        if past == "body":
             item["invalid"] = "字幕时间轴超出视频"
+        elif past == "tail":
+            item["warning"] = "只有片尾几条说明超出视频时长，对白都在时长以内，请复核"
     return options
 
 
@@ -621,6 +636,8 @@ class _PlanContext:
     listings: dict = field(default_factory=dict)
     siblings: object = None
     film_home: object = None  # folder of the movie this plan publishes
+    # Old extras the user keeps although their episodes are replaced: (season, path).
+    kept_extras: list = field(default_factory=list)
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -1157,9 +1174,43 @@ class _Subtitles(NamedTuple):
     implicit_web_sub: bool
 
 
+_TEXT_TRACKS = {"ass", "ssa", "subrip", "srt", "webvtt", "mov_text"}
+
+
+def _read_unlabelled_tracks(ctx, ep, media, options):
+    """An embedded track without a title says neither which script it is in nor whether it
+    is the dialogue. Read some of it, but only while nothing else can be used."""
+    unknown = [
+        o
+        for o in options
+        if o["source"] == "embedded"
+        and o["purpose"] == "unknown"
+        and o["language"] in ("zh", "und")
+        and o.get("format") in _TEXT_TRACKS
+    ]
+    if not unknown or any(allowed(o, {}) for o in options):
+        return
+    try:
+        lines = sample_tracks(
+            ep.path,
+            [int(o["id"].removeprefix("track:")) for o in unknown],
+            media.get("format", {}).get("duration"),
+            ctx.config,
+        )
+    except (MediaError, OSError, ValueError):
+        return
+    for option in unknown:
+        read = lines.get(int(option["id"].removeprefix("track:")), [])
+        found = text_language(read)
+        if found != "und":
+            option.update(
+                language=found, language_source="content", purpose="dialogue", preview=read[:3]
+            )
+
+
 def _subtitle_candidates(ctx, ep, media, source_identity):
     with database(ctx.data_dir) if ep.retired else nullcontext() as provenance:
-        return _collect_candidates(
+        options = _collect_candidates(
             ep.key,
             ep.path,
             ep.item["asset"],
@@ -1173,6 +1224,8 @@ def _subtitle_candidates(ctx, ep, media, source_identity):
             version_id=ep.version_id,
             source_identity=source_identity,
         )
+    _read_unlabelled_tracks(ctx, ep, media, options)
+    return options
 
 
 def _local_simplified(options):
@@ -1186,6 +1239,43 @@ def _local_simplified(options):
     )
 
 
+def _keeps_hardsub(ctx, ep):
+    """Whether the library file still is the video whose burned-in subtitle was confirmed.
+
+    Once the download is cleaned up the plan falls back to the library file, which has a
+    path and an asset of its own, so the confirmed identity no longer matches by itself.
+    """
+    if not ep.retired:
+        return False
+    installed = ep.installed or {}
+    confirmed = hardsub_file(ctx.decisions, ep.key, version_id=ep.version_id)
+    if confirmed in stamp_tokens(ep.path):
+        return True
+    if confirmed:
+        # A copy or a remux: the confirmed source is the one it was published from, and
+        # the library file has not been touched since.
+        if confirmed != installed.get("source_stamp"):
+            return False
+        with database(ctx.data_dir) as db:
+            return owns_file(db, ep.path)
+    # Confirmed before the file itself was recorded. A hard link has the identity of its
+    # source, so the confirmed token can be derived again; a copy has to be confirmed anew.
+    source, transfer = Path(installed.get("source") or ""), installed.get("transfer_id")
+    if not transfer or not source.name:
+        return False
+    names = ("/".join(source.parts[i:]) for i in range(1, len(source.parts)))
+    return is_hardsub_confirmed(
+        ctx.decisions,
+        ep.key,
+        {token([f"{transfer}:{name}", str(source), ep.signature]) for name in names},
+        version_id=ep.version_id,
+    )
+
+
+# Candidate fields only planning needs.
+_INTERNAL = {"path", "tail", "cues"}
+
+
 def _plan_subtitles(ctx, row, ep, media):
     """Choose the episode's subtitle and record on the row whether it is satisfied."""
     options = _subtitle_candidates(ctx, ep, media, row["source_identity"])
@@ -1197,7 +1287,9 @@ def _plan_subtitles(ctx, row, ep, media):
         ctx.collection.get("policy") or {},
         version_id=ep.version_id,
     )
-    row["candidates"] = [{k: v for k, v in o.items() if k != "path"} for o in options]
+    row["candidates"] = [
+        {k: v for k, v in o.items() if k not in _INTERNAL} for o in options
+    ]
     # A manual burned-in subtitle decision belongs to the inspected video
     # version. Accept both current and legacy (device-numbered) identities.
     legacy_source_identity = token(
@@ -1208,7 +1300,7 @@ def _plan_subtitles(ctx, row, ep, media):
         ep.key,
         {row["source_identity"], legacy_source_identity},
         version_id=ep.version_id,
-    )
+    ) or _keeps_hardsub(ctx, ep)
     assumption = (
         ctx.collection.get("subtitle_assumption")
         or ctx.decisions.get("web_subtitle_assumption")
@@ -1231,7 +1323,7 @@ def _plan_subtitles(ctx, row, ep, media):
         )
     )
     if chosen:
-        row["subtitle"] = {k: v for k, v in chosen.items() if k != "path"}
+        row["subtitle"] = {k: v for k, v in chosen.items() if k not in _INTERNAL}
     return _Subtitles(options, chosen, assumption, implicit_web_sub)
 
 
@@ -1287,30 +1379,61 @@ def _plan_companions(ctx, row, ep, subs):
     explicit_sub = bool(
         chosen_subtitle_id(ctx.decisions, ep.key, version_id=ep.version_id)
     )
+    writes, conflicts = [], []
     for entry in companions:
         side, sub = Path(entry["destination"]), Path(entry["source"])
+        is_chosen = bool(chosen and chosen.get("path") == str(sub))
+        kept = False
         if (
             side.exists()
             and not same_content(sub, side)
             and _path_key(side) not in ep.doomed_keys
         ):
-            if (
-                explicit_sub
-                and chosen
-                and chosen.get("path") == str(sub)
-                and subtitle_owned(ctx.data_dir, side)
-            ):
+            if explicit_sub and is_chosen and subtitle_owned(ctx.data_dir, side):
                 entry["replace_owned"] = True
             else:
-                raise MediaError("TARGET_CONFLICT", "媒体库已有其他版本的同名字幕")
-        if chosen and chosen.get("path") == str(sub):
+                option = next(o for o in subs.options if o.get("path") == str(sub))
+                conflict = _subtitle_conflict(ctx, side, sub, option)
+                choice = subtitle_choice(ctx.decisions, conflict)
+                if choice == "replace_subtitle":
+                    entry.update(
+                        replace_owned=True, replace_identity=conflict["existing_identity"]
+                    )
+                elif choice == "keep_subtitle":
+                    kept = True
+                else:
+                    conflicts.append(conflict)
+        if is_chosen:
             row["subtitle_published"] = (
                 row["published"]
                 and side.is_file()
                 and _path_key(side) not in ep.doomed_keys
                 and not entry.get("replace_owned")
+                and all(c["path"] != str(side) for c in conflicts)
             )
-    return companions
+        if not kept:
+            writes.append(entry)
+    if conflicts:
+        row["subtitle_conflicts"] = conflicts
+        raise MediaError("TARGET_CONFLICT", "媒体库已有其他版本的同名字幕")
+    return writes
+
+
+def _subtitle_conflict(ctx, side, sub, option):
+    """What stands on a subtitle's path and what would take its place, for the user to
+    pick one. The choice names both files, so it lapses as soon as either changes."""
+    existing = describe_subtitle(side, side.name)
+    incoming = describe_subtitle(sub, str(option.get("label") or sub.name))
+    incoming["language"] = option.get("language") or incoming["language"]
+    problem = existing.get("problem")
+    return {
+        "path": str(side),
+        "source_identity": token(stamp(sub)),
+        "existing_identity": token(stamp(side)),
+        "existing": {**existing, "managed": subtitle_owned(ctx.data_dir, side)},
+        "incoming": incoming,
+        "keep_blocked": f"现有字幕不能用：{problem}" if problem else None,
+    }
 
 
 def _video_file(row, ep, audio, mux, prior_video):
@@ -1525,6 +1648,8 @@ def _assemble_plan(ctx, rows, issues, files, swaps, extras, cleanup, outside_ext
         plan["extra_cleanup"] = [list(r) for r in cleanup]
     if outside_extras:
         plan["outside_extras"] = outside_extras
+    if ctx.kept_extras:
+        plan["kept_extras"] = ctx.kept_extras
     plan["progress"] = {
         "total": len(rows),
         "downloaded": sum(r["downloaded"] for r in rows),

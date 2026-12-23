@@ -507,8 +507,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Preview */
+        /**
+         * Preview
+         * @description 生成入库预览。整理繁忙时返回 202 和任务号，用下面的接口查询；同一张片单不会重复排队。
+         */
         post: operations["preview_api_collections__cid__plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/plans/{task}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Task
+         * @description 排队中的入库预览走到哪一步；完成后带着预览内容。
+         */
+        get: operations["preview_task_api_collections__cid__plans__task__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2249,6 +2272,39 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * CloudFailure
+         * @description 115 任务停在哪一步。
+         */
+        CloudFailure: {
+            /**
+             * Actual
+             * @description 实际回传到本地的字节数
+             */
+            actual: number;
+            /**
+             * Code
+             * @description OFFLINE_FAILED、QB_RECHECK 等错误码，取不到时为空
+             */
+            code: string;
+            /**
+             * Expected
+             * @description 需要回传的字节数
+             */
+            expected: number;
+            /**
+             * Stage
+             * @description 失败时的阶段，取值同 CloudProgress.phase
+             */
+            stage: string;
+            /**
+             * Valid
+             * @description qB 校验后的有效进度，仅回传后校验失败时有
+             */
+            valid?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** CloudProgress */
         CloudProgress: {
             /**
@@ -2261,6 +2317,8 @@ export interface components {
              * @description 已回传到本地的字节数
              */
             done: number;
+            /** @description 失败或正在恢复原文件时，停在哪一步 */
+            failure?: components["schemas"]["CloudFailure"] | null;
             /**
              * Kind
              * @description direct：115 直接下载；boost：给 qB 任务加速
@@ -2354,7 +2412,10 @@ export interface components {
             control_note: string;
             /** Created */
             created: string;
-            /** Decisions */
+            /**
+             * Decisions
+             * @description 用户对这张片单的手动决定；列表接口不带
+             */
             decisions: {
                 [key: string]: unknown;
             };
@@ -2551,10 +2612,6 @@ export interface components {
             control_note: string;
             /** Created */
             created: string;
-            /** Decisions */
-            decisions: {
-                [key: string]: unknown;
-            };
             download_progress: components["schemas"]["DownloadProgress"];
             /** Failure */
             failure?: string | null;
@@ -2674,6 +2731,11 @@ export interface components {
          * @description 目标冲突里的一个文件。新下载的文件只在指定了集号时才读画面和字幕。
          */
         ConflictFile: {
+            /**
+             * Audio
+             * @description 各条音轨的语言、编码和声道
+             */
+            audio?: string[] | null;
             /** Codec */
             codec?: string | null;
             /** Height */
@@ -2859,6 +2921,26 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * EntryPlan
+         * @description 入库预览。确认时把 plan_version 原样交回。
+         */
+        EntryPlan: {
+            /** Files */
+            files: {
+                [key: string]: unknown;
+            }[];
+            /** Id */
+            id: string;
+            /** Issues */
+            issues: components["schemas"]["Issue"][];
+            /** Plan Version */
+            plan_version: string;
+            /** @description 只更新文件命名时没有 */
+            summary?: components["schemas"]["PlanSummary"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** EpisodeReadiness */
         EpisodeReadiness: {
             /** Key */
@@ -2867,9 +2949,10 @@ export interface components {
             progress: number;
             /**
              * Stage
+             * @description library：这张片单没有收，Plex 里原本就有
              * @enum {string}
              */
-            stage: "waiting" | "downloading" | "organizing" | "subtitle" | "plex" | "ready";
+            stage: "waiting" | "downloading" | "organizing" | "subtitle" | "plex" | "library" | "ready";
             /** Watched */
             watched: boolean;
         } & {
@@ -3096,11 +3179,13 @@ export interface components {
          * IssueDecision
          * @description 处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
          *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
-         *     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。
+         *     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
+         *     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
+         *     决定旧版特典是留下还是随旧版移除。
          */
         IssueDecision: {
             /** Action */
-            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing") | null;
+            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle" | "keep_extras" | "remove_extras") | null;
             /**
              * Candidate Id
              * @description subtitle：字幕候选 ID
@@ -3108,7 +3193,7 @@ export interface components {
             candidate_id?: string | null;
             /**
              * Conflicts
-             * @description replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时整批返回 409
+             * @description replace_existing、keep_existing、replace_subtitle、keep_subtitle：要处理的冲突；任何一处的文件有变化时整批返回 409
              */
             conflicts?: components["schemas"]["ConflictPick"][] | null;
             /**
@@ -3118,7 +3203,7 @@ export interface components {
             extras?: string[] | null;
             /**
              * Files
-             * @description resequence：按先后排好的文件，用报告 videos 里的 asset_id
+             * @description resequence：按先后排好的文件，用报告 videos 里的 asset_id；keep_extras、remove_extras：旧版特典的完整路径，取自入库预览的 summary.old_extras
              */
             files?: string[] | null;
             /**
@@ -3131,6 +3216,11 @@ export interface components {
              * @description map：这个文件对应的集
              */
             keys?: string[] | null;
+            /**
+             * Language
+             * @description subtitle：纠正这份字幕的语言，写入时用在文件名上
+             */
+            language?: ("zh-Hans" | "zh-Hant" | "zh") | null;
             /**
              * Mappings
              * @description resequence：逐个指定时用它代替 files 和 start，asset_id 对应到集；空列表表示忽略这个文件
@@ -3158,6 +3248,31 @@ export interface components {
              * @description 页面看到的版本；给了且与当前不符时返回 409
              */
             version_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ManifestWait
+         * @description 下载在等文件清单：清单核对通过后按原来的下载继续。
+         */
+        ManifestWait: {
+            /**
+             * Attempts
+             * @description 读取清单失败的次数
+             */
+            attempts: number;
+            /**
+             * Checked
+             * @description 上次尝试读取清单的时间
+             */
+            checked: number | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Since
+             * @description 交给下载器的时间
+             */
+            since: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -3213,6 +3328,30 @@ export interface components {
             collections_issues: number;
             /** Tracking Decisions */
             tracking_decisions: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * OldExtra
+         * @description 旧版的一个特典。
+         */
+        OldExtra: {
+            /**
+             * Kept
+             * @description 已选择保留在媒体库
+             */
+            kept: boolean;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Size */
+            size: number;
+            /**
+             * Unique
+             * @description 新发行包里没有对应的特典
+             */
+            unique: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -3393,6 +3532,102 @@ export interface components {
              * @description 预览整理计划时的版本；片单有变化时返回 409
              */
             plan_version?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlanReplacement
+         * @description 一集的旧版换成新版：路径、音轨和字幕各有什么变化。
+         */
+        PlanReplacement: {
+            /** Destination */
+            destination: string;
+            /** Key */
+            key: string;
+            /** New Subtitles */
+            new_subtitles: string[];
+            /** Old */
+            old: components["schemas"]["ReplacedFile"][];
+            /** Old Subtitles */
+            old_subtitles: string[];
+            /** @description 新文件的音轨和内封字幕 */
+            tracks?: components["schemas"]["TrackList"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlanSummary
+         * @description 入库预览的汇总，同名和异名的替换都算在内。
+         */
+        PlanSummary: {
+            /**
+             * Added
+             * @description 新增的正片
+             */
+            added: number;
+            /**
+             * Conflicts
+             * @description 等你选择保留哪个文件的集
+             */
+            conflicts: number;
+            /** Extras Added */
+            extras_added: number;
+            /**
+             * Kept
+             * @description 已入库、这次不动的正片
+             */
+            kept: number;
+            /** Old Extras */
+            old_extras: components["schemas"]["OldExtra"][];
+            /** Removed Bytes */
+            removed_bytes: number;
+            /**
+             * Removed Files
+             * @description 随旧版移除的文件，含旧片、字幕和特典
+             */
+            removed_files: number;
+            /** Removed Subtitles */
+            removed_subtitles: number;
+            /**
+             * Replaced
+             * @description 替换旧版的正片
+             */
+            replaced: number;
+            /** Replacements */
+            replacements: components["schemas"]["PlanReplacement"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PlanTask
+         * @description 排队中的入库预览。同一张片单重复提交得到同一个任务。
+         */
+        PlanTask: {
+            /** Created */
+            created: number;
+            /**
+             * Message
+             * @description 失败的原因
+             */
+            message?: string | null;
+            plan?: components["schemas"]["EntryPlan"] | null;
+            /**
+             * Position
+             * @description 排在第几个，1 表示正在整理的片单之后就轮到
+             */
+            position?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "done" | "failed";
+            /**
+             * Status
+             * @description 失败时的 HTTP 状态码
+             */
+            status?: number | null;
+            /** Task */
+            task: string;
         } & {
             [key: string]: unknown;
         };
@@ -3686,6 +3921,8 @@ export interface components {
             plex: "off" | "listed" | "unseen";
             /** Ready */
             ready: number;
+            /** @description 整季的进度仍看 ready 和 total */
+            requested?: components["schemas"]["RequestedEpisodes"] | null;
             /** Settled */
             settled: number;
             /** Stages */
@@ -3816,6 +4053,17 @@ export interface components {
             id: string;
             /** Reason */
             reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReplacedFile */
+        ReplacedFile: {
+            /** Path */
+            path: string;
+            /** Size */
+            size: number;
+            /** @description 读不出媒体信息时为空 */
+            tracks?: components["schemas"]["TrackList"] | null;
         } & {
             [key: string]: unknown;
         };
@@ -4014,7 +4262,15 @@ export interface components {
             subtitle_assumed?: string | null;
             /** Subtitle Assumption */
             subtitle_assumption?: string | null;
-            /** Subtitle Published */
+            /**
+             * Subtitle Conflicts
+             * @description 还没决定的同名字幕冲突；处理完之前这一集的字幕不会写入
+             */
+            subtitle_conflicts?: components["schemas"]["SubtitleConflict"][] | null;
+            /**
+             * Subtitle Published
+             * @description 选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了
+             */
             subtitle_published?: boolean | null;
             /** Subtitle Satisfied */
             subtitle_satisfied?: boolean | null;
@@ -4044,6 +4300,8 @@ export interface components {
             boostable?: boolean;
             /** Id */
             id: string;
+            /** @description 还没拿到文件清单时的等待情况 */
+            manifest_wait?: components["schemas"]["ManifestWait"] | null;
             /** Message */
             message?: string | null;
             /** Progress */
@@ -4101,6 +4359,20 @@ export interface components {
             relative: string;
             /** Transfer Id */
             transfer_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RequestedEpisodes
+         * @description 只下单集的片单，这次指定的集完成了几集。
+         */
+        RequestedEpisodes: {
+            /** Done */
+            done: number;
+            /** Keys */
+            keys: string[];
+            /** Total */
+            total: number;
         } & {
             [key: string]: unknown;
         };
@@ -5090,12 +5362,22 @@ export interface components {
             format?: string | null;
             /** Id */
             id: string;
+            /**
+             * Invalid
+             * @description 不能用的原因，例如对白超出视频时长
+             */
+            invalid?: string | null;
             /** Key */
             key?: string | null;
             /** Label */
             label: string;
             /** Language */
             language?: string | string[] | null;
+            /**
+             * Language Source
+             * @description 语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签
+             */
+            language_source?: string | null;
             /**
              * Name
              * @description 上传或下载得到的字幕文件名
@@ -5120,6 +5402,70 @@ export interface components {
             source?: string | null;
             /** Trusted */
             trusted?: boolean | null;
+            /**
+             * Warning
+             * @description 可以用，但建议核对的地方，例如片尾说明超出时长
+             */
+            warning?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleConflict
+         * @description 匹配到的字幕要写的位置上已有另一份同名字幕，由用户选留哪份。
+         */
+        SubtitleConflict: {
+            existing: components["schemas"]["SubtitleFile"];
+            /**
+             * Existing Identity
+             * @description 媒体库里现有字幕的标识
+             */
+            existing_identity: string;
+            incoming: components["schemas"]["SubtitleFile"];
+            /**
+             * Keep Blocked
+             * @description 不能保留现有字幕的原因
+             */
+            keep_blocked?: string | null;
+            /** Path */
+            path: string;
+            /**
+             * Source Identity
+             * @description 新匹配的字幕的标识
+             */
+            source_identity: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleFile
+         * @description 同名字幕冲突里的一份字幕。
+         */
+        SubtitleFile: {
+            /** Label */
+            label: string;
+            /**
+             * Language
+             * @description 按内容识别或文件名标明的语言，und 为认不出
+             */
+            language: string;
+            /**
+             * Managed
+             * @description 现有字幕是否由片库写入
+             */
+            managed?: boolean | null;
+            /**
+             * Preview
+             * @description 开头几句对白
+             */
+            preview: string[];
+            /**
+             * Problem
+             * @description 这份字幕不能用的原因，例如空文件
+             */
+            problem?: string | null;
+            /** Size */
+            size: number;
         } & {
             [key: string]: unknown;
         };
@@ -5145,6 +5491,15 @@ export interface components {
             season?: number | null;
             /** Title */
             title?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TrackList */
+        TrackList: {
+            /** Audio */
+            audio: string[];
+            /** Subtitles */
+            subtitles: string[];
         } & {
             [key: string]: unknown;
         };
@@ -7468,13 +7823,54 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EntryPlan"];
+                };
+            };
+            /** @description 片库正在整理，预览已排队 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanTask"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    preview_task_api_collections__cid__plans__task__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanTask"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

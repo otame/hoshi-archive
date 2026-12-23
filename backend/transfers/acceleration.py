@@ -7,9 +7,9 @@ from pathlib import Path, PurePosixPath
 from ..settings_ui import settings_path
 from . import controls
 from .client import QBittorrent, map_path, pure_path
-from .cloud_jobs import cleanup_finished, local_path, stamp, update
+from .cloud_jobs import cleanup_finished, local_path, manifest_digest, stamp, update
 from .openlist import fail
-from .store import awaiting_episode_metadata, db, dumps, load
+from .store import boost_waits, db, dumps, load
 from .torrents import TransferError
 
 MOVING = "qB 正在把已下载的部分移出未完成目录，完成后自动继续"
@@ -44,12 +44,8 @@ def _eligible(root, cfg, row, stopped, batch=None):
             fail("多个片单共用的任务暂不支持加速")
     if row["client"] != client_key(cfg) or row["scope"] != "public":
         fail("请核对下载器和种子来源")
-    # 同步与清单核对独立运行，暂扣中的单集可能已经显示为暂停。
-    checking_episode = (
-        held and row["link_role"] == "episode" and not row.get("review_issue")
-        and row["status"] in ("downloading", "paused_remote")
-    )
-    if not stopped and (awaiting_episode_metadata(row) or checking_episode):
+    # 按钮能不能点（store.accelerable）用的是同一条规则，这里换成刚查到的暂扣状态。
+    if not stopped and boost_waits({"review_issue": None, **row, "held": bool(held)}):
         raise TransferError("CLOUD_WAIT", "等待 qB 确认公开种子和单集文件清单", 503)
     if held:
         fail("请先完成文件清单核对")
@@ -282,7 +278,16 @@ def finish(root, cfg, row, job):
     if job["phase"] == "restoring" or not journal:
         if task["state"].startswith(("stopped", "paused")) and task["progress"] < 1:
             qb.control("start", h)
-        update(root, tid, phase="failed", journal="[]", message="补全未成功，已保留原 qB 任务")
+        failure = load(job["failure"] or "{}")
+        reason = (
+            f"回传完成，但 qB 校验没有通过（校验时有效进度 {failure['valid'] * 100:.1f}%）。"
+            if "valid" in failure
+            else "补全没有完成。"
+        )
+        update(
+            root, tid, phase="failed", journal="[]",
+            message=reason + "已恢复原文件，原 qB 任务继续下载",
+        )
         return
     if not task["state"].startswith(("stopped", "paused")):
         fail("qB 正在写入，保留备份等待任务停止")
@@ -302,5 +307,20 @@ def finish(root, cfg, row, job):
             os.replace(backup, path)
         if rec["before"] and (not path.exists() or stamp(path) != rec["before"]):
             fail("无法确认原文件已恢复，保留备份等待核对")
+    values = {}
+    if job["phase"] == "checking":
+        values["failure"] = dumps({
+            "stage": "checking",
+            "code": "QB_RECHECK",
+            "expected": job["total"],
+            "actual": sum(rec["after"][2] for rec in journal),
+            "valid": task["progress"],
+        })
+        if task["state"] not in ("error", "unknown", "missingFiles"):
+            # 每个文件的 SHA-1 都和 115 一致，是 115 上的内容和种子对不上，再传一遍也一样。
+            values["rejected"] = manifest_digest(load(job["manifest"]))
     qb.control("recheck", h)
-    update(root, tid, phase="restoring", message="已恢复原文件，等待 qB 校验", due=time.time() + 5)
+    update(
+        root, tid, phase="restoring", message="已恢复原文件，等待 qB 校验",
+        due=time.time() + 5, **values,
+    )

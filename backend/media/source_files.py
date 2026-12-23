@@ -106,8 +106,14 @@ def nearby_subtitles(path, roots, indexed=None, published_db=None, names=()):
         for part in reversed(Path(label.replace("\\", "/")).parts):
             script = language(part)
             if script != "und":
-                item["language"] = script
+                # 名字只写了「中文」时，以对白里读出的简繁为准。
+                if script != "zh" or not item["language"].startswith("zh-"):
+                    item["language"] = script
+                    item.pop("language_source", None)
                 break
+        if item["language"] == "und" and label != entry.name:
+            # 源文件名没标语言，入库时写进成品名的是核对过的结果。
+            item["language"] = language(entry.name)
         if item["purpose"] == "unknown" and (
             item["language"] in ("zh-Hans", "zh-Hant") or item.get("dialogue_timeline")
         ):

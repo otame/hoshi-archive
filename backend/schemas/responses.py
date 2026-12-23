@@ -214,6 +214,11 @@ class SubtitleCandidate(Shape):
     bitmap: bool | None = None
     preview: list[str] | None = Field(None, description="开头几句对白")
     end: float | None = Field(None, description="最后一条字幕的时间（秒）")
+    language_source: str | None = Field(
+        None, description="语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签"
+    )
+    invalid: str | None = Field(None, description="不能用的原因，例如对白超出视频时长")
+    warning: str | None = Field(None, description="可以用，但建议核对的地方，例如片尾说明超出时长")
     dialogue_timeline: bool | None = None
     edition: str | None = Field(None, description="在线字幕对应的版本，BD 或 TV")
     attribution: str | None = Field(None, description="字幕的来源或作者")
@@ -236,6 +241,28 @@ class ReplacedVersion(Shape):
     tier: str | None = None
 
 
+class SubtitleFile(Shape):
+    """同名字幕冲突里的一份字幕。"""
+
+    label: str
+    size: int
+    language: str = Field(description="按内容识别或文件名标明的语言，und 为认不出")
+    preview: list[str] = Field(description="开头几句对白")
+    problem: str | None = Field(None, description="这份字幕不能用的原因，例如空文件")
+    managed: bool | None = Field(None, description="现有字幕是否由片库写入")
+
+
+class SubtitleConflict(Shape):
+    """匹配到的字幕要写的位置上已有另一份同名字幕，由用户选留哪份。"""
+
+    path: str
+    source_identity: str = Field(description="新匹配的字幕的标识")
+    existing_identity: str = Field(description="媒体库里现有字幕的标识")
+    existing: SubtitleFile
+    incoming: SubtitleFile
+    keep_blocked: str | None = Field(None, description="不能保留现有字幕的原因")
+
+
 class ReportRow(Shape):
     """一集的处理情况。"""
 
@@ -245,7 +272,9 @@ class ReportRow(Shape):
     downloaded: bool | None = None
     published: bool | None = None
     subtitle_satisfied: bool | None = None
-    subtitle_published: bool | None = None
+    subtitle_published: bool | None = Field(
+        None, description="选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了"
+    )
     waived: bool | None = None
     destination: str | None = None
     tier: str | None = None
@@ -273,6 +302,9 @@ class ReportRow(Shape):
     conflict: str | None = Field(
         None, description="目标位置上另一个文件的标识；有值时由用户选留哪个，字幕还没检查"
     )
+    subtitle_conflicts: list[SubtitleConflict] | None = Field(
+        None, description="还没决定的同名字幕冲突；处理完之前这一集的字幕不会写入"
+    )
 
 
 class ConflictFile(Shape):
@@ -286,6 +318,7 @@ class ConflictFile(Shape):
     width: int | None = None
     height: int | None = None
     codec: str | None = None
+    audio: list[str] | None = Field(None, description="各条音轨的语言、编码和声道")
     subtitles: list[str] | None = Field(None, description="内封对白字幕的语言代码，und 为未标明")
     sidecars: list[str] | None = Field(None, description="旁边同名外挂字幕的语言代码")
     problem: str | None = Field(None, description="读不出画面信息的原因")
@@ -308,6 +341,15 @@ class ConflictList(Shape):
     items: list[Conflict]
 
 
+class ManifestWait(Shape):
+    """下载在等文件清单：清单核对通过后按原来的下载继续。"""
+
+    since: float | None = Field(description="交给下载器的时间")
+    attempts: int = Field(description="读取清单失败的次数")
+    checked: float | None = Field(description="上次尝试读取清单的时间")
+    reason: str
+
+
 class ReportTransfer(Shape):
     """片单里的一个下载任务（检查时的快照）。"""
 
@@ -321,6 +363,7 @@ class ReportTransfer(Shape):
     verified_keys: list[str] | None = Field(None, description="核实过包含的集")
     target_keys: list[str] | None = Field(None, description="单集下载指定的目标集")
     boostable: bool = Field(False, description="可发起 115 加速，实际执行时还会核对 qB 状态")
+    manifest_wait: ManifestWait | None = Field(None, description="还没拿到文件清单时的等待情况")
 
 
 class RemovalSkipped(Shape):
@@ -518,6 +561,16 @@ class CollectionReport(Shape):
     fonts: FontsSummary | None = None
 
 
+class CloudFailure(Shape):
+    """115 任务停在哪一步。"""
+
+    stage: str = Field(description="失败时的阶段，取值同 CloudProgress.phase")
+    code: str = Field(description="OFFLINE_FAILED、QB_RECHECK 等错误码，取不到时为空")
+    expected: int = Field(description="需要回传的字节数")
+    actual: int = Field(description="实际回传到本地的字节数")
+    valid: float | None = Field(None, description="qB 校验后的有效进度，仅回传后校验失败时有")
+
+
 class CloudProgress(Shape):
     kind: Literal["direct", "boost"] = Field(description="direct：115 直接下载；boost：给 qB 任务加速")
     phase: str = Field(description="queued/cloud/review/sync/installing/checking/restoring/failed")
@@ -526,6 +579,7 @@ class CloudProgress(Shape):
     done: int = Field(description="已回传到本地的字节数")
     total: int = Field(description="需要回传的字节数，云端完成前为 0")
     count: int = Field(description="这个片单里正在进行或失败的 115 任务数")
+    failure: CloudFailure | None = Field(None, description="失败或正在恢复原文件时，停在哪一步")
 
 
 class DownloadProgress(Shape):
@@ -550,9 +604,19 @@ class WatchState(Shape):
 
 class EpisodeReadiness(Shape):
     key: str
-    stage: Literal["waiting", "downloading", "organizing", "subtitle", "plex", "ready"]
+    stage: Literal["waiting", "downloading", "organizing", "subtitle", "plex", "library", "ready"] = (
+        Field(description="library：这张片单没有收，Plex 里原本就有")
+    )
     watched: bool
     progress: float
+
+
+class RequestedEpisodes(Shape):
+    """只下单集的片单，这次指定的集完成了几集。"""
+
+    done: int
+    total: int
+    keys: list[str]
 
 
 class Readiness(Shape):
@@ -563,6 +627,7 @@ class Readiness(Shape):
     settled: int
     stages: dict[str, int]
     done: bool
+    requested: RequestedEpisodes | None = Field(None, description="整季的进度仍看 ready 和 total")
     plex: Literal["off", "listed", "unseen"]
     watch: WatchState | None = None
     open_url: str
@@ -580,7 +645,6 @@ class _CollectionBase(Shape):
     work: Work
     targets: list[Target]
     policy: dict[str, bool]
-    decisions: dict[str, Any]
     order: str = Field(description='aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）')
     link_source: int | str | None = None
     cancelled: bool
@@ -618,6 +682,75 @@ class CollectionSummary(_CollectionBase):
         "只在同一批返回的片单之间找：片库页给全部片单；订阅页只给它提到的几张，"
         "那张收藏片单不在其中时为空",
     )
+
+
+class TrackList(Shape):
+    audio: list[str]
+    subtitles: list[str]
+
+
+class ReplacedFile(Shape):
+    path: str
+    size: int
+    tracks: TrackList | None = Field(None, description="读不出媒体信息时为空")
+
+
+class PlanReplacement(Shape):
+    """一集的旧版换成新版：路径、音轨和字幕各有什么变化。"""
+
+    key: str
+    destination: str
+    old: list[ReplacedFile]
+    tracks: TrackList | None = Field(None, description="新文件的音轨和内封字幕")
+    old_subtitles: list[str]
+    new_subtitles: list[str]
+
+
+class OldExtra(Shape):
+    """旧版的一个特典。"""
+
+    path: str
+    name: str
+    size: int
+    unique: bool = Field(description="新发行包里没有对应的特典")
+    kept: bool = Field(description="已选择保留在媒体库")
+
+
+class PlanSummary(Shape):
+    """入库预览的汇总，同名和异名的替换都算在内。"""
+
+    added: int = Field(description="新增的正片")
+    replaced: int = Field(description="替换旧版的正片")
+    kept: int = Field(description="已入库、这次不动的正片")
+    conflicts: int = Field(description="等你选择保留哪个文件的集")
+    extras_added: int
+    removed_files: int = Field(description="随旧版移除的文件，含旧片、字幕和特典")
+    removed_bytes: int
+    removed_subtitles: int
+    replacements: list[PlanReplacement]
+    old_extras: list[OldExtra]
+
+
+class EntryPlan(Shape):
+    """入库预览。确认时把 plan_version 原样交回。"""
+
+    id: str
+    plan_version: str
+    files: list[dict[str, Any]]
+    issues: list[Issue]
+    summary: PlanSummary | None = Field(None, description="只更新文件命名时没有")
+
+
+class PlanTask(Shape):
+    """排队中的入库预览。同一张片单重复提交得到同一个任务。"""
+
+    task: str
+    state: Literal["queued", "running", "done", "failed"]
+    created: float
+    position: int | None = Field(None, description="排在第几个，1 表示正在整理的片单之后就轮到")
+    status: int | None = Field(None, description="失败时的 HTTP 状态码")
+    message: str | None = Field(None, description="失败的原因")
+    plan: EntryPlan | None = None
 
 
 class CollectionList(Shape):
@@ -776,6 +909,7 @@ class StagingProgress(Shape):
 
 
 class CollectionDetail(_CollectionBase):
+    decisions: dict[str, Any] = Field(description="用户对这张片单的手动决定；列表接口不带")
     staging: StagingProgress | None = Field(None, description="没有等待写入的文件时为空")
     subscription: Subscription | None = None
     upgrade_watch: UpgradeWatch

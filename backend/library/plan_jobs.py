@@ -1,0 +1,130 @@
+"""入库预览的排队。
+
+整理文件时片库一次只处理一张片单，预览要等手上这张做完。请求不能一直占着连接等：
+能马上开始的当场返回结果，否则给出任务号和排队位置，由页面轮询。同一张片单已经在排队
+或正在生成时，再次提交得到的是同一个任务。
+"""
+
+import threading
+import time
+import uuid
+
+from fastapi import HTTPException
+
+#: 提交后等多久还没轮到，就改为返回任务号。
+START_WAIT = 0.5
+#: 已经开始生成的，再多等一会儿，通常能直接给出结果。
+FINISH_WAIT = 15
+#: 排到以后仍拿不到片库时，最多再试多久。
+GIVE_UP = 900
+#: 结果保留多久，供页面取走。
+KEEP = 600
+
+
+class Busy(HTTPException):
+    """片库正在整理，稍后再试就能成功；和片单本身的问题分开。"""
+
+    def __init__(self, detail):
+        super().__init__(409, detail)
+
+
+class PlanJob:
+    def __init__(self, cid):
+        self.id = uuid.uuid4().hex
+        self.cid = cid
+        self.created = time.time()
+        self.started, self.finished = threading.Event(), threading.Event()
+        self.ended = 0.0
+        self.plan = self.error = None
+
+
+class PlanJobs:
+    def __init__(self, library):
+        self.library = library
+        self._lock = threading.Lock()
+        self._jobs = {}
+        self._queue = []
+        self._thread = None
+        self._closed = False
+
+    def submit(self, cid):
+        """排一次预览。返回任务；同一张片单还没生成完的沿用原来那个。"""
+        with self._lock:
+            now = time.monotonic()
+            for old in [j for j in self._jobs.values() if j.ended and now - j.ended > KEEP]:
+                del self._jobs[old.id]
+            job = next(
+                (j for j in self._jobs.values() if j.cid == cid and not j.finished.is_set()), None
+            )
+            if job is None:
+                job = PlanJob(cid)
+                self._jobs[job.id] = job
+                self._queue.append(job)
+                if self._thread is None and not self._closed:
+                    self._thread = threading.Thread(target=self._run, name="plan-jobs", daemon=True)
+                    self._thread.start()
+        if job.started.wait(START_WAIT):
+            job.finished.wait(FINISH_WAIT)
+        return job
+
+    def find(self, cid, ident):
+        with self._lock:
+            job = self._jobs.get(ident)
+        if job is None or job.cid != cid:
+            raise HTTPException(404, "这次预览已经过期，请重新生成")
+        return job
+
+    def describe(self, job):
+        """给页面看的任务状态。正在整理的那张片单排在队伍前面，所以位置从 1 数起。"""
+        with self._lock:
+            ahead = self._queue.index(job) if job in self._queue else 0
+        state = "done" if job.finished.is_set() else "running" if job.started.is_set() else "queued"
+        found = {"task": job.id, "state": state, "created": job.created}
+        if state == "queued":
+            found["position"] = ahead + 1
+        elif job.error is not None:
+            found.update(state="failed", status=job.error.status_code, message=job.error.detail)
+        elif state == "done":
+            found["plan"] = job.plan
+        return found
+
+    def close(self, timeout=None):
+        with self._lock:
+            self._closed = True
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def _run(self):
+        while True:
+            with self._lock:
+                if self._closed or not self._queue:
+                    self._thread = None
+                    return
+                job = self._queue[0]
+            try:
+                job.plan = self._preview(job)
+            except HTTPException as exc:
+                job.error = exc
+            except Exception as exc:
+                self.library.logger.error("生成入库预览失败：%s", type(exc).__name__)
+                self.library.logger.debug("生成入库预览失败，详细信息：", exc_info=True)
+                # 领域错误的说明是写给用户看的，其他异常的原文可能带着路径或凭据。
+                message = getattr(exc, "message", None) or "生成预览时出错，请稍后重试"
+                job.error = HTTPException(409 if hasattr(exc, "message") else 500, message)
+            finally:
+                with self._lock:
+                    self._queue.remove(job)
+                job.ended = time.monotonic()
+                job.started.set()
+                job.finished.set()
+
+    def _preview(self, job):
+        deadline = time.monotonic() + GIVE_UP
+        while True:
+            try:
+                return self.library.preview(job.cid, started=job.started.set)
+            except Busy:
+                if self._closed or time.monotonic() > deadline:
+                    raise
+                self.library.stopped.wait(0.2)

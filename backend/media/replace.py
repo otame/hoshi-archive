@@ -777,9 +777,11 @@ def cleanup_outside_extras(data_dir, collection, entries, now=None):
                 else _outside_videos(db, folder, collection, {})
             ):
                 continue  # Some old episodes are still there; keep their extras.
+            stamps = entry.get("stamps") or {}
             for path in entry["files"]:
                 snap = _outside(db, path)
-                if snap is not None:
+                # A file that changed after the plan was made is not the one it listed.
+                if snap is not None and stamps.get(path) in (None, token(stamp(path))):
                     snaps.append(snap)
         if snaps:
             db.execute("BEGIN IMMEDIATE")

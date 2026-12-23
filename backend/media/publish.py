@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -502,8 +503,14 @@ def subtitle_owned(data_dir, dst):
         return owns_file(db, dst)
 
 
-def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
-    """Atomically replace a subtitle previously written by Hoshi Archive."""
+def _may_replace(db, dst, approved):
+    """A subtitle written here and still unmodified, or the very file the user gave up."""
+    return owns_file(db, dst) or bool(approved) and approved == token(stamp(dst))
+
+
+def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode, approved=None):
+    """Atomically replace a subtitle previously written by Hoshi Archive, or the one the
+    user chose to replace (`approved` is its identity)."""
     if stamp(src) != expected:
         raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
     _validate_destination(dst, root)
@@ -512,8 +519,9 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
             db.execute("BEGIN IMMEDIATE")
             _record_write(db, src, dst, expected)
         return
-    if not subtitle_owned(data_dir, dst):
-        raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
+    with database(data_dir) as db:
+        if not _may_replace(db, dst, approved):
+            raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
     staging = staging_directory(dst, root, config, 0)
     with _copy_lock(staging):
         tmp = staging / (token(str(dst)) + ".sub.part")
@@ -532,9 +540,13 @@ def _replace_owned_subtitle(data_dir, config, root, src, dst, expected, mode):
                 if stamp(src) != expected:
                     raise MediaError("STALE_PLAN", "源文件已变化，请重新预览")
                 _validate_destination(dst, root)
-                if not owns_file(db, dst):
+                if not _may_replace(db, dst, approved):
                     raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
                 os.replace(tmp, dst)
+                db.execute(
+                    "INSERT OR IGNORE INTO writes VALUES(?,?,?,'prepared')",
+                    (_path_key(dst), str(src), token(expected)),
+                )
                 _record_write(db, src, dst, expected)
         finally:
             tmp.unlink(missing_ok=True)
@@ -864,11 +876,15 @@ def _check_group(run, key, ops, mux_owner, clearing=()):
                 mux_status(db, mux_owner, src, dst, f["audio"])
                 check_prior(db, mux_owner, src, dst, f.get("prior_video"), run.root)
         elif dst.exists() and not same_content(src, dst):
-            if not (
-                f["kind"] == "subtitle"
-                and f.get("replace_owned")
-                and subtitle_owned(run.data_dir, dst)
-            ):
+            with database(run.data_dir) as db:
+                replaceable = (
+                    f["kind"] == "subtitle"
+                    and f.get("replace_owned")
+                    and dst.is_file()
+                    and not dst.is_symlink()
+                    and _may_replace(db, dst, f.get("replace_identity"))
+                )
+            if not replaceable:
                 raise MediaError("TARGET_CONFLICT", "目标文件已存在且内容不同")
 
 
@@ -959,12 +975,29 @@ def _publish_files(run, ops, mux_owner, staged):
         elif src != dst:
             if f["kind"] == "subtitle" and f.get("replace_owned") and dst.exists():
                 _replace_owned_subtitle(
-                    run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode
+                    run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode,
+                    f.get("replace_identity"),
                 )
             else:
                 _write(run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode)
+            if f["kind"] == "subtitle":
+                _drop_unlabelled(run, src, dst)
         elif dst.is_file() and not dst.is_symlink():
             _adopt_current_identity(run.data_dir, dst)
+
+
+def _drop_unlabelled(run, src, dst):
+    """The same subtitle published earlier as `.und` goes once its language is known.
+    Only our own unmodified copy with the same content counts."""
+    name = re.sub(r"\.(?:zh|chi|zho)((?:\.forced|\.sdh)?\.[^.]+)$", r".und\1", dst.name)
+    old = dst.with_name(name)
+    if old == dst or not old.is_file() or old.is_symlink() or not same_content(src, old):
+        return
+    with database(run.data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if owns_file(db, old):
+            old.unlink()
+            db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
 
 
 def _record_installed_video(run, key, video, ops):

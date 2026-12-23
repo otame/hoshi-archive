@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 
 from backend import plex, readiness
 from backend.app import create_app
+from backend.library import Library
+from backend.transfers import controls, service
+from backend.transfers.store import db as transfer_db
 from tests.http_fixtures import serve_http
 from tests.plex_fixtures import PlexHandler, settled
 
@@ -239,6 +242,11 @@ def test_each_episode_names_the_one_thing_it_waits_for():
     ]
     assert (state["ready"], state["total"], state["done"], state["plex"]) == (2, 5, False, "off")
     assert state["watch"] is None and state["open_url"] == ""
+    # Matched but not written to the library yet, or held back by a file already there.
+    unwritten = {**DONE, "subtitle_published": False}
+    blocked = {**unwritten, "issues": [{"code": "TARGET_CONFLICT"}]}
+    state = readiness.describe(collection({1: unwritten, 2: blocked, 3: {**blocked, "waived": True}}))
+    assert [e["stage"] for e in state["episodes"]] == ["organizing", "subtitle", "ready"]
     # A transfer still running turns "nothing yet" into "on its way".
     busy = readiness.describe(collection(rows, download_progress={"count": 2, "finished": 1}))
     assert busy["episodes"][4]["stage"] == "downloading"
@@ -249,6 +257,45 @@ def test_each_episode_names_the_one_thing_it_waits_for():
     assert following["episodes"][4]["stage"] == "waiting"
 
 
+def test_filling_in_one_episode_leaves_the_rest_of_the_season_alone(tmp_path):
+    library = Library(tmp_path, "live")
+    library.configure({"qb_url": "http://localhost:18912"})
+    work = {"kind": "tv", "title": "Show", "provider": "tmdb", "source_id": "900001", "year": 2026}
+    targets = [{"key": f"S01E{n:02}", "season": 1, "episode": n} for n in range(1, 5)]
+    c = library.create(work, "aired", targets, {})
+
+    def submit(letter, **body):
+        magnet = f"magnet:?xt=urn:btih:{letter * 40}&dn=Show"
+        return service.submit(library.folder, library.config(), c, {"magnet": magnet, **body})["id"]
+
+    def state(status, **rows):
+        with transfer_db(library.folder, "live") as conn:
+            conn.execute("UPDATE transfers SET status=?", (status,))
+        found = {}
+        sizes = controls.summaries(library.folder, "live", c["id"], activity=found)
+        report = {"rows": [{"key": k, **v} for k, v in rows.items()]}
+        return readiness.describe(
+            {**c, "report": report, "download_progress": sizes[c["id"]]},
+            activity=found[c["id"]], by_id=PLEX,
+        )
+
+    submit("a", role="episode", target_keys=["S01E03"])
+    # Plex 已有 1、2 两集；只有第 3 集在下，第 4 集谁也没下。
+    running = state("downloading")
+    assert [e["stage"] for e in running["episodes"]] == ["library", "library", "downloading", "waiting"]
+    assert (running["ready"], running["total"], running["done"]) == (2, 4, False)
+    assert running["requested"] == {"done": 0, "total": 1, "keys": ["S01E03"]}
+    # 入库并清理以后只剩一条记录，不能让其余的集又变成下载中。
+    finished = state("retired", S01E03=DONE)
+    assert [e["stage"] for e in finished["episodes"]] == ["library", "library", "plex", "waiting"]
+    assert (finished["requested"]["done"], finished["settled"]) == (1, 3)
+    # 整季的包在下时，每一集都可能由它带来。
+    submit("b")
+    season = state("downloading")
+    assert season["stages"] == {"downloading": 4} and "requested" not in season
+    assert state("retired")["stages"] == {"library": 2, "waiting": 2}
+
+
 def test_done_means_everything_expected_is_in_the_library_and_reviewed():
     assert readiness.describe(collection({1: DONE, 2: DONE}))["done"] is True
     # A show still being followed is never "done", however far it has got.
@@ -256,6 +303,9 @@ def test_done_means_everything_expected_is_in_the_library_and_reviewed():
     stopped = readiness.describe(collection({1: DONE, 2: {}}, cancelled=True))
     assert stopped["done"] is True and stopped["stages"] == {"waiting": 1, "ready": 1}
     assert readiness.describe(collection({1: {}}, cancelled=True))["done"] is False
+    # Episodes Plex had all along are settled, but this collection has brought nothing.
+    had = readiness.describe(collection({1: {}, 2: {}}), by_id=PLEX)
+    assert (had["stages"], had["settled"], had["done"]) == ({"library": 2}, 2, False)
 
     c = collection({1: DONE, 2: DONE})
     c["report"]["scope_candidates"] = [{"asset_id": "pack:extra.mkv"}]

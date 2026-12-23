@@ -54,6 +54,26 @@ def pack_script(label):
     return "zh-Hans" if simple else "zh-Hant" if traditional else ""
 
 
+_PAIR = r"(?<![\d.])(\d{1,3})\s*[(（](\d{1,3})[)）]"
+
+
+def paired_number(name):
+    """``34(01)``：全剧第 34 集、这一季第 1 集，返回 (34, 1)。两个数谁写在前面都有，
+    全剧集号不会比季内集号小。"""
+    found = {
+        (max(pair), min(pair))
+        for m in re.finditer(_PAIR, PurePosixPath(name.replace("\\", "/")).stem)
+        if (pair := (int(m[1]), int(m[2]))) and min(pair)
+    }
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _paired_offset(items):
+    """整包的 ``34(01)`` 写法差的都是同一个数（前几季的集数）时，返回这个差；否则 None。"""
+    offsets = {pair[0] - pair[1] for i in items if (pair := paired_number(i["label"]))}
+    return next(iter(offsets)) if len(offsets) == 1 else None
+
+
 def numbered_member(name):
     stem = PurePosixPath(name.replace("\\", "/")).stem
     if re.search(
@@ -62,6 +82,8 @@ def numbered_member(name):
         re.I,
     ):
         return None
+    if pair := paired_number(name):
+        return pair[1]
     hints = re.findall(
         r"(?:\[(\d{1,3})(?:v\d+)?\]|\b(?:EP?|episode)\s*(\d{1,3})\b|第\s*(\d{1,3})\s*[话話集]|\s-\s*(\d{1,3})(?![\d-])|^(\d{1,3})(?=$|[ ._-]))",
         stem,
@@ -138,6 +160,8 @@ def match_season(collection, archive_name, context, items, allowed):
     target_keys = set(targets_by_number.values())
     grouped = defaultdict(list)
     explicit_keys = set()
+    # 第二季以后，光凭集号不知道是哪一季。34(01) 写明了前面还有 33 集，不会是第一季的包。
+    later_season = bool(_paired_offset(items))
     for item in items:
         keys, reason = infer_keys(item["label"])
         if reason == "MAPPING_CONFLICT" or len(keys) > 1:
@@ -149,11 +173,14 @@ def match_season(collection, archive_name, context, items, allowed):
             explicit_keys.add(key)
         else:
             number = numbered_member(item["label"])
-            if number is None or season > 1 and season_hint != {season}:
+            if number is None:
                 continue
+            if season > 1 and season_hint != {season}:
+                if season_hint or not later_season or not paired_number(item["label"]):
+                    continue
             filename = PurePosixPath(item["label"].replace("\\", "/")).stem
             prefix = re.split(
-                r"\s-\s*\d|\[\d|\b(?:EP?|episode)\s*\d|第\s*\d",
+                r"\s-\s*\d|\[\d|\b(?:EP?|episode)\s*\d|第\s*\d|" + _PAIR,
                 filename,
                 maxsplit=1,
                 flags=re.I,

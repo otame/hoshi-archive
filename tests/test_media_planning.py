@@ -4,8 +4,10 @@ import os
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from media_fixtures import ASS, WORK, _run, _targets, media_library  # noqa: F401
 from media_fixtures import _file as media_file
+from media_fixtures import _run as run_media
 
 from backend.media import publish, source_files, workflow
 from backend.media.core import MediaError
@@ -371,6 +373,108 @@ def test_subtitle_replacement_requires_ownership_and_explicit_choice(lib, monkey
     assert (row["status"], row["subtitle_published"]) == ("ready", False)
     [side] = [f for f in chosen["files"] if f["kind"] == "subtitle"]
     assert side["replace_owned"] is True
+
+
+@pytest.mark.integration
+def test_same_name_subtitles_are_kept_or_replaced_episode_by_episode(lib):
+    keys = ["S01E01", "S01E02"]
+    c = lib.create(WORK, "aired", _targets(*keys), {"preview": False})
+    assets = [
+        _file(lib, f"Hoshi Archive - {key[-2:]}{suffix}", data, "tr")
+        for key in keys
+        for suffix, data in ((".mkv", key.encode()), (".chs.ass", ASS))
+    ]
+    sides = {
+        f["key"]: Path(f["destination"]) for f in _plan(lib, c, assets)["files"] if f["kind"] == "subtitle"
+    }
+    sides["S01E01"].parent.mkdir(parents=True)
+    sides["S01E01"].write_bytes(b"")
+    other = ASS.replace("你好", "再见")
+    sides["S01E02"].write_text(other, encoding="utf-8")
+
+    _, result, plan, _ = run_media(lib, c, assets)
+    assert not result["published"]
+    conflicts = {r["key"]: r["subtitle_conflicts"][0] for r in plan["rows"]}
+    empty, differs = (conflicts[key] for key in keys)
+    assert empty["existing"]["size"] == 0 and empty["existing"]["problem"] == "文件是空的"
+    assert differs["existing"]["preview"] == ["再见"] and differs["incoming"]["preview"] == ["你好"]
+    assert differs["incoming"]["language"] == "zh-Hans" and not differs["keep_blocked"]
+
+    def settle(action, conflict):
+        pick = {k: conflict[k] for k in ("source_identity", "existing_identity")}
+        return lib.decide(c["id"], action, {"conflicts": [pick]})
+
+    with pytest.raises(HTTPException) as unusable:
+        settle("keep_subtitle", empty)
+    assert unusable.value.status_code == 409 and sides["S01E01"].read_bytes() == b""
+    settle("replace_subtitle", empty)
+    settle("keep_subtitle", differs)
+    _, result, plan, _ = run_media(lib, c, assets)
+    assert not result["issues"] and result["published"] == keys
+    assert all(r["subtitle_published"] and not r["issues"] for r in plan["rows"])
+    assert sides["S01E01"].read_text(encoding="utf-8") == ASS
+    assert sides["S01E02"].read_text(encoding="utf-8") == other
+    assert {p.suffix for p in sides["S01E01"].parent.iterdir()} == {".mkv", ".ass"}
+
+    # 选过以后文件又变了：原来的选择作废，要重新决定。
+    sides["S01E02"].write_text(ASS.replace("你好", "第三份"), encoding="utf-8")
+    row = _row(_plan(lib, c, assets), "S01E02")
+    assert (row["subtitle_satisfied"], row["subtitle_published"]) == (True, False)
+    _, _, plan, _ = run_media(lib, c, assets)
+    [again] = _row(plan, "S01E02")["subtitle_conflicts"]
+    sides["S01E02"].write_text(other, encoding="utf-8")
+    with pytest.raises(HTTPException) as stale:
+        settle("replace_subtitle", again)
+    assert stale.value.status_code == 409
+
+
+@pytest.mark.integration
+def test_corrected_subtitle_language_renames_the_unlabelled_file(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    assets = [
+        _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr"),
+        _file(lib, "Hoshi Archive - 01.full.ass", ASS, "tr"),
+    ]
+    _, _, plan, _ = run_media(lib, c, assets)
+    [candidate] = _row(plan)["candidates"]
+    assert candidate["language"] == "und" and not _row(plan)["subtitle_satisfied"]
+    choice = {"key": "S01E01", "candidate_id": candidate["id"]}
+    lib.decide(c["id"], "subtitle", choice)
+    _, _, plan, _ = run_media(lib, c, assets)
+    folder = Path(_row(plan)["destination"]).parent
+    assert [p.name.split(".", 1)[1] for p in folder.glob("*.ass")] == ["und.ass"]
+
+    lib.decide(c["id"], "subtitle", {**choice, "language": "zh-Hant"})
+    _, result, plan, _ = run_media(lib, c, assets)
+    assert not result["issues"] and _row(plan)["subtitle"]["language_source"] == "user"
+    [side] = folder.glob("*.ass")
+    assert ".und." not in side.name and side.read_text(encoding="utf-8") == ASS
+
+
+@pytest.mark.integration
+def test_confirmed_hard_subtitle_follows_the_file_until_it_is_replaced(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    episode = _file(lib, "Hoshi Archive - 01.mkv", b"burned-in", "tr", tier="bdrip")
+    _, _, plan, _ = run_media(lib, c, [episode])
+    before = _row(plan)
+    assert before["published"] and not before["subtitle_satisfied"]
+    c = lib.decide(c["id"], "hard_sub", {"key": "S01E01", "source_identity": before["source_identity"]})
+
+    # 清理下载源以后，计划改看成品：路径和标识都变了，还是当时确认的那个视频。
+    Path(episode["path"]).unlink()
+    _, _, plan, _ = run_media(lib, c, [])
+    row = _row(plan)
+    assert row["source_identity"] != before["source_identity"]
+    assert (row["subtitle_satisfied"], row["waived"], plan["progress"]["subtitled"]) == (True, False, 1)
+    # 0.9.1 以前的确认没有记下文件，硬链接入库的照样认得出。
+    legacy = {k: v for k, v in c["decisions"].items() if k != "hardsub_files"}
+    assert legacy != c["decisions"] and _row(_plan(lib, c, [], legacy))["subtitle_satisfied"]
+
+    dest = Path(row["destination"])
+    dest.unlink()
+    dest.write_bytes(b"no subtitle")
+    for decisions in (None, legacy):
+        assert not _row(_plan(lib, c, [], decisions))["subtitle_satisfied"]
 
 
 @pytest.mark.integration

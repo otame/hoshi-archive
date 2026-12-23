@@ -418,6 +418,22 @@ def _outside_extras(data_dir, collection, replacing, listings):
     return outside_extras
 
 
+def _leave_chosen(ctx, entries):
+    """Take the old extras the user wants to keep out of the cleanup. The rest go with the
+    identity they have now: one that changes later is not the file that was shown."""
+    wanted = set(ctx.decisions.get("kept_extras") or ())
+    found = []
+    for entry in entries:
+        kept = [p for p in entry["files"] if p in wanted]
+        files = [p for p in entry["files"] if p not in wanted]
+        ctx.kept_extras.extend([entry["season"], p] for p in kept)
+        if files or not entry["files"]:
+            found.append(
+                {**entry, "files": files, "stamps": {p: token(stamp(p)) for p in files}}
+            )
+    return found
+
+
 def retiring_extras(ctx, replacing):
     """Extras that go with the episodes this plan replaces: the doomed paths, the
     ``(collection, transfer, season)`` packs to clean up, and outside extras.
@@ -447,6 +463,7 @@ def retiring_extras(ctx, replacing):
         *_outside_extras(ctx.data_dir, ctx.collection, replacing, ctx.listings),
         *_film_extras(ctx, replacing),
     ]
+    outside_extras = _leave_chosen(ctx, outside_extras)
     extra_doomed = extra_doomed | {p for e in outside_extras for p in e["files"]}
     return extra_doomed, extra_cleanup, outside_extras
 

@@ -138,6 +138,18 @@ def test_subtitle_language_purpose_and_utf16_decoding():
         assert info["language"] == "zh-Hans"
         assert info["end"] == 3.0
 
+    def timed(*ends):
+        cues = (f"{n}\n00:{e // 60:02}:{e % 60:02},000 --> 00:{e // 60:02}:{e % 60:02},500\n对白\n"
+                for n, e in enumerate(ends))
+        return subtitles.inspect_text("01.chs.srt", "\n".join(cues).encode())
+
+    # 24 分钟的一集：只有片尾两条说明超时仍可用，后半集对白都超时就是别的集。
+    body = range(30, 1410, 30)
+    assert subtitles.overrun(timed(*body, 1419), 1421.0) is None
+    assert subtitles.overrun(timed(*body, 1440, 1450), 1421.0) == "tail"
+    assert subtitles.overrun(timed(*range(30, 2810, 30)), 1422.0) == "body"
+    assert subtitles.overrun(timed(1000, 1440), 1421.0) == "body"
+
     names = ("Vivy -Fluorite Eye's Song-",)
     label = "[G] Vivy Fluorite Eye's Song [01].sc.ass"
     assert subtitles.purpose(label, names) == "unknown"

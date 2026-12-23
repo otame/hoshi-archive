@@ -171,7 +171,9 @@ class ConflictPick(Shape):
 class IssueDecision(JsonBody):
     """处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
-    replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件。"""
+    replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
+    replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
+    决定旧版特典是留下还是随旧版移除。"""
 
     action: SkipValidation[
         Literal[
@@ -182,6 +184,10 @@ class IssueDecision(JsonBody):
             "resequence",
             "replace_existing",
             "keep_existing",
+            "replace_subtitle",
+            "keep_subtitle",
+            "keep_extras",
+            "remove_extras",
         ]
         | None
     ] = None
@@ -191,10 +197,15 @@ class IssueDecision(JsonBody):
     )
     source_identity: SkipValidation[str | None] = Field(None, description="hard_sub：确认的视频标识")
     candidate_id: SkipValidation[str | None] = Field(None, description="subtitle：字幕候选 ID")
+    language: SkipValidation[Literal["zh-Hans", "zh-Hant", "zh"] | None] = Field(
+        None, description="subtitle：纠正这份字幕的语言，写入时用在文件名上"
+    )
     relative: SkipValidation[str | None] = Field(None, description="map：下载目录里的相对路径")
     keys: SkipValidation[list[str] | None] = Field(None, description="map：这个文件对应的集")
     files: SkipValidation[list[str] | None] = Field(
-        None, description="resequence：按先后排好的文件，用报告 videos 里的 asset_id"
+        None,
+        description="resequence：按先后排好的文件，用报告 videos 里的 asset_id；"
+        "keep_extras、remove_extras：旧版特典的完整路径，取自入库预览的 summary.old_extras",
     )
     start: SkipValidation[str | None] = Field(
         None,
@@ -212,7 +223,8 @@ class IssueDecision(JsonBody):
     )
     conflicts: SkipValidation[list[ConflictPick] | None] = Field(
         None,
-        description="replace_existing、keep_existing：要处理的冲突；任何一处的文件有变化时"
+        description="replace_existing、keep_existing、replace_subtitle、keep_subtitle："
+        "要处理的冲突；任何一处的文件有变化时"
         "整批返回 409",
     )
 

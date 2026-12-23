@@ -71,8 +71,16 @@ def test_protected_download_is_removed_on_confirmation_even_while_paused(cleanin
     assert item["unlinked_count"] == 0 and not item["skipped"]
     assert not qb.commands and (root / "Mystery.mka").exists()
 
+    assert item["published"] == {"done": 1, "total": 1} and item["seeding"] == 0  # 已经暂停
+    # 成品是硬链接：删掉下载的那一份，磁盘空间不会变。
+    linked = sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and p.stat().st_nlink > 1)
+    assert linked and preview["free_bytes"] == preview["bytes"] - linked
+
     result = manual_cleanup.run(lib, [cid], preview["token"])
     assert result["files"] == 5 and result["bytes"] == preview["bytes"]
+    assert result["free_bytes"] == preview["free_bytes"]
+    # 响应丢失后重复提交，得到当时的结果，不再动下载器。
+    assert manual_cleanup.run(lib, [cid], preview["token"]) == {**result, "repeated": True}
     assert qb.commands == ["delete"] and not qb.jobs
     assert files_in(root) == ["keep.txt"]
     assert not (root / "SPs").exists() and not (root / "Scans").exists()
@@ -103,10 +111,15 @@ def test_unpublished_videos_are_named_and_a_changed_file_needs_a_new_preview(cle
     lib, root, qb, add, refresh = cleaning
     cid, _ = add(preview=True)
     assert refresh(cid)["source_cleanup"]["status"] == "pending"
+    qb.jobs[0]["state"] = "stalledUP"
     preview = manual_cleanup.preview(lib, [cid])
     item = preview["items"][0]
     assert item["unlinked_count"] == 2
     assert sorted(item["unlinked"]) == ["NCOP.mkv", "Show S01E01.mkv"]
+    assert item["seeding"] == 1
+    assert {(p["name"], p["bytes"]) for p in item["protected"]} == {
+        (name, (root / name).stat().st_size) for name in ("SPs/NCOP.mkv", "Show S01E01.mkv")
+    }
 
     (root / "Scans/scan.jpg").write_bytes(b"a different scan")
     with pytest.raises(HTTPException) as error:

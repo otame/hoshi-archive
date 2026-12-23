@@ -13,8 +13,9 @@ from pathlib import Path
 from ..release_groups import credited_groups
 from .adoption import adopt
 from .core import MediaError, probe, source_matches, stamp, token
-from .decisions import record_mappings
+from .decisions import record_mappings, record_subtitle_choices
 from .ledger import classify_source_text
+from .plan_summary import describe_tracks
 from .publish import _path_key, library_root, source_roots
 from .replace import _outside_videos, plan_occupant, season_of, version_folders
 from .source_files import nearby_subtitles
@@ -65,6 +66,7 @@ def _inspect(side, config, roots):
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
     side["width"], side["height"] = video.get("width"), video.get("height")
     side["codec"] = video.get("codec_name")
+    side["audio"] = describe_tracks(streams)["audio"]
     side["subtitles"] = _spoken(_embedded(_with_track_languages(streams, side["path"])))
     if side["tier"] in {"", "unknown"} and _media_is_bd({"streams": streams}):
         side["tier"] = "bdrip"
@@ -186,6 +188,27 @@ def settle(data_dir, config, collection, decisions, action, picks):
     else:
         _keep(data_dir, config, collection, decisions, chosen, rows)
     return [k for i in chosen for k in i["keys"]]
+
+
+def settle_subtitles(collection, decisions, action, picks):
+    """用户选了哪份同名字幕留在媒体库里。文件和报告里的对不上就整批不动。"""
+    names = ("source_identity", "existing_identity")
+    listed = {
+        tuple(item[n] for n in names): (row["key"], item)
+        for row in (collection.get("report") or {}).get("rows") or ()
+        for item in row.get("subtitle_conflicts") or ()
+    }
+    chosen = []
+    for pick in picks:
+        key, item = listed.get(tuple(pick.get(n) for n in names), (None, None))
+        path = Path(item["path"]) if item else None
+        if not path or not path.is_file() or token(stamp(path)) != item["existing_identity"]:
+            raise MediaError("CONFLICT_CHANGED", STALE)
+        if action == "keep_subtitle" and item.get("keep_blocked"):
+            raise MediaError("CONFLICT_BLOCKED", f"{key}：{item['keep_blocked']}")
+        chosen.append((key, item))
+    record_subtitle_choices(decisions, action, [item for _, item in chosen])
+    return list(dict.fromkeys(key for key, _ in chosen))
 
 
 def _keep(data_dir, config, collection, decisions, chosen, rows):
