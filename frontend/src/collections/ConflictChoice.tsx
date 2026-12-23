@@ -47,6 +47,18 @@ function picture(file: ConflictFile) {
   return [size, codec].filter(Boolean).join(" · ") || file.problem || "未知";
 }
 
+function frameRate(file: ConflictFile) {
+  return typeof file.fps === "number" && file.fps > 0
+    ? `${Number(file.fps.toFixed(3))} fps`
+    : "未知";
+}
+
+function audioText(file: ConflictFile) {
+  if (file.audio?.length) return file.audio.join("、");
+  if (file.audio_channels?.length) return file.audio_channels.join(" / ");
+  return "未知";
+}
+
 function subtitles(file: ConflictFile) {
   const list = (label: string, codes?: string[] | null) =>
     codes?.length
@@ -127,11 +139,12 @@ export function ConflictChoice({
             <td>{origin(existing)}{!existing.managed && "（不在片库记录里）"}</td>
           </tr>
           <tr><th scope="row">画面</th><td>{picture(incoming)}</td><td>{picture(existing)}</td></tr>
+          <tr><th scope="row">帧率</th><td>{frameRate(incoming)}</td><td>{frameRate(existing)}</td></tr>
           <tr><th scope="row">大小</th><td>{bytes(incoming.size)}</td><td>{bytes(existing.size)}</td></tr>
           <tr>
             <th scope="row">音轨</th>
-            <td>{incoming.audio?.join("、") || "未知"}</td>
-            <td>{existing.audio?.join("、") || "未知"}</td>
+            <td>{audioText(incoming)}</td>
+            <td>{audioText(existing)}</td>
           </tr>
           <tr>
             <th scope="row">字幕</th>

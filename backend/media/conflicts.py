@@ -64,9 +64,12 @@ def _inspect(side, config, roots):
         side["problem"] = exc.message if known else "文件不可读"
         return known and exc.code == "PROBE_UNAVAILABLE"
     video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    tracks = describe_tracks(streams, side["path"])
     side["width"], side["height"] = video.get("width"), video.get("height")
     side["codec"] = video.get("codec_name")
-    side["audio"] = describe_tracks(streams)["audio"]
+    side["fps"] = tracks["fps"]
+    side["audio"] = tracks["audio"]
+    side["audio_channels"] = tracks["audio_channels"]
     side["subtitles"] = _spoken(_embedded(_with_track_languages(streams, side["path"])))
     if side["tier"] in {"", "unknown"} and _media_is_bd({"streams": streams}):
         side["tier"] = "bdrip"

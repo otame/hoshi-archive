@@ -60,6 +60,8 @@ test("目标冲突时对比两个文件，单集选择或一起处理", async ({
     const table = page.getByRole("table");
     await expect(table).toContainText("Orbit · WEB");
     await expect(table).toContainText("不在片库记录里");
+    await expect(table).toContainText("帧率");
+    await expect(table).toContainText("fps");
     await expect(page.getByRole("button", { name: "不再为此集补字幕" })).toHaveCount(0);
     await expect(table).toContainText("外挂 简体中文");
 
@@ -86,6 +88,17 @@ test("目标冲突时对比两个文件，单集选择或一起处理", async ({
     await expect.poll(() => states(path)).toEqual(keys.map(() => "published"));
     expect([old(2), old(3)]).toEqual([false, false]);
     await expect(batch).toHaveCount(0);
+
+    // 轻量媒体检查 + 抽样解码：展示检查强度、分栏统计，且抽样解码不标成全片解码通过。
+    await page.getByRole("button", { name: "轻量媒体检查" }).click();
+    const checkRegion = page.getByRole("region", { name: "媒体健康检查结果" });
+    await expect(checkRegion).toContainText("轻量检查");
+    await expect(checkRegion).toContainText("容器异常");
+    await expect(checkRegion).toContainText("解码/帧错误");
+    await expect(checkRegion).toContainText("字幕时间轴");
+    await checkRegion.getByRole("button", { name: "抽样解码" }).first().click();
+    await expect(checkRegion).toContainText("抽样解码通过（片头/中段/片尾，非全片解码）");
+    await expect(checkRegion).not.toContainText("全片解码通过");
   } finally {
     await request.delete(path).catch(() => {});
   }

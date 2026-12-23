@@ -323,10 +323,95 @@ class ConflictFile(Shape):
     width: int | None = None
     height: int | None = None
     codec: str | None = None
+    fps: float | None = Field(None, description="视频帧率（如 23.976）")
     audio: list[str] | None = Field(None, description="各条音轨的语言、编码和声道")
+    audio_channels: list[str] | None = Field(None, description="音轨声道布局列表（如 5.1、2.0）")
     subtitles: list[str] | None = Field(None, description="内封对白字幕的语言代码，und 为未标明")
     sidecars: list[str] | None = Field(None, description="旁边同名外挂字幕的语言代码")
     problem: str | None = Field(None, description="读不出画面信息的原因")
+
+
+class HealthIssue(Shape):
+    """单条媒体检查问题，按 container / decode / subtitle 严格分栏。"""
+
+    kind: Literal["container", "decode", "subtitle"]
+    code: str
+    message: str
+    segment: Literal["head", "middle", "tail"] | None = Field(
+        None, description="抽样解码报错所在的片段：head 片头、middle 中段、tail 片尾"
+    )
+    detail: str | None = Field(None, description="关联的字幕文件名等补充信息")
+
+
+class SampledWindow(Shape):
+    """抽样解码的单个时间窗口（片头、中段或片尾）。"""
+
+    segment: Literal["head", "middle", "tail"]
+    start: float
+    duration: float
+    ok: bool
+    frames: int | None = None
+    error: str | None = None
+
+
+class MediaMetadata(Shape):
+    """ffprobe 读出的媒体流概要与外挂字幕语言。"""
+
+    duration: float | None = None
+    width: int | None = None
+    height: int | None = None
+    codec: str | None = None
+    fps: float | None = None
+    audio: list[str]
+    audio_channels: list[str]
+    subtitles: list[str]
+    sidecars: list[str]
+
+
+class HealthIssues(Shape):
+    """严格分栏的检查问题：容器异常、解码/帧错误、字幕时间轴问题。"""
+
+    container: list[HealthIssue]
+    decode: list[HealthIssue]
+    subtitle: list[HealthIssue]
+
+
+class MediaCheckItem(Shape):
+    """单个媒体文件的检查结论。抽样解码始终标明仅抽样片头/中段/片尾，不标成全片解码通过。"""
+
+    key: str
+    path: str
+    name: str
+    size: int
+    check_level: Literal["light", "sampled"]
+    status: Literal["ok", "warning", "error"]
+    summary: str
+    checked_scope: list[str]
+    sampled_windows: list[SampledWindow] | None = None
+    can_sample: bool
+    needs_sample: bool
+    metadata: MediaMetadata | None = None
+    issues: HealthIssues
+
+
+class MediaCheckCounts(Shape):
+    total: int
+    ok: int
+    container: int
+    decode: int
+    subtitle: int
+    light: int
+    sampled: int
+
+
+class MediaCheckReport(Shape):
+    """片单媒体健康检查报告。"""
+
+    collection_id: str
+    requested_level: Literal["light", "sampled"]
+    summary: str
+    counts: MediaCheckCounts
+    items: list[MediaCheckItem]
 
 
 class Conflict(Shape):
@@ -720,7 +805,10 @@ class CollectionSummary(_CollectionBase):
 
 class TrackList(Shape):
     audio: list[str]
+    audio_channels: list[str] | None = Field(None, description="音轨声道布局列表（如 5.1、2.0）")
     subtitles: list[str]
+    subtitle_languages: list[str] | None = Field(None, description="内封对白字幕的语言代码")
+    fps: float | None = Field(None, description="视频帧率（如 23.976）")
 
 
 class ReplacedFile(Shape):

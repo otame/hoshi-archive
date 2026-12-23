@@ -264,7 +264,7 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
                 ).fetchone()
                 if existing and (existing["role"] != role or load(existing["target_keys"]) != options.target_keys):
                     raise TransferError("DUPLICATE", "该种子已关联其他集，请核对集号", 409)
-            ident = _reuse_transfer(conn, matches, options)
+            ident = _reuse_transfer(conn, matches, options, p)
         else:
             # 按实际来源套用保种策略。旧任务重试、复用时保留任务创建时的设置。
             if source == "u2":
@@ -488,7 +488,7 @@ def _require_one_scope(matches, scope):
         )
 
 
-def _reuse_transfer(conn, matches, options):
+def _reuse_transfer(conn, matches, options, payload=None):
     """复用其他片单已登记的同一种子，并合并本次请求的设置。"""
     from .commands import require_linkable
 
@@ -499,12 +499,17 @@ def _reuse_transfer(conn, matches, options):
         raise TransferError(
             "CLEANUP_PENDING", "上一片单正在清理此种子，请稍后重试", 409
         )
+    hashes = list(dict.fromkeys([*load(existing["hashes"] or "[]"), *(payload.hashes if payload else ())]))
+    raw = existing["raw"]
+    if not raw and payload and payload.raw and existing["status"] == "queued":
+        raw = payload.raw
+    magnet = existing["magnet"] or (payload.magnet if payload else "")
     conn.execute(
         """UPDATE transfers
            SET tier=?, retention_mode=?, seed_ratio=?, seed_hours=?,
-               qb_category=?, revision=?, release_group=?
+               qb_category=?, revision=?, release_group=?, hashes=?, raw=?, magnet=?
            WHERE id=?""",
-        (*_merged_settings(existing, options), ident),
+        (*_merged_settings(existing, options), dumps(hashes), raw, magnet, ident),
     )
     return ident
 

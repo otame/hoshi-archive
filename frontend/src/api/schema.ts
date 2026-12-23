@@ -501,6 +501,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/media-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Media Check
+         * @description 媒体健康检查：默认轻量（容器、元数据、字幕时间轴），异常或指定文件才升级抽样解码。
+         */
+        post: operations["media_check_api_collections__cid__media_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/media-review": {
         parameters: {
             query?: never;
@@ -2889,8 +2909,18 @@ export interface components {
              * @description 各条音轨的语言、编码和声道
              */
             audio?: string[] | null;
+            /**
+             * Audio Channels
+             * @description 音轨声道布局列表（如 5.1、2.0）
+             */
+            audio_channels?: string[] | null;
             /** Codec */
             codec?: string | null;
+            /**
+             * Fps
+             * @description 视频帧率（如 23.976）
+             */
+            fps?: number | null;
             /** Height */
             height?: number | null;
             /**
@@ -3509,6 +3539,47 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * HealthIssue
+         * @description 单条媒体检查问题，按 container / decode / subtitle 严格分栏。
+         */
+        HealthIssue: {
+            /** Code */
+            code: string;
+            /**
+             * Detail
+             * @description 关联的字幕文件名等补充信息
+             */
+            detail?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "container" | "decode" | "subtitle";
+            /** Message */
+            message: string;
+            /**
+             * Segment
+             * @description 抽样解码报错所在的片段：head 片头、middle 中段、tail 片尾
+             */
+            segment?: ("head" | "middle" | "tail") | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * HealthIssues
+         * @description 严格分栏的检查问题：容器异常、解码/帧错误、字幕时间轴问题。
+         */
+        HealthIssues: {
+            /** Container */
+            container: components["schemas"]["HealthIssue"][];
+            /** Decode */
+            decode: components["schemas"]["HealthIssue"][];
+            /** Subtitle */
+            subtitle: components["schemas"]["HealthIssue"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** HistoryEntry */
         HistoryEntry: {
             /** Action */
@@ -3723,6 +3794,129 @@ export interface components {
             provider: "tmdb" | "tvdb";
             /** Source Id */
             source_id: string;
+        };
+        /** MediaCheckCounts */
+        MediaCheckCounts: {
+            /** Container */
+            container: number;
+            /** Decode */
+            decode: number;
+            /** Light */
+            light: number;
+            /** Ok */
+            ok: number;
+            /** Sampled */
+            sampled: number;
+            /** Subtitle */
+            subtitle: number;
+            /** Total */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MediaCheckItem
+         * @description 单个媒体文件的检查结论。抽样解码始终标明仅抽样片头/中段/片尾，不标成全片解码通过。
+         */
+        MediaCheckItem: {
+            /** Can Sample */
+            can_sample: boolean;
+            /**
+             * Check Level
+             * @enum {string}
+             */
+            check_level: "light" | "sampled";
+            /** Checked Scope */
+            checked_scope: string[];
+            issues: components["schemas"]["HealthIssues"];
+            /** Key */
+            key: string;
+            metadata?: components["schemas"]["MediaMetadata"] | null;
+            /** Name */
+            name: string;
+            /** Needs Sample */
+            needs_sample: boolean;
+            /** Path */
+            path: string;
+            /** Sampled Windows */
+            sampled_windows?: components["schemas"]["SampledWindow"][] | null;
+            /** Size */
+            size: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "error";
+            /** Summary */
+            summary: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MediaCheckReport
+         * @description 片单媒体健康检查报告。
+         */
+        MediaCheckReport: {
+            /** Collection Id */
+            collection_id: string;
+            counts: components["schemas"]["MediaCheckCounts"];
+            /** Items */
+            items: components["schemas"]["MediaCheckItem"][];
+            /**
+             * Requested Level
+             * @enum {string}
+             */
+            requested_level: "light" | "sampled";
+            /** Summary */
+            summary: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MediaCheckRequest
+         * @description 媒体健康检查。默认只做轻量检查（容器、元数据与字幕时间轴，不解码视频）。
+         */
+        MediaCheckRequest: {
+            /**
+             * Keys
+             * @description 可选：只检查指定的集号（如 S01E01、movie）
+             */
+            keys?: string[] | null;
+            /**
+             * Level
+             * @description light 仅做轻量检查；sampled 在指定 keys 时抽样解码片头/中段/片尾，未指定时仅对轻量检查标出容器异常的文件升级抽样解码
+             * @default light
+             * @enum {string}
+             */
+            level?: "light" | "sampled";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MediaMetadata
+         * @description ffprobe 读出的媒体流概要与外挂字幕语言。
+         */
+        MediaMetadata: {
+            /** Audio */
+            audio: string[];
+            /** Audio Channels */
+            audio_channels: string[];
+            /** Codec */
+            codec?: string | null;
+            /** Duration */
+            duration?: number | null;
+            /** Fps */
+            fps?: number | null;
+            /** Height */
+            height?: number | null;
+            /** Sidecars */
+            sidecars: string[];
+            /** Subtitles */
+            subtitles: string[];
+            /** Width */
+            width?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** MediaReviewOverview */
         MediaReviewOverview: {
@@ -4834,6 +5028,29 @@ export interface components {
             keys: string[];
             /** Total */
             total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SampledWindow
+         * @description 抽样解码的单个时间窗口（片头、中段或片尾）。
+         */
+        SampledWindow: {
+            /** Duration */
+            duration: number;
+            /** Error */
+            error?: string | null;
+            /** Frames */
+            frames?: number | null;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Segment
+             * @enum {string}
+             */
+            segment: "head" | "middle" | "tail";
+            /** Start */
+            start: number;
         } & {
             [key: string]: unknown;
         };
@@ -6165,6 +6382,21 @@ export interface components {
         TrackList: {
             /** Audio */
             audio: string[];
+            /**
+             * Audio Channels
+             * @description 音轨声道布局列表（如 5.1、2.0）
+             */
+            audio_channels?: string[] | null;
+            /**
+             * Fps
+             * @description 视频帧率（如 23.976）
+             */
+            fps?: number | null;
+            /**
+             * Subtitle Languages
+             * @description 内封对白字幕的语言代码
+             */
+            subtitle_languages?: string[] | null;
             /** Subtitles */
             subtitles: string[];
         } & {
@@ -8554,6 +8786,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    media_check_api_collections__cid__media_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaCheckReport"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

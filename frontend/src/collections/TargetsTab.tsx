@@ -4,6 +4,7 @@ import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { ArcMappingList } from "./ArcMappings";
 import { ConflictBatch, useConflictChoices } from "./ConflictChoice";
 import { EpisodeRow } from "./EpisodeRow";
+import { MediaCheckPanel, useMediaCheck } from "./MediaCheck";
 import { SubtitleBatch } from "./SubtitleChoice";
 import { MappingFix } from "./MappingFix";
 import type { MappingUpdate } from "./useCollectionDetail";
@@ -52,6 +53,8 @@ export function TargetsTab({
 }) {
   const report = c.report || {};
   const conflicts = useConflictChoices(action, issueAction);
+  const mediaCheck = useMediaCheck(c.id);
+  const hasLocalFiles = rows.some((r) => Boolean(r.published || r.downloaded));
   const undecided = rows.filter((r) => r.conflict && !conflicts.chosen[r.source_identity || ""]);
   const sameName = rows.filter((r) =>
     r.subtitle_conflicts?.some((s) => !conflicts.chosen[s.source_identity]));
@@ -61,7 +64,15 @@ export function TargetsTab({
     <section className="panel">
       <div className="sectionline">
         <h2>逐集状态</h2>
-        <div className="inline">
+        <div className="actions">
+          {hasLocalFiles && (
+            <button
+              disabled={disabled || mediaCheck.busyKey !== null}
+              onClick={() => mediaCheck.run("light")}
+            >
+              {mediaCheck.busyKey === "light" ? "正在轻量检查…" : "轻量媒体检查"}
+            </button>
+          )}
           <button
             type="button"
             className="quiet"
@@ -79,6 +90,7 @@ export function TargetsTab({
           </button>
         </div>
       </div>
+      <MediaCheckPanel state={mediaCheck} disabled={disabled} />
       {unassigned.length > 0 && <button onClick={() =>
         document.getElementById("archive-scope")?.scrollIntoView({ block: "center" })}>
         核对 {unassigned.length} 个未匹配文件，可跨季指定特别篇 ↑

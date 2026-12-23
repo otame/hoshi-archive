@@ -235,6 +235,18 @@ class PlanApply(JsonBody):
     )
 
 
+class MediaCheckRequest(JsonBody):
+    """媒体健康检查。默认只做轻量检查（容器、元数据与字幕时间轴，不解码视频）。"""
+
+    level: SkipValidation[Literal["light", "sampled"]] = Field(
+        "light",
+        description="light 仅做轻量检查；sampled 在指定 keys 时抽样解码片头/中段/片尾，未指定时仅对轻量检查标出容器异常的文件升级抽样解码",
+    )
+    keys: SkipValidation[list[str] | None] = Field(
+        None, description="可选：只检查指定的集号（如 S01E01、movie）"
+    )
+
+
 class SubtitleInputJson(JsonBody):
     """JSON 形式的字幕操作：renew_candidate_id 重新获取授权，search_forum 搜索字幕论坛。
 
