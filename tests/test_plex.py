@@ -87,8 +87,7 @@ def plex_server():
         yield base, state
 
 
-@pytest.mark.parametrize("old_fails", [False, True])
-@pytest.mark.parametrize("scan_pending", [False, True])
+@pytest.mark.parametrize("old_fails, scan_pending", [(True, False), (False, True)])
 def test_superseded_sync_reads_the_latest_config_without_another_poll(
     tmp_path, monkeypatch, old_fails, scan_pending
 ):

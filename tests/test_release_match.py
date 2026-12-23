@@ -27,7 +27,7 @@ SCOPE = {
 }
 
 
-def test_precise_movie_names_are_not_eaten_by_the_series_or_the_colon():
+def test_movie_queries_keep_the_chapter_and_fit_each_site():
     nyaa = search.source_terms("nyaa", MOVIE)
     assert "Final Chapter Part 2" in nyaa[0] and "Dai 2 Shou" in nyaa[0]
     assert nyaa[1] == MOVIE["original_title"]
@@ -48,8 +48,6 @@ def test_precise_movie_names_are_not_eaten_by_the_series_or_the_colon():
     assert web_dmhy[:2] == dmhy[:2] and SERIES + " WEB" in web_dmhy
     assert not any("BDRip" in q or "合集" in q for q in web_nyaa + web_dmhy)
 
-
-def test_long_movie_does_not_block_dmhy_fallback_with_an_oversize_query():
     movie = {**MOVIE, "title": "超长片名" * 20 + " 第2章", "original_title": ""}
     terms = search.source_terms("dmhy", movie)
     assert terms and all(len(q) <= search.DMHY_LIMIT for q in terms)

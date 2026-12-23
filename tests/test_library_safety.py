@@ -58,10 +58,16 @@ def job(root, transfer):
     }
 
 
-def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_path):  # noqa: F811
+def test_lost_library_mount_stops_publishing_and_keeps_the_report(setup, tmp_path, monkeypatch):  # noqa: F811
     lib, root, qb, add, refresh = setup
     qb.ack = False  # keep the source, as if the cleanup were still waiting
     cid, _ = add()
+    # A path inside the container's own layer is never published to.
+    with monkeypatch.context() as patch:
+        patch.setattr(library_roots, "container_unmounted", lambda path: True)
+        assert refresh(cid)["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
+        assert not (tmp_path / "tv").exists() and not qb.commands
+        assert (root / "Show S01E01.mkv").exists()
     first = refresh(cid)
     assert first["progress"]["published"] == 1
     tv = tmp_path / "tv"
@@ -169,15 +175,6 @@ def test_new_decision_during_copy_keeps_the_file_but_not_a_confirmation(
     assert current["progress"]["published"] == 1 and not qb.commands
     dest = Path(current["report"]["rows"][0]["destination"])
     assert scans == [[str(dest.parent.parent)]]
-
-
-def test_container_layer_is_never_published_to(setup, tmp_path, monkeypatch):  # noqa: F811
-    _, root, qb, add, refresh = setup
-    monkeypatch.setattr(library_roots, "container_unmounted", lambda path: True)
-    cid, _ = add()
-    assert refresh(cid)["issues"][-1]["code"] == "LIBRARY_UNMOUNTED"
-    assert not (tmp_path / "tv").exists() and not qb.commands
-    assert (root / "Show S01E01.mkv").exists()
 
 
 def test_library_filled_by_an_earlier_version_is_accepted_only_when_visible(tmp_path):

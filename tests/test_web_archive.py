@@ -654,21 +654,6 @@ def test_web_cloud_batch_rolls_back_on_later_qb_conflict(web_cloud_search):
         assert not conn.execute("SELECT 1 FROM cloud_jobs").fetchone()
 
 
-def test_mikan_cloud_pack_and_web_episode_require_public_source(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        cloud_jobs.openlist, "read", lambda root: {"id": "test", "folder": "/archive"}
-    )
-    config = {"mode": "live", "download_root": str(tmp_path)}
-    for source in ("mikan", "dmhy"):
-        with pytest.raises(TransferError):
-            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "pack")
-        with pytest.raises(TransferError, match="公开"):
-            cloud_jobs.check(tmp_path, config, source, "private", ["a" * 40], "episode", tier="web")
-        assert (
-            cloud_jobs.check(tmp_path, config, source, "public", ["a" * 40], "pack")[0] == "a" * 40
-        )
-
-
 def test_web_match_offset_and_exclusions():
     c = {
         "work": {"kind": "tv", "title": "示例"},

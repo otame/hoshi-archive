@@ -151,7 +151,7 @@ def test_tvdb_merged_season_maps_tmdb_second_season_by_guid(live):
     assert card["_plex_starts"] == {2: 1}
 
 
-def test_tvdb_ordered_episodes_without_tmdb_guid_are_not_guessed_by_number(live):
+def test_tvdb_ordered_episodes_count_only_with_a_tmdb_guid(live):
     setup, run, _ = live
     setup(
         _work({(1, e): None for e in range(1, 14)}),
@@ -161,8 +161,6 @@ def test_tvdb_ordered_episodes_without_tmdb_guid_are_not_guessed_by_number(live)
 
     assert run(_card())["plex_downloaded"] is False
 
-
-def test_tvdb_ordered_partial_guids_count_only_bridged_episodes(live):
     setup, run, _ = live
     positions = {(1, e): (1000 + e if e <= 10 else None) for e in range(1, 14)}
     setup(_work(positions), [{"type": "tv", "id": TMDB_ID, "season": 1}], rows=_tmdb_rows({1: 13}))

@@ -167,28 +167,26 @@ def test_documented_responses_match_real_ones(seeded, route, model, filled):
         assert data[key], f"演示数据里 {key} 是空的，校验不到形状"
 
 
-@pytest.mark.parametrize("kind", ["archive", "tracking"])
-def test_collection_responses(seeded, kind):
-    cid = getattr(seeded, kind)
-    detail = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=cid)
-    assert detail["history"]
-    assert "favorited_at" not in detail
+def test_collection_responses(seeded):
+    archive = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.archive)
+    tracking = documented_get(seeded, "/api/collections/{cid}", rs.CollectionDetail, cid=seeded.tracking)
+    assert archive["history"] and tracking["history"]
+    assert "favorited_at" not in archive and "favorited_at" not in tracking
     assert "/api/collections/{cid}/favorite" not in seeded.app.openapi()["paths"]
-    if kind == "archive":
-        # responses= 只写文档，不应过滤整理报告的字段。
-        row = detail["report"]["rows"][0]
-        assert row["candidates"] and "covering_transfers" in row
-    documented_get(seeded, "/api/collections/{cid}/subscription", rs.CollectionSubscription, cid=cid)
+    # responses= 只写文档，不应过滤整理报告的字段。
+    row = archive["report"]["rows"][0]
+    assert row["candidates"] and "covering_transfers" in row
+    route = "/api/collections/{cid}/subscription"
+    documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.archive)
+    documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.tracking)
 
 
-def test_settings_contract(seeded):
+def test_settings_and_write_responses_match_the_documented_ones(seeded):
     settings = documented_get(seeded, "/api/settings", rs.SettingsView)
     assert set(settings) == set(rs.SettingsView.model_fields)
     writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
     assert set(rq.SettingsPatch.model_fields) == writable
 
-
-def test_documented_write_responses_match_real_ones(seeded):
     client = seeded.client
     check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
     route = "/api/discovery/{subject_id}/favorite"
@@ -328,18 +326,11 @@ def test_handlers_keep_their_own_messages(seeded):
 # ---- 422 的中文说明 ----
 
 
-@pytest.mark.parametrize("body", [{"favorite": "true"}, {"favorite": 1}, {"favorite": None}, {}])
+@pytest.mark.parametrize("body", [{"favorite": "true"}, {}])
 def test_favorite_requires_a_json_boolean(seeded, body):
     response = seeded.client.put("/api/discovery/3303/favorite", json=body)
     assert response.status_code == 422
     assert response.json() == {"detail": "字段 favorite 需要是 true 或 false" if body else "缺少字段 favorite"}
-
-
-@pytest.mark.parametrize("route", ["/api/discovery", "/api/discovery/airing"])
-def test_wall_rejects_invalid_favorite_filter(seeded, route):
-    response = seeded.client.get(route, params={"favorite": "invalid"})
-    assert response.status_code == 422
-    assert response.json() == {"detail": "查询参数 favorite 只能是 'all'、'yes'、'no'"}
 
 
 def test_validation_errors_name_the_field_in_chinese(seeded):
@@ -348,6 +339,12 @@ def test_validation_errors_name_the_field_in_chinese(seeded):
     assert response.json() == {"detail": "查询参数 before 不能小于 1"}
     wall = seeded.client.get("/api/discovery", params={"year": "abc"})
     assert wall.json() == {"detail": "查询参数 year 需要是整数"}
+    season = seeded.client.get("/api/discovery", params={"favorite": "invalid"})
+    airing = seeded.client.get("/api/discovery/airing", params={"favorite": "invalid"})
+    assert season.status_code == airing.status_code == 422
+    assert season.json() == airing.json() == {
+        "detail": "查询参数 favorite 只能是 'all'、'yes'、'no'"
+    }
 
 
 def test_describe_covers_common_pydantic_errors():

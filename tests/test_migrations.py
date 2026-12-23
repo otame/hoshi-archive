@@ -155,7 +155,7 @@ def test_transfer_upgrade_recovers_missed_media_changes_without_releasing_holds(
     ]
 
 
-def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
+def test_transfer_v4_upgrade_fills_safe_defaults_and_retention_merge(tmp_path):
     with closing(sqlite3.connect(tmp_path / "transfer.sqlite3")) as conn, conn:
         conn.executescript(
             """
@@ -185,9 +185,11 @@ def test_transfer_v4_to_v5_migration_and_retention_merge(tmp_path):
         assert row["seed_ratio"] == 0
         assert row["seed_hours"] == 0
         assert row["qb_category"] == ""
+        assert (row["revision"], row["release_group"]) == (1, "")
         link = dict(conn.execute("SELECT * FROM links WHERE collection='c1'").fetchone())
         assert link["role"] == "pack"
         assert link["target_keys"] == "[]"
+        assert link["episode_offset"] == 0
 
     assert transfer_service._merge_retention(
         {"retention_mode": "retire_on_publish", "seed_ratio": 0.0, "seed_hours": 0},
@@ -419,9 +421,7 @@ def test_favorite_upgrade_keeps_media_revision_and_schedule(library_0011):
     command.downgrade(cfg, "0011")
     assert "favorited_at" not in conn.exec_driver_sql("SELECT * FROM collections").keys()
 
-
-def test_favorite_upgrade_resumes_after_column_added(library_0011):
-    cfg, conn = library_0011
+    # 上次升级加完列就中断，版本号还停在 0011。
     conn.exec_driver_sql("ALTER TABLE collections ADD COLUMN favorited_at TEXT")
     stamp = "2026-01-01T00:00:00+00:00"
     conn.exec_driver_sql("UPDATE collections SET favorited_at=?", (stamp,))
@@ -525,49 +525,3 @@ def test_upgrade_restores_archived_collections_with_enabled_subscriptions(librar
         ("retry", "tracking", "dynamic", "active", 0),
     ]
     assert conn.exec_driver_sql("SELECT * FROM subscriptions ORDER BY id").all() == subscriptions
-
-
-def test_transfer_v5_to_v6_preserves_existing_rows_with_safe_defaults(tmp_path):
-    mig_root = tmp_path / "mig"
-    db_path = mig_root / "transfer.sqlite3"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.executescript(
-            """
-            CREATE TABLE transfers(
-                id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT NOT NULL,
-                scope TEXT NOT NULL, client TEXT NOT NULL, hashes TEXT NOT NULL,
-                tag TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL,
-                progress REAL NOT NULL, raw BLOB NOT NULL, magnet TEXT NOT NULL,
-                recipe TEXT NOT NULL, remote_hash TEXT NOT NULL,
-                tier TEXT NOT NULL DEFAULT 'unknown',
-                retention_mode TEXT NOT NULL DEFAULT 'retire_on_publish',
-                seed_ratio REAL NOT NULL DEFAULT 0,
-                seed_hours INTEGER NOT NULL DEFAULT 0,
-                qb_category TEXT NOT NULL DEFAULT ''
-            );
-            CREATE TABLE identities(client TEXT NOT NULL, hash TEXT NOT NULL, transfer_id TEXT NOT NULL, PRIMARY KEY(client,hash));
-            CREATE TABLE links(
-                collection TEXT NOT NULL, transfer_id TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'pack', target_keys TEXT NOT NULL DEFAULT '[]',
-                PRIMARY KEY(collection,transfer_id)
-            );
-            CREATE TABLE intents(collection TEXT NOT NULL, key TEXT NOT NULL, signature TEXT NOT NULL, transfer_id TEXT NOT NULL, PRIMARY KEY(collection,key));
-            CREATE TABLE searches(id TEXT PRIMARY KEY, collection TEXT, queries TEXT, created REAL);
-            CREATE TABLE season_pack_links(collection TEXT NOT NULL, transfer_id TEXT NOT NULL, selection TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(collection,transfer_id));
-            CREATE TABLE season_metadata_holds(transfer_id TEXT PRIMARY KEY);
-            CREATE TABLE transfer_stats(transfer_id TEXT PRIMARY KEY, completed INTEGER, total INTEGER);
-            INSERT INTO transfers(id,title,source,scope,client,hashes,tag,status,message,progress,raw,magnet,recipe,remote_hash)
-            VALUES('t_old','Old Pack','nyaa','public','live','["aaa"]','tag1','ready','ok',1.0,X'','','','');
-            INSERT INTO links(collection,transfer_id,role,target_keys)
-            VALUES('c_old','t_old','pack','["S01E01"]');
-            PRAGMA user_version=5;
-            """
-        )
-    with transfer_db(mig_root, "live") as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
-        trow = conn.execute("SELECT revision, release_group FROM transfers WHERE id='t_old'").fetchone()
-        assert trow["revision"] == 1
-        assert trow["release_group"] == ""
-        lrow = conn.execute("SELECT episode_offset FROM links WHERE transfer_id='t_old'").fetchone()
-        assert lrow["episode_offset"] == 0

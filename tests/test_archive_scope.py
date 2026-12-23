@@ -273,6 +273,10 @@ def test_yabai_sample_publishes_twenty_five_and_special_without_duplicate_extras
     plan = build_plan(tmp_path, config, c, assets)
     assert not plan["issues"], plan["issues"]
     assert plan["progress"]["subtitled"] == 26
+    # SPs 里没有编号的视频归为特典，不列进可以调整集序的正片。
+    listed = {video["relative"]: video["keys"] for video in plan["videos"]}
+    assert not [relative for relative in listed if "SPs" in Path(relative).parts]
+    assert sorted(key for keys in listed.values() for key in keys) == sorted(t["key"] for t in c["targets"])
     assert not apply_plan(tmp_path, config, c, plan)["issues"]
     done = build_plan(tmp_path, config, c, assets)
     assert done["progress"]["published"] == 26

@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from test_acceptance import create, request, search, submit, wait_progress
-from test_bd_structure import YABAI_RELEASE, yabai_order, yabai_pack
 from test_media import MOVIE, SRT, library  # noqa: F401
 
 from backend.app import create_app
@@ -128,38 +127,6 @@ def wait_for_mapping(client, cid, asset_ids, mapping, last_keys, timeout=25):
             return item
         assert time.monotonic() < deadline, videos
         time.sleep(0.2)
-
-
-@pytest.mark.integration
-def test_reels_filed_as_bonus_material_are_not_offered_for_resequencing(tmp_path):
-    """A season with its special: the unnumbered videos in the pack's "SPs" folder are
-    filed as bonus material, so they are not main videos to put in order."""
-    c = yabai_order(specials=(1,))
-    c["id"] = "yabai"
-    c["targets"][0]["title"] = "Twi-Yaba"
-    c["work"].update(provider="tmdb", source_id="900001", year=2023)
-    downloads = tmp_path / "downloads"
-    config = {"mode": "demo", "download_root": str(downloads), "tv_root": str(tmp_path / "TV")}
-    assets = []
-    for relative in yabai_pack():
-        path = downloads / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(MOVIE.read_bytes())
-        assets.append(
-            {
-                "relative": relative,
-                "path": str(path),
-                "transfer_id": "pack",
-                "release": YABAI_RELEASE,
-            }
-        )
-    plan = build_plan(tmp_path, config, c, assets)
-    assert not plan["issues"], plan["issues"]
-    listed = {video["relative"]: video["keys"] for video in plan["videos"]}
-    assert not [relative for relative in listed if "SPs" in Path(relative).parts]
-    assert sorted(key for keys in listed.values() for key in keys) == sorted(
-        t["key"] for t in c["targets"]
-    )
 
 
 @pytest.mark.integration

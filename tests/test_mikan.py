@@ -283,7 +283,7 @@ def _search(page, query="福星"):
     return _trickled(page, lambda: feeds.search_mikan(query, CONFIG, mode="live"))
 
 
-def test_mikan_search_stops_reading_after_the_bangumi_list():
+def test_mikan_search_reads_only_as_far_as_the_bangumi_list():
     # 「福星」 matched 2 bangumi and 410 torrents; Mikan took up to two minutes to send them.
     page = _mikan_search_page([("2844", "福星小子"), ("3269", "福星小子 第二季")], rows=410)
     items, sent = _search(page)
@@ -295,8 +295,6 @@ def test_mikan_search_stops_reading_after_the_bangumi_list():
     list_end = page.find(b"</ul>", page.find(b"an-ul")) + len(b"</ul>")
     assert list_end <= sent < list_end + 256
 
-
-def test_mikan_search_without_bangumi_stops_at_the_torrent_table():
     page = _mikan_search_page([], rows=200)
     items, sent = _search(page, "LoliHouse")
     assert items == []

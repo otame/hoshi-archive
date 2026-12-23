@@ -117,9 +117,7 @@ def test_a_stopped_tracking_collection_merges_into_the_bd_collection_that_covers
     assert listing.merged_into([web, older, bd], set()) == {"web": "bd"}
     # 两张收藏片单之间不并。
     assert listing.merged_into([older, bd], set()) == {}
-
-
-def test_a_paused_subscription_still_counts_as_following_but_a_completed_one_does_not():
+    # 「还在追更」包括暂停和出错的订阅，不包括已完成的。
     rows = [
         {"collection_id": "a", "status": "active"},
         {"collection_id": "b", "status": "error"},
@@ -168,6 +166,10 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         # 追更片单在单独的追番目录里，BD 收进剧集库：两张片单各是各的。
         web = _make(library, S01, "tracking", root=str(tmp_path / "anime-tracking"))
         _subscribe(library, web)
+        with library.store.tx() as run:
+            run("UPDATE collections SET failure='等待下载附属文件就绪' WHERE id=?", (web,))
+        issues = lambda: client.get("/api/tracking/badges").json()["collections_issues"]  # noqa: E731
+        assert issues() == 1
         bd = _make(library, S01, "archive")
         second = _make(library, ["S02E01", "S02E02"], "archive")
 
@@ -186,6 +188,8 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
             run("DELETE FROM subscriptions WHERE collection_id=?", (web,))
         assert merged(bd) == merged(web) == {web: bd, bd: None, second: None}
         assert listed() == {web: bd, bd: None, second: None}
+        # 并入以后追更片单只剩记录，红点也不算它。
+        assert issues() == 0
         siblings = {s["id"]: s for s in client.get("/api/collections/" + bd).json()["siblings"]}
         assert siblings[web]["episodes"] == 12
         assert siblings[web]["replaced"] == 0
@@ -223,16 +227,3 @@ def test_collection_pages_and_the_library_list_say_which_bd_collection_took_a_tr
         with library.store.tx() as run:
             run("UPDATE subscriptions SET enabled=0, status='paused' WHERE collection_id=?", (web,))
         assert listed() == {web: None, bd: None, second: None}
-
-
-@pytest.mark.integration
-def test_a_merged_tracking_collection_no_longer_raises_the_library_badge(tmp_path):
-    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
-        library = client.app.state.library
-        web = _make(library, S01, "tracking", root=str(tmp_path / "anime-tracking"))
-        with library.store.tx() as run:
-            run("UPDATE collections SET failure='等待下载附属文件就绪' WHERE id=?", (web,))
-        assert client.get("/api/tracking/badges").json()["collections_issues"] == 1
-        # BD 片单包含这一季：追更片单只剩记录，片库不再单列它，红点也不算它。
-        _make(library, S01, "archive")
-        assert client.get("/api/tracking/badges").json()["collections_issues"] == 0

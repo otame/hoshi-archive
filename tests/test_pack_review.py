@@ -166,32 +166,14 @@ def test_multi_season_archive_selects_only_labels_with_proven_membership(tmp_pat
     assert "不属于" in review["Season 02/01.chs.srt"]
     assert "特典" in review["OP/01.chs.srt"]
     assert review["Extras/01.chs.srt"] == review["OP/01.chs.srt"]
-
-
-def test_bonus_archive_requires_review_even_with_plain_file_names(tmp_path):
-    client, _, _, base = client_and_order(tmp_path)
+    # 包名写明是特典时，里面的普通文件名也要核对。
     draft = client.post(base + "/preview", files=pack(["01.chs.srt"], "Show OP.chs.zip")).json()
     item, = draft["items"]
     assert item["review_reason"] and not item["unavailable"]
     assert not draft["rows"][0]["selected"]
 
 
-def test_searches_whole_forum_when_latest_index_unreachable(tmp_path, monkeypatch):
-    def read(url, *_):
-        if "forum-37-" in url:
-            raise network.MediaError("SUBTITLE_TIMEOUT", "字幕站点响应超时")
-        if "search.php" in url:
-            return b"<h3 class='xs3'><a href='thread-123-1-1.html'>Shana BD</a></h3>"
-        return (
-            '<title>Shana</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
-        )
-
-    monkeypatch.setattr(network, "_read", read)
-    result = pack_sources.forum_packages(tmp_path, {"work": {"title": "Shana"}})
-    assert result["items"][0]["label"] == "全集SC.zip" and not result["issues"]
-
-
-def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
+def test_forum_failures_are_told_from_no_hits_and_fall_back_to_search(tmp_path, monkeypatch):
     def offline(*_):
         raise network.MediaError("SUBTITLE_CONNECTION", "无法连接字幕站点")
 
@@ -202,6 +184,19 @@ def test_failures_distinguished_from_no_hits(tmp_path, monkeypatch):
     monkeypatch.setattr(network, "_read", lambda *_: b"<div>zero titles</div>")
     clean = pack_sources.forum_packages(tmp_path / "empty", work)
     assert clean == {"items": [], "issues": []}
+
+    def read(url, *_):
+        if "forum-37-" in url:
+            raise network.MediaError("SUBTITLE_TIMEOUT", "字幕站点响应超时")
+        if "search.php" in url:
+            return b"<h3 class='xs3'><a href='thread-123-1-1.html'>Shana BD</a></h3>"
+        return (
+            '<title>Shana</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
+        )
+
+    monkeypatch.setattr(network, "_read", read)
+    result = pack_sources.forum_packages(tmp_path / "search", {"work": {"title": "Shana"}})
+    assert result["items"][0]["label"] == "全集SC.zip" and not result["issues"]
 
 
 def test_upload_limit_and_file_name_are_checked_before_unpacking(tmp_path):

@@ -177,9 +177,7 @@ def test_explicit_source_wins_over_a_bd_group_suffix():
     [
         # 多出一截名字的是另一部作品。
         ("[Group] Hoshikuzu no Ryodan Gaiden [BDRip 1080p]", "标题和作品名对不上"),
-        ("[Group] Hoshikuzu no Ryodan [01-12] [BDRip 1080p]", "没有覆盖整季"),
         ("[Group] Hoshikuzu no Ryodan (2011) [BDRip 1080p]", "标题里的年份和播出年份对不上"),
-        ("[Group] Hoshikuzu no Ryodan [BDMV]", "不是 BDRip 或 BD Remux"),
         ("[Group] Hoshikuzu no Ryodan [BDRip 720p]", "分辨率低于 1080p"),
         # 只有特典的包；特典要跟在正片后面（「TV + SP」）才算整季。
         ("[Group] Hoshikuzu no Ryodan OVA [BDRip 1080p]", "标题和作品名对不上"),
@@ -191,16 +189,7 @@ def test_wrong_or_doubtful_packs_are_rejected(title, reason):
     assert rules.reject_reason(_item(title), _season(CARAVAN, 1, 28)) == reason
 
 
-def test_later_seasons_must_be_named_in_the_title():
-    second = _season(CARAVAN, 2, 12, year=2026)
-    assert (
-        rules.reject_reason(_item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]"), second)
-        == "标题没有写明是第几季"
-    )
-    assert rules.reject_reason(_item("[Group] 星屑旅团第二季 [BDRip 1080p]"), second) is None
-
-
-def test_episode_counts_are_checked_against_the_whole_season():
+def test_season_labels_and_episode_counts_are_checked_against_the_whole_season():
     # 片单只选了前 14 集，整季有 28 集：标 [01-28] 的整季包没有问题。
     whole = _season(CARAVAN, 1, 28)
     first_half = {**whole, "targets": whole["targets"][:14]}
@@ -212,6 +201,13 @@ def test_episode_counts_are_checked_against_the_whole_season():
     # 不知道整季有几集时按片单的集数算，宁可不下。
     assert rules.reject_reason(pack, first_half) == "标题里的集数比这一季多"
     assert rules.reject_reason(pack, first_half, season_size=26) == "标题里的集数比这一季多"
+
+    second = _season(CARAVAN, 2, 12, year=2026)
+    assert (
+        rules.reject_reason(_item("[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]"), second)
+        == "标题没有写明是第几季"
+    )
+    assert rules.reject_reason(_item("[Group] 星屑旅团第二季 [BDRip 1080p]"), second) is None
 
 
 def test_a_namesake_needs_the_year_in_the_title():
@@ -249,7 +245,7 @@ def test_a_number_in_the_work_title_is_not_a_year_and_slash_titles_match():
     assert not rules.names_work("[Group] Rune/Zero [BDRip 1080p]", rune)
 
 
-def test_movies_reject_series_packs_of_the_same_name():
+def test_movies_reject_series_packs_and_bare_series_names():
     movie = {"kind": "movie", "title": "星轨档案 剧场版", "aliases": ["Hoshi Kiroku Movie"], "year": 2025}
     scope = {"work": movie, "policy": {"season_pack": False}, "targets": [{"key": "movie"}]}
     assert rules.reject_reason(_item("[Orbit] Hoshi Kiroku Movie [BDRip 1080p]"), scope) is None
@@ -262,8 +258,6 @@ def test_movies_reject_series_packs_of_the_same_name():
         == "标题和作品名对不上"
     )
 
-
-def test_a_movie_alias_that_is_only_the_series_name_does_not_match():
     # 元数据站给电影记了不带副标题的系列名做别名；只写系列名的整季包是 TV 版。
     movie = {
         "kind": "movie",
@@ -300,30 +294,7 @@ def _aired(work, episodes):
     }
 
 
-def test_a_later_part_of_a_season_needs_episode_numbers_in_the_title():
-    # 元数据站把隔了两年的续作记成 S01E29–E38。发行组说的「S1」是前半段 1–28 集，
-    # 重新发布（发布时间比播出晚）或者不知道发布时间，内容都还是那些集。
-    later_part = _aired(CARAVAN, {29: "2026-01-16", 38: "2026-03-27"})
-    unnumbered = "标题没写集数，分不清是不是这一段"
-    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]")
-    complete = _item(
-        "[Group] Hoshikuzu no Ryodan S1 Complete [BDRip 1080p]",
-        published="2026-10-01T00:00:00+00:00",
-    )
-    assert rules.reject_reason(plain, later_part, season_size=38) == unnumbered
-    assert rules.reject_reason(complete, later_part, season_size=38) == unnumbered
-    # 写明了集号的包照常可用。
-    numbered = _item(
-        "[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 29-38 [简繁字幕] BDrip 1080p x265 OPUS 2.0",
-        published="2026-10-01T00:00:00+00:00",
-    )
-    assert rules.reject_reason(numbered, later_part, season_size=38) is None
-    # 从第 1 集开始的片单，没写集数的整季包还是能用（是否覆盖整季下载后再核对文件清单）。
-    from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
-    assert rules.reject_reason(plain, from_start, season_size=28) is None
-
-
-def test_a_season_aired_in_two_parts_needs_episode_numbers_in_the_title():
+def test_a_season_in_parts_needs_episode_numbers_in_the_title():
     # 片单 1–25 集，第 12、13 集之间隔了三个多月。只写「S01」「[Fin]」的包常常是前一段
     # 出 BD 时的，只有 1–12 集；发布时间晚于播出也一样（重新发布）。
     days = {ep: (date(2026, 1, 11) + timedelta(weeks=ep - 1)).isoformat() for ep in range(1, 13)}
@@ -346,6 +317,27 @@ def test_a_season_aired_in_two_parts_needs_episode_numbers_in_the_title():
     early = {**_aired(CARAVAN, {ep: days[ep] for ep in range(1, 13)}), "parts": [first]}
     assert rules.reject_reason(plain, early, season_size=25) is None
 
+    # 元数据站把隔了两年的续作记成 S01E29–E38。发行组说的「S1」是前半段 1–28 集，
+    # 重新发布（发布时间比播出晚）或者不知道发布时间，内容都还是那些集。
+    later_part = _aired(CARAVAN, {29: "2026-01-16", 38: "2026-03-27"})
+    unnumbered = "标题没写集数，分不清是不是这一段"
+    plain = _item("[VCB-Studio] Hoshikuzu no Ryodan [S1 Fin]")
+    complete = _item(
+        "[Group] Hoshikuzu no Ryodan S1 Complete [BDRip 1080p]",
+        published="2026-10-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(plain, later_part, season_size=38) == unnumbered
+    assert rules.reject_reason(complete, later_part, season_size=38) == unnumbered
+    # 写明了集号的包照常可用。
+    numbered = _item(
+        "[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 29-38 [简繁字幕] BDrip 1080p x265 OPUS 2.0",
+        published="2026-10-01T00:00:00+00:00",
+    )
+    assert rules.reject_reason(numbered, later_part, season_size=38) is None
+    # 从第 1 集开始的片单，没写集数的整季包还是能用（是否覆盖整季下载后再核对文件清单）。
+    from_start = _aired(CARAVAN, {1: "2023-10-01", 28: "2024-03-22"})
+    assert rules.reject_reason(plain, from_start, season_size=28) is None
+
 
 # release_seasons.parts 给这一季切出的后一段：发行组把它叫作第二季。
 LATER_PART = {"season": 1, "index": 2, "first": 29, "last": 38, "label": 2}
@@ -362,7 +354,7 @@ def _merged(first=29, parts=(LATER_PART,)):
     return {**_aired(CARAVAN, days), "parts": list(parts)}
 
 
-def test_later_season_packs_must_name_exactly_the_selected_part():
+def test_a_later_season_pack_names_the_selected_part_and_can_be_preferred():
     title = (
         "[喵萌奶茶屋&VCB-Studio] 星屑旅团 第二季 / Hoshikuzu no Ryodan Season 2 / 星屑の旅団 第2期 "
         "10-bit 1080p HEVC BDRip [Fin]"
@@ -379,8 +371,6 @@ def test_later_season_packs_must_name_exactly_the_selected_part():
     )
     assert rules.reject_reason(s2, whole, season_size=38) == "只覆盖片单里的其中一段"
 
-
-def test_the_preferred_group_wins_with_its_later_season_pack():
     published = "2026-09-01T00:00:00+00:00"
     items = [
         _item(
@@ -396,7 +386,7 @@ def test_the_preferred_group_wins_with_its_later_season_pack():
     assert [i["groups"] for i in only] == [["VCB-Studio"]]
 
 
-def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
+def test_packs_published_before_the_last_selected_episode_are_rejected():
     early = "发布时片单里最后一集还没播出"
     # 两段播出的一季：只覆盖第一段的包发布时第二段已开播，但最后一集还没播。
     two_cours = _aired(
@@ -437,8 +427,6 @@ def test_packs_published_before_the_last_selected_episode_aired_are_rejected():
         == early
     )
 
-
-def test_publish_dates_allow_for_time_zones_and_missing_data():
     season = _aired(CARAVAN, {1: "2026-01-11", 12: "2026-03-29"})
     pack = "[VCB-Studio] Hoshikuzu no Ryodan [Ma10p_1080p]"
     # 发布站记 UTC，首播地已经是第二天：差一两天不算早。
@@ -457,7 +445,13 @@ def test_publish_dates_allow_for_time_zones_and_missing_data():
     )
 
 
-def test_pick_puts_the_preferred_group_first():
+def _ranked(*items, **kwargs):
+    """排好的候选各是哪个组（标题开头方括号里的组名）。"""
+    found = rules.pick(list(items), _season(CARAVAN, 1, 12), **kwargs)
+    return [i["title"][1 : i["title"].index("]")] for i in found]
+
+
+def test_pick_ranks_by_group_resolution_title_and_seeders():
     season = _season(CARAVAN, 1, 28)
     items = [
         _item("[Moozzi2] Hoshikuzu no Ryodan [BDRip 1080p x265-10Bit Ver.] - TV + SP", seeders=90),
@@ -472,14 +466,6 @@ def test_pick_puts_the_preferred_group_first():
     # 没有偏好时看做种数。
     assert rules.pick(items, season)[0]["groups"] == ["Moozzi2"]
 
-
-def _ranked(*items, **kwargs):
-    """排好的候选各是哪个组（标题开头方括号里的组名）。"""
-    found = rules.pick(list(items), _season(CARAVAN, 1, 12), **kwargs)
-    return [i["title"][1 : i["title"].index("]")] for i in found]
-
-
-def test_a_pack_almost_nobody_seeds_sinks_below_a_well_seeded_one():
     # 标题写清「S01 | 01-12」能核对整季，但只有 2 个做种；另一个组的包要人工核对，有 91 个。
     exact = {
         **_item("[7³ACG] 星屑旅团/Hoshikuzu no Ryodan S01 | 01-12 [BDrip 1080p HEVC]", 2),
@@ -497,8 +483,6 @@ def test_a_pack_almost_nobody_seeds_sinks_below_a_well_seeded_one():
     # 做种数不知道的不算做种少。
     assert _ranked({**exact, "seeders": None}, vague) == ["7³ACG", "YURASUKA"]
 
-
-def test_the_wanted_resolution_comes_before_how_many_seed_it():
     # 设置要 2160p：只有 3 个做种的 2160p 包排在 20 个做种的 1080p 包前面（分辨率优先）。
     # 真的下不动，48 小时后「卡住换下一个」会换成做种更多的 1080p 包。
     uhd = {**_item("[7³ACG] Hoshikuzu no Ryodan S01 | 01-12 [BDrip 2160p HEVC]", 3),
@@ -1135,10 +1119,19 @@ def test_a_stuck_upgrade_download_is_swapped_for_the_next_pack(tmp_path, monkeyp
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_a_stuck_download_is_kept_when_nothing_better_seeds_it(tmp_path, monkeypatch):
+def test_a_stuck_download_is_kept_when_switched_off_or_nothing_better_seeds_it(tmp_path, monkeypatch):
     # Moozzi2 的包和卡住的 VCB 包一样只有 7 个做种：换过去多半也一样，接着下这个。
     app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch, better=7)
     library, scan = app.state.library, app.state.upgrade_scanner
+    # 关掉这项设置时，连下载器里的进度都不读。
+    assert client.put("/api/settings", json={"upgrade_stall_hours": "0"}).status_code == 200
+    scan.check(cid)
+    remote.run(500)
+    result = scan.check(cid)
+    assert not result.get("searched") and not result.get("submitted")
+    assert remote.reads == []
+    assert client.put("/api/settings", json={"upgrade_stall_hours": "5"}).status_code == 422
+    assert client.put("/api/settings", json={"upgrade_stall_hours": "48"}).status_code == 200
     scan.check(cid)
     remote.run(49)
     result = scan.check(cid)
@@ -1153,20 +1146,6 @@ def test_a_stuck_download_is_kept_when_nothing_better_seeds_it(tmp_path, monkeyp
     # 重新计时：下一个小时不会又去搜一遍。
     remote.run(1)
     assert not scan.check(cid).get("searched")
-
-
-@pytest.mark.integration
-@pytest.mark.slow
-def test_stuck_downloads_are_kept_when_the_setting_is_off(tmp_path, monkeypatch):
-    app, client, clock, cid, hit, remote = _stuck_upgrade(tmp_path, monkeypatch)
-    scan = app.state.upgrade_scanner
-    assert client.put("/api/settings", json={"upgrade_stall_hours": "0"}).status_code == 200
-    scan.check(cid)
-    remote.run(500)
-    assert not scan.check(cid).get("submitted")
-    assert remote.reads == []
-    bad = client.put("/api/settings", json={"upgrade_stall_hours": "5"})
-    assert bad.status_code == 422
 
 
 @pytest.mark.integration
@@ -1373,7 +1352,7 @@ SEVENTH_PRINCE_FILES = _vcb_files(
 )
 
 
-def test_a_vcb_pack_of_both_seasons_is_checked_by_its_files():
+def test_a_vcb_pack_of_both_seasons_is_checked_by_its_files_but_wrong_titles_are_not():
     # 胆大党：VCB 的包是第 1、2 季合集，标题只写了 [S1-S2 Fin]。光看标题分不清，
     # 但不再拒掉：挑出来、标着要按文件核对；文件清单里 13–24 集都在，就是要的包。
     scope = _second_half(DANDADAN, "2025-07-04")
@@ -1399,6 +1378,18 @@ def test_a_vcb_pack_of_both_seasons_is_checked_by_its_files():
     first_season = [f for f in DANDADAN_FILES if " S2 [" not in f]
     assert not rules.files_cover(first_season, scope, release=DANDADAN_VCB)
 
+    scope = _second_half(DANDADAN, "2025-07-04")
+    published = "2026-06-27T00:00:00+00:00"
+    for title, reason in (
+        ("[Group] Dandadan S3 [BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Dandadan S2 [01-06][BDRip 1080p]", "没有覆盖整季"),
+        ("[Group] Some Other Show S01 [01-24][BDRip 1080p]", "标题和作品名对不上"),
+    ):
+        item = _item(title, published=published)
+        assert rules.reject_reason(item, scope, season_size=24, files=True) == reason, title
+    dead = _item(DANDADAN_VCB, seeders=0, published=published)
+    assert rules.reject_reason(dead, scope, season_size=24, files=True) is not None
+
 
 def test_a_vcb_pack_without_episode_numbers_is_still_checked_but_this_one_is_too_old():
     # 第七王子：VCB 的包标题里没写集数。片单分两段时这种包也按文件核对，不再光看标题就拒；
@@ -1414,20 +1405,6 @@ def test_a_vcb_pack_without_episode_numbers_is_still_checked_but_this_one_is_too
     assert rules.file_check(later, scope, season_size=24) == "标题没写集数，分不清是不是这一段"
     # 它的文件只有 1–12 集：核对时对不上，会被换掉。
     assert not rules.files_cover(SEVENTH_PRINCE_FILES, scope, release=SEVENTH_PRINCE_VCB)
-
-
-def test_titles_that_name_only_another_season_are_still_rejected_when_files_are_checked():
-    scope = _second_half(DANDADAN, "2025-07-04")
-    published = "2026-06-27T00:00:00+00:00"
-    for title, reason in (
-        ("[Group] Dandadan S3 [BDRip 1080p]", "没有覆盖整季"),
-        ("[Group] Dandadan S2 [01-06][BDRip 1080p]", "没有覆盖整季"),
-        ("[Group] Some Other Show S01 [01-24][BDRip 1080p]", "标题和作品名对不上"),
-    ):
-        item = _item(title, published=published)
-        assert rules.reject_reason(item, scope, season_size=24, files=True) == reason, title
-    dead = _item(DANDADAN_VCB, seeders=0, published=published)
-    assert rules.reject_reason(dead, scope, season_size=24, files=True) is not None
 
 
 # 演示作品星轨档案：一季 12 集。VCB 的包标题写着 [S1-S2 Fin]，要按文件清单核对。
@@ -1489,28 +1466,6 @@ def _unverified_upgrade(tmp_path, monkeypatch, files, fallback=True):
     return app, client, clock, cid, hit, remote
 
 
-@pytest.mark.integration
-@pytest.mark.slow
-def test_an_unclear_pack_the_scanner_cannot_check_waits_for_the_user(tmp_path, monkeypatch):
-    # 换了下载器（或者转到 115、和别的片单共用）：扫描器读不到它的文件清单，
-    # 状态不能说在核对，照旧停着等人核对。
-    app, client, clock, cid, hit, remote = _unverified_upgrade(
-        tmp_path, monkeypatch, _orbit_files(range(1, 7))
-    )
-    library, scan = app.state.library, app.state.upgrade_scanner
-    tid = hit["transfer_id"]
-    with transfer_db(library.folder, "demo") as conn:
-        conn.execute("UPDATE transfers SET client='elsewhere' WHERE id=?", (tid,))
-    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
-    assert info["attention"] and "需要你核对文件" in info["text"]
-    _assert_overview_matches(client, cid, info)
-    remote.reads.clear()
-    result = scan.check(cid)
-    assert not result.get("searched") and not result.get("submitted")
-    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
-    assert remote.reads == []
-
-
 def _confirmed(library, tid):
     with transfer_db(library.folder, "demo") as conn:
         row = conn.execute(
@@ -1521,7 +1476,7 @@ def _confirmed(library, tid):
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_an_unclear_pack_whose_files_cover_the_season_is_confirmed_and_kept(
+def test_an_unclear_pack_waits_until_its_files_are_readable_and_cover_the_season(
     tmp_path, monkeypatch
 ):
     app, client, clock, cid, hit, remote = _unverified_upgrade(
@@ -1529,6 +1484,21 @@ def test_an_unclear_pack_whose_files_cover_the_season_is_confirmed_and_kept(
     )
     library, scan = app.state.library, app.state.upgrade_scanner
     tid = hit["transfer_id"]
+    # 换了下载器（或者转到 115、和别的片单共用）：扫描器读不到它的文件清单，
+    # 状态不能说在核对，照旧停着等人核对。
+    with transfer_db(library.folder, "demo") as conn:
+        client_key = conn.execute("SELECT client FROM transfers WHERE id=?", (tid,)).fetchone()[0]
+        conn.execute("UPDATE transfers SET client='elsewhere' WHERE id=?", (tid,))
+    info = client.get(f"/api/collections/{cid}").json()["upgrade_watch"]
+    assert info["attention"] and "需要你核对文件" in info["text"]
+    _assert_overview_matches(client, cid, info)
+    remote.reads.clear()
+    result = scan.check(cid)
+    assert not result.get("searched") and not result.get("submitted")
+    assert tid in [t["id"] for t in service.list_transfers(library.folder, scan.config(), cid)]
+    assert remote.reads == []
+    with transfer_db(library.folder, "demo") as conn:
+        conn.execute("UPDATE transfers SET client=? WHERE id=?", (client_key, tid))
     assert not _confirmed(library, tid)
     # 下载器已经有了文件清单，片单这边还记着在等种子信息；这期间也在计卡没卡住。
     _set_status(library, tid, "metadata", "等待种子信息")

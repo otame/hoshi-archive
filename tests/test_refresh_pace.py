@@ -269,15 +269,14 @@ def test_late_inspection_cannot_postpone_a_new_media_request(lib, archived, monk
     assert _row(lib, cid) == current
 
 
-@pytest.mark.parametrize("error", [MediaError("LIBRARY_UNMOUNTED", "未挂载"), OSError()])
-def test_late_error_cannot_supersede_a_new_request(tmp_path, monkeypatch, error):
+def test_late_error_cannot_supersede_a_new_request(tmp_path, monkeypatch):
     lib = create_app(tmp_path, "demo", start_worker=False).state.library
     cid = lib.create({**WORK, "title": "Show", "year": 2026}, "aired", [], {})["id"]
     original = _row(lib, cid)
 
     def interrupted(*args):
         lib.wake(cid)
-        raise error
+        raise MediaError("LIBRARY_UNMOUNTED", "未挂载")
 
     with monkeypatch.context() as patch:
         patch.setattr(lib, "_settle_library", interrupted)

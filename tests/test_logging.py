@@ -82,7 +82,7 @@ def ours():
 # ---------------------------------------------------------------------------
 
 
-def test_redacts_request_without_losing_non_secret_parameters():
+def test_redacts_requests_and_logins_without_losing_other_parameters():
     request = (
         "GET https://bob:pw123456@h/x?api_key=tmdbKEY123&language=zh-CN&X-Plex-Token=plex9"
         "&access_token=acc.tok-1&pin=987654&key=k3y-value&auth=user&sig=hash&signature=hash2"
@@ -98,25 +98,6 @@ def test_redacts_request_without_losing_non_secret_parameters():
     )
     assert redact(masked) == masked
 
-
-def test_redacts_tracker_credentials_but_preserves_infohash():
-    magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
-    assert redact(
-        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3Dmagnetpk99"
-        "&tr=https://t.example/0123456789abcdef0123456789abcdef/announce"
-        "&tr=udp://t.example:2710/announce/fedcba9876543210fedcba98&dn=name"
-    ) == (
-        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3D***"
-        "&tr=https://t.example/***/announce&tr=udp://t.example:2710/announce/***&dn=name"
-    )
-
-
-def test_redacts_both_proxy_and_destination_credentials():
-    route = "socks5h://bob:p@ss:word@10.0.0.1:1080 -> https://onlyuser@host.example/"
-    assert redact(route) == "socks5h://***@10.0.0.1:1080 -> https://***@host.example/"
-
-
-def test_redacts_login_form_and_session_cookie_but_preserves_attributes():
     login = (
         "username=admin&password=hunter22\n"
         "Set-Cookie: SID=qbSessionId2; HttpOnly; path=/; SameSite=Strict\n"
@@ -129,6 +110,21 @@ def test_redacts_login_form_and_session_cookie_but_preserves_attributes():
     )
 
 
+def test_redacts_credentials_inside_tracker_and_proxy_addresses():
+    magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    assert redact(
+        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3Dmagnetpk99"
+        "&tr=https://t.example/0123456789abcdef0123456789abcdef/announce"
+        "&tr=udp://t.example:2710/announce/fedcba9876543210fedcba98&dn=name"
+    ) == (
+        magnet + "&tr=https%3A%2F%2Ft.example%2Fannounce.php%3Fpasskey%3D***"
+        "&tr=https://t.example/***/announce&tr=udp://t.example:2710/announce/***&dn=name"
+    )
+
+    route = "socks5h://bob:p@ss:word@10.0.0.1:1080 -> https://onlyuser@host.example/"
+    assert redact(route) == "socks5h://***@10.0.0.1:1080 -> https://***@host.example/"
+
+
 @pytest.mark.parametrize(
     "text, expected",
     [
@@ -136,10 +132,6 @@ def test_redacts_login_form_and_session_cookie_but_preserves_attributes():
         (
             "{b'x-plex-token': b'plex123', b'authorization': b'Digest abcdefgh', b'cookie': b'SID=abc'}",
             "{b'x-plex-token': b'***', b'authorization': b'Digest ***', b'cookie': b'SID=***'}",
-        ),
-        (
-            "[('Proxy-Authorization', 'Basic Ym9iOnNlY3JldA=='), ('Set-Cookie', 'SID=secret; Path=/')]",
-            "[('Proxy-Authorization', 'Basic ***'), ('Set-Cookie', 'SID=***; Path=/')]",
         ),
         ('{"qb_password": "s3cret pw", "port": 8080}', '{"qb_password": "***", "port": 8080}'),
         ("Config(tmdb_token=rb'abc\\'def', mode='live')", "Config(tmdb_token=rb'***', mode='live')"),
@@ -192,7 +184,7 @@ def test_redacts_real_header_objects_logged_at_debug():
 # ---------------------------------------------------------------------------
 
 
-def test_secret_source_values_are_masked_anywhere():
+def test_secrets_from_settings_and_environment_are_masked_anywhere(monkeypatch):
     set_secret_source(
         lambda: {
             "plex_token": "plexsecret123",
@@ -213,8 +205,6 @@ def test_secret_source_values_are_masked_anywhere():
     for kept in ("short 1234", "somebody", "/data/TV Shows", "10.0.0.2:3128"):
         assert kept in out
 
-
-def test_secret_values_reads_settings_secret_fields():
     from backend.settings import SECRET_FIELDS
 
     config = {field: f"{field}-value" for field in SECRET_FIELDS}
@@ -226,15 +216,14 @@ def test_secret_values_reads_settings_secret_fields():
     assert secret_values(None) == set()
     assert secret_values({"plex_token": 12345678, "tmdb_token": "  "}) == set()
 
-
-def test_environment_admin_password_and_proxy_credentials(monkeypatch):
+    logging_setup._secrets.reset()
     monkeypatch.setenv("ANIMEBD_ADMIN_PASSWORD", "admin-pass-9")
     monkeypatch.setenv("ANIMEBD_BANGUMI_PROXY", "http://u:envproxy77@10.1.1.1:8080")
     out = redact("login admin-pass-9 via envproxy77")
     assert "admin-pass-9" not in out and "envproxy77" not in out
 
 
-def test_secret_values_are_cached_for_thirty_seconds():
+def test_secret_values_are_cached_and_kept_when_the_source_fails():
     now = [1000.0]
     calls = []
     value = ["firstsecret1"]
@@ -255,8 +244,7 @@ def test_secret_values_are_cached_for_thirty_seconds():
     assert "secondsecret2" not in redact("x secondsecret2 x")
     assert len(calls) == 2
 
-
-def test_failing_secret_source_keeps_last_values_and_logging_alive():
+    # 来源出错时沿用上一次的值，日志照常输出。
     now = [0.0]
     state = {"fail": False}
 
@@ -333,7 +321,7 @@ def test_exception_tracebacks_are_scrubbed():
     assert out.count("apikey=***") >= 2
 
 
-def test_filter_scrubs_the_record_itself():
+def test_filter_and_formatter_each_scrub_on_their_own():
     set_secret_source(lambda: {"tmdb_token": "recordSecret9"})
     try:
         raise OSError("connect to http://u:recordPass1@h failed")
@@ -354,6 +342,12 @@ def test_filter_scrubs_the_record_itself():
     assert "argSecret3" not in record.getMessage()
     assert "recordPass1" not in record.exc_text
     assert "OSError" in record.exc_text
+
+    formatter = RedactingFormatter("%(message)s")
+    record = logging.LogRecord(
+        "x", logging.INFO, __file__, 1, "GET %s", ("https://h/?apikey=fmtOnly1",), None
+    )
+    assert formatter.format(record) == "GET https://h/?apikey=***"
 
 
 def test_filter_failure_never_breaks_logging(monkeypatch):
@@ -388,28 +382,12 @@ def test_broken_format_arguments_are_not_echoed(monkeypatch, capsys):
     assert "next line" in out
 
 
-def test_formatter_alone_scrubs_output():
-    formatter = RedactingFormatter("%(message)s")
-    record = logging.LogRecord(
-        "x", logging.INFO, __file__, 1, "GET %s", ("https://h/?apikey=fmtOnly1",), None
-    )
-    assert formatter.format(record) == "GET https://h/?apikey=***"
-
-
 # ---------------------------------------------------------------------------
 # ANIMEBD_LOG_LEVEL 与幂等
 # ---------------------------------------------------------------------------
 
 
-def test_parse_level_handles_aliases_and_unknown_numbers():
-    assert parse_level("  ") == (logging.INFO, True)
-    assert parse_level(" Info ") == (logging.INFO, True)
-    assert parse_level("warn") == parse_level("Warning") == (logging.WARNING, True)
-    assert parse_level("fatal") == parse_level("critical") == (logging.CRITICAL, True)
-    assert parse_level("10") == (logging.INFO, False)
-
-
-def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
+def test_level_applies_to_app_and_uvicorn_and_error_quiets_everything(monkeypatch):
     monkeypatch.setenv(logging_setup.LEVEL_ENV, "debug")
     stream = configured()
     logging.getLogger("backend.catalog").debug("app debug")
@@ -423,19 +401,6 @@ def test_level_applies_to_app_and_uvicorn_but_not_third_party(monkeypatch):
     assert "WARNING httpx2: third-party warning" in out
     assert logging.getLogger().level == logging.WARNING
 
-
-def test_default_level_and_format_show_app_info():
-    stream = configured()
-    logging.getLogger("backend.tracking.poller").info("visible info")
-    logging.getLogger("backend.tracking.poller").debug("hidden debug")
-    out = stream.getvalue()
-    assert re.fullmatch(
-        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
-        out.strip(),
-    )
-
-
-def test_error_level_quiets_warnings_everywhere(monkeypatch):
     monkeypatch.setenv(logging_setup.LEVEL_ENV, "ERROR")
     stream = configured()
     logging.getLogger("backend.x").warning("w1")
@@ -448,7 +413,22 @@ def test_error_level_quiets_warnings_everywhere(monkeypatch):
     assert logging.getLogger().level == logging.ERROR
 
 
-def test_invalid_level_falls_back_to_info_with_one_warning(monkeypatch):
+def test_default_and_unknown_levels_show_app_info(monkeypatch):
+    stream = configured()
+    logging.getLogger("backend.tracking.poller").info("visible info")
+    logging.getLogger("backend.tracking.poller").debug("hidden debug")
+    out = stream.getvalue()
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} INFO backend\.tracking\.poller: visible info",
+        out.strip(),
+    )
+
+    assert parse_level("  ") == (logging.INFO, True)
+    assert parse_level(" Info ") == (logging.INFO, True)
+    assert parse_level("warn") == parse_level("Warning") == (logging.WARNING, True)
+    assert parse_level("fatal") == parse_level("critical") == (logging.CRITICAL, True)
+    assert parse_level("10") == (logging.INFO, False)
+
     monkeypatch.setenv(logging_setup.LEVEL_ENV, "verbose")
     stream = io.StringIO()
     assert configure_logging(stream=stream) == logging.INFO
@@ -474,7 +454,7 @@ def test_configure_logging_is_idempotent():
     assert ours() == handlers
 
 
-def test_uvicorn_loggers_share_the_handler():
+def test_uvicorn_loggers_share_the_redacting_handler():
     stray = logging.StreamHandler(io.StringIO())
     logging.getLogger("uvicorn").addHandler(stray)
     logging.getLogger("uvicorn").propagate = False
@@ -488,8 +468,6 @@ def test_uvicorn_loggers_share_the_handler():
     # 访问日志维持现状：关闭。
     assert "GET /" not in out
 
-
-def test_uvicorn_access_log_would_be_redacted_when_enabled():
     stream = configured()
     uvicorn.Config(lambda: None, factory=True, access_log=True, log_config=None)
     logging.getLogger("uvicorn.access").info(

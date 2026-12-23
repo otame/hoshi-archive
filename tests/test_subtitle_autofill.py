@@ -114,12 +114,10 @@ def test_forum_titles_must_name_this_work_and_this_season(title, work, ok):
     assert (autofill.title_reason(title, work, forum=True) is None) is ok
 
 
-def test_group_package_rejects_non_text_or_non_chinese_subtitles():
+def test_group_package_names_must_be_chinese_text_for_this_exact_work():
     assert "图形字幕" in autofill.group_name("Owarimonogatari-S2_BD_zho_sup.7z")
     assert "没有中文字幕" in autofill.group_name("Kanokari_jpn_NFLX.7z")
 
-
-def test_group_package_does_not_match_a_sequel_by_partial_name():
     work = _work("终物语", 2, romanized_titles=["Owarimonogatari"])
     assert autofill.title_reason("Owarimonogatari-S2", work) is None
     assert autofill.title_reason("Zoku Owarimonogatari-S2", work) == "标题和作品名对不上"

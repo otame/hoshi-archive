@@ -317,13 +317,19 @@ def _queued_transfer(tmp_path):
     return config, c, t
 
 
-def test_poll_reports_other_client_without_touching_anything(tmp_path, trace):
-    config, c, t = _queued_transfer(tmp_path)
+def test_poll_leaves_other_clients_alone_and_keeps_a_rejection(tmp_path, trace):
+    config = live_config(tmp_path)
+    c = collection()
+    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show"), "qb_category": "cat"})
     row = transfer_row(tmp_path, config, "c1", t["id"])
     trace.clear()
-    qb = FakeQB(trace)
-    result = poll(tmp_path, {**config, "qb_url": "http://127.0.0.1:1"}, row, qb, c)
-    assert result == (
+    qb = FakeQB(
+        trace,
+        add_error=TransferError("CLIENT_REJECTED", "下载器拒绝"),
+        create_on_add=False,
+    )
+    # 换了下载器：只提示恢复原连接，什么都不动。
+    assert poll(tmp_path, {**config, "qb_url": "http://127.0.0.1:1"}, row, qb, c) == (
         [],
         {
             "code": "CLIENT_CHANGED",
@@ -335,19 +341,6 @@ def test_poll_reports_other_client_without_touching_anything(tmp_path, trace):
         },
     )
     assert trace == []
-
-
-def test_poll_marks_queued_transfer_rejected_by_client(tmp_path, trace):
-    config = live_config(tmp_path)
-    c = collection()
-    t = service.submit(tmp_path, config, c, {"magnet": magnet("a", "Show"), "qb_category": "cat"})
-    row = transfer_row(tmp_path, config, "c1", t["id"])
-    trace.clear()
-    qb = FakeQB(
-        trace,
-        add_error=TransferError("CLIENT_REJECTED", "下载器拒绝"),
-        create_on_add=False,
-    )
     assert poll(tmp_path, config, row, qb, c) == (
         [],
         {"code": "CLIENT_REJECTED", "message": "下载器拒绝", "transfer_id": t["id"]},
@@ -775,24 +768,6 @@ def test_malformed_torrent_cannot_block_progress_for_its_neighbours(scheduled, t
     assert not batch["assets"] and not batch["issues"]
 
 
-def test_deselected_files_invalidate_the_ready_snapshot(scheduled, tmp_path):
-    lib, c, qb = scheduled
-    cfg = lib.config()
-    service.submit(tmp_path, cfg, c, {"magnet": magnet("a", "Show Complete")})
-    lib.downloads.step()
-    qb.rows = [remote_row("a", qb.added[0][1], state="stoppedUP", progress=1,
-                          save_path=cfg["download_root"])]
-    qb.file_rows = disk_files(tmp_path, ["Show S01E01.mkv", "Show S01E02.mkv"])
-    lib.downloads.step()
-    assert len(service.load_assets(tmp_path, cfg, c)["assets"]) == 2
-    for file in qb.file_rows:
-        file["priority"] = 0
-    lib.clock.advance(60)
-    lib.downloads.step()
-    assert not service.load_assets(tmp_path, cfg, c)["assets"]
-    assert store.pending_events(tmp_path, "live")[-1]["media"] == 1
-
-
 @pytest.fixture
 def seeding(scheduled, tmp_path):
     """已下载完、只在保种的任务。"""
@@ -867,6 +842,13 @@ def test_finished_manifest_is_reread_less_often_until_something_changes(seeding,
     # 同等大小的改选不会反映在任务列表里，靠复核发现，之后重新从短间隔开始。
     qb.file_rows[0]["priority"] = 0
     assert [wait(), wait()] == [240, 60]
+    # 全部取消选择后，原来的可用文件随之失效。
+    cfg, c = lib.config(), lib.collection(lib.store.one("SELECT id FROM collections")["id"])
+    for file in qb.file_rows:
+        file["priority"] = 0
+    wait()
+    assert not service.load_assets(tmp_path, cfg, c)["assets"]
+    assert store.pending_events(tmp_path, "live")[-1]["media"] == 1
 
 
 @pytest.mark.parametrize("action", ["pause", "delete"])

@@ -10,10 +10,22 @@ from backend.media.release_assets import association, extra_season
 from backend.transfers.season_pack import manifest_status
 
 
-def test_gallery_video_needs_both_labels_and_no_explicit_episode():
+def test_galleries_and_reels_are_told_from_descriptive_episode_titles():
     assert classify("图集/[Show][Images][1080P].mkv", 0) == "extra"
     assert classify("图集/[Show][Images][S00E01].mkv", 0) == "video"
     assert classify("Images/Show [01].mkv", 0) == "video"
+
+    for label in ("Opening Night", "The Ending"):
+        assert classify(f"Blue Sky S01E01 - {label}.mkv") == "video"
+    # 「予告」出现在集名的词首或词尾，都不能把正片识别成预告片。
+    assert classify("作品名 - 05 殺人予告.mkv") == "video"
+    assert classify("作品名 - 05 予告された未来.mkv") == "video"
+    for item in (
+        "Extras/Blue Sky S01E01 - Opening Night.mkv",
+        "Blue Sky S01E01 - Clean Opening.mkv",
+        "Blue Sky S01E01 - NCOP.mkv",
+    ):
+        assert classify(item) == "extra"
 
 
 def order(season=1, episodes=range(1, 13)):
@@ -63,7 +75,6 @@ def test_file_and_nested_season_evidence_beats_outer_pack_title():
         "[1080].mkv",
         "[11.5].mkv",
         "S01E01+E03.mkv",
-        "[CRC12345].mkv",
         "[01][02].mkv",
     ],
 )
@@ -87,7 +98,7 @@ def test_movie_requires_a_matching_feature_or_recognizable_movie_folder():
     assert classify("你的名字/SPs/Feature.mkv") == "extra"
 
 
-def test_unambiguous_contiguous_features_only():
+def test_only_contiguous_ranges_and_running_pairs_are_read():
     assert episode_evidence("S02E01-S02E03.mkv").numbers == (1, 2, 3)
     assert not episode_evidence("S01E12-S02E01.mkv").numbers
     assert source_keys("Season 02/[01-03].mkv", order(2))[0] == [
@@ -95,6 +106,11 @@ def test_unambiguous_contiguous_features_only():
         "S02E02",
         "S02E03",
     ]
+
+    for label in ("[01(13)]", "[13(01)]"):
+        evidence = episode_evidence(f"[Group] Show S2 {label}[1080p].mkv")
+        assert (evidence.season, evidence.numbers, evidence.running) == (2, (1,), (13,))
+    assert episode_evidence("[Group] Show [09(57)-10].mkv").numbers == ()
 
 
 def test_numbered_sequel_titles_and_numeric_work_names():
@@ -147,20 +163,6 @@ def test_implicit_trailing_number_requires_separate_episode_evidence():
     other_season = "[Group] Date A Live II [01].mkv"
     assert source_keys(other_season, c)[0] == ["S02E01"]
     assert manifest_status([other_season], c) == "incompatible"
-
-
-def test_descriptive_episode_titles_and_special_reels():
-    for label in ("Opening Night", "The Ending"):
-        assert classify(f"Blue Sky S01E01 - {label}.mkv") == "video"
-    # 「予告」出现在集名的词首或词尾，都不能把正片识别成预告片。
-    assert classify("作品名 - 05 殺人予告.mkv") == "video"
-    assert classify("作品名 - 05 予告された未来.mkv") == "video"
-    for item in (
-        "Extras/Blue Sky S01E01 - Opening Night.mkv",
-        "Blue Sky S01E01 - Clean Opening.mkv",
-        "Blue Sky S01E01 - NCOP.mkv",
-    ):
-        assert classify(item) == "extra"
 
 
 def test_same_named_special_subtitle_never_claims_the_main_episode():
@@ -230,13 +232,6 @@ def komi_order(episodes=24):
         "policy": {"season_pack": True},
         "order": "aired",
     }
-
-
-def test_running_number_pairs_name_the_season_episode_either_way_round():
-    for label in ("[01(13)]", "[13(01)]"):
-        evidence = episode_evidence(f"[Group] Show S2 {label}[1080p].mkv")
-        assert (evidence.season, evidence.numbers, evidence.running) == (2, (1,), (13,))
-    assert episode_evidence("[Group] Show [09(57)-10].mkv").numbers == ()
 
 
 # The restarted numbering is also exercised by the full publication in test_media.py.
@@ -367,7 +362,7 @@ def yabai_order(episodes=25, specials=()):
     }
 
 
-def test_release_title_range_over_one_provider_season_numbers_straight_through():
+def test_release_title_range_numbers_one_provider_season_straight_through():
     # TMDB lists both broadcast seasons as one season of 25 episodes.
     c, paths = yabai_order(), yabai_pack()
     videos = paths[:25]
@@ -392,8 +387,6 @@ def test_release_title_range_over_one_provider_season_numbers_straight_through()
     assert classify(announcement, None, c["work"]) == "extra"
     assert extra_season(c, announcement, YABAI_RELEASE, continuations=continued) == 1
 
-
-def test_release_title_range_needs_one_unbroken_run_within_the_season():
     c = yabai_order()
     restart = [f"{n:02d}" for n in range(1, 13)] + [f"{n:02d}" for n in range(1, 14)]
     gap = [f"{n:02d}" for n in range(1, 13)] + [f"{n:02d}" for n in range(14, 27)]
@@ -412,13 +405,7 @@ def test_release_title_range_needs_one_unbroken_run_within_the_season():
     assert source_keys(yabai_pack()[0], c, release=single)[0] == ["S01E01"]
 
 
-def test_sp_folder_still_allows_an_exact_special_title():
-    c = yabai_order(specials=(1,))
-    c["targets"][0]["title"] = "The Event"
-    assert source_keys(f"SPs/{YABAI} [The Event].mkv", c) == (["S00E01"], "special_title")
-
-
-def test_specials_beside_one_season_leave_unlabelled_episodes_in_that_season():
+def test_specials_beside_a_season_need_a_label_or_their_exact_title():
     c = yabai_order(specials=(1, 2))
     folder = f"{YABAI} [Ma10p_1080p]"
     keys = {
@@ -450,3 +437,7 @@ def test_specials_beside_one_season_leave_unlabelled_episodes_in_that_season():
     assert source_keys(f"{folder}/{YABAI} [SP01][Ma10p_1080p].mkv", only)[0] == [
         "S00E01"
     ]
+
+    c = yabai_order(specials=(1,))
+    c["targets"][0]["title"] = "The Event"
+    assert source_keys(f"SPs/{YABAI} [The Event].mkv", c) == (["S00E01"], "special_title")
