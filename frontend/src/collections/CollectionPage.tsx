@@ -15,6 +15,7 @@ import { reportRows } from "./status";
 import { CollectionHero } from "./CollectionHero";
 import { CollectionNotes } from "./CollectionNotes";
 import { CollectionTabs } from "./CollectionTabs";
+import { DuplicatesTab } from "./DuplicatesTab";
 import { HistoryTab } from "./HistoryTab";
 import { PlansTab } from "./PlansTab";
 import { TargetsTab } from "./TargetsTab";
@@ -200,6 +201,7 @@ export function Collection({
         />
       )}
       {tab === "order" && <OrderDiff collection={c} />}
+      {tab === "duplicates" && <DuplicatesTab collection={c} />}
       {tab === "plans" && (
         <PlansTab
           collection={c}

@@ -961,6 +961,99 @@ class CollectionDetail(_CollectionBase):
     history: list[HistoryEntry] = Field(description="最近 50 条片单记录，新的在前")
 
 
+DuplicateKind = Literal["hardlink", "duplicate", "version"]
+
+
+class DuplicateSubtitle(Shape):
+    """视频旁的一份外挂字幕。"""
+
+    path: str
+    name: str
+    language: str
+    size: int
+    unique: bool = Field(description="该组其他副本没有相同内容的字幕")
+
+
+class DuplicateBlocker(Shape):
+    """阻止自动清理的安全原因。"""
+
+    code: Literal[
+        "hardlink_only",
+        "different_versions",
+        "different_audio",
+        "unique_subtitles",
+        "active_seeding",
+        "external_hardlink",
+    ]
+    message: str
+
+
+class DuplicateFile(Shape):
+    """同一集查重分组里的单个视频文件。"""
+
+    path: str
+    name: str
+    size: int
+    inode: str = Field(description="设备与 inode 标识（dev:ino），用于识别硬链接")
+    inode_group: int = Field(description="组内 inode 序号，相同序号表示互为硬链接")
+    nlink: int = Field(description="文件系统硬链接计数")
+    external_links: int = Field(description="指向同一 inode 但位于本组之外的硬链接数")
+    managed: bool = Field(description="是否由星轨入库台账或写入记录管理")
+    collection_id: str | None = Field(None, description="登记该文件的片单 ID")
+    via_plex: bool = Field(False, description="是否来自 Plex 媒体库路径报告")
+    tier: str = Field(description="片源级别（bdrip / web / unknown 等）")
+    release_group: str = Field(description="识别到的压制组或字幕组")
+    video: str = Field(description="视频轨摘要，如 1080p HEVC")
+    audio: list[str] = Field(description="音轨摘要列表")
+    embedded_subtitles: list[str] = Field(description="内封字幕摘要")
+    subtitles: list[DuplicateSubtitle] = Field(description="配套外挂字幕列表")
+    seeding: bool = Field(description="是否与正在做种或未清理的下载任务共用文件/inode")
+    seeding_transfers: list[str] = Field(description="关联的活动下载任务标题")
+    sha256: str | None = Field(None, description="仅对同大小不同 inode 候选按需计算或复用的 SHA-256")
+    hash_status: Literal["skipped_hardlink", "skipped_size", "cached", "computed"] = Field(
+        description="哈希阶段：跳过硬链接、大小不同跳过、复用缓存或本次计算"
+    )
+    probe_error: str | None = Field(None, description="读取音视频轨失败时的说明")
+
+
+class DuplicateGroup(Shape):
+    """按作品、季与集归组的跨命名候选集合（只读预览）。"""
+
+    key: str = Field(description="集号（如 S01E01）或 movie")
+    season: int | None = None
+    episode: int | None = None
+    kind: DuplicateKind = Field(description="hardlink 硬链接、duplicate 重复副本、version 多版本")
+    physical_bytes: int = Field(description="该组按唯一 inode 去重后的实际磁盘占用")
+    reclaimable_bytes: int = Field(description="移除多余重复副本预计可释放的字节数，硬链接与外部共享不计")
+    auto_clean_safe: bool = Field(description="是否无安全阻断项（本接口仅只读检查，不执行删除）")
+    blockers: list[DuplicateBlocker] = Field(description="阻止自动清理的明确原因")
+    files: list[DuplicateFile]
+
+
+class DuplicateSummary(Shape):
+    """整张片单的跨命名查重汇总。"""
+
+    scanned_episodes: int = Field(description="检查到的目标集数")
+    groups: int = Field(description="存在多个路径的集数")
+    hardlink_groups: int
+    duplicate_groups: int
+    version_groups: int
+    blocked_groups: int = Field(description="存在安全阻断项、不可自动清理的组数")
+    reclaimable_bytes: int = Field(description="全部组预计可释放的字节数总计")
+    hashed_files: int = Field(description="本次新计算 SHA-256 的文件数")
+    cached_hashes: int = Field(description="复用已有缓存 SHA-256 的文件数")
+
+
+class DuplicateAudit(Shape):
+    """片单跨命名查重只读检查清单。"""
+
+    collection_id: str
+    read_only: bool = Field(True, description="只读检查清单，不提供删除操作")
+    work: dict[str, Any] = Field(description="作品标识（provider、kind、source_id、title）")
+    summary: DuplicateSummary
+    groups: list[DuplicateGroup]
+
+
 # ---- 追番 ----
 
 

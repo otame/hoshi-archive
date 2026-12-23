@@ -446,6 +446,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Duplicates
+         * @description 跨命名只读查重清单：区分硬链接、重复副本和多版本，不修改或删除任何文件。
+         */
+        get: operations["duplicates_api_collections__cid__duplicates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/films": {
         parameters: {
             query?: never;
@@ -3051,6 +3071,263 @@ export interface components {
             statuses: string[];
             /** Total Bytes */
             total_bytes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateAudit
+         * @description 片单跨命名查重只读检查清单。
+         */
+        DuplicateAudit: {
+            /** Collection Id */
+            collection_id: string;
+            /** Groups */
+            groups: components["schemas"]["DuplicateGroup"][];
+            /**
+             * Read Only
+             * @description 只读检查清单，不提供删除操作
+             * @default true
+             */
+            read_only?: boolean;
+            summary: components["schemas"]["DuplicateSummary"];
+            /**
+             * Work
+             * @description 作品标识（provider、kind、source_id、title）
+             */
+            work: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateBlocker
+         * @description 阻止自动清理的安全原因。
+         */
+        DuplicateBlocker: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "hardlink_only" | "different_versions" | "different_audio" | "unique_subtitles" | "active_seeding" | "external_hardlink";
+            /** Message */
+            message: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateFile
+         * @description 同一集查重分组里的单个视频文件。
+         */
+        DuplicateFile: {
+            /**
+             * Audio
+             * @description 音轨摘要列表
+             */
+            audio: string[];
+            /**
+             * Collection Id
+             * @description 登记该文件的片单 ID
+             */
+            collection_id?: string | null;
+            /**
+             * Embedded Subtitles
+             * @description 内封字幕摘要
+             */
+            embedded_subtitles: string[];
+            /**
+             * External Links
+             * @description 指向同一 inode 但位于本组之外的硬链接数
+             */
+            external_links: number;
+            /**
+             * Hash Status
+             * @description 哈希阶段：跳过硬链接、大小不同跳过、复用缓存或本次计算
+             * @enum {string}
+             */
+            hash_status: "skipped_hardlink" | "skipped_size" | "cached" | "computed";
+            /**
+             * Inode
+             * @description 设备与 inode 标识（dev:ino），用于识别硬链接
+             */
+            inode: string;
+            /**
+             * Inode Group
+             * @description 组内 inode 序号，相同序号表示互为硬链接
+             */
+            inode_group: number;
+            /**
+             * Managed
+             * @description 是否由星轨入库台账或写入记录管理
+             */
+            managed: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Nlink
+             * @description 文件系统硬链接计数
+             */
+            nlink: number;
+            /** Path */
+            path: string;
+            /**
+             * Probe Error
+             * @description 读取音视频轨失败时的说明
+             */
+            probe_error?: string | null;
+            /**
+             * Release Group
+             * @description 识别到的压制组或字幕组
+             */
+            release_group: string;
+            /**
+             * Seeding
+             * @description 是否与正在做种或未清理的下载任务共用文件/inode
+             */
+            seeding: boolean;
+            /**
+             * Seeding Transfers
+             * @description 关联的活动下载任务标题
+             */
+            seeding_transfers: string[];
+            /**
+             * Sha256
+             * @description 仅对同大小不同 inode 候选按需计算或复用的 SHA-256
+             */
+            sha256?: string | null;
+            /** Size */
+            size: number;
+            /**
+             * Subtitles
+             * @description 配套外挂字幕列表
+             */
+            subtitles: components["schemas"]["DuplicateSubtitle"][];
+            /**
+             * Tier
+             * @description 片源级别（bdrip / web / unknown 等）
+             */
+            tier: string;
+            /**
+             * Via Plex
+             * @description 是否来自 Plex 媒体库路径报告
+             * @default false
+             */
+            via_plex?: boolean;
+            /**
+             * Video
+             * @description 视频轨摘要，如 1080p HEVC
+             */
+            video: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateGroup
+         * @description 按作品、季与集归组的跨命名候选集合（只读预览）。
+         */
+        DuplicateGroup: {
+            /**
+             * Auto Clean Safe
+             * @description 是否无安全阻断项（本接口仅只读检查，不执行删除）
+             */
+            auto_clean_safe: boolean;
+            /**
+             * Blockers
+             * @description 阻止自动清理的明确原因
+             */
+            blockers: components["schemas"]["DuplicateBlocker"][];
+            /** Episode */
+            episode?: number | null;
+            /** Files */
+            files: components["schemas"]["DuplicateFile"][];
+            /**
+             * Key
+             * @description 集号（如 S01E01）或 movie
+             */
+            key: string;
+            /**
+             * Kind
+             * @description hardlink 硬链接、duplicate 重复副本、version 多版本
+             * @enum {string}
+             */
+            kind: "hardlink" | "duplicate" | "version";
+            /**
+             * Physical Bytes
+             * @description 该组按唯一 inode 去重后的实际磁盘占用
+             */
+            physical_bytes: number;
+            /**
+             * Reclaimable Bytes
+             * @description 移除多余重复副本预计可释放的字节数，硬链接与外部共享不计
+             */
+            reclaimable_bytes: number;
+            /** Season */
+            season?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateSubtitle
+         * @description 视频旁的一份外挂字幕。
+         */
+        DuplicateSubtitle: {
+            /** Language */
+            language: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Size */
+            size: number;
+            /**
+             * Unique
+             * @description 该组其他副本没有相同内容的字幕
+             */
+            unique: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * DuplicateSummary
+         * @description 整张片单的跨命名查重汇总。
+         */
+        DuplicateSummary: {
+            /**
+             * Blocked Groups
+             * @description 存在安全阻断项、不可自动清理的组数
+             */
+            blocked_groups: number;
+            /**
+             * Cached Hashes
+             * @description 复用已有缓存 SHA-256 的文件数
+             */
+            cached_hashes: number;
+            /** Duplicate Groups */
+            duplicate_groups: number;
+            /**
+             * Groups
+             * @description 存在多个路径的集数
+             */
+            groups: number;
+            /** Hardlink Groups */
+            hardlink_groups: number;
+            /**
+             * Hashed Files
+             * @description 本次新计算 SHA-256 的文件数
+             */
+            hashed_files: number;
+            /**
+             * Reclaimable Bytes
+             * @description 全部组预计可释放的字节数总计
+             */
+            reclaimable_bytes: number;
+            /**
+             * Scanned Episodes
+             * @description 检查到的目标集数
+             */
+            scanned_episodes: number;
+            /** Version Groups */
+            version_groups: number;
         } & {
             [key: string]: unknown;
         };
@@ -8149,6 +8426,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConflictList"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    duplicates_api_collections__cid__duplicates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DuplicateAudit"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

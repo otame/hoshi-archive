@@ -2589,6 +2589,424 @@
         "title": "DownloadProgress",
         "type": "object"
       },
+      "DuplicateAudit": {
+        "additionalProperties": true,
+        "description": "片单跨命名查重只读检查清单。",
+        "properties": {
+          "collection_id": {
+            "title": "Collection Id",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/DuplicateGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "read_only": {
+            "default": true,
+            "description": "只读检查清单，不提供删除操作",
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DuplicateSummary"
+          },
+          "work": {
+            "additionalProperties": true,
+            "description": "作品标识（provider、kind、source_id、title）",
+            "title": "Work",
+            "type": "object"
+          }
+        },
+        "required": [
+          "collection_id",
+          "work",
+          "summary",
+          "groups"
+        ],
+        "title": "DuplicateAudit",
+        "type": "object"
+      },
+      "DuplicateBlocker": {
+        "additionalProperties": true,
+        "description": "阻止自动清理的安全原因。",
+        "properties": {
+          "code": {
+            "enum": [
+              "hardlink_only",
+              "different_versions",
+              "different_audio",
+              "unique_subtitles",
+              "active_seeding",
+              "external_hardlink"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "DuplicateBlocker",
+        "type": "object"
+      },
+      "DuplicateFile": {
+        "additionalProperties": true,
+        "description": "同一集查重分组里的单个视频文件。",
+        "properties": {
+          "audio": {
+            "description": "音轨摘要列表",
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio",
+            "type": "array"
+          },
+          "collection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "登记该文件的片单 ID",
+            "title": "Collection Id"
+          },
+          "embedded_subtitles": {
+            "description": "内封字幕摘要",
+            "items": {
+              "type": "string"
+            },
+            "title": "Embedded Subtitles",
+            "type": "array"
+          },
+          "external_links": {
+            "description": "指向同一 inode 但位于本组之外的硬链接数",
+            "title": "External Links",
+            "type": "integer"
+          },
+          "hash_status": {
+            "description": "哈希阶段：跳过硬链接、大小不同跳过、复用缓存或本次计算",
+            "enum": [
+              "skipped_hardlink",
+              "skipped_size",
+              "cached",
+              "computed"
+            ],
+            "title": "Hash Status",
+            "type": "string"
+          },
+          "inode": {
+            "description": "设备与 inode 标识（dev:ino），用于识别硬链接",
+            "title": "Inode",
+            "type": "string"
+          },
+          "inode_group": {
+            "description": "组内 inode 序号，相同序号表示互为硬链接",
+            "title": "Inode Group",
+            "type": "integer"
+          },
+          "managed": {
+            "description": "是否由星轨入库台账或写入记录管理",
+            "title": "Managed",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "nlink": {
+            "description": "文件系统硬链接计数",
+            "title": "Nlink",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "probe_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "读取音视频轨失败时的说明",
+            "title": "Probe Error"
+          },
+          "release_group": {
+            "description": "识别到的压制组或字幕组",
+            "title": "Release Group",
+            "type": "string"
+          },
+          "seeding": {
+            "description": "是否与正在做种或未清理的下载任务共用文件/inode",
+            "title": "Seeding",
+            "type": "boolean"
+          },
+          "seeding_transfers": {
+            "description": "关联的活动下载任务标题",
+            "items": {
+              "type": "string"
+            },
+            "title": "Seeding Transfers",
+            "type": "array"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "仅对同大小不同 inode 候选按需计算或复用的 SHA-256",
+            "title": "Sha256"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "subtitles": {
+            "description": "配套外挂字幕列表",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateSubtitle"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "tier": {
+            "description": "片源级别（bdrip / web / unknown 等）",
+            "title": "Tier",
+            "type": "string"
+          },
+          "via_plex": {
+            "default": false,
+            "description": "是否来自 Plex 媒体库路径报告",
+            "title": "Via Plex",
+            "type": "boolean"
+          },
+          "video": {
+            "description": "视频轨摘要，如 1080p HEVC",
+            "title": "Video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "size",
+          "inode",
+          "inode_group",
+          "nlink",
+          "external_links",
+          "managed",
+          "tier",
+          "release_group",
+          "video",
+          "audio",
+          "embedded_subtitles",
+          "subtitles",
+          "seeding",
+          "seeding_transfers",
+          "hash_status"
+        ],
+        "title": "DuplicateFile",
+        "type": "object"
+      },
+      "DuplicateGroup": {
+        "additionalProperties": true,
+        "description": "按作品、季与集归组的跨命名候选集合（只读预览）。",
+        "properties": {
+          "auto_clean_safe": {
+            "description": "是否无安全阻断项（本接口仅只读检查，不执行删除）",
+            "title": "Auto Clean Safe",
+            "type": "boolean"
+          },
+          "blockers": {
+            "description": "阻止自动清理的明确原因",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateBlocker"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/DuplicateFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "key": {
+            "description": "集号（如 S01E01）或 movie",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "hardlink 硬链接、duplicate 重复副本、version 多版本",
+            "enum": [
+              "hardlink",
+              "duplicate",
+              "version"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "physical_bytes": {
+            "description": "该组按唯一 inode 去重后的实际磁盘占用",
+            "title": "Physical Bytes",
+            "type": "integer"
+          },
+          "reclaimable_bytes": {
+            "description": "移除多余重复副本预计可释放的字节数，硬链接与外部共享不计",
+            "title": "Reclaimable Bytes",
+            "type": "integer"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "physical_bytes",
+          "reclaimable_bytes",
+          "auto_clean_safe",
+          "blockers",
+          "files"
+        ],
+        "title": "DuplicateGroup",
+        "type": "object"
+      },
+      "DuplicateSubtitle": {
+        "additionalProperties": true,
+        "description": "视频旁的一份外挂字幕。",
+        "properties": {
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "unique": {
+            "description": "该组其他副本没有相同内容的字幕",
+            "title": "Unique",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "language",
+          "size",
+          "unique"
+        ],
+        "title": "DuplicateSubtitle",
+        "type": "object"
+      },
+      "DuplicateSummary": {
+        "additionalProperties": true,
+        "description": "整张片单的跨命名查重汇总。",
+        "properties": {
+          "blocked_groups": {
+            "description": "存在安全阻断项、不可自动清理的组数",
+            "title": "Blocked Groups",
+            "type": "integer"
+          },
+          "cached_hashes": {
+            "description": "复用已有缓存 SHA-256 的文件数",
+            "title": "Cached Hashes",
+            "type": "integer"
+          },
+          "duplicate_groups": {
+            "title": "Duplicate Groups",
+            "type": "integer"
+          },
+          "groups": {
+            "description": "存在多个路径的集数",
+            "title": "Groups",
+            "type": "integer"
+          },
+          "hardlink_groups": {
+            "title": "Hardlink Groups",
+            "type": "integer"
+          },
+          "hashed_files": {
+            "description": "本次新计算 SHA-256 的文件数",
+            "title": "Hashed Files",
+            "type": "integer"
+          },
+          "reclaimable_bytes": {
+            "description": "全部组预计可释放的字节数总计",
+            "title": "Reclaimable Bytes",
+            "type": "integer"
+          },
+          "scanned_episodes": {
+            "description": "检查到的目标集数",
+            "title": "Scanned Episodes",
+            "type": "integer"
+          },
+          "version_groups": {
+            "title": "Version Groups",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scanned_episodes",
+          "groups",
+          "hardlink_groups",
+          "duplicate_groups",
+          "version_groups",
+          "blocked_groups",
+          "reclaimable_bytes",
+          "hashed_files",
+          "cached_hashes"
+        ],
+        "title": "DuplicateSummary",
+        "type": "object"
+      },
       "EntryPlan": {
         "additionalProperties": true,
         "description": "入库预览。确认时把 plan_version 原样交回。",
@@ -14323,6 +14741,46 @@
           }
         },
         "summary": "Conflicts"
+      }
+    },
+    "/api/collections/{cid}/duplicates": {
+      "get": {
+        "description": "跨命名只读查重清单：区分硬链接、重复副本和多版本，不修改或删除任何文件。",
+        "operationId": "duplicates_api_collections__cid__duplicates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateAudit"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Duplicates"
       }
     },
     "/api/collections/{cid}/films": {

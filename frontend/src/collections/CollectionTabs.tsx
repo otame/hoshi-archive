@@ -18,6 +18,7 @@ export function CollectionTabs({
         ["releases", "片源与下载"],
         ["subs", "字幕"],
         ["plans", "入库预览"],
+        ["duplicates", "重复版本"],
         ["order", "集序对照"],
         ["history", "记录"],
       ].map(([k, n]) => (

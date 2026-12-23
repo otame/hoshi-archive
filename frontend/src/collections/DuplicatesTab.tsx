@@ -1,0 +1,184 @@
+import { useState } from "react";
+import { Notice } from "../components/ui";
+import { useLoad } from "../api/load";
+import { bytes } from "../lib/format";
+import { episodeLabel } from "../components/readiness";
+import type {
+  CollectionDetail,
+  DuplicateAudit,
+  DuplicateFile,
+  DuplicateGroup,
+} from "../api/types";
+
+const KIND_LABELS: Record<DuplicateGroup["kind"], { label: string; tone: string }> = {
+  hardlink: { label: "硬链接", tone: "dup-kind-hardlink" },
+  duplicate: { label: "重复副本", tone: "dup-kind-duplicate" },
+  version: { label: "多版本", tone: "dup-kind-version" },
+};
+
+const HASH_LABELS: Record<DuplicateFile["hash_status"], string> = {
+  skipped_hardlink: "同 inode，免哈希",
+  skipped_size: "大小不同，免哈希",
+  cached: "复用缓存 SHA-256",
+  computed: "已核验 SHA-256",
+};
+
+function Count({
+  label,
+  value,
+  warn = false,
+}: {
+  label: string;
+  value: string | number;
+  warn?: boolean;
+}) {
+  return (
+    <div className={warn ? "is-warn" : undefined}>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+function DuplicateFileRow({ file: f }: { file: DuplicateFile }) {
+  const details = [
+    f.video,
+    f.audio.length > 0 ? "音轨：" + f.audio.join("、") : f.probe_error ? "" : "音轨：无",
+    f.embedded_subtitles.length > 0 ? "内封字幕：" + f.embedded_subtitles.join("、") : "",
+    f.tier && f.tier !== "unknown" ? f.tier.toUpperCase() : "",
+    f.release_group,
+  ].filter(Boolean);
+
+  return (
+    <li className="dup-file">
+      <div className="dup-file-head">
+        <code title={f.path}>{f.path}</code>
+        <span className="dup-file-size">{bytes(f.size)}</span>
+      </div>
+      <div className="dup-tags">
+        <span className={"tag" + (f.managed ? " is-managed" : "")}>
+          {f.managed ? "星轨管理" : "未纳管"}
+        </span>
+        {f.via_plex && <span className="tag">Plex 报告</span>}
+        <span className="tag" title={"inode " + f.inode}>
+          inode #{f.inode_group} · {f.nlink} 处链接
+          {f.external_links > 0 ? `（含组外 ${f.external_links} 处）` : ""}
+        </span>
+        {f.seeding && (
+          <span
+            className="tag is-warn"
+            title={f.seeding_transfers.join("、") || "正在做种"}
+          >
+            正在做种
+            {f.seeding_transfers.length > 0 ? `（${f.seeding_transfers[0]}）` : ""}
+          </span>
+        )}
+        <span className="muted dup-hash-note">{HASH_LABELS[f.hash_status]}</span>
+      </div>
+      {details.length > 0 && <div className="dup-meta">{details.join(" · ")}</div>}
+      {f.probe_error && <div className="dup-meta is-warn">媒体探测：{f.probe_error}</div>}
+      {f.subtitles.length > 0 && (
+        <div className="dup-subs">
+          <span className="muted">配套字幕：</span>
+          {f.subtitles.map((sub) => (
+            <span className="dup-sub-item" key={sub.path} title={sub.path}>
+              <code>{sub.name}</code>
+              <span className="muted">
+                （{sub.language}，{bytes(sub.size)}）
+              </span>
+              {sub.unique && <span className="tag is-warn">独有字幕</span>}
+            </span>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function DuplicateGroupCard({ group: g }: { group: DuplicateGroup }) {
+  const kind = KIND_LABELS[g.kind];
+  return (
+    <article className="dup-group" aria-label={episodeLabel(g.key)}>
+      <div className="dup-group-head">
+        <div className="dup-group-title">
+          <strong>{episodeLabel(g.key)}</strong>
+          <span className={"pill " + kind.tone}>{kind.label}</span>
+          <span className={"pill " + (g.auto_clean_safe ? "dup-safe" : "dup-blocked")}>
+            {g.auto_clean_safe ? "无安全阻断（仅预览）" : "已阻断自动清理"}
+          </span>
+        </div>
+        <div className="dup-group-space">
+          <span>实际占用 {bytes(g.physical_bytes)}</span>
+          <span>
+            预计可释放 <b>{bytes(g.reclaimable_bytes)}</b>
+          </span>
+        </div>
+      </div>
+      {g.blockers.length > 0 && (
+        <div className="dup-blockers" role="note" aria-label="自动清理阻断原因">
+          <strong>停止自动清理的原因</strong>
+          <ul>
+            {g.blockers.map((b) => (
+              <li key={b.code}>{b.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <ul className="dup-files">
+        {g.files.map((f) => (
+          <DuplicateFileRow key={f.path} file={f} />
+        ))}
+      </ul>
+    </article>
+  );
+}
+
+/** 片单页的「重复版本」只读检查清单，与「清理源文件」完全分离，不提供任何删除操作。 */
+export function DuplicatesTab({ collection: c }: { collection: CollectionDetail }) {
+  const [tick, setTick] = useState(0);
+  const { data, error, loading } = useLoad<DuplicateAudit>(
+    "/collections/" + c.id + "/duplicates",
+    tick,
+  );
+  const s = data?.summary;
+  return (
+    <section className="panel dup-panel" aria-label="重复版本检查">
+      <div className="dup-head">
+        <div>
+          <h2>重复版本检查</h2>
+          <p className="muted">
+            按作品与季集跨命名扫描媒体库与 Plex 路径，区分硬链接、重复副本和多版本。
+            本页仅为只读检查清单，不会删除或改动任何文件。
+          </p>
+        </div>
+        <button disabled={loading} onClick={() => setTick((n) => n + 1)}>
+          {loading ? "检查中…" : "重新检查"}
+        </button>
+      </div>
+      <Notice tone="error">{error}</Notice>
+      {loading && !data && <p className="muted">正在扫描同集路径与文件特征…</p>}
+      {data && s && (
+        <>
+          <dl className="plan-counts" aria-label="查重汇总">
+            <Count label="扫描集数" value={s.scanned_episodes} />
+            <Count label="发现分组" value={s.groups} warn={s.groups > 0} />
+            <Count label="硬链接" value={s.hardlink_groups} />
+            <Count label="重复副本" value={s.duplicate_groups} warn={s.duplicate_groups > 0} />
+            <Count label="多版本" value={s.version_groups} warn={s.version_groups > 0} />
+            <Count label="预计可释放" value={bytes(s.reclaimable_bytes)} />
+            <Count label="存在阻断" value={s.blocked_groups} warn={s.blocked_groups > 0} />
+          </dl>
+          {data.groups.length === 0 ? (
+            <p className="muted">未发现同一集存在多个文件或跨命名重复。</p>
+          ) : (
+            <div className="dup-list">
+              {data.groups.map((g) => (
+                <DuplicateGroupCard key={g.key} group={g} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

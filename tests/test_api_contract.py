@@ -181,6 +181,10 @@ def test_collection_responses(seeded):
     documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.tracking)
     documented_get(seeded, "/api/collections/{cid}/media-review", rs.MediaReviewOverview, cid=seeded.archive)
     documented_get(seeded, "/api/collections/{cid}/subtitle-only", rs.SubtitleOnlyOverview, cid=seeded.archive)
+    dup_route = "/api/collections/{cid}/duplicates"
+    audit = documented_get(seeded, dup_route, rs.DuplicateAudit, cid=seeded.archive)
+    assert audit["read_only"] is True
+    assert set(seeded.app.openapi()["paths"][dup_route]) == {"get"}
 
 
 def test_settings_and_write_responses_match_the_documented_ones(seeded):
