@@ -26,6 +26,7 @@ import { MetadataSection } from "./sections/MetadataSection";
 import { PlexSection } from "./sections/PlexSection";
 import { ProxySection } from "./sections/ProxySection";
 import { ReleaseSection } from "./sections/ReleaseSection";
+import { SystemSection } from "./sections/SystemSection";
 import { TrackingSection } from "./sections/TrackingSection";
 import type { Settings as SettingsView } from "../api/types";
 import { ResultToast, SaveDock } from "./SaveDock";
@@ -46,6 +47,7 @@ const VIEWS: Record<Exclude<SectionKey, "account">, (props: { form: Form }) => R
   tracking: TrackingSection,
   release: ReleaseSection,
   proxy: ProxySection,
+  system: SystemSection,
 };
 
 // 测试失败时在侧栏哪个分区标出异常。

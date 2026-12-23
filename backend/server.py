@@ -12,6 +12,7 @@ import sys
 import uvicorn
 
 from backend.logging_setup import configure_logging, set_secret_source
+from backend.selfupdate import restart
 
 
 class SharedPortServer(uvicorn.Server):
@@ -163,7 +164,10 @@ def main():
     cert = os.environ.get("ANIMEBD_TLS_CERTFILE")
     key = os.environ.get("ANIMEBD_TLS_KEYFILE")
     if not (cert or key):
-        uvicorn.Server(config).run()
+        server = uvicorn.Server(config)
+        restart.bind(server)
+        server.run()
+        restart.exit_if_requested()
         return
     if not cert or not key:
         raise SystemExit("Set both ANIMEBD_TLS_CERTFILE and ANIMEBD_TLS_KEYFILE")
@@ -176,7 +180,10 @@ def main():
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     with _create_listener(config.host, port, config.backlog) as listener:
         listener.setblocking(False)
-        asyncio.run(SharedPortServer(config, listener, context).serve())
+        server = SharedPortServer(config, listener, context)
+        restart.bind(server)
+        asyncio.run(server.serve())
+    restart.exit_if_requested()
 
 
 if __name__ == "__main__":

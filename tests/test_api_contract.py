@@ -187,6 +187,7 @@ def test_settings_and_write_responses_match_the_documented_ones(seeded):
     writable = set(seeded.app.state.library.config()) - {"mode", "ffprobe"}
     assert set(rq.SettingsPatch.model_fields) == writable
 
+    documented_get(seeded, "/api/updates", rs.UpdateStatus)
     client = seeded.client
     check_shape(rs.SettingsView, client.put("/api/settings", json={}).json())
     route = "/api/discovery/{subject_id}/favorite"

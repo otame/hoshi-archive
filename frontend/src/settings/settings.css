@@ -1,4 +1,4 @@
-/* 设置：左栏是标题与按 4 组排列的 9 个分区（与日志页同一套两栏骨架），右栏是铺满宽度的圆角分组卡片。
+/* 设置：左栏是标题与按 4 组排列的 10 个分区（与日志页同一套两栏骨架），右栏是铺满宽度的圆角分组卡片。
    每个分区一个 iOS 设置式的彩色图标块；成对的服务卡在宽屏并排。窄屏改为顶部吸附的分区选择器和分组抽屉。 */
 
 @layer pages {
@@ -12,6 +12,7 @@
 .set-tracking { --cat: #00a896; }
 .set-release { --cat: #bf5af2; }
 .set-proxy { --cat: #32ade6; }
+.set-system { --cat: #ff6482; }
 .set-account { --cat: #8e8e93; }
 
 .settings-badge {
@@ -89,6 +90,9 @@
 }
 .mark-dirty {
   background: var(--accent);
+}
+.mark-fresh {
+  background: var(--danger);
 }
 .mark-alert {
   background: light-dark(#d97706, #f2a64e);
@@ -1348,6 +1352,116 @@
 .settings-check-row small {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* ---- 系统更新：新版本、分阶段进度、忙碌时的选择 ---- */
+.update-version {
+  font-size: 15px;
+  color: var(--ink);
+}
+.update-available,
+.update-progress {
+  border-top: 0.5px solid var(--group-line);
+}
+.update-available > header {
+  padding: 16px 20px 4px;
+}
+.update-available h3,
+.update-progress h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.update-available header small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.update-available .settings-tag {
+  margin-top: 0;
+}
+.update-available > .notice {
+  margin: 10px 20px 16px;
+}
+.update-available .settings-field-check {
+  border-top: 0.5px solid var(--group-line);
+}
+.release-notes {
+  max-height: 320px;
+  padding: 4px 20px 14px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.release-notes h4 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.release-notes p {
+  margin: 6px 0;
+  white-space: pre-line;
+}
+.release-notes ul {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+.update-busy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.update-busy p {
+  flex: 1 0 100%;
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--body);
+}
+.update-progress {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px;
+}
+.update-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.update-steps li {
+  padding-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  border-top: 3px solid var(--track);
+}
+.update-steps li.is-done {
+  color: var(--body);
+  border-color: var(--ok);
+}
+.update-steps li.is-current {
+  font-weight: 600;
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.update-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 13.5px;
+}
+.update-last .update-reason {
+  margin-top: 4px;
 }
 
 /* ---- 整理命名：剧集、电影两组默认折叠，折叠时露出一条实时预览 ---- */

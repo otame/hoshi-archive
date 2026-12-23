@@ -6,7 +6,7 @@
 
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, SkipValidation, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, StrictBool
 
 from .base import JsonBody, Shape
 
@@ -319,6 +319,22 @@ class SettingsPatch(JsonBody):
     bangumi_token: SkipValidation[str | None] = Field(None, description="Bangumi 个人令牌")
     bangumi_sync_watched: SkipValidation[bool | None] = Field(
         None, description="把 Plex 里看过的集同步到 Bangumi"
+    )
+    update_channel: SkipValidation[Literal["stable", "prerelease"] | None] = None
+    update_mirror: SkipValidation[str | None] = Field(
+        None, description="更新包下载镜像的前缀（HTTPS），拼在 GitHub 下载地址前；留空直接下载"
+    )
+
+
+class UpdateInstall(BaseModel):
+    """开始应用内更新。只收版本号，下载地址由服务端拼出。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(max_length=100, description="检查更新得到的版本号，例如 1.2.0")
+    backup: bool = Field(True, description="换槽前备份数据库，新版本起不来时用它还原")
+    when: Literal["idle", "now"] | None = Field(
+        None, description="有任务在处理时：idle 等手头的做完，now 尽快重启；不填则返回 409"
     )
 
 

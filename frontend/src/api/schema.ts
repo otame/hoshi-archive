@@ -1569,6 +1569,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Update Status */
+        get: operations["update_status_api_updates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Update */
+        post: operations["cancel_update_api_updates_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Updates */
+        post: operations["check_updates_api_updates_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install Update
+         * @description 开始更新。有任务在处理而没有指定 when 时返回 409（UPDATE_BUSY）和任务列表。
+         */
+        post: operations["install_update_api_updates_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/upgrade": {
         parameters: {
             query?: never;
@@ -4285,6 +4356,13 @@ export interface components {
              * @description U2 保种分享率，大于 0 且不超过 100
              */
             u2_seed_ratio?: string | null;
+            /** Update Channel */
+            update_channel?: ("stable" | "prerelease") | null;
+            /**
+             * Update Mirror
+             * @description 更新包下载镜像的前缀（HTTPS），拼在 GitHub 下载地址前；留空直接下载
+             */
+            update_mirror?: string | null;
             /** Upgrade Bd */
             upgrade_bd?: boolean | null;
             /**
@@ -4443,6 +4521,13 @@ export interface components {
             u2_seed_hours: string;
             /** U2 Seed Ratio */
             u2_seed_ratio: string;
+            /**
+             * Update Channel
+             * @enum {string}
+             */
+            update_channel: "stable" | "prerelease";
+            /** Update Mirror */
+            update_mirror: string;
             /** Upgrade Bd */
             upgrade_bd: boolean;
             /** Upgrade Groups */
@@ -5431,6 +5516,184 @@ export interface components {
             method?: ("account" | "cookie") | null;
             /** Username */
             username?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** UpdateAvailable */
+        UpdateAvailable: {
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "stable" | "prerelease";
+            /**
+             * Download Size
+             * @description 预计下载的字节数，本机已有的层不计
+             */
+            download_size?: number | null;
+            /** Full Upgrade Reason */
+            full_upgrade_reason: string;
+            /**
+             * Notes
+             * @description 更新说明，Markdown 原文
+             */
+            notes: string;
+            /** Published At */
+            published_at: string;
+            /**
+             * Requires Full Upgrade
+             * @description 不能在应用内更新，要更新镜像或套件
+             */
+            requires_full_upgrade: boolean;
+            /**
+             * Url
+             * @description GitHub 上的发行页面
+             */
+            url: string;
+            /** Version */
+            version: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * UpdateInstall
+         * @description 开始应用内更新。只收版本号，下载地址由服务端拼出。
+         */
+        UpdateInstall: {
+            /**
+             * Backup
+             * @description 换槽前备份数据库，新版本起不来时用它还原
+             * @default true
+             */
+            backup?: boolean;
+            /**
+             * Version
+             * @description 检查更新得到的版本号，例如 1.2.0
+             */
+            version: string;
+            /**
+             * When
+             * @description 有任务在处理时：idle 等手头的做完，now 尽快重启；不填则返回 409
+             */
+            when?: ("idle" | "now") | null;
+        };
+        /** UpdateJob */
+        UpdateJob: {
+            /**
+             * Backup
+             * @description 换槽前是否备份数据库
+             */
+            backup: boolean;
+            /** Cancellable */
+            cancellable: boolean;
+            /**
+             * Done
+             * @description 已下载的字节数
+             */
+            done: number;
+            /** Error */
+            error: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "verifying" | "downloading" | "extracting" | "waiting" | "backing_up" | "restarting" | "failed" | "cancelled";
+            /** Total */
+            total: number;
+            /** Version */
+            version: string;
+            /**
+             * Waiting
+             * @description 正在等哪些任务做完
+             */
+            waiting: components["schemas"]["UpdateTask"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** UpdateResult */
+        UpdateResult: {
+            /** At */
+            at: number;
+            /**
+             * Backup
+             * @description 升级前备份，相对状态文件夹
+             */
+            backup?: string | null;
+            /**
+             * Failed State
+             * @description 回滚时移开留证的数据文件夹
+             */
+            failed_state?: string | null;
+            /** From Version */
+            from_version: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Restore Error
+             * @description 没能自动还原数据的原因
+             */
+            restore_error?: string | null;
+            /**
+             * Result
+             * @description success 更新成功；rolled_back 新版本起不来，已换回；base 底座更新后接管；incompatible 槽位和底座不兼容，已改用底座
+             * @enum {string}
+             */
+            result: "success" | "rolled_back" | "base" | "incompatible";
+            /** To Version */
+            to_version: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** UpdateStatus */
+        UpdateStatus: {
+            available?: components["schemas"]["UpdateAvailable"] | null;
+            /**
+             * Base Version
+             * @description 镜像或套件自带的版本
+             */
+            base_version: string;
+            /** Busy */
+            busy: components["schemas"]["UpdateTask"][];
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "stable" | "prerelease";
+            /** Check Error */
+            check_error: string;
+            /** Checked At */
+            checked_at?: number | null;
+            /**
+             * Confirming
+             * @description 刚换上新版本，引导器正在确认它能正常运行
+             */
+            confirming: boolean;
+            /**
+             * Install Method
+             * @enum {string}
+             */
+            install_method: "docker" | "spk" | "source";
+            /** @description 本次进程里最近一次更新的进度 */
+            job?: components["schemas"]["UpdateJob"] | null;
+            /** @description 最近一次换版本的结果 */
+            last?: components["schemas"]["UpdateResult"] | null;
+            /** Supported */
+            supported: boolean;
+            /** Unsupported Reason */
+            unsupported_reason: string;
+            /** Version */
+            version: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** UpdateTask */
+        UpdateTask: {
+            /** Count */
+            count: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
         } & {
             [key: string]: unknown;
         };
@@ -9564,6 +9827,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["U2Status"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_status_api_updates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    cancel_update_api_updates_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 取消后的状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_updates_api_updates_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 检查后的状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    install_update_api_updates_install_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInstall"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

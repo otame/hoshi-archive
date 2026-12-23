@@ -215,6 +215,8 @@ def test_health_endpoints_share_one_component_check(tmp_path, monkeypatch):
         assert client.get("/api/health").json() == {
             "status": "ok",
             "mode": "demo",
+            "version": app.version,
+            "base_version": app.version,
             "worker": "disabled",
             "scheduler": "disabled",
             "rss_poller": "disabled",

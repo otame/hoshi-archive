@@ -71,6 +71,8 @@ class BackgroundService:
         # 子类可以传入自己沿用的唤醒信号（片库叫 changed，其他服务叫 wake）。
         self.wake_event = wake if wake is not None else threading.Event()
         self.stopped = threading.Event()
+        self._open = threading.Event()  # 清掉时不开始下一轮，见 pause()。
+        self._open.set()
         self.thread = None
         self.failures = 0
         self._lifecycle = threading.Lock()
@@ -111,10 +113,26 @@ class BackgroundService:
         """让线程退出并等它最多 ``timeout`` 秒。返回线程是否真的停了（没启动过也算）。"""
         self.stopped.set()
         self.wake_event.set()
+        self._open.set()
         thread = self.thread
         if thread is not None:
             thread.join(timeout=self.join_timeout if timeout is None else timeout)
         return thread is None or not thread.is_alive()
+
+    def pause(self):
+        """做完手头这一轮就不再开始新的一轮，应用内更新在备份和重启前使用。仍算健康。"""
+        with self._metrics:
+            self._open.clear()
+
+    def resume(self):
+        self._open.set()
+
+    def busy_seconds(self):
+        """手头这一轮已经做了多久；没有在做时为 None。"""
+        with self._metrics:
+            if self._started_at is None or self.thread is None or not self.thread.is_alive():
+                return None
+            return time.monotonic() - self._started_at
 
     def health(self):
         if self.thread is None:
@@ -145,9 +163,15 @@ class BackgroundService:
 
     def _run(self):
         while not self.stopped.is_set():
+            self._open.wait()
+            if self.stopped.is_set():
+                return
             if self.clear_wake_before_step:
                 self.wake_event.clear()
             with self._metrics:
+                # 和 pause() 用同一把锁：暂停之后读到「没有在做」，就不会再开始。
+                if not self._open.is_set():
+                    continue
                 self._started_at = time.monotonic()
                 self._step_error = None
             try:

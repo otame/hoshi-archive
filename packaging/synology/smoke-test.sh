@@ -48,6 +48,7 @@ echo "==> 装到 ${home}"
 mkdir -p "${home}/target" "${home}/var" "${python_home}/target/bin"
 tar -xzf "${work}/package.tgz" -C "${home}/target"
 [ -f "${home}/target/app/frontend/dist/index.html" ] || { echo "套件里没有前端（app/frontend/dist/index.html）" >&2; exit 1; }
+[ -f "${home}/target/app/uv.lock" ] || { echo "套件里没有 uv.lock，应用内更新无法判断依赖是否一致" >&2; exit 1; }
 # 代替 SynoCommunity 的 python314 套件。
 ln -s "$(command -v "${python}")" "${python_home}/target/bin/python3"
 "${python_home}/target/bin/python3" -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
@@ -62,6 +63,11 @@ if ! "${work}/scripts/start-stop-status" start; then
     exit 1
 fi
 "${work}/scripts/start-stop-status" status || { echo "启动后 status 不是运行中" >&2; exit 1; }
+# PID 文件记的是引导器，服务是它的子进程；停止时两个都要退出。
+launcher="$(cat "${home}/var/${pkg}.pid")"
+tr '\0' ' ' < "/proc/${launcher}/cmdline" | grep -q "backend.launcher" || { echo "PID 文件里不是引导器" >&2; exit 1; }
+server="$(cat "/proc/${launcher}/task/${launcher}/children" | tr -d ' ')"
+tr '\0' ' ' < "/proc/${server}/cmdline" | grep -q "backend.server" || { echo "引导器没有拉起 backend.server" >&2; exit 1; }
 
 echo "==> 停止"
 "${work}/scripts/start-stop-status" stop
@@ -69,4 +75,11 @@ if "${work}/scripts/start-stop-status" status; then
     echo "停止后 status 仍是运行中" >&2
     exit 1
 fi
+for pid in "${launcher}" "${server}"; do
+    if [ -d "/proc/${pid}" ]; then
+        echo "停止后进程 ${pid} 还在运行" >&2
+        exit 1
+    fi
+done
+grep -q "Application shutdown complete" "${home}/var/${pkg}.log" || { echo "服务没有优雅退出" >&2; exit 1; }
 echo "==> 套件 ${version} 能装上、启动并通过健康检查"

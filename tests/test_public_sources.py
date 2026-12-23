@@ -1,11 +1,13 @@
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from types import SimpleNamespace
+from urllib.request import Request
 
 import pytest
 
 from backend.catalog import metadata
+from backend.selfupdate import releases
 from backend.transfers import search, sources
 from backend.transfers.store import db, dumps
 from backend.transfers.torrents import TransferError
@@ -60,6 +62,26 @@ def test_public_sources_route_independently_and_private_indexer_stays_direct(
             "field": "prowlarr_url" if site == "u2" else None,
         }
     assert not sources.source_http("nyaa", {**config, "proxy_mode": "off"})["proxy"]
+
+    # 应用内更新只看 github 这一项；没走镜像时，下载只能跳转到 GitHub 自己的域名。
+    opened = []
+    monkeypatch.setattr(releases, "build_opener", lambda proxy, _redirects: SimpleNamespace(
+        open=lambda request, timeout: opened.append((request.host, proxy.proxies))
+    ))
+    releases.open_url(releases.API, config)
+    download = releases.asset_url("1.2.0", "app.tar.gz")
+    releases.open_url(download, {**config, "proxy_services": ["github"]})
+    assert opened == [("api.github.com", {}), ("github.com", {"https": "http://proxy.lan:8234"})]
+    request = Request(download)
+    for target, mirrored, allowed in (
+        ("https://release-assets.githubusercontent.com/x", False, True),
+        ("https://example.com/x", False, False),
+        ("https://example.com/x", True, True),
+        ("http://github.com/x", True, False),
+    ):
+        follow = releases._Redirects(mirrored).redirect_request
+        with nullcontext() if allowed else pytest.raises(releases.ReleaseError):
+            assert follow(request, None, 302, "", {}, target).full_url == target
 
 
 def test_second_season_search_uses_scope_and_keeps_plain_title_fallback():

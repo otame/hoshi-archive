@@ -10,6 +10,7 @@ SECTIONS = {
     "release": "片源偏好与洗版",
     "proxy": "网络代理",
     "account": "账户管理",
+    "system": "系统更新",
 }
 
 # 只读面板没有可保存字段。OpenList、海报墙定时更新和改密各有独立的请求体。
@@ -55,6 +56,8 @@ PANEL_FIELDS = {
     ("proxy", "proxy"): ("proxy_mode", "proxy_url"),
     ("proxy", "services"): ("proxy_services",),
     ("proxy", "sites"): (),
+    ("system", "update"): (),
+    ("system", "source"): ("update_channel", "update_mirror"),
     ("account", "password"): ("current_password", "new_password", "confirm_password"),
 }
 _TARGETS = {field: target for target, fields in PANEL_FIELDS.items() for field in fields}

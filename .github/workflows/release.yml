@@ -1,4 +1,5 @@
-# 推送 v* 标签时构建 amd64 + arm64 镜像并发布到 GHCR（很多 NAS 是 arm64）。
+# 推送 v* 标签时构建 amd64 + arm64 镜像并发布到 GHCR（很多 NAS 是 arm64），
+# 再把应用内更新用的分层更新包和签名清单挂到同名的 GitHub Release。
 name: Release image
 
 on:
@@ -78,3 +79,95 @@ jobs:
             type=gha,scope=release
             type=gha,scope=image-amd64
           cache-to: type=gha,mode=max,scope=release
+
+  # 应用内更新用的更新包，配置方法见 docs/deployment.md「应用内更新」。独立成一个作业：
+  # 没有配置签名私钥时跳过，失败时也不影响已经发布的镜像和 .spk，修好后单独重跑即可。
+  update:
+    name: update
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: 检查签名私钥
+        id: key
+        env:
+          HOSHI_UPDATE_SIGNING_KEY: ${{ secrets.HOSHI_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$HOSHI_UPDATE_SIGNING_KEY" ]; then
+            echo "::notice::没有配置 HOSHI_UPDATE_SIGNING_KEY，跳过应用内更新包；镜像和 .spk 照常发布"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.key.outputs.ready == 'true'
+      # 更新包里带着 Bangumi 索引，必须是 LFS 拉下来的真实文件。
+      - uses: ./.github/actions/lfs-pull
+        if: steps.key.outputs.ready == 'true'
+      - uses: actions/setup-node@v7
+        if: steps.key.outputs.ready == 'true'
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v10.4.2
+        if: steps.key.outputs.ready == 'true'
+        with:
+          cache-dependency-glob: uv.lock
+      - name: 构建前端
+        if: steps.key.outputs.ready == 'true'
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: 准备 x86_64 依赖
+        if: steps.key.outputs.ready == 'true'
+        run: packaging/vendor.sh dist/vendor-x86_64
+      # unrar2-cffi 没有 arm64 的轮子，直接取 arm64 镜像里编译好的那份（层在 image 作业的缓存里）。
+      - uses: docker/setup-qemu-action@v4
+        if: steps.key.outputs.ready == 'true'
+      - uses: docker/setup-buildx-action@v4
+        if: steps.key.outputs.ready == 'true'
+      - name: 导出 arm64 依赖
+        if: steps.key.outputs.ready == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: vendor
+          platforms: linux/arm64
+          outputs: type=local,dest=dist/vendor-aarch64
+          cache-from: type=gha,scope=release
+      # synology.yml 由同一个标签触发，可能同时在建 Release：建不成就用它建好的那个。
+      - name: 准备 GitHub Release 和更新说明
+        if: steps.key.outputs.ready == 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            flags=()
+            [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}" ||
+              gh release view "$TAG" >/dev/null
+          fi
+          gh release view "$TAG" --json body --jq .body > dist/notes.md
+      - name: 打包
+        if: steps.key.outputs.ready == 'true'
+        run: |
+          uv sync --locked --no-dev
+          uv run --no-sync python -m scripts.release_update pack dist/update --notes dist/notes.md \
+            --vendor x86_64=dist/vendor-x86_64 --vendor aarch64=dist/vendor-aarch64
+      # 只有这一步拿得到私钥。签名后按应用内置的公钥核对，对不上时失败，不会发布出去。
+      - name: 签名
+        if: steps.key.outputs.ready == 'true'
+        env:
+          HOSHI_UPDATE_SIGNING_KEY: ${{ secrets.HOSHI_UPDATE_SIGNING_KEY }}
+        run: uv run --no-sync python -m scripts.release_update sign dist/update
+      # 清单和签名最后传：应用看到它们时，各层文件已经齐了。
+      - name: 挂到 GitHub Release
+        if: steps.key.outputs.ready == 'true'
+        run: |
+          gh release upload "$TAG" dist/update/*.gz --clobber
+          gh release upload "$TAG" dist/update/update-manifest.json dist/update/update-manifest.json.sig --clobber

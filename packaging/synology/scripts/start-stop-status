@@ -16,8 +16,9 @@ pid_of() {
     [ -r "${PID_FILE}" ] || return 1
     pid="$(cat "${PID_FILE}" 2>/dev/null)"
     [ -n "${pid}" ] || return 1
-    # 进程号可能被别的程序复用，要确认它确实是我们启动的那个。
-    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "backend.server" || return 1
+    # 进程号可能被别的程序复用，要确认它确实是我们启动的那个。记的是引导器：应用内更新会换掉
+    # 它的子进程（backend.server），引导器自己一直在。
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "backend.launcher" || return 1
     echo "${pid}"
 }
 
@@ -50,6 +51,7 @@ start() {
     export ANIMEBD_MEDIA_DIR="${VAR}/media"
     export ANIMEBD_BIND="0.0.0.0" ANIMEBD_LISTEN_HOST="0.0.0.0" ANIMEBD_LISTEN_PORT="${PORT}"
     export FFPROBE_PATH="${FFPROBE}"
+    export HOSHI_INSTALL_METHOD="spk"
     # 下面几项只是初始值，设置页里改过之后以设置页为准。
     export ANIMEBD_DOWNLOAD_ROOT="${DOWNLOAD_ROOT}"
     export ANIMEBD_TV_ROOT="${TV_ROOT}"
@@ -63,7 +65,7 @@ start() {
     fi
 
     cd "${TARGET}/app" || return 1
-    nohup "${PYTHON}" -m backend.server >> "${LOG_FILE}" 2>&1 < /dev/null &
+    nohup "${PYTHON}" -m backend.launcher >> "${LOG_FILE}" 2>&1 < /dev/null &
     pid=$!
     echo "${pid}" > "${PID_FILE}"
 

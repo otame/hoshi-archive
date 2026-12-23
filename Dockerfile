@@ -23,13 +23,20 @@ COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache
 
+# 只有依赖文件的一层，发布时导出成 arm64 的应用内更新依赖包（见 release.yml），不进最终镜像。
+FROM scratch AS vendor
+COPY --from=deps /app/.venv/lib/python3.14/site-packages/ /
+
 FROM python:3.14-slim-bookworm
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ANIMEBD_STATE=/state ANIMEBD_MEDIA_DIR=/data
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ANIMEBD_STATE=/state ANIMEBD_MEDIA_DIR=/data \
+    HOSHI_INSTALL_METHOD=docker
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=deps /app/.venv .venv
 # 之后的 python（启动命令、健康检查、docker exec）都是装了依赖的这个环境。
 ENV PATH="/app/.venv/bin:$PATH"
+# 应用内更新按 uv.lock 判断新版本的依赖和镜像自带的是否一致。
+COPY uv.lock ./
 COPY backend/ backend/
 RUN if [ "$(head -c 15 backend/catalog/data/bangumi.sqlite3)" != "SQLite format 3" ]; then \
       echo "backend/catalog/data/bangumi.sqlite3 不是 SQLite 文件（多半是 Git LFS 指针）：请安装 git-lfs 后运行 git lfs pull" >&2; exit 1; fi
@@ -39,4 +46,5 @@ RUN chmod 755 /usr/local/bin/hoshi-entrypoint && chmod -R a+rX /app
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=8s --start-period=30s --retries=3 CMD ["python","-m","backend.healthcheck"]
 ENTRYPOINT ["hoshi-entrypoint"]
-CMD ["python","-m","backend.server"]
+# 引导器是 PID 1：转发停止信号，应用内更新时只换它的子进程。
+CMD ["python","-m","backend.launcher"]

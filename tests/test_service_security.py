@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from backend import auth, healthcheck, reset_password, server
 from backend.app import create_app
+from backend.selfupdate.layout import Layout
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -139,6 +140,24 @@ def test_forgotten_web_password_can_be_reset(tmp_path, monkeypatch):
     assert reset_password.reset(tmp_path / "live")
     with TestClient(create_app(tmp_path, "live", start_worker=False)) as client:
         assert client.post("/api/auth/login", json=login).status_code == 200
+
+    # 数据已由应用内更新的版本升级过：镜像自带的命令要转给那个版本执行。
+    layout = Layout(tmp_path)
+    package = layout.slot("99.0.0") / "app/backend"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "reset_password.py").write_text(
+        "import os, pathlib, sys; pathlib.Path('ran').write_text(' '.join(sys.argv[1:])); sys.exit(7)"
+    )
+    (layout.slot("99.0.0") / "slot.json").write_text('{"version": "99.0.0"}')
+    layout.point("current", "99.0.0")
+    monkeypatch.setenv("ANIMEBD_STATE", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["reset_password", "--mode", "live"])
+    monkeypatch.setattr(reset_password, "reset", Mock())
+    with pytest.raises(SystemExit) as stopped:
+        reset_password.main()
+    assert stopped.value.code == 7 and (package.parent / "ran").read_text() == "--mode live"
+    reset_password.reset.assert_not_called()
 
 
 @pytest.mark.integration

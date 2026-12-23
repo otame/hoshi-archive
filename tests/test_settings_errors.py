@@ -51,6 +51,7 @@ def test_registry_covers_each_writable_field_once():
         "metadata": "元数据", "download": "下载与字幕", "library": "目录与入库",
         "plex": "媒体服务器", "bangumi": "海报墙与收藏", "tracking": "新番追更",
         "release": "片源偏好与洗版", "proxy": "网络代理", "account": "账户管理",
+        "system": "系统更新",
     }
     fields = [name for names in PANEL_FIELDS.values() for name in names]
     assert len(fields) == len(set(fields))

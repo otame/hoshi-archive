@@ -1,4 +1,4 @@
-// 设置页的骨架：4 组 9 个分区、旧链接别名、字段所在的分区与卡片，以及各项操作依赖哪些字段。
+// 设置页的骨架：4 组 10 个分区、旧链接别名、字段所在的分区与卡片，以及各项操作依赖哪些字段。
 // 后端 422 返回的 settings.section / panel 与这里的键名一一对应，改名要两边一起改。
 import type { IconName } from "../components/icons";
 import { ApiError } from "../api/client";
@@ -12,6 +12,7 @@ export type SectionKey =
   | "tracking"
   | "release"
   | "proxy"
+  | "system"
   | "account";
 
 export type SettingsSpot = { section: SectionKey; panel?: string };
@@ -68,6 +69,12 @@ export const SECTIONS: Record<
     icon: "globe",
     panels: ["proxy", "services", "sites"],
   },
+  system: {
+    name: "系统更新",
+    about: "检查新版本、在网页里更新应用，以及更新渠道和下载镜像",
+    icon: "refresh",
+    panels: ["update", "source"],
+  },
   account: {
     name: "账户管理",
     about: "管理员登录密码",
@@ -80,7 +87,7 @@ export const GROUPS: { name: string; sections: SectionKey[] }[] = [
   { name: "基础配置", sections: ["metadata", "download", "library"] },
   { name: "媒体同步", sections: ["plex", "bangumi"] },
   { name: "获取规则", sections: ["tracking", "release"] },
-  { name: "系统", sections: ["proxy", "account"] },
+  { name: "系统", sections: ["proxy", "system", "account"] },
 ];
 
 export const DEFAULT_SECTION: SectionKey = "metadata";
@@ -201,6 +208,9 @@ export const FIELDS: Record<string, FieldInfo> = {
   proxy_mode: at("proxy", "proxy", "代理模式"),
   proxy_url: at("proxy", "proxy", "代理地址"),
   proxy_services: at("proxy", "services", "使用代理的服务"),
+
+  update_channel: at("system", "source", "更新渠道"),
+  update_mirror: at("system", "source", "下载镜像"),
 };
 
 export function fieldLabel(key: string) {

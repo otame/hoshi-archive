@@ -35,6 +35,9 @@ def configure(request: Request, payload: rq.SettingsPatch):
     if any(key.startswith("bangumi_") for key in body):
         # 令牌或同步开关变了：尽快按新设置同步一次 Bangumi 收藏。
         request.app.state.bangumi.request()
+    if body.keys() & {"update_channel", "update_mirror"}:
+        # 换了渠道：设置页随后读状态时重新检查。
+        request.app.state.updater.recheck()
     plex_resync_keys = {
         "plex_url",
         "plex_token",
