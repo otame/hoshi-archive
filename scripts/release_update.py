@@ -36,7 +36,7 @@ SECRET = "HOSHI_UPDATE_SIGNING_KEY"
 PYTHON = "3.14"
 # 能装上这一版更新的最低底座版本。改了 Dockerfile 里的系统依赖（如 FFmpeg）或套件的启动脚本、
 # 新代码又离不开这些改动时，改成首个带上它们的版本，更旧的安装会提示更新镜像或套件。
-MIN_BASE_VERSION = "0.8.0"
+MIN_BASE_VERSION = "0.9.0"
 
 
 def _commit_time():
