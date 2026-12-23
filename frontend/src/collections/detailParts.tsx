@@ -37,6 +37,8 @@ export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } 
     };
   if (r.status === "ready" && r.replaces?.length)
     return { label: "待替换旧版", tone: "info" };
+  if (r.status === "target_conflict" && r.subtitle_conflicts?.length)
+    return { label: "字幕冲突", tone: "warn" };
   if (r.published) return { label: "已入库", tone: "ok" };
   if (r.status === "missing") return { label: "缺片", tone: "muted" };
   if (r.status === "ready") return { label: "待入库", tone: "info" };
@@ -46,12 +48,16 @@ export function rowState(r: ReportRow): { label: string; tone: Tone | "muted" } 
 export function subtitleState(r: ReportRow): { label: string; tone: Tone | "muted" } {
   // 先定下留哪个文件，才检查它的字幕。
   if (r.conflict) return { label: "字幕未检查", tone: "muted" };
+  // 匹配好了，但媒体库里有另一份同名的，还没有写入。
+  if (r.subtitle_conflicts?.length) return { label: "字幕冲突", tone: "warn" };
   if (r.local_simplified && r.subtitle_satisfied)
     return { label: "自带简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
     return { label: "内嵌简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hant" || r.subtitle_assumption === "hardsub_zh_hant")
     return { label: "内嵌繁中", tone: "ok" };
+  if (r.published && r.subtitle_satisfied && r.subtitle_published === false && !r.waived)
+    return { label: "字幕待写入", tone: "info" };
   if (r.subtitle_satisfied) return { label: "字幕已满足", tone: "ok" };
   if (r.waived) return { label: "不再补字幕", tone: "muted" };
   // 文件还没来，谈不上缺字幕。
@@ -124,7 +130,7 @@ export function NextStep({
 }) {
   if (c.cancelled || c.state !== "active") return null;
   const missing = rows.filter((r) => !r.downloaded);
-  const blocked = rows.filter((r) => r.downloaded && r.issues?.length);
+  const blocked = rows.filter((r) => (r.downloaded || r.subtitle_conflicts?.length) && r.issues?.length);
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   );
@@ -152,7 +158,9 @@ export function NextStep({
           : blocked.length
             ? { text: name(blocked) + (blocked.every((r) => r.conflict)
                 ? " 在媒体库里已有其他版本，请选择留下哪个。"
-                : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
+                : blocked.every((r) => r.subtitle_conflicts?.length)
+                  ? " 的字幕已匹配但没有写入，媒体库里有同名字幕，请选择留下哪份。"
+                  : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
             : collectionIssues.length
               ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
               : c.policy?.preview && ready.length && !c.staging

@@ -113,6 +113,7 @@ function ScheduleCard({
 const arrivalTones: Record<Stage, Tone | "muted"> = {
   ready: "ok",
   plex: "info",
+  library: "ok",
   subtitle: "warn",
   organizing: "info",
   downloading: "info",

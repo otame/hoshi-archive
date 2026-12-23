@@ -2,28 +2,29 @@ import { useState } from "react";
 import { Notice } from "../components/ui";
 import { api, Data } from "../api/client";
 import type { useAction } from "../api/load";
-import type { CollectionDetail, PlanApply } from "../api/types";
+import type { CollectionDetail, IssueDecision, PlanApply } from "../api/types";
+import { PlanOverview } from "./PlanSummary";
+import type { usePlan } from "./usePlan";
 
 // 「入库预览」标签页：先生成一份入库计划，核对后再执行。
 // 生成的计划由片单页拿着：切到别的标签页再回来还在，整理范围改了以后由片单页清掉。
 export function PlansTab({
-  id,
   collection: c,
-  plan,
-  setPlan: V,
+  preview,
   disabled,
   action,
+  issueAction,
   changed: change,
 }: {
-  id: string;
   collection: CollectionDetail;
-  plan: Data | null;
-  setPlan: (plan: Data | null) => void;
+  preview: ReturnType<typeof usePlan>;
   disabled: boolean;
   action: ReturnType<typeof useAction>;
+  issueAction: (payload: IssueDecision) => Promise<void>;
   changed: () => void;
 }) {
   const [outcome, setOutcome] = useState("");
+  const { plan, task } = preview;
   return (
     <section className="panel">
       <div className="sectionline">
@@ -35,11 +36,11 @@ export function PlansTab({
         </div>
         <div className="inline">
           <button
-            disabled={disabled}
+            disabled={disabled || !!task}
             onClick={() =>
               action.run(async () => {
                 setOutcome("");
-                V(await api("/collections/" + id + "/plans", "POST", {}));
+                await preview.create();
               })
             }
           >
@@ -66,7 +67,7 @@ export function PlansTab({
                   setOutcome(
                     scheduled ? "已安排入库，后台会依次写入，进度显示在页面上方。" : "已更新文件命名。",
                   );
-                  V(null);
+                  preview.clear();
                   change();
                 })
               }
@@ -76,7 +77,14 @@ export function PlansTab({
           )}
         </div>
       </div>
-      <Notice>{outcome}</Notice>
+      <Notice>
+        {task
+          ? task.state === "queued"
+            ? `后台正在整理其他文件，这份预览排在第 ${task.position ?? 1} 个，轮到后自动显示在这里。`
+            : "正在生成预览…"
+          : outcome}
+      </Notice>
+      <Notice tone="error">{preview.error}</Notice>
       {c.work.kind === "movie" &&
         c.work.provider === "tvdb" &&
         !(c.work.external_ids?.tmdb || c.work.external_ids?.imdb) && (
@@ -87,6 +95,19 @@ export function PlansTab({
         )}
       {plan && (
         <div className="plan">
+          {plan.summary && (
+            <PlanOverview
+              summary={plan.summary}
+              disabled={disabled}
+              settleExtras={(keep, remove) =>
+                action.run(async () => {
+                  if (keep.length) await issueAction({ action: "keep_extras", files: keep });
+                  if (remove.length) await issueAction({ action: "remove_extras", files: remove });
+                  await preview.create();
+                })
+              }
+            />
+          )}
           {plan.layout_changes?.length ? (
             <p>更新 {plan.layout_changes.length} 个已入库文件的命名</p>
           ) : (

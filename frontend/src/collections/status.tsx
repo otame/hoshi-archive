@@ -81,7 +81,7 @@ export function stoppedEarly(c: CollectionBase): boolean {
 
 // 入库后自动清理不敢删的源文件，一直占着空间，等人核对后手动清理。
 // 还在排队、会自己重试的（pending）不算，原因写在片单页的说明里。
-function sourcesHeld(c: CollectionBase): boolean {
+export function sourcesHeld(c: CollectionBase): boolean {
   return !!c.report?.complete && c.report.source_cleanup?.status === "protected";
 }
 
@@ -103,6 +103,9 @@ export function downloadStatus(c: CollectionBase) {
     return trackingLabel(done, total, paused);
   }
   if (c.report?.complete) return "已归档";
+  // 只补几集的片单：点名的都到了就是补完了，这一季别的集没下载过，不算在这次里。
+  const asked = r?.requested;
+  if (asked && asked.done >= asked.total) return `本次 ${asked.total} 集已补齐`;
   const p = c.download_progress;
   if (!p?.count) return UNPICKED;
   if (awaitsPreview(c)) return "待核对入库";

@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Back, Notice } from "../components/ui";
-import type { Data } from "../api/client";
 import { useAction } from "../api/load";
 import Releases from "../releases/Releases";
 import { ArchiveScope, SeasonProgress, unresolvedPackFiles } from "./ArchiveScope";
@@ -20,6 +19,7 @@ import { HistoryTab } from "./HistoryTab";
 import { PlansTab } from "./PlansTab";
 import { TargetsTab } from "./TargetsTab";
 import { useCollectionDetail } from "./useCollectionDetail";
+import { usePlan } from "./usePlan";
 
 // opening：从地址 ?tab= 带进来的标签页，比如订阅页点海报进来时是 tracking（追更规则）。
 export function Collection({
@@ -35,8 +35,8 @@ export function Collection({
   // 各标签页里的状态都放在这里：标签页切走时内容整块卸掉，展开的集、填了一半的映射、
   // 生成的入库预览、开着的确认条要留到切回来。
   const [chosenTab, B] = useState(opening || "targets"),
-    [plan, V] = useState<Data | null>(null),
     [confirmCancel, CC] = useState(false);
+  const preview = usePlan(id);
   const [rel, R] = useState(""),
     [mapKeys, M] = useState(""),
     [expand, E] = useState("");
@@ -123,7 +123,7 @@ export function Collection({
       <SeasonProgress collection={c} rows={rows} />
       {canExpand && (
           <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, unassigned, report.transfers?.map((t) => t.id)])}
-            collection={c} changed={() => { V(null); change(); }} />
+            collection={c} changed={() => { preview.clear(); change(); }} />
         )}
       {c.work.kind === "movie" && (
         <OtherFilm collection={c} disabled={disabled} changed={change}
@@ -132,7 +132,7 @@ export function Collection({
       <NextStep collection={c} rows={rows} open={B} />
       <StagingStrip staging={c.staging} />
       <UpgradeStrip collection={c} changed={change} />
-      <CollectionNotes collection={c} rows={rows} absorbed={absorbed} later={later} />
+      <CollectionNotes collection={c} rows={rows} absorbed={absorbed} later={later} changed={change} />
       {report.fonts?.problems?.map((problem: string, i: number) => (
         <Notice key={i} tone="warn">
           {problem}
@@ -172,12 +172,11 @@ export function Collection({
       {tab === "order" && <OrderDiff collection={c} />}
       {tab === "plans" && (
         <PlansTab
-          id={id}
           collection={c}
-          plan={plan}
-          setPlan={V}
+          preview={preview}
           disabled={disabled}
           action={action}
+          issueAction={issueAction}
           changed={change}
         />
       )}

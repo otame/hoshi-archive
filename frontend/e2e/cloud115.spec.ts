@@ -73,6 +73,15 @@ test("选择 115 直下，任务列表里可单独加速公开任务或停止已
       { id: "plain", title: "公开单集 S01E01", source: "mikan", status: "downloading", progress: 0.4, boostable: true },
       { id: "demo", title: "BDRip", source: "nyaa", status: "downloading", progress: 0.4,
         cloud: { kind: "boost", phase: "sync", progress: 1, total: 300, done: 100, message: "正在从 115 回传至本地" } },
+      { id: "recheck", title: "校验没过", source: "nyaa", status: "downloading", progress: 0.007,
+        cloud: { kind: "boost", phase: "failed", progress: 1, total: 2048, done: 2048, message: "回传完成，但 qB 校验没有通过",
+          failure: { stage: "checking", code: "QB_RECHECK", expected: 2048, actual: 2048, valid: 0.007 } } },
+      { id: "offline", title: "离线失败", source: "nyaa", status: "downloading", progress: 0,
+        cloud: { kind: "boost", phase: "failed", progress: 0, total: 0, done: 0, message: "115 离线任务失败",
+          failure: { stage: "cloud", code: "OFFLINE_FAILED", expected: 0, actual: 0 } } },
+      { id: "waiting", title: "没有清单", source: "nyaa", status: "downloading", progress: 0, boostable: false,
+        manifest_wait: { since: Date.now() / 1000 - 3 * 3600 - 60, attempts: 4, checked: Date.now() / 1000 - 60,
+          reason: "下载器还没有返回文件清单" } },
     ] },
   }));
   let cancelled = false;
@@ -96,11 +105,19 @@ test("选择 115 直下，任务列表里可单独加速公开任务或停止已
   await dock.getByRole("button", { name: "确认下载" }).click();
   await expect(page).toHaveURL(new RegExp("collections/" + collection.id + "$"));
   await page.getByRole("button", { name: "片源与下载" }).click({ timeout: 8000 });
-  await expect(page.getByLabel("115 云下载进度")).toHaveAttribute("value", "1");
-  await expect(page.getByLabel("115 本地回传进度")).toHaveAttribute("value", "100");
+  const row = (title: string) => page.locator(".transfer").filter({ hasText: title });
+  await expect(row("BDRip").getByLabel("115 云下载进度")).toHaveAttribute("value", "1");
+  await expect(row("BDRip").getByLabel("115 本地回传进度")).toHaveAttribute("value", "100");
+  // 校验没过和离线失败各说各的，写明停在哪一步。
+  await expect(row("校验没过")).toContainText(
+    "停在「等待 qB 校验」 · 应回传 2 KiB，实际 2 KiB · 校验时有效进度 0.7% · 错误码 QB_RECHECK");
+  await expect(row("离线失败")).toContainText("停在「云端下载」 · 错误码 OFFLINE_FAILED");
+  // 清单没到时没有加速按钮，写明等了多久、试过几次。
+  await expect(row("没有清单")).toContainText(/等待文件清单，已等 3 小时 · 读取失败 4 次，上次 \d\d:\d\d · 下载器还没有返回文件清单/);
+  await expect(row("没有清单").getByRole("button", { name: "115 加速" })).toHaveCount(0);
   await page.locator(".transfer").getByRole("button", { name: "115 加速" }).click();
   await expect.poll(() => boosted).toBe(true);
-  await expect(page.locator(".cloud115-transfer")).toHaveCount(1);
+  await expect(page.locator(".cloud115-transfer")).toHaveCount(3);
   await page.getByRole("button", { name: "停止加速" }).click();
   await expect.poll(() => cancelled).toBe(true);
 });

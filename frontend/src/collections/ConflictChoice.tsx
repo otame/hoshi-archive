@@ -9,18 +9,21 @@ import type {
 // 目标冲突：新下载的一集要放的位置上已经有另一个文件，由用户选留哪个。
 // 单集在展开的详情里对比两个文件；有好几集时，列表上面可以一次处理。
 
-export type Choice = "replace_existing" | "keep_existing";
-type Settle = (choice: Choice, items: Conflict[]) => void;
+export type Choice = "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle";
+type Picked = Pick<Conflict, "source_identity" | "existing_identity">;
+export type Settle = (choice: Choice, items: Picked[]) => void;
 
-const chosenText: Record<Choice, string> = {
+export const chosenText: Record<Choice, string> = {
   replace_existing: "已选择换成新下载的，正在处理…",
   keep_existing: "已选择保留库里的，正在处理…",
+  replace_subtitle: "已选择换成新匹配的字幕，正在写入…",
+  keep_subtitle: "已选择保留现有字幕，正在处理…",
 };
 const tierNames: Record<string, string> = { web: "WEB", tv: "TV", bdrip: "BDRip", remux: "Remux" };
 const codecNames: Record<string, string> = { h264: "H.264", hevc: "HEVC", av1: "AV1" };
 const languages = new Intl.DisplayNames("zh-CN", { type: "language", fallback: "code" });
 
-function languageName(code: string) {
+export function languageName(code: string) {
   if (code === "und") return "未标明语言";
   if (code === "mixed") return "简繁双语";
   try {
@@ -126,6 +129,11 @@ export function ConflictChoice({
           <tr><th scope="row">画面</th><td>{picture(incoming)}</td><td>{picture(existing)}</td></tr>
           <tr><th scope="row">大小</th><td>{bytes(incoming.size)}</td><td>{bytes(existing.size)}</td></tr>
           <tr>
+            <th scope="row">音轨</th>
+            <td>{incoming.audio?.join("、") || "未知"}</td>
+            <td>{existing.audio?.join("、") || "未知"}</td>
+          </tr>
+          <tr>
             <th scope="row">字幕</th>
             <td>{subtitles(incoming)}</td>
             <td>{subtitles(existing)}</td>
@@ -216,7 +224,7 @@ export function ConflictBatch({
   );
 }
 
-/** 选过以后到后台重新检查之间，记住每个下载文件的选择。 */
+/** 选过以后到后台重新检查之间，记住每个文件（视频或字幕）的选择。 */
 export function useConflictChoices(
   action: ReturnType<typeof useAction>,
   issueAction: (payload: IssueDecision) => Promise<void>,

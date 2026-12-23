@@ -1,6 +1,9 @@
+import { useState } from "react";
+import { Notice, type Tone } from "../components/ui";
 import type { CollectionDetail, CollectionSibling, ReportRow } from "../api/types";
 import { replacedText } from "./detailParts";
-import { isSettled } from "./status";
+import { CleanupConfirm } from "./downloads";
+import { isSettled, sourcesHeld } from "./status";
 
 // 片单页状态区下面的几句说明：不用人处理，只是交代这张片单现在的情况。
 export function CollectionNotes({
@@ -8,6 +11,7 @@ export function CollectionNotes({
   rows,
   absorbed,
   later,
+  changed,
 }: {
   collection: CollectionDetail;
   rows: ReportRow[];
@@ -15,7 +19,11 @@ export function CollectionNotes({
   absorbed: CollectionSibling[];
   /** 这一季后面单独播出、还没开始收的那几集。 */
   later: Set<string>;
+  changed: () => void;
 }) {
+  // 自动清理不敢删的源文件：在这里直接看是哪些、为什么，核对后就地清理。
+  const [checking, setChecking] = useState(false);
+  const [cleaned, setCleaned] = useState<{ text: string; tone: Tone } | null>(null);
   const report = c.report || {};
   const localSimplified = rows.filter((r) => r.local_simplified);
   const laterSpan = c.targets.filter((t) => later.has(t.key)).map((t) => t.episode);
@@ -45,6 +53,24 @@ export function CollectionNotes({
           ))}
         </ul>
       )}
+      {sourcesHeld(c) && !checking && (
+        <button className="textbtn" onClick={() => { setCleaned(null); setChecking(true); }}>
+          查看受保护的文件
+        </button>
+      )}
+      {checking && (
+        <CleanupConfirm
+          ids={[c.id]}
+          title={c.work.title}
+          onClose={() => setChecking(false)}
+          onDone={(text, tone) => {
+            setChecking(false);
+            setCleaned({ text, tone });
+            changed();
+          }}
+        />
+      )}
+      {cleaned && <Notice tone={cleaned.tone}>{cleaned.text}</Notice>}
     </>
   );
 }

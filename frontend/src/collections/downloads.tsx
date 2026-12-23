@@ -75,7 +75,7 @@ export function useBoostAvailability(items: CollectionBase[]) {
 }
 
 // 115 任务走到哪一步：海报角标用短的，进度区用长的。
-const cloudSteps: Record<string, [string, string]> = {
+export const cloudSteps: Record<string, [string, string]> = {
   queued: ["115 排队", "等待提交"],
   cloud: ["115 云下载", "云端下载"],
   review: ["115 核对", "核对文件清单"],
@@ -100,7 +100,15 @@ export function cloudView(c: CollectionBase): CloudView | null {
   if (!j) return null;
   const name = j.kind === "direct" ? "115 云下载" : "115 加速";
   if (j.phase === "failed") {
-    return { short: "", label: name + "未完成", percent: null, amount: "", message: j.message, failed: true };
+    const stopped = j.failure && cloudSteps[j.failure.stage]?.[1];
+    return {
+      short: "",
+      label: name + "未完成" + (stopped ? `，停在「${stopped}」` : ""),
+      percent: null,
+      amount: "",
+      message: j.message,
+      failed: true,
+    };
   }
   const [short, step] = cloudSteps[j.phase] || ["115", j.phase];
   const syncing = j.phase === "sync" && j.total > 0;
@@ -138,7 +146,11 @@ function cleanupReceipt(result: Data): { text: string; tone: Tone } {
   const errors = items.flatMap((i) => i.errors || []);
   const parts: string[] = [];
   if (result.transfers) {
-    parts.push(`已清理 ${result.files} 个下载源文件（${bytes(result.bytes)}）`);
+    parts.push(
+      (result.repeated ? "这次清理之前已经完成：" : "") +
+        `已清理 ${result.files} 个下载源文件（${bytes(result.bytes)}）` +
+        (result.free_bytes < result.bytes ? `，释放 ${bytes(result.free_bytes)}` : ""),
+    );
   }
   if (kept.length) parts.push(`保留 ${kept.length} 个文件：${kept[0].reason}`);
   if (errors.length) {
@@ -193,6 +205,8 @@ export function CleanupConfirm({
     }
   }
   const skippedLines = [...skipped.entries()];
+  const guarded = items.flatMap((i) =>
+    (i.protected || []).map((f: Data) => ({ ...f, order: several ? i.title : "", id: i.id })));
   return (
     <div
       className="delete-confirm cleanup-confirm"
@@ -209,11 +223,22 @@ export function CleanupConfirm({
         <p>
           将从下载器移除 {preview.transfers} 个任务并停止做种，删除其中{" "}
           {preview.files} 个下载文件，共 {bytes(preview.bytes)}
-          。媒体库里的文件不受影响。
+          。媒体库里的文件不受影响。预计释放 {bytes(preview.free_bytes)}
           {preview.shared_bytes > 0 &&
-            ` 其中 ${bytes(preview.shared_bytes)} 还有其他硬链接（例如媒体库里的成品），删除后不会释放这部分空间。`}
+            `，另外 ${bytes(preview.shared_bytes)} 还有其他硬链接（例如媒体库里的成品），删除后不会释放`}
+          。
         </p>
       )}
+      {preview && !several && items.map((i) => (
+        <p className="cleanup-state" key={i.id}>
+          {[
+            i.published?.total > 0 && `已入库 ${i.published.done}/${i.published.total}`,
+            i.ready > 0 && `待清理 ${i.ready} 个下载任务`,
+            i.ready > 0 && (i.seeding ? `${i.seeding} 个还在做种` : "都已停止做种"),
+            i.clean > 0 && `已清理 ${i.clean} 个`,
+          ].filter(Boolean).join(" · ")}
+        </p>
+      ))}
       {preview && !ready && <p>没有可清理的源文件。</p>}
       {ready &&
         items
@@ -226,6 +251,20 @@ export function CleanupConfirm({
               ），删除后需要重新下载。
             </p>
           ))}
+      {guarded.length > 0 && (
+        <details className="cleanup-files">
+          <summary>没有入库或会保留的文件（{guarded.length}）</summary>
+          <ul>
+            {guarded.map((f) => (
+              <li key={f.id + f.name + f.reason}>
+                {f.order && `《${f.order}》`}
+                <code>{f.name}</code>
+                {f.bytes != null && ` ${bytes(f.bytes)}`} · {f.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {ready && fonts > 0 && (
         <p>
           {preview.font_root

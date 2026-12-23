@@ -117,6 +117,25 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
     await expect(page.locator(".collection-notes")).toContainText("自动清理已停止");
     await expect(page.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
     await expect(prompt).toHaveCount(0);
+    // 从说明里直接看是哪些文件、为什么留着，不用先去找清理按钮。
+    await page.route("**/api/source-cleanup/preview", (route) => route.fulfill({ json: {
+      token: "t", transfers: 1, files: 3, bytes: 3072, shared_bytes: 2048, free_bytes: 1024, font_root: true,
+      items: [{
+        id, title: "样片", skipped: [], clean: 1, ready: 1, files: 3, bytes: 3072, unlinked: ["MV.mkv"],
+        unlinked_count: 1, fonts: 0, kept: 1, seeding: 0, published: { done: 1, total: 1 },
+        protected: [
+          { name: "SPs/MV.mkv", bytes: 1024, reason: "没有入库记录" },
+          { name: "别的.txt", bytes: null, reason: "不在下载清单里" },
+        ],
+      }],
+    } }));
+    await page.getByRole("button", { name: "查看受保护的文件" }).click();
+    const guarded = page.getByRole("group", { name: "确认清理源文件" });
+    await expect(guarded).toContainText("已入库 1/1 · 待清理 1 个下载任务 · 都已停止做种 · 已清理 1 个");
+    await expect(guarded).toContainText("预计释放 1 KiB");
+    await guarded.getByText("没有入库或会保留的文件（2）").click();
+    await expect(guarded.locator(".cleanup-files")).toContainText("SPs/MV.mkv 1 KiB · 没有入库记录");
+    await guarded.getByRole("button", { name: "取消" }).click();
     failing = true;
     await page.reload();
     await expect(prompt).toBeVisible();

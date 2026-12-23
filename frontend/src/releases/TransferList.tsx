@@ -2,9 +2,24 @@ import { Notice, Pill } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction } from "../api/load";
 import { Cloud115Transfer } from "./Cloud115";
-import type { SeasonManifestConfirm, TransferReconcile } from "../api/types";
+import type { ManifestWait, SeasonManifestConfirm, TransferReconcile } from "../api/types";
 import { sourceNames, states, stateTones } from "./releaseLabels";
 import type { TransferBatchState } from "./useTransferBatch";
+
+/** 还没拿到文件清单的下载：等了多久、试过几次、卡在哪里。清单到了会自动接着处理。 */
+function manifestText(wait: ManifestWait): string {
+  const hours = wait.since ? (Date.now() / 1000 - wait.since) / 3600 : 0;
+  const span = hours >= 48
+    ? `${Math.floor(hours / 24)} 天`
+    : hours >= 1 ? `${Math.floor(hours)} 小时` : `${Math.max(1, Math.round(hours * 60))} 分钟`;
+  return [
+    "等待文件清单" + (wait.since ? `，已等 ${span}` : ""),
+    wait.attempts > 0 && `读取失败 ${wait.attempts} 次` + (wait.checked
+      ? `，上次 ${new Date(wait.checked * 1000).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })}`
+      : ""),
+    wait.reason,
+  ].filter(Boolean).join(" · ");
+}
 
 /** 移除下错的下载：删掉 qB 里的任务和已经下载的文件，片单里不再列出它。 */
 function RemoveTransfer({
@@ -120,6 +135,7 @@ export function TransferList({
             </span>
           </div>}
           {(t.cloud?.kind !== "direct" || t.cloud?.message !== t.message) && t.message && <small>{t.message}</small>}
+          {t.manifest_wait && <small>{manifestText(t.manifest_wait)}</small>}
           <Cloud115Transfer task={t} disabled={busy || picking} connected={connected}
             onAction={command => run(async () => {
               await api(prefix + "/transfers/" + t.id + "/openlist", "POST", { action: command });
@@ -140,7 +156,7 @@ export function TransferList({
               如果文件其实齐全，只是没有被识别，可在“目标集 → 修正文件与目标集的对应”中逐个指定集号，指定后会自动继续。
             </p>
           )}
-          {t.status !== "retired" && t.status !== "retiring" && <small>
+          {t.status !== "retired" && t.status !== "retiring" && !t.manifest_wait && <small>
             {t.verified_keys?.length
               ? "文件清单已核对覆盖 " + t.verified_keys.join("、")
               : t.status === "ready"

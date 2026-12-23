@@ -131,6 +131,13 @@ export type Conflict = Model<"Conflict">;
 export type ConflictFile = Model<"ConflictFile">;
 export type ConflictList = Model<"ConflictList">;
 export type PlanApply = Model<"PlanApply">;
+export type PlanSummary = Model<"PlanSummary">;
+export type PlanTask = Model<"PlanTask">;
+export type SubtitleConflict = Model<"SubtitleConflict">;
+export type SubtitleFile = Model<"SubtitleFile">;
+export type SubtitleCandidate = Model<"SubtitleCandidate">;
+export type CloudFailure = Model<"CloudFailure">;
+export type ManifestWait = Model<"ManifestWait">;
 export type SubtitleInputJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-inputs"]["post"]
 >;

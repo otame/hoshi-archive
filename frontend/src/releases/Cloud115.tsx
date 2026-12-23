@@ -1,4 +1,5 @@
 import type { Data } from "../api/client";
+import { cloudSteps } from "../collections/downloads";
 import { bytes } from "../lib/format";
 
 export function DownloadMethod({ value, change, hint, className }: {
@@ -16,6 +17,16 @@ export function DownloadMethod({ value, change, hint, className }: {
       </select>
     </label>
   );
+}
+
+/** 停在哪一步、该回传多少实际回传了多少、qB 校验认了多少：离线失败和校验失败一眼分得开。 */
+function failureText(f: Data): string {
+  return [
+    `停在「${cloudSteps[f.stage]?.[1] || f.stage}」`,
+    f.expected > 0 && `应回传 ${bytes(f.expected)}，实际 ${bytes(f.actual)}`,
+    f.valid != null && `校验时有效进度 ${(f.valid * 100).toFixed(1)}%`,
+    f.code && `错误码 ${f.code}`,
+  ].filter(Boolean).join(" · ");
 }
 
 export function Cloud115Transfer({ task, disabled, connected, onAction }: {
@@ -42,6 +53,7 @@ export function Cloud115Transfer({ task, disabled, connected, onAction }: {
         <span>{bytes(job.done)} / {bytes(job.total)}</span>
       </div>}
       <small>{job.message}</small>
+      {job.failure && <small className="muted">{failureText(job.failure)}</small>}
       {!locked && job.phase !== "ready" && <div className="inline">
         {connected && failed && <button disabled={disabled} onClick={() => onAction("retry")}>重试 115</button>}
         {direct && <button disabled={disabled} onClick={() => onAction("fallback")}>切换到 qB</button>}
