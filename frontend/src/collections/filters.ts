@@ -1,4 +1,5 @@
 import type { CollectionBase, CollectionSummary } from "../api/types";
+import { TIER_LABELS } from "../lib/source";
 import { sourceTierOf } from "./status";
 
 export type WatchFilter = "all" | "unwatched" | "watching" | "watched";
@@ -12,9 +13,9 @@ export const watchFilters: [WatchFilter, string][] = [
 export type SourceFilter = "all" | "bd" | "web" | "unknown";
 export const sourceFilters: [SourceFilter, string][] = [
   ["all", "全部片源"],
-  ["bd", "BD 压制"],
-  ["web", "WEB 源"],
-  ["unknown", "片源未知"],
+  ["bd", TIER_LABELS.bd],
+  ["web", TIER_LABELS.web],
+  ["unknown", TIER_LABELS.unknown],
 ];
 
 export function matchesWatchFilter(c: CollectionBase, key: WatchFilter): boolean {

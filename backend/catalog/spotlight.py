@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import listing, readiness
-from . import artwork, discovery, metadata
+from . import artwork, discovery, inventory, metadata
 from .common import CatalogError, db_at, namespace
 from .scopes import subject_matches
 
@@ -105,13 +105,22 @@ def _card_status(card, owner):
     return dict(state="new", collection_id=None)
 
 
+def _watchable(collection):
+    """Everything is in place, and a connected Plex has picked it all up."""
+    state = collection["readiness"]
+    return state["done"] and not state["stages"].get("plex")
+
+
 def _collection_status(collection):
     state = collection["readiness"]
+    tracking = collection.get("lifecycle") == "tracking"
     return dict(
         readiness.brief(state),
-        state="ready" if state["done"] else "progress",
+        state="ready" if _watchable(collection) else "progress",
         collection_id=collection["id"],
-        airing=collection.get("lifecycle") == "tracking",
+        airing=tracking,
+        paused=tracking and bool(collection.get("paused")),
+        picked=bool((collection.get("download_progress") or {}).get("count")),
     )
 
 
@@ -177,10 +186,12 @@ def _collections(library):
     found = readiness.collections(library)
     # 并进 BD 收藏片单的追更片单只是记录，和片库一样不单列：片架上同一季只出现 BD 那张。
     merged = listing.merged_in(library, found)
+    paused = inventory.paused_subscriptions(library.folder, library)
     out = []
     for collection in found:
         if collection["id"] in merged:
             continue
+        collection["paused"] = collection["id"] in paused
         work = collection.get("work") or {}
         if work.get("provider") in ("tmdb", "tvdb") and work.get("kind") in ("tv", "movie"):
             if str(work.get("source_id") or "").isdigit():
@@ -299,7 +310,7 @@ def build(root, config, *, library=None, activity=None):
     refs = [works[card["subject_id"]] for card in scouted]
     refs += [
         (c["work"]["provider"], c["work"]["kind"], str(c["work"]["source_id"]))
-        for c in [c for c in collections if c["readiness"]["done"]][:_SHELF]
+        for c in [c for c in collections if _watchable(c)][:_SHELF]
     ]
     art = artwork.resolve_many(root, config, refs)
 
@@ -340,7 +351,7 @@ def build(root, config, *, library=None, activity=None):
         known = ref if ref and (item["logo"] or item["backdrop"]) else None
         return {**item, "overview": _overview(root, config, card, known), "label": "当季在播"}
 
-    ready = [c for c in collections if c["readiness"]["done"]]
+    ready = [c for c in collections if _watchable(c)]
 
     with ThreadPoolExecutor(max_workers=_HERO, thread_name_prefix="spotlight") as readers:
         featured = list(readers.map(described, hero))

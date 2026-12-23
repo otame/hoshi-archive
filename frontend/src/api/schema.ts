@@ -1976,8 +1976,18 @@ export interface components {
              * @description tracking、aired、collecting、archived
              */
             lifecycle: string;
+            /**
+             * Paused
+             * @description 还在追更，但订阅已暂停
+             */
+            paused: boolean;
             /** Published */
             published: number;
+            /**
+             * Ready
+             * @description 就绪的集数：连着 Plex 时 Plex 已扫到的，没连时文件和字幕都已入库的
+             */
+            ready: number;
             /** Source Tier */
             source_tier?: ("bd" | "web" | "mixed" | "unknown") | null;
             /** Total */
@@ -4680,6 +4690,16 @@ export interface components {
             done?: boolean | null;
             /** Open Url */
             open_url?: string | null;
+            /**
+             * Paused
+             * @description 还在追更，但订阅已暂停
+             */
+            paused?: boolean | null;
+            /**
+             * Picked
+             * @description 已经选过片源，有下载任务
+             */
+            picked?: boolean | null;
             /** Plex */
             plex?: ("off" | "listed" | "unseen") | null;
             /** Ready */

@@ -193,11 +193,8 @@ export function Collection({
         />
       )}
       {tab === "history" && absorbed.map((s) => <TrackingRecord key={s.id} sibling={s} />)}
-      {c.progress.published > 0 && (
-        <div className="footnote">
-          文件已入库，待 Plex 扫描
-          {(c.progress.waived ?? 0) > 0 && ` · ${c.progress.waived} 集不再补字幕`}
-        </div>
+      {(c.progress.waived ?? 0) > 0 && (
+        <div className="footnote">{c.progress.waived} 集不再补字幕</div>
       )}
     </>
   );

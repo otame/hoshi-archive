@@ -140,7 +140,7 @@ test("没选片源的片单在片库显示待选片源，详情页指出下一�
       .filter({ has: page.locator('a[href="#/collections/' + id + '"]') });
     await page.goto("/#/collections");
     await expect(page.getByRole("heading", { level: 1, name: "片库" })).toBeVisible();
-    await expect(card.getByText("等待选择片源", { exact: true })).toBeVisible();
+    await expect(card.locator(".pill", { hasText: "待选片源" })).toBeVisible();
     // 一条进度回答「能看了吗」，并说出卡在哪一步。
     const meter = card.getByRole("group", { name: /^已就绪 0\/\d+$/ });
     await expect(meter).toContainText("待选片源");

@@ -4,7 +4,15 @@ import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { go } from "../lib/navigation";
 import { Icon } from "../components/icons";
-import { ReadyBadge, readyCount, stageSummary, watchText } from "../components/readiness";
+import {
+  ReadyBadge,
+  readyCount,
+  stageLabels,
+  stageSummary,
+  trackingLabel,
+  watchText,
+} from "../components/readiness";
+import type { Stage } from "../components/readiness";
 import { usePollTick } from "../lib/polling";
 import { PosterFlag, PosterScore, PosterTileBody } from "../components/poster";
 import type {
@@ -47,13 +55,12 @@ function ScheduleCard({
   const settled = !!ready && ready.total > 0 && ready.done >= ready.total && !stages;
   const done = ready ? ready.done : item.published;
   const total = ready ? ready.total : item.total;
-  const count = total > 1 ? ` ${done}/${total}` : "";
   const counts: Record<string, number> = r?.stages || {};
   const flag: { text: string; tone: Tone } | null = item.last_error
     ? { text: "拉取出错", tone: "warn" }
     : settled
       ? null
-      : { text: "追更中" + count, tone: counts.subtitle ? "warn" : "info" };
+      : { text: trackingLabel(done, total), tone: counts.subtitle ? "warn" : "info" };
   const title = item.season_title || item.title;
   const progress = ready
     ? `${ready.label} ${ready.done} / ${ready.total} 集`
@@ -103,13 +110,13 @@ function ScheduleCard({
   );
 }
 
-const arrivalStages: Record<string, [Tone | "muted", string]> = {
-  ready: ["ok", "已就绪"],
-  plex: ["info", "等 Plex 扫描"],
-  subtitle: ["warn", "缺字幕"],
-  organizing: ["info", "整理中"],
-  downloading: ["info", "下载中"],
-  waiting: ["muted", "等待下载"],
+const arrivalTones: Record<Stage, Tone | "muted"> = {
+  ready: "ok",
+  plex: "info",
+  subtitle: "warn",
+  organizing: "info",
+  downloading: "info",
+  waiting: "muted",
 };
 
 export default function Tracking() {
@@ -334,8 +341,8 @@ export default function Tracking() {
                   {arrivals.map((a, idx) => {
                     const stage = (
                       byId.get(a.collection_id)?.readiness?.episodes || []
-                    ).find((e) => e.key === a.target_key)?.stage;
-                    const [tone, label] = (stage && arrivalStages[stage]) || [];
+                    ).find((e) => e.key === a.target_key)?.stage as Stage | undefined;
+                    const label = stage && (stage === "ready" ? "已就绪" : stageLabels[stage]);
                     return (
                       <li key={`${a.collection_id}-${a.target_key}-${idx}`}>
                         <a href={"#/collections/" + a.collection_id}>
@@ -344,7 +351,7 @@ export default function Tracking() {
                             <span className="arrival-badges">
                               {a.target_key && <Pill tone="muted">{a.target_key}</Pill>}
                               {a.revision > 1 && <Pill tone="info">v{a.revision}</Pill>}
-                              {label && <Pill tone={tone}>{label}</Pill>}
+                              {stage && label && <Pill tone={arrivalTones[stage]}>{label}</Pill>}
                             </span>
                           </div>
                           <small className="muted">

@@ -819,8 +819,8 @@ class PlexImporter:
                 targets,
                 policy,
                 kind="tracking" if tracking else "archive",
-                # 追番目录里的旧番：和取消订阅之后的片单一样，完结后可以洗成 BD。
-                lifecycle="aired" if tracking else None,
+                # 追番目录里的旧番没有订阅，可以洗成 BD。也从没追更过，不能算「追更结束」（aired）。
+                lifecycle="collecting",
                 target_mode="frozen",
                 root=root,
             )

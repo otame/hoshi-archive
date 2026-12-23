@@ -19,7 +19,7 @@ from tracking_fixtures import (
     _make_demo_app,
 )
 
-from backend import catalog, selection
+from backend import catalog, plex, selection
 from backend.clock import ManualClock
 from backend.library import Library
 from backend.media import ledger, retirement
@@ -222,7 +222,7 @@ def test_rss_poller_never_acquires_library_work_lock(tmp_path):
         holder.join(timeout=2.0)
 
 
-def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
+def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path, monkeypatch):
     clock = ManualClock(1_791_000_000.0)
     app, data_dir = _make_demo_app(tmp_path, clock=clock)
     client = TestClient(app)
@@ -251,12 +251,14 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
     assert dash["tracking_summary"]["tracking_count"] >= 1
 
     # Discovery wall attaches archive_badge alongside existing plex status metadata.
-    disc = client.get(
-        "/api/discovery?year=2026&months=10,11,12&region=JP&types=TV,WEB&limit=24&page=1"
-    ).json()
-    assert "plex" in disc
-    card = next((it for it in disc.get("items", []) if str(it.get("subject_id")) == "3103"), None)
-    assert card is not None
+    def wall_card():
+        disc = client.get(
+            "/api/discovery?year=2026&months=10,11,12&region=JP&types=TV,WEB&limit=24&page=1"
+        ).json()
+        assert "plex" in disc
+        return next(it for it in disc["items"] if str(it.get("subject_id")) == "3103")
+
+    card = wall_card()
     assert card["archive_badge"] is not None
     assert card["archive_badge"]["collection_id"] == sub_cid
     assert card["archive_badge"]["lifecycle"] == "tracking"
@@ -265,6 +267,27 @@ def test_tracking_dashboard_exclusive_badges_and_discovery_badge(tmp_path):
     assert card["archive_badge"]["source_tier"] == "web"
     assert card["in_library"] is True
     assert card["library_source"] == "web"
+
+    # 就绪数和片库同一口径：没连 Plex 时文件和字幕都入库就算，连着 Plex 时要 Plex 扫到。
+    # 暂停追更后，海报墙和首页都不再说「追更中」。
+    assert (card["archive_badge"]["ready"], card["archive_badge"]["paused"]) == (2, False)
+    seen = dict(kind="tv", rating_key="1", titles=["潮汐电台"], year="2026", ids=["tmdb:900022"], seasons={"1": [1]})
+    with monkeypatch.context() as patch:
+        patch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, [seen]))
+        badge = wall_card()["archive_badge"]
+        assert (badge["ready"], badge["published"], badge["total"]) == (1, 2, 6)
+
+    def on_home():
+        shelves = client.get("/api/spotlight").json()["shelves"]
+        items = [item for shelf in shelves for item in shelf["items"]]
+        return next(i["status"] for i in items if i["status"]["collection_id"] == sub_cid)
+
+    assert (on_home()["airing"], on_home()["paused"], on_home()["picked"]) == (True, False, True)
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
+        conn.execute("UPDATE subscriptions SET enabled=0, status='paused' WHERE collection_id=?", (sub_cid,))
+    assert wall_card()["archive_badge"]["paused"] is True and on_home()["paused"] is True
+    with closing(sqlite3.connect(data_dir / "library.sqlite3")) as conn, conn:
+        conn.execute("UPDATE subscriptions SET enabled=1, status='active' WHERE collection_id=?", (sub_cid,))
 
     # Mutually exclusive nav badges:
     #    - Inject a subscription error ONLY on sub_cid -> tracking_decisions == 1, collections_issues == 0!

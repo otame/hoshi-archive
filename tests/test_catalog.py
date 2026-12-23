@@ -458,9 +458,15 @@ def test_rejected_cour_blocks_title_fallback_but_keeps_explicit_binding(client, 
     with operations_db(lib.folder) as db:
         ledger.record_installed_version(db, bound["id"], "S01E01", source="/dl/1.mkv", dest="/tv/1.mkv", tier="bdrip")
         ledger.record_installed_version(db, bound["id"], "S01E07", source="/dl/7.mkv", dest="/tv/7.mkv", tier="web")
+    rows = [
+        {"key": key, "downloaded": True, "published": True, "subtitle_satisfied": True}
+        for key in ("S01E01", "S01E07")
+    ]
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": rows}), bound["id"]))
     badge = _wall_card(client, 2023, 3303)["archive_badge"]
     assert badge["collection_id"] == bound["id"]
-    assert (badge["published"], badge["total"], badge["source_tier"]) == (1, 6, "bd")
+    assert (badge["published"], badge["ready"], badge["total"], badge["source_tier"]) == (1, 1, 6, "bd")
 
 
 @pytest.mark.integration

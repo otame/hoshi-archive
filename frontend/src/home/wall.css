@@ -246,6 +246,7 @@
   padding: 0 8px;
   font: 600 11px/1.5 var(--font-num);
   letter-spacing: 0.05em;
+  white-space: nowrap;
   color: #f4f9ff;
   background: rgba(18, 28, 48, 0.78);
   backdrop-filter: blur(10px) saturate(1.6);
@@ -261,10 +262,6 @@
 .wall-posters .archive-badge-aired {
   background: rgba(168, 92, 0, 0.86);
   border-color: rgba(255, 212, 130, 0.45);
-}
-.wall-posters .archive-badge-archived {
-  background: rgba(24, 106, 59, 0.86);
-  border-color: rgba(130, 240, 175, 0.45);
 }
 .wall-posters .postertext {
   display: flex;
@@ -352,7 +349,7 @@
   margin: 7px 0 6px;
 }
 /* 搜索结果封面左下角的入库胶囊：配色就是 poster.css 里首页和片库的片源胶囊（BD / WEB / BD/WEB），
-   这里只管放在左下角、前面加一个对勾；片源待确认的只留对勾。 */
+   这里只管放在左下角、前面加一个对勾；片源未知的只留对勾。 */
 .result-cover .library-check {
   position: absolute;
   z-index: 3;
@@ -364,6 +361,9 @@
   width: 22px;
   padding: 0;
   gap: 0;
+  /* 压在封面上，不用纸面上那种浅灰底，对勾才看得清 */
+  background: rgba(16, 62, 50, 0.78);
+  border-color: rgba(114, 245, 200, 0.48);
 }
 .result-cover .library-check .icon {
   flex: none;
@@ -796,7 +796,12 @@
   background: var(--favorite);
   padding-right: 8px;
 }
-@container (max-width: 155px) {
+/* 窄卡片上书签只留图标，角标收紧：「已停止追更 12/24」和书签、Bangumi 状态并排才放得下。 */
+@container (max-width: 200px) {
+  .wall-posters .archive-badge {
+    padding: 0 6px;
+    letter-spacing: 0;
+  }
   .wall-favorite[aria-pressed="true"] {
     padding-right: 5px;
   }

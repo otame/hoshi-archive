@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from backend import plex
 from backend.app import create_app
-from backend.catalog import fixtures, showcase
+from backend.catalog import fixtures, showcase, spotlight
 
 SNAPSHOT = Path(showcase.__file__).with_name("showcase.json")
 KLK = "60728"
@@ -164,6 +165,7 @@ def test_home_page_says_where_each_show_stands(tmp_path, monkeypatch):
         assert mine["status"]["state"] == "progress"
         assert mine["status"]["collection_id"] == cid
         assert (mine["status"]["ready"], mine["status"]["total"]) == (0, 24)
+        assert mine["status"]["picked"] is False, "no release chosen yet"
         assert "episodes" not in mine["status"], "the home page takes the summary only"
         assert "ready" not in shelves
 
@@ -184,10 +186,16 @@ def test_home_page_says_where_each_show_stands(tmp_path, monkeypatch):
         assert (item["status"]["ready"], item["status"]["total"]) == (1, 1)
         assert item["status"]["plex"] == "off" and item["status"]["watch"] is None
 
+        # With Plex connected but yet to pick the file up, it is not ready to watch there.
+        monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready"}, []))
+        page = get(client, "/spotlight")
+        assert "ready" not in {shelf["key"] for shelf in page["shelves"]}
+        waiting = next(c for c in spotlight._collections(client.app.state.library) if c["id"] == item["status"]["collection_id"])
+        status = spotlight._collection_status(waiting)
+        assert (status["state"], status["stages"], status["picked"]) == ("progress", {"plex": 1}, True)
+
 
 def test_card_status_without_a_collection():
-    from backend.catalog import spotlight
-
     assert spotlight._card_status({}, None) == {"state": "new", "collection_id": None}
     # Put into Plex by hand: nothing to acquire, and Plex already knows what was watched.
     by_hand = spotlight._card_status(
@@ -208,8 +216,6 @@ def test_card_status_without_a_collection():
 
 
 def test_owner_needs_the_season_to_tell_collections_of_one_work_apart():
-    from backend.catalog import spotlight
-
     ref = ("tmdb", "tv", "1")
 
     def collection(cid, season):

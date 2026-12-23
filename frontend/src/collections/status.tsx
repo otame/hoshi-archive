@@ -1,6 +1,14 @@
 import { EpisodeMeter, Pill, Tone } from "../components/ui";
 import type { SourceTier } from "../lib/source";
-import { scopePending } from "../components/readiness";
+import {
+  endedLabel,
+  readyCount,
+  scopePending,
+  stageLabels,
+  trackingLabel,
+  trackingPaused,
+  UNPICKED,
+} from "../components/readiness";
 import type { CollectionBase, ReportRow } from "../api/types";
 
 const stages = [
@@ -66,50 +74,45 @@ function lacksSubtitles(c: CollectionBase): number {
   return stages.subtitle || 0;
 }
 
+// 追更过、现在不追了，但还有集没收到：播到一半取消了订阅。从 Plex 导入的没追更过，不是 aired。
+export function stoppedEarly(c: CollectionBase): boolean {
+  return c.lifecycle === "aired" && (c.progress?.published || 0) < readyCount(c).total;
+}
+
+// 入库后自动清理不敢删的源文件，一直占着空间，等人核对后手动清理。
+// 还在排队、会自己重试的（pending）不算，原因写在片单页的说明里。
+function sourcesHeld(c: CollectionBase): boolean {
+  return !!c.report?.complete && c.report.source_cleanup?.status === "protected";
+}
+
 export function downloadStatus(c: CollectionBase) {
   if (controlNames[c.state]) return controlNames[c.state];
   if (c.cancelled) return "已停止跟踪";
   const pending = scopePending(c);
   if (pending) return `${pending} 个视频待核对`;
+  if (isSettled(c)) return settledLabel(c);
   // 连着 Plex 时，整理完的作品只需要回答一件事：Plex 里看得到了吗。
   const r = c.readiness;
-  if (r?.done && r.plex !== "off") {
-    return r.ready >= r.total ? "Plex 就绪" : "已入库 · 等 Plex 扫描";
-  }
-  if (lacksSubtitles(c)) return `缺字幕 ${lacksSubtitles(c)} 集`;
-  if (c.lifecycle === "aired") {
-    const pub = c.progress?.published || 0;
-    const total = c.progress?.total || 0;
-    return total > 0 && pub >= total ? "已完结 · 全集已入库" : "已完结";
-  }
+  if (r?.done && r.plex !== "off") return stageLabels.plex;
+  if (lacksSubtitles(c)) return `${stageLabels.subtitle} ${lacksSubtitles(c)} 集`;
+  const { done, total } = readyCount(c);
+  if (c.lifecycle === "aired") return endedLabel(c.progress?.published || 0, done, total);
   if (c.lifecycle === "tracking") {
-    if (
-      c.subscription &&
-      (!c.subscription.enabled || c.subscription.status === "paused")
-    ) {
-      return "追更已暂停";
-    }
-    if (c.subscription?.last_error) return "追更规则异常";
-    const pub = c.progress?.published || 0;
-    const total = c.progress?.total || 0;
-    return `追更中 ${pub}/${total}`;
+    const paused = trackingPaused(c);
+    if (!paused && c.subscription?.last_error) return "追更规则异常";
+    return trackingLabel(done, total, paused);
   }
-  if (c.report?.complete) {
-    if (c.report.source_cleanup?.status === "completed") return "已归档，源文件已清理";
-    if (c.report.source_cleanup?.status === "pending") return "已归档，待清理源文件";
-    if (c.report.source_cleanup?.status === "protected") return "已归档（保留源文件）";
-    return "已归档";
-  }
+  if (c.report?.complete) return "已归档";
   const p = c.download_progress;
-  if (!p?.count) return "等待选择片源";
+  if (!p?.count) return UNPICKED;
   if (awaitsPreview(c)) return "待核对入库";
   if (c.failure || c.report?.issues?.length) return "待处理";
-  if (p.fraction === 1) return r?.stages?.organizing ? "整理中" : "下载完成";
-  if (p.statuses.includes("downloading")) return "下载中";
+  if (p.fraction === 1) return r?.stages?.organizing ? stageLabels.organizing : "下载完成";
+  if (p.statuses.includes("downloading")) return stageLabels.downloading;
   if (p.statuses.includes("checking")) return "校验中";
   if (p.statuses.includes("paused_remote")) return "下载器已暂停";
   if (p.statuses.includes("metadata")) return "等待种子元数据";
-  return "等待下载";
+  return stageLabels.waiting;
 }
 
 export function statusTone(c: CollectionBase): Tone | "muted" {
@@ -140,11 +143,11 @@ export function settledFault(c: CollectionBase): string {
   return c.subscription?.last_error ? "追更规则异常" : "";
 }
 
-// 「Plex 就绪」不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头）。
+// 就绪的不贴胶囊：它由就绪标记来说（列表里跟在片名后面，片单页里在状态行开头），
+// 也不再补一句「已归档」「已完结」。还挂着事、停止了跟踪、源文件要人处理的才另外说。
 export function StatusPill({ collection: c }: { collection: CollectionBase }) {
-  const text = downloadStatus(c);
-  if (text !== "Plex 就绪") return <Pill tone={statusTone(c)}>{text}</Pill>;
-  const fault = settledFault(c);
+  if (!isSettled(c) || c.cancelled) return <Pill tone={statusTone(c)}>{downloadStatus(c)}</Pill>;
+  const fault = settledFault(c) || (sourcesHeld(c) ? "源文件待处理" : "");
   return fault ? <Pill tone="warn">{fault}</Pill> : null;
 }
 
@@ -152,23 +155,6 @@ export function sourceTierOf(c: CollectionBase): SourceTier | null {
   const raw = "source_tier" in c ? c.source_tier : c.report?.source_tier;
   if (raw === "bd" || raw === "web" || raw === "mixed" || raw === "unknown") {
     return raw;
-  }
-  return null;
-}
-
-export function SourceTierBadge({ collection: c }: { collection: CollectionBase }) {
-  const tier = sourceTierOf(c);
-  if (tier === "bd") {
-    return <span className="source-badge source-badge-bd">BD 压制</span>;
-  }
-  if (tier === "web") {
-    return <span className="source-badge source-badge-web">WEB 源</span>;
-  }
-  if (tier === "mixed") {
-    return <span className="source-badge source-badge-mixed">BD/WEB 混合</span>;
-  }
-  if (tier === "unknown") {
-    return <span className="source-badge source-badge-unknown">已入库 · 片源未知</span>;
   }
   return null;
 }

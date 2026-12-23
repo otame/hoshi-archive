@@ -34,8 +34,9 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       TMDB_WIDE,
     );
     // 这里不播放：还没收的作品，主按钮就是去收它。
-    // 「未收」跟在评分、年份那一行最后，标题上方不再有「当季在播」标签。
-    await expect(hero.locator(".spot-facts .spot-standing")).toHaveText("未收");
+    // 按钮已经说明没收，评分、年份那一行不再贴状态，标题上方也没有「当季在播」标签。
+    await expect(hero.locator(".spot-facts")).toBeVisible();
+    await expect(hero.locator(".spot-standing")).toHaveCount(0);
     await expect(hero.getByText("当季在播", { exact: true })).toHaveCount(0);
     await expect(hero.getByRole("link", { name: "订阅追更" })).toHaveAttribute(
       "href",
@@ -426,6 +427,18 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
       };
       shelf.items[1].status = { state: "new", collection_id: null };
       plain = shelf.items[1].href;
+      // 第三部已经入库，Plex 还没扫到：还不算就绪。
+      shelf.items[2].status = {
+        state: "progress",
+        collection_id: "fedcba9876543210fedcba9876543210",
+        airing: false,
+        picked: true,
+        total: 12,
+        ready: 0,
+        settled: 12,
+        stages: { plex: 12 },
+        plex: "unseen",
+      };
       await route.fulfill({ response: reply, json: data });
     });
     await page.goto("/#/wall");
@@ -434,6 +447,9 @@ test.describe("演示片库：从 TMDB 刮削的 TRIGGER 作品", () => {
     await expect(card).toHaveAttribute("href", "#/collections/" + owned);
     await expect(cards.nth(1)).toHaveAttribute("href", plain);
     expect(plain).toMatch(/^#\/subjects\//);
+    await expect(cards.nth(1).locator(".poster-flag, .ready-badge")).toHaveCount(0);
+    await expect(cards.nth(2).locator(".poster-flag")).toHaveText("等 Plex 扫描 12 集");
+    await expect(cards.nth(2).locator(".ready-badge")).toHaveCount(0);
 
     // 进度：海报底部一层渐暗，白字前一个蓝色小圆点，和片库海报墙上一个样子。
     const flag = card.locator(".poster-flag");

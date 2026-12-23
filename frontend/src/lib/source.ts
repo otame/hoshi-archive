@@ -34,7 +34,7 @@ const SOURCE_REASON_LABELS: Record<string, string> = {
   mkv_softsub: "MKV 内封字幕",
   lossy_stream_web: "常规流媒体音视频",
   mixed: "同时包含 BD 与 WEB",
-  unknown: "待确认片源",
+  unknown: "片源未知",
 };
 
 export function sourceReasonLabel(reason?: string | null): string {
@@ -42,17 +42,23 @@ export function sourceReasonLabel(reason?: string | null): string {
   return SOURCE_REASON_LABELS[reason] || "";
 }
 
-/** 已入库片源角标：海报墙与作品搜索结果共用的文字、色调与说明。 */
+/** 片源的写法，胶囊和筛选项共用。 */
+export const TIER_LABELS: Record<SourceTier, string> = {
+  bd: "BD",
+  web: "WEB",
+  mixed: "BD/WEB",
+  unknown: "片源未知",
+};
+
+/** 已入库片源角标：海报墙与作品搜索结果共用的文字、色调与说明。认不出片源时 text 为空，不贴胶囊。 */
 export function sourceRibbon(
   source?: SourceTier | null,
   reasonCode?: string | null,
 ): { text: string; tone: SourceTier; detail: string } {
   const reason = sourceReasonLabel(reasonCode);
   const withReason = (base: string) => (reason ? `${base}（${reason}）` : base);
-  if (source === "bd") return { text: "BD", tone: "bd", detail: withReason("BD 压制源") };
-  if (source === "web") return { text: "WEB", tone: "web", detail: withReason("WEB 源") };
-  if (source === "mixed") {
-    return { text: "BD/WEB", tone: "mixed", detail: withReason("BD 与 WEB 混合片源") };
+  if (source === "bd" || source === "web" || source === "mixed") {
+    return { text: TIER_LABELS[source], tone: source, detail: withReason(TIER_LABELS[source]) };
   }
-  return { text: "", tone: "unknown", detail: "已入库 · 待确认片源" };
+  return { text: "", tone: "unknown", detail: TIER_LABELS.unknown };
 }

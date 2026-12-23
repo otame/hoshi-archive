@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import { Icon } from "../components/icons";
 import { useLogoTone } from "../lib/logoTone";
 import { warmCollection } from "../work/artwork";
-import { ReadyBadge, watchText } from "../components/readiness";
+import { pendingStages, ReadyBadge, trackingLabel, watchText } from "../components/readiness";
 import { PosterFlag, PosterScore, PosterTileBody } from "../components/poster";
 import { SpotPicture, useBroken, useFadeIn } from "../components/spotArt";
 import type { Shelf, SpotItem, Spotlight as SpotlightFeed } from "../api/types";
@@ -66,7 +66,8 @@ function facts(item: SpotItem, today?: number | null) {
 }
 
 // 这一句话回答「它现在到哪一步了」，主视觉和片架卡片共用。
-// 就绪的作品不写这句话，片名后面跟一个就绪标记：label 是标记的意思，plex 决定它的样子，
+// 还没收的不写（旁边的按钮就是去收它），text 是空字符串。
+// 就绪的作品也不写这句话，片名后面跟一个就绪标记：label 是标记的意思，plex 决定它的样子，
 // rest 是除此之外还值得说的（一共几集、看到哪了）。
 function standing(item: SpotItem): {
   text: string;
@@ -76,15 +77,25 @@ function standing(item: SpotItem): {
   rest?: string;
 } {
   const status = item.status;
-  if (!status || status.state === "new") return { text: "未收", tone: "new" };
+  if (!status || status.state === "new") return { text: "", tone: "new" };
   const plex = status.plex && status.plex !== "off";
   const done = (plex ? status.ready : status.settled) || 0;
   const many = !!status.total && status.total > 1;
   const count = many ? ` ${done}/${status.total}` : "";
+  const movie = item.type === "Movie" || item.type === "剧场版";
   if (status.state === "progress") {
-    return { text: (status.airing ? "追更中" : "进行中") + count, tone: "progress" };
+    if (status.airing) {
+      return { text: trackingLabel(done, status.total || 0, !!status.paused), tone: "progress" };
+    }
+    // 不在追更的，说离就绪最近的那一步；每一集都到位了却还没就绪，是有事等人处理。
+    const [next] = pendingStages({
+      readiness: status,
+      download_progress: { count: status.picked ? 1 : 0 },
+      work: { kind: movie ? "movie" : "tv" },
+    });
+    return { text: next?.text || "待处理", tone: "progress" };
   }
-  const watch = watchText(status, item.type === "Movie" || item.type === "剧场版");
+  const watch = watchText(status, movie);
   const seen = watch && status.watch?.state !== "unwatched" ? watch : "";
   const label = plex ? "Plex 就绪" : "已就绪";
   return {
@@ -259,15 +270,15 @@ function Hero({ items, today }: { items: SpotItem[]; today?: number | null }) {
           {meta.map((text) => (
             <span key={text}>{text}</span>
           ))}
-          {/* 「未收 / 追更中」跟在这一行最后，不再单独占一行；就绪的换成就绪标记加一句话。 */}
+          {/* 「追更中」这类状态跟在这一行最后，不单独占一行；就绪的换成就绪标记加一句话。 */}
           {place.tone === "ready" ? (
             <span className="spot-standing is-ready">
               <ReadyBadge plex={place.plex} quiet />
               {[place.label, place.rest].filter(Boolean).join(" · ")}
             </span>
-          ) : (
+          ) : place.text ? (
             <span className={"spot-standing is-" + place.tone}>{place.text}</span>
-          )}
+          ) : null}
         </p>
         {item.overview ? <p className="spot-overview">{item.overview}</p> : null}
         <div className="spot-actions">
@@ -369,7 +380,7 @@ function ShelfCard({ item, style, rank, today }: { item: SpotItem; style: Shelf[
           {mark}
         </strong>
         <small className={"poster-tile-sub shelf-standing is-" + place.tone}>
-          {place.tone === "ready" ? place.rest || facts(item, today).join(" · ") : place.text}
+          {(place.tone === "ready" ? place.rest : place.text) || facts(item, today).join(" · ")}
         </small>
       </a>
     );

@@ -1,6 +1,8 @@
 import { memo } from "react";
 import { useAction } from "../api/load";
 import { Icon } from "../components/icons";
+import { SourcePill } from "../components/poster";
+import { endedLabel, trackingLabel } from "../components/readiness";
 import { Cover } from "../components/ui";
 import { BANGUMI_LABELS } from "../lib/bangumi";
 import { yearNow } from "../lib/calendar";
@@ -35,18 +37,18 @@ function libraryRibbonLabel(subject: WallCard): {
 function archiveCornerBadge(subject: WallCard): { text: string; tone: string } | null {
   const badge = subject.archive_badge;
   if (!badge) return null;
-  const pub = Number(badge.published || 0);
-  const total = Number(badge.total || 0);
-  const inLibrary = Boolean(subject.in_library || subject.plex_downloaded);
+  const { published, ready, total } = badge;
   switch (badge.lifecycle) {
     case "tracking":
-      return { text: `追更 ${pub}/${total}`, tone: "tracking" };
+      return { text: trackingLabel(ready, total, badge.paused), tone: "tracking" };
     case "aired":
-      return { text: "已完结", tone: "aired" };
+      return { text: endedLabel(published, ready, total), tone: "aired" };
     case "archived":
-      return inLibrary ? null : { text: "已归档", tone: "archived" };
+      return null;
     default:
-      return inLibrary ? null : { text: `片单 ${pub}/${total}`, tone: "collecting" };
+      return subject.in_library || subject.plex_downloaded
+        ? null
+        : { text: `片单 ${ready}/${total}`, tone: "collecting" };
   }
 }
 
@@ -131,28 +133,26 @@ function PosterButton({ subject, airing, year, eager }: Omit<Props, "showAmbient
             <span className="sr-only">{label + "：" + ribbon.detail}</span>
           ) : plex ? (
             <>
-              <span
-                className={"source-pill source-pill-" + ribbon.tone + " plex-check"}
+              <SourcePill
+                tier={ribbon.tone}
+                className="plex-check"
                 role="img"
                 aria-label={label}
                 aria-describedby={descId}
                 title={label + " · " + ribbon.detail}
-              >
-                {ribbon.text}
-              </span>
+              />
               <span id={descId} className="sr-only">
                 片源：{ribbon.detail}
               </span>
             </>
           ) : (
-            <span
-              className={"source-pill source-pill-" + ribbon.tone + " library-check"}
+            <SourcePill
+              tier={ribbon.tone}
+              className="library-check"
               role="img"
               aria-label={label + "：" + ribbon.detail}
               title={label + "：" + ribbon.detail}
-            >
-              {ribbon.text}
-            </span>
+            />
           );
           if (!pill && !corner) return null;
           return (

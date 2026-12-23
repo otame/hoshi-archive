@@ -1050,7 +1050,9 @@ class ArchiveBadge(Shape):
     kind: str = Field(description="archive 收藏，tracking 追番")
     lifecycle: str = Field(description="tracking、aired、collecting、archived")
     published: int
+    ready: int = Field(description="就绪的集数：连着 Plex 时 Plex 已扫到的，没连时文件和字幕都已入库的")
     total: int
+    paused: bool = Field(description="还在追更，但订阅已暂停")
     source_tier: SourceTier | None = None
 
 
@@ -1131,6 +1133,8 @@ class SpotStatus(Shape):
     state: Literal["new", "progress", "ready"]
     collection_id: str | None = None
     airing: bool | None = None
+    paused: bool | None = Field(None, description="还在追更，但订阅已暂停")
+    picked: bool | None = Field(None, description="已经选过片源，有下载任务")
     total: int | None = None
     ready: int | None = None
     settled: int | None = None

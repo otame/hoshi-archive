@@ -15,25 +15,38 @@ export type Stage =
 // 离「就绪」最近的排在前面。
 const order: Stage[] = ["plex", "subtitle", "organizing", "downloading", "waiting"];
 
+// 各页说到同一步时用同一个词。
+export const stageLabels: Record<Stage, string> = {
+  waiting: "等待下载",
+  downloading: "下载中",
+  organizing: "整理中",
+  subtitle: "缺字幕",
+  plex: "等 Plex 扫描",
+  ready: "就绪",
+};
+/** 还没选过片源，和「等待下载」是两回事：要人来选。 */
+export const UNPICKED = "待选片源";
+
 function stageName(stage: Stage, c: Data): string {
-  switch (stage) {
-    case "ready":
-      return "就绪";
-    case "plex":
-      return "等 Plex 扫描";
-    case "subtitle":
-      return "缺字幕";
-    case "organizing":
-      return "整理中";
-    case "downloading":
-      return "下载中";
-    default:
-      if (c.lifecycle === "tracking" && !c.cancelled) {
-        const sub = c.subscription;
-        return sub && (!sub.enabled || sub.status === "paused") ? "已暂停" : "追更中";
-      }
-      return c.download_progress?.count ? "未下载" : "待选片源";
-  }
+  if (stage !== "waiting") return stageLabels[stage];
+  if (c.lifecycle === "tracking" && !c.cancelled) return trackingPaused(c) ? "已暂停" : "追更中";
+  return c.download_progress?.count ? stageLabels.waiting : UNPICKED;
+}
+
+export function trackingPaused(c: Data): boolean {
+  const sub = c.subscription;
+  return !!sub && (!sub.enabled || sub.status === "paused");
+}
+
+/** 「追更中 3/12」。done 一律是就绪的集数（见 readyCount），各页的数字才对得上。 */
+export function trackingLabel(done: number, total: number, paused = false): string {
+  if (paused) return "追更已暂停";
+  return "追更中" + (total > 1 ? ` ${done}/${total}` : "");
+}
+
+/** 不再追更的片单：每一集都入库了才叫「已完结」，中途取消订阅的写明停在哪。 */
+export function endedLabel(published: number, done: number, total: number): string {
+  return published >= total ? "已完结" : `已停止追更 ${done}/${total}`;
 }
 
 export function episodeLabel(key: string): string {
@@ -183,15 +196,6 @@ export function ReadyMeter({ collection: c, link = false }: { collection: Data; 
   );
 }
 
-const nextNames: Record<Stage, string> = {
-  ready: "已就绪",
-  plex: "等 Plex 扫描",
-  subtitle: "缺字幕",
-  organizing: "整理中",
-  downloading: "下载中",
-  waiting: "还没到",
-};
-
 /** 观看进度来自 Plex，这里只显示，不改动。 */
 export function watchText(r: Data | undefined, movie = false): string {
   const watch = r?.watch;
@@ -208,7 +212,7 @@ export function watchText(r: Data | undefined, movie = false): string {
     if (movie) return percent;
     return watch.watched ? `${seen} · ${key} ${percent}` : `${key} ${percent}`;
   }
-  return `${seen} · 下一集 ${key} ${nextNames[next.stage as Stage] || ""}`.trim();
+  return `${seen} · 下一集 ${key} ${next.stage === "ready" ? "已就绪" : stageLabels[next.stage as Stage] || ""}`.trim();
 }
 
 export function PlexLink({ href, className = "" }: { href: string; className?: string }) {

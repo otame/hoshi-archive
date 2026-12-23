@@ -180,6 +180,14 @@ def describe(collection, *, downloading=(), by_id=None, watch=None, machine="", 
     }
 
 
+def plex_index(root, config, *, activity=None, cached_only=False):
+    """`describe` 要的 `by_id`；没连 Plex 或还没读到媒体库时是 None。"""
+    status, works = plex.snapshot(
+        root, config, with_works=True, activity=activity, cached_only=cached_only
+    )
+    return _build_or_get_index(status, works)[0] if status.get("state") == "ready" else None
+
+
 def annotate(root, config, collections, *, mode=None, activity=None):
     """从同一份下载状态计算片单进度和逐集就绪状态。"""
     from .transfers import controls
@@ -188,12 +196,11 @@ def annotate(root, config, collections, *, mode=None, activity=None):
     cid = collections[0]["id"] if len(collections) == 1 else None
     sizes = controls.summaries(root, mode or namespace(config), cid, downloading=downloading)
     empty = controls.summary([])
-    status, works = plex.snapshot(root, config, with_works=True, activity=activity)
-    by_id = watch = None
+    by_id = plex_index(root, config, activity=activity)
+    watch = None
     machine = ""
     web = plex.web_base(config)
-    if status.get("state") == "ready":
-        by_id = _build_or_get_index(status, works)[0]
+    if by_id is not None:
         watch = plex.watch_index(root, config)
         machine = plex.machine(root, config)
     for collection in collections:

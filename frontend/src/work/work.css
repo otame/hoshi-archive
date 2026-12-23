@@ -269,30 +269,8 @@ button.work-result-card:hover .result-cover img {
   font-size: 13px;
   color: var(--muted);
 }
-.work-source-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 9px;
-  font: 700 11.5px/1 var(--font-num);
-  letter-spacing: 0.04em;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-.work-source-pill-bd {
-  color: #eef5ff;
-  background: linear-gradient(135deg, #1d4ed8, #2563eb);
-}
-.work-source-pill-web {
-  color: #ffffff;
-  background: linear-gradient(135deg, #065f5b, #0b6e68);
-}
-.work-source-pill-mixed {
-  color: #fffbeb;
-  background: linear-gradient(135deg, #1d4ed8, #9a3e0a);
-}
-.work-source-pill-unknown {
-  color: var(--body);
+/* 未知的灰胶囊和这一条的底色太近，换个底才看得出来 */
+.work-source-bar .source-pill-unknown {
   background: var(--surface);
 }
 /* 作品页里它和选季面板上下排在一起，间距由外面的 .work-setup 管 */

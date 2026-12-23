@@ -680,7 +680,9 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
         kind: "tracking",
         lifecycle: "tracking",
         published: 6,
+        ready: 5,
         total: 12,
+        paused: false,
         source_tier: "web",
       },
     },
@@ -699,6 +701,16 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
       in_library: true,
       library_source: "mixed",
       library_source_count: null,
+      archive_badge: {
+        collection_id: "c_paused",
+        kind: "tracking",
+        lifecycle: "tracking",
+        published: 8,
+        ready: 8,
+        total: 12,
+        paused: true,
+        source_tier: "web",
+      },
     },
     {
       subject_id: 9105,
@@ -715,12 +727,16 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
       in_library: true,
       library_source: "unknown",
       library_source_count: null,
+      bangumi: "watching",
+      favorited_at: "2026-10-01T00:00:00Z",
       archive_badge: {
         collection_id: "c_unk",
-        kind: "archive",
-        lifecycle: "archived",
-        published: 2,
-        total: 12,
+        kind: "tracking",
+        lifecycle: "aired",
+        published: 12,
+        ready: 12,
+        total: 24,
+        paused: false,
         source_tier: "unknown",
       },
     },
@@ -797,7 +813,7 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   const bdCard = page.locator(".poster", { hasText: "蓝光证明片" });
   const bdRibbon = bdCard.getByRole("img", { name: "Plex 已下载本季度 12 集" });
   await expect(bdRibbon).toHaveText("BD");
-  await expect(bdRibbon).toHaveAccessibleDescription(/BD 压制源（MKV \+ 外挂字幕）/);
+  await expect(bdRibbon).toHaveAccessibleDescription(/BD（MKV \+ 外挂字幕）/);
 
   const bdUnproven = page.locator(".poster", { hasText: "蓝光未证实总集数片" });
   await expect(bdUnproven.locator(".plex-check")).toHaveText("BD");
@@ -808,11 +824,12 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
 
   const webCard = page.locator(".poster", { hasText: "本地网源片" });
   await expect(webCard.locator(".library-check")).toHaveText("WEB");
-  await expect(webCard.locator(".archive-badge")).toHaveText("追更 6/12");
+  // 追更进度按就绪的集数算，和片库、订阅页一致。
+  await expect(webCard.locator(".archive-badge")).toHaveText("追更中 5/12");
 
-  await expect(
-    page.locator(".poster", { hasText: "混合片源片" }).locator(".plex-check"),
-  ).toHaveText("BD/WEB");
+  const mixedCard = page.locator(".poster", { hasText: "混合片源片" });
+  await expect(mixedCard.locator(".plex-check")).toHaveText("BD/WEB");
+  await expect(mixedCard.locator(".archive-badge")).toHaveText("追更已暂停");
 
   // 片源胶囊在海报右上角、不带对勾；同一角上的片单状态排在它下面。
   const webPill = webCard.locator(".library-check");
@@ -829,7 +846,19 @@ test("入库片源五态角标、旧会话兼容、未连 Plex 空态、组合�
   // 片源没认出来的不贴胶囊，入库这件事只告诉读屏。
   const unknown = page.locator(".poster", { hasText: "未知片源已入库片" });
   await expect(unknown.locator(".library-check")).toHaveCount(0);
-  await expect(unknown.locator(".sr-only")).toHaveText(/本地片库：已入库 · 待确认片源/);
+  await expect(unknown.locator(".sr-only")).toHaveText(/本地片库：片源未知/);
+  // 没收齐就取消了订阅，不能说成「已完结」。
+  await expect(unknown.locator(".archive-badge")).toHaveText("已停止追更 12/24");
+  // 手机上这是最长的角标，不压到左边的书签和 Bangumi 状态。
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 800 });
+  const [stopped, ...left] = await page.locator(".wall-card", { has: unknown }).evaluate((el) =>
+    [".archive-badge", ".wall-favorite", ".bgm-mark"].map((s) => el.querySelector(s)!.getBoundingClientRect().toJSON()),
+  );
+  for (const mark of left) {
+    expect(mark.right <= stopped.left || mark.bottom <= stopped.top || mark.top >= stopped.bottom).toBe(true);
+  }
+  await page.setViewportSize(desktop);
 
   await expect(
     page.locator(".poster", { hasText: "未入库新番" }).locator(".plex-check, .library-check"),
@@ -906,6 +935,16 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
             progress: { total: 12, downloaded: 12, subtitled: 0, published: 0, waived: 0 },
             readiness: readiness(false, null, "organizing"),
           }),
+          // 从 Plex 认领到追番目录、集数不全：没追更过。
+          order("c8", "导入的缺集旧番", {
+            kind: "tracking",
+            lifecycle: "collecting",
+            source_tier: null,
+            report: { complete: false, issues: [] },
+            progress: { total: 12, downloaded: 0, subtitled: 0, published: 0, waived: 0 },
+            download_progress: { count: 0, known: 0, fraction: null, statuses: [] },
+            readiness: readiness(false, null, "waiting"),
+          }),
         ],
       },
     });
@@ -917,26 +956,27 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
 
   const list = page.locator(".download-list");
   await expect(list).toHaveCount(1);
-  await expect(list.locator(":scope > .download-card")).toHaveCount(7);
-  await expect(page.getByText("7 部作品", { exact: true })).toBeVisible();
+  await expect(list.locator(":scope > .download-card")).toHaveCount(8);
+  await expect(page.getByText("8 部作品", { exact: true })).toBeVisible();
   const tracking = list.locator(".download-card", { hasText: "潮汐 WEB 追更" });
   await expect(tracking).toContainText("追更中 0/12");
   await expect(tracking).toContainText("追更中 12 集");
   const downloading = list.locator(".download-card", { hasText: "显式空片源未入库" });
   await expect(downloading.getByRole("progressbar", { name: "下载进度" })).toHaveAttribute("value", "33");
-  await expect(downloading.locator(".source-badge")).toHaveCount(0);
+  await expect(downloading.locator(".source-pill")).toHaveCount(0);
   await expect(list.locator(".download-card", { hasText: "等待整理的整季" })).toContainText("整理中 12 集");
   const paused = list.locator(".download-card", { hasText: "已暂停追更片" });
   await expect(paused).toContainText("追更已暂停");
   await expect(paused).toContainText("已暂停 12 集");
-  await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("7");
+  await expect(list.locator(".download-card", { hasText: "导入的缺集旧番" }).locator(".pill")).toHaveText("待选片源");
+  await expect(watchGroup.getByRole("button", { name: /^全部/ })).toContainText("8");
   await expect(watchGroup.getByRole("button", { name: /^没看过/ })).toContainText("1");
   await expect(watchGroup.getByRole("button", { name: /^在看/ })).toContainText("1");
   await expect(watchGroup.getByRole("button", { name: /^已看完/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("7");
-  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("2");
-  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("5");
+  await expect(sourceGroup.getByRole("button", { name: /^全部片源/ })).toContainText("8");
+  await expect(sourceGroup.getByRole("button", { name: /^BD/ })).toContainText("2");
+  await expect(sourceGroup.getByRole("button", { name: /^WEB/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("6");
 
   // 连着 Plex 时，卡片直接说 Plex 里的状态和看到哪了
   const mixed = page.locator(".download-card", { hasText: "混合归档片" });
@@ -945,22 +985,23 @@ test("片库在同一列表展示追更、下载、整理和已就绪作品，�
   // 全部就绪不贴胶囊：片名后面跟一个 Plex 配色的就绪标记
   await expect(mixed.getByRole("heading").getByRole("img", { name: "Plex 就绪" })).toBeVisible();
   await expect(mixed.locator(".pill", { hasText: "Plex 就绪" })).toHaveCount(0);
+  await expect(mixed.locator(".source-pill")).toHaveText("BD/WEB");
   await expect(
-    page.locator(".download-card", { hasText: "片源未知旧藏" }),
-  ).toContainText("已入库 · 片源未知");
+    page.locator(".download-card", { hasText: "片源未知旧藏" }).locator(".source-pill"),
+  ).toHaveCount(0);
 
   // 点「已看完」后，片源按钮的计数按它交叉重算
   await watchGroup.getByRole("button", { name: /^已看完/ }).click();
   await expect(page.locator(".download-card")).toHaveCount(1);
-  await expect(sourceGroup.getByRole("button", { name: /^BD 压制/ })).toContainText("1");
-  await expect(sourceGroup.getByRole("button", { name: /^WEB 源/ })).toContainText("0");
+  await expect(sourceGroup.getByRole("button", { name: /^BD/ })).toContainText("1");
+  await expect(sourceGroup.getByRole("button", { name: /^WEB/ })).toContainText("0");
   await expect(sourceGroup.getByRole("button", { name: /^片源未知/ })).toContainText("0");
 
   // 重置后，搜索也能找到尚未收到第一集的订阅。
   await sourceGroup.getByRole("button", { name: /^片源未知/ }).click();
   await expect(page.getByText("这里没有符合条件的片单。")).toBeVisible();
   await page.getByRole("button", { name: "重置筛选" }).click();
-  await expect(list.locator(".download-card")).toHaveCount(7);
+  await expect(list.locator(".download-card")).toHaveCount(8);
   await page.getByRole("searchbox", { name: "按片名查找" }).fill("潮汐");
   await expect(list.locator(".download-card")).toHaveCount(1);
   await expect(tracking).toBeVisible();
@@ -997,7 +1038,7 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
 
   await page.goto("/#/work/tmdb/tv/900001?subject=3301&order=aired");
   const bar = page.locator(".work-source-bar");
-  await expect(bar.locator(".work-source-pill")).toHaveText("WEB");
+  await expect(bar.locator(".source-pill")).toHaveText("WEB");
   await expect(bar).toContainText("MKV 内封字幕");
 
   const switcher = page.getByRole("group", { name: "调整已入库片源" });
@@ -1006,12 +1047,12 @@ test("作品详情页展示片源识别依据并支持手动切换 自动 / BD /
     "true",
   );
   await switcher.getByRole("button", { name: "BD" }).click();
-  await expect(bar.locator(".work-source-pill")).toHaveText("BD");
+  await expect(bar.locator(".source-pill")).toHaveText("BD");
   await expect(bar).toContainText("手动指定");
   await expect(bar).toContainText("自动识别：WEB");
 
   await switcher.getByRole("button", { name: "自动" }).click();
-  await expect(bar.locator(".work-source-pill")).toHaveText("WEB");
+  await expect(bar.locator(".source-pill")).toHaveText("WEB");
   await expect(bar).toContainText("MKV 内封字幕");
 
   // 切换到第 2 季时，应锁定原第 1 季海报条目的手动片源开关并提示范围不一致（P1-9）

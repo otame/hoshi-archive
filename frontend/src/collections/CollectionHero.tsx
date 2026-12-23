@@ -1,5 +1,6 @@
 import { Cover } from "../components/ui";
 import { go } from "../lib/navigation";
+import { SourcePill } from "../components/poster";
 import { ReadyBadge, ReadyMeter } from "../components/readiness";
 import type { CollectionDetail } from "../api/types";
 import { orderName } from "./OrderDiff";
@@ -10,8 +11,9 @@ import {
   Counts,
   isSettled,
   settledLabel,
-  SourceTierBadge,
+  sourceTierOf,
   StatusPill,
+  stoppedEarly,
   viaPlex,
 } from "./status";
 
@@ -50,7 +52,7 @@ export function CollectionHero({
                 </span>
               )}
               <StatusPill collection={c} />
-              <SourceTierBadge collection={c} />
+              <SourcePill tier={sourceTierOf(c)} unknown />
               {/* 集数和集序是一组：放不下时整组换行，不会在行尾或行首挂一个分隔点 */}
               <span className="hero-facts">
                 {/* 收的是哪一季写在集数前面：没有别的季可切换时，这里是唯一说明。 */}
@@ -65,7 +67,7 @@ export function CollectionHero({
                   orderName(c.order)}
               </span>
             </div>
-            {hasTrackingTab && <LifecycleBar lifecycle={c.lifecycle || "tracking"} />}
+            {hasTrackingTab && <LifecycleBar lifecycle={c.lifecycle || "tracking"} stopped={stoppedEarly(c)} />}
           </div>
           <DownloadActions
             collection={c}

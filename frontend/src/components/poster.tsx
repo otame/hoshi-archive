@@ -1,5 +1,6 @@
 import React from "react";
 import { Cover, type Tone } from "./ui";
+import { TIER_LABELS, type SourceTier } from "../lib/source";
 import "./poster.css";
 
 /**
@@ -34,6 +35,28 @@ export function PosterTileBody({
       </strong>
       <small className="poster-tile-sub">{sub}</small>
     </>
+  );
+}
+
+/**
+ * 片源胶囊：BD / WEB / BD/WEB，全站只有这一种样子。认不出片源时不画，
+ * 片单页和作品页要写明「片源未知」的传 unknown。位置由各页用 className 自己摆。
+ */
+export function SourcePill({
+  tier,
+  unknown = false,
+  className = "",
+  children,
+  ...rest
+}: {
+  tier?: SourceTier | null;
+  unknown?: boolean;
+} & React.HTMLAttributes<HTMLSpanElement>) {
+  if (!tier || (tier === "unknown" && !unknown)) return null;
+  return (
+    <span className={`source-pill source-pill-${tier} ${className}`.trim()} {...rest}>
+      {children ?? TIER_LABELS[tier]}
+    </span>
   );
 }
 

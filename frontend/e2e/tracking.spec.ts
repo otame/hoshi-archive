@@ -184,7 +184,9 @@ test("新番追更全链路：实时预览订阅、追番仪表盘、Demo 推送
       )
       .toBe(true);
     await expect(shelved).toBeVisible();
-    await expect(shelved).toContainText("已完结");
+    // 收齐且就绪后只由片名旁的就绪标记说明，不再另贴「已完结」。
+    await expect(shelved.locator(".ready-badge")).toBeVisible();
+    await expect(shelved.locator(".pill")).toHaveCount(0);
     await page.goto("/#/tracking");
     await expect(page.getByRole("heading", { name: "订阅", level: 1 })).toBeVisible();
     await expect(page.locator('a[href="#/collections/' + cid + '"]')).toHaveCount(0);

@@ -2,6 +2,7 @@ import { Pill, Tone } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { Icon } from "../components/icons";
+import { stageLabels } from "../components/readiness";
 import type { CollectionDetail, CollectionSibling, ReportRow, UpgradeToggle } from "../api/types";
 
 const stateNames: Record<string, string> = {
@@ -10,7 +11,7 @@ const stateNames: Record<string, string> = {
   published: "已入库",
   mapping_conflict: "映射冲突",
   mapping_required: "待指定集号",
-  subtitle_required: "待补字幕",
+  subtitle_required: stageLabels.subtitle,
   subtitle_invalid: "字幕有误",
   target_conflict: "目标冲突",
   target_outside: "目标路径越界",
@@ -53,7 +54,9 @@ export function subtitleState(r: ReportRow): { label: string; tone: Tone | "mute
     return { label: "内嵌繁中", tone: "ok" };
   if (r.subtitle_satisfied) return { label: "字幕已满足", tone: "ok" };
   if (r.waived) return { label: "不再补字幕", tone: "muted" };
-  return { label: "字幕待补", tone: r.downloaded ? "warn" : "muted" };
+  // 文件还没来，谈不上缺字幕。
+  if (!r.downloaded && !r.published) return { label: "字幕未检查", tone: "muted" };
+  return { label: stageLabels.subtitle, tone: r.downloaded ? "warn" : "muted" };
 }
 
 /** 库里还是追更 WEB 版的一集，BD 走到了哪一步：没下就是「BD 未下载」，下了就接着
@@ -91,7 +94,8 @@ function lifecycleStepIndex(lifecycle: string): number {
   }
 }
 
-export function LifecycleBar({ lifecycle }: { lifecycle: string }) {
+/** stopped：没收齐就不再追了，第二步不能写「完结」。 */
+export function LifecycleBar({ lifecycle, stopped }: { lifecycle: string; stopped: boolean }) {
   const idx = lifecycleStepIndex(lifecycle);
   if (idx < 0) return null;
   return (
@@ -101,7 +105,7 @@ export function LifecycleBar({ lifecycle }: { lifecycle: string }) {
           key={step.key}
           className={i < idx ? "is-done" : i === idx ? "is-current" : ""}
         >
-          <span>{step.label}</span>
+          <span>{stopped && step.key === "aired" ? "已停止追更" : step.label}</span>
         </li>
       ))}
     </ol>
