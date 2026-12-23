@@ -55,7 +55,15 @@ function standing(video: ReportVideo, update: MappingUpdate | null) {
   if (video.extra) return "现在：花絮（手动指定）";
   if (!video.keys.length)
     return video.mapping === "manual" ? "现在：已忽略" : "现在：没对上";
-  return "现在：" + keyNames(video.keys) + (video.mapping === "manual" ? "（手动指定）" : "");
+  return (
+    "现在：" +
+    keyNames(video.keys) +
+    (video.mapping === "manual"
+      ? "（手动指定）"
+      : video.mapping === "arc_name" || video.mapping === "arc_title"
+        ? "（按篇名预排）"
+        : "")
+  );
 }
 
 export default function Resequence({

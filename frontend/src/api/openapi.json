@@ -360,6 +360,109 @@
         "title": "ApiError",
         "type": "object"
       },
+      "ArcMappingEntry": {
+        "additionalProperties": true,
+        "description": "跨季/篇目合集里一个篇目目录的预排结果。",
+        "properties": {
+          "arc": {
+            "description": "识别出的篇名",
+            "title": "Arc",
+            "type": "string"
+          },
+          "directory": {
+            "description": "下载里的篇目子目录路径",
+            "title": "Directory",
+            "type": "string"
+          },
+          "expected": {
+            "description": "目标篇目应有集数",
+            "title": "Expected",
+            "type": "integer"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "暂停原因说明",
+            "title": "Message"
+          },
+          "paused_keys": {
+            "description": "被暂停的目标集号",
+            "items": {
+              "type": "string"
+            },
+            "title": "Paused Keys",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "暂停原因代码",
+            "title": "Reason"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "匹配到的目标季",
+            "title": "Season"
+          },
+          "status": {
+            "description": "matched 预排就绪；paused 存在疑问已暂停",
+            "enum": [
+              "matched",
+              "paused"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "subtitles": {
+            "description": "该篇目已匹配字幕的集数",
+            "title": "Subtitles",
+            "type": "integer"
+          },
+          "target_keys": {
+            "description": "匹配到的目标集范围",
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Keys",
+            "type": "array"
+          },
+          "videos": {
+            "description": "该目录下已预排的视频数",
+            "title": "Videos",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "directory",
+          "arc",
+          "target_keys",
+          "expected",
+          "videos",
+          "subtitles",
+          "status"
+        ],
+        "title": "ArcMappingEntry",
+        "type": "object"
+      },
       "ArchiveBadge": {
         "additionalProperties": true,
         "description": "海报上的片单角标：这部作品在片库里最靠前的那张片单。",
@@ -1430,6 +1533,21 @@
         "additionalProperties": true,
         "description": "后台最近一次检查的结果；新建的片单在第一次检查前是空对象。",
         "properties": {
+          "arc_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ArcMappingEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "跨季/篇目合集按篇名预排的结果；没有按篇名预排时省略",
+            "title": "Arc Mappings"
+          },
           "complete": {
             "anyOf": [
               {
@@ -2991,6 +3109,18 @@
         "additionalProperties": true,
         "description": "一条待处理的问题：code 和 message 总有，其余字段视问题而定。",
         "properties": {
+          "arc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "跨季按篇名预排时涉及的篇名",
+            "title": "Arc"
+          },
           "assets": {
             "anyOf": [
               {
@@ -3088,6 +3218,21 @@
               }
             ],
             "description": "设置页的分区和面板"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "暂停预排时建议核对的目标集",
+            "title": "Suggested"
           }
         },
         "required": [
@@ -3966,6 +4111,14 @@
             "title": "Added",
             "type": "integer"
           },
+          "arc_mappings": {
+            "description": "跨季/篇目合集按篇名预排的各篇目结果",
+            "items": {
+              "$ref": "#/components/schemas/ArcMappingEntry"
+            },
+            "title": "Arc Mappings",
+            "type": "array"
+          },
           "conflicts": {
             "description": "等你选择保留哪个文件的集",
             "title": "Conflicts",
@@ -3986,6 +4139,12 @@
             },
             "title": "Old Extras",
             "type": "array"
+          },
+          "paused": {
+            "default": 0,
+            "description": "因缺集、重复占用或字幕标题冲突等暂停等待核对的集",
+            "title": "Paused",
+            "type": "integer"
           },
           "removed_bytes": {
             "title": "Removed Bytes",
@@ -4010,6 +4169,14 @@
               "$ref": "#/components/schemas/PlanReplacement"
             },
             "title": "Replacements",
+            "type": "array"
+          },
+          "seasons": {
+            "description": "按季汇总的视频、字幕与暂停集数",
+            "items": {
+              "$ref": "#/components/schemas/SeasonPlanCount"
+            },
+            "title": "Seasons",
             "type": "array"
           }
         },
@@ -5412,6 +5579,18 @@
       "ReportIssue": {
         "additionalProperties": true,
         "properties": {
+          "arc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "跨季按篇名预排时涉及的篇名",
+            "title": "Arc"
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -5525,6 +5704,21 @@
               }
             ],
             "description": "设置页的分区和面板"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "暂停预排时建议核对的目标集",
+            "title": "Suggested"
           }
         },
         "required": [
@@ -6448,6 +6642,45 @@
           }
         },
         "title": "SeasonManifestConfirm",
+        "type": "object"
+      },
+      "SeasonPlanCount": {
+        "additionalProperties": true,
+        "description": "入库预览里单个季的匹配汇总。",
+        "properties": {
+          "paused": {
+            "description": "因缺集、重复占用或字幕标题冲突等暂停等待核对的集数",
+            "title": "Paused",
+            "type": "integer"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "subtitles": {
+            "description": "字幕已就绪（内封或外挂匹配）的集数",
+            "title": "Subtitles",
+            "type": "integer"
+          },
+          "total": {
+            "description": "这一季在片单里的总集数",
+            "title": "Total",
+            "type": "integer"
+          },
+          "videos": {
+            "description": "已匹配到待入库或已入库视频的集数",
+            "title": "Videos",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "season",
+          "total",
+          "videos",
+          "subtitles",
+          "paused"
+        ],
+        "title": "SeasonPlanCount",
         "type": "object"
       },
       "SettingsPatch": {
@@ -9033,6 +9266,18 @@
             "description": "上传或下载得到的字幕文件名",
             "title": "Name"
           },
+          "needs_assignment": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "需用户手动指定后才会采用",
+            "title": "Needs Assignment"
+          },
           "preview": {
             "anyOf": [
               {
@@ -9082,6 +9327,18 @@
             ],
             "description": "embedded、sidecar、upload、opensubtitles 等",
             "title": "Source"
+          },
+          "title_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字幕标题与目标集冲突的说明",
+            "title": "Title Conflict"
           },
           "trusted": {
             "anyOf": [

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { PlanSummary } from "../api/types";
 import { bytes } from "../lib/format";
 import { episodeLabel } from "../components/readiness";
+import { ArcMappingList, SeasonBreakdown } from "./ArcMappings";
 
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() || path;
@@ -34,6 +35,7 @@ export function PlanOverview({
         <Count label="替换旧版" value={s.replaced} warn={s.replaced > 0} />
         <Count label="保持不变" value={s.kept} />
         <Count label="冲突" value={s.conflicts} warn={s.conflicts > 0} />
+        {(s.paused ?? 0) > 0 && <Count label="暂停待核对" value={s.paused ?? 0} warn />}
         <Count label="新增特典" value={s.extras_added} />
         <Count
           label="移除旧文件"
@@ -41,6 +43,8 @@ export function PlanOverview({
           warn={s.removed_files > 0}
         />
       </dl>
+      {s.seasons && s.seasons.length > 1 && <SeasonBreakdown seasons={s.seasons} />}
+      {s.arc_mappings && s.arc_mappings.length > 0 && <ArcMappingList arcs={s.arc_mappings} />}
       {s.old_extras.length > 0 && (
         <OldExtras
           // 重新生成预览以后，勾选从新的计划算起。

@@ -13,6 +13,7 @@ from ..bd_structure import (
     number,
     seasons_in,
 )
+from ..media.arc_mapping import plan_transfer_arcs
 from ..media.core import VIDEO_SUFFIXES, classify, episode_key, season_continuations, source_keys
 from ..release_seasons import episode_matches, named_part
 from .torrents import TransferError
@@ -308,12 +309,40 @@ def _combined_status(paths, collection, release, transfer_id):
     covered = set()
     ambiguous = False
     has_specials = any(k.startswith("S00") for k in wanted)
+    arc_candidates = []
     for path in paths:
         if not is_video(path):
             continue
         assigned = mappings.get(f"{transfer_id}:{path}", mappings.get(path))
         if assigned is not None:
+            continue
+        if classify(path, 0 if has_specials else None, work) != "video":
+            continue
+        ev = episode_evidence(path, "", work=work, use_release_season=False)
+        if ev.season is None:
+            arc_candidates.append({"asset_id": f"{transfer_id}:{path}", "relative": path})
+    arc_plan = plan_transfer_arcs(arc_candidates, scope, release=release)
+    arc_dups = {
+        k
+        for arc in arc_plan.arcs
+        if arc.get("reason") == "duplicate_target"
+        for k in arc.get("paused_keys") or ()
+    }
+    for path in paths:
+        if not is_video(path):
+            continue
+        aid = f"{transfer_id}:{path}"
+        assigned = mappings.get(aid, mappings.get(path))
+        if assigned is not None:
             keys = [assigned] if isinstance(assigned, str) else assigned
+        elif aid in arc_plan.paused_videos:
+            keys = []
+            ambiguous = True
+        elif aid in arc_plan.video_mappings:
+            keys, _ = arc_plan.video_mappings[aid]
+            if any(k in arc_dups for k in keys):
+                keys = [k for k in keys if k not in arc_dups]
+                ambiguous = True
         else:
             if classify(path, 0 if has_specials else None, work) != "video":
                 continue

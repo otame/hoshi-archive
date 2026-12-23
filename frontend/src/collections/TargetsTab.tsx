@@ -1,6 +1,7 @@
 import { Notice } from "../components/ui";
 import type { useAction } from "../api/load";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import { ArcMappingList } from "./ArcMappings";
 import { ConflictBatch, useConflictChoices } from "./ConflictChoice";
 import { EpisodeRow } from "./EpisodeRow";
 import { SubtitleBatch } from "./SubtitleChoice";
@@ -103,6 +104,9 @@ export function TargetsTab({
       )}
       {sameName.length > 1 && (
         <SubtitleBatch rows={sameName} disabled={disabled} settle={conflicts.settle} />
+      )}
+      {report.arc_mappings && report.arc_mappings.length > 0 && (
+        <ArcMappingList arcs={report.arc_mappings} compact />
       )}
       <div className="ep-list">
         {rows.map((r) => (

@@ -265,3 +265,69 @@ def test_auto_satisfied_episodes_still_preselect_pack_matches(tmp_path):
     assert client.post(base + "/confirm", json=body).json() == {"confirmed": 1}
     again = client.post(base + "/preview", files=upload).json()["rows"]
     assert not again[0]["selected"] and all(r["selected"] for r in again[1:])
+
+
+def test_multi_season_arc_subtitle_pack_preview_and_selective_review(tmp_path):
+    """跨季故事篇目字幕包按篇名 1 对 1 预排，缺集或字幕标题冲突只暂停有疑问的条目。"""
+    from test_media_planning import _ARC_SPEC, _ARC_WORK, _arc_targets
+
+    client = TestClient(create_app(tmp_path, "demo", start_worker=False))
+    lib = client.app.state.library
+    c = lib.create(_ARC_WORK, "aired", _arc_targets(), {"preview": False})
+    base = f"/api/collections/{c['id']}/subtitle-packs"
+
+    clean_members = [
+        f"{folder}/{idx:02d}.chs.srt"
+        for folder, _, _, _, parts in _ARC_SPEC
+        for idx in range(1, len(parts) + 1)
+    ]
+    draft = client.post(
+        base + "/preview",
+        files=pack(clean_members, "Starlight Chronicle S01-S02.chs.zip"),
+    ).json()
+    selected = {r["key"]: r["selected"] for r in draft["rows"]}
+    assert len(selected) == 52 and all(selected.values())
+    assert sum(1 for k, v in selected.items() if k.startswith("S01") and v) == 24
+    assert sum(1 for k, v in selected.items() if k.startswith("S02") and v) == 28
+
+    # 仅在篇目 08 缺第 2 集，且在篇目 02 第 2 集引入字幕标题冲突：其余 49 集仍自动预选。
+    flawed = [
+        (
+            "Storyline 02 銀白之谷/02 绯红钟楼.chs.srt"
+            if name == "Storyline 02 銀白之谷/02.chs.srt"
+            else name
+        )
+        for name in clean_members
+        if name != "Storyline 08 终末星图/02.chs.srt"
+    ]
+    partial = client.post(
+        base + "/preview",
+        files=pack(flawed, "Starlight Chronicle S01-S02.chs.zip"),
+    ).json()
+    rows = {r["key"]: r["selected"] for r in partial["rows"]}
+    items = {i["label"]: i for i in partial["items"]}
+    paused_keys = {"S01E02", "S02E27", "S02E28"}
+    assert all(not rows[k] for k in paused_keys)
+    assert all(rows[k] for k in rows if k not in paused_keys)
+    assert items["Storyline 02 銀白之谷/02 绯红钟楼.chs.srt"]["review_reason"]
+    assert items["Storyline 08 终末星图/01.chs.srt"]["review_reason"]
+    # 未声明 overrides 时拒绝确认冲突条目，声明 overrides 后可确认。
+    bad_id = items["Storyline 02 銀白之谷/02 绯红钟楼.chs.srt"]["id"]
+    assert (
+        client.post(
+            base + "/confirm",
+            json={"id": partial["id"], "choices": {"S01E02": bad_id}},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            base + "/confirm",
+            json={
+                "id": partial["id"],
+                "choices": {"S01E02": bad_id},
+                "overrides": ["S01E02"],
+            },
+        ).status_code
+        == 200
+    )

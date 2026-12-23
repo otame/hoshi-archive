@@ -13,6 +13,7 @@ from ..bd_structure import (
 from ..orders import follows_broadcast, group_of
 from ..release_seasons import episode_matches
 from . import rar
+from .arc_mapping import arc_directory, plan_transfer_arcs
 from .core import (
     MediaError,
     classify,
@@ -327,8 +328,90 @@ def _complete_specials_transfer(found, special_keys):
     return transfers.pop() if len(transfers) == 1 else None
 
 
+def _prepare_arc_plans(assets, collection, decisions, roots, roles):
+    """Pre-compute story-arc mappings per transfer for seasonless subdirectory videos."""
+    if collection.get("work", {}).get("kind") != "tv":
+        return {}
+    manual_map = decisions.get("mappings") or {}
+    extra_assets = set(decisions.get("extra_assets") or ())
+    candidates_by_transfer = defaultdict(list)
+    release_by_transfer = {}
+    manual_by_transfer_dir = defaultdict(lambda: defaultdict(set))
+    explicit_by_transfer = defaultdict(set)
+    dvd_order = collection.get("order") == "dvd"
+    work = collection["work"]
+
+    for a in assets:
+        tid = a.get("transfer_id")
+        rel = str(a.get("relative") or Path(a["path"]).name)
+        asset_id = str(tid or "") + ":" + rel
+        if a.get("release"):
+            release_by_transfer.setdefault(tid, a["release"])
+        if asset_id in extra_assets and manual_map.get(asset_id) == []:
+            continue
+        manual = asset_id in manual_map or rel in manual_map
+        category = classify_in(collection, rel)
+        role = (roles or {}).get(asset_id)
+        if manual and category == "extra":
+            category = "video"
+        elif role == "extra":
+            category = "extra"
+        if category != "video" or role == "film":
+            continue
+        try:
+            path = confined(a["path"], roots)
+        except MediaError:
+            continue
+        if file_not_ready(path, a):
+            continue
+        if manual:
+            keys = _manual_keys(manual_map, asset_id, rel)
+            if keys:
+                explicit_by_transfer[tid].update(keys)
+                dkey, _ = arc_directory(rel)
+                if dkey:
+                    manual_by_transfer_dir[tid][dkey].update(keys)
+            continue
+        if _links_one_episode(a):
+            continue
+        if dvd_order and a.get("order") != "dvd" and not re.search(
+            r"DVD[ ._-]*order", rel + " " + str(a.get("release", "")), re.I
+        ):
+            continue
+        ev = episode_evidence(rel, "", work=work, use_release_season=False)
+        if ev.season is not None and ev.numbers:
+            explicit_by_transfer[tid].update(
+                episode_key(ev.season, n) for n in ev.numbers
+            )
+            continue
+        if in_specials_directory(rel):
+            continue
+        candidates_by_transfer[tid].append({"asset_id": asset_id, "relative": rel})
+
+    plans = {}
+    for tid, cand_videos in candidates_by_transfer.items():
+        plan = plan_transfer_arcs(
+            cand_videos,
+            collection,
+            release=release_by_transfer.get(tid, ""),
+            manual_by_dir=manual_by_transfer_dir.get(tid),
+            explicit_keys=explicit_by_transfer.get(tid),
+        )
+        if plan.active:
+            plans[tid] = plan
+    return plans
+
+
 def source_entries(
-    data_dir, config, collection, assets, decisions, all_keys, listing=None, roles=None
+    data_dir,
+    config,
+    collection,
+    assets,
+    decisions,
+    all_keys,
+    listing=None,
+    roles=None,
+    arc_plans=None,
 ):
     """Sort the downloaded files into episodes, extras and problems.
 
@@ -344,6 +427,9 @@ def source_entries(
     special_keys = {k for k in all_keys if k.startswith("S00")}
     pending_specials = []
     continuations = transfer_continuations(assets, collection)
+    computed_arcs = _prepare_arc_plans(assets, collection, decisions, roots, roles)
+    if arc_plans is not None:
+        arc_plans.update(computed_arcs)
     for a in assets:
         rel = str(a.get("relative") or Path(a["path"]).name)
         continued = continuations.get(a.get("transfer_id")) or {}
@@ -412,6 +498,17 @@ def source_entries(
             reason = "manual"
         elif _links_one_episode(a):
             keys, reason = _linked_episode_keys(a, rel, collection, continued)
+        elif (
+            (arc_plan := computed_arcs.get(a.get("transfer_id")))
+            and asset_id in arc_plan.paused_videos
+        ):
+            issues.append(arc_plan.paused_videos[asset_id])
+            continue
+        elif (
+            (arc_plan := computed_arcs.get(a.get("transfer_id")))
+            and asset_id in arc_plan.video_mappings
+        ):
+            keys, reason = arc_plan.video_mappings[asset_id]
         else:
             keys, reason = _inferred_keys(
                 a, rel, collection, continued, bool(special_keys)
@@ -473,7 +570,7 @@ def source_entries(
     return found, issues, extras
 
 
-def bundled_subtitles(loaded, assets, collection, videos):
+def bundled_subtitles(loaded, assets, collection, videos, *, arc_plans=None):
     """Split archived subtitles off the pool, each resolved once to the video of the
     torrent it came from (``None`` when it matched none)."""
     bundles = defaultdict(list)
@@ -498,6 +595,7 @@ def bundled_subtitles(loaded, assets, collection, videos):
                 videos[item["bundle_transfer"]],
                 collection,
                 continuations=continuations.get(item["bundle_transfer"]),
+                arc_plan=(arc_plans or {}).get(item["bundle_transfer"]),
             )
             bundles[matched].append(item)
     return loaded, bundles

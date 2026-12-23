@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from ..bd_structure import titles_of
 from ..orders import follows_broadcast
 from ..transfers.season_pack import bonus_material, seasons_in
+from .arc_mapping import map_subtitle_pack, subtitle_title_conflict
 from .core import PASSWORD_CODES, infer_keys, source_keys, token
 from .season_subtitles import numbered_member, pack_script
 from .subtitles import database, overrun, purpose
@@ -103,6 +104,9 @@ def _too_long(item, row):
 def make_draft(library, collection, name, result):
     items = []
     grouped = defaultdict(list)
+    arc_hints = map_subtitle_pack(result["items"], collection)
+    targets_by_key = {t["key"]: t for t in collection.get("targets") or ()}
+    wanted_seasons = {t.get("season") for t in collection.get("targets") or ()}
     for original in result["items"]:
         item = dict(original)
         if purpose(name, titles_of(collection.get("work"))) == "partial":
@@ -112,6 +116,28 @@ def make_draft(library, collection, name, result):
             item["language"] = script
         item["hint"] = _episode_hint(item, collection)
         item["review_reason"] = _review_reason(name, item["label"], collection)
+        if item["id"] in arc_hints:
+            arc_key, arc_reason = arc_hints[item["id"]]
+            if arc_key and not item["hint"]:
+                item["hint"] = arc_key
+            if (
+                arc_key
+                and not arc_reason
+                and item["review_reason"] == "包含多个季度，文件未标明所属季"
+                and (targets_by_key.get(arc_key) or {}).get("season") in wanted_seasons
+            ):
+                item["review_reason"] = ""
+            if arc_reason and not item["review_reason"]:
+                item["review_reason"] = arc_reason
+        elif item["hint"] and not item["review_reason"]:
+            conflict = subtitle_title_conflict(
+                item["label"],
+                targets_by_key.get(item["hint"]),
+                collection.get("targets") or (),
+                work=collection.get("work"),
+            )
+            if conflict:
+                item["review_reason"] = conflict
         item["unavailable"] = _disallowed(item, collection.get("policy") or {})
         items.append(item)
         if item["hint"] and not item["unavailable"] and not item["review_reason"]:

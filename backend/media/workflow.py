@@ -13,6 +13,7 @@ from ..bd_structure import (
 )
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups, preferred_name, same_group
+from .arc_mapping import subtitle_title_conflict
 from .core import (
     MediaError,
     confined,
@@ -184,6 +185,8 @@ def _collect_candidates(
     published_db=None,
     version_id=None,
     source_identity=None,
+    arc_names=(),
+    all_arc_names=None,
 ):
     work_titles = titles_of(collection["work"])
     embedded = media.get("embedded")
@@ -286,6 +289,25 @@ def _collect_candidates(
             item["invalid"] = "字幕时间轴超出视频"
         elif past == "tail":
             item["warning"] = "只有片尾几条说明超出视频时长，对白都在时长以内，请复核"
+    if collection.get("work", {}).get("kind") == "tv":
+        target = next((t for t in collection.get("targets") or () if t.get("key") == key), None)
+        for item in options:
+            if item.get("source") not in {"sidecar", "bundled"} or item.get("invalid"):
+                continue
+            conflict = subtitle_title_conflict(
+                item.get("label", ""),
+                target,
+                collection.get("targets") or (),
+                work=collection.get("work"),
+                video_name=path.name,
+                arc_names=arc_names,
+                all_arc_names=all_arc_names,
+            )
+            if conflict:
+                item["title_conflict"] = conflict
+                item["warning"] = conflict
+                item["trusted"] = False
+                item["needs_assignment"] = item["id"] != selected_sub
     return options
 
 
@@ -638,6 +660,9 @@ class _PlanContext:
     film_home: object = None  # folder of the movie this plan publishes
     # Old extras the user keeps although their episodes are replaced: (season, path).
     kept_extras: list = field(default_factory=list)
+    arc_plans: dict = field(default_factory=dict)
+    all_arc_names: dict = field(default_factory=dict)
+    key_arc: dict = field(default_factory=dict)
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -1209,6 +1234,7 @@ def _read_unlabelled_tracks(ctx, ep, media, options):
 
 
 def _subtitle_candidates(ctx, ep, media, source_identity):
+    key_arc = ctx.key_arc.get(ep.key)
     with database(ctx.data_dir) if ep.retired else nullcontext() as provenance:
         options = _collect_candidates(
             ep.key,
@@ -1223,6 +1249,8 @@ def _subtitle_candidates(ctx, ep, media, source_identity):
             provenance,
             version_id=ep.version_id,
             source_identity=source_identity,
+            arc_names=(key_arc,) if key_arc else (),
+            all_arc_names=ctx.all_arc_names,
         )
     _read_unlabelled_tracks(ctx, ep, media, options)
     return options
@@ -1496,6 +1524,23 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     subs = _plan_subtitles(ctx, row, ep, media)
     if stamp(ep.path) != ep.signature:
         raise MediaError("SOURCE_CHANGED", "核验期间源文件已变化")
+    title_conflicts = [o for o in subs.options if o.get("title_conflict")]
+    if (
+        title_conflicts
+        and not chosen_subtitle_id(ctx.decisions, ep.key, version_id=ep.version_id)
+        and not is_waived(ctx.decisions, ep.key, version_id=ep.version_id)
+    ):
+        bad = title_conflicts[0]
+        row["status"] = "subtitle_title_conflict"
+        row["issues"].append(
+            issue(
+                "SUBTITLE_TITLE_CONFLICT",
+                bad["title_conflict"],
+                key=ep.key,
+                relative=bad["label"],
+            )
+        )
+        return
     if not row["subtitle_satisfied"] and any(r.get("subtitle") for r in ep.replaces or ()):
         # The old subtitle may be the only one in Chinese: it stays with the new film.
         ep.replaces = [r for r in ep.replaces if not r.get("subtitle")]
@@ -1629,7 +1674,52 @@ def _assign_modes(files, root, config, doomed_file_keys):
         f["size"] = f["stamp"][2]
 
 
-def _assemble_plan(ctx, rows, issues, files, swaps, extras, cleanup, outside_extras):
+def _finalize_arc_mappings(arc_plans, rows):
+    """Enrich per-arc pre-mapping entries with final matched video/subtitle counts and pauses."""
+    if not arc_plans:
+        return []
+    by_key = {r["key"]: r for r in rows}
+    entries = []
+    for plan in arc_plans.values():
+        for raw in plan.arcs:
+            entry = {**raw, "paused_keys": list(raw.get("paused_keys") or ())}
+            tkeys = entry["target_keys"]
+            sub_conflicts = [
+                k
+                for k in tkeys
+                if (by_key.get(k) or {}).get("status") == "subtitle_title_conflict"
+            ]
+            if sub_conflicts:
+                for k in sub_conflicts:
+                    if k not in entry["paused_keys"]:
+                        entry["paused_keys"].append(k)
+                if entry["status"] == "matched":
+                    sample = "、".join(sub_conflicts[:4]) + (
+                        f" 等 {len(sub_conflicts)} 集" if len(sub_conflicts) > 4 else ""
+                    )
+                    entry["status"] = "paused"
+                    entry["reason"] = "subtitle_title_conflict"
+                    entry["message"] = (
+                        f"篇目「{entry['arc']}」中 {sample} 存在字幕标题冲突，仅暂停冲突集，请人工核对"
+                    )
+            entry["videos"] = sum(
+                1
+                for k in tkeys
+                if (by_key.get(k) or {}).get("status") in ("ready", "published")
+            )
+            entry["subtitles"] = sum(
+                1
+                for k in tkeys
+                if (by_key.get(k) or {}).get("status") in ("ready", "published")
+                and (by_key.get(k) or {}).get("subtitle_satisfied")
+            )
+            entries.append(entry)
+    return entries
+
+
+def _assemble_plan(
+    ctx, rows, issues, files, swaps, extras, cleanup, outside_extras, arc_mappings=None
+):
     bytes_by_path = {
         f["destination"]: f["size"] for f in files if f["mode"] in {"copy", "mux"}
     }
@@ -1650,6 +1740,8 @@ def _assemble_plan(ctx, rows, issues, files, swaps, extras, cleanup, outside_ext
         plan["outside_extras"] = outside_extras
     if ctx.kept_extras:
         plan["kept_extras"] = ctx.kept_extras
+    if arc_mappings:
+        plan["arc_mappings"] = arc_mappings
     plan["progress"] = {
         "total": len(rows),
         "downloaded": sum(r["downloaded"] for r in rows),
@@ -1671,15 +1763,29 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     roots = source_roots(data_dir, config)
     naming = _plan_naming(data_dir, config, collection, root)
     listing = []
+    arc_plans = {}
     assets, roles = sort_files(
         collection, assets, decisions, collection.get("film_neighbours")
     )
     found, issues, extras = source_entries(
-        data_dir, config, collection, assets, decisions, targets, listing, roles
+        data_dir,
+        config,
+        collection,
+        assets,
+        decisions,
+        targets,
+        listing,
+        roles,
+        arc_plans=arc_plans,
     )
     extra_videos = extra_video_ids(extras)
     indexed, videos = indexed_subtitles(
-        assets, found, roots, collection, extra_videos=extra_videos
+        assets,
+        found,
+        roots,
+        collection,
+        extra_videos=extra_videos,
+        arc_plans=arc_plans,
     )
     audio_index = indexed_audio(assets, found, roots, collection, extra_videos=extra_videos)
     prior, retired = _publication_history(data_dir, cid)
@@ -1699,7 +1805,14 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
     )
     loaded = pool(data_dir, collection)
     decisions = sanitize_subtitles(decisions, loaded, fits_episode)
-    loaded, bundles = bundled_subtitles(loaded, assets, collection, videos)
+    loaded, bundles = bundled_subtitles(
+        loaded, assets, collection, videos, arc_plans=arc_plans
+    )
+    all_arc_names = {}
+    key_arc = {}
+    for ap in arc_plans.values():
+        all_arc_names.update(ap.all_arc_names)
+        key_arc.update(ap.key_arc)
     ctx = _PlanContext(
         data_dir=data_dir,
         config=config,
@@ -1728,6 +1841,9 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         audio_index=audio_index,
         ordering_issue=_ordering_issue(data_dir, root, collection),
         transfer_roles=dict(collection.get("transfer_roles") or {}),
+        arc_plans=arc_plans,
+        all_arc_names=all_arc_names,
+        key_arc=key_arc,
     )
     rows, files, swaps = [], [], []
     for key, target in targets.items():
@@ -1746,8 +1862,17 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
             ctx, assets, extras, files, issues, swept_extras, extra_doomed, extra_cleanup
         )
     _assign_modes(files, root, config, doomed_file_keys)
+    arc_mappings = _finalize_arc_mappings(arc_plans, rows)
     plan = _assemble_plan(
-        ctx, rows, issues, files, swaps, extras, extra_cleanup, outside_extras
+        ctx,
+        rows,
+        issues,
+        files,
+        swaps,
+        extras,
+        extra_cleanup,
+        outside_extras,
+        arc_mappings=arc_mappings,
     )
     plan["videos"] = listing
     return plan
