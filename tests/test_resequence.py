@@ -208,3 +208,203 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         listed = {v["asset_id"]: v for v in placed["report"]["videos"]}
         assert {name: listed[name]["keys"] for name in wanted} == wanted
         assert all(listed[name]["mapping"] == "manual" for name in wanted)
+
+
+def _chapter_media(lengths, *, titles=None):
+    chapters, pos = [], 0.0
+    for idx, length in enumerate(lengths):
+        title = titles[idx] if titles else f"Chapter {idx + 1:02d}"
+        chapters.append(
+            {
+                "start_time": f"{pos:.3f}",
+                "end_time": f"{pos + length:.3f}",
+                "tags": {"title": title},
+            }
+        )
+        pos += length
+    return {"format": {"duration": f"{pos:.3f}"}, "chapters": chapters, "streams": [{"codec_type": "video"}]}
+
+
+def test_partial_chapters_do_not_extrapolate_across_volumes():
+    """多卷合集里只有两卷带有效章节时，绝不按这两卷外推整季，缺章节或接不上的卷保持待核。"""
+    from backend.media import volumes
+
+    ep_targets = [
+        {"key": f"S01E{n:02d}", "season": 1, "episode": n, "title": f"银翼第{n}章", "runtime": 24}
+        for n in range(1, 17)
+    ]
+    four_ep_media = _chapter_media([1440, 1435, 1445, 1440])
+    empty_media = {"format": {"duration": "5760.0"}, "chapters": [], "streams": [{"codec_type": "video"}]}
+
+    # 场景 A：4 卷里只有前 2 卷有章节 -> 只给前 2 卷预排，后 2 卷保持 pending 不外推。
+    sp1, r1 = volumes.split(four_ep_media, ep_targets)
+    sp2, r2 = volumes.split(four_ep_media, ep_targets)
+    sp3, r3 = volumes.split(empty_media, ep_targets)
+    sp4, r4 = volumes.split(empty_media, ep_targets)
+    assert sp1 and sp1.count == 4 and sp2 and sp2.count == 4
+    assert sp3 is None and r3 == "没有可用的章节" and sp4 is None
+    pack_a = [
+        {"number": 1, "season": 1, "split": sp1, "reason": r1, "fixed": []},
+        {"number": 2, "season": 1, "split": sp2, "reason": r2, "fixed": []},
+        {"number": 3, "season": 1, "split": sp3, "reason": r3, "fixed": []},
+        {"number": 4, "season": 1, "split": sp4, "reason": r4, "fixed": []},
+    ]
+    volumes.place(pack_a, ep_targets)
+    assert [v["status"] for v in pack_a] == ["ready", "ready", "pending", "pending"]
+    assert pack_a[0]["keys"] == [f"S01E{n:02d}" for n in range(1, 5)]
+    assert pack_a[1]["keys"] == [f"S01E{n:02d}" for n in range(5, 9)]
+    assert pack_a[2]["keys"] == [] and pack_a[3]["keys"] == []
+
+    # 场景 B：第 1、3 卷有章节，第 2 卷无章节 -> 第 3 卷只知集数（position），起始集需手动选。
+    pack_b = [
+        {"number": 1, "season": 1, "split": sp1, "reason": r1, "fixed": []},
+        {"number": 2, "season": 1, "split": None, "reason": "没有可用的章节", "fixed": []},
+        {"number": 3, "season": 1, "split": sp2, "reason": r2, "fixed": []},
+        {"number": 4, "season": 1, "split": None, "reason": "没有可用的章节", "fixed": []},
+    ]
+    volumes.place(pack_b, ep_targets)
+    assert [v["status"] for v in pack_b] == ["ready", "pending", "position", "pending"]
+    assert pack_b[2]["keys"] == [] and "手动选" in pack_b[2]["reason"]
+
+    # 人工补齐第 2 卷后，第 3 卷自动接上，第 4 卷仍保持 pending。
+    pack_b[1]["fixed"] = [f"S01E{n:02d}" for n in range(5, 9)]
+    volumes.place(pack_b, ep_targets)
+    assert [v["status"] for v in pack_b] == ["ready", "fixed", "ready", "pending"]
+    assert pack_b[2]["keys"] == [f"S01E{n:02d}" for n in range(9, 13)]
+    assert pack_b[3]["keys"] == []
+
+    # 边界切分（每集多章 OP/A/B/ED）与标题切分也能准确识别。
+    multi_ch = _chapter_media([90, 600, 660, 90] * 3)
+    boundary, _ = volumes.split(multi_ch, ep_targets)
+    assert boundary and boundary.count == 3 and boundary.starts == (0.0, 1440.0, 2880.0)
+    titled = _chapter_media([1440, 1440], titles=["第10话", "第11话"])
+    by_title, _ = volumes.split(titled, ep_targets)
+    assert by_title and by_title.count == 2 and by_title.first == 10
+
+
+@pytest.mark.integration
+def test_merged_volumes_chapter_candidates_and_batch_confirmation(tmp_path, monkeypatch):
+    """3 卷合并视频按章节各含 9/9/8 集（共 26 集）：生成章节候选、校验边界并批量确认入库。"""
+    from backend import catalog
+    from backend.media import media_review
+
+    season26 = [
+        {
+            "key": f"S01E{n:02d}",
+            "season": 1,
+            "episode": n,
+            "provider_episode_id": str(880000 + n),
+            "title": f"银翼星尘 第 {n} 话",
+            "date": f"2025-04-{(n - 1) % 28 + 1:02d}",
+            "runtime": 24,
+        }
+        for n in range(1, 27)
+    ]
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        lib = client.app.state.library
+        work = {
+            "provider": "tmdb",
+            "kind": "tv",
+            "source_id": "990026",
+            "title": "银翼星尘",
+            "original_title": "Silver Wing",
+            "year": 2025,
+            "date": "2025-04-01",
+            "orders": ["aired"],
+            "external_ids": {},
+        }
+        monkeypatch.setattr(catalog, "get_episodes", lambda *a, **kw: list(season26))
+        c = lib.create(work, "aired", season26, {"preview": False, "season_pack": True})
+        cid = c["id"]
+
+        downloads = Path(lib.folder) / "downloads" / "Silver Wing BD"
+        downloads.mkdir(parents=True, exist_ok=True)
+        counts = {"Vol.01.mkv": 9, "Vol.02.mkv": 9, "Vol.03.mkv": 8}
+        assets = []
+        for name in counts:
+            p = downloads / name
+            p.write_bytes(MOVIE.read_bytes())
+            p.with_suffix(".chs.srt").write_bytes(SRT)
+            assets.append(
+                {
+                    "relative": f"Silver Wing BD/{name}",
+                    "path": str(p),
+                    "transfer_id": "bdpack",
+                    "release": "[Fictional] Silver Wing [BDRip]",
+                }
+            )
+            assets.append(
+                {
+                    "relative": f"Silver Wing BD/{p.with_suffix('.chs.srt').name}",
+                    "path": str(p.with_suffix(".chs.srt")),
+                    "transfer_id": "bdpack",
+                    "release": "[Fictional] Silver Wing [BDRip]",
+                }
+            )
+
+        cfg = lib._config_for(c)
+        initial = build_plan(lib.folder, cfg, c, assets)
+        with lib.store.tx() as run:
+            run(
+                "UPDATE collections SET report=? WHERE id=?",
+                (
+                    __import__("json").dumps(
+                        {
+                            "videos": initial["videos"],
+                            "rows": initial["rows"],
+                            "transfers": [{"id": "bdpack", "title": "Silver Wing BD", "status": "ready"}],
+                            "issues": initial["issues"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    cid,
+                ),
+            )
+
+        monkeypatch.setattr(
+            media_review,
+            "load_assets",
+            lambda *a, **kw: {"assets": assets, "transfers": [], "issues": []},
+        )
+        monkeypatch.setattr(
+            media_review,
+            "probe",
+            lambda path, config: _chapter_media([1440] * counts[Path(path).name]),
+        )
+
+        review = client.get(f"/api/collections/{cid}/media-review")
+        assert review.status_code == 200, review.text
+        data = review.json()
+        assert len(data["volumes"]) == 1 and data["volumes"][0]["ready_count"] == 3
+        items = data["volumes"][0]["items"]
+        assert [(i["volume_number"], i["status"], i["episode_count"], len(i["chapters"])) for i in items] == [
+            (1, "ready", 9, 9),
+            (2, "ready", 9, 9),
+            (3, "ready", 8, 8),
+        ]
+        assert items[0]["keys"] == [f"S01E{n:02d}" for n in range(1, 10)]
+        assert items[1]["keys"] == [f"S01E{n:02d}" for n in range(10, 19)]
+        assert items[2]["keys"] == [f"S01E{n:02d}" for n in range(19, 27)]
+
+        # 非连续集号被拒绝
+        bad = client.post(
+            f"/api/collections/{cid}/media-review/volumes",
+            json={"mappings": {items[0]["asset_id"]: ["S01E01", "S01E03"]}},
+        )
+        assert bad.status_code == 422
+
+        # 批量确认 3 卷共 26 集，再生成计划核实成品名
+        confirmed = client.post(
+            f"/api/collections/{cid}/media-review/volumes",
+            json={"mappings": {i["asset_id"]: i["keys"] for i in items}},
+        )
+        assert confirmed.status_code == 200 and confirmed.json() == {"confirmed": 3, "episodes": 26}
+        updated = lib.collection(cid)
+        planned = build_plan(lib.folder, cfg, updated, assets, updated["decisions"])
+        assert not planned["issues"]
+        dests = sorted({Path(r["destination"]).name for r in planned["rows"]})
+        assert dests == [
+            "S01E01-E09 - 银翼星尘 (2025).mkv",
+            "S01E10-E18 - 银翼星尘 (2025).mkv",
+            "S01E19-E26 - 银翼星尘 (2025).mkv",
+        ]

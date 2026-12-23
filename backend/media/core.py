@@ -519,25 +519,61 @@ def transfer_continuations(assets, collection):
     }
 
 
-def _default_season(seasons, evidence, relative, work):
+_FILE_DATE = re.compile(
+    r"(?<!\d)((?:19[6-9]\d|20\d\d))[-._](0[1-9]|1[0-2])[-._](0[1-9]|[12]\d|3[01])(?!\d)"
+    r"|(?<!\d)((?:19[6-9]\d|20\d\d))(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)"
+)
+
+
+def extract_air_date(value):
+    """文件名里明确写着的播出日期（YYYY-MM-DD），没有或有多个不同日期时返回空字符串。"""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    found = set()
+    for match in _FILE_DATE.finditer(text):
+        y, m, d = (match[1], match[2], match[3]) if match[1] else (match[4], match[5], match[6])
+        found.add(f"{y}-{m}-{d}")
+    return next(iter(found)) if len(found) == 1 else ""
+
+
+def runtime_matches(duration_seconds, target_minutes):
+    """核对视频实测时长（秒）与元数据片长（分钟）是否相符；任一缺失时返回 None。"""
+    try:
+        actual = float(duration_seconds or 0)
+        expected = float(target_minutes or 0) * 60.0
+    except (TypeError, ValueError):
+        return None
+    if actual <= 0 or expected <= 0:
+        return None
+    return abs(actual - expected) <= max(90.0, expected * 0.25)
+
+
+def _default_season(seasons, evidence, relative, work, *, specials_as_episodes=False):
     """The selected season of a numbered file that names no season itself.
 
     Specials selected beside one regular season leave no doubt: "[01]" is an episode of
     that season and "[SP01]" or "OVA 2" is the special with that number. A file marked
-    as bonus material never falls back to the regular season.
+    as bonus material or an SP/OVA never falls back to a regular season unless the
+    collection explicitly maps an OVA series as regular episodes.
     """
     regular = seasons - {0}
-    if 0 not in seasons or not regular:
-        return next(iter(seasons)) if len(seasons) == 1 else None
     if evidence.special:
-        return 0
+        if 0 in seasons:
+            return 0
+        return next(iter(seasons)) if specials_as_episodes and len(seasons) == 1 else None
+    if 0 not in seasons or not regular:
+        if len(seasons) == 1:
+            season = next(iter(seasons))
+            if season > 0 and not specials_as_episodes and bonus_material(relative, None, work):
+                return None
+            return season
+        return None
     if len(regular) == 1 and not bonus_material(relative, None, work):
         return next(iter(regular))
     return None
 
 
-def special_by_title(relative, targets, work):
-    """Accept only a unique, complete special title, never an arbitrary substring."""
+def special_by_title(relative, targets, work, *, duration=None):
+    """Accept only a unique, complete special title, cross-checking date and runtime."""
     path = PurePosixPath(str(relative).replace("\\", "/"))
     scoped = in_specials_directory(relative)
     parts = (path.name,) if scoped else path.parts
@@ -545,7 +581,9 @@ def special_by_title(relative, targets, work):
         hints and 0 not in hints for hints in map(seasons_in, parts)
     ):
         return []
+    file_date = extract_air_date(path.stem)
     stem = mask_titles(unicodedata.normalize("NFKC", path.stem), titles_of(work))
+    stem = _FILE_DATE.sub(" ", stem)
     tags = re.findall(r"[\[【(（]([^\]】)）]+)[\]】)）]", stem)
     plain = re.sub(r"[\[【(（][^\]】)）]*[\]】)）]", " ", stem)
     # Don't turn another show's title followed by a shared tag into a match.
@@ -569,8 +607,14 @@ def special_by_title(relative, targets, work):
             "ova", "oad", "special", "specials", "bonus", "extra", "特别篇", "特別篇",
         }:
             continue
-        if title in names:
-            matches.append(episode_key(0, target["episode"]))
+        if title not in names:
+            continue
+        target_date = str(target.get("date") or "")[:10]
+        if file_date and target_date and file_date != target_date:
+            continue
+        if runtime_matches(duration, target.get("runtime")) is False:
+            continue
+        matches.append(episode_key(0, target["episode"]))
     return matches if len(matches) == 1 else []
 
 
@@ -625,7 +669,13 @@ def source_keys(relative, collection, *, release="", continuations=None):
     if separate and release and not continuations and not independent:
         evidence = episode_evidence(relative, release, work=work)
     if evidence.season is None and evidence.numbers:
-        default = _default_season(seasons, evidence, relative, work)
+        default = _default_season(
+            seasons,
+            evidence,
+            relative,
+            work,
+            specials_as_episodes=bool(collection.get("specials_as_episodes")),
+        )
         if default is not None:
             evidence = replace(evidence, season=default, reason="selected_season")
     if evidence.season is None or not evidence.numbers:

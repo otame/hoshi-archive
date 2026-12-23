@@ -21,6 +21,8 @@ from .core import (
     confined,
     episode_key,
     issue,
+    probe,
+    runtime_matches,
     source_keys,
     stamp,
     token,
@@ -513,6 +515,16 @@ def source_entries(
             keys, reason = _inferred_keys(
                 a, rel, collection, continued, bool(special_keys)
             )
+            if reason == "special_title" and len(keys) == 1:
+                target = all_keys.get(keys[0]) if isinstance(all_keys, dict) else None
+                if target and target.get("runtime"):
+                    try:
+                        media = probe(path, config)
+                        dur = float((media.get("format") or {}).get("duration") or 0)
+                    except (MediaError, OSError, TypeError, ValueError):
+                        dur = 0.0
+                    if runtime_matches(dur, target.get("runtime")) is False:
+                        keys, reason = [], "MAPPING_REQUIRED"
         if keys:
             listed.update(keys=list(keys), mapping=reason)
         if not keys:

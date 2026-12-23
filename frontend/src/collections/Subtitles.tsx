@@ -12,9 +12,14 @@ import type {
   SubtitleInputJson,
 } from "../api/types";
 import { foldedMatches, matchLabels } from "../lib/searchMatch";
+import { SubtitleOnly } from "./SubtitleOnly";
 import "./subtitles.css";
 
-type Props = { collection: Data; onChange: () => void };
+type Props = {
+  collection: Data;
+  onChange: () => void;
+  initialMode?: "online" | "upload" | "single";
+};
 const sources = { vcb: "VCB 字幕论坛", nekomoe: "喵萌奶茶屋" } as const;
 const scripts: Record<string, string> = {
   "zh-Hans": "简体中文",
@@ -493,12 +498,12 @@ function AutoFill({
 }
 
 export default function Subtitles(props: Props) {
-  return <SeasonPacks {...props} key={props.collection.id} />;
+  return <SeasonPacks {...props} key={props.collection.id + "-" + (props.initialMode || "online")} />;
 }
-function SeasonPacks({ collection, onChange }: Props) {
+function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
   const base =
     "/collections/" + encodeURIComponent(collection.id) + "/subtitle-packs";
-  const [mode, setMode] = useState<"online" | "upload">("online");
+  const [mode, setMode] = useState<"online" | "upload" | "single">(initialMode);
   const [draft, setDraft] = useState<Data | null>(null);
   const [generation, setGeneration] = useState(0);
   const [notice, setNotice] = useState("");
@@ -631,8 +636,25 @@ function SeasonPacks({ collection, onChange }: Props) {
           >
             上传字幕包
           </button>
+          <button
+            aria-pressed={mode === "single"}
+            onClick={() => {
+              setMode("single");
+              setLocked(null);
+            }}
+          >
+            只补单集/S00
+          </button>
         </div>
       </div>
+      {mode === "single" ? (
+        <SubtitleOnly
+          collectionId={collection.id}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      ) : (
+        <>
       {wanting.length > 0 && (
         <AutoFill
           base={base}
@@ -723,6 +745,8 @@ function SeasonPacks({ collection, onChange }: Props) {
             })
           }
         />
+      )}
+        </>
       )}
     </section>
   );

@@ -454,8 +454,8 @@ def search_works(config, provider, query, kind=None, year=None, page=1):
     return search_page(config, provider, query, kind, year, page)["items"]
 
 
-def episode_row(season, number, epid, title, aired):
-    return dict(
+def episode_row(season, number, epid, title, aired, runtime=None):
+    row = dict(
         key=f"S{season:02}E{number:02}",
         season=season,
         episode=number,
@@ -463,6 +463,13 @@ def episode_row(season, number, epid, title, aired):
         title=title or f"第 {number} 集",
         date=aired or "",
     )
+    try:
+        minutes = int(runtime) if runtime not in (None, "", False) else 0
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes > 0:
+        row["runtime"] = minutes
+    return row
 
 
 def _season_list_key(source_id):
@@ -490,6 +497,7 @@ def _tmdb_season_rows(config, source_id, seasons):
                 e["id"],
                 e.get("name"),
                 e.get("air_date"),
+                e.get("runtime"),
             )
             for e in season.get("episodes") or []
         ]
@@ -579,6 +587,7 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
                             e["id"],
                             e.get("name"),
                             e.get("aired"),
+                            e.get("runtime"),
                         )
                     )
                 if not (response.get("links") or {}).get("next"):
@@ -714,7 +723,12 @@ def _group_episodes(config, source_id, group):
                 # 剧集组比集表新：等集表更新后再出现，不凭空编一集。
                 continue
             row = episode_row(
-                season["order"], order + 1, episode_id, source["title"], source["date"]
+                season["order"],
+                order + 1,
+                episode_id,
+                source["title"],
+                source["date"],
+                source.get("runtime"),
             )
             # 同一集在播出集序里的集号：按播出顺序数的集号（发行包、字幕包）靠它对回来。
             result.append({**row, "aired_key": source["key"]})

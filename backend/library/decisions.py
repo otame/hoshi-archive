@@ -37,6 +37,7 @@ def _assigns_a_run(data):
 
 def _assign_each_file(c, d, keys, data):
     from ..media.decisions import record_mappings
+    from ..media.media_review import validate_consecutive_range
 
     chosen = data["mappings"]
     extras = data.get("extras") or []
@@ -49,9 +50,12 @@ def _assign_each_file(c, d, keys, data):
         raise HTTPException(422, "作为花絮的文件不能同时指定集")
     if not set(chosen) <= listed:
         raise HTTPException(409, "下载文件已变化，请刷新后重新选择")
+    targets_by_key = {t["key"]: t for t in c["targets"]}
     wanted = [k for ks in chosen.values() for k in ks]
     if not set(wanted) <= keys:
         raise HTTPException(422, "请指定该单内的目标集")
+    for ks in chosen.values():
+        validate_consecutive_range(ks, targets_by_key)
     if len(set(wanted)) != len(wanted):
         raise HTTPException(422, "有两个文件指定了同一集，请重新核对")
     record_mappings(d, chosen, extras)

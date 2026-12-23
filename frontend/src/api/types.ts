@@ -167,6 +167,23 @@ export type PackPreviewJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-packs/preview"]["post"]
 >;
 export type PackConfirm = Model<"PackConfirm">;
+export type VolumeChapter = Model<"VolumeChapter">;
+export type VolumeCandidate = Model<"VolumeCandidate">;
+export type VolumeTransferGroup = Model<"VolumeTransferGroup">;
+export type VolumeConfirm = Model<"VolumeConfirm">;
+export type VolumeConfirmResult = Model<"VolumeConfirmResult">;
+export type SpecialChecks = Model<"SpecialChecks">;
+export type SpecialCandidate = Model<"SpecialCandidate">;
+export type SpecialTargetOption = Model<"SpecialTargetOption">;
+export type MediaReviewOverview = Model<"MediaReviewOverview">;
+export type SubtitleOnlyEpisode = Model<"SubtitleOnlyEpisode">;
+export type SubtitleOnlyVideo = Model<"SubtitleOnlyVideo">;
+export type SubtitleOnlyDraftItem = Model<"SubtitleOnlyDraftItem">;
+export type SubtitleOnlyOverview = Model<"SubtitleOnlyOverview">;
+export type SubtitleOnlyResult = Model<"SubtitleOnlyResult">;
+export type SubtitleOnlyJson = JsonBodyOf<
+  paths["/api/collections/{cid}/subtitle-only"]["post"]
+>;
 export type ArtworkChoice = Model<"ArtworkChoice">;
 export type StoredArtwork = Model<"StoredArtwork">;
 export type MatchDecision = Model<"MatchDecision">;

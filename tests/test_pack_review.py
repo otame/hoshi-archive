@@ -331,3 +331,96 @@ def test_multi_season_arc_subtitle_pack_preview_and_selective_review(tmp_path):
         ).status_code
         == 200
     )
+
+
+def test_subtitle_only_entry_for_s00_and_missing_plex_season(tmp_path, monkeypatch):
+    """只补字幕入口：Plex 认领快照缺失 S00 和 S02 时，仍可直接为 S00/单集补写字幕且不改动视频。"""
+    from backend import plex
+    from backend.media.adoption import adopt
+    from backend.media.core import stamp
+
+    client, lib, c, base = client_and_order(tmp_path)
+    cid = c["id"]
+    tv_root = Path(c["library_root"])
+    show = tv_root / "星轨档案 (2023) {tmdb-900001}"
+    (show / "S01").mkdir(parents=True, exist_ok=True)
+    (show / "S00").mkdir(parents=True, exist_ok=True)
+    (show / "S02").mkdir(parents=True, exist_ok=True)
+
+    s01_video = show / "S01" / "S01E01 - 星轨档案 (2023).mkv"
+    s00_video = show / "S00" / "星轨档案 - S00E01.mkv"
+    s02_video = show / "S02" / "星轨档案 - S02E01.mkv"
+    for p, tag in ((s01_video, b"vid-s01"), (s00_video, b"vid-s00"), (s02_video, b"vid-s02")):
+        p.write_bytes(tag)
+
+    adopt(lib.folder, lib._config_for(c), c, [{"key": "S01E01", "path": s01_video, "tier": "bdrip"}])
+    # 模拟 Plex 认领快照只含 S01，不包含 S00 和 S02。
+    monkeypatch.setattr(
+        plex,
+        "snapshot",
+        lambda *a, **kw: (
+            {"state": "ready", "updated": 100.0},
+            [{"kind": "tv", "ids": ["tmdb:900001"], "seasons": {"1": [1]}}],
+        ),
+    )
+
+    overview = client.get(f"/api/collections/{cid}/subtitle-only")
+    assert overview.status_code == 200, overview.text
+    body = overview.json()
+    by_key = {ep["key"]: ep for ep in body["episodes"]}
+    assert by_key["S00E01"]["in_collection"] is False
+    assert by_key["S00E01"]["in_plex_snapshot"] is False
+    assert by_key["S00E01"]["video_path"] == str(s00_video.resolve())
+    assert by_key["S02E01"]["in_collection"] is False
+    assert by_key["S02E01"]["video_path"] == str(s02_video.resolve())
+
+    # 1. 为 S00E01 上传单份字幕：写入视频旁，且视频字节与 stat 丝毫未动。
+    before_stamp = stamp(s00_video)
+    before_bytes = s00_video.read_bytes()
+    srt_v1 = b"1\n00:00:00,100 --> 00:00:02,000\n\xe7\x89\xb9\xe5\x88\xab\xe7\xaf\x87\xe7\xac\xac\xe4\xb8\x80\xe7\x89\x88\xe5\xad\x97\xe5\xb9\x95\xe3\x80\x82\n"
+    res = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        files={"file": ("S00E01.chs.srt", srt_v1, "text/plain")},
+        data={"key": "S00E01"},
+    )
+    assert res.status_code == 200, res.text
+    written = Path(res.json()["subtitle_path"])
+    assert written == s00_video.with_name("星轨档案 - S00E01.zh.srt")
+    assert written.read_bytes() == srt_v1
+    assert stamp(s00_video) == before_stamp and s00_video.read_bytes() == before_bytes
+
+    # 已有不同内容的同名字幕时默认保护返回 409，显式 replace=true 后才覆盖。
+    srt_v2 = b"1\n00:00:00,100 --> 00:00:02,500\n\xe7\x89\xb9\xe5\x88\xab\xe7\xaf\x87\xe4\xbf\xae\xe8\xae\xa2\xe7\x89\x88\xe5\xad\x97\xe5\xb9\x95\xe3\x80\x82\n"
+    blocked = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        files={"file": ("S00E01.chs.srt", srt_v2, "text/plain")},
+        data={"key": "S00E01"},
+    )
+    assert blocked.status_code == 409 and written.read_bytes() == srt_v1
+    replaced = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        files={"file": ("S00E01.chs.srt", srt_v2, "text/plain")},
+        data={"key": "S00E01", "replace": "true"},
+    )
+    assert replaced.status_code == 200 and replaced.json()["replaced"] is True
+    assert written.read_bytes() == srt_v2
+
+    # 2. 从字幕包预览草稿里选一份字幕直接补给不在 Plex 快照里的 S02E01。
+    draft = client.post(base + "/preview", files=pack(["S02E01.chs.srt"])).json()
+    draft_item_id = draft["items"][0]["id"]
+    s02_res = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        json={"key": "S02E01", "draft_item_id": draft_item_id},
+    )
+    assert s02_res.status_code == 200, s02_res.text
+    assert Path(s02_res.json()["subtitle_path"]).is_file()
+    assert s02_video.read_bytes() == b"vid-s02"
+
+    # 3. 媒体库外的视频路径被拒绝。
+    outside = tmp_path / "outside.mkv"
+    outside.write_bytes(b"other")
+    escaped = client.post(
+        f"/api/collections/{cid}/subtitle-only",
+        json={"key": "S02E01", "video_path": str(outside), "draft_item_id": draft_item_id},
+    )
+    assert escaped.status_code == 422

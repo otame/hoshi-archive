@@ -167,6 +167,7 @@ class Target(Shape):
     episode: int | None = None
     title: str | None = None
     date: str | None = None
+    runtime: int | None = Field(None, description="单集片长（分钟），元数据未提供时为空")
     provider_episode_id: str | int | None = None
     fixture_content: str | None = Field(None, description="仅演示数据：用来比对集序的内容标记")
 
@@ -1388,3 +1389,133 @@ class UpgradeOverview(Shape):
     downloading: int
     attention: int
     items: list[UpgradeItem]
+
+
+# ---- 合并视频章节预排与特别篇待核 ----
+
+
+class VolumeChapter(Shape):
+    start: float
+    end: float
+    clock: str
+    title: str
+
+
+class VolumeCandidate(Shape):
+    asset_id: str
+    relative: str
+    transfer_id: str
+    volume_number: int | None = None
+    season: int | None = None
+    duration_seconds: float
+    duration_clock: str
+    chapters: list[VolumeChapter]
+    episode_count: int | None = None
+    starts: list[float]
+    basis: str
+    sure: bool
+    status: Literal["ready", "position", "pending", "fixed"]
+    keys: list[str]
+    reason: str
+
+
+class VolumeTransferGroup(Shape):
+    transfer_id: str
+    title: str
+    ready_count: int
+    items: list[VolumeCandidate]
+
+
+class SpecialChecks(Shape):
+    title: Literal["match", "none", "mismatch"]
+    date: Literal["match", "none", "mismatch"]
+    runtime: Literal["match", "none", "mismatch"]
+
+
+class SpecialCandidate(Shape):
+    asset_id: str
+    relative: str
+    transfer_id: str
+    status: Literal["pending"]
+    duration_seconds: float
+    duration_clock: str
+    detected_date: str
+    suggested_key: str | None = None
+    checks: SpecialChecks
+    basis: str
+    reason: str
+    in_scope: bool
+
+
+class SpecialTargetOption(Shape):
+    key: str
+    season: int
+    episode: int
+    title: str
+    date: str
+    runtime: int | None = None
+    occupied: bool
+
+
+class MediaReviewOverview(Shape):
+    volumes: list[VolumeTransferGroup]
+    specials: list[SpecialCandidate]
+    s00_targets: list[SpecialTargetOption]
+    occupied: list[str]
+    token: str
+
+
+class VolumeConfirmResult(Shape):
+    confirmed: int
+    episodes: int
+
+
+# ---- 只补字幕入口 ----
+
+
+class SubtitleOnlyEpisode(Shape):
+    key: str
+    season: int | None = None
+    episode: int | None = None
+    title: str
+    date: str
+    runtime: int | None = None
+    in_collection: bool
+    in_plex_snapshot: bool
+    video_path: str | None = None
+    video_relative: str | None = None
+    existing_subtitles: list[str]
+
+
+class SubtitleOnlyVideo(Shape):
+    path: str
+    relative: str
+    matched_key: str | None = None
+    existing_subtitles: list[str]
+
+
+class SubtitleOnlyDraftItem(Shape):
+    id: str
+    label: str
+    language: str
+    preview: list[str]
+    hint: str | None = None
+
+
+class SubtitleOnlyOverview(Shape):
+    work_folder: str
+    episodes: list[SubtitleOnlyEpisode]
+    videos: list[SubtitleOnlyVideo]
+    has_draft: bool
+    draft_items: list[SubtitleOnlyDraftItem]
+
+
+class SubtitleOnlyResult(Shape):
+    key: str
+    video_path: str
+    video_relative: str
+    subtitle_path: str
+    subtitle_relative: str
+    language: str
+    replaced: bool
+    already_present: bool

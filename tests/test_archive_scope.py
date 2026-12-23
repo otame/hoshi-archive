@@ -491,3 +491,147 @@ def test_raw_manifest_review_and_dismissal(tmp_path):
         ).is_success
         assert library._work_once()
         assert not library.collection(cid)["report"].get("scope_candidates")
+
+
+@pytest.mark.integration
+def test_specials_cross_check_title_date_runtime_and_never_occupy_regular(tmp_path, monkeypatch):
+    """未确认特别篇显式停在待核状态、绝不占用正片 S01+ 集号；候选匹配交叉核对标题、播出日期和片长。"""
+    from backend import catalog
+    from backend.media import media_review
+
+    work = {
+        "provider": "tmdb",
+        "kind": "tv",
+        "source_id": "990040",
+        "title": "星轨巡航",
+        "english_title": "Starlight Patrol",
+        "year": 2025,
+        "date": "2025-01-05",
+        "orders": ["aired"],
+        "external_ids": {},
+    }
+    regular = [
+        {
+            "key": f"S01E{n:02d}",
+            "season": 1,
+            "episode": n,
+            "provider_episode_id": str(770000 + n),
+            "title": f"正片第 {n} 集",
+            "date": f"2025-01-{n:02d}",
+            "runtime": 24,
+        }
+        for n in range(1, 4)
+    ]
+    specials = [
+        {
+            "key": "S00E01",
+            "season": 0,
+            "episode": 1,
+            "provider_episode_id": "770901",
+            "title": "Harbor Lights",
+            "date": "2025-03-28",
+            "runtime": 24,
+        },
+        {
+            "key": "S00E02",
+            "season": 0,
+            "episode": 2,
+            "provider_episode_id": "770902",
+            "title": "Station Interlude",
+            "date": "2025-04-12",
+            "runtime": 4,
+        },
+    ]
+
+    # 1. 未选 S00 时，任何 SP/OVA/短片文件绝不能占用 S01+ 集号。
+    s01_only = {"work": work, "targets": regular, "order": "aired", "decisions": {}}
+    for rel in (
+        "SP01.mkv",
+        "OVA 01.mkv",
+        "SP/Starlight Patrol [01].mkv",
+        "Shorts/Starlight Patrol [01].mkv",
+        "Specials/Starlight Patrol - 02.mkv",
+    ):
+        assert source_keys(rel, s01_only)[0] == [], rel
+
+    # 2. 交叉核对标题、播出日期和片长：全部吻合才建议，任一项冲突清空建议并写明原因。
+    good = media_review.match_special(
+        "SP/Starlight Patrol [Harbor Lights][2025-03-28].mkv", specials, work, duration=1450.0
+    )
+    assert good["suggested_key"] == "S00E01"
+    assert good["checks"] == {"title": "match", "date": "match", "runtime": "match"}
+
+    bad_date = media_review.match_special(
+        "SP/Starlight Patrol [Harbor Lights][2025-05-01].mkv", specials, work, duration=1450.0
+    )
+    assert bad_date["suggested_key"] is None and bad_date["checks"]["date"] == "mismatch"
+
+    bad_runtime = media_review.match_special(
+        "SP/Starlight Patrol [Harbor Lights][2025-03-28].mkv", specials, work, duration=210.0
+    )
+    assert bad_runtime["suggested_key"] is None and bad_runtime["checks"]["runtime"] == "mismatch"
+
+    by_date_rt = media_review.match_special(
+        "SP/Starlight Patrol Bonus [2025-04-12].mkv", specials, work, duration=235.0
+    )
+    assert by_date_rt["suggested_key"] == "S00E02"
+    assert by_date_rt["checks"] == {"title": "none", "date": "match", "runtime": "match"}
+
+    bad_tentative = media_review.match_special(
+        "SP01.mkv", specials, work, duration=180.0, tentative_key="S00E01"
+    )
+    assert bad_tentative["suggested_key"] is None and bad_tentative["checks"]["runtime"] == "mismatch"
+
+    # 3. 端到端接口：未确认 SP 显式留在 pending（待核）队列中，不占用 S01E01。
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as client:
+        lib = client.app.state.library
+        monkeypatch.setattr(catalog, "get_episodes", lambda *a, **kw: [*specials, *regular])
+        c = lib.create(work, "aired", regular, {"preview": False, "season_pack": True})
+        cid = c["id"]
+        downloads = Path(lib.folder) / "downloads" / "SPPack"
+        (downloads / "SP").mkdir(parents=True, exist_ok=True)
+        files = {
+            "SP/Starlight Patrol [Harbor Lights][2025-03-28].mkv": 1450.0,
+            "SP/Starlight Patrol [Harbor Lights][2025-09-09].mkv": 210.0,
+        }
+        assets = []
+        for rel, _ in files.items():
+            p = downloads / rel
+            p.write_bytes(MOVIE.read_bytes())
+            assets.append({"relative": f"SPPack/{rel}", "path": str(p), "transfer_id": "t1"})
+        scope_cands = [
+            {"asset_id": f"t1:SPPack/{rel}", "relative": f"SPPack/{rel}", "season": 0, "keys": []}
+            for rel in files
+        ]
+        with lib.store.tx() as run:
+            run(
+                "UPDATE collections SET report=? WHERE id=?",
+                (
+                    __import__("json").dumps(
+                        {"scope_candidates": scope_cands, "rows": [], "videos": [], "transfers": []},
+                        ensure_ascii=False,
+                    ),
+                    cid,
+                ),
+            )
+        monkeypatch.setattr(
+            media_review, "load_assets", lambda *a, **kw: {"assets": assets, "transfers": [], "issues": []}
+        )
+        monkeypatch.setattr(
+            media_review,
+            "probe",
+            lambda path, config: {
+                "format": {"duration": str(files["SP/" + Path(path).name])},
+                "streams": [{"codec_type": "video"}],
+                "chapters": [],
+            },
+        )
+        resp = client.get(f"/api/collections/{cid}/media-review")
+        assert resp.status_code == 200, resp.text
+        queue = resp.json()["specials"]
+        assert len(queue) == 2 and all(i["status"] == "pending" for i in queue)
+        by_name = {Path(i["relative"]).name: i for i in queue}
+        assert by_name["Starlight Patrol [Harbor Lights][2025-03-28].mkv"]["suggested_key"] == "S00E01"
+        mismatch = by_name["Starlight Patrol [Harbor Lights][2025-09-09].mkv"]
+        assert mismatch["suggested_key"] is None and mismatch["checks"]["date"] == "mismatch"
+        assert mismatch["checks"]["runtime"] == "mismatch"
