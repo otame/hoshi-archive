@@ -1580,4 +1580,109 @@ html[data-theme="dark"] .selection-bar {
   gap: 4px;
   flex-wrap: wrap;
 }
+
+/* ---- 轻量媒体检查与抽样解码 ---- */
+.media-check {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  background: var(--raised);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r);
+}
+.media-check-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.media-check-head > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.media-check-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.media-check-counts {
+  margin-top: 10px;
+}
+.media-check-list {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.media-check-item {
+  display: grid;
+  gap: 5px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.media-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.media-check-row code {
+  overflow-wrap: anywhere;
+}
+.media-check-row button {
+  margin-left: auto;
+}
+.media-check-summary {
+  margin: 0;
+  font-size: 13.5px;
+}
+.media-check-windows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.media-check-windows .is-ok {
+  color: var(--ok);
+}
+.media-check-windows .is-error {
+  color: var(--warn);
+}
+.media-check-issues {
+  display: grid;
+  gap: 8px;
+}
+.media-check-issues:empty {
+  display: none;
+}
+.media-check-group {
+  padding: 8px 10px;
+  border-radius: var(--r-s, 8px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.media-check-group > strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  color: var(--warn);
+}
+.media-check-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.media-check-group li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 } /* @layer pages */

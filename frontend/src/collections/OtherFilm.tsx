@@ -154,7 +154,11 @@ export default function OtherFilm({
       ))}
       {waiting.length > 0 && (
         <section className="panel archive-scope" aria-label="下载里的另一部电影">
-          <b>这个下载里还有另一部电影</b>
+          <b>
+            {films.length > 1
+              ? `这个下载里还有另外 ${films.length} 部电影`
+              : "这个下载里还有另一部电影"}
+          </b>
           <p className="muted">
             收进它自己的片单后，两张片单各取自己的正片和花絮，不用重新下载；那边已有的 WEB
             版会按平常的规则换成 BD。决定之前保留下载源文件。

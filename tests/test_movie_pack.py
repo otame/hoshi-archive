@@ -289,3 +289,76 @@ def test_files_can_be_filed_as_bonus_material_and_taken_back(lib):
     lib.decide(c["id"], "resequence", {"files": [film]})
     decisions = lib.collection(c["id"])["decisions"]
     assert json.dumps([decisions["mappings"], decisions["extra_assets"]]) == "[{}, []]"
+
+
+@pytest.mark.integration
+def test_four_films_sharing_one_candidate_keep_single_download_task(lib):
+    from backend.transfers import service as transfer_service
+
+    chapters = [
+        ("910001", "北极光剧场版 第一章 启程", "Aurora Skies Movie 1 Departure"),
+        ("910002", "北极光剧场版 第二章 渡海", "Aurora Skies Movie 2 Crossing"),
+        ("910003", "北极光剧场版 第三章 极夜", "Aurora Skies Movie 3 Polar Night"),
+        ("910004", "北极光剧场版 第四章 归航", "Aurora Skies Movie 4 Return"),
+    ]
+    collections = [
+        order(
+            lib,
+            {
+                "provider": "tmdb",
+                "kind": "movie",
+                "source_id": sid,
+                "year": 2026,
+                "title": title,
+                "english_title": en,
+            },
+        )
+        for sid, title, en in chapters
+    ]
+    shared_hash = "4" * 40
+    shared_magnet = (
+        f"magnet:?xt=urn:btih:{shared_hash}&dn=Aurora.Skies.Movies.1-4.BDRip.1080p"
+    )
+    cfg = lib.config()
+    submitted_ids = [
+        transfer_service.submit(
+            lib.folder,
+            cfg,
+            c,
+            {"magnet": shared_magnet, "title": "[Orbit] Aurora Skies Movies 1-4 [BDRip]"},
+        )["id"]
+        for c in collections
+    ]
+    # 四部电影共用同一候选，只创建并保留一个下载任务。
+    assert len(set(submitted_ids)) == 1
+    tid = submitted_ids[0]
+    # 再次通过 share 关联也不产生重复任务或重复关联。
+    for other in collections[1:]:
+        transfer_service.share(lib.folder, "demo", collections[0]["id"], tid, other["id"])
+
+    with transfer_db(lib.folder, "demo") as db:
+        transfer_rows = db.execute("SELECT id FROM transfers").fetchall()
+        link_rows = db.execute("SELECT collection, transfer_id FROM links").fetchall()
+    assert [r["id"] for r in transfer_rows] == [tid]
+    assert len(link_rows) == 4
+    assert {r["collection"] for r in link_rows} == {c["id"] for c in collections}
+    assert set(transfer_service.sharing(lib.folder, "demo", collections[0]["id"])[tid]) == {
+        c["id"] for c in collections[1:]
+    }
+
+    # 四张片单共用这一个任务，各取自己的正片、互不误收。
+    assets = [
+        _file(
+            lib,
+            f"[Orbit] Aurora Skies Movies/{en} [BDRip 1080p].mkv",
+            en.encode().ljust(4000, b"."),
+            tid,
+            "bdrip",
+            "[Orbit] Aurora Skies Movies 1-4 [BDRip]",
+        )
+        for _, _, en in chapters
+    ]
+    for c, (_, _, en) in zip(collections, chapters):
+        plan, _, _, report = cycle(lib, c, assets)
+        assert plan["rows"][0]["relative"].endswith(f"{en} [BDRip 1080p].mkv")
+        assert not report["issues"] and report["complete"] is True

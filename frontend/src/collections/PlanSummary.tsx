@@ -3,9 +3,21 @@ import type { PlanSummary } from "../api/types";
 import { bytes } from "../lib/format";
 import { episodeLabel } from "../components/readiness";
 import { ArcMappingList, SeasonBreakdown } from "./ArcMappings";
+import { languageName } from "./ConflictChoice";
 
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() || path;
+}
+
+function fpsText(fps?: number | null) {
+  return typeof fps === "number" && fps > 0 ? `${Number(fps.toFixed(3))} fps` : "未知";
+}
+
+function embeddedSubs(tracks?: { subtitles: string[]; subtitle_languages?: string[] | null } | null) {
+  if (tracks?.subtitle_languages?.length) {
+    return tracks.subtitle_languages.map(languageName).join("、");
+  }
+  return tracks?.subtitles.join("、") || "没有";
 }
 
 function Count({ label, value, warn = false }: { label: string; value: string | number; warn?: boolean }) {
@@ -68,13 +80,23 @@ export function PlanOverview({
                 </code>
               ))}
               <code className="plan-to">→ {r.destination}</code>
+              {(r.old[0]?.tracks?.fps || r.tracks?.fps) && (
+                <small>
+                  帧率：{fpsText(r.old[0]?.tracks?.fps)} → {fpsText(r.tracks?.fps)}
+                </small>
+              )}
               <small>
                 音轨：{r.old[0]?.tracks?.audio.join("、") || "未知"} → {r.tracks?.audio.join("、") || "未知"}
               </small>
               <small>
                 外挂字幕：{r.old_subtitles.join("、") || "没有"} → {r.new_subtitles.map(fileName).join("、") || "没有"}
-                {!!(r.old[0]?.tracks?.subtitles.length || r.tracks?.subtitles.length) &&
-                  `；内封字幕：${r.old[0]?.tracks?.subtitles.join("、") || "没有"} → ${r.tracks?.subtitles.join("、") || "没有"}`}
+                {!!(
+                  r.old[0]?.tracks?.subtitles.length ||
+                  r.tracks?.subtitles.length ||
+                  r.old[0]?.tracks?.subtitle_languages?.length ||
+                  r.tracks?.subtitle_languages?.length
+                ) &&
+                  `；内封字幕：${embeddedSubs(r.old[0]?.tracks)} → ${embeddedSubs(r.tracks)}`}
               </small>
             </div>
           ))}

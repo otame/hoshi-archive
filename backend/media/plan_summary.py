@@ -28,24 +28,81 @@ def _marks(name):
     return found or {fold_title(_BRACKETS.sub(" ", stem)) or fold_title(stem)}
 
 
-def describe_tracks(streams):
-    """音轨写成「jpn FLAC 2 声道（标题）」，内封字幕写标题，没有标题写语言。"""
-    found = {"audio": [], "subtitles": []}
-    for s in streams:
+def video_fps(stream):
+    """视频轨帧率（如 23.976、24.0），读不出有效数值时返回 None。"""
+    for field in ("avg_frame_rate", "r_frame_rate"):
+        raw = str(stream.get(field) or "").strip()
+        if not raw:
+            continue
+        try:
+            if "/" in raw:
+                num_s, den_s = raw.split("/", 1)
+                num, den = float(num_s), float(den_s)
+                value = num / den if den > 0 else 0.0
+            else:
+                value = float(raw)
+        except ValueError:
+            continue
+        if 0 < value <= 240:
+            return round(value, 3)
+    return None
+
+
+def channel_label(stream):
+    """把声道布局整理成常见的 5.1 / 2.0 / 7.1 / 1.0。"""
+    layout = str(stream.get("channel_layout") or "").strip().lower()
+    layout = re.sub(r"\([^)]*\)", "", layout).strip()
+    if layout in {"mono", "1.0"}:
+        return "1.0"
+    if layout in {"stereo", "2.0"}:
+        return "2.0"
+    if re.fullmatch(r"\d+\.\d+", layout):
+        return layout
+    channels = stream.get("channels")
+    if isinstance(channels, int) and channels > 0:
+        return {1: "1.0", 2: "2.0", 6: "5.1", 8: "7.1"}.get(channels, f"{channels} 声道")
+    return None
+
+
+def describe_tracks(streams, path=None):
+    """音轨写成「jpn FLAC 5.1（标题）」，内封字幕写标题，没有标题写语言；同时带上帧率、声道和字幕语言。"""
+    from .workflow import _embedded, _with_track_languages
+
+    inspected = _with_track_languages(streams, path) if path else streams
+    found = {
+        "audio": [],
+        "audio_channels": [],
+        "subtitles": [],
+        "subtitle_languages": [],
+        "fps": None,
+    }
+    for s in inspected:
         tags = {k.lower(): str(v) for k, v in (s.get("tags") or {}).items()}
         language, codec = tags.get("language") or "und", str(s.get("codec_name") or "").upper()
-        if s.get("codec_type") == "audio":
-            channels = f" {s['channels']} 声道" if s.get("channels") else ""
+        if s.get("codec_type") == "video" and found["fps"] is None:
+            found["fps"] = video_fps(s)
+        elif s.get("codec_type") == "audio":
+            ch = channel_label(s)
+            if ch and ch not in found["audio_channels"]:
+                found["audio_channels"].append(ch)
+            channels = f" {ch}" if ch else ""
             title = f"（{tags['title']}）" if tags.get("title") else ""
             found["audio"].append(f"{language} {codec}{channels}{title}")
         elif s.get("codec_type") == "subtitle":
             found["subtitles"].append(tags.get("title") or language)
+    found["subtitle_languages"] = list(
+        dict.fromkeys(
+            str(o.get("language") or "und")
+            for o in _embedded(inspected)
+            if o.get("purpose") != "partial"
+        )
+    )
     return found
 
 
 def _tracks(path, config):
     try:
-        return describe_tracks(probe(Path(path), config)["streams"])
+        return describe_tracks(probe(Path(path), config)["streams"], path)
     except (MediaError, OSError):
         return None
 

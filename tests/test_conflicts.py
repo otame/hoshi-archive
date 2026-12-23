@@ -246,3 +246,92 @@ def test_files_that_cannot_be_chosen_say_why(lib, monkeypatch):
     monkeypatch.setattr(conflicts, "probe", broken)
     with pytest.raises(HTTPException, match="已经损坏"):
         _choose(lib, c, "keep_existing", [item])
+
+
+def test_replacement_comparison_surfaces_fps_channels_and_subtitles(lib, monkeypatch):
+    from backend.media import plan_summary
+
+    c, assets, [dest] = _occupied(lib, "S01E01")
+    old_sub = dest.with_suffix(".ja.ass")
+    old_sub.write_text(ASS, encoding="utf-8")
+    incoming_path = Path(assets[0]["path"])
+
+    old_streams = [
+        {
+            "codec_type": "video",
+            "codec_name": "h264",
+            "width": 1920,
+            "height": 1080,
+            "avg_frame_rate": "24/1",
+        },
+        {
+            "codec_type": "audio",
+            "codec_name": "aac",
+            "channels": 2,
+            "channel_layout": "stereo",
+            "tags": {"language": "jpn"},
+        },
+        {"codec_type": "subtitle", "index": 2, "tags": {"language": "jpn"}},
+    ]
+    new_streams = [
+        {
+            "codec_type": "video",
+            "codec_name": "hevc",
+            "width": 1920,
+            "height": 1080,
+            "avg_frame_rate": "24000/1001",
+        },
+        {
+            "codec_type": "audio",
+            "codec_name": "flac",
+            "channels": 6,
+            "channel_layout": "5.1(side)",
+            "tags": {"language": "jpn"},
+        },
+        {"codec_type": "subtitle", "index": 2, "tags": {"language": "zh-Hans"}},
+        {"codec_type": "subtitle", "index": 3, "tags": {"language": "jpn"}},
+    ]
+
+    def fake_probe(path, cfg):
+        streams = new_streams if Path(path) == incoming_path else old_streams
+        return {"streams": streams}
+
+    monkeypatch.setattr(conflicts, "probe", fake_probe)
+    monkeypatch.setattr(plan_summary, "probe", fake_probe)
+
+    _run(lib, c, assets)
+    [shown] = _items(lib, c, "S01E01")
+    assert shown["existing"]["fps"] == 24.0
+    assert shown["incoming"]["fps"] == 23.976
+    assert shown["existing"]["audio_channels"] == ["2.0"]
+    assert shown["incoming"]["audio_channels"] == ["5.1"]
+    assert "5.1" in shown["incoming"]["audio"][0]
+    assert shown["existing"]["subtitles"] == ["ja"]
+    assert shown["incoming"]["subtitles"] == ["zh-Hans", "ja"]
+    assert shown["existing"]["sidecars"] == ["ja"]
+
+    # 入库预览汇总同样携带旧版与新版的帧率、声道和字幕语言。
+    summary = plan_summary.summarize(
+        {
+            "rows": [{"key": "S01E01", "published": False}],
+            "files": [
+                {
+                    "kind": "video",
+                    "key": "S01E01",
+                    "source": str(incoming_path),
+                    "destination": str(dest),
+                    "replaces": [{"dest": str(dest), "files": [str(dest), str(old_sub)]}],
+                }
+            ],
+            "extras": [],
+        },
+        lib._config_for(c),
+    )
+    rs.PlanSummary.model_validate(summary)
+    rep = summary["replacements"][0]
+    assert rep["old"][0]["tracks"]["fps"] == 24.0
+    assert rep["old"][0]["tracks"]["audio_channels"] == ["2.0"]
+    assert rep["old"][0]["tracks"]["subtitle_languages"] == ["ja"]
+    assert rep["tracks"]["fps"] == 23.976
+    assert rep["tracks"]["audio_channels"] == ["5.1"]
+    assert rep["tracks"]["subtitle_languages"] == ["zh-Hans", "ja"]

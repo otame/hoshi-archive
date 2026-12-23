@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import catalog, listing, media, readiness
@@ -397,6 +397,33 @@ def duplicates(request: Request, cid: str):
 
     library = request.app.state.library
     return inspect_collection(library, cid)
+
+
+@router.post("/collections/{cid}/media-check", responses=returns(rs.MediaCheckReport))
+def media_check(
+    request: Request,
+    cid: str,
+    payload: Annotated[rq.MediaCheckRequest, Body(default_factory=rq.MediaCheckRequest)],
+):
+    """媒体健康检查：默认轻量（容器、元数据、字幕时间轴），异常或指定文件才升级抽样解码。"""
+    from ..media.health import VALID_LEVELS, check_collection
+
+    body = payload.raw()
+    level = body.get("level") or "light"
+    if not isinstance(level, str) or level not in VALID_LEVELS:
+        raise HTTPException(422, "检查强度仅支持 light 或 sampled")
+    raw_keys = body.get("keys")
+    if raw_keys is not None:
+        if not isinstance(raw_keys, list) or not all(
+            isinstance(k, str) and k.strip() for k in raw_keys
+        ):
+            raise HTTPException(422, "集号列表格式无效")
+        keys = [k.strip() for k in raw_keys]
+    else:
+        keys = None
+    library = request.app.state.library
+    c = library.collection(cid)
+    return check_collection(library.folder, library._config_for(c), c, level=level, keys=keys)
 
 
 @router.post("/issues/{issue_id}/resolve")
