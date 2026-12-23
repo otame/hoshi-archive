@@ -390,6 +390,15 @@ def conflicts(request: Request, cid: str, key: str | None = None):
     return {"items": compare(library.folder, library._config_for(c), c, key)}
 
 
+@router.get("/collections/{cid}/duplicates", responses=returns(rs.DuplicateAudit))
+def duplicates(request: Request, cid: str):
+    """跨命名只读查重清单：区分硬链接、重复副本和多版本，不修改或删除任何文件。"""
+    from ..media.duplicates import inspect_collection
+
+    library = request.app.state.library
+    return inspect_collection(library, cid)
+
+
 @router.post("/issues/{issue_id}/resolve")
 def resolve(request: Request, issue_id: str, payload: rq.IssueDecision):
     body = payload.raw()
