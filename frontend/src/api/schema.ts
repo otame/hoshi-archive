@@ -481,6 +481,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/media-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Media Review Overview
+         * @description 合并视频按章节预排候选与特别篇待核队列。
+         */
+        get: operations["media_review_overview_api_collections__cid__media_review_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/media-review/volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Merged Volumes
+         * @description 批量确认合并视频的连续集号范围。
+         */
+        post: operations["confirm_merged_volumes_api_collections__cid__media_review_volumes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/pause": {
         parameters: {
             query?: never;
@@ -639,6 +679,30 @@ export interface paths {
          * @description 上传单份字幕（multipart 的 file 字段），或 JSON 形式的重新授权、论坛搜索。
          */
         post: operations["subtitles_api_collections__cid__subtitle_inputs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/subtitle-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subtitle Only Overview
+         * @description 只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。
+         */
+        get: operations["subtitle_only_overview_api_collections__cid__subtitle_only_get"];
+        put?: never;
+        /**
+         * Subtitle Only Apply
+         * @description 只补单集或特别篇字幕：直接写入媒体库视频旁，不重新下载或改动视频。
+         */
+        post: operations["subtitle_only_apply_api_collections__cid__subtitle_only_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3383,6 +3447,21 @@ export interface components {
             /** Source Id */
             source_id: string;
         };
+        /** MediaReviewOverview */
+        MediaReviewOverview: {
+            /** Occupied */
+            occupied: string[];
+            /** S00 Targets */
+            s00_targets: components["schemas"]["SpecialTargetOption"][];
+            /** Specials */
+            specials: components["schemas"]["SpecialCandidate"][];
+            /** Token */
+            token: string;
+            /** Volumes */
+            volumes: components["schemas"]["VolumeTransferGroup"][];
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * NamingPreviewRequest
          * @description 命名预览：发剧集或电影的一对格式。
@@ -5044,6 +5123,76 @@ export interface components {
              */
             tier: "auto" | "bd" | "web";
         };
+        /** SpecialCandidate */
+        SpecialCandidate: {
+            /** Asset Id */
+            asset_id: string;
+            /** Basis */
+            basis: string;
+            checks: components["schemas"]["SpecialChecks"];
+            /** Detected Date */
+            detected_date: string;
+            /** Duration Clock */
+            duration_clock: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** In Scope */
+            in_scope: boolean;
+            /** Reason */
+            reason: string;
+            /** Relative */
+            relative: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "pending";
+            /** Suggested Key */
+            suggested_key?: string | null;
+            /** Transfer Id */
+            transfer_id: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SpecialChecks */
+        SpecialChecks: {
+            /**
+             * Date
+             * @enum {string}
+             */
+            date: "match" | "none" | "mismatch";
+            /**
+             * Runtime
+             * @enum {string}
+             */
+            runtime: "match" | "none" | "mismatch";
+            /**
+             * Title
+             * @enum {string}
+             */
+            title: "match" | "none" | "mismatch";
+        } & {
+            [key: string]: unknown;
+        };
+        /** SpecialTargetOption */
+        SpecialTargetOption: {
+            /** Date */
+            date: string;
+            /** Episode */
+            episode: number;
+            /** Key */
+            key: string;
+            /** Occupied */
+            occupied: boolean;
+            /** Runtime */
+            runtime?: number | null;
+            /** Season */
+            season: number;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** SpotItem */
         SpotItem: {
             /** Backdrop */
@@ -5614,6 +5763,97 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SubtitleOnlyDraftItem */
+        SubtitleOnlyDraftItem: {
+            /** Hint */
+            hint?: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Language */
+            language: string;
+            /** Preview */
+            preview: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleOnlyEpisode */
+        SubtitleOnlyEpisode: {
+            /** Date */
+            date: string;
+            /** Episode */
+            episode?: number | null;
+            /** Existing Subtitles */
+            existing_subtitles: string[];
+            /** In Collection */
+            in_collection: boolean;
+            /** In Plex Snapshot */
+            in_plex_snapshot: boolean;
+            /** Key */
+            key: string;
+            /** Runtime */
+            runtime?: number | null;
+            /** Season */
+            season?: number | null;
+            /** Title */
+            title: string;
+            /** Video Path */
+            video_path?: string | null;
+            /** Video Relative */
+            video_relative?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleOnlyOverview */
+        SubtitleOnlyOverview: {
+            /** Draft Items */
+            draft_items: components["schemas"]["SubtitleOnlyDraftItem"][];
+            /** Episodes */
+            episodes: components["schemas"]["SubtitleOnlyEpisode"][];
+            /** Has Draft */
+            has_draft: boolean;
+            /** Videos */
+            videos: components["schemas"]["SubtitleOnlyVideo"][];
+            /** Work Folder */
+            work_folder: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleOnlyResult */
+        SubtitleOnlyResult: {
+            /** Already Present */
+            already_present: boolean;
+            /** Key */
+            key: string;
+            /** Language */
+            language: string;
+            /** Replaced */
+            replaced: boolean;
+            /** Subtitle Path */
+            subtitle_path: string;
+            /** Subtitle Relative */
+            subtitle_relative: string;
+            /** Video Path */
+            video_path: string;
+            /** Video Relative */
+            video_relative: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubtitleOnlyVideo */
+        SubtitleOnlyVideo: {
+            /** Existing Subtitles */
+            existing_subtitles: string[];
+            /** Matched Key */
+            matched_key?: string | null;
+            /** Path */
+            path: string;
+            /** Relative */
+            relative: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** Target */
         Target: {
             /** Date */
@@ -5632,6 +5872,11 @@ export interface components {
             key: string;
             /** Provider Episode Id */
             provider_episode_id?: string | number | null;
+            /**
+             * Runtime
+             * @description 单集片长（分钟），元数据未提供时为空
+             */
+            runtime?: number | null;
             /** Season */
             season?: number | null;
             /** Title */
@@ -6342,6 +6587,94 @@ export interface components {
              * @description 页面上显示的一句话
              */
             text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VolumeCandidate */
+        VolumeCandidate: {
+            /** Asset Id */
+            asset_id: string;
+            /** Basis */
+            basis: string;
+            /** Chapters */
+            chapters: components["schemas"]["VolumeChapter"][];
+            /** Duration Clock */
+            duration_clock: string;
+            /** Duration Seconds */
+            duration_seconds: number;
+            /** Episode Count */
+            episode_count?: number | null;
+            /** Keys */
+            keys: string[];
+            /** Reason */
+            reason: string;
+            /** Relative */
+            relative: string;
+            /** Season */
+            season?: number | null;
+            /** Starts */
+            starts: number[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "position" | "pending" | "fixed";
+            /** Sure */
+            sure: boolean;
+            /** Transfer Id */
+            transfer_id: string;
+            /** Volume Number */
+            volume_number?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VolumeChapter */
+        VolumeChapter: {
+            /** Clock */
+            clock: string;
+            /** End */
+            end: number;
+            /** Start */
+            start: number;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * VolumeConfirm
+         * @description 批量确认合并视频（一卷多集）的连续集号范围。
+         */
+        VolumeConfirm: {
+            /**
+             * Mappings
+             * @description 文件 asset_id → 同一季内连续的集号列表，例如 ['S01E01', ..., 'S01E09']
+             */
+            mappings?: {
+                [key: string]: string[];
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VolumeConfirmResult */
+        VolumeConfirmResult: {
+            /** Confirmed */
+            confirmed: number;
+            /** Episodes */
+            episodes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** VolumeTransferGroup */
+        VolumeTransferGroup: {
+            /** Items */
+            items: components["schemas"]["VolumeCandidate"][];
+            /** Ready Count */
+            ready_count: number;
+            /** Title */
+            title: string;
+            /** Transfer Id */
+            transfer_id: string;
         } & {
             [key: string]: unknown;
         };
@@ -7926,6 +8259,72 @@ export interface operations {
             };
         };
     };
+    media_review_overview_api_collections__cid__media_review_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaReviewOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm_merged_volumes_api_collections__cid__media_review_volumes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VolumeConfirm"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VolumeConfirmResult"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     pause_download_api_collections__cid__pause_post: {
         parameters: {
             query?: never;
@@ -8303,6 +8702,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    subtitle_only_overview_api_collections__cid__subtitle_only_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleOnlyOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    subtitle_only_apply_api_collections__cid__subtitle_only_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Candidate Id
+                     * @description 片单字幕池里的字幕候选 ID
+                     */
+                    candidate_id?: string | null;
+                    /**
+                     * Draft Item Id
+                     * @description 当前字幕包预览里的字幕条目 ID
+                     */
+                    draft_item_id?: string | null;
+                    /**
+                     * Key
+                     * @description 目标集号，例如 S00E01、S01E05 或 movie
+                     */
+                    key?: string | null;
+                    /**
+                     * Language
+                     * @description 纠正写入时的字幕语言标签
+                     */
+                    language?: ("zh-Hans" | "zh-Hant" | "zh") | null;
+                    /**
+                     * Replace
+                     * @description 目标位置已有同名字幕时是否覆盖
+                     * @default false
+                     */
+                    replace?: boolean;
+                    /**
+                     * Video Path
+                     * @description 媒体库里已有视频的绝对路径；自动唯一匹配时可省略
+                     */
+                    video_path?: string | null;
+                } & {
+                    [key: string]: unknown;
+                };
+                "multipart/form-data": {
+                    /** @description 单份 ASS、SSA 或 SRT 字幕文件，不超过 36 MiB */
+                    file: string;
+                    /** @description 目标集号，例如 S00E01、S01E05 或 movie */
+                    key?: string;
+                    /**
+                     * @description 字幕语言标签（可选）
+                     * @enum {string}
+                     */
+                    language?: "zh-Hans" | "zh-Hant" | "zh";
+                    /** @description 是否覆盖已有同名字幕 */
+                    replace?: boolean;
+                    /** @description 媒体库已有视频路径（可选） */
+                    video_path?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleOnlyResult"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

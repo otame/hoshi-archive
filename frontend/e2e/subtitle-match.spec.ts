@@ -124,3 +124,204 @@ test("同名字幕挡住写入时标出来，对比后逐集选择替换或保�
     await request.delete(path).catch(() => {});
   }
 });
+
+test("一卷多集章节预排批量确认、特别篇待核与只补 S00 字幕入口", async ({ page, request }) => {
+  const keys = Array.from({ length: 12 }, (_, i) => `S01E${String(i + 1).padStart(2, "0")}`);
+  const collection = await (
+    await request.post("/api/collections", {
+      data: {
+        work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+        keys,
+      },
+    })
+  ).json();
+  const cid = collection.id as string;
+  try {
+    // 模拟片单报告里有一卷未匹配合并视频和一条待核特别篇，以展示章节预排与特别篇待核队列。
+    await page.route(`**/api/collections/${cid}`, async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const resp = await route.fetch();
+      const body = await resp.json();
+      body.report = {
+        ...body.report,
+        transfers: [{ id: "t1", title: "Silver Wing BD", status: "ready" }],
+        videos: [
+          {
+            asset_id: "t1:Vol.01.mkv",
+            relative: "Vol.01.mkv",
+            transfer_id: "t1",
+            keys: [],
+            mapping: null,
+          },
+        ],
+        scope_candidates: [
+          { asset_id: "t1:SP/Short01.mkv", relative: "SP/Short01.mkv", season: 0, keys: [] },
+        ],
+      };
+      return route.fulfill({ response: resp, json: body });
+    });
+
+    let confirmedMappings: Record<string, string[]> | null = null;
+    await page.route(`**/api/collections/${cid}/media-review`, (route) =>
+      route.fulfill({
+        json: {
+          volumes: [
+            {
+              transfer_id: "t1",
+              title: "Silver Wing BD",
+              ready_count: 1,
+              items: [
+                {
+                  asset_id: "t1:Vol.01.mkv",
+                  relative: "Vol.01.mkv",
+                  transfer_id: "t1",
+                  volume_number: 1,
+                  season: 1,
+                  duration_seconds: 5760,
+                  duration_clock: "1:36:00",
+                  chapters: [
+                    { start: 0, end: 1440, clock: "0:00", title: "Chapter 01" },
+                    { start: 1440, end: 2880, clock: "24:00", title: "Chapter 02" },
+                  ],
+                  episode_count: 4,
+                  starts: [0, 1440, 2880, 4320],
+                  basis: "每章约 24:00，一章一集",
+                  sure: true,
+                  status: "ready",
+                  keys: ["S01E01", "S01E02", "S01E03", "S01E04"],
+                  reason: "",
+                },
+                {
+                  asset_id: "t1:Vol.02.mkv",
+                  relative: "Vol.02.mkv",
+                  transfer_id: "t1",
+                  volume_number: 2,
+                  season: 1,
+                  duration_seconds: 5760,
+                  duration_clock: "1:36:00",
+                  chapters: [],
+                  episode_count: null,
+                  starts: [],
+                  basis: "",
+                  sure: false,
+                  status: "pending",
+                  keys: [],
+                  reason: "没有可用的章节",
+                },
+              ],
+            },
+          ],
+          specials: [
+            {
+              asset_id: "t1:SP/Short01.mkv",
+              relative: "SP/Short01.mkv",
+              transfer_id: "t1",
+              status: "pending",
+              duration_seconds: 185,
+              duration_clock: "3:05",
+              detected_date: "2025-04-01",
+              suggested_key: null,
+              checks: { title: "none", date: "match", runtime: "mismatch" },
+              basis: "",
+              reason: "视频时长（3:05）与 S00E01 片长（24:00）不符",
+              in_scope: false,
+            },
+          ],
+          s00_targets: [
+            {
+              key: "S00E01",
+              season: 0,
+              episode: 1,
+              title: "银翼特别篇",
+              date: "2025-04-01",
+              runtime: 24,
+              occupied: false,
+            },
+          ],
+          occupied: [],
+          token: "tok-review",
+        },
+      }),
+    );
+    await page.route(`**/api/collections/${cid}/media-review/volumes`, async (route) => {
+      confirmedMappings = route.request().postDataJSON().mappings;
+      return route.fulfill({ json: { confirmed: 1, episodes: 4 } });
+    });
+
+    await page.goto(`/#/collections/${cid}`);
+    const panel = page.getByRole("region", { name: "合并视频预排与特别篇待核" });
+    await expect(panel).toContainText("一卷多集 · 章节预排");
+    await expect(panel).toContainText("预排 S01E01–S01E04（4 集）");
+    await expect(panel).toContainText("没有可用的章节");
+    await expect(panel).toContainText("特别篇待核（1）");
+    await expect(panel).toContainText("视频时长（3:05）与 S00E01 片长（24:00）不符");
+
+    await panel.getByText("章节预览（2 章）").click();
+    await expect(panel).toContainText("Chapter 01");
+    await panel.getByRole("button", { name: /批量确认所选/ }).click();
+    await expect.poll(() => confirmedMappings).toEqual({
+      "t1:Vol.01.mkv": ["S01E01", "S01E02", "S01E03", "S01E04"],
+    });
+
+    // 从「逐集状态」点击「只补单集 / S00 字幕」进入只补字幕入口。
+    await page.route(`**/api/collections/${cid}/subtitle-only`, (route) => {
+      if (route.request().method() === "GET") {
+        return route.fulfill({
+          json: {
+            work_folder: "星轨档案 (2023)",
+            episodes: [
+              {
+                key: "S00E01",
+                season: 0,
+                episode: 1,
+                title: "特别篇",
+                date: "2023-10-01",
+                runtime: 24,
+                in_collection: false,
+                in_plex_snapshot: false,
+                video_path: "/tv/星轨档案 (2023)/S00/S00E01.mkv",
+                video_relative: "星轨档案 (2023)/S00/S00E01.mkv",
+                existing_subtitles: [],
+              },
+            ],
+            videos: [
+              {
+                path: "/tv/星轨档案 (2023)/S00/S00E01.mkv",
+                relative: "星轨档案 (2023)/S00/S00E01.mkv",
+                matched_key: "S00E01",
+                existing_subtitles: [],
+              },
+            ],
+            has_draft: false,
+            draft_items: [],
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          key: "S00E01",
+          video_path: "/tv/星轨档案 (2023)/S00/S00E01.mkv",
+          video_relative: "星轨档案 (2023)/S00/S00E01.mkv",
+          subtitle_path: "/tv/星轨档案 (2023)/S00/S00E01.zh.srt",
+          subtitle_relative: "星轨档案 (2023)/S00/S00E01.zh.srt",
+          language: "zh-Hans",
+          replaced: false,
+          already_present: false,
+        },
+      });
+    });
+
+    await page.getByRole("button", { name: "只补单集 / S00 字幕" }).click();
+    const subOnly = page.getByLabel("只补单集或特别篇字幕");
+    await expect(subOnly).toContainText("未在 Plex 认领快照");
+    await subOnly.locator('input[type="file"]').setInputFiles({
+      name: "S00E01.chs.srt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("1\n00:00:00,100 --> 00:00:02,000\n特别篇测试对白。\n"),
+    });
+    await subOnly.getByRole("button", { name: "只补写这份字幕" }).click();
+    await expect(subOnly).toContainText("已为 S00E01 补写字幕：星轨档案 (2023)/S00/S00E01.zh.srt");
+  } finally {
+    await request.delete(`/api/collections/${cid}`).catch(() => {});
+  }
+});

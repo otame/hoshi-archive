@@ -40,6 +40,7 @@ LABELS = {
     "subtitle_error": "字幕处理失败",
     "subtitle_autofill": "自动补全整季字幕",
     "subtitle_waive_lifted": "认领作品恢复补字幕",
+    "subtitle_only": "单独补写字幕",
     "plex_sync": "Plex 媒体库同步",
     "plex_error": "Plex 同步失败",
     "plex_scan": "通知 Plex 扫描",
@@ -89,7 +90,7 @@ CATEGORIES = {
     "subtitle": {
         "local_subtitles", "fonts", "waive", "hard_sub", "subtitle", "subtitle_chosen",
         "subtitle_preview", "subtitle_confirm", "subtitle_error",
-        "subtitle_autofill", "subtitle_waive_lifted",
+        "subtitle_autofill", "subtitle_waive_lifted", "subtitle_only",
     },
     "library": {
         "progress", "cleanup", "source_cleanup", "map",

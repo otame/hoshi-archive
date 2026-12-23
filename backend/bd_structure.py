@@ -136,7 +136,7 @@ def _episode_title(tail):
 
 _shorts_dir = re.compile(
     r"迷你[动動][画畫]|小[剧劇][场場]|ミニアニメ|ミニ劇場|"
-    r"(?:mini|short)[ ._-]*anime|OVA|OAD|特[别別]篇",
+    r"(?:mini|short)[ ._-]*anime|shorts?|番外篇?|特典[动動][画畫]|OVA|OAD|特[别別]篇",
     re.I,
 )
 

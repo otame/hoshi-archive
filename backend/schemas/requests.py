@@ -592,3 +592,33 @@ class PackConfirm(JsonBody):
     overrides: SkipValidation[list[str]] = Field(
         default_factory=list, description="明知与预览判断不同仍要采用的集"
     )
+
+
+class VolumeConfirm(JsonBody):
+    """批量确认合并视频（一卷多集）的连续集号范围。"""
+
+    mappings: SkipValidation[dict[str, list[str]] | None] = Field(
+        None, description="文件 asset_id → 同一季内连续的集号列表，例如 ['S01E01', ..., 'S01E09']"
+    )
+
+
+class SubtitleOnlyJson(JsonBody):
+    """只补单集或特别篇（S00）字幕：选用当前字幕包预览条目或字幕池候选，写入已有视频旁。
+
+    上传单份 ASS、SSA、SRT 字幕请用 multipart/form-data（file 字段，连同 key、video_path 等表单字段）。
+    """
+
+    key: SkipValidation[str | None] = Field(None, description="目标集号，例如 S00E01、S01E05 或 movie")
+    video_path: SkipValidation[str | None] = Field(
+        None, description="媒体库里已有视频的绝对路径；自动唯一匹配时可省略"
+    )
+    draft_item_id: SkipValidation[str | None] = Field(
+        None, description="当前字幕包预览里的字幕条目 ID"
+    )
+    candidate_id: SkipValidation[str | None] = Field(
+        None, description="片单字幕池里的字幕候选 ID"
+    )
+    language: SkipValidation[Literal["zh-Hans", "zh-Hant", "zh"] | None] = Field(
+        None, description="纠正写入时的字幕语言标签"
+    )
+    replace: SkipValidation[bool] = Field(False, description="目标位置已有同名字幕时是否覆盖")

@@ -179,6 +179,8 @@ def test_collection_responses(seeded):
     route = "/api/collections/{cid}/subscription"
     documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.archive)
     documented_get(seeded, route, rs.CollectionSubscription, cid=seeded.tracking)
+    documented_get(seeded, "/api/collections/{cid}/media-review", rs.MediaReviewOverview, cid=seeded.archive)
+    documented_get(seeded, "/api/collections/{cid}/subtitle-only", rs.SubtitleOnlyOverview, cid=seeded.archive)
 
 
 def test_settings_and_write_responses_match_the_documented_ones(seeded):
@@ -221,6 +223,8 @@ MODELLED = [
     ("put", "/api/discovery/{subject_id}/favorite", rq.SubjectFavorite),
     ("post", "/api/work-transfers", rq.WorkImport),
     ("post", "/api/collections/{cid}/archive-scope", rq.ArchiveExpansion),
+    ("post", "/api/collections/{cid}/media-review/volumes", rq.VolumeConfirm),
+    ("post", "/api/collections/{cid}/subtitle-only", rq.SubtitleOnlyJson),
     ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
     ("post", "/api/issues/{issue_id}/resolve", rq.IssueDecision),
     ("post", "/api/plans/{pid}/apply", rq.PlanApply),
@@ -247,6 +251,7 @@ MODELLED = [
 UPLOADS = {
     "/api/collections/{cid}/subtitle-inputs",
     "/api/collections/{cid}/subtitle-packs/preview",
+    "/api/collections/{cid}/subtitle-only",
 }
 
 

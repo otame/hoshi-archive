@@ -3570,6 +3570,52 @@
         "title": "MatchDecision",
         "type": "object"
       },
+      "MediaReviewOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "occupied": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Occupied",
+            "type": "array"
+          },
+          "s00_targets": {
+            "items": {
+              "$ref": "#/components/schemas/SpecialTargetOption"
+            },
+            "title": "S00 Targets",
+            "type": "array"
+          },
+          "specials": {
+            "items": {
+              "$ref": "#/components/schemas/SpecialCandidate"
+            },
+            "title": "Specials",
+            "type": "array"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/VolumeTransferGroup"
+            },
+            "title": "Volumes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "volumes",
+          "specials",
+          "s00_targets",
+          "occupied",
+          "token"
+        ],
+        "title": "MediaReviewOverview",
+        "type": "object"
+      },
       "NamingPreviewRequest": {
         "additionalProperties": true,
         "description": "命名预览：发剧集或电影的一对格式。",
@@ -7913,6 +7959,170 @@
         "title": "SourceTierOverride",
         "type": "object"
       },
+      "SpecialCandidate": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/SpecialChecks"
+          },
+          "detected_date": {
+            "title": "Detected Date",
+            "type": "string"
+          },
+          "duration_clock": {
+            "title": "Duration Clock",
+            "type": "string"
+          },
+          "duration_seconds": {
+            "title": "Duration Seconds",
+            "type": "number"
+          },
+          "in_scope": {
+            "title": "In Scope",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          },
+          "status": {
+            "const": "pending",
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Key"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "relative",
+          "transfer_id",
+          "status",
+          "duration_seconds",
+          "duration_clock",
+          "detected_date",
+          "checks",
+          "basis",
+          "reason",
+          "in_scope"
+        ],
+        "title": "SpecialCandidate",
+        "type": "object"
+      },
+      "SpecialChecks": {
+        "additionalProperties": true,
+        "properties": {
+          "date": {
+            "enum": [
+              "match",
+              "none",
+              "mismatch"
+            ],
+            "title": "Date",
+            "type": "string"
+          },
+          "runtime": {
+            "enum": [
+              "match",
+              "none",
+              "mismatch"
+            ],
+            "title": "Runtime",
+            "type": "string"
+          },
+          "title": {
+            "enum": [
+              "match",
+              "none",
+              "mismatch"
+            ],
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "date",
+          "runtime"
+        ],
+        "title": "SpecialChecks",
+        "type": "object"
+      },
+      "SpecialTargetOption": {
+        "additionalProperties": true,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "episode": {
+            "title": "Episode",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "occupied": {
+            "title": "Occupied",
+            "type": "boolean"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "season",
+          "episode",
+          "title",
+          "date",
+          "occupied"
+        ],
+        "title": "SpecialTargetOption",
+        "type": "object"
+      },
       "SpotItem": {
         "additionalProperties": true,
         "properties": {
@@ -9477,6 +9687,276 @@
         "title": "SubtitleFile",
         "type": "object"
       },
+      "SubtitleOnlyDraftItem": {
+        "additionalProperties": true,
+        "properties": {
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "preview": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Preview",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "language",
+          "preview"
+        ],
+        "title": "SubtitleOnlyDraftItem",
+        "type": "object"
+      },
+      "SubtitleOnlyEpisode": {
+        "additionalProperties": true,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "existing_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Existing Subtitles",
+            "type": "array"
+          },
+          "in_collection": {
+            "title": "In Collection",
+            "type": "boolean"
+          },
+          "in_plex_snapshot": {
+            "title": "In Plex Snapshot",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "video_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Path"
+          },
+          "video_relative": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Relative"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "date",
+          "in_collection",
+          "in_plex_snapshot",
+          "existing_subtitles"
+        ],
+        "title": "SubtitleOnlyEpisode",
+        "type": "object"
+      },
+      "SubtitleOnlyOverview": {
+        "additionalProperties": true,
+        "properties": {
+          "draft_items": {
+            "items": {
+              "$ref": "#/components/schemas/SubtitleOnlyDraftItem"
+            },
+            "title": "Draft Items",
+            "type": "array"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/SubtitleOnlyEpisode"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "has_draft": {
+            "title": "Has Draft",
+            "type": "boolean"
+          },
+          "videos": {
+            "items": {
+              "$ref": "#/components/schemas/SubtitleOnlyVideo"
+            },
+            "title": "Videos",
+            "type": "array"
+          },
+          "work_folder": {
+            "title": "Work Folder",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_folder",
+          "episodes",
+          "videos",
+          "has_draft",
+          "draft_items"
+        ],
+        "title": "SubtitleOnlyOverview",
+        "type": "object"
+      },
+      "SubtitleOnlyResult": {
+        "additionalProperties": true,
+        "properties": {
+          "already_present": {
+            "title": "Already Present",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "replaced": {
+            "title": "Replaced",
+            "type": "boolean"
+          },
+          "subtitle_path": {
+            "title": "Subtitle Path",
+            "type": "string"
+          },
+          "subtitle_relative": {
+            "title": "Subtitle Relative",
+            "type": "string"
+          },
+          "video_path": {
+            "title": "Video Path",
+            "type": "string"
+          },
+          "video_relative": {
+            "title": "Video Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "video_path",
+          "video_relative",
+          "subtitle_path",
+          "subtitle_relative",
+          "language",
+          "replaced",
+          "already_present"
+        ],
+        "title": "SubtitleOnlyResult",
+        "type": "object"
+      },
+      "SubtitleOnlyVideo": {
+        "additionalProperties": true,
+        "properties": {
+          "existing_subtitles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Existing Subtitles",
+            "type": "array"
+          },
+          "matched_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Key"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "relative",
+          "existing_subtitles"
+        ],
+        "title": "SubtitleOnlyVideo",
+        "type": "object"
+      },
       "Target": {
         "additionalProperties": true,
         "properties": {
@@ -9532,6 +10012,18 @@
               }
             ],
             "title": "Provider Episode Id"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "单集片长（分钟），元数据未提供时为空",
+            "title": "Runtime"
           },
           "season": {
             "anyOf": [
@@ -11113,6 +11605,229 @@
           "next_check_at"
         ],
         "title": "UpgradeWatch",
+        "type": "object"
+      },
+      "VolumeCandidate": {
+        "additionalProperties": true,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/VolumeChapter"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "duration_clock": {
+            "title": "Duration Clock",
+            "type": "string"
+          },
+          "duration_seconds": {
+            "title": "Duration Seconds",
+            "type": "number"
+          },
+          "episode_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Count"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "starts": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Starts",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "position",
+              "pending",
+              "fixed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "sure": {
+            "title": "Sure",
+            "type": "boolean"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          },
+          "volume_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume Number"
+          }
+        },
+        "required": [
+          "asset_id",
+          "relative",
+          "transfer_id",
+          "duration_seconds",
+          "duration_clock",
+          "chapters",
+          "starts",
+          "basis",
+          "sure",
+          "status",
+          "keys",
+          "reason"
+        ],
+        "title": "VolumeCandidate",
+        "type": "object"
+      },
+      "VolumeChapter": {
+        "additionalProperties": true,
+        "properties": {
+          "clock": {
+            "title": "Clock",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "number"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "clock",
+          "title"
+        ],
+        "title": "VolumeChapter",
+        "type": "object"
+      },
+      "VolumeConfirm": {
+        "additionalProperties": true,
+        "description": "批量确认合并视频（一卷多集）的连续集号范围。",
+        "properties": {
+          "mappings": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "文件 asset_id → 同一季内连续的集号列表，例如 ['S01E01', ..., 'S01E09']",
+            "title": "Mappings"
+          }
+        },
+        "title": "VolumeConfirm",
+        "type": "object"
+      },
+      "VolumeConfirmResult": {
+        "additionalProperties": true,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "episodes": {
+            "title": "Episodes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "confirmed",
+          "episodes"
+        ],
+        "title": "VolumeConfirmResult",
+        "type": "object"
+      },
+      "VolumeTransferGroup": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VolumeCandidate"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "ready_count": {
+            "title": "Ready Count",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "transfer_id": {
+            "title": "Transfer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transfer_id",
+          "title",
+          "ready_count",
+          "items"
+        ],
+        "title": "VolumeTransferGroup",
         "type": "object"
       },
       "WallCard": {
@@ -13731,6 +14446,96 @@
         "summary": "Issues"
       }
     },
+    "/api/collections/{cid}/media-review": {
+      "get": {
+        "description": "合并视频按章节预排候选与特别篇待核队列。",
+        "operationId": "media_review_overview_api_collections__cid__media_review_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaReviewOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Media Review Overview"
+      }
+    },
+    "/api/collections/{cid}/media-review/volumes": {
+      "post": {
+        "description": "批量确认合并视频的连续集号范围。",
+        "operationId": "confirm_merged_volumes_api_collections__cid__media_review_volumes_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumeConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VolumeConfirmResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Confirm Merged Volumes"
+      }
+    },
     "/api/collections/{cid}/pause": {
       "post": {
         "operationId": "pause_download_api_collections__cid__pause_post",
@@ -14263,6 +15068,206 @@
           }
         },
         "summary": "Subtitles"
+      }
+    },
+    "/api/collections/{cid}/subtitle-only": {
+      "get": {
+        "description": "只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。",
+        "operationId": "subtitle_only_overview_api_collections__cid__subtitle_only_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleOnlyOverview"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Only Overview"
+      },
+      "post": {
+        "description": "只补单集或特别篇字幕：直接写入媒体库视频旁，不重新下载或改动视频。",
+        "operationId": "subtitle_only_apply_api_collections__cid__subtitle_only_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "description": "只补单集或特别篇（S00）字幕：选用当前字幕包预览条目或字幕池候选，写入已有视频旁。\n\n上传单份 ASS、SSA、SRT 字幕请用 multipart/form-data（file 字段，连同 key、video_path 等表单字段）。",
+                "properties": {
+                  "candidate_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "片单字幕池里的字幕候选 ID",
+                    "title": "Candidate Id"
+                  },
+                  "draft_item_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "当前字幕包预览里的字幕条目 ID",
+                    "title": "Draft Item Id"
+                  },
+                  "key": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "目标集号，例如 S00E01、S01E05 或 movie",
+                    "title": "Key"
+                  },
+                  "language": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "zh-Hans",
+                          "zh-Hant",
+                          "zh"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "纠正写入时的字幕语言标签",
+                    "title": "Language"
+                  },
+                  "replace": {
+                    "default": false,
+                    "description": "目标位置已有同名字幕时是否覆盖",
+                    "title": "Replace",
+                    "type": "boolean"
+                  },
+                  "video_path": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "媒体库里已有视频的绝对路径；自动唯一匹配时可省略",
+                    "title": "Video Path"
+                  }
+                },
+                "title": "SubtitleOnlyJson",
+                "type": "object"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "contentMediaType": "application/octet-stream",
+                    "description": "单份 ASS、SSA 或 SRT 字幕文件，不超过 36 MiB",
+                    "type": "string"
+                  },
+                  "key": {
+                    "description": "目标集号，例如 S00E01、S01E05 或 movie",
+                    "type": "string"
+                  },
+                  "language": {
+                    "description": "字幕语言标签（可选）",
+                    "enum": [
+                      "zh-Hans",
+                      "zh-Hant",
+                      "zh"
+                    ],
+                    "type": "string"
+                  },
+                  "replace": {
+                    "description": "是否覆盖已有同名字幕",
+                    "type": "boolean"
+                  },
+                  "video_path": {
+                    "description": "媒体库已有视频路径（可选）",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleOnlyResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Only Apply"
       }
     },
     "/api/collections/{cid}/subtitle-packs": {

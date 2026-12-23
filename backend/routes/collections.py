@@ -195,6 +195,98 @@ def expand_archive(request: Request, cid: str, payload: rq.ArchiveExpansion):
     return expand(request.app.state.library, cid, payload.raw())
 
 
+@router.get("/collections/{cid}/media-review", responses=returns(rs.MediaReviewOverview))
+def media_review_overview(request: Request, cid: str):
+    """合并视频按章节预排候选与特别篇待核队列。"""
+    from ..media import media_review
+
+    return media_review.review_overview(request.app.state.library, cid)
+
+
+@router.post(
+    "/collections/{cid}/media-review/volumes",
+    responses=returns(rs.VolumeConfirmResult),
+)
+def confirm_merged_volumes(request: Request, cid: str, payload: rq.VolumeConfirm):
+    """批量确认合并视频的连续集号范围。"""
+    from ..media import media_review
+
+    return media_review.confirm_volumes(request.app.state.library, cid, payload.raw())
+
+
+def _subtitle_only_openapi():
+    extra = uploads.request_body(
+        rq.SubtitleOnlyJson, "单份 ASS、SSA 或 SRT 字幕文件，不超过 36 MiB"
+    )
+    form = extra["requestBody"]["content"]["multipart/form-data"]["schema"]
+    form["properties"].update(
+        {
+            "key": {"type": "string", "description": "目标集号，例如 S00E01、S01E05 或 movie"},
+            "video_path": {"type": "string", "description": "媒体库已有视频路径（可选）"},
+            "language": {
+                "type": "string",
+                "enum": ["zh-Hans", "zh-Hant", "zh"],
+                "description": "字幕语言标签（可选）",
+            },
+            "replace": {"type": "boolean", "description": "是否覆盖已有同名字幕"},
+        }
+    )
+    return extra
+
+
+_SubtitleOnlyPayload = Annotated[
+    uploads.Upload | rq.SubtitleOnlyJson,
+    Depends(uploads.file_or_json(rq.SubtitleOnlyJson, SUBTITLE_UPLOAD_LIMIT)),
+]
+
+
+@router.get("/collections/{cid}/subtitle-only", responses=returns(rs.SubtitleOnlyOverview))
+def subtitle_only_overview(request: Request, cid: str):
+    """只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。"""
+    from ..media import subtitle_only
+
+    return subtitle_only.inspect_subtitle_only(request.app.state.library, cid)
+
+
+@router.post(
+    "/collections/{cid}/subtitle-only",
+    openapi_extra=_subtitle_only_openapi(),
+    responses=returns(rs.SubtitleOnlyResult),
+)
+async def subtitle_only_apply(
+    request: Request,
+    cid: str,
+    payload: _SubtitleOnlyPayload,
+):
+    """只补单集或特别篇字幕：直接写入媒体库视频旁，不重新下载或改动视频。"""
+    from ..media import subtitle_only
+
+    library = request.app.state.library
+    if isinstance(payload, uploads.Upload):
+        form = await request.form()
+        raw_replace = str(form.get("replace") or "").strip().lower()
+        return subtitle_only.apply_subtitle_only(
+            library,
+            cid,
+            key=str(form.get("key") or ""),
+            video_path=str(form.get("video_path") or "") or None,
+            upload=payload,
+            chosen_language=str(form.get("language") or "") or None,
+            replace=raw_replace in {"1", "true", "yes", "on"},
+        )
+    body = payload.raw()
+    return subtitle_only.apply_subtitle_only(
+        library,
+        cid,
+        key=body.get("key"),
+        video_path=body.get("video_path") or None,
+        draft_item_id=body.get("draft_item_id") or None,
+        candidate_id=body.get("candidate_id") or None,
+        chosen_language=body.get("language") or None,
+        replace=bool(body.get("replace")),
+    )
+
+
 @router.get("/collections/{cid}/films", responses=returns(rs.OtherFilms))
 def other_films(request: Request, cid: str):
     from ..film_share import options

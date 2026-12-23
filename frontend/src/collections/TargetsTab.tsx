@@ -21,6 +21,7 @@ export function TargetsTab({
   issueAction,
   mapping,
   open: B,
+  openSubtitleOnly,
   expand,
   setExpand,
   rel,
@@ -41,6 +42,7 @@ export function TargetsTab({
   issueAction: (payload: IssueDecision) => Promise<void>;
   mapping: MappingUpdate | null;
   open: (tab: string) => void;
+  openSubtitleOnly: () => void;
   expand: string;
   setExpand: (key: string) => void;
   rel: string;
@@ -59,13 +61,23 @@ export function TargetsTab({
     <section className="panel">
       <div className="sectionline">
         <h2>逐集状态</h2>
-        <button
-          className={rows.some((r) => !r.downloaded && !later.has(r.key) && !had.has(r.key)) ? "primary" : ""}
-          disabled={disabled}
-          onClick={() => B("releases")}
-        >
-          选择片源 →
-        </button>
+        <div className="inline">
+          <button
+            type="button"
+            className="quiet"
+            disabled={disabled}
+            onClick={openSubtitleOnly}
+          >
+            只补单集 / S00 字幕
+          </button>
+          <button
+            className={rows.some((r) => !r.downloaded && !later.has(r.key) && !had.has(r.key)) ? "primary" : ""}
+            disabled={disabled}
+            onClick={() => B("releases")}
+          >
+            选择片源 →
+          </button>
+        </div>
       </div>
       {unassigned.length > 0 && <button onClick={() =>
         document.getElementById("archive-scope")?.scrollIntoView({ block: "center" })}>

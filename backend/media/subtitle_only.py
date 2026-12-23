@@ -1,0 +1,513 @@
+"""只补字幕入口：为媒体库里已有正片（含未进入 Plex 认领快照的 S00 特别篇或单集）单独补写外挂字幕。
+
+不重新下载视频，也不移动、改名或修改任何视频文件；只在视频同目录按 Plex 外挂字幕规范
+原子写入字幕并登记入库回执。
+"""
+
+import os
+import tempfile
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from .. import catalog, plex
+from ..catalog.plex_matches import _build_or_get_index
+from ..readiness import _identities
+from . import pack_review
+from .core import (
+    VIDEO_SUFFIXES,
+    MediaError,
+    confined,
+    episode_key,
+    infer_keys,
+    probe,
+    source_keys,
+    stamp,
+    token,
+)
+from .naming import show_naming
+from .publish import (
+    _path_key,
+    _rename_new,
+    _validate_destination,
+    library_root,
+)
+from .release_assets import SIDECARS, same_video_name
+from .subtitles import (
+    LIMIT_FILE,
+    TEXT,
+    database,
+    inspect_text,
+    language,
+    overrun,
+    pool,
+    purpose,
+)
+
+_LANG_CODES = {"zh-Hans": "zh", "zh-Hant": "chi", "zh": "zh"}
+_VALID_LANGUAGES = {"zh-Hans", "zh-Hant", "zh"}
+
+
+def _work_folders(library, config, c, root):
+    """这部作品在当前媒体库根目录下的文件夹列表（按可信度排序，均严格限制在 root 内）。"""
+    folders = []
+    seen = set()
+
+    def add(folder):
+        try:
+            resolved = confined(folder, [root])
+        except (MediaError, OSError):
+            return
+        if resolved == root or not resolved.is_dir() or resolved.is_symlink():
+            return
+        key = _path_key(resolved)
+        if key not in seen:
+            seen.add(key)
+            folders.append(resolved)
+
+    # 1. 本片单或同作品已入库文件所在的作品根目录
+    with database(library.folder) as db:
+        rows = db.execute(
+            "SELECT dest FROM published WHERE collection=?", (str(c["id"]),)
+        ).fetchall()
+    for row in rows:
+        dest = Path(row["dest"])
+        try:
+            rel = dest.resolve().relative_to(root)
+        except (ValueError, OSError):
+            continue
+        if len(rel.parts) >= 2:
+            add(root / rel.parts[0])
+
+    # 2. 按命名规则找到的作品目录（含已有同名/ID 目录）
+    try:
+        naming = show_naming(library.folder, config, c, root)
+        if naming.folder:
+            add(root / naming.folder)
+    except MediaError:
+        pass
+
+    # 3. Plex 认作这部作品的文件所在的作品目录（如果有）
+    if config.get("plex_url"):
+        from ..plex_import import work_files
+
+        try:
+            for item in work_files(library, c):
+                try:
+                    rel = Path(item).resolve().relative_to(root)
+                except (ValueError, OSError):
+                    continue
+                if len(rel.parts) >= 2:
+                    add(root / rel.parts[0])
+        except Exception:
+            pass
+    return folders
+
+
+def _plex_snapshot_keys(library, config, work):
+    """Plex 快照里这部作品已有的集号集合（含 S00，若快照里有的话）。"""
+    if not config.get("plex_url"):
+        return set()
+    try:
+        status, works = plex.snapshot(
+            library.folder, config, with_works=True, activity=library.record_activity
+        )
+    except Exception:
+        return set()
+    if status.get("state") != "ready":
+        return set()
+    kind = "movie" if work.get("kind") == "movie" else "tv"
+    by_id = _build_or_get_index(status, works)[0]
+    found = set()
+    for identity in _identities(work):
+        for item in by_id.get((kind, identity), ()):
+            if kind == "movie":
+                found.add("movie")
+            else:
+                for raw_s, eps in (item.get("seasons") or {}).items():
+                    try:
+                        s = int(raw_s)
+                    except (TypeError, ValueError):
+                        continue
+                    for ep in eps or ():
+                        found.add(episode_key(s, int(ep)))
+    return found
+
+
+def _existing_sidecars(video):
+    found = []
+    for folder in (video.parent, video.parent / "Subs", video.parent / "Subtitles"):
+        if not folder.is_dir() or folder.is_symlink():
+            continue
+        try:
+            entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for entry in entries:
+            if (
+                entry.is_file()
+                and not entry.is_symlink()
+                and entry.suffix.lower() in SIDECARS
+                and same_video_name(entry.name, video)
+            ):
+                found.append(entry.name if folder == video.parent else f"{folder.name}/{entry.name}")
+    return found
+
+
+def _scan_videos(folders, root, c, available):
+    """扫描作品文件夹内的正片视频（跳过 Other 花絮目录和符号链接）。"""
+    virtual = {**c, "targets": available}
+    videos = []
+    seen = set()
+    for folder in folders:
+        for current, dirs, files in os.walk(folder):
+            cur = Path(current)
+            # 跳过 Other 花絮目录、隐藏目录与符号链接目录
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and d.casefold() != "other"
+                and not (cur / d).is_symlink()
+            )
+            for name in sorted(files):
+                path = cur / name
+                if path.suffix.lower() not in VIDEO_SUFFIXES or path.is_symlink() or not path.is_file():
+                    continue
+                try:
+                    resolved = confined(path, [root])
+                except MediaError:
+                    continue
+                pk = _path_key(resolved)
+                if pk in seen:
+                    continue
+                seen.add(pk)
+                rel = resolved.relative_to(root).as_posix()
+                rel_in_work = resolved.relative_to(folder).as_posix()
+                matched = None
+                if c["work"].get("kind") == "movie":
+                    matched = "movie"
+                else:
+                    named, _ = infer_keys(rel_in_work)
+                    if len(named) == 1:
+                        matched = named[0]
+                    else:
+                        keys, _ = source_keys(rel_in_work, virtual)
+                        if len(keys) == 1:
+                            matched = keys[0]
+                videos.append(
+                    {
+                        "path": str(resolved),
+                        "relative": rel,
+                        "matched_key": matched,
+                        "existing_subtitles": _existing_sidecars(resolved),
+                    }
+                )
+    return videos
+
+
+def inspect_subtitle_only(library, cid):
+    """列出这部作品可只补字幕的集（含 S00 特别篇与未入片单的季）及媒体库里现有的视频。"""
+    c = library.collection(cid)
+    config = library._config_for(c)
+    root = library_root(config, c)
+    work = c["work"]
+    available = catalog.get_episodes(
+        {**library.config(), "data_dir": library.folder},
+        work["provider"],
+        work["kind"],
+        str(work["source_id"]),
+        c["order"],
+    )
+    folders = _work_folders(library, config, c, root)
+    videos = _scan_videos(folders, root, c, available)
+
+    # 已入库记录的视频路径优先作为该集的匹配视频
+    published = {}
+    with database(library.folder) as db:
+        for row in db.execute(
+            "SELECT target, dest FROM published WHERE collection=?", (str(c["id"]),)
+        ):
+            p = Path(row["dest"])
+            if p.is_file() and not p.is_symlink():
+                try:
+                    resolved = confined(p, [root])
+                    published[row["target"]] = resolved
+                except MediaError:
+                    pass
+
+    by_key_videos = {}
+    for v in videos:
+        if v["matched_key"]:
+            by_key_videos.setdefault(v["matched_key"], []).append(v)
+
+    in_collection = {t["key"] for t in c["targets"]}
+    in_plex = _plex_snapshot_keys(library, config, work)
+
+    episodes = []
+    for target in available:
+        key = target["key"]
+        video_path = None
+        video_relative = None
+        existing = []
+        if key in published:
+            p = published[key]
+            video_path = str(p)
+            video_relative = p.relative_to(root).as_posix()
+            existing = _existing_sidecars(p)
+        elif len(by_key_videos.get(key, ())) == 1:
+            v = by_key_videos[key][0]
+            video_path = v["path"]
+            video_relative = v["relative"]
+            existing = v["existing_subtitles"]
+        episodes.append(
+            {
+                "key": key,
+                "season": target.get("season"),
+                "episode": target.get("episode"),
+                "title": target.get("title", ""),
+                "date": target.get("date", ""),
+                "runtime": target.get("runtime"),
+                "in_collection": key in in_collection,
+                "in_plex_snapshot": key in in_plex,
+                "video_path": video_path,
+                "video_relative": video_relative,
+                "existing_subtitles": existing,
+            }
+        )
+
+    draft = pack_review.latest(library.folder, cid)
+    draft_items = [
+        {
+            "id": item["id"],
+            "label": item["label"],
+            "language": item.get("language", "und"),
+            "preview": item.get("preview") or [],
+            "hint": item.get("hint"),
+        }
+        for item in (draft or {}).get("items") or ()
+        if not item.get("unavailable") and item.get("path")
+    ]
+    return {
+        "work_folder": folders[0].relative_to(root).as_posix() if folders else "",
+        "episodes": episodes,
+        "videos": videos,
+        "has_draft": bool(draft_items),
+        "draft_items": draft_items,
+    }
+
+
+def _resolve_video(library, config, c, root, key, explicit_path, overview):
+    folders = _work_folders(library, config, c, root)
+    allowed_paths = {v["path"] for v in overview["videos"]}
+    for ep in overview["episodes"]:
+        if ep["video_path"]:
+            allowed_paths.add(ep["video_path"])
+    if explicit_path:
+        try:
+            resolved = confined(Path(explicit_path), [root])
+        except MediaError as exc:
+            raise HTTPException(422, exc.message) from None
+        if resolved.is_symlink() or not resolved.is_file():
+            raise HTTPException(422, "找不到指定的媒体库视频文件")
+        if resolved.suffix.lower() not in VIDEO_SUFFIXES:
+            raise HTTPException(422, "只能给视频文件补写字幕")
+        in_work = str(resolved) in allowed_paths or any(
+            resolved.is_relative_to(folder) for folder in folders
+        )
+        if not in_work:
+            raise HTTPException(422, "指定的视频文件不属于当前作品的媒体库目录")
+        return resolved
+    matched = next((ep["video_path"] for ep in overview["episodes"] if ep["key"] == key), None)
+    if not matched:
+        raise HTTPException(422, "未自动找到该集对应的媒体库视频，请手动选择视频文件")
+    resolved = confined(Path(matched), [root])
+    if resolved.is_symlink() or not resolved.is_file():
+        raise HTTPException(422, "媒体库里的视频文件已不存在")
+    return resolved
+
+
+def _load_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, candidate_id=None):
+    """返回 ``(原始字节, 文件名, 检查结果 dict)``。"""
+    if upload is not None:
+        name = Path(upload.filename).name
+        ext = Path(name).suffix.lower()
+        if ext not in TEXT:
+            raise HTTPException(422, "只补单集字幕仅支持单份 ASS、SSA 或 SRT 字幕文件")
+        if upload.too_large or len(upload.data) > LIMIT_FILE:
+            raise HTTPException(413, "单份字幕文件超出大小限制")
+        try:
+            meta = inspect_text(name, upload.data, [c["work"].get("title", "")])
+        except MediaError as exc:
+            raise HTTPException(422, exc.message) from None
+        if meta.get("invalid"):
+            raise HTTPException(422, meta["invalid"])
+        if meta.get("purpose") == "partial":
+            raise HTTPException(422, "该字幕仅为特效或局部字幕，请提供完整对白字幕")
+        return upload.data, name, meta
+
+    item = None
+    if draft_item_id:
+        draft = pack_review.latest(library.folder, cid)
+        item = next(
+            (i for i in (draft or {}).get("items") or () if i.get("id") == draft_item_id),
+            None,
+        )
+        if not item:
+            raise HTTPException(409, "字幕包预览已更换，请重新选择字幕")
+    elif candidate_id:
+        item = next((i for i in pool(library.folder, c) if i.get("id") == candidate_id), None)
+        if not item:
+            raise HTTPException(404, "找不到指定的字幕候选")
+    else:
+        raise HTTPException(422, "请上传单份字幕文件，或从当前字幕包预览里选择一份字幕")
+
+    if item.get("unavailable") or item.get("invalid"):
+        raise HTTPException(422, item.get("unavailable") or item.get("invalid"))
+    if item.get("purpose") == "partial":
+        raise HTTPException(422, "该字幕仅为特效或局部字幕，请提供完整对白字幕")
+    src = Path(str(item.get("path") or ""))
+    if not src.is_file():
+        raise HTTPException(409, "字幕源文件已不可用，请重新上传或预览")
+    raw = src.read_bytes()
+    name = Path(str(item.get("label") or src.name)).name
+    meta = {
+        "language": item.get("language") or language(name),
+        "purpose": item.get("purpose") or purpose(name),
+        "end": item.get("end") or 0.0,
+        "tail": item.get("tail") or [],
+    }
+    return raw, name, meta
+
+
+def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
+    _validate_destination(dest, root)
+    if dest.exists():
+        if dest.is_symlink() or not dest.is_file():
+            raise HTTPException(409, "目标字幕位置不是普通文件，无法写入")
+        if dest.read_bytes() == raw:
+            return False, True  # replaced=False, already_present=True
+        if not replace:
+            raise HTTPException(
+                409,
+                {
+                    "code": "SUBTITLE_EXISTS",
+                    "message": f"媒体库已有其他版本的同名字幕 {dest.name}，勾选「覆盖已有同名字幕」后可替换",
+                },
+            )
+    fd, tmp_name = tempfile.mkstemp(prefix=".sub-", suffix=".tmp", dir=str(dest.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+        if replace and dest.exists():
+            os.replace(tmp, dest)
+            replaced = True
+        else:
+            _rename_new(tmp, dest)
+            replaced = False
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    signature = token(stamp(dest))
+    with database(data_dir) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO writes(dest,source,identity,phase) VALUES(?,?,?,'done')",
+            (_path_key(dest), str(dest), signature),
+        )
+    return replaced, False
+
+
+def apply_subtitle_only(
+    library,
+    cid,
+    *,
+    key,
+    video_path=None,
+    upload=None,
+    draft_item_id=None,
+    candidate_id=None,
+    chosen_language=None,
+    replace=False,
+):
+    """直接为已有媒体库视频补写外挂字幕（不重新下载或改动视频）。"""
+    if not isinstance(key, str) or not key:
+        raise HTTPException(422, "请先选择要补字幕的目标集")
+    if chosen_language and chosen_language not in _VALID_LANGUAGES:
+        raise HTTPException(422, "请选择简体、繁体或中文")
+
+    with library.guard:
+        c = library.collection(cid)
+        if c["cancelled"] or c.get("state") != "active":
+            raise HTTPException(409, "请先恢复片单")
+        config = library._config_for(c)
+        root = library_root(config, c)
+        overview = inspect_subtitle_only(library, cid)
+        if not any(ep["key"] == key for ep in overview["episodes"]):
+            raise HTTPException(422, "所选集号不在当前作品的剧集列表中")
+        video = _resolve_video(library, config, c, root, key, video_path, overview)
+        raw, name, meta = _load_subtitle_source(
+            library,
+            cid,
+            c,
+            upload=upload,
+            draft_item_id=draft_item_id,
+            candidate_id=candidate_id,
+        )
+        # 如果本机可用 ffprobe，核对字幕对白时长是否明显超出视频时长。
+        try:
+            probed = probe(video, config)
+            duration = float((probed.get("format") or {}).get("duration") or 0)
+        except (MediaError, OSError, TypeError, ValueError):
+            duration = 0.0
+        if duration > 0 and overrun(meta, duration) == "body":
+            raise HTTPException(422, "字幕对白时间轴明显超出视频时长，请核对是否为同一集")
+
+        lang = chosen_language or meta.get("language") or "und"
+        if lang in ("en", "ja"):
+            raise HTTPException(422, "字幕语言与片单中文要求不符")
+        code = _LANG_CODES.get(lang, "zh" if lang.startswith("zh") else lang)
+        ext = Path(name).suffix.lower() or ".srt"
+        dest = video.with_name(f"{video.stem}.{code}{ext}")
+
+        replaced, already_present = _write_sidecar(
+            library.folder, root, dest, raw, replace=bool(replace)
+        )
+        # 确认目标视频完好无损，写审计日志。
+        in_targets = any(t["key"] == key for t in c["targets"])
+        stamp_now = library.utcnow()
+        with library.store.tx() as run:
+            library.log(
+                run,
+                cid,
+                "subtitle_only",
+                f"已为 {key} 单独补写字幕 {dest.name}（未改动视频）",
+                now=stamp_now,
+            )
+            if in_targets:
+                run(
+                    "UPDATE collections SET media_revision=media_revision+1,next_run=0,updated=? WHERE id=?",
+                    (stamp_now, cid),
+                )
+        library.changed.set()
+
+    # 若开启了 Plex 入库扫描，通知 Plex 扫描作品目录，不阻塞响应。
+    try:
+        settings = library.config()
+        if settings.get("plex_url") and settings.get("plex_scan", True):
+            rel = video.relative_to(root)
+            scan_dir = str(root / rel.parts[0]) if len(rel.parts) > 1 else str(root)
+            plex.request_scan(library.folder, settings, [scan_dir], library.record_activity)
+    except Exception:
+        pass
+
+    return {
+        "key": key,
+        "video_path": str(video),
+        "video_relative": video.relative_to(root).as_posix(),
+        "subtitle_path": str(dest),
+        "subtitle_relative": dest.relative_to(root).as_posix(),
+        "language": lang,
+        "replaced": replaced,
+        "already_present": already_present,
+    }

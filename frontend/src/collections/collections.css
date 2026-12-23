@@ -1335,4 +1335,96 @@ html[data-theme="dark"] .selection-bar {
     gap: 22px 14px;
   }
 }
+
+/* ---- 合并视频按章节预排与特别篇待核 ---- */
+.media-review {
+  display: grid;
+  gap: 20px;
+}
+.review-block {
+  display: grid;
+  gap: 12px;
+}
+.review-group {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.review-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+.review-item.is-ready {
+  border-color: var(--accent-rim);
+}
+.review-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.review-item-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.review-item-head code {
+  overflow-wrap: anywhere;
+}
+.review-pills,
+.review-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.review-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.review-reason {
+  color: var(--warn);
+}
+.review-manual {
+  margin-top: 2px;
+}
+.review-manual input[type="number"] {
+  width: 5rem;
+}
+.review-chapters {
+  font-size: 13px;
+}
+.review-chapters ul {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-chapters li {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+}
+.review-chapters code {
+  font-variant-numeric: tabular-nums;
+  color: var(--body);
+}
 } /* @layer pages */

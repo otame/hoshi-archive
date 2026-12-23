@@ -21,7 +21,6 @@ from .media.core import (
     classify,
     episode_key,
     season_continuations,
-    special_by_title,
     token,
 )
 from .media.release_assets import SIDECARS, same_video_name
@@ -221,6 +220,10 @@ def _unassigned(c, active):
 
 
 def options(library, cid):
+    from .media import media_review, volumes
+    from .media.publish import source_roots
+    from .transfers.service import load_assets
+
     c = library.collection(cid)
     active = _active(library, c)
     work = c["work"]
@@ -235,15 +238,40 @@ def options(library, cid):
     specials = [t for t in available if t["season"] == 0]
     unassigned = _unassigned(c, active)
     candidates = c["report"].get("scope_candidates", [])
+    config = library._config_for(c)
+    batch = load_assets(library.folder, config, c)
+    by_id = media_review._asset_lookup(batch.get("assets", []), source_roots(library.folder, config))
+
+    def probed_duration(asset_id):
+        _, path = by_id.get(asset_id, (None, None))
+        if path is None:
+            return None
+        media, _ = media_review._probe_optional(path, config)
+        if media is None:
+            return None
+        return volumes.seconds((media.get("format") or {}).get("duration")) or None
+
     suggestions = {}
     if follows_broadcast(c):
         for f in [*candidates, *unassigned]:
-            if f["season"] == 0 and not f["keys"]:
-                suggestions[f["asset_id"]] = special_by_title(f["relative"], specials, work)
+            if f["season"] == 0:
+                tentative = f["keys"][0] if len(f.get("keys") or ()) == 1 else None
+                verdict = media_review.match_special(
+                    f["relative"],
+                    specials,
+                    work,
+                    duration=probed_duration(f["asset_id"]),
+                    tentative_key=tentative,
+                )
+                suggestions[f["asset_id"]] = (
+                    [verdict["suggested_key"]] if verdict["suggested_key"] else []
+                )
     # Several locally numbered shorts may share even their complete title.
     counts = Counter(
         key for f in [*candidates, *unassigned]
-        for key in f["keys"] or suggestions.get(f["asset_id"], [])
+        for key in (
+            suggestions[f["asset_id"]] if f["asset_id"] in suggestions else f["keys"]
+        )
     )
     for f in unassigned:
         f["keys"] = [k for k in suggestions.get(f["asset_id"], []) if counts[k] == 1]
@@ -258,7 +286,11 @@ def options(library, cid):
         for candidate in candidates:
             if candidate["season"] != season:
                 continue
-            keys = candidate["keys"] or suggestions.get(candidate["asset_id"], [])
+            keys = (
+                suggestions[candidate["asset_id"]]
+                if candidate["asset_id"] in suggestions
+                else candidate["keys"]
+            )
             if any(counts[k] > 1 for k in keys):
                 keys = []
             files.append({**candidate, "keys": keys if set(keys) <= known else []})

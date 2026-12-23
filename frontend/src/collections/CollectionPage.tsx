@@ -18,6 +18,7 @@ import { CollectionTabs } from "./CollectionTabs";
 import { HistoryTab } from "./HistoryTab";
 import { PlansTab } from "./PlansTab";
 import { TargetsTab } from "./TargetsTab";
+import { VolumeReview } from "./VolumeReview";
 import { useCollectionDetail } from "./useCollectionDetail";
 import { usePlan } from "./usePlan";
 
@@ -35,6 +36,7 @@ export function Collection({
   // 各标签页里的状态都放在这里：标签页切走时内容整块卸掉，展开的集、填了一半的映射、
   // 生成的入库预览、开着的确认条要留到切回来。
   const [chosenTab, B] = useState(opening || "targets"),
+    [subMode, setSubMode] = useState<"online" | "upload" | "single">("online"),
     [confirmCancel, CC] = useState(false);
   const preview = usePlan(id);
   const [rel, R] = useState(""),
@@ -90,6 +92,19 @@ export function Collection({
   const unassigned = canExpand
     ? unresolvedPackFiles(c).map((v) => v.asset_id)
     : [];
+  const needsMediaReview =
+    c.work.kind === "tv" &&
+    !c.cancelled &&
+    c.state === "active" &&
+    (unassigned.length > 0 ||
+      (report.scope_candidates || []).some((s) => s.season === 0) ||
+      (report.videos || []).some(
+        (v) =>
+          v.keys.length > 1 ||
+          /(?:vol(?:ume)?|dis[ck]|第\s*[0-9一二三四五六七八九十]+\s*[卷巻枚盘盤碟])/i.test(
+            v.relative,
+          ),
+      ));
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   ).length;
@@ -125,6 +140,17 @@ export function Collection({
           <ArchiveScope key={JSON.stringify([id, c.targets.length, report.scope_candidates, unassigned, report.transfers?.map((t) => t.id)])}
             collection={c} changed={() => { preview.clear(); change(); }} />
         )}
+      {needsMediaReview && (
+        <VolumeReview
+          collection={c}
+          disabled={disabled}
+          issueAction={issueAction}
+          changed={() => {
+            preview.clear();
+            change();
+          }}
+        />
+      )}
       {c.work.kind === "movie" && (
         <OtherFilm collection={c} disabled={disabled} changed={change}
           send={(payload) => action.run(() => issueAction(payload))} />
@@ -148,7 +174,7 @@ export function Collection({
         <TrackingTab collection={c} onChange={change} />
       )}
       {tab === "releases" && <Releases key={c.id} collection={c} onChange={change} />}
-      {tab === "subs" && <Subtitles collection={c} onChange={change} />}
+      {tab === "subs" && <Subtitles collection={c} initialMode={subMode} onChange={change} />}
       {tab === "targets" && (
         <TargetsTab
           collection={c}
@@ -161,6 +187,10 @@ export function Collection({
           issueAction={issueAction}
           mapping={mapping}
           open={B}
+          openSubtitleOnly={() => {
+            setSubMode("single");
+            B("subs");
+          }}
           expand={expand}
           setExpand={E}
           rel={rel}
