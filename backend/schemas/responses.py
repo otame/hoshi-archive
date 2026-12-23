@@ -192,6 +192,8 @@ class Issue(SettingsLocation):
     key: str | None = Field(None, description="涉及的集号")
     relative: str | None = Field(None, description="涉及的下载文件相对路径")
     assets: list[IssueAsset] | None = Field(None, description="对应到同一集的多个文件")
+    suggested: list[str] | None = Field(None, description="暂停预排时建议核对的目标集")
+    arc: str | None = Field(None, description="跨季按篇名预排时涉及的篇名")
 
 
 class ReportIssue(Issue):
@@ -219,6 +221,8 @@ class SubtitleCandidate(Shape):
     )
     invalid: str | None = Field(None, description="不能用的原因，例如对白超出视频时长")
     warning: str | None = Field(None, description="可以用，但建议核对的地方，例如片尾说明超出时长")
+    title_conflict: str | None = Field(None, description="字幕标题与目标集冲突的说明")
+    needs_assignment: bool | None = Field(None, description="需用户手动指定后才会采用")
     dialogue_timeline: bool | None = None
     edition: str | None = Field(None, description="在线字幕对应的版本，BD 或 TV")
     attribution: str | None = Field(None, description="字幕的来源或作者")
@@ -538,6 +542,32 @@ class ArchiveOptions(Shape):
     occupied: list[str]
 
 
+class SeasonPlanCount(Shape):
+    """入库预览里单个季的匹配汇总。"""
+
+    season: int
+    total: int = Field(description="这一季在片单里的总集数")
+    videos: int = Field(description="已匹配到待入库或已入库视频的集数")
+    subtitles: int = Field(description="字幕已就绪（内封或外挂匹配）的集数")
+    paused: int = Field(description="因缺集、重复占用或字幕标题冲突等暂停等待核对的集数")
+
+
+class ArcMappingEntry(Shape):
+    """跨季/篇目合集里一个篇目目录的预排结果。"""
+
+    directory: str = Field(description="下载里的篇目子目录路径")
+    arc: str = Field(description="识别出的篇名")
+    season: int | None = Field(None, description="匹配到的目标季")
+    target_keys: list[str] = Field(description="匹配到的目标集范围")
+    expected: int = Field(description="目标篇目应有集数")
+    videos: int = Field(description="该目录下已预排的视频数")
+    subtitles: int = Field(description="该篇目已匹配字幕的集数")
+    status: Literal["matched", "paused"] = Field(description="matched 预排就绪；paused 存在疑问已暂停")
+    reason: str | None = Field(None, description="暂停原因代码")
+    message: str | None = Field(None, description="暂停原因说明")
+    paused_keys: list[str] = Field(default_factory=list, description="被暂停的目标集号")
+
+
 class CollectionReport(Shape):
     """后台最近一次检查的结果；新建的片单在第一次检查前是空对象。"""
 
@@ -549,6 +579,9 @@ class CollectionReport(Shape):
     transfers: list[ReportTransfer] | None = None
     extras: list[ReportExtra] | None = None
     scope_candidates: list[ScopeCandidate] | None = None
+    arc_mappings: list[ArcMappingEntry] | None = Field(
+        None, description="跨季/篇目合集按篇名预排的结果；没有按篇名预排时省略"
+    )
     videos: list[ReportVideo] | None = Field(
         None, description="下载到的全部正片视频，批量重排时从中选"
     )
@@ -723,10 +756,17 @@ class PlanSummary(Shape):
     replaced: int = Field(description="替换旧版的正片")
     kept: int = Field(description="已入库、这次不动的正片")
     conflicts: int = Field(description="等你选择保留哪个文件的集")
+    paused: int = Field(0, description="因缺集、重复占用或字幕标题冲突等暂停等待核对的集")
     extras_added: int
     removed_files: int = Field(description="随旧版移除的文件，含旧片、字幕和特典")
     removed_bytes: int
     removed_subtitles: int
+    seasons: list[SeasonPlanCount] = Field(
+        default_factory=list, description="按季汇总的视频、字幕与暂停集数"
+    )
+    arc_mappings: list[ArcMappingEntry] = Field(
+        default_factory=list, description="跨季/篇目合集按篇名预排的各篇目结果"
+    )
     replacements: list[PlanReplacement]
     old_extras: list[OldExtra]
 

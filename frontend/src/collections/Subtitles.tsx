@@ -251,12 +251,32 @@ function Review({
     return item?.review_reason || (item?.hint && item.hint !== key);
   });
   const readonly = !!draft.confirmed;
+  const seasonStats = (() => {
+    const map = new Map<string, { matched: number; total: number }>();
+    for (const row of draft.rows as Data[]) {
+      const m = /^S(\d+)E\d+$/.exec(String(row.key || ""));
+      if (!m) continue;
+      const label = "S" + m[1].padStart(2, "0");
+      const entry = map.get(label) || { matched: 0, total: 0 };
+      entry.total += 1;
+      if (choices[row.key]) entry.matched += 1;
+      map.set(label, entry);
+    }
+    return [...map.entries()];
+  })();
+  const reviewCount = (draft.items as Data[]).filter((i) => i.review_reason && !i.unavailable).length;
   return (
     <section className="pack-review" aria-label="整季匹配预览">
       <header>
         <div>
           <h3>{readonly ? "已确认的匹配" : "整季匹配预览"}</h3>
           <p>{draft.name}</p>
+          {seasonStats.length > 1 && (
+            <small className="muted">
+              {seasonStats.map(([s, v]) => `${s} ${v.matched}/${v.total} 集`).join(" · ")}
+              {reviewCount > 0 ? ` · ${reviewCount} 项有疑问待核对` : ""}
+            </small>
+          )}
         </div>
         <b>
           {count} / {draft.rows.length} 集

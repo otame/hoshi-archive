@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 from ..bd_structure import bonus_material, seasons_in
 from ..orders import follows_broadcast
+from .arc_mapping import map_subtitle_pack
 from .core import episode_identity_conflicts, infer_keys, source_keys
 
 
@@ -126,13 +127,17 @@ def match_season(collection, archive_name, context, items, allowed):
         by_key = {t["key"]: t["season"] for t in targets}
         grouped = defaultdict(list)
         explicit_keys = set()
+        arc_hints = map_subtitle_pack(items, collection)
         for item in items:
             member = item["label"]
             if bonus_material(member, 0 if 0 in seasons else None, work):
                 continue
             keys, reason = source_keys(member, collection, release=archive_name)
             if len(keys) != 1 or keys[0] not in by_key:
-                continue
+                arc_key, arc_reason = arc_hints.get(item.get("id"), (None, ""))
+                if not arc_key or arc_reason or arc_key not in by_key:
+                    continue
+                keys, reason = [arc_key], "arc_name"
             key = keys[0]
             season = by_key[key]
             if scope and season not in scope:

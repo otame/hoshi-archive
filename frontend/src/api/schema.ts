@@ -1983,6 +1983,70 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ArcMappingEntry
+         * @description 跨季/篇目合集里一个篇目目录的预排结果。
+         */
+        ArcMappingEntry: {
+            /**
+             * Arc
+             * @description 识别出的篇名
+             */
+            arc: string;
+            /**
+             * Directory
+             * @description 下载里的篇目子目录路径
+             */
+            directory: string;
+            /**
+             * Expected
+             * @description 目标篇目应有集数
+             */
+            expected: number;
+            /**
+             * Message
+             * @description 暂停原因说明
+             */
+            message?: string | null;
+            /**
+             * Paused Keys
+             * @description 被暂停的目标集号
+             */
+            paused_keys?: string[];
+            /**
+             * Reason
+             * @description 暂停原因代码
+             */
+            reason?: string | null;
+            /**
+             * Season
+             * @description 匹配到的目标季
+             */
+            season?: number | null;
+            /**
+             * Status
+             * @description matched 预排就绪；paused 存在疑问已暂停
+             * @enum {string}
+             */
+            status: "matched" | "paused";
+            /**
+             * Subtitles
+             * @description 该篇目已匹配字幕的集数
+             */
+            subtitles: number;
+            /**
+             * Target Keys
+             * @description 匹配到的目标集范围
+             */
+            target_keys: string[];
+            /**
+             * Videos
+             * @description 该目录下已预排的视频数
+             */
+            videos: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ArchiveBadge
          * @description 海报上的片单角标：这部作品在片库里最靠前的那张片单。
          */
@@ -2496,6 +2560,11 @@ export interface components {
          * @description 后台最近一次检查的结果；新建的片单在第一次检查前是空对象。
          */
         CollectionReport: {
+            /**
+             * Arc Mappings
+             * @description 跨季/篇目合集按篇名预排的结果；没有按篇名预排时省略
+             */
+            arc_mappings?: components["schemas"]["ArcMappingEntry"][] | null;
             /** Complete */
             complete?: boolean | null;
             /** Extras */
@@ -3125,6 +3194,11 @@ export interface components {
          */
         Issue: {
             /**
+             * Arc
+             * @description 跨季按篇名预排时涉及的篇名
+             */
+            arc?: string | null;
+            /**
              * Assets
              * @description 对应到同一集的多个文件
              */
@@ -3160,6 +3234,11 @@ export interface components {
             relative?: string | null;
             /** @description 设置页的分区和面板 */
             settings?: components["schemas"]["SettingsTarget"] | null;
+            /**
+             * Suggested
+             * @description 暂停预排时建议核对的目标集
+             */
+            suggested?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -3566,6 +3645,11 @@ export interface components {
              */
             added: number;
             /**
+             * Arc Mappings
+             * @description 跨季/篇目合集按篇名预排的各篇目结果
+             */
+            arc_mappings?: components["schemas"]["ArcMappingEntry"][];
+            /**
              * Conflicts
              * @description 等你选择保留哪个文件的集
              */
@@ -3579,6 +3663,12 @@ export interface components {
             kept: number;
             /** Old Extras */
             old_extras: components["schemas"]["OldExtra"][];
+            /**
+             * Paused
+             * @description 因缺集、重复占用或字幕标题冲突等暂停等待核对的集
+             * @default 0
+             */
+            paused?: number;
             /** Removed Bytes */
             removed_bytes: number;
             /**
@@ -3595,6 +3685,11 @@ export interface components {
             replaced: number;
             /** Replacements */
             replacements: components["schemas"]["PlanReplacement"][];
+            /**
+             * Seasons
+             * @description 按季汇总的视频、字幕与暂停集数
+             */
+            seasons?: components["schemas"]["SeasonPlanCount"][];
         } & {
             [key: string]: unknown;
         };
@@ -4125,6 +4220,11 @@ export interface components {
         };
         /** ReportIssue */
         ReportIssue: {
+            /**
+             * Arc
+             * @description 跨季按篇名预排时涉及的篇名
+             */
+            arc?: string | null;
             /** Asset Id */
             asset_id?: string | null;
             /**
@@ -4168,6 +4268,11 @@ export interface components {
             relative?: string | null;
             /** @description 设置页的分区和面板 */
             settings?: components["schemas"]["SettingsTarget"] | null;
+            /**
+             * Suggested
+             * @description 暂停预排时建议核对的目标集
+             */
+            suggested?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -4502,6 +4607,36 @@ export interface components {
              * @description 必须为 true：核对文件后确认整季覆盖
              */
             confirm_season_pack?: boolean | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SeasonPlanCount
+         * @description 入库预览里单个季的匹配汇总。
+         */
+        SeasonPlanCount: {
+            /**
+             * Paused
+             * @description 因缺集、重复占用或字幕标题冲突等暂停等待核对的集数
+             */
+            paused: number;
+            /** Season */
+            season: number;
+            /**
+             * Subtitles
+             * @description 字幕已就绪（内封或外挂匹配）的集数
+             */
+            subtitles: number;
+            /**
+             * Total
+             * @description 这一季在片单里的总集数
+             */
+            total: number;
+            /**
+             * Videos
+             * @description 已匹配到待入库或已入库视频的集数
+             */
+            videos: number;
         } & {
             [key: string]: unknown;
         };
@@ -5384,6 +5519,11 @@ export interface components {
              */
             name?: string | null;
             /**
+             * Needs Assignment
+             * @description 需用户手动指定后才会采用
+             */
+            needs_assignment?: boolean | null;
+            /**
              * Preview
              * @description 开头几句对白
              */
@@ -5400,6 +5540,11 @@ export interface components {
              * @description embedded、sidecar、upload、opensubtitles 等
              */
             source?: string | null;
+            /**
+             * Title Conflict
+             * @description 字幕标题与目标集冲突的说明
+             */
+            title_conflict?: string | null;
             /** Trusted */
             trusted?: boolean | null;
             /**

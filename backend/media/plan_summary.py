@@ -99,6 +99,40 @@ def _old_extras(plan):
     ]
 
 
+_SEASON_KEY = re.compile(r"^S(\d+)E\d+$")
+
+
+def _season_counts(rows, arc_mappings):
+    """Per-season video/subtitle/paused counts for TV entry plans."""
+    paused_keys = {
+        r["key"]
+        for r in rows
+        if r.get("status") in {"mapping_conflict", "subtitle_title_conflict"}
+    }
+    for arc in arc_mappings:
+        paused_keys.update(arc.get("paused_keys") or ())
+    grouped = {}
+    for row in rows:
+        m = _SEASON_KEY.match(str(row.get("key") or ""))
+        if not m:
+            continue
+        season = int(m.group(1))
+        bucket = grouped.setdefault(
+            season, {"season": season, "total": 0, "videos": 0, "subtitles": 0, "paused": 0}
+        )
+        bucket["total"] += 1
+        if row.get("status") in {"ready", "published"}:
+            bucket["videos"] += 1
+            if row.get("subtitle_satisfied"):
+                bucket["subtitles"] += 1
+        if row["key"] in paused_keys:
+            bucket["paused"] += 1
+    return [
+        grouped[s]
+        for s in sorted(grouped, key=lambda n: (n == 0, n))
+    ], len(paused_keys)
+
+
 def summarize(plan, config):
     videos, companions = {}, {}
     for f in plan["files"]:
@@ -110,6 +144,8 @@ def summarize(plan, config):
     replaced = {k for k, f in videos.items() if f.get("replaces")} | swapped
     rows = plan["rows"]
     conflicts = {r["key"] for r in rows if r.get("conflict") or r.get("subtitle_conflicts")}
+    arc_mappings = list(plan.get("arc_mappings") or ())
+    seasons, paused = _season_counts(rows, arc_mappings)
     replacements = [
         _replacement(key, f, companions.get(key, ()), config)
         for key, f in videos.items()
@@ -125,10 +161,13 @@ def summarize(plan, config):
         "replaced": len(replaced),
         "kept": sum(bool(r["published"]) and r["key"] not in replaced | conflicts for r in rows),
         "conflicts": len(conflicts),
+        "paused": paused,
         "extras_added": sum(f.get("mode") != "existing" for f in extras),
         "removed_files": len(doomed),
         "removed_bytes": sum(map(_size, doomed)),
         "removed_subtitles": sum(Path(p).suffix.lower() in SIDECARS for p in doomed),
+        "seasons": seasons,
+        "arc_mappings": arc_mappings,
         "replacements": replacements,
         "old_extras": _old_extras(plan),
     }

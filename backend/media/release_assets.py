@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 from ..bd_structure import in_specials_directory, seasons_in
+from .arc_mapping import resolve_subtitle_key, same_arc_folder
 from .core import (
     MediaError,
     classify,
@@ -37,7 +38,9 @@ def same_video_name(name, video):
     )
 
 
-def association(label, videos, collection, *, release="", continuations=None):
+def association(
+    label, videos, collection, *, release="", continuations=None, arc_plan=None
+):
     """Use only the videos in this transfer, with explicit season/episode scope.
 
     ``continuations`` are the transfer's ``season_continuations``: an "S2" subtitle
@@ -124,6 +127,20 @@ def association(label, videos, collection, *, release="", continuations=None):
             or (key is not None and int(key[1:].split("E")[0]) in seasons)
         )
     ]
+    arc_key = None
+    if not is_extra and not seasons:
+        resolved_key, _, _ = resolve_subtitle_key(
+            str(rel), collection, arc_plan=arc_plan, release=release
+        )
+        if resolved_key:
+            arc_key = resolved_key
+            # Never allow a subtitle inside a resolved arc directory (e.g. a paused or
+            # ignored duplicate arc) to bleed onto a video from another arc folder.
+            candidates = [
+                c
+                for c in candidates
+                if c[1] == arc_key and same_arc_folder(str(rel), c[2])
+            ]
     exact = {
         path
         for path, _, name in candidates
@@ -143,11 +160,15 @@ def association(label, videos, collection, *, release="", continuations=None):
     keys, _ = source_keys(
         rel, collection, release=release, continuations=continuations
     )
+    if not keys and arc_key:
+        keys = [arc_key]
     options = {path for path, key, _ in candidates if key in keys}
     return next(iter(options)) if len(options) == 1 else None
 
 
-def indexed_subtitles(assets, found, roots, collection, *, extra_videos):
+def indexed_subtitles(
+    assets, found, roots, collection, *, extra_videos, arc_plans=None
+):
     videos = defaultdict(list)
     for key, items in found.items():
         for item in items:
@@ -174,6 +195,7 @@ def indexed_subtitles(assets, found, roots, collection, *, extra_videos):
             collection,
             release=a.get("release", ""),
             continuations=continuations.get(a.get("transfer_id")),
+            arc_plan=(arc_plans or {}).get(a.get("transfer_id")),
         )
         if dest is not None:
             try:

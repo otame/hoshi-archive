@@ -290,6 +290,8 @@ class Planning:
         ]
         if batch.get("scope_candidates"):
             report["scope_candidates"] = batch["scope_candidates"]
+        if plan.get("arc_mappings"):
+            report["arc_mappings"] = plan["arc_mappings"]
         later = self._later_episodes(c, batch, plan["rows"])
         if later:
             report["later"] = sorted(later)

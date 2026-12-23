@@ -556,6 +556,76 @@ select.reseq-to {
 .plan-counts .is-warn dd {
   color: var(--warn);
 }
+.plan-seasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  background: var(--raised);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r);
+}
+.plan-season {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-season b {
+  font-family: var(--font-num);
+}
+.plan-season.is-paused b {
+  color: var(--warn);
+}
+.plan-arcs {
+  margin: 0 0 14px;
+}
+.plan-arcs > strong {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+.arc-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.arc-row {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  background: var(--raised);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r);
+  font-size: 13px;
+}
+.arc-row.is-paused {
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+  background: var(--warn-soft);
+}
+.arc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.arc-range {
+  font-family: var(--font-num);
+  font-weight: 600;
+}
+.arc-dir {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.arc-warn {
+  color: var(--warn);
+}
 .plan-extras {
   margin: 0 0 14px;
 }

@@ -603,3 +603,252 @@ def test_extra_published_in_two_other_seasons_conflicts(lib):
             "relative": "Hoshi Archive NCOP.mkv",
         }
     ]
+
+
+# ---- 跨季故事篇目合集按篇名预排（纯虚构 2 季 52 集 9 篇目） ----
+
+_ARC_WORK = {
+    "provider": "tmdb",
+    "kind": "tv",
+    "source_id": "990801",
+    "title": "星海编年史",
+    "romanized_titles": ["Starlight Chronicle"],
+    "year": 2024,
+}
+
+# 季序与文件夹编号故意不一致：
+# S01（24 集）= 文件夹 02/06/09/07（4+4+4+12）；
+# S02（28 集）= 文件夹 01/03/04/05/08（14+4+4+4+2）。
+_ARC_SPEC = [
+    ("Storyline 02 銀白之谷", "银白之谷", 1, 1, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 06 绯红钟楼", "绯红钟楼", 1, 5, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 09 翡翠星港", "翡翠星港", 1, 9, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 07 晨曦要塞", "晨曦要塞", 1, 13, [f"第{n}话" for n in range(1, 13)]),
+    ("Storyline 01 苍穹迷宫", "苍穹迷宫", 2, 1, [f"第{n}话" for n in range(1, 15)]),
+    ("Storyline 03 琥珀航路", "琥珀航路", 2, 15, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 04 霜月前哨", "霜月前哨", 2, 19, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 05 暮光舰桥", "暮光舰桥", 2, 23, ["Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ"]),
+    ("Storyline 08 终末星图", "终末星图", 2, 27, ["前篇", "后篇"]),
+]
+
+
+def _arc_targets():
+    rows = []
+    for _, arc, season, start, parts in _ARC_SPEC:
+        for offset, suffix in enumerate(parts):
+            ep = start + offset
+            rows.append(
+                {
+                    "key": f"S{season:02d}E{ep:02d}",
+                    "season": season,
+                    "episode": ep,
+                    "title": f"{arc} {suffix}",
+                }
+            )
+    rows.sort(key=lambda t: (t["season"], t["episode"]))
+    return rows
+
+
+def _arc_pack_assets(
+    lib,
+    *,
+    skip_video=(),
+    extra_folders=(),
+    sub_renames=None,
+    transfer="arcpack",
+):
+    """Build fictional 52-video + 52-subtitle multi-arc pack assets."""
+    sub_renames = sub_renames or {}
+    release = "[Orbit] Starlight Chronicle [BDRip 1080p]"
+    assets = []
+    specs = [(folder, len(parts)) for folder, _, _, _, parts in _ARC_SPEC] + list(extra_folders)
+    for folder, count in specs:
+        for idx in range(1, count + 1):
+            if (folder, idx) not in skip_video:
+                vrel = f"{folder}/[Orbit] Starlight Chronicle - {idx:02d} [1080p].mkv"
+                assets.append(
+                    {**_file(lib, vrel, f"v-{folder}-{idx}".encode(), transfer, "bdrip"), "release": release}
+                )
+            srel = sub_renames.get(
+                (folder, idx),
+                f"Subs/{folder}/{idx:02d}.chs.ass",
+            )
+            assets.append(
+                {**_file(lib, srel, ASS, transfer, "bdrip"), "release": release}
+            )
+    return assets
+
+
+def test_arc_episode_title_anchoring_maps_without_folder_arc_prefix():
+    from backend.media.arc_mapping import plan_transfer_arcs
+
+    targets = [
+        {"key": "S01E01", "season": 1, "episode": 1, "title": "霜雪初降"},
+        {"key": "S01E02", "season": 1, "episode": 2, "title": "迷雾深处"},
+        {"key": "S02E01", "season": 2, "episode": 1, "title": "断裂之桥"},
+        {"key": "S02E02", "season": 2, "episode": 2, "title": "黎明归途"},
+    ]
+    collection = {"work": _ARC_WORK, "order": "aired", "targets": targets}
+    videos = [
+        {"asset_id": "tr:Arc A/01 断裂之桥.mkv", "relative": "Arc A/01 断裂之桥.mkv"},
+        {"asset_id": "tr:Arc A/02 黎明归途.mkv", "relative": "Arc A/02 黎明归途.mkv"},
+        {"asset_id": "tr:Arc B/01 霜雪初降.mkv", "relative": "Arc B/01 霜雪初降.mkv"},
+        {"asset_id": "tr:Arc B/02 迷雾深处.mkv", "relative": "Arc B/02 迷雾深处.mkv"},
+    ]
+    plan = plan_transfer_arcs(videos, collection)
+    assert plan.active
+    assert plan.video_mappings == {
+        "tr:Arc A/01 断裂之桥.mkv": (["S02E01"], "arc_title"),
+        "tr:Arc A/02 黎明归途.mkv": (["S02E02"], "arc_title"),
+        "tr:Arc B/01 霜雪初降.mkv": (["S01E01"], "arc_title"),
+        "tr:Arc B/02 迷雾深处.mkv": (["S01E02"], "arc_title"),
+    }
+    assert not plan.paused_videos
+
+
+@pytest.mark.integration
+def test_cross_season_arc_pack_premaps_52_videos_and_subtitles(lib, monkeypatch):
+    from backend.transfers.season_pack import manifest_status
+
+    targets = _arc_targets()
+    c = lib.create(_ARC_WORK, "aired", targets, {"preview": True, "season_pack": True})
+    assets = _arc_pack_assets(lib)
+    video_paths = [a["relative"] for a in assets if a["relative"].endswith(".mkv")]
+    assert manifest_status(video_paths, c, transfer_id="arcpack") == "season"
+
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": assets})
+    plan = lib.preview(c["id"])
+    assert not plan["issues"]
+    summary = plan["summary"]
+    assert summary["added"] == 52 and summary["paused"] == 0
+    assert summary["seasons"] == [
+        {"season": 1, "total": 24, "videos": 24, "subtitles": 24, "paused": 0},
+        {"season": 2, "total": 28, "videos": 28, "subtitles": 28, "paused": 0},
+    ]
+    assert len(summary["arc_mappings"]) == 9
+    assert all(a["status"] == "matched" and a["videos"] == a["expected"] == a["subtitles"] for a in summary["arc_mappings"])
+    videos = {f["key"]: f["source"] for f in plan["files"] if f["kind"] == "video"}
+    subs = {f["key"]: f["source"] for f in plan["files"] if f["kind"] == "subtitle"}
+    assert len(videos) == 52 and len(subs) == 52
+    assert "Storyline 02 銀白之谷" in videos["S01E01"] and "Storyline 02 銀白之谷" in subs["S01E01"]
+    assert "Storyline 01 苍穹迷宫" in videos["S02E01"] and "Storyline 01 苍穹迷宫" in subs["S02E01"]
+    assert "Storyline 08 终末星图" in videos["S02E28"] and "Storyline 08 终末星图" in subs["S02E28"]
+    assert lib.apply(plan["id"], plan["plan_version"])["scheduled"] is True
+
+
+@pytest.mark.integration
+def test_arc_missing_episode_pauses_only_that_arc_and_allows_manual_override(lib, monkeypatch):
+    from backend.transfers.season_pack import manifest_status
+
+    c = lib.create(_ARC_WORK, "aired", _arc_targets(), {"preview": True, "season_pack": True})
+    missing_folder = "Storyline 02 銀白之谷"
+    assets = _arc_pack_assets(lib, skip_video=[(missing_folder, 3)])
+    video_paths = [a["relative"] for a in assets if a["relative"].endswith(".mkv")]
+    assert manifest_status(video_paths, c, transfer_id="arcpack") == "review"
+
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": assets})
+    plan = lib.preview(c["id"])
+    summary = plan["summary"]
+    assert summary["seasons"] == [
+        {"season": 1, "total": 24, "videos": 20, "subtitles": 20, "paused": 4},
+        {"season": 2, "total": 28, "videos": 28, "subtitles": 28, "paused": 0},
+    ]
+    assert summary["paused"] == 4
+    by_dir = {a["directory"]: a for a in summary["arc_mappings"]}
+    assert by_dir[missing_folder]["status"] == "paused"
+    assert by_dir[missing_folder]["reason"] == "missing_episodes"
+    assert by_dir[missing_folder]["paused_keys"] == ["S01E01", "S01E02", "S01E03", "S01E04"]
+    assert all(a["status"] == "matched" for d, a in by_dir.items() if d != missing_folder)
+    assert len([f for f in plan["files"] if f["kind"] == "video"]) == 48
+    assert len([f for f in plan["files"] if f["kind"] == "subtitle"]) == 48
+
+    # 手动确认缺集篇目中已存在的 3 集后，旧计划版本失效（409），新预览恢复这 3 集且不丢其余 48 集。
+    with lib.store.tx() as run:
+        run(
+            "UPDATE collections SET report=? WHERE id=?",
+            (__import__("json").dumps({"videos": plan["videos"], "rows": plan["rows"]}, ensure_ascii=False), c["id"]),
+        )
+    present = {
+        f"arcpack:{missing_folder}/[Orbit] Starlight Chronicle - {idx:02d} [1080p].mkv": [f"S01E{idx:02d}"]
+        for idx in (1, 2, 4)
+    }
+    lib.decide(c["id"], "resequence", {"mappings": present})
+    with pytest.raises(HTTPException) as stale:
+        lib.apply(plan["id"], plan["plan_version"])
+    assert stale.value.status_code == 409
+    updated = lib.preview(c["id"])
+    assert len([f for f in updated["files"] if f["kind"] == "video"]) == 51
+    assert len([f for f in updated["files"] if f["kind"] == "subtitle"]) == 51
+    assert not updated["issues"]
+
+
+@pytest.mark.integration
+def test_arc_duplicate_target_occupation_pauses_only_conflicting_entries(lib, monkeypatch):
+    c = lib.create(_ARC_WORK, "aired", _arc_targets(), {"preview": True, "season_pack": True})
+    dup_folder = "Storyline 10 银白之谷"
+    assets = _arc_pack_assets(lib, extra_folders=[(dup_folder, 4)])
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": assets})
+
+    plan = lib.preview(c["id"])
+    summary = plan["summary"]
+    assert summary["seasons"] == [
+        {"season": 1, "total": 24, "videos": 20, "subtitles": 20, "paused": 4},
+        {"season": 2, "total": 28, "videos": 28, "subtitles": 28, "paused": 0},
+    ]
+    rows = {r["key"]: r for r in plan["rows"]}
+    for k in ("S01E01", "S01E02", "S01E03", "S01E04"):
+        assert rows[k]["status"] == "mapping_conflict"
+    assert len([f for f in plan["files"] if f["kind"] == "video"]) == 48
+    assert len([f for f in plan["files"] if f["kind"] == "subtitle"]) == 48
+    paused_arcs = [a for a in summary["arc_mappings"] if a["status"] == "paused"]
+    assert {a["directory"] for a in paused_arcs} == {"Storyline 02 銀白之谷", dup_folder}
+    assert all(a["reason"] == "duplicate_target" for a in paused_arcs)
+
+    # 忽略重复目录后恢复全部 52 集就绪。
+    ignore = {
+        f"arcpack:{dup_folder}/[Orbit] Starlight Chronicle - {idx:02d} [1080p].mkv": []
+        for idx in range(1, 5)
+    }
+    clean = _plan(lib, c, assets, {"mappings": ignore})
+    assert len([f for f in clean["files"] if f["kind"] == "video"]) == 52
+    assert len([f for f in clean["files"] if f["kind"] == "subtitle"]) == 52
+    assert not clean["issues"]
+
+
+@pytest.mark.integration
+def test_arc_subtitle_title_conflict_pauses_only_that_episode_until_confirmed(lib, monkeypatch):
+    c = lib.create(_ARC_WORK, "aired", _arc_targets(), {"preview": True, "season_pack": True})
+    conflict_folder = "Storyline 02 銀白之谷"
+    bad_sub = f"Subs/{conflict_folder}/02 绯红钟楼.chs.ass"
+    assets = _arc_pack_assets(lib, sub_renames={(conflict_folder, 2): bad_sub})
+    monkeypatch.setattr("backend.transfers.service.load_assets", lambda *a: {"assets": assets})
+
+    plan = lib.preview(c["id"])
+    summary = plan["summary"]
+    assert summary["seasons"] == [
+        {"season": 1, "total": 24, "videos": 23, "subtitles": 23, "paused": 1},
+        {"season": 2, "total": 28, "videos": 28, "subtitles": 28, "paused": 0},
+    ]
+    rows = {r["key"]: r for r in plan["rows"]}
+    assert rows["S01E02"]["status"] == "subtitle_title_conflict"
+    assert rows["S01E02"]["issues"][0]["code"] == "SUBTITLE_TITLE_CONFLICT"
+    assert rows["S01E02"]["candidates"][0]["title_conflict"]
+    assert all(rows[k]["status"] == "ready" for k in rows if k != "S01E02")
+    assert len([f for f in plan["files"] if f["kind"] == "video"]) == 51
+    assert len([f for f in plan["files"] if f["kind"] == "subtitle"]) == 51
+    paused_arcs = [a for a in summary["arc_mappings"] if a["status"] == "paused"]
+    assert len(paused_arcs) == 1 and paused_arcs[0]["paused_keys"] == ["S01E02"]
+    assert paused_arcs[0]["reason"] == "subtitle_title_conflict"
+
+    # 人工核对并指定该字幕后，旧预览版本返回 409，新预览恢复 52/52。
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (__import__("json").dumps({"rows": plan["rows"]}, ensure_ascii=False), c["id"]))
+    cand_id = rows["S01E02"]["candidates"][0]["id"]
+    lib.decide(c["id"], "subtitle", {"key": "S01E02", "candidate_id": cand_id})
+    with pytest.raises(HTTPException) as stale:
+        lib.apply(plan["id"], plan["plan_version"])
+    assert stale.value.status_code == 409
+    resolved = lib.preview(c["id"])
+    assert resolved["summary"]["paused"] == 0
+    assert len([f for f in resolved["files"] if f["kind"] == "video"]) == 52
+    assert len([f for f in resolved["files"] if f["kind"] == "subtitle"]) == 52

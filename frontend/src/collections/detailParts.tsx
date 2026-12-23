@@ -13,6 +13,7 @@ const stateNames: Record<string, string> = {
   mapping_required: "待指定集号",
   subtitle_required: stageLabels.subtitle,
   subtitle_invalid: "字幕有误",
+  subtitle_title_conflict: "字幕标题冲突",
   target_conflict: "目标冲突",
   target_outside: "目标路径越界",
   order_conflict: "集序冲突",
@@ -50,6 +51,7 @@ export function subtitleState(r: ReportRow): { label: string; tone: Tone | "mute
   if (r.conflict) return { label: "字幕未检查", tone: "muted" };
   // 匹配好了，但媒体库里有另一份同名的，还没有写入。
   if (r.subtitle_conflicts?.length) return { label: "字幕冲突", tone: "warn" };
+  if (r.status === "subtitle_title_conflict") return { label: "字幕标题冲突", tone: "warn" };
   if (r.local_simplified && r.subtitle_satisfied)
     return { label: "自带简中", tone: "ok" };
   if (r.subtitle_assumed === "hardsub_zh_hans" || r.subtitle_assumption === "hardsub_zh_hans")
@@ -160,7 +162,9 @@ export function NextStep({
                 ? " 在媒体库里已有其他版本，请选择留下哪个。"
                 : blocked.every((r) => r.subtitle_conflicts?.length)
                   ? " 的字幕已匹配但没有写入，媒体库里有同名字幕，请选择留下哪份。"
-                  : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
+                  : blocked.every((r) => r.status === "subtitle_title_conflict")
+                    ? " 的字幕文件名与目标集标题冲突，展开该集核对。"
+                    : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
             : collectionIssues.length
               ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
               : c.policy?.preview && ready.length && !c.staging
