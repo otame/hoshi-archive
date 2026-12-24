@@ -197,6 +197,17 @@ def _set_movie_source(work: dict, tier: str, reason: str, parts_obs: list[list[s
     work["movie_parts"] = parts_obs
 
 
+def _movie_stacks(meta: dict) -> list[list[str]]:
+    """分段播放的版本，各段按 Plex 的顺序。看不到的段也列上，免得把半部电影当成整部。"""
+    stacks = []
+    for media in meta.get("Media") or ():
+        parts = media.get("Part") if isinstance(media, dict) else None
+        files = [str(p.get("file") or "") for p in parts or () if isinstance(p, dict)]
+        if len(files) > 1:
+            stacks.append([canonical_path(f) if f.strip() else "" for f in files])
+    return stacks
+
+
 def _read_movies(session, base, section_key, sec_info, roots, *, classifier, batch, watch) -> list[dict]:
     """List one movie section: classify each available movie and queue those that need metadata."""
     movies = []
@@ -208,6 +219,7 @@ def _read_movies(session, base, section_key, sec_info, roots, *, classifier, bat
             watch.append((work["rating_key"], "", 0, 0, 0, *_watch_fields(meta)))
         tier, reason, needs_enrich, parts_obs = classifier.from_listing(meta, roots)
         _set_movie_source(work, tier, reason, parts_obs)
+        work["movie_stacks"] = _movie_stacks(meta)
         movies.append(work)
         rk = str(meta.get("ratingKey") or "")
         if needs_enrich and rk.isdecimal():

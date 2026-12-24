@@ -10,7 +10,7 @@
   入库流程会把另一个当成旧版本清掉；
 - 这几集在片库里已经有文件（包括另一个媒体库里的同一集），或者同一个目录下已经有这一季的片单；
 - 文件不在本应用的媒体库目录里，或者本机看不到 Plex 报告的文件；
-- 分段电影（pt1、pt2）、一个文件包含多集、特别篇（S00）、没有 TMDB / TVDB 编号的条目；
+- 一个文件包含多集、特别篇（S00）、没有 TMDB / TVDB 编号的条目；
 - 文件还在旧版的「Season 01」目录里——入库前的命名整理会把登记过的文件搬进「S01」。
 
 分割放送的作品，TMDB 常常只有一季、集号一路往下数，媒体库里却把后半段放成「第 2 季」
@@ -46,6 +46,7 @@ from .media.adoption import adopt
 from .media.core import MediaError, episode_key
 from .media.ledger import classify_source_text, summarize_tier
 from .media.library_roots import ensure_root
+from .media.movie_parts import STACKED
 from .media.publish import _path_key
 from .media.replace import _outside_videos, version_folders
 from .media.subtitles import database
@@ -58,7 +59,7 @@ from .schemas import responses as rs
 from .schemas.base import returns
 from .schemas.errors import SettingsError
 from .settings_ui import settings_path
-from .storage import compute_collection_identity
+from .storage import compute_collection_identity, dump
 from .upgrade import rules as upgrade_rules
 
 router = APIRouter()
@@ -71,8 +72,6 @@ POLICY = {
     "text_only": False,
     "allow_traditional": True,
 }
-# Plex 把 pt1 / cd2 这样结尾的几个文件拼成一部电影。
-_STACKED = re.compile(r"[ ._-](?:pt|part|cd|dis[ck])[ ._-]?\d{1,2}$", re.IGNORECASE)
 # 旧版布局的季目录：命名整理（layout_migration）会搬动里面登记过的文件。
 _LEGACY_SEASON = re.compile(r"Season \d+", re.IGNORECASE)
 _TIER_LABELS = {"bd": "bdrip", "web": "web"}
@@ -203,6 +202,8 @@ def _plex_units(config, works):
                 found["files"].extend(
                     f for f, _, _ in files if f and f not in found["files"]
                 )
+                if slot == "movie":
+                    found.setdefault("stacks", []).extend(work.get("movie_stacks") or ())
     return list(units.values())
 
 
@@ -296,6 +297,25 @@ def _remap(season, keys, available):
     return cour, candidates[0]
 
 
+def _movie_parts(config, slot, first, mounts):
+    """分段电影的各段在本机上的位置，按 Plex 的播放顺序：``(各段, 不能认领的原因)``。"""
+    stack = next((s for s in slot.get("stacks") or () if s[0] == slot["files"][0]), None)
+    if stack is None:
+        if STACKED.search(first.stem):
+            return [], "分段电影在 Plex 里只有这一段，先核对其余几段再认领"
+        return [], ""
+    parts = [first]
+    for name in stack[1:]:
+        path = _local(config, name, mounts) if name else None
+        if path is None or path.is_symlink() or not path.is_file():
+            return [], "分段电影有几段在本机找不到，补齐以后再认领"
+        path = path.resolve() if path.drive else path
+        if path.parent != first.parent:
+            return [], "分段电影的几段不在同一个文件夹里"
+        parts.append(path)
+    return parts, ""
+
+
 def _assess(unit, config, roots, existing, mounts=()):
     """这个单位现在能不能认领。能认领时带上本机路径、媒体库目录和片单类型。"""
     result = {**unit, "status": "blocked", "reason": "", "root": "", "collection_kind": ""}
@@ -332,9 +352,12 @@ def _assess(unit, config, roots, existing, mounts=()):
     if None in homes or len(homes) != 1:
         result["reason"] = f"文件不在星轨的媒体库目录里，请核对{settings_path('tv_root')}中的目录"
         return result
-    if unit["kind"] == "movie" and _STACKED.search(paths["movie"].stem):
-        result["reason"] = "分段电影（pt1、pt2）暂不支持认领"
-        return result
+    if unit["kind"] == "movie":
+        parts, reason = _movie_parts(config, slots["movie"], paths["movie"], mounts)
+        if reason:
+            result["reason"] = reason
+            return result
+        result["parts"] = parts
     if len(set(paths.values())) != len(paths):
         result["reason"] = "有的文件一个包含多集，暂不支持认领"
         return result
@@ -476,6 +499,36 @@ def work_files(library, collection):
     return sorted({str(p.resolve() if p.drive else p) for p in paths if p.is_file()})
 
 
+def recorded_durations(library, collection):
+    """Plex 给片单里各集记录的片长：``{集: {seconds, path}}``。
+
+    只认和本机文件同名、并且 Plex 里只有这一个文件的条目，免得把别的版本的片长当成它的。"""
+    config = {**library.config(), "data_dir": library.folder}
+    rows = (collection.get("report") or {}).get("rows") or ()
+    if not config.get("plex_url") or not rows:
+        return {}
+    status, works = plex.snapshot(
+        library.folder, config, with_works=True, activity=library.record_activity
+    )
+    if status.get("state") != "ready":
+        return {}
+    items = _plex_items(status, works, collection.get("work") or {})
+    lengths = plex.item_durations(library.folder, config) if items else {}
+    tiers = config.get("plex_section_tiers") or {}
+    found = {}
+    for row in rows:
+        name = Path(row.get("destination") or row.get("source") or "").name.casefold()
+        number = re.fullmatch(r"S(\d+)E(\d+)", row.get("key") or "")
+        slot = (int(number[1]), int(number[2])) if number else row.get("key")
+        for item in items:
+            seconds = lengths.get((item.get("rating_key"), slot))
+            files = {f for f, _, _ in _plex_files([item], slot, tiers)} if seconds else ()
+            if len(files) == 1 and re.split(r"[\\/]", path := next(iter(files)))[-1].casefold() == name:
+                found[row["key"]] = {"seconds": seconds, "path": path}
+                break
+    return found
+
+
 def fill(library, collection, keys):
     """片单里这几集还没有文件、Plex 里已经有时，把 Plex 的文件原样登记进这张片单。
 
@@ -562,8 +615,8 @@ def fill(library, collection, keys):
             local.setdefault(_path_key(path), (path, tier))
         if not seen:
             problem("星轨在本机找不到 Plex 里的文件：这个目录没有挂载进星轨，或者文件已经移走", key)
-        elif kind == "movie" and any(_STACKED.search(p.stem) for p, _ in local.values()):
-            problem("分段电影（pt1、pt2）暂不支持登记", key)
+        elif kind == "movie" and any(STACKED.search(p.stem) for p, _ in local.values()):
+            problem("分段电影要从「从 Plex 认领」整部登记，也可以在「字幕」页直接给各段配字幕", key)
         elif len(local) > 1:
             problem("同一集在 Plex 里有多个版本，先在 Plex 里留下一个", key)
         elif local:
@@ -791,7 +844,11 @@ class PlexImporter:
             "targets": targets,
             "library_root": root,
         }
+        parts = unit.get("parts") or []
         extra = _duplicates(library.folder, draft, root, unit["season"], paths)
+        # 同一部电影的其余几段不是另一份文件。
+        siblings = {path.name for path in parts}
+        extra = {k: names for k, found in extra.items() if (names := [n for n in found if n not in siblings])}
         if extra:
             raise MediaError(
                 "ADOPT_DUPLICATE",
@@ -806,6 +863,7 @@ class PlexImporter:
                 "path": path,
                 "tier": _entry_tier(unit["slots"][origin[key]]["tier"], path, source_roots),
                 "release_group": next(iter(credited_groups(path.name)), ""),
+                "parts": parts[1:],
             }
             for key, path in sorted(paths.items())
         ]
@@ -837,6 +895,9 @@ class PlexImporter:
             # OpenSubtitles（见 subtitle_autofill.py），也可以在「字幕」页手动补。
             stamp = library.utcnow()
             with library.store.tx() as run:
+                if parts:
+                    decisions = {**collection["decisions"], "movie_parts": [p.name for p in parts]}
+                    run("UPDATE collections SET decisions=? WHERE id=?", (dump(decisions), cid))
                 run("UPDATE collections SET next_run=0,media_revision=media_revision+1,updated=? WHERE id=?", (stamp, cid))
                 library.log(
                     run,

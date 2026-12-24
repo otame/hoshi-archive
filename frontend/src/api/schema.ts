@@ -749,6 +749,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/subtitle-only/parts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Movie Part Subtitles
+         * @description 给分段电影的几段各写一份字幕；任一段有冲突时都不写。
+         */
+        post: operations["movie_part_subtitles_api_collections__cid__subtitle_only_parts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/subtitle-packs": {
         parameters: {
             query?: never;
@@ -756,7 +776,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Packages */
+        /**
+         * Packages
+         * @description 搜索一个来源的字幕包。``refresh`` 时不用缓存；同一个搜索正在进行时等它的结果。
+         */
         get: operations["packages_api_collections__cid__subtitle_packs_get"];
         put?: never;
         post?: never;
@@ -820,6 +843,50 @@ export interface paths {
          *     加密的字幕包另带 password：multipart 放在表单的 password 字段，JSON 放在请求体里。
          */
         post: operations["preview_api_collections__cid__subtitle_packs_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/subtitle-timing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subtitle Timing Preview
+         * @description 核对已入库字幕和画面差多少，给出固定偏移和独立片尾的换算建议。不写文件。
+         */
+        get: operations["subtitle_timing_preview_api_collections__cid__subtitle_timing_get"];
+        put?: never;
+        /**
+         * Subtitle Timing Apply
+         * @description 确认预览过的平移或片尾换算。平移交给入库流程写回原来的位置，片尾新建一份字幕。
+         */
+        post: operations["subtitle_timing_apply_api_collections__cid__subtitle_timing_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/subtitle-timing/frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Subtitle Timing Frame
+         * @description 视频在某个时间的画面，用来对照字幕。
+         */
+        get: operations["subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3432,6 +3499,76 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DurationCheck
+         * @description 几处记录的时长对不对得上。对不上只说明有一处记录不可信，不等于内容缺失。
+         */
+        DurationCheck: {
+            /**
+             * Advice
+             * @description 要不要换源、下一步怎么核对；没有要做的事时为空
+             */
+            advice: string;
+            /** Conclusion */
+            conclusion: string;
+            /** Sources */
+            sources: components["schemas"]["DurationSource"][];
+            /**
+             * Verdict
+             * @description conflict 互相矛盾，check 一致但比资料短很多，short / long 只是和同季不同
+             * @enum {string}
+             */
+            verdict: "ok" | "conflict" | "check" | "short" | "long";
+        } & {
+            [key: string]: unknown;
+        };
+        /** DurationSource */
+        DurationSource: {
+            /** Path */
+            path: string;
+            /**
+             * Samples
+             * @description 轨道里的样本数（视频是帧数）
+             */
+            samples?: number | null;
+            /** Seconds */
+            seconds: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "plex" | "container" | "video" | "audio";
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EndingBranch
+         * @description 一段独立片尾，和正片之后的对白换算到它上面的时间。
+         */
+        EndingBranch: {
+            /**
+             * Blocked
+             * @description 不能写入的原因，空字符串为可以
+             */
+            blocked: string;
+            /** Cues */
+            cues: components["schemas"]["TimingCue"][];
+            /** Duration */
+            duration: number;
+            /** Language */
+            language: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /**
+             * Total
+             * @description 正片接上这一段片尾的总时长
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * EntryMode
          * @description 这张片单现在怎样入库。
          */
@@ -4066,6 +4203,8 @@ export interface components {
             container: number;
             /** Decode */
             decode: number;
+            /** Duration */
+            duration: number;
             /** Light */
             light: number;
             /** Ok */
@@ -4093,6 +4232,7 @@ export interface components {
             check_level: "light" | "sampled";
             /** Checked Scope */
             checked_scope: string[];
+            durations?: components["schemas"]["DurationCheck"] | null;
             issues: components["schemas"]["HealthIssues"];
             /** Key */
             key: string;
@@ -4195,6 +4335,88 @@ export interface components {
             token: string;
             /** Volumes */
             volumes: components["schemas"]["VolumeTransferGroup"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MoviePart
+         * @description 分段电影的一段。
+         */
+        MoviePart: {
+            /** Duration */
+            duration?: number | null;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /**
+             * Satisfied
+             * @description 这一段已经有能用的中文字幕
+             */
+            satisfied: boolean;
+            /** Subtitles */
+            subtitles: components["schemas"]["PartSubtitle"][];
+            /**
+             * Suggested
+             * @description 建议配的字幕；数量或编号对不上时为空
+             */
+            suggested?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** MoviePartState */
+        MoviePartState: {
+            /** Duration */
+            duration?: number | null;
+            /** Name */
+            name: string;
+            /**
+             * Satisfied
+             * @description 这一段已经有能用的中文字幕
+             */
+            satisfied: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MoviePartSubtitles
+         * @description 给分段电影的几段各写一份字幕。全部核对通过才写。
+         */
+        MoviePartSubtitles: {
+            /**
+             * Choices
+             * @description 视频路径 → 字幕包预览里的字幕 ID
+             */
+            choices: {
+                [key: string]: string;
+            };
+            /**
+             * Replace
+             * @description 覆盖已有的同名字幕
+             * @default false
+             */
+            replace?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** MovieParts */
+        MovieParts: {
+            /**
+             * Note
+             * @description 候选和段数对不上时的说明
+             */
+            note: string;
+            /** Options */
+            options: components["schemas"]["PartOption"][];
+            /** Segments */
+            segments: components["schemas"]["MoviePart"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** MoviePartsWritten */
+        MoviePartsWritten: {
+            /** Written */
+            written: string[];
         } & {
             [key: string]: unknown;
         };
@@ -4365,6 +4587,11 @@ export interface components {
              */
             id?: string | null;
             /**
+             * Keep Old
+             * @description 片库以前写入的同语言字幕也留着的集；其余的集换掉旧件
+             */
+            keep_old?: string[];
+            /**
              * Overrides
              * @description 明知与预览判断不同仍要采用的集
              */
@@ -4498,6 +4725,62 @@ export interface components {
              * @description 对应的目标集，例如 S01E03
              */
             target_key?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PartFit */
+        PartFit: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ok" | "warn" | "conflict";
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PartOption */
+        PartOption: {
+            /** End */
+            end?: number | null;
+            /**
+             * Fits
+             * @description 视频路径 → 放到这一段上合不合适
+             */
+            fits: {
+                [key: string]: components["schemas"]["PartFit"];
+            };
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Language */
+            language: string;
+            /** Preview */
+            preview: string[];
+            /** Start */
+            start?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PartSubtitle */
+        PartSubtitle: {
+            /** End */
+            end?: number | null;
+            /** Language */
+            language: string;
+            /** Name */
+            name: string;
+            /** Start */
+            start?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ok" | "warn" | "conflict";
+            /** Text */
+            text: string;
         } & {
             [key: string]: unknown;
         };
@@ -5285,6 +5568,11 @@ export interface components {
              * @description 文件对应到这一集的依据
              */
             mapping?: string | null;
+            /**
+             * Parts
+             * @description 分段电影的各段
+             */
+            parts?: components["schemas"]["MoviePartState"][] | null;
             /** Published */
             published?: boolean | null;
             /**
@@ -5339,6 +5627,11 @@ export interface components {
              * @description 选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了
              */
             subtitle_published?: boolean | null;
+            /**
+             * Subtitle Replaces
+             * @description 新字幕写好以后换下的同语言旧字幕，都是片库以前写的
+             */
+            subtitle_replaces?: string[] | null;
             /** Subtitle Satisfied */
             subtitle_satisfied?: boolean | null;
             /** Tier */
@@ -6763,6 +7056,10 @@ export interface components {
             episodes: components["schemas"]["SubtitleOnlyEpisode"][];
             /** Has Draft */
             has_draft: boolean;
+            /** @description 分段电影的各段，不是分段电影时为空 */
+            movie_parts?: components["schemas"]["MovieParts"] | null;
+            /** Root */
+            root: string;
             /** Videos */
             videos: components["schemas"]["SubtitleOnlyVideo"][];
             /** Work Folder */
@@ -6778,6 +7075,11 @@ export interface components {
             key: string;
             /** Language */
             language: string;
+            /**
+             * Removed
+             * @description 一起换下的同语言旧字幕，都是片库以前写的
+             */
+            removed: string[];
             /** Replaced */
             replaced: boolean;
             /** Subtitle Path */
@@ -6801,6 +7103,128 @@ export interface components {
             path: string;
             /** Relative */
             relative: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitlePackSearch
+         * @description 一个来源的字幕包搜索结果。``issues`` 不为空是查询失败，没有条目也没有 ``issues`` 是没找到。
+         */
+        SubtitlePackSearch: {
+            /**
+             * Cached
+             * @description 结果全部来自缓存，没有向来源发请求
+             */
+            cached: boolean;
+            /**
+             * Elapsed
+             * @description 这次搜索用的秒数
+             */
+            elapsed: number;
+            /** Issues */
+            issues: {
+                [key: string]: unknown;
+            }[];
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Last Success
+             * @description 最近一次成功取得结果的时间
+             */
+            last_success?: string | null;
+            /** Source */
+            source: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleTiming
+         * @description 成品旁边的字幕和画面差多少。只是建议，不写文件。
+         */
+        SubtitleTiming: {
+            /**
+             * Blocked
+             * @description 不能平移后写回的原因，空字符串为可以
+             */
+            blocked: string;
+            coverage?: components["schemas"]["TimingCoverage"] | null;
+            /** Cues */
+            cues: number;
+            /** Duration */
+            duration: number;
+            /** End */
+            end: number;
+            /** Endings */
+            endings: components["schemas"]["EndingBranch"][];
+            /** File */
+            file: string;
+            /** Files */
+            files: components["schemas"]["TimingFile"][];
+            /** First */
+            first: number;
+            /** Identity */
+            identity: string;
+            /** Key */
+            key: string;
+            /** Last */
+            last: number;
+            /** Managed */
+            managed: boolean;
+            /** Message */
+            message: string;
+            /**
+             * Offset
+             * @description 下面的对比所用的偏移，正数是字幕延后
+             */
+            offset: number;
+            reference?: components["schemas"]["TimingReference"] | null;
+            /** Samples */
+            samples: components["schemas"]["TimingSample"][];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "offset" | "aligned" | "inconsistent" | "insufficient" | "no_reference";
+            /** Suggested */
+            suggested?: number | null;
+            /** Video */
+            video: string;
+            /** Windows */
+            windows: components["schemas"]["TimingWindow"][];
+            /** Writes To */
+            writes_to: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleTimingApply
+         * @description 确认把一份字幕整体平移，或把正片之后的对白写到选定的独立片尾旁边。
+         */
+        SubtitleTimingApply: {
+            /**
+             * Ending
+             * @description 片尾视频的路径；给了它就不平移正片字幕
+             */
+            ending?: string | null;
+            /**
+             * File
+             * @description 预览里的字幕文件名
+             */
+            file: string;
+            /**
+             * Identity
+             * @description 预览时的文件标识，变了就要重新预览
+             */
+            identity: string;
+            /** Key */
+            key: string;
+            /**
+             * Offset
+             * @description 平移的秒数，正数是延后
+             */
+            offset?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -6831,6 +7255,100 @@ export interface components {
             season?: number | null;
             /** Title */
             title?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingCoverage */
+        TimingCoverage: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "tail" | "review" | "body";
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingCue */
+        TimingCue: {
+            /** End */
+            end: number;
+            /** Start */
+            start: number;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingFile */
+        TimingFile: {
+            /** Language */
+            language: string;
+            /**
+             * Managed
+             * @description 片库写入、之后没被改动过
+             */
+            managed: boolean;
+            /** Name */
+            name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingReference */
+        TimingReference: {
+            /** Label */
+            label: string;
+            /** Language */
+            language: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingSample */
+        TimingSample: {
+            /** End */
+            end: number;
+            /** Reference */
+            reference?: number | null;
+            /**
+             * Segment
+             * @enum {string}
+             */
+            segment: "head" | "middle" | "tail";
+            /** Start */
+            start: number;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimingWindow */
+        TimingWindow: {
+            /**
+             * After
+             * @description 按当前偏移平移后对得上的句数
+             */
+            after: number;
+            /**
+             * Before
+             * @description 现在对得上的句数
+             */
+            before: number;
+            /**
+             * Offset
+             * @description 单看这一段量出的偏移
+             */
+            offset?: number | null;
+            /**
+             * Samples
+             * @description 这一段能比较的句数
+             */
+            samples: number;
+            /**
+             * Segment
+             * @enum {string}
+             */
+            segment: "head" | "middle" | "tail";
         } & {
             [key: string]: unknown;
         };
@@ -9997,12 +10515,48 @@ export interface operations {
             };
         };
     };
+    movie_part_subtitles_api_collections__cid__subtitle_only_parts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoviePartSubtitles"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoviePartsWritten"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     packages_api_collections__cid__subtitle_packs_get: {
         parameters: {
             query?: {
                 source?: string;
                 keyword?: string;
                 post?: string;
+                refresh?: boolean;
             };
             header?: never;
             path: {
@@ -10012,13 +10566,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description 成功 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["SubtitlePackSearch"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -10188,6 +10742,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    subtitle_timing_preview_api_collections__cid__subtitle_timing_get: {
+        parameters: {
+            query: {
+                key: string;
+                file?: string;
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTiming"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    subtitle_timing_apply_api_collections__cid__subtitle_timing_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleTimingApply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get: {
+        parameters: {
+            query: {
+                key: string;
+                at: number;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": unknown;
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

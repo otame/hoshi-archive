@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import type {
+  DurationCheck,
+  DurationSource,
   HealthIssue,
   MediaCheckItem,
   MediaCheckReport,
@@ -9,7 +11,7 @@ import type {
 } from "../api/types";
 import { Notice, Pill } from "../components/ui";
 import { episodeLabel } from "../components/readiness";
-import { bytes } from "../lib/format";
+import { bytes, clock } from "../lib/format";
 import { languageName } from "./ConflictChoice";
 
 const SEGMENT_NAMES: Record<SampledWindow["segment"], string> = {
@@ -56,6 +58,7 @@ function recount(items: MediaCheckItem[]) {
     container: items.filter((i) => i.issues.container.length > 0).length,
     decode: items.filter((i) => i.issues.decode.length > 0).length,
     subtitle: items.filter((i) => i.issues.subtitle.length > 0).length,
+    duration: items.filter((i) => ["conflict", "check"].includes(i.durations?.verdict || "")).length,
     light: items.filter((i) => i.check_level === "light").length,
     sampled: items.filter((i) => i.check_level === "sampled").length,
   };
@@ -86,6 +89,37 @@ function IssueGroup({
   );
 }
 
+const durationSources: Record<DurationSource["source"], string> = {
+  plex: "Plex", container: "容器", video: "视频轨", audio: "音轨",
+};
+
+/** 几处记录的时长。对不上只提醒核对：结论和要不要换源分开写。 */
+function Durations({ found }: { found: DurationCheck }) {
+  if (found.verdict === "ok") return null;
+  const warn = found.verdict === "conflict" || found.verdict === "check";
+  return (
+    <div className="media-check-group" data-duration={found.verdict}>
+      {warn && <strong>时长待核对</strong>}
+      <p>{found.conclusion}</p>
+      {found.advice && <p>建议：{found.advice}</p>}
+      <details>
+        <summary>各处记录的时长</summary>
+        <ul>
+          {found.sources.map((s) => (
+            <li key={s.source}>
+              <span>
+                {durationSources[s.source]} {s.seconds < 60 ? s.seconds + " 秒" : clock(s.seconds)}
+                {s.samples != null && `（${s.samples.toLocaleString()} 个样本）`}
+              </span>
+              <code>{s.path}</code>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 /** 轻量媒体检查 + 按需抽样解码面板。严格区分容器异常、解码/帧错误和字幕时间轴。 */
 export function useMediaCheck(collectionId: string) {
   const [report, setReport] = useState<MediaCheckReport | null>(null);
@@ -105,7 +139,11 @@ export function useMediaCheck(collectionId: string) {
       )) as MediaCheckReport;
       if (keys?.length && report) {
         const updated = new Map(next.items.map((i) => [i.key, i]));
-        const merged = report.items.map((item) => updated.get(item.key) || item);
+        // 只查一集时没有同季的其他集可比，时长的结论沿用整季检查的。
+        const merged = report.items.map((item) => {
+          const fresh = updated.get(item.key);
+          return fresh ? { ...fresh, durations: item.durations || fresh.durations } : item;
+        });
         for (const item of next.items) {
           if (!merged.some((m) => m.key === item.key)) merged.push(item);
         }
@@ -143,7 +181,8 @@ export function MediaCheckPanel({
   const hasProblems =
     (report?.counts.container || 0) +
       (report?.counts.decode || 0) +
-      (report?.counts.subtitle || 0) >
+      (report?.counts.subtitle || 0) +
+      (report?.counts.duration || 0) >
     0;
 
   return (
@@ -204,6 +243,10 @@ export function MediaCheckPanel({
             <div className={report.counts.subtitle > 0 ? "is-warn" : undefined}>
               <dt>字幕时间轴</dt>
               <dd>{report.counts.subtitle}</dd>
+            </div>
+            <div className={report.counts.duration > 0 ? "is-warn" : undefined}>
+              <dt>时长待核对</dt>
+              <dd>{report.counts.duration}</dd>
             </div>
           </dl>
 
@@ -269,6 +312,7 @@ export function MediaCheckPanel({
                         ))}
                       </div>
                     )}
+                    {item.durations && <Durations found={item.durations} />}
                     <div className="media-check-issues">
                       <IssueGroup
                         title="容器异常"

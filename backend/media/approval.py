@@ -20,7 +20,11 @@ def _open_groups(plan):
     return {
         key: files
         for key, files in groups.items()
-        if any(f.get("mode") != "existing" or f.get("replaces") or f.get("replace_owned") for f in files)
+        if any(
+            f.get("mode") != "existing"
+            or f.get("replaces") or f.get("replace_owned") or f.get("supersedes")
+            for f in files
+        )
     }
 
 
@@ -37,6 +41,7 @@ def _removed(files):
     for f in files:
         if f.get("replace_owned"):
             taken.add(token(["owned", f["destination"]]))
+        taken.update(token(["owned", o["path"]]) for o in f.get("supersedes") or ())
         if f.get("prior_video"):
             taken.add(token(["prior", f["prior_video"]]))
         for old in f.get("replaces") or ():

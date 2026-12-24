@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 
 from .. import catalog, listing, media, readiness
 from ..activity import description
@@ -45,6 +45,12 @@ class Timing:
     def mark(self, name):
         now = time.perf_counter()
         self.parts.append((name, now - self.last))
+        self.last = now
+
+    def split(self, name, seconds, rest):
+        """上次记录以来的时间分成两份：``seconds`` 记到 ``name``，剩下的记到 ``rest``。"""
+        now = time.perf_counter()
+        self.parts += [(name, seconds), (rest, max(0.0, now - self.last - seconds))]
         self.last = now
 
     def json(self, body, status=200):
@@ -246,12 +252,62 @@ _SubtitleOnlyPayload = Annotated[
 ]
 
 
+@router.get("/collections/{cid}/subtitle-timing", responses=returns(rs.SubtitleTiming))
+def subtitle_timing_preview(
+    request: Request,
+    cid: str,
+    key: str,
+    file: str = "",
+    offset: Annotated[float | None, Query(ge=-600, le=600)] = None,
+):
+    """核对已入库字幕和画面差多少，给出固定偏移和独立片尾的换算建议。不写文件。"""
+    from ..media import subtitle_timing
+
+    return subtitle_timing.inspect(
+        request.app.state.library, cid, key, file=file or None, offset=offset
+    )
+
+
+@router.get(
+    "/collections/{cid}/subtitle-timing/frame",
+    response_class=Response,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+def subtitle_timing_frame(request: Request, cid: str, key: str, at: float):
+    """视频在某个时间的画面，用来对照字幕。"""
+    from ..media import subtitle_timing
+
+    image = subtitle_timing.frame(request.app.state.library, cid, key, at)
+    return Response(image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/collections/{cid}/subtitle-timing")
+def subtitle_timing_apply(request: Request, cid: str, payload: rq.SubtitleTimingApply):
+    """确认预览过的平移或片尾换算。平移交给入库流程写回原来的位置，片尾新建一份字幕。"""
+    from ..media import subtitle_timing
+
+    body = payload.raw()
+    action = subtitle_timing.apply_ending if body.get("ending") else subtitle_timing.apply_offset
+    return action(request.app.state.library, cid, body)
+
+
 @router.get("/collections/{cid}/subtitle-only", responses=returns(rs.SubtitleOnlyOverview))
 def subtitle_only_overview(request: Request, cid: str):
     """只补字幕入口：列出作品在媒体库里已有的视频与全部集（含 S00 特别篇与未入片单的季）。"""
     from ..media import subtitle_only
 
     return subtitle_only.inspect_subtitle_only(request.app.state.library, cid)
+
+
+@router.post("/collections/{cid}/subtitle-only/parts", responses=returns(rs.MoviePartsWritten))
+def movie_part_subtitles(request: Request, cid: str, payload: rq.MoviePartSubtitles):
+    """给分段电影的几段各写一份字幕；任一段有冲突时都不写。"""
+    from ..media import movie_parts
+
+    body = payload.raw()
+    return movie_parts.apply(
+        request.app.state.library, cid, body.get("choices"), replace=body.get("replace") is True
+    )
 
 
 @router.post(
@@ -413,6 +469,7 @@ def media_check(
 ):
     """媒体健康检查：默认轻量（容器、元数据、字幕时间轴），异常或指定文件才升级抽样解码。"""
     from ..media.health import VALID_LEVELS, check_collection
+    from ..plex_import import recorded_durations
 
     body = payload.raw()
     level = body.get("level") or "light"
@@ -429,7 +486,14 @@ def media_check(
         keys = None
     library = request.app.state.library
     c = library.collection(cid)
-    return check_collection(library.folder, library._config_for(c), c, level=level, keys=keys)
+    return check_collection(
+        library.folder,
+        library._config_for(c),
+        c,
+        level=level,
+        keys=keys,
+        plex=recorded_durations(library, c),
+    )
 
 
 @router.post("/issues/{issue_id}/resolve")

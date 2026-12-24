@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Notice, Pill } from "../components/ui";
 import { EpisodeMatchSelect } from "../components/EpisodeMatchSelect";
 import { api, apiForm, ApiError, Data, fileForm } from "../api/client";
@@ -8,18 +8,26 @@ import type {
   IssueDecision,
   PackConfirm,
   PackPreviewJson,
+  ReportRow,
   SubtitleAutofill,
   SubtitleInputJson,
+  SubtitlePackSearch,
 } from "../api/types";
 import { foldedMatches, matchLabels } from "../lib/searchMatch";
+import { moment } from "../lib/format";
+import { pollInterval } from "../lib/polling";
+import { languageName } from "./ConflictChoice";
+import { MovieParts } from "./MovieParts";
 import { SubtitleOnly } from "./SubtitleOnly";
+import { SubtitleTiming } from "./SubtitleTiming";
 import "./subtitles.css";
 
 type Props = {
   collection: Data;
   onChange: () => void;
-  initialMode?: "online" | "upload" | "single";
+  initialMode?: Mode;
 };
+type Mode = "online" | "upload" | "single" | "timing";
 const sources = { vcb: "VCB 字幕论坛", nekomoe: "喵萌奶茶屋" } as const;
 const scripts: Record<string, string> = {
   "zh-Hans": "简体中文",
@@ -71,6 +79,25 @@ function PackOption({ pack, disabled, select }: {
   );
 }
 
+type SiteResult = Pick<SubtitlePackSearch, "items" | "issues"> &
+  Partial<SubtitlePackSearch> & { cancelled?: boolean };
+
+/** 等一个来源返回：写明等了多久，随时可以不等。 */
+function Waiting({ label, cancel }: { label: string; cancel: () => void }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    return pollInterval(() => setSeconds(Math.round((Date.now() - start) / 1000)), 1000);
+  }, []);
+  return (
+    <p className="muted">
+      正在查询{label}，已等 {seconds} 秒
+      {seconds >= 10 && "。对方响应较慢，可以先做别的"}{" "}
+      <button type="button" className="textbtn" onClick={cancel}>取消</button>
+    </p>
+  );
+}
+
 function Online({
   base,
   title,
@@ -85,32 +112,38 @@ function Online({
   const [keyword, setKeyword] = useState("");
   const [query, setQuery] = useState({ keyword: "", retry: 0, post: "" });
   const [address, setAddress] = useState("");
-  const [results, setResults] = useState<Partial<Record<Source, Data>>>({});
-  useEffect(() => {
-    const cancel = new AbortController();
-    setResults({});
-    for (const site of Object.keys(sources) as Source[]) {
-      if (query.post && site !== "vcb") continue;
-      const params = new URLSearchParams({
-        source: site,
-        keyword: query.keyword,
-        post: query.post,
+  const [results, setResults] = useState<Partial<Record<Source, SiteResult>>>({});
+  const running = useRef<Partial<Record<Source, AbortController>>>({});
+  const load = useCallback((site: Source, refresh: boolean) => {
+    running.current[site]?.abort();
+    const control = (running.current[site] = new AbortController());
+    const settle = (result: SiteResult | undefined) =>
+      setResults((old) => ({ ...old, [site]: result }));
+    settle(undefined);
+    const params = new URLSearchParams({
+      source: site,
+      keyword: query.keyword,
+      post: query.post,
+      ...(refresh ? { refresh: "true" } : {}),
+    });
+    api<SubtitlePackSearch>(base + "?" + params, "GET", undefined, control.signal)
+      .then((data) => {
+        if (!control.signal.aborted) settle(data);
+      })
+      .catch((err: Error) => {
+        if (!control.signal.aborted) settle({ items: [], issues: [{ message: err.message }] });
       });
-      api(base + "?" + params, "GET", undefined, cancel.signal)
-        .then((data) => {
-          if (!cancel.signal.aborted)
-            setResults((old) => ({ ...old, [site]: data }));
-        })
-        .catch((err: Error) => {
-          if (!cancel.signal.aborted)
-            setResults((old) => ({
-              ...old,
-              [site]: { items: [], issues: [{ message: err.message }] },
-            }));
-        });
-    }
-    return () => cancel.abort();
   }, [base, query]);
+  useEffect(() => {
+    const requests = running.current;
+    for (const site of Object.keys(sources) as Source[])
+      if (!query.post || site === "vcb") load(site, false);
+    return () => Object.values(requests).forEach((control) => control.abort());
+  }, [load, query]);
+  const cancel = (site: Source) => {
+    running.current[site]?.abort();
+    setResults((old) => ({ ...old, [site]: { items: [], issues: [], cancelled: true } }));
+  };
   return (
     <>
       <form
@@ -177,7 +210,7 @@ function Online({
               <section className="pack-source" key={site + query.retry}>
                 <h3>
                   {label}
-                  {data && (
+                  {data && !data.cancelled && !(data.issues.length && !items.length) && (
                     <Pill>
                       {items.length === visible.length
                         ? items.length + " 个字幕包"
@@ -185,19 +218,32 @@ function Online({
                     </Pill>
                   )}
                 </h3>
-                {!data && <p className="muted">正在检索…</p>}
-                {data && !data.items.length && !data.issues?.length && (
-                  <p className="muted">未找到匹配的字幕包</p>
+                {!data && <Waiting key={query.retry} label={label} cancel={() => cancel(site)} />}
+                {data && (
+                  <p className="muted pack-source-state">
+                    {data.cancelled
+                      ? "已取消，没有等结果。对方返回后会留在缓存里，再查一次就能看到"
+                      : !data.items.length && !data.issues.length
+                        ? "查询成功，没有匹配的字幕包"
+                        : !data.items.length && "查询失败，不代表没有字幕"}
+                    {data.elapsed != null && (
+                      <span>{data.cached ? "来自缓存" : `用时 ${data.elapsed} 秒`}</span>
+                    )}
+                    {data.last_success && <span>上次成功 {moment(data.last_success)}</span>}
+                    <button type="button" className="textbtn" onClick={() => load(site, true)}>
+                      {data.cancelled || data.issues.length ? "重试" : "刷新"}
+                    </button>
+                  </p>
                 )}
                 {!!items.length && !visible.length && (
                   <p className="muted">暂未找到能确认版本的字幕包，可展开下方结果核对。</p>
                 )}
-                {data?.issues?.map((issue: Data, i: number) => (
+                {data?.issues.map((issue: Data, i: number) => (
                   <p className="muted" key={i}>
                     {issue.message}
                   </p>
                 ))}
-                {site === "vcb" && data && !visible.length && !query.post && (
+                {site === "vcb" && data && !data.cancelled && !visible.length && !query.post && (
                   <p className="muted">
                     <a
                       href={"https://www.bing.com/search?" + new URLSearchParams({
@@ -229,9 +275,22 @@ function Online({
   );
 }
 
-function withinDuration(item: Data, row: Data) {
-  const duration = Number(row.duration || 0);
-  return !duration || item.end <= duration + Math.max(2, duration * 0.005);
+type Overrun = { state: "body" | "review" | "tail"; text: string } | undefined;
+
+const writtenNames: Record<string, string> = {
+  written: "已写入",
+  blocked: "写入受阻",
+  pending: "待写入",
+};
+
+/** 换上这份字幕以后要收走的旧件：片库以前写的、同一种语言的。用户自己的文件不算。 */
+function replacedBy(chosen: Data | undefined, row: Data): Data[] {
+  if (!chosen) return [];
+  return (row.existing_files || []).filter(
+    (f: Data) =>
+      f.managed && !f.same.includes(chosen.id) &&
+      (f.language === chosen.language || f.language === "zh"),
+  );
 }
 
 function Review({
@@ -240,20 +299,24 @@ function Review({
   busy,
 }: {
   draft: Data;
-  confirm: (choices: Record<string, string>, overrides: string[]) => void;
+  confirm: (choices: Record<string, string>, overrides: string[], keepOld: string[]) => void;
   busy: boolean;
 }) {
   const [choices, setChoices] = useState<Record<string, string>>(() =>
     Object.fromEntries(draft.rows.map((row: Data) => [row.key, row.selected])),
   );
   const [adjust, setAdjust] = useState<string>("");
+  const [keepOld, setKeepOld] = useState<string[]>([]);
+  const overrun = (row: Data, id: string): Overrun => row.overruns?.[id];
   const assignments = Object.fromEntries(
     Object.entries(choices).filter(([, v]) => v),
   );
   const count = Object.keys(assignments).length;
   const overrides = Object.keys(assignments).filter((key) => {
     const item = draft.items.find((i: Data) => i.id === choices[key]);
-    return item?.review_reason || (item?.hint && item.hint !== key);
+    const row = draft.rows.find((r: Data) => r.key === key);
+    return item?.review_reason || (item?.hint && item.hint !== key) ||
+      overrun(row, choices[key])?.state === "review";
   });
   const readonly = !!draft.confirmed;
   const seasonStats = (() => {
@@ -269,6 +332,18 @@ function Review({
     }
     return [...map.entries()];
   })();
+  const misplaced = (draft.rows as Data[]).flatMap((row) =>
+    (row.existing_files || [])
+      .filter((f: Data) => f.content_key)
+      .map((f: Data) => ({ key: row.key, content: f.content_key, name: f.name })),
+  );
+  const kept = keepOld.filter((key) => assignments[key]);
+  const replacing = (draft.rows as Data[]).flatMap((row) =>
+    kept.includes(row.key)
+      ? []
+      : replacedBy(draft.items.find((i: Data) => i.id === choices[row.key]), row),
+  );
+  const states = (draft.rows as Data[]).flatMap((row) => (row.written ? [row.written] : []));
   const reviewCount = (draft.items as Data[]).filter((i) => i.review_reason && !i.unavailable).length;
   return (
     <section className="pack-review" aria-label="整季匹配预览">
@@ -291,6 +366,29 @@ function Review({
         <Notice tone="warn">
           {draft.issues.map((i: Data) => i.message).join("。")}
         </Notice>
+      )}
+      {readonly && states.length > 0 && (
+        <p className="muted" role="status">
+          匹配 {count} 集
+          {Object.entries(writtenNames).map(([state, label]) => {
+            const n = states.filter((s) => s === state).length;
+            return n > 0 && ` · ${label} ${n} 集`;
+          })}
+          {states.includes("blocked") && "。受阻的集在「剧集」页处理同名字幕后才会写入"}
+        </p>
+      )}
+      {!readonly && misplaced.length > 0 && (
+        <Notice tone="warn">
+          媒体库里有 {misplaced.length} 集放的是另一集的字幕：
+          {misplaced.map((m) => `${m.key} 现在是 ${m.content} 的内容`).join("；")
+            + "。请核对下面选的字幕，确认后才会改。"}
+        </Notice>
+      )}
+      {!readonly && replacing.length > 0 && (
+        <p className="muted">
+          {`新字幕写好后，会换下片库以前写的 ${replacing.length} 份同语言字幕。`
+            + "你自己放的文件和其他语言都不动。要两份都留，在那一集点「调整」。"}
+        </p>
       )}
       <div className="pack-rows">
         {draft.rows.map((row: Data) => {
@@ -317,8 +415,10 @@ function Review({
                       fallback={row.keep ? "保留已有选择" : "暂不指定"}
                       change={id => setChoices({ ...choices, [row.key]: id })}
                       items={draft.items.map((i: Data) => {
-                        const reason = i.unavailable || (!withinDuration(i, row) && "时间轴超长");
-                        const note = reason || i.review_reason;
+                        const past = overrun(row, i.id);
+                        const reason = i.unavailable || (past?.state === "body" && "对白超出片长");
+                        const note = reason || i.review_reason ||
+                          (past?.state === "review" ? "片外还有对白，需核对" : past && "片尾有几句超出，可以用");
                         return { id: i.id, label: i.label + (note ? " · " + note : ""), disabled: !!reason };
                       })}
                     />
@@ -328,6 +428,20 @@ function Review({
                         <p>{chosen.preview.join(" / ")}</p>
                       </details>
                     )}
+                    {replacedBy(chosen, row).length > 0 && (
+                      <label className="subtitle-only-toggle">
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={keepOld.includes(row.key)}
+                          onChange={(e) =>
+                            setKeepOld(e.target.checked
+                              ? [...keepOld, row.key]
+                              : keepOld.filter((key) => key !== row.key))}
+                        />
+                        两份都留，不换下 {replacedBy(chosen, row).map((f) => f.name).join("、")}
+                      </label>
+                    )}
                   </>
                 ) : (
                   <span>
@@ -335,11 +449,29 @@ function Review({
                       (row.keep ? row.existing || "保留已有选择" : "尚未匹配")}
                   </span>
                 )}
-                {overrides.includes(row.key) && (
+                {(overrides.includes(row.key) && (chosen?.review_reason || chosen?.hint !== row.key)) && (
                   <small>
                     已手动指定 ·{" "}
-                    {chosen?.review_reason || "文件标注 " + chosen?.hint}
+                    {chosen?.review_reason || "文件标注 " + (chosen?.hint || "不明")}
                   </small>
+                )}
+                {chosen && overrun(row, chosen.id) && (
+                  <small className={overrun(row, chosen.id)?.state === "tail" ? undefined : "is-warn"}>
+                    {overrun(row, chosen.id)?.text}
+                  </small>
+                )}
+                {!readonly && row.existing_files?.length > 0 && (
+                  <small>
+                    库里现有：
+                    {row.existing_files.map((f: Data) =>
+                      `${f.name}（${languageName(f.language)}${f.managed ? "" : "，你自己的"}${
+                        f.content_key ? `，内容是 ${f.content_key}` : ""}）`).join("、")}
+                  </small>
+                )}
+                {row.written && (
+                  <Pill tone={row.written === "written" ? "ok" : row.written === "blocked" ? "warn" : "muted"}>
+                    {writtenNames[row.written]}
+                  </Pill>
                 )}
               </div>
               {!readonly && (
@@ -363,7 +495,7 @@ function Review({
           <button
             className="primary"
             disabled={busy || count === 0}
-            onClick={() => confirm(assignments, overrides)}
+            onClick={() => confirm(assignments, overrides, kept)}
           >
             确认匹配{count > 0 ? "（" + count + " 集）" : ""}
           </button>
@@ -503,7 +635,7 @@ export default function Subtitles(props: Props) {
 function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
   const base =
     "/collections/" + encodeURIComponent(collection.id) + "/subtitle-packs";
-  const [mode, setMode] = useState<"online" | "upload" | "single">(initialMode);
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [draft, setDraft] = useState<Data | null>(null);
   const [generation, setGeneration] = useState(0);
   const [notice, setNotice] = useState("");
@@ -514,6 +646,10 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
   const rows: Data[] = collection.report?.rows || [];
   const wanting = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
+  );
+  const split = rows.some((r) => r.parts?.length);
+  const unwritten = !!draft?.confirmed && draft.rows.some(
+    (r: Data) => r.selected && r.written !== "written" && r.written !== "blocked",
   );
   const allLocal = rows.length > 0 && rows.every((r) => r.local_simplified && r.subtitle_satisfied);
   const action = useAction();
@@ -531,6 +667,13 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
       });
     return () => cancel.abort();
   }, [base]);
+  // 确认只是选好了字幕，写进媒体库由后台做：写完之前继续问结果。
+  useEffect(() => {
+    if (!unwritten) return;
+    return pollInterval(() => {
+      api(base + "/preview").then((d) => setDraft(d.draft)).catch(() => {});
+    }, 4000);
+  }, [base, unwritten]);
   const disabled =
     action.busy ||
     loading ||
@@ -645,9 +788,20 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
           >
             只补单集/S00
           </button>
+          <button
+            aria-pressed={mode === "timing"}
+            onClick={() => {
+              setMode("timing");
+              setLocked(null);
+            }}
+          >
+            核对时间
+          </button>
         </div>
       </div>
-      {mode === "single" ? (
+      {mode === "timing" ? (
+        <SubtitleTiming collectionId={collection.id} rows={rows as ReportRow[]} disabled={disabled} onChange={onChange} />
+      ) : mode === "single" ? (
         <SubtitleOnly
           collectionId={collection.id}
           disabled={disabled}
@@ -720,17 +874,26 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
       <Notice tone={action.message ? "error" : "info"}>
         {action.message || notice}
       </Notice>
-      {draft && (
+      {split && (
+        <MovieParts
+          key={"parts-" + (draft?.id || "")}
+          collectionId={collection.id}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      )}
+      {draft && !split && (
         <Review
           key={draft.id + "-" + draft.confirmed + "-" + generation}
           draft={draft}
           busy={disabled}
-          confirm={(choices, overrides) =>
+          confirm={(choices, overrides, keepOld) =>
             action.run(async () => {
               const result = await api(base + "/confirm", "POST", {
                 id: draft.id,
                 choices,
                 overrides,
+                ...(keepOld.length ? { keep_old: keepOld } : {}),
               } satisfies PackConfirm);
               setDraft({
                 ...draft,
@@ -738,9 +901,10 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
                 rows: draft.rows.map((r: Data) => ({
                   ...r,
                   selected: choices[r.key] || "",
+                  written: choices[r.key] ? "pending" : undefined,
                 })),
               });
-              setNotice("已确认 " + result.confirmed + " 集字幕匹配");
+              setNotice("已确认 " + result.confirmed + " 集字幕匹配，正在写入媒体库");
               onChange();
             })
           }

@@ -10,12 +10,19 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import container_check
+from . import container_check, durations
 from .core import MediaError, confined, media_executable, probe
+from .library_subtitles import (
+    MIN_LINES,
+    beside,
+    content_episode,
+    spoken_language,
+    spoken_lines,
+)
 from .plan_summary import describe_tracks
 from .publish import library_root, source_roots
 from .source_files import nearby_subtitles
-from .subtitles import LIMIT_FILE, TEXT, inspect_text, overrun
+from .subtitles import LIMIT_FILE, TEXT, coverage, coverage_text, inspect_text
 
 VALID_LEVELS = ("light", "sampled")
 SAMPLE_WINDOW = 3.0
@@ -190,6 +197,13 @@ def _sample_decode(path, duration, config):
     return windows, issues
 
 
+_PAST_THE_END = {
+    "body": ("SUBTITLE_OFFSET_BODY", "对白超出视频时长，可能是另一集或整体偏移"),
+    "review": ("SUBTITLE_OFFSET_REVIEW", "片外还有对白，请核对是不是这一集的版本"),
+    "tail": ("SUBTITLE_OFFSET_TAIL", "可以播放，片外只有片尾说明或宣传"),
+}
+
+
 def _check_subtitles(video_path, duration, roots, extra_paths=()):
     """检查同目录和关联外挂字幕的可读性与时间轴偏移，不解码视频。"""
     candidates = list(nearby_subtitles(video_path, roots))
@@ -242,28 +256,50 @@ def _check_subtitles(video_path, duration, roots, extra_paths=()):
             )
             continue
         if duration and duration > 0:
-            past = overrun(info, duration)
-            if past == "body":
+            past = coverage(info, duration)
+            if past:
+                code, verdict = _PAST_THE_END[past["state"]]
                 issues.append(
                     _issue(
                         "subtitle",
-                        "SUBTITLE_OFFSET_BODY",
-                        f"字幕 {sub_path.name} 对白时间轴超出视频时长"
-                        f"（末句 {_clock(info['end'])} / 视频 {_clock(duration)}），疑似时间轴偏移",
-                        detail=sub_path.name,
-                    )
-                )
-            elif past == "tail":
-                issues.append(
-                    _issue(
-                        "subtitle",
-                        "SUBTITLE_OFFSET_TAIL",
-                        f"字幕 {sub_path.name} 片尾说明超出视频时长"
-                        f"（末句 {_clock(info['end'])} / 视频 {_clock(duration)}），建议核对时间轴",
+                        code,
+                        f"字幕 {sub_path.name} {verdict}：{coverage_text(past, duration)}",
                         detail=sub_path.name,
                     )
                 )
     return sidecar_langs, issues
+
+
+def _flag_repeated_subtitles(items, rows):
+    """两集的外挂中文字幕对白相同，其中一集装错了：时长对得上，只有比内容才看得出来。
+    只列出来核对，不判断哪一集是对的，也不改动。"""
+    lines = {}
+    for row in rows:
+        if row.get("published") and row.get("destination") and row.get("key"):
+            found = [
+                (path, spoken_lines(path)) for path in beside(row["destination"])
+                if str(spoken_language(path) or "").startswith("zh")
+            ]
+            lines[row["key"]] = [(p, spoken) for p, spoken in found if len(spoken) >= MIN_LINES]
+    for item in items:
+        for path, _ in lines.get(item["key"], ()):
+            others = {
+                key: [spoken for _, spoken in found]
+                for key, found in lines.items() if key != item["key"] and found
+            }
+            same = content_episode(path, others)
+            if same:
+                item["issues"]["subtitle"].append(
+                    _issue(
+                        "subtitle",
+                        "SUBTITLE_REPEATED",
+                        f"字幕 {path.name} 的对白和 {same} 的相同，有一集装错了，请核对内容",
+                        detail=path.name,
+                    )
+                )
+                if item["status"] == "ok":
+                    item["status"] = "warning"
+                    item["summary"] = f"容器未见异常，但字幕对白和 {same} 的相同，请核对内容"
 
 
 def _summary(level, container_issues, decode_issues, subtitle_issues):
@@ -286,6 +322,18 @@ def _summary(level, container_issues, decode_issues, subtitle_issues):
     return "轻量检查未见异常（仅核对容器、元数据与字幕时间轴，未解码视频）"
 
 
+def _with_durations(item, runtime, siblings):
+    """补上几处时长的结论。对不上只提醒核对，不算文件损坏，也不触发抽样解码。"""
+    found = item["durations"] = durations.describe(
+        item.pop("_durations", None) or [], runtime=runtime, siblings=siblings
+    )
+    if found and found["verdict"] in {"conflict", "check"}:
+        if item["status"] == "ok":
+            item["status"] = "warning"
+            item["summary"] = found["conclusion"]
+    return item
+
+
 def _status(container_issues, decode_issues, subtitle_issues):
     severe_container = any(i["code"] != "INDEX_MISSING" for i in container_issues)
     if decode_issues or severe_container:
@@ -295,7 +343,18 @@ def _status(container_issues, decode_issues, subtitle_issues):
     return "ok"
 
 
-def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=()):
+def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=(), runtime=None):
+    """检查单个视频文件，时长只和它自己比。"""
+    return _with_durations(
+        _check_file(
+            path, config, level=level, key=key, roots=roots, subtitle_paths=subtitle_paths
+        ),
+        runtime,
+        (),
+    )
+
+
+def _check_file(path, config, *, level, key, roots, subtitle_paths=(), plex=None):
     """检查单个视频文件。默认 level='light' 只读容器、元数据与字幕时间轴，不调用 ffmpeg 解码。"""
     if level not in VALID_LEVELS:
         raise MediaError("INVALID_LEVEL", "检查强度仅支持 light 或 sampled")
@@ -317,6 +376,7 @@ def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=
             "can_sample": False,
             "needs_sample": False,
             "metadata": None,
+            "_durations": None,
             "issues": {"container": [missing], "decode": [], "subtitle": []},
         }
 
@@ -332,6 +392,7 @@ def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=
 
     metadata = None
     duration = None
+    found_durations = []
     try:
         probed = probe(path, config, require_video=False)
         streams = probed.get("streams") or []
@@ -340,6 +401,11 @@ def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=
             duration = float(fmt.get("duration") or 0) or None
         except (TypeError, ValueError):
             duration = None
+        found_durations = durations.sources(path, probed, plex)
+        # 容器把时长写错时按视频轨算，否则片中的对白都会被当成超出片长。
+        duration = durations.believable(
+            [s for s in found_durations if s["source"] != "plex"]
+        ) or duration
         video = next((s for s in streams if s.get("codec_type") == "video"), None)
         tracks = describe_tracks(streams, path)
         if video is None:
@@ -389,6 +455,7 @@ def check_file(path, config, *, level="light", key="", roots=(), subtitle_paths=
         "can_sample": size > 0,
         "needs_sample": bool(container_issues),
         "metadata": metadata,
+        "_durations": found_durations,
         "issues": {
             "container": container_issues,
             "decode": decode_issues,
@@ -437,6 +504,8 @@ def _collection_summary(requested_level, counts):
         problems.append(f"解码错误 {counts['decode']} 个")
     if counts["subtitle"]:
         problems.append(f"字幕时间轴问题 {counts['subtitle']} 个")
+    if counts["duration"]:
+        problems.append(f"时长待核对 {counts['duration']} 个")
     if counts["sampled"]:
         scope = (
             f"已完成抽样解码 {counts['sampled']} 个（片头/中段/片尾，非全片解码）"
@@ -451,18 +520,20 @@ def _collection_summary(requested_level, counts):
     return f"{scope}；发现{'、'.join(problems)}"
 
 
-def check_collection(data_dir, config, collection, *, level="light", keys=None):
+def check_collection(data_dir, config, collection, *, level="light", keys=None, plex=None):
     """按片单执行媒体健康检查。
 
     - ``level='light'``：只做容器、元数据与字幕时间轴检查，不调用 ffmpeg 解码。
     - ``level='sampled'``：指定 ``keys`` 时对这些文件做片头/中段/片尾抽样解码；
       未指定 ``keys`` 时先做轻量检查，只对发现容器异常的文件升级为抽样解码。
+    - ``plex``：``{集: {seconds, path}}``，Plex 记录的时长，和文件里写的比一比。
     """
     if level not in VALID_LEVELS:
         raise MediaError("INVALID_LEVEL", "检查强度仅支持 light 或 sampled")
     roots = [r for r in (*source_roots(data_dir, config), library_root(config, collection)) if r]
     wanted = set(keys) if keys else None
     rows = (collection.get("report") or {}).get("rows") or ()
+    runtimes = {t.get("key"): t.get("runtime") for t in collection.get("targets") or ()}
     items = []
     for row in rows:
         key = row.get("key") or ""
@@ -472,7 +543,7 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None):
         if target is None:
             if wanted is not None:
                 items.append(
-                    check_file(
+                    _check_file(
                         row.get("destination") or row.get("source") or key,
                         config,
                         level=level,
@@ -481,25 +552,39 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None):
                     )
                 )
             continue
+        known = (plex or {}).get(key)
         sub_paths = _row_subtitle_paths(row, roots)
         if level == "sampled" and wanted is not None:
-            item = check_file(
-                target, config, level="sampled", key=key, roots=roots, subtitle_paths=sub_paths
+            item = _check_file(
+                target, config, level="sampled", key=key, roots=roots, subtitle_paths=sub_paths,
+                plex=known,
             )
         else:
-            item = check_file(
-                target, config, level="light", key=key, roots=roots, subtitle_paths=sub_paths
+            item = _check_file(
+                target, config, level="light", key=key, roots=roots, subtitle_paths=sub_paths,
+                plex=known,
             )
             if level == "sampled" and item["needs_sample"] and item["can_sample"]:
-                item = check_file(
+                item = _check_file(
                     target,
                     config,
                     level="sampled",
                     key=key,
                     roots=roots,
                     subtitle_paths=sub_paths,
+                    plex=known,
                 )
         items.append(item)
+
+    _flag_repeated_subtitles(items, rows)
+    lengths = {i["key"]: durations.believable(i["_durations"] or []) for i in items}
+    for item in items:
+        season = item["key"].partition("E")[0]
+        others = [
+            length for key, length in lengths.items()
+            if length and key != item["key"] and key.partition("E")[0] == season
+        ]
+        _with_durations(item, runtimes.get(item["key"]), others)
 
     counts = {
         "total": len(items),
@@ -507,6 +592,9 @@ def check_collection(data_dir, config, collection, *, level="light", keys=None):
         "container": sum(bool(i["issues"]["container"]) for i in items),
         "decode": sum(bool(i["issues"]["decode"]) for i in items),
         "subtitle": sum(bool(i["issues"]["subtitle"]) for i in items),
+        "duration": sum(
+            (i["durations"] or {}).get("verdict") in {"conflict", "check"} for i in items
+        ),
         "light": sum(i["check_level"] == "light" for i in items),
         "sampled": sum(i["check_level"] == "sampled" for i in items),
     }

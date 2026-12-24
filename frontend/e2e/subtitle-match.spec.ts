@@ -306,6 +306,7 @@ test("一卷多集章节预排批量确认、特别篇待核与只补 S00 字幕
           subtitle_relative: "星轨档案 (2023)/S00/S00E01.zh.srt",
           language: "zh-Hans",
           replaced: false,
+          removed: [],
           already_present: false,
         },
       });
@@ -323,5 +324,199 @@ test("一卷多集章节预排批量确认、特别篇待核与只补 S00 字幕
     await expect(subOnly).toContainText("已为 S00E01 补写字幕：星轨档案 (2023)/S00/S00E01.zh.srt");
   } finally {
     await request.delete(`/api/collections/${cid}`).catch(() => {});
+  }
+});
+
+test("字幕来源很慢时能看到等了多久，失败、没有结果和取消分开说", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },
+  })).json();
+  const asked: URLSearchParams[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/subtitle-packs?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    asked.push(params);
+    const answer = { items: [], issues: [], source: params.get("source"), cached: false, elapsed: 0.4, last_success: null };
+    if (params.get("source") === "vcb") {
+      if (!params.get("refresh")) await held;
+      return route.fulfill({ json: answer }).catch(() => {});
+    }
+    return route.fulfill({
+      json: params.get("refresh")
+        ? { ...answer, elapsed: 3.2, last_success: new Date().toISOString() }
+        : { ...answer, issues: [{ message: "字幕站点响应超时" }], last_success: "2026-01-02T03:04:00+00:00" },
+    });
+  });
+  try {
+    await page.goto("/#/collections/" + collection.id);
+    await page.getByRole("button", { name: "字幕", exact: true }).click();
+    const forum = page.locator(".pack-source", { hasText: "VCB 字幕论坛" });
+    const group = page.locator(".pack-source", { hasText: "喵萌奶茶屋" });
+    await expect(forum).toContainText(/已等 [1-9]\d* 秒/);
+    await expect(group).toContainText("查询失败，不代表没有字幕");
+    await expect(group).toContainText("字幕站点响应超时");
+    await expect(group).toContainText("上次成功");
+    await group.getByRole("button", { name: "重试" }).click();
+    await expect(group).toContainText("查询成功，没有匹配的字幕包");
+    await expect(group).toContainText("用时 3.2 秒");
+    // 等待期间页面照常可用，取消以后不再改写结果。
+    await forum.getByRole("button", { name: "取消" }).click();
+    await expect(forum).toContainText("已取消");
+    release();
+    await expect(forum).toContainText("已取消");
+    await forum.getByRole("button", { name: "重试" }).click();
+    await expect(forum).toContainText("查询成功，没有匹配的字幕包");
+    expect(asked.filter((p) => p.get("refresh") === "true")).toHaveLength(2);
+  } finally {
+    release();
+    await request.delete("/api/collections/" + collection.id).catch(() => {});
+  }
+});
+
+test("核对匹配时说明库里装错的集、片外对白和写入进度", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" }, keys: Array.from({ length: 12 }, (_, i) => `S01E${String(i + 1).padStart(2, "0")}`) },
+  })).json();
+  const items = ["01", "02", "03"].map((n) => ({
+    id: "i" + n, label: `[Orbit] Hoshi Kiroku - 0${n}.chs.ass`, language: "zh-Hans",
+    hint: "S01E" + n, preview: ["第" + n + "集对白"], review_reason: "", unavailable: "",
+  }));
+  const managed = (key: string, content: string | null) => ({
+    name: `Hoshi Kiroku - ${key}.zh.ass`, language: "zh-Hans", managed: true, same: [], content_key: content,
+  });
+  let draft = {
+    id: "d1", name: "整季.zip", confirmed: false, issues: [], items,
+    rows: [
+      { key: "S01E01", title: "", keep: true, selected: "", existing: "", overruns: {}, existing_files: [managed("S01E01", null)] },
+      { key: "S01E02", title: "", keep: false, selected: "i02", existing: "", existing_files: [managed("S01E02", "S01E10")],
+        overruns: { i02: { state: "tail", text: "超出的像是片尾说明或宣传：23:52–24:07" } } },
+      { key: "S01E03", title: "", keep: false, selected: "i03", existing: "", existing_files: [],
+        overruns: { i01: { state: "body", text: "字幕时间轴超出视频" } } },
+    ] as Record<string, unknown>[],
+  };
+  let sent: Record<string, unknown> | null = null;
+  await page.route("**/subtitle-packs?**", (route) => route.fulfill({ json: { items: [], issues: [] } }));
+  await page.route("**/subtitle-packs/preview", (route) => route.fulfill({ json: { draft } }));
+  await page.route("**/subtitle-packs/confirm", (route) => {
+    sent = route.request().postDataJSON();
+    const written: Record<string, string> = { S01E02: "written", S01E03: "blocked" };
+    draft = { ...draft, confirmed: true, rows: draft.rows.map((r) => ({ ...r, written: written[String(r.key)] })) };
+    return route.fulfill({ json: { confirmed: 2 } });
+  });
+  try {
+    await page.goto("/#/collections/" + collection.id);
+    await page.getByRole("button", { name: "字幕", exact: true }).click();
+    const review = page.getByRole("region", { name: "整季匹配预览" });
+    await expect(review).toContainText("S01E02 现在是 S01E10 的内容");
+    await expect(review).toContainText("会换下片库以前写的 1 份同语言字幕");
+    await expect(review).toContainText("超出的像是片尾说明或宣传");
+    await review.getByRole("button", { name: "调整 S01E03" }).click();
+    await expect(review.getByLabel("S01E03 的字幕文件").locator("option", { hasText: "001.chs" })).toBeDisabled();
+    await review.getByRole("button", { name: "调整 S01E02" }).click();
+    await review.getByLabel(/两份都留/).check();
+    await expect(review).not.toContainText("会换下片库以前写的");
+    await review.getByRole("button", { name: "确认匹配（2 集）" }).click();
+    await expect(page.getByText("匹配 2 集 · 待写入 2 集")).toBeVisible();
+    expect(sent).toEqual({ id: "d1", choices: { S01E02: "i02", S01E03: "i03" }, overrides: [], keep_old: ["S01E02"] });
+    await expect(page.getByText(/匹配 2 集 · 已写入 1 集 · 写入受阻 1 集/)).toBeVisible({ timeout: 10_000 });
+  } finally {
+    await request.delete("/api/collections/" + collection.id).catch(() => {});
+  }
+});
+
+test("固定偏移、独立片尾和分段电影都先预览，确认后才写", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },
+  })).json();
+  const cid = collection.id as string;
+  const film = "/movies/Orbit/Orbit.mkv";
+  await page.route(`**/api/collections/${cid}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    body.report = { ...body.report, rows: [{ key: "movie", published: true, downloaded: true, destination: film, subtitle_satisfied: true }] };
+    return route.fulfill({ response, json: body });
+  });
+  await page.route("**/subtitle-packs?**", (route) => route.fulfill({ json: { items: [], issues: [] } }));
+  const posts: Record<string, unknown>[] = [];
+  const cue = { text: "片尾第一句", start: 31.5, end: 33 };
+  await page.route("**/subtitle-timing?**", (route) => {
+    const tried = new URL(route.request().url()).searchParams.get("offset");
+    const offset = tried ? Number(tried) : 2.02;
+    return route.fulfill({ json: {
+      key: "movie", video: film, duration: 6912.41, file: "Orbit.zh.ass", identity: "v1", managed: true,
+      files: [{ name: "Orbit.zh.ass", language: "zh-Hans", managed: true }], writes_to: "Orbit.zh.ass", blocked: "",
+      cues: 47, first: 10, last: 6900, end: 6950, coverage: null, reference: { label: "英语", language: "en" },
+      state: "offset", suggested: 2.02, offset, message: "字幕应当再晚约 2.02 秒，三段的差值一致。确认后才会写入。",
+      windows: ["head", "middle", "tail"].map((segment) => ({ segment, samples: 47, before: 13, after: 41, offset: 2.02 })),
+      samples: [{ segment: "head", text: "港口的灯又亮了", start: 10, end: 12, reference: 12.02 }],
+      endings: [
+        { path: "/movies/Orbit/Other/ED JP.mkv", name: "ED JP.mkv", language: "ja", duration: 674.17, total: 7586.58, blocked: "", cues: [cue] },
+        { path: "/movies/Orbit/Other/ED EN.mkv", name: "ED EN.mkv", language: "en", duration: 600, total: 7512.41, blocked: "", cues: [cue] },
+      ],
+    } });
+  });
+  await page.route("**/subtitle-timing", (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  const part = (n: number, suggested: string | null) => ({
+    path: `/movies/Orbit/Orbit - pt${n}.mkv`, name: `Orbit - pt${n}.mkv`, duration: 3200 + n * 100, subtitles: [], satisfied: false, suggested,
+  });
+  const fits = (second: string, text = "") => ({
+    "/movies/Orbit/Orbit - pt1.mkv": { state: "ok", text: "" },
+    "/movies/Orbit/Orbit - pt2.mkv": { state: second, text },
+  });
+  const option = (id: string, fit: object) => ({ id, label: id + ".chs.ass", language: "zh-Hans", start: 12, end: 3290, preview: ["对白"], fits: fit });
+  await page.route("**/subtitle-only", (route) => route.fulfill({ json: {
+    root: "/movies", work_folder: "Orbit", episodes: [], videos: [], has_draft: true, draft_items: [],
+    movie_parts: {
+      note: "", segments: [part(1, "01"), part(2, "02")],
+      options: [option("01", fits("ok")), option("02", fits("conflict", "字幕时间轴超出视频")), option("03", fits("ok"))],
+    },
+  } }));
+  await page.route("**/subtitle-only/parts", (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { written: ["a", "b"] } });
+  });
+  try {
+    await page.goto("/#/collections/" + cid);
+    await page.getByRole("button", { name: "字幕", exact: true }).click();
+    await page.getByRole("button", { name: "核对时间" }).click();
+    const timing = page.locator(".subtitle-timing");
+    await expect(timing).toContainText("三段的差值一致");
+    await expect(timing.getByRole("row", { name: /片中/ })).toContainText("13 句41 句");
+    await expect(timing).toContainText("平移后 00:12.02");
+    await timing.getByLabel("平移秒数").fill("1.5");
+    await expect(timing.getByRole("button", { name: /^确认平移/ })).toBeDisabled();
+    await timing.getByRole("button", { name: "预览效果" }).click();
+    await expect(timing).toContainText("平移后 00:11.50");
+    expect(posts).toEqual([]);
+    await timing.getByRole("button", { name: "确认平移 +1.50 秒" }).click();
+    await expect(timing).toContainText("已确认平移 +1.50 秒");
+    expect(posts.pop()).toEqual({ key: "movie", file: "Orbit.zh.ass", identity: "v1", offset: 1.5 });
+
+    const ending = timing.locator(".pack-option", { hasText: "ED JP.mkv" });
+    await expect(ending).toContainText("接在正片后共 2:06:26.58");
+    await ending.getByRole("button", { name: "给这一段写入 1 句" }).click();
+    expect(posts).toEqual([]);
+    await ending.getByRole("button", { name: "确认写入" }).click();
+    await expect(timing).toContainText("已给 ED JP.mkv 写入 1 句字幕");
+    expect(posts.pop()).toMatchObject({ ending: "/movies/Orbit/Other/ED JP.mkv" });
+
+    await page.getByRole("button", { name: "只补单集/S00" }).click();
+    const parts = page.getByRole("region", { name: "分段电影的字幕" });
+    await expect(parts).toContainText("有冲突");
+    const confirm = parts.getByRole("button", { name: /^确认写入/ });
+    await expect(confirm).toBeDisabled();
+    await parts.getByLabel("第 2 段的字幕").selectOption("03");
+    await confirm.click();
+    await expect(parts).toContainText("已写入 2 段的字幕");
+    expect(posts.pop()).toEqual({
+      choices: { "/movies/Orbit/Orbit - pt1.mkv": "01", "/movies/Orbit/Orbit - pt2.mkv": "03" }, replace: false,
+    });
+  } finally {
+    await request.delete("/api/collections/" + cid).catch(() => {});
   }
 });

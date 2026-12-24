@@ -3064,6 +3064,140 @@
         "title": "DuplicateSummary",
         "type": "object"
       },
+      "DurationCheck": {
+        "additionalProperties": true,
+        "description": "几处记录的时长对不对得上。对不上只说明有一处记录不可信，不等于内容缺失。",
+        "properties": {
+          "advice": {
+            "description": "要不要换源、下一步怎么核对；没有要做的事时为空",
+            "title": "Advice",
+            "type": "string"
+          },
+          "conclusion": {
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DurationSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "verdict": {
+            "description": "conflict 互相矛盾，check 一致但比资料短很多，short / long 只是和同季不同",
+            "enum": [
+              "ok",
+              "conflict",
+              "check",
+              "short",
+              "long"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sources",
+          "verdict",
+          "conclusion",
+          "advice"
+        ],
+        "title": "DurationCheck",
+        "type": "object"
+      },
+      "DurationSource": {
+        "additionalProperties": true,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "samples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "轨道里的样本数（视频是帧数）",
+            "title": "Samples"
+          },
+          "seconds": {
+            "title": "Seconds",
+            "type": "number"
+          },
+          "source": {
+            "enum": [
+              "plex",
+              "container",
+              "video",
+              "audio"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "seconds",
+          "path"
+        ],
+        "title": "DurationSource",
+        "type": "object"
+      },
+      "EndingBranch": {
+        "additionalProperties": true,
+        "description": "一段独立片尾，和正片之后的对白换算到它上面的时间。",
+        "properties": {
+          "blocked": {
+            "description": "不能写入的原因，空字符串为可以",
+            "title": "Blocked",
+            "type": "string"
+          },
+          "cues": {
+            "items": {
+              "$ref": "#/components/schemas/TimingCue"
+            },
+            "title": "Cues",
+            "type": "array"
+          },
+          "duration": {
+            "title": "Duration",
+            "type": "number"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "total": {
+            "description": "正片接上这一段片尾的总时长",
+            "title": "Total",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "language",
+          "duration",
+          "total",
+          "blocked",
+          "cues"
+        ],
+        "title": "EndingBranch",
+        "type": "object"
+      },
       "EntryMode": {
         "additionalProperties": true,
         "description": "这张片单现在怎样入库。",
@@ -4521,6 +4655,10 @@
             "title": "Decode",
             "type": "integer"
           },
+          "duration": {
+            "title": "Duration",
+            "type": "integer"
+          },
           "light": {
             "title": "Light",
             "type": "integer"
@@ -4548,6 +4686,7 @@
           "container",
           "decode",
           "subtitle",
+          "duration",
           "light",
           "sampled"
         ],
@@ -4576,6 +4715,16 @@
             },
             "title": "Checked Scope",
             "type": "array"
+          },
+          "durations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DurationCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "issues": {
             "$ref": "#/components/schemas/HealthIssues"
@@ -4869,6 +5018,167 @@
           "token"
         ],
         "title": "MediaReviewOverview",
+        "type": "object"
+      },
+      "MoviePart": {
+        "additionalProperties": true,
+        "description": "分段电影的一段。",
+        "properties": {
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "satisfied": {
+            "description": "这一段已经有能用的中文字幕",
+            "title": "Satisfied",
+            "type": "boolean"
+          },
+          "subtitles": {
+            "items": {
+              "$ref": "#/components/schemas/PartSubtitle"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "建议配的字幕；数量或编号对不上时为空",
+            "title": "Suggested"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "subtitles",
+          "satisfied"
+        ],
+        "title": "MoviePart",
+        "type": "object"
+      },
+      "MoviePartState": {
+        "additionalProperties": true,
+        "properties": {
+          "duration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "satisfied": {
+            "description": "这一段已经有能用的中文字幕",
+            "title": "Satisfied",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "satisfied"
+        ],
+        "title": "MoviePartState",
+        "type": "object"
+      },
+      "MoviePartSubtitles": {
+        "additionalProperties": true,
+        "description": "给分段电影的几段各写一份字幕。全部核对通过才写。",
+        "properties": {
+          "choices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "视频路径 → 字幕包预览里的字幕 ID",
+            "title": "Choices",
+            "type": "object"
+          },
+          "replace": {
+            "default": false,
+            "description": "覆盖已有的同名字幕",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "choices"
+        ],
+        "title": "MoviePartSubtitles",
+        "type": "object"
+      },
+      "MovieParts": {
+        "additionalProperties": true,
+        "properties": {
+          "note": {
+            "description": "候选和段数对不上时的说明",
+            "title": "Note",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/PartOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/MoviePart"
+            },
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "segments",
+          "options",
+          "note"
+        ],
+        "title": "MovieParts",
+        "type": "object"
+      },
+      "MoviePartsWritten": {
+        "additionalProperties": true,
+        "properties": {
+          "written": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written",
+            "type": "array"
+          }
+        },
+        "required": [
+          "written"
+        ],
+        "title": "MoviePartsWritten",
         "type": "object"
       },
       "NamingPreviewRequest": {
@@ -5216,6 +5526,14 @@
             "description": "预览 ID",
             "title": "Id"
           },
+          "keep_old": {
+            "description": "片库以前写入的同语言字幕也留着的集；其余的集换掉旧件",
+            "items": {
+              "type": "string"
+            },
+            "title": "Keep Old",
+            "type": "array"
+          },
           "overrides": {
             "description": "明知与预览判断不同仍要采用的集",
             "items": {
@@ -5510,6 +5828,149 @@
           }
         },
         "title": "ParsedFeedTitle",
+        "type": "object"
+      },
+      "PartFit": {
+        "additionalProperties": true,
+        "properties": {
+          "state": {
+            "enum": [
+              "ok",
+              "warn",
+              "conflict"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "text"
+        ],
+        "title": "PartFit",
+        "type": "object"
+      },
+      "PartOption": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "fits": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PartFit"
+            },
+            "description": "视频路径 → 放到这一段上合不合适",
+            "title": "Fits",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "preview": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Preview",
+            "type": "array"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "language",
+          "preview",
+          "fits"
+        ],
+        "title": "PartOption",
+        "type": "object"
+      },
+      "PartSubtitle": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "state": {
+            "enum": [
+              "ok",
+              "warn",
+              "conflict"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "language",
+          "state",
+          "text"
+        ],
+        "title": "PartSubtitle",
         "type": "object"
       },
       "PathMapping": {
@@ -7484,6 +7945,21 @@
             "description": "文件对应到这一集的依据",
             "title": "Mapping"
           },
+          "parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MoviePartState"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "分段电影的各段",
+            "title": "Parts"
+          },
           "published": {
             "anyOf": [
               {
@@ -7662,6 +8138,21 @@
             ],
             "description": "选中的字幕已在媒体库里；subtitle_satisfied 只说明匹配到了",
             "title": "Subtitle Published"
+          },
+          "subtitle_replaces": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "新字幕写好以后换下的同语言旧字幕，都是片库以前写的",
+            "title": "Subtitle Replaces"
           },
           "subtitle_satisfied": {
             "anyOf": [
@@ -11593,6 +12084,21 @@
             "title": "Has Draft",
             "type": "boolean"
           },
+          "movie_parts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MovieParts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "分段电影的各段，不是分段电影时为空"
+          },
+          "root": {
+            "title": "Root",
+            "type": "string"
+          },
           "videos": {
             "items": {
               "$ref": "#/components/schemas/SubtitleOnlyVideo"
@@ -11606,6 +12112,7 @@
           }
         },
         "required": [
+          "root",
           "work_folder",
           "episodes",
           "videos",
@@ -11629,6 +12136,14 @@
           "language": {
             "title": "Language",
             "type": "string"
+          },
+          "removed": {
+            "description": "一起换下的同语言旧字幕，都是片库以前写的",
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
           },
           "replaced": {
             "title": "Replaced",
@@ -11659,6 +12174,7 @@
           "subtitle_relative",
           "language",
           "replaced",
+          "removed",
           "already_present"
         ],
         "title": "SubtitleOnlyResult",
@@ -11700,6 +12216,271 @@
           "existing_subtitles"
         ],
         "title": "SubtitleOnlyVideo",
+        "type": "object"
+      },
+      "SubtitlePackSearch": {
+        "additionalProperties": true,
+        "description": "一个来源的字幕包搜索结果。``issues`` 不为空是查询失败，没有条目也没有 ``issues`` 是没找到。",
+        "properties": {
+          "cached": {
+            "description": "结果全部来自缓存，没有向来源发请求",
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "elapsed": {
+            "description": "这次搜索用的秒数",
+            "title": "Elapsed",
+            "type": "number"
+          },
+          "issues": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最近一次成功取得结果的时间",
+            "title": "Last Success"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "issues",
+          "source",
+          "cached",
+          "elapsed"
+        ],
+        "title": "SubtitlePackSearch",
+        "type": "object"
+      },
+      "SubtitleTiming": {
+        "additionalProperties": true,
+        "description": "成品旁边的字幕和画面差多少。只是建议，不写文件。",
+        "properties": {
+          "blocked": {
+            "description": "不能平移后写回的原因，空字符串为可以",
+            "title": "Blocked",
+            "type": "string"
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimingCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cues": {
+            "title": "Cues",
+            "type": "integer"
+          },
+          "duration": {
+            "title": "Duration",
+            "type": "number"
+          },
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "endings": {
+            "items": {
+              "$ref": "#/components/schemas/EndingBranch"
+            },
+            "title": "Endings",
+            "type": "array"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/TimingFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "first": {
+            "title": "First",
+            "type": "number"
+          },
+          "identity": {
+            "title": "Identity",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "last": {
+            "title": "Last",
+            "type": "number"
+          },
+          "managed": {
+            "title": "Managed",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "offset": {
+            "description": "下面的对比所用的偏移，正数是字幕延后",
+            "title": "Offset",
+            "type": "number"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimingReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/TimingSample"
+            },
+            "title": "Samples",
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "offset",
+              "aligned",
+              "inconsistent",
+              "insufficient",
+              "no_reference"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested"
+          },
+          "video": {
+            "title": "Video",
+            "type": "string"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/TimingWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          },
+          "writes_to": {
+            "title": "Writes To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "video",
+          "duration",
+          "files",
+          "file",
+          "identity",
+          "managed",
+          "writes_to",
+          "blocked",
+          "cues",
+          "first",
+          "last",
+          "end",
+          "state",
+          "offset",
+          "message",
+          "windows",
+          "samples",
+          "endings"
+        ],
+        "title": "SubtitleTiming",
+        "type": "object"
+      },
+      "SubtitleTimingApply": {
+        "additionalProperties": true,
+        "description": "确认把一份字幕整体平移，或把正片之后的对白写到选定的独立片尾旁边。",
+        "properties": {
+          "ending": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "片尾视频的路径；给了它就不平移正片字幕",
+            "title": "Ending"
+          },
+          "file": {
+            "description": "预览里的字幕文件名",
+            "title": "File",
+            "type": "string"
+          },
+          "identity": {
+            "description": "预览时的文件标识，变了就要重新预览",
+            "title": "Identity",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "平移的秒数，正数是延后",
+            "title": "Offset"
+          }
+        },
+        "required": [
+          "key",
+          "file",
+          "identity"
+        ],
+        "title": "SubtitleTimingApply",
         "type": "object"
       },
       "Target": {
@@ -11797,6 +12578,192 @@
           "key"
         ],
         "title": "Target",
+        "type": "object"
+      },
+      "TimingCoverage": {
+        "additionalProperties": true,
+        "properties": {
+          "state": {
+            "enum": [
+              "tail",
+              "review",
+              "body"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "text"
+        ],
+        "title": "TimingCoverage",
+        "type": "object"
+      },
+      "TimingCue": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "start",
+          "end"
+        ],
+        "title": "TimingCue",
+        "type": "object"
+      },
+      "TimingFile": {
+        "additionalProperties": true,
+        "properties": {
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "managed": {
+            "description": "片库写入、之后没被改动过",
+            "title": "Managed",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "language",
+          "managed"
+        ],
+        "title": "TimingFile",
+        "type": "object"
+      },
+      "TimingReference": {
+        "additionalProperties": true,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "language"
+        ],
+        "title": "TimingReference",
+        "type": "object"
+      },
+      "TimingSample": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "number"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "segment": {
+            "enum": [
+              "head",
+              "middle",
+              "tail"
+            ],
+            "title": "Segment",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "number"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment",
+          "text",
+          "start",
+          "end"
+        ],
+        "title": "TimingSample",
+        "type": "object"
+      },
+      "TimingWindow": {
+        "additionalProperties": true,
+        "properties": {
+          "after": {
+            "description": "按当前偏移平移后对得上的句数",
+            "title": "After",
+            "type": "integer"
+          },
+          "before": {
+            "description": "现在对得上的句数",
+            "title": "Before",
+            "type": "integer"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "单看这一段量出的偏移",
+            "title": "Offset"
+          },
+          "samples": {
+            "description": "这一段能比较的句数",
+            "title": "Samples",
+            "type": "integer"
+          },
+          "segment": {
+            "enum": [
+              "head",
+              "middle",
+              "tail"
+            ],
+            "title": "Segment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "segment",
+          "samples",
+          "before",
+          "after"
+        ],
+        "title": "TimingWindow",
         "type": "object"
       },
       "TrackList": {
@@ -17469,8 +18436,59 @@
         "summary": "Subtitle Only Apply"
       }
     },
+    "/api/collections/{cid}/subtitle-only/parts": {
+      "post": {
+        "description": "给分段电影的几段各写一份字幕；任一段有冲突时都不写。",
+        "operationId": "movie_part_subtitles_api_collections__cid__subtitle_only_parts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoviePartSubtitles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoviePartsWritten"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Movie Part Subtitles"
+      }
+    },
     "/api/collections/{cid}/subtitle-packs": {
       "get": {
+        "description": "搜索一个来源的字幕包。``refresh`` 时不用缓存；同一个搜索正在进行时等它的结果。",
         "operationId": "packages_api_collections__cid__subtitle_packs_get",
         "parameters": [
           {
@@ -17511,16 +18529,28 @@
               "title": "Post",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitlePackSearch"
+                }
               }
             },
-            "description": "Successful Response"
+            "description": "成功"
           },
           "422": {
             "content": {
@@ -17800,6 +18830,183 @@
           }
         },
         "summary": "Preview"
+      }
+    },
+    "/api/collections/{cid}/subtitle-timing": {
+      "get": {
+        "description": "核对已入库字幕和画面差多少，给出固定偏移和独立片尾的换算建议。不写文件。",
+        "operationId": "subtitle_timing_preview_api_collections__cid__subtitle_timing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "file",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "File",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 600,
+                  "minimum": -600,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleTiming"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Timing Preview"
+      },
+      "post": {
+        "description": "确认预览过的平移或片尾换算。平移交给入库流程写回原来的位置，片尾新建一份字幕。",
+        "operationId": "subtitle_timing_apply_api_collections__cid__subtitle_timing_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleTimingApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Timing Apply"
+      }
+    },
+    "/api/collections/{cid}/subtitle-timing/frame": {
+      "get": {
+        "description": "视频在某个时间的画面，用来对照字幕。",
+        "operationId": "subtitle_timing_frame_api_collections__cid__subtitle_timing_frame_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "title": "At",
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Subtitle Timing Frame"
       }
     },
     "/api/collections/{cid}/transfers": {

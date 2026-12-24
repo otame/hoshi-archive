@@ -73,6 +73,25 @@ def watch_index(root, config) -> dict[str, dict]:
     return index
 
 
+def item_durations(root, config) -> dict[tuple, float]:
+    """Plex 记录的片长（秒）：``{(剧或电影的编号, "movie" 或 (季, 集)): 秒}``，只列单集条目。"""
+    if not config.get("plex_url"):
+        return {}
+    try:
+        with closing(_db(root)) as conn:
+            rows = conn.execute(
+                "SELECT * FROM watch WHERE server=? AND duration>0", (_server_id(config),)
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    return {
+        (str(r["parent_key"]), (int(r["season"]), int(r["episode"])))
+        if r["parent_key"] else (str(r["rating_key"]), "movie"): int(r["duration"]) / 1000
+        for r in rows
+        if int(r["last"]) <= int(r["episode"])
+    }
+
+
 def refresh_item(root, config, rating_key: str) -> str:
     """Re-read one item's watch state. Returns "updated", "unknown" or "unavailable"."""
     if not config.get("plex_url") or not str(rating_key).isdecimal():

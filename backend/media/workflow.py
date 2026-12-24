@@ -16,6 +16,7 @@ from ..bd_structure import (
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups, preferred_name, same_group
 from ..storage import media_choices
+from . import movie_parts
 from .arc_mapping import subtitle_title_conflict
 from .core import (
     MediaError,
@@ -36,6 +37,7 @@ from .decisions import (
     hardsub_file,
     is_hardsub_confirmed,
     is_waived,
+    old_subtitles,
     sanitize_subtitles,
     subtitle_choice,
 )
@@ -50,6 +52,7 @@ from .ledger import (
     legacy_version_id,
     tier_rank,
 )
+from .library_subtitles import same_language, superseded
 from .movie_pack import describe_unmatched, sort_files
 from .mux_publish import mux_status
 from .naming import configured_naming, show_naming
@@ -84,11 +87,12 @@ from .replace import (
 from .source_files import bundled_subtitles, nearby_subtitles, source_entries
 from .subtitles import (
     allowed,
+    coverage,
+    coverage_text,
     database,
     describe_subtitle,
     fits_episode,
     language,
-    overrun,
     pool,
     purpose,
     sample_tracks,
@@ -289,11 +293,18 @@ def _collect_candidates(
     except (KeyError, ValueError):
         duration = 0
     for item in options:
-        past = overrun(item, duration)
-        if past == "body":
-            item["invalid"] = "字幕时间轴超出视频"
-        elif past == "tail":
-            item["warning"] = "只有片尾几条说明超出视频时长，对白都在时长以内，请复核"
+        past = coverage(item, duration)
+        if not past:
+            continue
+        where = coverage_text(past, duration)
+        if past["state"] == "body":
+            item["invalid"] = "字幕时间轴超出视频：" + where
+        elif past["state"] == "tail":
+            item["warning"] = "对白都在片内，可以使用。超出的像是片尾说明或宣传：" + where
+        else:
+            item["warning"] = "有对白可能超出片长，核对后再选用：" + where
+            item["trusted"] = False
+            item["needs_assignment"] = item["id"] != selected_sub
     if collection.get("work", {}).get("kind") == "tv":
         target = next((t for t in collection.get("targets") or () if t.get("key") == key), None)
         for item in options:
@@ -1361,7 +1372,7 @@ def _keeps_hardsub(ctx, ep):
 
 
 # Candidate fields only planning needs.
-_INTERNAL = {"path", "tail", "cues"}
+_INTERNAL = {"path", "tail", "closing", "cues"}
 
 
 def _plan_subtitles(ctx, row, ep, media):
@@ -1467,11 +1478,31 @@ def _plan_companions(ctx, row, ep, subs):
     explicit_sub = bool(
         chosen_subtitle_id(ctx.decisions, ep.key, version_id=ep.version_id)
     )
+    # The user picked another subtitle than the ones that came with the video and saw what
+    # it replaces: an old one of the same language goes, unless both were to stay.
+    old = None
+    if explicit_sub and chosen and chosen.get("path"):
+        if chosen["source"] not in {"sidecar", "bundled"}:
+            old = old_subtitles(ctx.decisions, ep.key, chosen["id"])
+    if old == "replace":
+        older = {
+            o["path"]
+            for o in subs.options
+            if o.get("path") and o["id"] != chosen["id"] and o.get("purpose") != "partial"
+            and same_language(o.get("language"), Path(o["path"]).name, chosen["language"])
+        }
+        companions = [f for f in companions if f["source"] not in older]
     writes, conflicts = [], []
     for entry in companions:
         side, sub = Path(entry["destination"]), Path(entry["source"])
         is_chosen = bool(chosen and chosen.get("path") == str(sub))
         kept = False
+        if old == "keep" and is_chosen and side.exists() and not same_content(sub, side):
+            # Both editions stay: the new one takes the place of an additional edition.
+            side = side.parent / "Subtitles" / (
+                f"{ep.dest.stem}.{token(chosen['id'])[:8]}{side.name[len(ep.dest.stem):]}"
+            )
+            entry["destination"] = str(side)
         if (
             side.exists()
             and not same_content(sub, side)
@@ -1504,7 +1535,25 @@ def _plan_companions(ctx, row, ep, subs):
     if conflicts:
         row["subtitle_conflicts"] = conflicts
         raise MediaError("TARGET_CONFLICT", "媒体库已有其他版本的同名字幕")
+    if old == "replace":
+        _plan_superseded(ctx, row, ep, chosen, writes)
     return writes
+
+
+def _plan_superseded(ctx, row, ep, chosen, writes):
+    """Our own older subtitles of the same language, under any name, go once the new one
+    has been written and compared."""
+    entry = next((f for f in writes if f["source"] == str(chosen["path"])), None)
+    if entry is None:
+        return
+    with database(ctx.data_dir) as db:
+        old = superseded(
+            db, ep.dest, chosen["language"], [f["destination"] for f in writes]
+        )
+    old = [o for o in old if _path_key(Path(o["path"])) not in ep.doomed_keys]
+    if old:
+        entry["supersedes"] = old
+        row["subtitle_replaces"] = [o["path"] for o in old]
 
 
 def _subtitle_conflict(ctx, side, sub, option):
@@ -1612,9 +1661,28 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
     if need_v2_swap:
         swaps.append(_v2_swap(ctx, row, ep, subs))
         return
-    files.extend(_plan_companions(ctx, row, ep, subs))
+    parts = movie_parts.stored(ctx.decisions, ep.dest) if row["published"] else []
+    if parts:
+        _plan_parts(ctx, row, parts)
+    else:
+        files.extend(_plan_companions(ctx, row, ep, subs))
     row["status"] = "published" if row["published"] else "ready"
     files.append(_video_file(row, ep, audio, mux, prior_video))
+    if parts:
+        files[-1]["parts"] = movie_parts.companions(parts)
+
+
+def _plan_parts(ctx, row, parts):
+    """分段电影：每段都有中文字幕才算齐。整片的字幕对不上单独一段，不自动写入。"""
+    gone = [p.name for p in parts if not p.is_file()]
+    if gone:
+        raise MediaError("MOVIE_PART_MISSING", "分段电影少了一段：" + "、".join(gone))
+    row["parts"] = [
+        {k: found[k] for k in ("name", "duration", "satisfied")}
+        for found in (movie_parts.describe(p, ctx.config) for p in parts)
+    ]
+    done = all(p["satisfied"] for p in row["parts"])
+    row["subtitle_satisfied"] = row["subtitle_published"] = done
 
 
 def _plan_target(ctx, key, target, options, files, swaps):

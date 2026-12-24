@@ -16,6 +16,7 @@ import zipfile
 import zlib
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from ..bd_structure import mask_titles, titles_of
 from ..db import operations_path, transaction
@@ -36,8 +37,16 @@ from .season_subtitles import match_season
 TEXT = {".ass", ".ssa", ".srt"}
 LIMIT_FILE = 16 * 1024 * 1024
 LIMIT_ARCHIVE = 512 * 1024 * 1024
-# How many of the last cues are kept to tell closing notes from dialogue (see `overrun`).
+# How many of the last cues are kept to tell closing notes from dialogue (see `coverage`).
 TAIL = 4
+CLOSING = 40
+# What publishers and subtitle groups put after the episode: adverts, credits, previews.
+_AFTERWORD = re.compile(
+    r"[发發]售|[蓝藍]光|blu-?ray|(?<![a-z])(?:bd|dvd|staff|www)(?![a-z])|初回|特典|售[价價]|定[价價]"
+    r"|出版|[单單]行本|漫[画畫]|原作|小[说說]|官[网網方]|[预預]告|敬[请請]|好[评評]|字幕[组組社]|翻[译譯]"
+    r"|校[对對]|[时時][间間]?[轴軸]|招募|[制製]作",
+    re.I,
+)
 # How much of an episode is read to tell what an unlabelled embedded track contains.
 SAMPLE_SECONDS = 180
 
@@ -365,6 +374,11 @@ def text_language(lines):
     return "zh"
 
 
+ASS_FIELDS = (
+    "layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text",
+)
+
+
 def _seconds(value):
     parts = re.split(r"[:,.]", value.strip())
     if len(parts) != 4:
@@ -403,40 +417,31 @@ def _decode_subtitle_bytes(name, content):
     raise MediaError("SUBTITLE_INVALID", "无法解码字幕文本")
 
 
-def inspect_text(name, content, names=()):
-    if not content or len(content) > LIMIT_FILE:
-        raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
-    text = _decode_subtitle_bytes(name, content)
-    ends, dialogue, samples, lines = [], False, [], []
-    ext = Path(name).suffix.lower()
+class Cue(NamedTuple):
+    start: float
+    end: float
+    text: str
+    style: str = ""
+
+
+def _ass_fields(line, fields):
+    return dict(zip(fields, line.split(":", 1)[1].split(",", len(fields) - 1)))
+
+
+def parse_cues(ext, text):
+    """Every timed, non-empty line of a decoded subtitle, in file order."""
+    cues = []
     if ext == ".srt":
-        blocks = re.split(r"\n\s*\n", text.replace("\r", "").strip())
-        for block in blocks:
+        for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
             m = re.search(
                 r"(\d+:\d\d:\d\d[.,]\d+)\s*-->\s*(\d+:\d\d:\d\d[.,]\d+)[^\n]*\n(.+)",
                 block,
                 re.S,
             )
             if m and _seconds(m[2]) > _seconds(m[1]):
-                ends.append(_seconds(m[2]))
-                samples.append(m[3][:100])
-                lines.append(m[3])
-        # A valid SRT timecode provides no distinction between dialogue, lyrics
-        # and signs. A release label, provider declaration or user can confirm it.
+                cues.append(Cue(_seconds(m[1]), _seconds(m[2]), m[3]))
     elif ext in {".ass", ".ssa"}:
-        in_events = False
-        fields = [
-            "layer",
-            "start",
-            "end",
-            "style",
-            "name",
-            "marginl",
-            "marginr",
-            "marginv",
-            "effect",
-            "text",
-        ]
+        in_events, fields = False, ASS_FIELDS
         for line in text.splitlines():
             line = line.strip()
             if line.startswith("["):
@@ -444,28 +449,34 @@ def inspect_text(name, content, names=()):
             if not in_events:
                 continue
             if line.lower().startswith("format:"):
-                fields = [
-                    x.strip().casefold() for x in line.split(":", 1)[1].split(",")
-                ]
+                fields = [x.strip().casefold() for x in line.split(":", 1)[1].split(",")]
             if line.lower().startswith("dialogue:"):
-                value = dict(
-                    zip(fields, line.split(":", 1)[1].split(",", len(fields) - 1))
-                )
+                value = _ass_fields(line, fields)
                 try:
                     start, end = _seconds(value["start"]), _seconds(value["end"])
                 except (ValueError, KeyError):
                     continue
                 if end > start and value.get("text", "").strip():
-                    ends.append(end)
-                    style = value.get("style", "")
-                    if purpose(style) != "partial" and re.search(
-                        r"default|dialog|正文|字幕|对白|對白|日字|中字|chs|cht|main",
-                        style,
-                        re.I,
-                    ):
-                        dialogue = True
-                    samples.append(value["text"][:100])
-                    lines.append(value["text"])
+                    cues.append(Cue(start, end, value["text"], value.get("style", "")))
+    return cues
+
+
+def inspect_text(name, content, names=()):
+    if not content or len(content) > LIMIT_FILE:
+        raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
+    text = _decode_subtitle_bytes(name, content)
+    dialogue = False
+    ext = Path(name).suffix.lower()
+    # A valid SRT timecode provides no distinction between dialogue, lyrics
+    # and signs. A release label, provider declaration or user can confirm it.
+    cues = parse_cues(ext, text)
+    for cue in cues:
+        if cue.style and purpose(cue.style) != "partial" and re.search(
+            r"default|dialog|正文|字幕|对白|對白|日字|中字|chs|cht|main", cue.style, re.I
+        ):
+            dialogue = True
+    ends, lines = [c.end for c in cues], [c.text for c in cues]
+    samples = [line[:100] for line in lines]
     if not ends:
         raise MediaError("SUBTITLE_INVALID", "字幕中未找到有效且非空的时间轴")
     kind = purpose(name, names)
@@ -485,6 +496,10 @@ def inspect_text(name, content, names=()):
         ),
         "end": max(ends),
         "tail": sorted(ends)[-TAIL:],
+        "closing": [
+            [c.start, c.end, bool(_AFTERWORD.search(c.text))]
+            for c in sorted(cues, key=lambda c: c.end)[-CLOSING:]
+        ],
         "cues": len(ends),
         "preview": samples[:3],
         "language": named if read == "und" else read,
@@ -492,15 +507,79 @@ def inspect_text(name, content, names=()):
     }
 
 
-def overrun(item, duration):
-    """Whether a subtitle runs past the end of its video: "body" when the dialogue does,
-    "tail" when only a few closing notes (staff, credits) do and the dialogue fits."""
+def clock(seconds):
+    minutes, secs = divmod(max(0, int(round(float(seconds)))), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+@lru_cache(maxsize=2048)
+def _closing_of(path):
+    """Assets imported before `closing` was recorded are named by their content, so reading
+    one again gives what the import would record today."""
+    try:
+        return inspect_text(path, Path(path).read_bytes())["closing"]
+    except (MediaError, OSError):
+        return None
+
+
+def coverage(item, duration):
+    """How a subtitle that runs past the end of its video divides into dialogue inside the
+    video and lines after it; None when it fits.
+
+    ``state`` is "tail" when only closing notes are late: a few of them, or a longer run
+    that reads like an advert or credits after the dialogue has covered the whole video.
+    "review" is the same share of late lines without that evidence, which a person has to
+    look at. "body" means that the dialogue itself does not fit.
+    """
     limit = duration + max(2, duration * 0.005)
     if not duration or item.get("end", 0) <= limit:
         return None
-    tail = item.get("tail") or ()
-    late = sum(t > limit for t in tail)
-    return "tail" if late < len(tail) and item.get("cues", 0) >= 10 * late else "body"
+    cues, closing = item.get("cues", 0), item.get("closing")
+    if closing is None and item.get("path") and item.get("sha256"):
+        closing = _closing_of(item["path"])
+    if closing is None:
+        tail = item.get("tail") or ()
+        late = sum(t > limit for t in tail)
+        fits = late < len(tail) and cues >= 10 * late
+        inside = max((t for t in tail if t <= limit), default=None)
+        return {"state": "tail" if fits else "body", "late": late, "inside": inside, "from": None,
+                "to": item["end"], "afterword": False}
+    after = [c for c in closing if c[1] > limit]
+    inside = [c for c in closing if c[1] <= limit]
+    found = {
+        "state": "body",
+        "late": len(after),
+        "inside": max((c[1] for c in inside), default=None),
+        "from": min(c[0] for c in after),
+        "to": item["end"],
+        "afterword": 4 * sum(c[2] for c in after) >= len(after),
+    }
+    if inside and cues >= 10 * len(after):
+        # A line still being spoken when the video ends is dialogue, not something after it.
+        apart = found["inside"] >= 0.85 * duration and found["from"] >= duration - 2
+        found["state"] = (
+            "tail" if len(after) < TAIL or apart and found["afterword"] else "review"
+        )
+    return found
+
+
+def overrun(item, duration):
+    """Whether a subtitle runs past the end of its video (see `coverage`)."""
+    found = coverage(item, duration)
+    return found and found["state"]
+
+
+def coverage_text(found, duration):
+    """The late lines of a subtitle in words, with where to look."""
+    if found["from"] is None:
+        return f"末句 {clock(found['to'])}，视频 {clock(duration)}"
+    count = f"{found['late']} 条" if found["late"] < CLOSING else f"至少 {found['late']} 条"
+    inside = "片内没有对白" if found["inside"] is None else f"片内对白到 {clock(found['inside'])}"
+    return (
+        f"{inside}，片长 {clock(duration)}，"
+        f"另有 {count}在片外（{clock(found['from'])}–{clock(found['to'])}）"
+    )
 
 
 def sample_tracks(path, indexes, duration, config):

@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from .. import catalog, plex
 from ..catalog.plex_matches import _build_or_get_index
 from ..readiness import _identities
-from . import pack_review
+from . import movie_parts, pack_review
 from .core import (
     VIDEO_SUFFIXES,
     MediaError,
@@ -25,11 +25,13 @@ from .core import (
     stamp,
     token,
 )
+from .library_subtitles import superseded
 from .naming import show_naming
 from .publish import (
     _path_key,
     _rename_new,
     _validate_destination,
+    drop_superseded,
     library_root,
 )
 from .release_assets import SIDECARS, same_video_name
@@ -288,8 +290,22 @@ def inspect_subtitle_only(library, cid):
         for item in (draft or {}).get("items") or ()
         if not item.get("unavailable") and item.get("path")
     ]
+    parts = None
+    if work.get("kind") == "movie":
+        parts = movie_parts.overview(
+            [v["path"] for v in videos],
+            published.get("movie"),
+            c["decisions"],
+            [
+                item for item in (draft or {}).get("items") or ()
+                if not item.get("unavailable") and not item.get("invalid")
+            ],
+            config,
+        )
     return {
+        "root": str(root),
         "work_folder": folders[0].relative_to(root).as_posix() if folders else "",
+        "movie_parts": parts,
         "episodes": episodes,
         "videos": videos,
         "has_draft": bool(draft_items),
@@ -376,6 +392,9 @@ def _load_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, c
         "purpose": item.get("purpose") or purpose(name),
         "end": item.get("end") or 0.0,
         "tail": item.get("tail") or [],
+        "cues": item.get("cues") or 0,
+        "closing": item.get("closing"),
+        "path": item.get("path"),
     }
     return raw, name, meta
 
@@ -416,6 +435,18 @@ def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
             (_path_key(dest), str(dest), signature),
         )
     return replaced, False
+
+
+def request_scan(library, root, video):
+    """若开启了 Plex 入库扫描，通知 Plex 扫描作品目录，不阻塞响应。"""
+    try:
+        settings = library.config()
+        if settings.get("plex_url") and settings.get("plex_scan", True):
+            rel = video.relative_to(root)
+            scan_dir = str(root / rel.parts[0]) if len(rel.parts) > 1 else str(root)
+            plex.request_scan(library.folder, settings, [scan_dir], library.record_activity)
+    except Exception:
+        pass
 
 
 def apply_subtitle_only(
@@ -473,6 +504,12 @@ def apply_subtitle_only(
         replaced, already_present = _write_sidecar(
             library.folder, root, dest, raw, replace=bool(replace)
         )
+        removed = []
+        if replace:
+            # 新字幕写好以后，片库以前写的同语言旧字幕一起收走；用户自己的文件不动。
+            with database(library.folder) as db:
+                old = superseded(db, video, lang, [dest])
+            removed = [p.name for p in drop_superseded(library.folder, root, dest, old)]
         # 确认目标视频完好无损，写审计日志。
         in_targets = any(t["key"] == key for t in c["targets"])
         stamp_now = library.utcnow()
@@ -481,7 +518,8 @@ def apply_subtitle_only(
                 run,
                 cid,
                 "subtitle_only",
-                f"已为 {key} 单独补写字幕 {dest.name}（未改动视频）",
+                f"已为 {key} 单独补写字幕 {dest.name}（未改动视频）"
+                + (f"，换下 {'、'.join(removed)}" if removed else ""),
                 now=stamp_now,
             )
             if in_targets:
@@ -491,16 +529,7 @@ def apply_subtitle_only(
                 )
         library.changed.set()
 
-    # 若开启了 Plex 入库扫描，通知 Plex 扫描作品目录，不阻塞响应。
-    try:
-        settings = library.config()
-        if settings.get("plex_url") and settings.get("plex_scan", True):
-            rel = video.relative_to(root)
-            scan_dir = str(root / rel.parts[0]) if len(rel.parts) > 1 else str(root)
-            plex.request_scan(library.folder, settings, [scan_dir], library.record_activity)
-    except Exception:
-        pass
-
+    request_scan(library, root, video)
     return {
         "key": key,
         "video_path": str(video),
@@ -509,5 +538,6 @@ def apply_subtitle_only(
         "subtitle_relative": dest.relative_to(root).as_posix(),
         "language": lang,
         "replaced": replaced,
+        "removed": removed,
         "already_present": already_present,
     }

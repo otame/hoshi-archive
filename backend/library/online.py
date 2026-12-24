@@ -12,7 +12,7 @@ def _pending(c, rows):
         row["key"]: row for row in rows
         if row.get("source") and row.get("source_identity") and row.get("version_id")
         and row.get("status") in {"ready", "published"}
-        and not (row["subtitle_satisfied"] or row["waived"])
+        and not (row["subtitle_satisfied"] or row["waived"] or row.get("parts"))
         and not (c.get("kind") == "tracking" and row.get("tier") == "web")
     }
 

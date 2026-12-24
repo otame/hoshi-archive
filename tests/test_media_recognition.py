@@ -150,6 +150,21 @@ def test_subtitle_language_purpose_and_utf16_decoding():
     assert subtitles.overrun(timed(*range(30, 2810, 30)), 1422.0) == "body"
     assert subtitles.overrun(timed(1000, 1440), 1421.0) == "body"
 
+    def advertised(late):
+        cues = [(30 * i, f"第{i}句对白") for i in range(1, 47)] + late
+        return subtitles.inspect_text("01.chs.srt", "\n".join(
+            f"{n}\n00:{t // 60:02}:{t % 60:02},000 --> 00:{t // 60:02}:{t % 60:02},900\n{line}\n"
+            for n, (t, line) in enumerate(cues)
+        ).encode())
+
+    # 正确的版本在片外加了几条宣传：可以用，并说明片内到哪、片外到哪。普通对白超出就要核对。
+    promo = advertised([(1432 + 5 * i, line) for i, line in enumerate(
+        ["字幕组招募翻译", "欢迎关注微博", "更多作品请访问网站", "感谢观看"])])
+    found = subtitles.coverage(promo, 1421.0)
+    assert (found["state"], found["late"], found["inside"], found["to"]) == ("tail", 4, 1380.9, 1447.9)
+    other = advertised([(1432 + 5 * i, f"还没说完的第{i}句") for i in range(4)])
+    assert subtitles.overrun(other, 1421.0) == "review"
+
     names = ("Vivy -Fluorite Eye's Song-",)
     label = "[G] Vivy Fluorite Eye's Song [01].sc.ass"
     assert subtitles.purpose(label, names) == "unknown"

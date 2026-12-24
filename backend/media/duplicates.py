@@ -230,7 +230,10 @@ def _load_ledger_records(data_dir, siblings: set[str]):
                     "release_group": str(row["release_group"] or ""),
                     "transfer_id": str(row["transfer_id"] or ""),
                     "source": str(row["source"] or ""),
-                    "sidecars": [str(s) for s in sidecars if s],
+                    "sidecars": [
+                        str(s) for s in sidecars
+                        if s and Path(s).suffix.lower() not in VIDEO_SUFFIXES
+                    ],
                 }
                 by_key[str(row["target"])].append(path)
         for row in db.execute("SELECT dest, source, identity FROM writes WHERE phase='done'"):

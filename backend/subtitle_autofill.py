@@ -36,7 +36,7 @@ from .media import network, pack_sources
 from .media.core import MediaError, token
 from .media.ledger import classify_release_source
 from .media.season_subtitles import pack_script
-from .media.subtitles import database
+from .media.subtitles import database, overrun
 from .orders import follows_broadcast
 from .storage import dump
 
@@ -185,6 +185,7 @@ class _Run:
     def __init__(self, collection, rows, tried):
         self.collection = collection
         self.remaining = {r["key"] for r in rows}
+        self.durations = {r["key"]: r.get("duration_seconds") for r in rows}
         self.tiers = {t for t in (_tier(r.get("tier")) for r in rows)}
         # 有一集片源不明就不按片源挑：标明 BD 或 WEB 的包都可以试。
         if "" in self.tiers:
@@ -203,14 +204,27 @@ class _Run:
 
     def take(self, label, result, identity):
         self.errors.extend(result.get("issues") or [])
-        got = {
-            i["key"] for i in result.get("items") or () if i.get("season_matched") and i.get("key")
-        } & self.remaining
+        matched = {
+            i["key"]: i for i in result.get("items") or ()
+            if i.get("season_matched") and i.get("key") in self.remaining
+        }
+        # 片外还有对白的不会自动选用：说清楚要去核对，不要写成已经对上。
+        late = {k for k, i in matched.items() if self._runs_past(k, i)}
+        got = matched.keys() - late
         self.new_tries.append(identity)
+        if late:
+            self.notes.append(f"{label}有 {len(late)} 集的字幕超出片长，请在「字幕」页核对")
         if got:
             self.matched |= got
             self.remaining -= got
             self.packs.append(label)
+
+    def _runs_past(self, key, item):
+        try:
+            duration = float(self.durations.get(key) or 0)
+        except (TypeError, ValueError):
+            return False
+        return overrun(item, duration) in {"body", "review"}
 
     def wants_script(self, script):
         if script == "zh-Hant":

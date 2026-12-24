@@ -90,12 +90,40 @@ test("目标冲突时对比两个文件，单集选择或一起处理", async ({
     await expect(batch).toHaveCount(0);
 
     // 轻量媒体检查 + 抽样解码：展示检查强度、分栏统计，且抽样解码不标成全片解码通过。
+    await page.route("**/media-check", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.items.length > 1) {
+        const [first] = body.items;
+        body.counts.duration = 1;
+        first.status = "warning";
+        first.durations = {
+          verdict: "conflict",
+          conclusion: "时长记录互相矛盾：容器写 17.64 秒，视频轨有 23:49（34,286 个样本）。",
+          advice: "先播放到后半段，或只对这一集抽样解码。",
+          sources: [
+            { source: "plex", seconds: 20, samples: null, path: "/plex/01.mp4" },
+            { source: "container", seconds: 17.64, samples: null, path: first.path },
+            { source: "video", seconds: 1429, samples: 34286, path: first.path },
+          ],
+        };
+      }
+      return route.fulfill({ response, json: body });
+    });
     await page.getByRole("button", { name: "轻量媒体检查" }).click();
     const checkRegion = page.getByRole("region", { name: "媒体健康检查结果" });
     await expect(checkRegion).toContainText("轻量检查");
     await expect(checkRegion).toContainText("容器异常");
     await expect(checkRegion).toContainText("解码/帧错误");
     await expect(checkRegion).toContainText("字幕时间轴");
+    // 时长互相矛盾只提醒核对，三处的数值和路径都列出来，不要求整季抽样。
+    const durations = checkRegion.locator('[data-duration="conflict"]');
+    await expect(durations).toContainText("建议：先播放到后半段");
+    await durations.getByText("各处记录的时长").click();
+    await expect(durations.getByRole("listitem")).toHaveText([
+      /Plex 20 秒.*\/plex\/01\.mp4/, /容器 17\.64 秒/, /视频轨 23:49（34,286 个样本）/,
+    ]);
+    await expect(checkRegion.getByRole("button", { name: /个异常文件抽样解码/ })).toHaveCount(0);
     await checkRegion.getByRole("button", { name: "抽样解码" }).first().click();
     await expect(checkRegion).toContainText("抽样解码通过（片头/中段/片尾，非全片解码）");
     await expect(checkRegion).not.toContainText("全片解码通过");

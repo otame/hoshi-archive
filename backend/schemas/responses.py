@@ -277,6 +277,12 @@ class SubtitleConflict(Shape):
     keep_blocked: str | None = Field(None, description="不能保留现有字幕的原因")
 
 
+class MoviePartState(Shape):
+    name: str
+    duration: float | None = None
+    satisfied: bool = Field(description="这一段已经有能用的中文字幕")
+
+
 class ReportRow(Shape):
     """一集的处理情况。"""
 
@@ -311,6 +317,10 @@ class ReportRow(Shape):
     local_simplified: bool | None = Field(None, description="视频自带可信的简体中文字幕")
     subtitle_assumed: str | None = Field(None, description="WEB 片源按设定视为已有字幕")
     subtitle_assumption: str | None = None
+    subtitle_replaces: list[str] | None = Field(
+        None, description="新字幕写好以后换下的同语言旧字幕，都是片库以前写的"
+    )
+    parts: list[MoviePartState] | None = Field(None, description="分段电影的各段")
     replaced: bool | None = Field(None, description="已被其他片单的 BD 版本替换")
     replaced_by: str | None = None
     conflict: str | None = Field(
@@ -385,6 +395,24 @@ class HealthIssues(Shape):
     subtitle: list[HealthIssue]
 
 
+class DurationSource(Shape):
+    source: Literal["plex", "container", "video", "audio"]
+    seconds: float
+    samples: int | None = Field(None, description="轨道里的样本数（视频是帧数）")
+    path: str
+
+
+class DurationCheck(Shape):
+    """几处记录的时长对不对得上。对不上只说明有一处记录不可信，不等于内容缺失。"""
+
+    sources: list[DurationSource]
+    verdict: Literal["ok", "conflict", "check", "short", "long"] = Field(
+        description="conflict 互相矛盾，check 一致但比资料短很多，short / long 只是和同季不同"
+    )
+    conclusion: str
+    advice: str = Field(description="要不要换源、下一步怎么核对；没有要做的事时为空")
+
+
 class MediaCheckItem(Shape):
     """单个媒体文件的检查结论。抽样解码始终标明仅抽样片头/中段/片尾，不标成全片解码通过。"""
 
@@ -400,6 +428,7 @@ class MediaCheckItem(Shape):
     can_sample: bool
     needs_sample: bool
     metadata: MediaMetadata | None = None
+    durations: DurationCheck | None = None
     issues: HealthIssues
 
 
@@ -409,6 +438,7 @@ class MediaCheckCounts(Shape):
     container: int
     decode: int
     subtitle: int
+    duration: int
     light: int
     sampled: int
 
@@ -1778,6 +1808,94 @@ class VolumeConfirmResult(Shape):
 # ---- 只补字幕入口 ----
 
 
+class SubtitlePackSearch(Shape):
+    """一个来源的字幕包搜索结果。``issues`` 不为空是查询失败，没有条目也没有 ``issues`` 是没找到。"""
+
+    items: list[dict[str, Any]]
+    issues: list[dict[str, Any]]
+    source: str
+    cached: bool = Field(description="结果全部来自缓存，没有向来源发请求")
+    elapsed: float = Field(description="这次搜索用的秒数")
+    last_success: str | None = Field(None, description="最近一次成功取得结果的时间")
+
+
+class TimingFile(Shape):
+    name: str
+    language: str
+    managed: bool = Field(description="片库写入、之后没被改动过")
+
+
+class TimingWindow(Shape):
+    segment: Literal["head", "middle", "tail"]
+    samples: int = Field(description="这一段能比较的句数")
+    before: int = Field(description="现在对得上的句数")
+    after: int = Field(description="按当前偏移平移后对得上的句数")
+    offset: float | None = Field(None, description="单看这一段量出的偏移")
+
+
+class TimingSample(Shape):
+    segment: Literal["head", "middle", "tail"]
+    text: str
+    start: float
+    end: float
+    reference: float | None = None
+
+
+class TimingCue(Shape):
+    text: str
+    start: float
+    end: float
+
+
+class EndingBranch(Shape):
+    """一段独立片尾，和正片之后的对白换算到它上面的时间。"""
+
+    path: str
+    name: str
+    language: str
+    duration: float
+    total: float = Field(description="正片接上这一段片尾的总时长")
+    blocked: str = Field(description="不能写入的原因，空字符串为可以")
+    cues: list[TimingCue]
+
+
+class TimingCoverage(Shape):
+    state: Literal["tail", "review", "body"]
+    text: str
+
+
+class TimingReference(Shape):
+    label: str
+    language: str
+
+
+class SubtitleTiming(Shape):
+    """成品旁边的字幕和画面差多少。只是建议，不写文件。"""
+
+    key: str
+    video: str
+    duration: float
+    files: list[TimingFile]
+    file: str
+    identity: str
+    managed: bool
+    writes_to: str
+    blocked: str = Field(description="不能平移后写回的原因，空字符串为可以")
+    cues: int
+    first: float
+    last: float
+    end: float
+    coverage: TimingCoverage | None = None
+    reference: TimingReference | None = None
+    state: Literal["offset", "aligned", "inconsistent", "insufficient", "no_reference"]
+    suggested: float | None = None
+    offset: float = Field(description="下面的对比所用的偏移，正数是字幕延后")
+    message: str
+    windows: list[TimingWindow]
+    samples: list[TimingSample]
+    endings: list[EndingBranch]
+
+
 class SubtitleOnlyEpisode(Shape):
     key: str
     season: int | None = None
@@ -1807,8 +1925,55 @@ class SubtitleOnlyDraftItem(Shape):
     hint: str | None = None
 
 
+class PartSubtitle(Shape):
+    name: str
+    language: str
+    start: float | None = None
+    end: float | None = None
+    state: Literal["ok", "warn", "conflict"]
+    text: str
+
+
+class PartFit(Shape):
+    state: Literal["ok", "warn", "conflict"]
+    text: str
+
+
+class MoviePart(Shape):
+    """分段电影的一段。"""
+
+    path: str
+    name: str
+    duration: float | None = None
+    subtitles: list[PartSubtitle]
+    satisfied: bool = Field(description="这一段已经有能用的中文字幕")
+    suggested: str | None = Field(None, description="建议配的字幕；数量或编号对不上时为空")
+
+
+class PartOption(Shape):
+    id: str
+    label: str
+    language: str
+    start: float | None = None
+    end: float | None = None
+    preview: list[str]
+    fits: dict[str, PartFit] = Field(description="视频路径 → 放到这一段上合不合适")
+
+
+class MovieParts(Shape):
+    segments: list[MoviePart]
+    options: list[PartOption]
+    note: str = Field(description="候选和段数对不上时的说明")
+
+
+class MoviePartsWritten(Shape):
+    written: list[str]
+
+
 class SubtitleOnlyOverview(Shape):
+    root: str
     work_folder: str
+    movie_parts: MovieParts | None = Field(None, description="分段电影的各段，不是分段电影时为空")
     episodes: list[SubtitleOnlyEpisode]
     videos: list[SubtitleOnlyVideo]
     has_draft: bool
@@ -1823,4 +1988,5 @@ class SubtitleOnlyResult(Shape):
     subtitle_relative: str
     language: str
     replaced: bool
+    removed: list[str] = Field(description="一起换下的同语言旧字幕，都是片库以前写的")
     already_present: bool

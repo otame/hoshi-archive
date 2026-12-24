@@ -567,6 +567,7 @@ def plan_version(plan):
                 f.get("audio"),
                 f.get("prior_video"),
                 bool(f.get("replace_owned")),
+                *([f["supersedes"]] if f.get("supersedes") else []),
                 *(
                     [
                         [
@@ -982,6 +983,9 @@ def _publish_files(run, ops, mux_owner, staged):
                 _write(run.data_dir, run.config, run.root, src, dst, f["stamp"], run.mode)
             if f["kind"] == "subtitle":
                 _drop_unlabelled(run, src, dst)
+                old = f.get("supersedes")
+                if old and same_content(src, dst):
+                    drop_superseded(run.data_dir, run.root, dst, old)
         elif dst.is_file() and not dst.is_symlink():
             _adopt_current_identity(run.data_dir, dst)
 
@@ -1000,11 +1004,28 @@ def _drop_unlabelled(run, src, dst):
             db.execute("DELETE FROM writes WHERE dest=?", (_path_key(old),))
 
 
+def drop_superseded(data_dir, root, dst, old):
+    """Remove our older subtitles of this language now that ``dst`` is in place. A file
+    that changed since it was listed is left alone. Returns the removed paths."""
+    removed = []
+    with database(data_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        for item in old:
+            path = Path(item["path"])
+            confined(path, [root])
+            if path == dst or not owns_file(db, path) or token(stamp(path)) != item["identity"]:
+                continue
+            path.unlink()
+            db.execute("DELETE FROM writes WHERE dest=?", (_path_key(path),))
+            removed.append(path)
+    return removed
+
+
 def _record_installed_video(run, key, video, ops):
     """Record the published episode file and its installed version in one transaction."""
     from .ledger import record_installed_version
 
-    sidecars = [f["destination"] for f in ops if f["kind"] == "subtitle"]
+    sidecars = [f["destination"] for f in ops if f["kind"] == "subtitle"] + video.get("parts", [])
     cid = str(run.collection["id"])
     with database(run.data_dir) as db:
         db.execute("BEGIN IMMEDIATE")

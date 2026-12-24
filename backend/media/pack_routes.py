@@ -2,7 +2,9 @@ import base64
 import binascii
 import hashlib
 import io
+import time
 import zipfile
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -34,12 +36,18 @@ def _demo_pack(c):
     return name, buf.getvalue()
 
 
-@router.get("")
+@router.get("", responses=returns(rs.SubtitlePackSearch))
 def packages(
-    request: Request, cid: str, source: str = "vcb", keyword: str = "", post: str = ""
+    request: Request, cid: str, source: str = "vcb", keyword: str = "", post: str = "",
+    refresh: bool = False,
 ):
+    """搜索一个来源的字幕包。``refresh`` 时不用缓存；同一个搜索正在进行时等它的结果。"""
+    from ..routes.collections import Timing
+
+    timing = Timing(request)
     lib = request.app.state.library
     c = lib.collection(cid)
+    timing.mark("read")
     if source not in ("vcb", "nekomoe") or len(keyword) > 120 or len(post) > 2048:
         raise HTTPException(422, "请选择有效的字幕来源和片名")
     if lib.config()["mode"] == "demo" and not post:
@@ -57,9 +65,14 @@ def packages(
             if source == "vcb"
             else [],
             "issues": [],
+            "source": source,
+            "cached": False,
+            "elapsed": 0,
+            "last_success": None,
         }
+    started = time.monotonic()
     try:
-        with network.online_routes(lib.config()):
+        with network.online_routes(lib.config()), network.search_clock(refresh) as clock:
             result = (
                 pack_sources.forum_packages(lib.folder, c, post, keyword=keyword.strip())
                 if source == "vcb"
@@ -69,7 +82,22 @@ def packages(
         result = {"items": [], "issues": [exc.issue()]}
     if result["issues"]:
         lib.record_activity("subtitle_error", result["issues"][0]["message"], cid)
-    return result
+    ident = network.token([cid, source, keyword.strip().casefold(), post])
+    at = clock.finish(lib.folder, ident, not result["issues"])
+    # 附件是并行读的，各自的等待加起来会超过实际经过的时间。
+    elapsed = time.monotonic() - started
+    timing.split("source", min(clock.upstream, elapsed), "local")
+    return timing.json(
+        {
+            **result,
+            "source": source,
+            "cached": not clock.upstream,
+            "elapsed": round(elapsed, 1),
+            "last_success": (
+                datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds") if at else None
+            ),
+        }
+    )
 
 
 @router.post("/auto", responses=returns(rs.SubtitleAutofill))
@@ -223,4 +251,5 @@ def confirm(request: Request, cid: str, payload: rq.PackConfirm):
         body.get("id"),
         body.get("choices"),
         body.get("overrides", []),
+        body.get("keep_old") or [],
     )

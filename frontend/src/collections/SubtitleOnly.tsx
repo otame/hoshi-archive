@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, apiForm, ApiError, fileForm } from "../api/client";
 import { useAction, useLoad } from "../api/load";
 import { Notice, Pill } from "../components/ui";
+import { PartForm } from "./MovieParts";
 import type {
   SubtitleOnlyEpisode,
   SubtitleOnlyJson,
@@ -136,6 +137,18 @@ export function SubtitleOnly({
         <Notice tone="warn">
           在媒体库目录里还没找到这部作品的文件夹。请确认视频已放在媒体库目录下。
         </Notice>
+      )}
+      {data.movie_parts && (
+        <PartForm
+          key={data.movie_parts.options.map((o) => o.id).join()}
+          view={data.movie_parts}
+          base={base}
+          disabled={disabled}
+          saved={() => {
+            setTick((n) => n + 1);
+            onChange();
+          }}
+        />
       )}
       <div className="subtitle-only-filters">
         <input
@@ -293,7 +306,7 @@ export function SubtitleOnly({
               checked={replace}
               onChange={(e) => setReplace(e.target.checked)}
             />
-            覆盖已有同名字幕
+            覆盖已有同名字幕，并换下片库以前写的同语言字幕
           </label>
         </div>
         {conflictHint && <Notice tone="warn">{conflictHint}</Notice>}
@@ -302,7 +315,8 @@ export function SubtitleOnly({
           <Notice tone="ok">
             {result.already_present
               ? `同内容字幕已存在：${result.subtitle_relative}`
-              : `已为 ${result.key} 补写字幕：${result.subtitle_relative}（视频保持原样）`}
+              : `已为 ${result.key} 补写字幕：${result.subtitle_relative}（视频保持原样）${
+                  result.removed.length ? `，换下 ${result.removed.join("、")}` : ""}`}
           </Notice>
         )}
         <div className="actions">

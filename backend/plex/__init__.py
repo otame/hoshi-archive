@@ -39,7 +39,7 @@ from .tiers import (
     _item_classify,
     _valid_streams,
 )
-from .watch import watch_generation, watch_index
+from .watch import item_durations, watch_generation, watch_index
 
 __all__ = [
     "PlexError",
@@ -61,6 +61,7 @@ __all__ = [
     "_valid_streams",
     "_work_file",
     "canonical_path",
+    "item_durations",
     "library_mounts",
     "local_file",
     "machine",
