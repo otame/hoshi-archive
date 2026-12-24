@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
+from .. import uncounted
 from ..bd_structure import episode_evidence
 from ..release_groups import credited_groups
 from ..settings import u2_retention
@@ -1060,8 +1061,14 @@ def _pack_scope(row, collection):
             (t["season"], t["episode"]): t for t in (collection or {}).get("targets", [])
             if "season" in t and "episode" in t
         }
+        # 提交以后才标为不计入的集，不再要求这个包里有。
+        left_out = {
+            (e["target"].get("season"), e["target"].get("episode"))
+            for e in uncounted.entries(collection or {}).values()
+        }
         pack["targets"] = [
             targets.get((t["season"], t["episode"]), t) for t in pack["targets"]
+            if (t["season"], t["episode"]) not in left_out
         ]
         pack["library_targets"] = (collection or {}).get("targets") or pack["targets"]
     return pack

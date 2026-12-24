@@ -71,7 +71,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         from .download_events import DownloadEvents
         from .inspection import Inspection
         from .online import OnlineSubtitles
-        from .periodic import Maintenance, SeasonEnd
+        from .periodic import Maintenance, Placeholders, SeasonEnd
         from .staging import Staging
 
         self.folder = Path(folder).resolve()
@@ -103,6 +103,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         self.cleanup = Cleanup(self)
         self.online = OnlineSubtitles(self)
         self.season_end = SeasonEnd(self)
+        self.placeholders = Placeholders(self)
         self.maintenance = Maintenance(self)
         self.staging = Staging(self)
         self.plan_jobs = PlanJobs(self)
@@ -114,6 +115,7 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             self.cleanup,
             self.inspection,
             self.season_end,
+            self.placeholders,
             self.maintenance,
         )
         # 见 _season_end()：下一次检查追番季度完结处理的时刻（monotonic）。

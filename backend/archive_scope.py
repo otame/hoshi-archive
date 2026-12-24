@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
-from . import catalog
+from . import catalog, uncounted
 from .bd_structure import (
     bonus_material,
     episode_evidence,
@@ -48,11 +48,13 @@ def discover(c, batch):
     work = c["work"]
     selected = {t["season"] for t in c["targets"]}
     selected_keys = {t["key"] for t in c["targets"]}
-    # 整包收藏只收了一季里的一段（按海报条目核实过，或者不从第 1 集起）。只要个别集的片单
-    # 和收整季的片单，不在这里追问多出来的集号。
+    # 整包收藏只收了一季里的一段（按海报条目核实过，或者不从第 1 集起），或者有不计入的集
+    # （包里真有这一集时要问）。只要个别集的片单和收整季的片单，不在这里追问多出来的集号。
     episodes = [t["episode"] for t in c["targets"] if t["season"]]
     segment = bool((c.get("policy") or {}).get("season_pack")) and (
-        bool(c.get("link_source")) or bool(episodes) and min(episodes) > 1
+        bool(c.get("link_source"))
+        or bool(uncounted.entries(c))
+        or bool(episodes) and min(episodes) > 1
     )
     mappings = c["decisions"].get("mappings", {})
     manifests = batch.get("pack_manifests", {}).copy()
@@ -436,10 +438,12 @@ def expand(library, cid, body):
             targets.sort(key=lambda t: (t["season"], t["episode"]))
             decisions.pop("dismissed_scope", None)
 
+        uncounted.forget(decisions, targets)
+        scope = uncounted.whole({"targets": targets, "decisions": decisions})
         identity = compute_collection_identity(
-            c["library_root"], c["work"], c["order"], targets, c["policy"]
+            c["library_root"], c["work"], c["order"], scope, c["policy"]
         )
-        owner = compute_owner_key(c["library_root"], c["work"], c["order"], targets)
+        owner = compute_owner_key(c["library_root"], c["work"], c["order"], scope)
         if not dismiss and library.store.one(
             "SELECT id FROM collections WHERE id<>? AND (identity=? OR owner_key=?) AND state<>'deleted'",
             (cid, identity, owner),

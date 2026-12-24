@@ -168,6 +168,8 @@ export function TargetsTab({
           />
         ))}
       </div>
+      <LeftOut collection={c} disabled={disabled}
+        restore={(key) => action.run(() => issueAction({ action: "restore", key }))} />
       <MappingFix
         collection={c}
         rows={rows}
@@ -197,5 +199,39 @@ export function TargetsTab({
         </details>
       )}
     </section>
+  );
+}
+
+type LeftOutEntry = { target?: { title?: string | null }; by?: string };
+
+// 移出目标集的集：元数据站多列的占位集，或者自己标的。随时可以加回来。
+function LeftOut({
+  collection: c,
+  disabled,
+  restore,
+}: {
+  collection: CollectionDetail;
+  disabled: boolean;
+  restore: (key: string) => void;
+}) {
+  const entries = Object.entries((c.decisions?.uncounted || {}) as Record<string, LeftOutEntry>);
+  if (!entries.length) return null;
+  return (
+    <ul className="left-out" aria-label="不计入片单的集">
+      {entries.sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => (
+        <li key={key}>
+          <b className="ep-key">{key}</b>
+          <span className="muted">
+            {entry.by === "auto"
+              ? "不计入：TMDB 标出的季终已经播出，这一集没有播出日期"
+              : "已标为不计入"}
+          </span>
+          <button className="textbtn" disabled={disabled} aria-label={`重新计入 ${key}`}
+            onClick={() => restore(key)}>
+            重新计入
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }

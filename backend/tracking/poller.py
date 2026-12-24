@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from fastapi import HTTPException
 
+from .. import uncounted
 from ..background import BackgroundService
 from ..clock import local_time
 from ..media.ledger import classify_release_source, library_versions
@@ -381,10 +382,10 @@ class RssPoller(BackgroundService):
             return _failed_poll_result(collection_id, next_status, err_msg)
 
     def _adopt_new_targets(self, collection_id: str, collection: dict) -> dict:
-        """动态片单在评估规则前先收编同季新播出的尾集；返回本轮应使用的片单。"""
+        """动态片单在评估规则前先收编同季新播出的尾集，移出占位集；返回本轮应使用的片单。"""
         if collection.get("target_mode") == "dynamic":
-            if tracking_service.adopt_appended_targets(self.library, collection):
-                return self.library.collection(collection_id)
+            tracking_service.adopt_appended_targets(self.library, collection)
+            return self.library.collection(collection_id)
         return collection
 
     def _load_rule_inputs(self, poll: _PollRound) -> _RuleInputs:
@@ -459,6 +460,14 @@ class RssPoller(BackgroundService):
     ) -> _SubmitTally:
         """按判定逐条提交命中的条目，并把每个条目连同最终判定写入 feed_items。"""
         tally = _SubmitTally(last_item_at=float(poll.sub.get("last_item_at") or 0.0))
+        # 自动移出的占位集真的有了发布：先加回目标集，下载完才入得了库。
+        aired = uncounted.entries(poll.collection).keys() & {
+            (d.get("parsed") or {}).get("target_key")
+            for d in decisions if d["verdict"] in rule_mod.SUBMIT_VERDICTS
+        }
+        if aired:
+            uncounted.restore(self.library, poll.collection_id, aired, "订阅源里有了这一集的发布")
+            poll = poll._replace(collection=self.library.collection(poll.collection_id))
         for (feed_copy, item), decision in zip(collected, decisions, strict=False):
             verdict = decision["verdict"]
             reason = decision["reason"]

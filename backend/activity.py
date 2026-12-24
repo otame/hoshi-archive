@@ -16,6 +16,7 @@ LABELS = {
     "created": "创建片单",
     "scope": "调整入库范围",
     "scope_review": "入库范围待核对",
+    "uncounted": "调整计入的集数",
     "cancelled": "停止跟踪",
     "paused": "暂停下载",
     "active": "继续下载",
@@ -86,7 +87,7 @@ CATEGORIES = {
         "bangumi_sync", "bangumi_watch", "bangumi_error",
     },
     "download": {
-        "created", "scope", "scope_review", "cancelled", "paused", "active", "deleted",
+        "created", "scope", "scope_review", "uncounted", "cancelled", "paused", "active", "deleted",
         "transfer", "retry", "reconcile", "transfer_removed", "issue", "upgrade_hit",
         "upgrade_stalled", "upgrade_mismatch",
     },

@@ -5,6 +5,7 @@ import re
 import unicodedata
 from functools import cached_property
 
+from .. import uncounted
 from ..bd_structure import bonus_material, episode_evidence, has_recap_marker
 from ..media.core import episode_key
 from ..media.ledger import classify_release_source, tier_rank
@@ -226,6 +227,8 @@ def evaluate_item(
         return result(
             "skipped_out_of_scope", f"目标集 {target_key} 不在当前季档案范围内"
         )
+    if uncounted.entries(collection).get(target_key, {}).get("by") == "user":
+        return result("skipped_out_of_scope", f"{target_key} 已标为不计入这张片单")
 
     # 7. Installed & in-flight version comparison (never downgrade BD; never duplicate in-flight)
     verdict = "submit"

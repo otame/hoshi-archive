@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from .. import uncounted
 from ..storage import dump
 
 
@@ -178,6 +179,14 @@ class Decisions:
         )
         from ..media.ledger import legacy_version_id
 
+        if action in ("leave_out", "restore"):
+            if self.collection(cid)["cancelled"]:
+                raise HTTPException(409, "片单已停止跟踪")
+            if action == "leave_out":
+                uncounted.leave_out(self, cid, data.get("key"))
+            else:
+                uncounted.restore(self, cid, [data.get("key")])
+            return self.collection(cid)
         with self.guard:
             c = self.collection(cid)
             if c["cancelled"]:

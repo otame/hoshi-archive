@@ -458,7 +458,7 @@ def search_works(config, provider, query, kind=None, year=None, page=1):
     return search_page(config, provider, query, kind, year, page)["items"]
 
 
-def episode_row(season, number, epid, title, aired, runtime=None):
+def episode_row(season, number, epid, title, aired, runtime=None, finale=False):
     row = dict(
         key=f"S{season:02}E{number:02}",
         season=season,
@@ -473,6 +473,8 @@ def episode_row(season, number, epid, title, aired, runtime=None):
         minutes = 0
     if minutes > 0:
         row["runtime"] = minutes
+    if finale:
+        row["finale"] = True
     return row
 
 
@@ -502,6 +504,8 @@ def _tmdb_season_rows(config, source_id, seasons):
                 e.get("name"),
                 e.get("air_date"),
                 e.get("runtime"),
+                # 季终，不含分割放送的前半（mid_season）。见 uncounted.placeholders。
+                e.get("episode_type") == "finale",
             )
             for e in season.get("episodes") or []
         ]

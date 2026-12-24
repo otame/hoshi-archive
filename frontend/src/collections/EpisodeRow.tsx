@@ -115,6 +115,10 @@ export function EpisodeRow({
           row={r}
           web={web}
           had={had}
+          canLeaveOut={
+            c.work.kind === "tv" && c.targets.length > 1 && !had && !web &&
+            !r.source && !r.destination && !r.downloaded && !r.published
+          }
           disabled={disabled}
           action={action}
           issueAction={issueAction}
@@ -132,6 +136,7 @@ function EpisodeDetail({
   row: r,
   web,
   had,
+  canLeaveOut,
   disabled,
   action,
   issueAction,
@@ -144,6 +149,8 @@ function EpisodeDetail({
   web: ReportRow | undefined;
   /** 这张片单没有收，Plex 里原本就有。 */
   had: boolean;
+  /** 还没有文件的剧集正片，可以标为不计入。 */
+  canLeaveOut: boolean;
   disabled: boolean;
   action: ReturnType<typeof useAction>;
   issueAction: (payload: IssueDecision) => Promise<void>;
@@ -243,6 +250,17 @@ function EpisodeDetail({
               : "还没有对应这一集的文件。"}
           </p>
         )}
+      {canLeaveOut && (
+        <div className="actions">
+          <button
+            disabled={disabled}
+            title="元数据站多列了、实际没有播出的集。之后可以在逐集状态下面加回来"
+            onClick={() => action.run(() => issueAction({ action: "leave_out", key: r.key }))}
+          >
+            没有这一集，不计入片单
+          </button>
+        </div>
+      )}
       {(r.source || r.destination) && (
         <>
           {!!r.audio_unmarked && (

@@ -337,6 +337,23 @@ button.ep-row:focus-visible {
 .ep-key {
   font: 600 15px/1.4 var(--font-num);
 }
+.left-out {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.left-out li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.left-out .ep-key {
+  color: var(--muted);
+}
 .ep-title {
   color: var(--body);
   overflow-wrap: anywhere;

@@ -194,7 +194,8 @@ class IssueDecision(JsonBody):
     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
     决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉、
-    skip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕。"""
+    skip_sidecars 和 attach_sidecars 决定视频已有内封轨的语言还要不要附带外挂字幕、
+    leave_out 把实际没有的一集移出目标集、restore 把它加回来。"""
 
     action: SkipValidation[
         Literal[
@@ -212,6 +213,8 @@ class IssueDecision(JsonBody):
             "replace_files",
             "skip_sidecars",
             "attach_sidecars",
+            "leave_out",
+            "restore",
         ]
         | None
     ] = None
