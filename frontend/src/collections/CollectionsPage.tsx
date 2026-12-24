@@ -75,7 +75,7 @@ export function Collections({ search }: { search: string }) {
   const filters = useLibraryFilters(all);
   const { view, items, hasFilters, resetFilters } = filters;
   const selection = useLibrarySelection(items, view);
-  const { selecting, selected, boostable, pickable, blocked, toggle, toggleWork } = selection;
+  const { selecting, selected, boostable, blocked, toggle, toggleWork } = selection;
   const works = useMemo(() => countWorks(all), [all]);
   // 海报墙按作品排：同一部作品的几季是一张海报（筛选之后只算筛出来的那几季）。
   const groups = useWorkGroups(items);
@@ -133,20 +133,16 @@ export function Collections({ search }: { search: string }) {
               </h2>
             )}
             <div className="lib-posters">
-              {shelf.groups.map((g) => {
-                const able = selecting && g.members.some(pickable);
-                return (
-                  <PosterCard
-                    key={g.key}
-                    group={g}
-                    selecting={selecting}
-                    chosen={able && g.members.filter(pickable).every((c) => selected.has(c.id))}
-                    toggle={toggleWork}
-                    blocked={selecting && !able ? blocked : ""}
-                    pickable={pickable}
-                  />
-                );
-              })}
+              {shelf.groups.map((g) => (
+                <PosterCard
+                  key={g.key}
+                  group={g}
+                  selecting={selecting}
+                  chosen={selecting && g.members.every((c) => selected.has(c.id))}
+                  toggle={toggleWork}
+                  blocked={blocked}
+                />
+              ))}
             </div>
           </section>
         ))
@@ -162,7 +158,7 @@ export function Collections({ search }: { search: string }) {
                   ? {
                       chosen: selected.has(c.id),
                       toggle: () => toggle(c.id),
-                      blocked: pickable(c) ? "" : blocked,
+                      blocked,
                     }
                   : undefined
               }

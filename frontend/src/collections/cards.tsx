@@ -27,7 +27,6 @@ export const PosterCard = React.memo(function PosterCard({
   chosen,
   toggle,
   blocked,
-  pickable,
 }: {
   group: WorkGroup;
   selecting: boolean;
@@ -36,7 +35,6 @@ export const PosterCard = React.memo(function PosterCard({
   toggle: (ids: string[], on: boolean) => void;
   // 多选时选不了的原因；空字符串表示可以选。
   blocked: string;
-  pickable: (c: CollectionBase) => boolean;
 }) {
   const members = group.members;
   const c = leadOf(members);
@@ -108,8 +106,8 @@ export const PosterCard = React.memo(function PosterCard({
           type="checkbox"
           aria-label={`选择《${work.title}》`}
           disabled={!able}
-          checked={able && chosen}
-          onChange={() => toggle(members.filter(pickable).map((m) => m.id), !chosen)}
+          checked={chosen}
+          onChange={() => toggle(members.map((m) => m.id), !chosen)}
         />
         {body}
       </label>
@@ -158,7 +156,7 @@ export function CollectionCard({
             type="checkbox"
             aria-label={`选择《${c.work.title}》`}
             disabled={!!select.blocked}
-            checked={!select.blocked && select.chosen}
+            checked={select.chosen}
             onChange={select.toggle}
           />
         </label>

@@ -61,6 +61,67 @@ test("进行中的片单显示字节进度且支持暂停、继续和确认删�
   expect((await request.get(path)).status()).toBe(404);
 });
 
+test("片库多选可以一起删除片单，没删成的留着选中并说明原因", async ({ page, request }) => {
+  await libraryAsList(page);
+  // 刚建好、还没有下载任务的片单：没有源文件可清理，也没有任务可加速。
+  const ids: string[] = [];
+  for (const work_ref of [
+    { provider: "tmdb", kind: "movie", source_id: "900002" },
+    { provider: "tvdb", kind: "movie", source_id: "810002" },
+  ]) {
+    const created = await request.post("/api/collections", {
+      data: { work_ref, keys: ["movie"], policy: { preview: true } },
+    });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    ids.push((await created.json()).id);
+  }
+  const [removed, stuck] = ids;
+  const card = (id: string) =>
+    page.locator(".download-card").filter({ has: page.locator(`a[href="#/collections/${id}"]`) });
+  let busy = true;
+  await page.route("**/api/collections/" + stuck, (route) =>
+    route.request().method() === "DELETE" && busy
+      ? route.fulfill({ status: 409, json: { detail: "正在交接文件或等待 qB 校验，请稍后重试" } })
+      : route.continue(),
+  );
+  try {
+    await page.goto("/#/collections");
+    await page.getByRole("button", { name: "多选", exact: true }).click();
+    const bar = page.getByRole("region", { name: "多选", exact: true });
+    await expect(bar.getByRole("button", { name: "删除", exact: true })).toBeDisabled();
+    for (const id of ids) await card(id).getByRole("checkbox").check();
+    await bar.getByRole("button", { name: "删除", exact: true }).click();
+    const confirm = bar.getByRole("group", { name: "确认删除片单" });
+    await expect(confirm).toContainText("删除选中的 2 个片单？");
+    await expect(confirm).toContainText("媒体库和下载目录中的文件不会删除");
+    await expect(confirm.getByRole("listitem")).toHaveCount(2);
+    // 取消不删，选择还在。
+    await confirm.getByRole("button", { name: "取消", exact: true }).click();
+    await expect(bar).toContainText("已选 2 个片单");
+    for (const id of ids) expect((await request.get("/api/collections/" + id)).ok()).toBeTruthy();
+
+    await bar.getByRole("button", { name: "删除", exact: true }).click();
+    await confirm.getByRole("button", { name: "确认删除", exact: true }).click();
+    await expect(bar).toContainText("已删除 1 个片单，1 个没有删除完成");
+    await expect(bar).toContainText("正在交接文件或等待 qB 校验，请稍后重试");
+    await expect(card(removed)).toHaveCount(0);
+    expect((await request.get("/api/collections/" + removed)).status()).toBe(404);
+    await expect(card(stuck).getByRole("checkbox")).toBeChecked();
+    await expect(bar).toContainText("已选 1 个片单");
+
+    // 不用重新勾选，直接再试。
+    busy = false;
+    await bar.getByRole("button", { name: "删除", exact: true }).click();
+    await confirm.getByRole("button", { name: "确认删除", exact: true }).click();
+    await expect(page.getByRole("status").filter({ hasText: "已删除 1 个片单" })).toBeVisible();
+    await expect(bar).toHaveCount(0);
+    await expect(card(stuck)).toHaveCount(0);
+    expect((await request.get("/api/collections/" + stuck)).status()).toBe(404);
+  } finally {
+    for (const id of ids) await request.delete("/api/collections/" + id).catch(() => {});
+  }
+});
+
 test("确认入库立即返回，片单页显示写到第几集", async ({ page, request }) => {
   const task = await (
     await request.post("/api/collections", {
