@@ -232,7 +232,9 @@ def test_submit_replay_revalidates_season_pack_for_intent_without_pack_link(tmp_
     first("missing", missing)
     with pytest.raises(TransferError) as exc:
         replay("missing", missing)
-    assert exc.value.message == "种子正片文件清单未覆盖所选整季，请选择其他发行包"
+    assert exc.value.message == (
+        "种子正片文件清单未覆盖所选整季：缺 S01E02。可以只收清单里有的集，或选择其他发行包"
+    )
     assert sql(tmp_path, "demo", "SELECT * FROM season_pack_links") == []
 
     # 能通过的重放补存整季核对记录，返回原任务。

@@ -4333,6 +4333,54 @@
         "title": "LibraryFilePick",
         "type": "object"
       },
+      "ManifestFetch": {
+        "additionalProperties": true,
+        "properties": {
+          "torrent_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "改用自己找到的原始种子；省略时从同一发行的其他入口查找",
+            "title": "Torrent Base64"
+          }
+        },
+        "title": "ManifestFetch",
+        "type": "object"
+      },
+      "ManifestFetched": {
+        "additionalProperties": true,
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "videos": {
+            "title": "Videos",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "videos",
+          "size_bytes",
+          "message"
+        ],
+        "title": "ManifestFetched",
+        "type": "object"
+      },
       "ManifestWait": {
         "additionalProperties": true,
         "description": "下载在等文件清单：清单核对通过后按原来的下载继续。",
@@ -5061,6 +5109,83 @@
         "title": "OtherFilms",
         "type": "object"
       },
+      "PackCheck": {
+        "additionalProperties": true,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PackFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "listed": {
+            "description": "有没有文件清单；磁力链接要等下载器取得",
+            "title": "Listed",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "subtitles": {
+            "description": "清单里的外挂字幕数",
+            "title": "Subtitles",
+            "type": "integer"
+          },
+          "suggested_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "集号像是从 01 重新数时，建议的偏移",
+            "title": "Suggested Offset"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "keys",
+          "offset",
+          "files",
+          "missing",
+          "title",
+          "listed",
+          "subtitles",
+          "ok",
+          "message"
+        ],
+        "title": "PackCheck",
+        "type": "object"
+      },
       "PackConfirm": {
         "additionalProperties": true,
         "properties": {
@@ -5101,6 +5226,133 @@
           }
         },
         "title": "PackConfirm",
+        "type": "object"
+      },
+      "PackCoverage": {
+        "additionalProperties": true,
+        "description": "清单和所选范围的对应：哪些集有文件，还缺哪几集。",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PackFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "suggested_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "集号像是从 01 重新数时，建议的偏移",
+            "title": "Suggested Offset"
+          }
+        },
+        "required": [
+          "keys",
+          "offset",
+          "files",
+          "missing"
+        ],
+        "title": "PackCoverage",
+        "type": "object"
+      },
+      "PackFile": {
+        "additionalProperties": true,
+        "description": "清单里的一个视频和它对应的集。",
+        "properties": {
+          "confirmed": {
+            "description": "由用户定下的",
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "numbers": {
+            "description": "文件名里写的集号",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Numbers",
+            "type": "array"
+          },
+          "recap": {
+            "description": "小数集或总集篇",
+            "title": "Recap",
+            "type": "boolean"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "文件名里写的季号",
+            "title": "Season"
+          },
+          "special": {
+            "description": "集号来自 SP、OVA 这类标记",
+            "title": "Special",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "match",
+              "outside",
+              "duplicate",
+              "unknown",
+              "conflict",
+              "ignored"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relative",
+          "keys",
+          "state",
+          "numbers",
+          "season",
+          "special",
+          "recap",
+          "confirmed"
+        ],
+        "title": "PackFile",
         "type": "object"
       },
       "PackPart": {
@@ -6439,6 +6691,21 @@
             ],
             "title": "Pack Status"
           },
+          "partial_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "pack_status 为 partial 时，标题写明的几集",
+            "title": "Partial Keys"
+          },
           "published": {
             "anyOf": [
               {
@@ -7479,6 +7746,17 @@
             "title": "Boostable",
             "type": "boolean"
           },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "清单没通过核对时，逐个文件的对应结果"
+          },
           "effective_keys": {
             "anyOf": [
               {
@@ -7530,6 +7808,21 @@
               }
             ],
             "title": "Progress"
+          },
+          "selected_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "整包下载只收这几集",
+            "title": "Selected Keys"
           },
           "source": {
             "anyOf": [
@@ -8093,8 +8386,50 @@
                 "type": "null"
               }
             ],
-            "description": "必须为 true：核对文件后确认整季覆盖",
+            "description": "必须为 true：核对过文件",
             "title": "Confirm Season Pack"
+          },
+          "episode_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "目标集号减去发布集号",
+            "title": "Episode Offset"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逐个文件定下的集号，空字符串表示不入库",
+            "title": "Files"
+          },
+          "target_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只收这几集，其余保持原样；省略时确认覆盖整季",
+            "title": "Target Keys"
           }
         },
         "title": "SeasonManifestConfirm",
@@ -12065,6 +12400,21 @@
             "description": "种子的文件名；页面随种子一起发送，服务端不使用",
             "title": "Filename"
           },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逐个文件定下的集号，空字符串表示不入库",
+            "title": "Files"
+          },
           "idempotency_key": {
             "anyOf": [
               {
@@ -12142,6 +12492,12 @@
             ],
             "title": "Release Id"
           },
+          "replace_published": {
+            "default": false,
+            "description": "指定的集已经入库时也下载，入库前先预览",
+            "title": "Replace Published",
+            "type": "boolean"
+          },
           "retention_mode": {
             "default": "retire_on_publish",
             "enum": [
@@ -12213,7 +12569,7 @@
                 "type": "null"
               }
             ],
-            "description": "role=episode 时必须恰好一集",
+            "description": "role=episode 时必须恰好一集；整包下载时只收这几集，省略则按整张片单核对",
             "title": "Target Keys"
           },
           "tier": {
@@ -14127,6 +14483,21 @@
             "title": "Episode Offset",
             "type": "integer"
           },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逐个文件定下的集号，空字符串表示不入库",
+            "title": "Files"
+          },
           "keys": {
             "anyOf": [
               {
@@ -14284,6 +14655,229 @@
         "title": "WorkImport",
         "type": "object"
       },
+      "WorkInspect": {
+        "additionalProperties": true,
+        "description": "建片单之前核对文件清单：给搜索编号和选中的发行包，或者磁力、种子。",
+        "properties": {
+          "downloader": {
+            "default": "qb",
+            "enum": [
+              "qb",
+              "115"
+            ],
+            "title": "Downloader",
+            "type": "string"
+          },
+          "episode_offset": {
+            "default": 0,
+            "title": "Episode Offset",
+            "type": "integer"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逐个文件定下的集号，空字符串表示不入库",
+            "title": "Files"
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季",
+            "title": "Keys"
+          },
+          "magnet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Magnet"
+          },
+          "order": {
+            "default": "aired",
+            "description": "集序：aired；dvd 只用于 TheTVDB 剧集；\"group:<剧集组 ID>\" 是 TMDB 剧集的剧集组",
+            "title": "Order",
+            "type": "string"
+          },
+          "origin_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Id"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DownloadPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "下载偏好",
+            "title": "Policy"
+          },
+          "public_confirmed": {
+            "default": false,
+            "title": "Public Confirmed",
+            "type": "boolean"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "role": {
+            "default": "pack",
+            "enum": [
+              "pack",
+              "episode"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "search_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search Id"
+          },
+          "subject_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "从海报墙进来时的 Bangumi 条目 ID",
+            "title": "Subject Id"
+          },
+          "subtitle_assumption": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hardsub_zh_hans",
+                  "hardsub_zh_hant",
+                  "detect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle Assumption"
+          },
+          "target_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Keys"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "keys 的旧名",
+            "title": "Targets"
+          },
+          "torrent_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrent Base64"
+          },
+          "work": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "work_ref 的旧名",
+            "title": "Work"
+          },
+          "work_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "作品；旧客户端用 work",
+            "title": "Work Ref"
+          }
+        },
+        "title": "WorkInspect",
+        "type": "object"
+      },
       "WorkRef": {
         "additionalProperties": true,
         "description": "元数据库里的一部作品。",
@@ -14349,6 +14943,27 @@
             "title": "Downloader",
             "type": "string"
           },
+          "episode_offset": {
+            "default": 0,
+            "description": "目标集号减去发布集号",
+            "title": "Episode Offset",
+            "type": "integer"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "逐个文件定下的集号，空字符串表示不入库",
+            "title": "Files"
+          },
           "origin_id": {
             "anyOf": [
               {
@@ -14381,6 +14996,21 @@
               }
             ],
             "title": "Release Id"
+          },
+          "target_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这次只收哪几集；省略时收所选的全部",
+            "title": "Target Keys"
           }
         },
         "title": "WorkSearchDownload",
@@ -17303,6 +17933,56 @@
         "summary": "Boost Transfers"
       }
     },
+    "/api/collections/{cid}/transfers/inspect": {
+      "post": {
+        "description": "下载之前核对种子里的文件各是哪一集，不创建任务。",
+        "operationId": "inspect_transfer_api_collections__cid__transfers_inspect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferSubmit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackCheck"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Inspect Transfer"
+      }
+    },
     "/api/collections/{cid}/transfers/remove": {
       "post": {
         "operationId": "remove_transfers_api_collections__cid__transfers_remove_post",
@@ -17453,6 +18133,65 @@
           }
         },
         "summary": "Confirm Season Manifest"
+      }
+    },
+    "/api/collections/{cid}/transfers/{tid}/manifest": {
+      "post": {
+        "description": "等不到种子元数据时，从同一发行的其他入口取文件清单，交给下载器里原来的任务。",
+        "operationId": "fetch_manifest_api_collections__cid__transfers__tid__manifest_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManifestFetch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestFetched"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Fetch Manifest"
       }
     },
     "/api/collections/{cid}/transfers/{tid}/openlist": {
@@ -20055,6 +20794,44 @@
           }
         },
         "summary": "Import From Work"
+      }
+    },
+    "/api/work-transfers/inspect": {
+      "post": {
+        "operationId": "inspect_from_work_api_work_transfers_inspect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkInspect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackCheck"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "参数或请求体有误，detail 是中文说明"
+          }
+        },
+        "summary": "Inspect From Work"
       }
     },
     "/api/works": {

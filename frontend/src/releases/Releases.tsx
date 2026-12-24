@@ -10,6 +10,7 @@ import { validOffset, type WebTarget } from "./webEpisodes";
 import "./releases.css";
 import { pollTimeout, usePollTick } from "../lib/polling";
 import type {
+  PackCheck,
   SearchMore,
   SearchStart,
   TransferSubmit,
@@ -28,6 +29,8 @@ import { ManualImport } from "./ManualImport";
 import { TransferList } from "./TransferList";
 import { ReleaseDock } from "./ReleaseDock";
 import { EntryChoice, entryReceipt } from "./EntryChoice";
+import { usePackScope } from "./PackRange";
+import { isScoped, scopeBody, wholeScope, type PackScope } from "./packScope";
 
 export default function Releases({
   collection,
@@ -48,18 +51,23 @@ export default function Releases({
   const movie = collection.work.kind === "movie";
   const canWeb = collection.kind !== "tracking" && !multi && (movie
     ? targets.length === 1 && targets[0].key === "movie"
-    : collection.work.kind === "tv" && !!targets[0]?.season && targets.every(t => t.season === targets[0].season));
+    : collection.work.kind === "tv" && targets[0]?.season != null && targets.every(t => t.season === targets[0].season));
+  // 正片和特别篇一起选时没有 WEB 入口，说明为什么。
+  const mixedSpecials = !!selection && !movie && !canWeb && targets.some(t => t.season === 0)
+    && targets.some(t => t.season);
   const [targetWeb, setTargetWeb] = useState(!movie && initialWeb);
   const web = canWeb && targetWeb;
   const [assumption, setAssumption] = useState<Assumption>(
     collection.decisions?.web_subtitle_assumption || "hardsub_zh_hans",
   );
   // 保留输入中的空值，让用户可以先输入负号。
-  const [offset, setOffset] = useState(() => String(!movie && targets.length
+  const [offset, setOffset] = useState(() => String(!movie && targets[0]?.season
     ? Math.max(0, Math.min(...targets.map(t => t.episode)) - 1) : 0));
   const webOptions = { subtitle_assumption: assumption, ...(!movie && { episode_offset: Number(offset) }) };
   const [manualKey, setManualKey] = useState("");
   const restoreSearch = useRef(true);
+  // 选中的发行包、手动导入的种子，各自收哪几集。
+  const dockScope = usePackScope(), manualScope = usePackScope();
   const [draftOccupied, setDraftOccupied] = useState<string[]>([]);
   const [sources, setSources] = useState<SearchSource[]>(
     selection ? ["nyaa", "dmhy"] : ["nyaa", "dmhy", "u2"],
@@ -233,14 +241,38 @@ export default function Releases({
     setChosen(item);
     setOrigin(item.origins[0].id);
     setUseCloud(false);
+    dockScope.reset(item.partial_keys
+      ? { ...wholeScope, limited: true, keys: item.partial_keys } : wholeScope);
     setReceipt("");
     action.clear();
   }
+  /** 下载之前取得种子，列出文件各是哪一集；不创建任务。 */
+  function inspect(source: Pick<TransferSubmit, "release_id" | "origin_id" | "magnet" | "torrent_base64">) {
+    const picked = !!source.release_id;
+    const body = {
+      ...source, ...scopeBody((picked ? dockScope : manualScope).scope),
+      ...(!picked && web && {
+        episode_offset: Number(offset), ...(manualKey && { target_keys: [manualKey] }),
+      }),
+    };
+    return selection
+      ? api<PackCheck>("/work-transfers/inspect", "POST", {
+        ...selection, ...body, ...(picked && { search_id: result?.id }),
+      })
+      : api<PackCheck>(prefix + "/transfers/inspect", "POST", body);
+  }
   // 发给 /collections/{cid}/transfers，或从作品页发给 /work-searches/{id}/download。
-  async function submit(payload: TransferSubmit & WorkSearchDownload) {
-    if (webPack && payload.release_id && payload.origin_id)
+  function submit(payload: TransferSubmit & WorkSearchDownload) {
+    const state = payload.release_id ? dockScope : manualScope;
+    return state.attempt(() => send(payload, state.scope));
+  }
+  async function send(payload: TransferSubmit & WorkSearchDownload, scope: PackScope) {
+    const scoped = !movie && isScoped(scope);
+    // 请求标识只认种子来源；换过范围的提交不能被当成上一次的重放。
+    if (scoped) payload = { ...payload, ...scopeBody(scope), idempotency_key: undefined };
+    if (webPack && !scoped && payload.release_id && payload.origin_id)
       return submitWeb([{ release_id: payload.release_id, origin_id: payload.origin_id }], payload.downloader);
-    if (web) {
+    if (web && !payload.release_id) {
       payload = { ...payload, ...webOptions, ...(manualKey ? {
         role: "episode", target_keys: [manualKey],
       } : {}) };
@@ -265,6 +297,7 @@ export default function Releases({
     setReceipt("下载任务已受理 · " + accepted.title + entryReceipt(accepted.entry));
     setPreviewOnce(false);
     setChosen(null);
+    if (!payload.release_id) manualScope.reset();
     if (payload.magnet)
       setMagnet((current) => current.trim() === payload.magnet ? "" : current);
     if (payload.torrent_base64 && torrentInput.current?.files?.[0] === torrent) {
@@ -303,6 +336,7 @@ export default function Releases({
                     clearSearch();
                     setTargetWeb(value);
                     setManualKey("");
+                    manualScope.reset();
                     setMagnet("");
                     setTorrent(null);
                     if (torrentInput.current) torrentInput.current.value = "";
@@ -313,6 +347,9 @@ export default function Releases({
             </div>
           )}
         </div>
+        {mixedSpecials && <p className="muted">
+          WEB 完结一次只能下一季，或者只下特别篇。正片和特别篇一起选时，用 BD 收藏搜索同一个合集。
+        </p>}
         {web ? (
           <>
             <p className="muted">{movie
@@ -387,10 +424,11 @@ export default function Releases({
           assumption={assumption} setAssumption={setAssumption}
           connected={connected} manualCloud={manualCloud} setManualCloud={setManualCloud}
           magnet={magnet} setMagnet={setMagnet} torrent={torrent} setTorrent={setTorrent} torrentInput={torrentInput}
-          disabled={!!disabled || (web && !validOffset(offset))} run={action.run} submit={submit} entry={entry} />
+          disabled={!!disabled || (web && !validOffset(offset))} run={action.run} submit={submit} entry={entry}
+          scope={manualScope} inspect={inspect} />
       )}
       {(transfers.size > 0 || batchState.batchNote) && (
-        <TransferList tasks={[...transfers.values()]} removable={removable} prefix={prefix}
+        <TransferList tasks={[...transfers.values()]} targets={targets} occupied={occupied} removable={removable} prefix={prefix}
           connected={connected} disabled={!!disabled} batchState={batchState} bind={bind} setBind={setBind}
           run={action.run} refreshCloud={() => refreshCloud(n => n + 1)} onChange={onChange}
           setReceipt={setReceipt}
@@ -409,7 +447,8 @@ export default function Releases({
             action.clear();
             chosenButton.current?.focus();
           }}
-          run={action.run} submit={submit} entry={entry} />
+          run={action.run} submit={submit} entry={entry}
+          range={movie ? undefined : { state: dockScope, targets, occupied, inspect }} />
       )}
     </>
   );

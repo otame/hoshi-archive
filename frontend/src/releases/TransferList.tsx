@@ -2,8 +2,10 @@ import { Notice, Pill } from "../components/ui";
 import { api, Data } from "../api/client";
 import { useAction } from "../api/load";
 import { Cloud115Transfer } from "./Cloud115";
-import type { ManifestWait, SeasonManifestConfirm, TransferReconcile } from "../api/types";
+import type { ManifestWait, TransferReconcile } from "../api/types";
 import { sourceNames, states, stateTones } from "./releaseLabels";
+import { ManifestRetry, PackReview } from "./PackReview";
+import type { ScopeTarget } from "./packScope";
 import { heldKeys } from "./transferModel";
 import type { TransferBatchState } from "./useTransferBatch";
 
@@ -70,10 +72,12 @@ function RemoveTransfer({
 
 /** 下载器任务：每个下载的进度和待办（核对整季、绑定已有任务、115 操作、移除），以及多选后的批量操作。 */
 export function TransferList({
-  tasks, removable, prefix, connected, disabled, batchState, bind, setBind, run, refreshCloud, onChange,
+  tasks, targets, occupied, removable, prefix, connected, disabled, batchState, bind, setBind, run, refreshCloud, onChange,
   setReceipt, onRemoved,
 }: {
   tasks: Data[];
+  targets: ScopeTarget[];
+  occupied: ReadonlyMap<string, string>;
   removable: (task: Data) => boolean;
   prefix: string;
   connected: boolean;
@@ -155,20 +159,22 @@ export function TransferList({
               refreshCloud();
               onChange?.();
             })} />
-          {t.status === "pack_review" && (
-            <div>
-              <button disabled={disabled} onClick={() => run(async () => {
-                await api(prefix + "/transfers/" + t.id + "/confirm-season", "POST", {confirm_season_pack: true} satisfies SeasonManifestConfirm);
-                setReceipt("已确认整季覆盖，正在复核文件");
+          {t.status === "metadata" && t.source !== "u2" && (
+            <ManifestRetry path={prefix + "/transfers/" + t.id} disabled={!!disabled} done={message => {
+              setReceipt(message);
+              onChange?.();
+            }} />
+          )}
+          {["pack_review", "pack_incomplete"].includes(t.status) && (
+            <PackReview key={t.id + t.status + JSON.stringify(t.coverage ?? null)} task={t}
+              path={prefix + "/transfers/" + t.id} targets={targets} occupied={occupied} disabled={!!disabled}
+              done={message => {
+                setReceipt(message);
                 onChange?.();
-              })}>我已核对下载器文件清单，确认覆盖整季</button>
-            </div>
+              }} />
           )}
-          {t.status === "pack_incomplete" && (
-            <p className="muted">
-              如果文件其实齐全，只是没有被识别，可在“目标集 → 修正文件与目标集的对应”中逐个指定集号，指定后会自动继续。
-            </p>
-          )}
+          {t.selected_keys && !["pack_review", "pack_incomplete"].includes(t.status) &&
+            <small>只收 {t.selected_keys.join("、")}</small>}
           {t.status !== "retired" && t.status !== "retiring" && !t.manifest_wait && <small>
             {t.verified_keys?.length
               ? "文件清单已核对覆盖 " + t.verified_keys.join("、")

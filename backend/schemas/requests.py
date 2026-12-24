@@ -113,6 +113,17 @@ class WorkImport(_Selection):
     role: SkipValidation[Literal["pack", "episode"]] = "pack"
     target_keys: SkipValidation[list[str] | None] = None
     episode_offset: SkipValidation[int] = 0
+    files: SkipValidation[dict[str, str] | None] = Field(
+        None, description="逐个文件定下的集号，空字符串表示不入库"
+    )
+
+
+class WorkInspect(WorkImport):
+    """建片单之前核对文件清单：给搜索编号和选中的发行包，或者磁力、种子。"""
+
+    search_id: SkipValidation[str | None] = None
+    release_id: SkipValidation[str | None] = None
+    origin_id: SkipValidation[str | None] = None
 
 
 class ArchiveExpansion(JsonBody):
@@ -487,6 +498,11 @@ class WorkSearchDownload(JsonBody):
     confirm_season_pack: SkipValidation[bool | None] = Field(
         None, description="核对过文件清单后确认整季覆盖"
     )
+    target_keys: SkipValidation[list[str] | None] = Field(None, description="这次只收哪几集；省略时收所选的全部")
+    episode_offset: SkipValidation[int] = Field(0, description="目标集号减去发布集号")
+    files: SkipValidation[dict[str, str] | None] = Field(
+        None, description="逐个文件定下的集号，空字符串表示不入库"
+    )
 
 
 class WebPick(Shape):
@@ -527,7 +543,13 @@ class TransferSubmit(JsonBody):
     )
     title: SkipValidation[str | None] = None
     target_keys: SkipValidation[list[str] | None] = Field(
-        None, description="role=episode 时必须恰好一集"
+        None, description="role=episode 时必须恰好一集；整包下载时只收这几集，省略则按整张片单核对"
+    )
+    files: SkipValidation[dict[str, str] | None] = Field(
+        None, description="逐个文件定下的集号，空字符串表示不入库"
+    )
+    replace_published: SkipValidation[bool] = Field(
+        False, description="指定的集已经入库时也下载，入库前先预览"
     )
     episode_offset: SkipValidation[int] = 0
     revision: SkipValidation[int | None] = None
@@ -575,7 +597,20 @@ class TransferReconcile(JsonBody):
 
 class SeasonManifestConfirm(JsonBody):
     confirm_season_pack: SkipValidation[bool | None] = Field(
-        None, description="必须为 true：核对文件后确认整季覆盖"
+        None, description="必须为 true：核对过文件"
+    )
+    target_keys: SkipValidation[list[str] | None] = Field(
+        None, description="只收这几集，其余保持原样；省略时确认覆盖整季"
+    )
+    episode_offset: SkipValidation[int | None] = Field(None, description="目标集号减去发布集号")
+    files: SkipValidation[dict[str, str] | None] = Field(
+        None, description="逐个文件定下的集号，空字符串表示不入库"
+    )
+
+
+class ManifestFetch(JsonBody):
+    torrent_base64: SkipValidation[str | None] = Field(
+        None, description="改用自己找到的原始种子；省略时从同一发行的其他入口查找"
     )
 
 

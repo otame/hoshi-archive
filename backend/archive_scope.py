@@ -48,6 +48,12 @@ def discover(c, batch):
     work = c["work"]
     selected = {t["season"] for t in c["targets"]}
     selected_keys = {t["key"] for t in c["targets"]}
+    # 整包收藏只收了一季里的一段（按海报条目核实过，或者不从第 1 集起）。只要个别集的片单
+    # 和收整季的片单，不在这里追问多出来的集号。
+    episodes = [t["episode"] for t in c["targets"] if t["season"]]
+    segment = bool((c.get("policy") or {}).get("season_pack")) and (
+        bool(c.get("link_source")) or bool(episodes) and min(episodes) > 1
+    )
     mappings = c["decisions"].get("mappings", {})
     manifests = batch.get("pack_manifests", {}).copy()
     # Use the same saved part boundaries as manifest validation and publication.
@@ -64,9 +70,10 @@ def discover(c, batch):
                 confirmed_ova.add(asset["transfer_id"])
     manifests.update(ready)
     found = []
+    limited = batch.get("limited_packs") or ()
     for (tid, release), paths in manifests.items():
-        if tid in confirmed_ova:
-            continue
+        if tid in confirmed_ova or tid in limited:
+            continue  # 只收指定几集的下载，其余文件在核对清单时已经定过。
         scope = c
         if tid in parts:
             segments, pinned = parts[tid]
@@ -74,6 +81,7 @@ def discover(c, batch):
         continued = season_continuations(paths, scope, release)
         regular_present = False
         unnumbered = []
+        earlier = _whole_season_numbers(paths, scope, release, continued) if segment else None
         for path in paths:
             asset_id = f"{tid}:{path}"
             if asset_id in mappings or path in mappings or classify(path, 0, work) != "video":
@@ -100,6 +108,13 @@ def discover(c, batch):
             if ev.numbers and (season is None or season in selected - {0}):
                 regular_present = True
             if season is None and ev.numbers:
+                # 同一季里不在当前范围的集：整包按这一季的集号数时才认得出来。
+                extra = [k for k in (episode_key(earlier, n) for n in ev.numbers)
+                         if k not in selected_keys] if earlier else []
+                if extra and len(extra) == len(ev.numbers):
+                    found.append(
+                        {"asset_id": asset_id, "relative": path, "season": earlier, "keys": extra}
+                    )
                 continue
             if not ev.numbers:
                 # An unnumbered title can be an OVA. Never suggest promotion for
@@ -121,14 +136,42 @@ def discover(c, batch):
                         {"asset_id": asset_id, "relative": path, "season": 0, "keys": []}
                     )
                     continue
-            clear = ev.season == season or (ev.special and ev.season is None)
-            keys = [episode_key(season, n) for n in ev.numbers] if clear else []
-            if season in selected and (season != 0 or set(keys) <= selected_keys):
+            offset = continued.get(ev.season, (ev.season, 0))[1] if season else 0
+            clear = (
+                ev.season == season or (ev.special and ev.season is None)
+                or bool(season) and season in selected and ev.season in continued
+            )
+            keys = [episode_key(season, n + offset) for n in ev.numbers] if clear else []
+            if season in selected and (
+                set(keys) <= selected_keys
+                # 一个文件同时有选了和没选的集时，由选定的集收下它。
+                or season and (not segment or set(keys) & selected_keys)
+            ):
                 continue
             found.append({"asset_id": asset_id, "relative": path, "season": season, "keys": keys})
         if regular_present and 0 not in selected:
             found.extend(unnumbered)
     return sorted(found, key=lambda x: x["asset_id"])
+
+
+def _whole_season_numbers(paths, c, release, continued):
+    """文件只写「01」这类集号时，确认它们就是所选这一季的集号，返回季号。
+
+    所选范围的每一集都要在清单里，而且还有不在范围内的：「01–12」对着已选的第 2–12 集，
+    多出来的就是第 1 集。后半季从 01 重新数时两边对不齐，不猜。"""
+    seasons = {t["season"] for t in c["targets"]} - {0}
+    if len(seasons) != 1 or continued or c.get("pack_part"):
+        return None
+    season = next(iter(seasons))
+    wanted = {t["episode"] for t in c["targets"] if t["season"] == season}
+    numbers = set()
+    for path in paths:
+        if classify(path, None, c["work"]) != "video":
+            continue
+        ev = episode_evidence(path, release, work=c["work"], use_release_season=False)
+        if ev.season is None and not episode_title_conflicts(c["work"], ev.title_prefix, release, path):
+            numbers.update(ev.numbers)
+    return season if wanted < numbers else None
 
 
 def prepare(c, batch):

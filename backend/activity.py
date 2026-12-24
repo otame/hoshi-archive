@@ -159,8 +159,8 @@ TRANSFER_STATES = {
     "blocked": "任务需要处理",
     "demo_manual": "演示模式已登记种子",
     "bound": "已绑定已有任务",
-    "pack_review": "整季文件需要核对",
-    "pack_incomplete": "正片未覆盖整季",
+    "pack_review": "文件清单需要核对",
+    "pack_incomplete": "文件清单里缺集",
 }
 
 

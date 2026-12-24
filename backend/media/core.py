@@ -24,6 +24,7 @@ from ..bd_structure import (
     titles_of,
     work_names,
 )
+from ..orders import follows_broadcast
 from ..release_seasons import named_part, part_offset
 from ..release_titles import names_film, other_chapter
 from ..settings_ui import settings_metadata
@@ -490,10 +491,17 @@ def _part_continuations(blocks, season, parts, release, pinned=None):
 def transfer_continuations(assets, collection):
     """``season_continuations`` of each download's files, keyed by transfer ID."""
     manifests, releases, parts, pinned = {}, {}, {}, {}
+    shifted = {}
     for asset in assets:
         transfer = asset.get("transfer_id")
         if not transfer:
             continue
+        if scope := asset.get("selected"):
+            seasons = {int(key[1:].partition("E")[0]) for key in scope["keys"]} - {0}
+            if scope.get("offset") and len(seasons) == 1:
+                # 用户定的集号偏移也用在包里的字幕上。
+                season = next(iter(seasons))
+                shifted[transfer] = {season: (season, scope["offset"])}
         manifests.setdefault(transfer, []).append(
             asset.get("relative") or Path(asset["path"]).name
         )
@@ -508,7 +516,8 @@ def transfer_continuations(assets, collection):
         transfer: continued
         for transfer, paths in manifests.items()
         if (
-            continued := season_continuations(
+            continued := shifted.get(transfer)
+            or season_continuations(
                 paths,
                 {**collection, "parts": parts[transfer], "pack_part": pinned.get(transfer)}
                 if transfer in parts
@@ -688,6 +697,67 @@ def source_keys(relative, collection, *, release="", continuations=None):
     return [
         episode_key(season, n + offset) for n in evidence.numbers
     ], evidence.reason
+
+
+def confirmed_key(scope, relative):
+    """用户给这个文件定下的集号（空字符串表示不入库），没定过时为 ``None``。
+
+    提交种子时记下的路径不带种子自己的目录名，下载器给出的带，所以按路径末尾对。"""
+    name = unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
+    chosen = {
+        unicodedata.normalize("NFKC", path).replace("\\", "/"): key
+        for path, key in ((scope or {}).get("files") or {}).items()
+    }
+    matched = [path for path in chosen if name == path or name.endswith("/" + path)]
+    return chosen[max(matched, key=len)] if matched else None
+
+
+def scoped_keys(relative, scope, collection, *, release=""):
+    """只收指定几集的下载里，这个文件是哪几集：``(集号, 依据)``。
+
+    ``scope`` 是 ``{"keys", "offset", "files"}``：选了哪几集、发布集号要加多少、逐个文件
+    定下的集号。返回的集号可能不在所选范围内，由调用方判断；认不准的不猜，留给用户核对。
+    ``collection["targets"]`` 要给整张片单的，特别篇按标题认时才看得出是不是别的集。
+    """
+    chosen = confirmed_key(scope, relative)
+    if chosen is not None:
+        return [chosen] if chosen else [], "confirmed"
+    work = collection.get("work") or {}
+    selected = {int(key[1:].partition("E")[0]) for key in scope["keys"]}
+    regular = selected - {0}
+    evidence = episode_evidence(relative, release, work=work, use_release_season=False)
+    if evidence.is_decimal_or_recap:
+        return [], "DECIMAL_OR_RECAP"
+    if not evidence.numbers:
+        if evidence.reason != "MAPPING_CONFLICT" and 0 in selected:
+            if titled := special_by_title(relative, collection.get("targets") or [], work):
+                return titled, "special_title"
+        return [], evidence.reason
+    if episode_title_conflicts(work, evidence.title_prefix, release, relative):
+        return [], "MAPPING_CONFLICT"
+    if not follows_broadcast(collection):
+        return [], "MAPPING_REQUIRED"
+    if evidence.special or evidence.season == 0:
+        return [episode_key(0, n) for n in evidence.numbers], evidence.reason
+    if evidence.season is None and (len(regular) != 1 or in_specials_directory(relative)):
+        return [], "MAPPING_REQUIRED"  # 光写「01」说明不了它是哪一部特别篇，或者哪一季。
+    season = next(iter(regular)) if evidence.season is None else evidence.season
+    offset = int(scope.get("offset") or 0)
+    if season not in regular and len(regular) == 1:
+        # 发行包把同一季的后半叫作下一季（「S2 [01]」）。
+        own = next(iter(regular))
+        part = next(
+            (p for p in collection.get("parts") or ()
+             if p.get("season") == own and p.get("label") == season), None,
+        )
+        if offset and (part or seasons_in(release) == {season}):
+            season = own
+        elif part and (delta := part_offset(evidence.numbers, part)) is not None:
+            season, offset = own, delta
+    if season not in regular:
+        offset = 0
+    keys = [episode_key(season, n + offset) for n in evidence.numbers if n + offset > 0]
+    return (keys, evidence.reason) if len(keys) == len(evidence.numbers) else ([], "MAPPING_REQUIRED")
 
 
 def work_stem(work):

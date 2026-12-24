@@ -397,11 +397,86 @@ small.entry-choice {
   font-size: 13px;
   color: var(--muted);
 }
+.pack-range {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 14px;
+}
+.pack-range button {
+  justify-self: start;
+}
+.pack-range input[type="number"] {
+  width: 88px;
+}
+.pack-sole,
+.pack-file code {
+  overflow-wrap: anywhere;
+}
+.pack-episodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 4px 14px;
+  max-height: 200px;
+  overflow: auto;
+}
+.pack-episodes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+.pack-episodes span {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  color: var(--ink);
+}
+.pack-episodes span small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pack-files {
+  display: grid;
+  gap: 8px;
+}
+.pack-file-list {
+  max-height: 34vh;
+  overflow: auto;
+}
+.pack-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 260px) 120px;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--glass-border);
+}
+.pack-file > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-width: 0;
+}
+.pack-file select {
+  width: 100%;
+  min-width: 0;
+}
+.pack-file small:is(.is-outside, .is-duplicate, .is-unknown, .is-conflict) {
+  color: var(--warn);
+}
 .release-dock {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px 26px;
+}
+.release-dock .pack-range {
+  max-height: 42vh;
+  overflow: auto;
 }
 .release-dock-copy h3 {
   font-size: 16px;
@@ -472,6 +547,9 @@ small.entry-choice {
   }
   .release-dock-actions .primary {
     flex: 1;
+  }
+  .pack-file {
+    grid-template-columns: minmax(0, 1fr);
   }
   .dock-spacer {
     height: 230px;

@@ -2,12 +2,16 @@
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 有意宽松，换成 unknown 要先给各调用处补类型。
 export type Data = Record<string, any>;
 
+import type { PackCoverage } from "./types";
+
 /** 出错字段的位置：设置接口 422 时后端可以指明是哪个字段（列表里第几行）、在设置页哪个分区。 */
 export interface ApiErrorMeta {
   field?: string;
   fields?: string[];
   index?: number;
   settings?: { section: string; panel?: string };
+  /** 种子里的文件和所选的集对不上时，逐个文件的对应结果。 */
+  coverage?: PackCoverage;
 }
 
 export class ApiError extends Error {
@@ -15,6 +19,7 @@ export class ApiError extends Error {
   readonly fields?: string[];
   readonly index?: number;
   readonly settings?: { section: string; panel?: string };
+  readonly coverage?: PackCoverage;
   constructor(
     message: string,
     readonly code?: string,
@@ -25,6 +30,7 @@ export class ApiError extends Error {
     this.fields = meta.fields;
     this.index = meta.index;
     this.settings = meta.settings;
+    this.coverage = meta.coverage;
   }
 }
 
@@ -50,6 +56,8 @@ function errorMeta(data: Data): ApiErrorMeta {
       section: spot.section,
       ...(typeof spot.panel === "string" && spot.panel ? { panel: spot.panel } : {}),
     };
+  const coverage = pick("coverage");
+  if (coverage && Array.isArray(coverage.files) && Array.isArray(coverage.missing)) meta.coverage = coverage;
   return meta;
 }
 

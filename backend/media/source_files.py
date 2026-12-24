@@ -20,11 +20,14 @@ from .core import (
     classify,
     classify_in,
     confined,
+    confirmed_key,
     episode_key,
     issue,
     probe,
     runtime_matches,
+    scoped_keys,
     source_keys,
+    special_by_title,
     stamp,
     token,
     transfer_continuations,
@@ -267,6 +270,13 @@ def _linked_episode_keys(asset, rel, collection, continued):
     )
     if episode_matches(rel_ev, want_season, want_ep, ep_offset, parts):
         return [episode_key(want_season, want_ep)], reason
+    if want_season == 0:
+        specials = collection["targets"]
+        titled = special_by_title(rel, specials, collection["work"]) or special_by_title(
+            str(asset.get("release", "")).replace("/", " "), specials, collection["work"]
+        )
+        if titled == [target_key]:
+            return titled, "special_title"
     return [], "MAPPING_REQUIRED"
 
 
@@ -346,6 +356,8 @@ def _prepare_arc_plans(assets, collection, decisions, roots, roles):
 
     for a in assets:
         tid = a.get("transfer_id")
+        if a.get("selected"):
+            continue  # 只收指定几集的下载按选定的范围对集。
         rel = str(a.get("relative") or Path(a["path"]).name)
         asset_id = str(tid or "") + ":" + rel
         if a.get("release"):
@@ -459,6 +471,9 @@ def source_entries(
         manual_map = decisions.get("mappings") or {}
         asset_id = str(a.get("transfer_id", "")) + ":" + rel
         manual = asset_id in manual_map or rel in manual_map
+        # 下载前后核对清单时给这个文件定的集号；之后在片单里另外改过的，以改过的为准。
+        picked = None if manual else confirmed_key(a.get("selected"), rel)
+        manual = manual or picked is not None
         role = (roles or {}).get(asset_id)
         if asset_id in decisions.get("extra_assets", ()) and manual_map.get(asset_id) == []:
             extras.append({"relative": rel, "type": "extra", "transfer_id": a.get("transfer_id")})
@@ -520,12 +535,19 @@ def source_entries(
             issues.append(issue("FILE_UNAVAILABLE", "等待下载文件就绪", relative=rel))
             continue
         if manual:
-            keys = _manual_keys(manual_map, asset_id, rel)
-            if not keys:  # explicit ignore
+            keys = _manual_keys(manual_map, asset_id, rel) if picked is None else [picked]
+            if not any(keys):  # explicit ignore
                 continue
             reason = "manual"
         elif _links_one_episode(a):
             keys, reason = _linked_episode_keys(a, rel, collection, continued)
+        elif scope := a.get("selected"):
+            keys, reason = scoped_keys(
+                rel, scope, {**collection, "parts": a.get("parts") or collection.get("parts")},
+                release=a.get("release", ""),
+            )
+            if keys and not set(keys) <= set(scope["keys"]):
+                keys, reason = [], "MAPPING_CONFLICT"  # 只收选定的集，不碰其他集。
         elif (
             (arc_plan := computed_arcs.get(a.get("transfer_id")))
             and asset_id in arc_plan.paused_videos

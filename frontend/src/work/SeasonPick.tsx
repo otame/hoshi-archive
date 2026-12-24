@@ -84,7 +84,7 @@ export function SeasonPick({
       <span className="season-facts">
         <span>
           {keys.length
-            ? "整季 " + keys.length + " 集"
+            ? (picked === "0" && keys.length < forSeason(0).length ? "已选 " : "整季 ") + keys.length + " 集"
             : staleScope
               ? "原集段无法核实，请重新选季"
               : "请选择要搜索的整季"}
@@ -93,6 +93,37 @@ export function SeasonPick({
         {chosen === null && seasonHint && <span>{seasonHint}</span>}
       </span>
     </>
+  );
+}
+
+/** 特别篇各自独立：全收，或者只下其中几集。 */
+export function SpecialPick({ specials, keys, change }: {
+  specials: Data[];
+  keys: string[];
+  change: (keys: string[]) => void;
+}) {
+  return (
+    <div className="archive-picker" role="group" aria-label="下载哪几集特别篇">
+      <div className="sectionline">
+        <b>特别篇 · 已选 {keys.length}/{specials.length} 集</b>
+        <button className="textbtn" onClick={() => change(
+          keys.length === specials.length ? [] : specials.map((t) => t.key),
+        )}>
+          {keys.length === specials.length ? "清空" : "全选"}
+        </button>
+      </div>
+      <div className="archive-choices">
+        {specials.map((t) => (
+          <label key={t.key}>
+            <input type="checkbox" checked={keys.includes(t.key)}
+              onChange={(e) => change(specials.map((s) => s.key).filter((k) =>
+                k === t.key ? e.target.checked : keys.includes(k)))} />
+            <span>{t.key}{t.title && " · " + t.title}</span>
+            <small>{t.date}</small>
+          </label>
+        ))}
+      </div>
+    </div>
   );
 }
 

@@ -316,6 +316,9 @@ def public_transfer(row):
         data["tier"] = row["tier"] or "unknown"
     if "link_role" in row.keys() and row["link_role"] == "episode":
         data["target_keys"] = load(row["link_target_keys"] or "[]")
+    if "pack_selection" in row.keys() and row["pack_selection"] and row["link_role"] == "pack":
+        if selected := load(row["pack_selection"]).get("selected"):
+            data["selected_keys"] = selected["keys"]
     if "cloud_kind" in row.keys():
         data["boostable"] = boostable(row)
         if wait := manifest_wait(row):
@@ -332,6 +335,8 @@ def public_transfer(row):
             data["status"] = review_status(issue)
             data["boostable"] = False
             data["message"] = issue["message"]
+            if issue.get("coverage"):
+                data["coverage"] = issue["coverage"]
         elif row["requested"] and data["status"] == "paused_remote":
             data["message"] = "清单已核对，已请求 qB 继续下载"
         if row["sync_error"]:

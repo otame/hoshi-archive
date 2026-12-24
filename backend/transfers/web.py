@@ -4,7 +4,8 @@ import re
 from pathlib import Path
 
 from ..activity import TRANSFER_STATES
-from ..bd_structure import bonus_material, episode_evidence, seasons_in
+from ..bd_structure import bonus_material, episode_evidence, mask_titles, seasons_in, titles_of
+from ..media.core import special_by_title
 from ..media.decisions import effective_keys
 from ..media.ledger import classify_release_source
 from ..release_seasons import named_part, part_offset
@@ -34,8 +35,8 @@ def require_archive(collection, config):
             invalid("WEB 电影只支持一部正片")
         return
     seasons = {t.get("season") for t in collection["targets"]}
-    if kind != "tv" or len(seasons) != 1 or not next(iter(seasons)):
-        invalid("WEB 完结仅支持剧集库中的单季收藏，请从作品页选择一季")
+    if kind != "tv" or len(seasons) != 1 or None in seasons:
+        invalid("WEB 完结一次只能下一季，或者只下特别篇。请把正片和特别篇分开选，多季合集请用 BD 收藏")
 
 
 def occupied(library, collection):
@@ -49,7 +50,8 @@ def occupied(library, collection):
         row["key"]: [] for row in collection["report"].get("rows", []) if row.get("published")
     }
     for row in service.list_transfers(library.folder, library.config(), collection["id"]):
-        if row["link_role"] != "episode" or row["status"] == "rejected":
+        limited = "selected" in (load(row["pack_selection"]) if row["pack_selection"] else ())
+        if (row["link_role"] != "episode" and not limited) or row["status"] == "rejected":
             continue
         for key in effective_keys(row, collection):
             if row["status"] != "retired" or key in keys:
@@ -57,7 +59,7 @@ def occupied(library, collection):
     return keys
 
 
-def _require_free(key, holders, hashes):
+def require_free(key, holders, hashes):
     """同一集已有别的下载或成品时，说清楚是谁占着、怎样才能再下。"""
     if holders is None or any(not set(hashes).isdisjoint(load(row["hashes"])) for row in holders):
         return  # 没人占用，或者就是同一个种子的重复提交。
@@ -96,6 +98,60 @@ def _movie_conflict(title, work):
     return None
 
 
+_SPECIAL_MARK = re.compile(
+    r"(?<![a-z0-9])(?:SPs?|TVSP|OVAs?|OADs?|specials?)(?=$|[\W_\d])|特[别別]篇|特別編|番外", re.IGNORECASE
+)
+_SPECIAL_SPAN = re.compile(
+    r"(?<![a-z0-9])(?:SPs?|TVSP|OVAs?|OADs?|specials?|S00[ ._-]*E)[ ._\-\[\]【】()]*(\d{1,3})\s*[-–~～]\s*"
+    r"(?:SP|OVA|OAD|(?:S00[ ._-]*)?E)?[ ._-]*(\d{1,3})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def _special(title, collection):
+    """只收特别篇的片单。标题要写明是特别篇，正篇的「01–13」不能算进来。"""
+    from ..tracking.rules import is_batch_title
+
+    work, targets = collection["work"], collection["targets"]
+    keys = {t["episode"]: t["key"] for t in targets}
+    name = plain_text(title)
+    masked = mask_titles(name, titles_of(work))
+    seasons = seasons_in(name)
+    titled = special_by_title(name.replace("/", " "), targets, work)
+    evidence = episode_evidence(name, work=work)
+    if titled and not seasons - {0}:
+        number = next(n for n, key in keys.items() if key == titled[0])
+        return {
+            "web_role": "episode", "type": "web", "raw_episode": number, "fixed_offset": 0,
+            "revision": evidence.revision, "target_key": titled[0],
+        }
+    if 0 not in seasons and not _SPECIAL_MARK.search(masked):
+        return {"skip_reason": "没有写明是特别篇，可能是正篇"}
+    if seasons - {0} or re.search(r"(?i)(?<![a-z])TV\s*[+&]|\d\s*[+&]\s*(?:SP|OVA|OAD|特)", masked):
+        return {"skip_reason": "包含正篇，不能算作特别篇合集"}
+    spans = {tuple(map(int, m)) for m in _SPECIAL_SPAN.findall(masked)}
+    if not spans and 0 in seasons:
+        spans = set(season_pack.episode_spans(name))
+    if spans:
+        if len(spans) != 1 or set(range(min(spans)[0], min(spans)[1] + 1)) != set(keys):
+            return {"skip_reason": "特别篇的集数与所选不符"}
+        return {"web_role": "pack", "pack_status": "season", "type": "web"}
+    if is_batch_title(name):
+        return {"skip_reason": "合集里的集数不是只有特别篇"} if season_pack.episode_spans(
+            name
+        ) else {"web_role": "pack", "pack_status": "review", "type": "web"}
+    if evidence.numbers and (evidence.special or evidence.season == 0):
+        number = evidence.numbers[0]
+        return {
+            "web_role": "episode", "type": "web", "raw_episode": number,
+            "revision": evidence.revision, "target_key": keys.get(number),
+        } if len(evidence.numbers) == 1 else {"skip_reason": "多集发布，请核对集号"}
+    if evidence.numbers:
+        return {"skip_reason": "集号可能是正篇的"}
+    # 只写了「SP」：交给下载时的文件清单核对，核对不上会先停住。
+    return {"web_role": "pack", "pack_status": "review", "type": "web"}
+
+
 def analyze(item, collection, offset=0):
     """搜索预览和提交下载按同一规则核对电影或剧集。"""
     from ..tracking.rules import evaluate_item, is_batch_title
@@ -116,6 +172,8 @@ def analyze(item, collection, offset=0):
             return {"skip_reason": "未识别到 WEB 片源标记"}
         return {"web_role": "pack", "type": "web"}
     season = collection["targets"][0]["season"]
+    if season == 0:
+        return _special(title, collection)
     parts = collection.get("parts") or []
     pointed, named = named_part(title, parts, season)
     try:
@@ -347,7 +405,7 @@ def _submit(library, context, body, choices):
             existing = occupied(library, collection)
             for payload, data in prepared:
                 key = payload["target_keys"][0]
-                _require_free(key, existing.get(key), data[0].hashes)
+                require_free(key, existing.get(key), data[0].hashes)
             # 同一批单集在一个下载库事务中登记。任何一集冲突都不会留下半批任务。
             with db(root, config["mode"]) as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -387,7 +445,7 @@ def download(library, sid, context, body):
 
 def import_manual(library, context, body):
     _, offset, downloader = _options(body)
-    payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
+    payload = {k: body[k] for k in ("magnet", "torrent_base64", "files") if body.get(k)}
     payload.update(
         tier="web",
         role="pack",

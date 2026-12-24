@@ -11,7 +11,7 @@ from ..schemas import responses as rs
 from ..schemas.base import returns
 from ..schemas.errors import SettingsError
 from ..schemas.u2 import U2Captcha, U2Login, U2Status
-from . import cloud_jobs, controls, openlist, search, service, u2_auth, web, work_search
+from . import cloud_jobs, controls, manifests, openlist, search, service, u2_auth, web, work_search
 from .commands import command
 from .torrents import TransferError
 
@@ -25,9 +25,10 @@ def call(function, *args, **kwargs):
         # 设置错误与全局处理器一致；其他下载错误沿用旧客户端读取的 detail.code。
         if exc.field:
             raise SettingsError(exc.message, exc.field, status_code=exc.status, code=exc.code) from None
-        raise HTTPException(
-            exc.status, detail={"code": exc.code, "message": exc.message}
-        ) from None
+        detail = {"code": exc.code, "message": exc.message}
+        if exc.coverage:
+            detail["coverage"] = exc.coverage
+        raise HTTPException(exc.status, detail=detail) from None
 
 
 def context(request):
@@ -134,7 +135,12 @@ def owner_context(request, config, owner):
     if owner.startswith("draft-"):
         # search_owner 读取草稿保存的分段，并为旧草稿补全。
         return call(work_search.search_owner, request.app.state.library, config, owner)
-    return with_parts(request, request.app.state.collection(owner))
+    return search_scope(request, owner)
+
+
+def search_scope(request, cid):
+    """在片单里搜索时，也列出只含其中几集的发行包，供缺集时补入。"""
+    return {**with_parts(request, request.app.state.collection(cid)), "list_partial": True}
 
 
 @router.post("/collections/{cid}/searches", responses=returns(rs.ReleaseSearch))
@@ -146,7 +152,7 @@ def create_search(
     return call(
         search.start,
         *context(request),
-        with_parts(request, request.app.state.collection(cid)),
+        search_scope(request, cid),
         payload.raw(),
     )
 
@@ -231,6 +237,28 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
     return {**row, "entry": work_search.entry(library, cid)} if library else row
 
 
+@router.post("/collections/{cid}/transfers/inspect", responses=returns(rs.PackCheck))
+def inspect_transfer(cid: str, request: Request, payload: rq.TransferSubmit):
+    """下载之前核对种子里的文件各是哪一集，不创建任务。"""
+    collection = with_parts(request, request.app.state.collection(cid))
+    return call(service.inspect, *context(request), collection, payload.raw())
+
+
+@router.post("/work-transfers/inspect", responses=returns(rs.PackCheck))
+def inspect_from_work(request: Request, payload: rq.WorkInspect):
+    return call(work_search.inspect, request.app.state.library, payload.raw())
+
+
+@router.post("/collections/{cid}/transfers/{tid}/manifest", responses=returns(rs.ManifestFetched))
+def fetch_manifest(cid: str, tid: str, request: Request, payload: rq.ManifestFetch):
+    """等不到种子元数据时，从同一发行的其他入口取文件清单，交给下载器里原来的任务。"""
+    if request.app.state.mode != "live":
+        raise HTTPException(409, "演示模式不连接下载器")
+    result = call(manifests.fetch, request.app.state.library, cid, tid, payload.raw().get("torrent_base64"))
+    request.app.state.library.wake(cid, audit=("manifest", result["message"]))
+    return result
+
+
 @router.get("/collections/{cid}/transfers")
 def show_transfers(cid: str, request: Request):
     from ..listing import current_transfers
@@ -296,14 +324,16 @@ def remove_transfer(cid: str, tid: str, request: Request):
 def confirm_season_manifest(
     cid: str, tid: str, request: Request, payload: rq.SeasonManifestConfirm
 ):
-    if payload.raw().get("confirm_season_pack") is not True:
-        raise HTTPException(422, "请核对文件后确认整季覆盖")
+    body = payload.raw()
+    if body.get("confirm_season_pack") is not True:
+        raise HTTPException(422, "请核对文件后再确认")
     with transfer_guard(request):
         call(
             service.confirm_manifest,
             *context(request),
-            request.app.state.collection(cid),
+            with_parts(request, request.app.state.collection(cid)),
             tid,
+            body,
         )
         request.app.state.wake_collection(cid)
     return {"ok": True}

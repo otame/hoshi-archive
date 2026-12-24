@@ -324,7 +324,7 @@ def test_handlers_keep_their_own_messages(seeded):
         f"/api/collections/{cid}/transfers/nope/confirm-season",
         json={"confirm_season_pack": "true"},
     )
-    assert season.status_code == 422 and season.json() == {"detail": "请核对文件后确认整季覆盖"}
+    assert season.status_code == 422 and season.json() == {"detail": "请核对文件后再确认"}
     page = client.post(
         f"/api/collections/{cid}/subtitle-inputs", json={"search_forum": True, "page": True}
     )

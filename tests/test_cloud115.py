@@ -274,6 +274,30 @@ def test_direct_web_episode_stops_on_wrong_manifest_and_can_retry(setup):
     assert report["source_cleanup"]["status"] == "completed"
 
 
+def test_direct_pack_with_a_single_episode_resumes_once_that_episode_is_chosen(setup):
+    """整季片单补一集：115 取回的只有这一集，指定后从核对处继续回传。"""
+    lib, c, *_ = setup
+    targets = [{"season": 1, "episode": n, "key": f"S01E{n:02d}"} for n in (1, 2, 3)]
+    with lib.store.tx() as run:
+        run("UPDATE collections SET targets=? WHERE id=?", (json.dumps(targets), c["id"]))
+    c = lib.collection(c["id"])
+    tid = direct(lib, c)
+    assert step(lib, tid)["phase"] == "review"
+    held, = poll(lib, c)["transfers"]
+    assert held["status"] == "pack_incomplete"
+    assert held["coverage"]["missing"] == ["S01E02", "S01E03"]
+    with pytest.raises(TransferError, match="缺 S01E02"):
+        service.confirm_manifest(lib.folder, lib.config(), c, tid, {"target_keys": ["S01E02"]})
+    service.confirm_manifest(lib.folder, lib.config(), c, tid, {"target_keys": ["S01E01"]})
+    assert not poll(lib, c)["issues"]
+    for _ in FILES:
+        step(lib, tid)
+    assert step(lib, tid)["phase"] == "ready"
+    refresh(lib, c)
+    rows = lib.collection(c["id"])["report"]["rows"]
+    assert [r["key"] for r in rows if r.get("published")] == ["S01E01"]
+
+
 @pytest.mark.parametrize("gallery_video", [True, False])
 def test_direct_gallery_and_unconfirmed_video(setup, tmp_path, gallery_video):
     lib, c, _, _ = setup

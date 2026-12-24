@@ -41,6 +41,7 @@ test("手机上导入种子后提示特别篇，原片单直接追加", async ({
   await expect(page.locator(".archive-scope")).toContainText("已识别 1/2 集");
   await page.getByRole("checkbox", { name: /特别篇/ }).check();
   await page.getByLabel("Twi-Yaba.mkv 对应集号").selectOption("S00E02");
+  await expect(page.locator(".scope-totals")).toContainText("追加后共 14 集：已入库 0 · 待入库 2 · 未播 0 · 缺片 12");
   await page.getByRole("button", { name: /追加并重新整理/ }).click();
   await expect(page.locator(".season-progress")).toContainText("特别篇");
   await expect(page).toHaveURL(url);
