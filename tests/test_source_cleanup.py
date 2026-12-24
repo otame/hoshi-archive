@@ -1,18 +1,21 @@
 """下载残留分类、字体归档与清理保护。"""
 
+import shutil
 import zipfile
 from pathlib import Path
 
 import pytest
-from test_bd_cleanup import clutter, setup  # noqa: F401
+from test_bd_cleanup import SAMPLE, clutter, setup  # noqa: F401
 
 from backend.media import (
     core,
     fonts,
     library_roots,
+    manual_cleanup,
     retirement,
 )
 from backend.media.core import MediaError, classify
+from backend.transfers import service
 
 pytestmark = pytest.mark.integration
 
@@ -143,6 +146,87 @@ def test_fonts_are_collected_once_before_the_source_is_removed(setup):  # noqa: 
     assert report["fonts"] == {"files": 3, "problems": []}
 
 
+def single_episodes(lib, qb, broken=()):
+    """每集一个下载，各带一个同名字体包；整季还缺第 4 集，入库前要预览。"""
+    folder = Path(lib.config()["download_root"])
+    c = lib.create(
+        {"title": "Show", "kind": "tv", "provider": "tmdb", "source_id": "5", "year": 2026},
+        "aired",
+        [{"key": f"S01E0{n}", "season": 1, "episode": n} for n in range(1, 5)],
+        {"preview": True},
+    )
+    members, packs = {}, {}
+    for n in range(1, 4):
+        root, digest = folder / f"Show - 0{n}", f"{n}{n}" * 20
+        root.mkdir()
+        shutil.copyfile(SAMPLE, root / f"Show S01E0{n}.mkv")
+        (root / f"Show S01E0{n}.chs.srt").write_text(
+            f"1\n00:00:00,100 --> 00:00:00,400\n第 {n} 集对白。\n", "utf8"
+        )
+        packs[n] = root / "Show Fonts.zip"
+        with zipfile.ZipFile(packs[n], "w") as archive:
+            archive.writestr("方正准圆.ttf", b"font one")
+            # 空字体收集不了。
+            archive.writestr("Title.ttf", b"" if n in broken else b"font 3" if n == 3 else b"font two")
+        members[digest] = [
+            {"name": f"{root.name}/{p.name}", "size": p.stat().st_size, "priority": 1,
+             "index": i, "progress": 1}
+            for i, p in enumerate(sorted(root.iterdir()))
+        ]
+        sent = service.submit(lib.folder, lib.config(), c, {
+            "magnet": f"magnet:?xt=urn:btih:{digest}&dn=Show+-+0{n}",
+            "role": "episode", "target_keys": [f"S01E0{n}"],
+        })
+        qb.jobs.append({
+            "hash": digest, "tags": "animebd-" + sent["id"], "size": 100, "amount_left": 0,
+            "progress": 1, "state": "uploading", "save_path": str(folder), "content_path": str(root),
+        })
+
+    def control(command, digest):
+        if command == "stop":
+            next(j for j in qb.jobs if j["hash"] == digest)["state"] = "stoppedUP"
+        elif command == "delete":
+            qb.commands.append(digest)
+            qb.jobs = [j for j in qb.jobs if j["hash"] != digest]
+
+    qb.files, qb.control = members.__getitem__, control
+    return c["id"], packs
+
+
+def test_font_packs_of_finished_episodes_are_collected_before_the_season_is_complete(setup, monkeypatch):  # noqa: F811
+    lib, _, qb, _, refresh = setup
+    monkeypatch.setattr(manual_cleanup, "QBittorrent", lambda cfg: qb)
+    cid, packs = single_episodes(lib, qb, broken=[2])
+    report = refresh(cid)
+    # 还没确认入库：字体也不收集。
+    assert not font_dir(lib).exists() or not list(font_dir(lib).glob("*.ttf"))
+    plan = lib.preview(cid)
+    lib.apply(plan["id"], plan["plan_version"])
+    report = refresh(cid)
+    assert [r["published"] for r in report["rows"]] == [True, True, True, False]
+    # 整季没收齐，第 1 集自己的下载照样清理；读不出来的包留着，并说明是哪一个、为什么。
+    for _ in range(4):
+        report = refresh(cid)
+    assert [p.exists() for p in packs.values()] == [False, True, False]
+    stored = [b"font 3", b"font one", b"font two"]
+    assert sorted(p.read_bytes() for p in font_dir(lib).glob("*.ttf")) == stored
+    [kept] = report["fonts"]["packages"]
+    assert (kept["relative"], kept["status"]) == ("Show - 02/Show Fonts.zip", "failed")
+    assert "字体文件为空" in kept["reason"] and not report["fonts"]["directory"]
+    assert report["source_cleanup"]["message"].endswith("Show - 02/Show Fonts.zip")
+
+    # 手动预览、执行和自动清理说的一样：包留下，其余删掉，成品和做种任务照旧。
+    preview = manual_cleanup.preview(lib, [cid])
+    [shown] = preview["items"][0]["font_packages"]
+    assert (shown["status"], shown["reason"]) == ("failed", kept["reason"])
+    result = manual_cleanup.run(lib, [cid], preview["token"])
+    assert result["files"] == preview["files"] == 2
+    assert [p.exists() for p in packs.values()] == [False, True, False]
+    assert kept["reason"] in result["items"][0]["kept"][0]["reason"]
+    assert all(Path(r["destination"]).is_file() for r in report["rows"] if r["published"])
+    assert len(qb.commands) == 3
+
+
 def test_unreadable_font_archive_is_reported_and_kept(setup):  # noqa: F811
     _, root, qb, add, refresh = setup
     path = member(qb, root, "Fonts.7z", b"7z\xbc\xaf'\x1c not really an archive")
@@ -187,6 +271,7 @@ def test_uncollected_fonts_keep_the_download(setup, monkeypatch):  # noqa: F811
     cid, _ = add()
     report = refresh(cid)
     assert report["fonts"]["problems"] == ["Show/Fonts/font.ttf：字体目录所在卷空间不足"]
+    assert report["fonts"]["directory"] == "字体目录所在卷空间不足"
     assert "字体尚未收集" in report["source_cleanup"]["message"]
     assert path.exists() and (root / "Show S01E01.mkv").exists() and not qb.commands
 

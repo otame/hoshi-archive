@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.bd_structure import episode_evidence
+from backend.bd_structure import bonus_kind, episode_evidence
 from backend.media.core import classify, season_continuations, source_keys
 from backend.media.release_assets import association, extra_season
 from backend.transfers.season_pack import manifest_status
@@ -26,6 +26,26 @@ def test_galleries_and_reels_are_told_from_descriptive_episode_titles():
         "Blue Sky S01E01 - NCOP.mkv",
     ):
         assert classify(item) == "extra"
+
+    # 漫画短片和正片一样编 01、02，菜单和无字幕片尾也常带数字，都不能占正片的集号。
+    work = {"kind": "tv", "title": "星轨档案", "original_title": "Hoshi Kiroku"}
+    for item, kind in (
+        ("[Orbit] 星轨档案 [Manga]/[Orbit] Hoshi Kiroku Manga [01][1080p].mkv", "comic"),
+        ("Season 1/漫画/01.mkv", "comic"),
+        ("SPs/Hoshi Kiroku Motion Comic 02.mkv", "comic"),
+        ("星轨档案 菜单 01.mkv", "menu"),
+        ("星轨档案 无字幕片尾 02.mkv", "credits"),
+    ):
+        assert classify(item, 1, work) == "extra", item
+        assert bonus_kind(item, work) == kind, item
+    for item in (
+        "[Manga-Raws] Hoshi Kiroku - 01 [1080p].mkv",
+        "Hoshi Kiroku S01E05 - The Manga Artist.mkv",
+        "星轨档案 S01 [BDRip][TV+Manga+Scans]/Hoshi Kiroku [01].mkv",
+    ):
+        assert classify(item, 1, work) == "video", item
+    # 作品名自己带「漫画」时，漫画二字不是证据。
+    assert classify("漫画家日记 - 03.mkv", 1, {"kind": "tv", "title": "漫画家日记"}) == "video"
 
 
 def order(season=1, episodes=range(1, 13)):

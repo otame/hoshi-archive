@@ -52,7 +52,7 @@ function standing(video: ReportVideo, update: MappingUpdate | null) {
     return "已指定：" + keyNames(chosen);
   }
   if (video.mapping === "film") return "现在：另一部电影，还没决定收不收";
-  if (video.extra) return "现在：花絮（手动指定）";
+  if (video.extra) return video.mapping === "manual" ? "现在：花絮（手动指定）" : "现在：花絮（自动归入）";
   if (!video.keys.length)
     return video.mapping === "manual" ? "现在：已忽略" : "现在：没对上";
   return (

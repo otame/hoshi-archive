@@ -17,7 +17,15 @@ from .decisions import record_mappings, record_subtitle_choices
 from .ledger import classify_source_text
 from .plan_summary import describe_tracks
 from .publish import _path_key, library_root, source_roots
-from .replace import _outside_videos, plan_occupant, season_of, version_folders
+from .replace import (
+    _outside_videos,
+    is_bd,
+    plan_occupant,
+    same_episode_files,
+    season_of,
+    sibling_collections,
+    version_folders,
+)
 from .source_files import nearby_subtitles
 from .subtitles import database
 from .workflow import _embedded, _media_is_bd, _with_track_languages
@@ -191,6 +199,92 @@ def settle(data_dir, config, collection, decisions, action, picks):
     else:
         _keep(data_dir, config, collection, decisions, chosen, rows)
     return [k for i in chosen for k in i["keys"]]
+
+
+def _kept_reason(entry, planned, old_tier, new_tier):
+    """这个旧文件为什么没有自动换掉：(原因, 能不能由用户选择换掉)。"""
+    keys, note = entry
+    if beyond := sorted(set(keys) - planned):
+        return f"这个文件还包含 {'、'.join(beyond)}，这次没有对应的新文件", False
+    if is_bd(old_tier) and not is_bd(new_tier):
+        return "媒体库里的是 BD 版，新下载的没有识别为 BD", False
+    if note:
+        return note, True
+    if not is_bd(new_tier):
+        return "新下载的没有识别为 BD，不会自动换掉旧版", True
+    if keys == ["movie"]:
+        return "片长和新文件不同，可能是另一个剪辑版本", True
+    return "没有自动认出是可以替换的旧版", True
+
+
+def library_files(data_dir, config, collection, plan):
+    """入库预览里每一集在媒体库里的其他文件：路径、Plex 看不看得到、会不会换掉、留着的原因。
+    已经由 BD 替换规则换掉的列在 summary.replacements，不重复列。"""
+    videos = {f["key"]: f for f in plan["files"] if f["kind"] == "video"}
+    rows = {r["key"]: r for r in plan["rows"]}
+    going = {p: r for f in videos.values() for r in f.get("replaces") or () for p in r["files"]}
+    in_use = {_path_key(Path(p)) for f in videos.values() for p in (f["source"], f["destination"])}
+    siblings, root = sibling_collections(data_dir, collection), library_root(config, collection)
+    visible = {_path_key(Path(p)) for p in collection.get("plex_files") or ()}
+    listings, found = {}, {}
+    for key, f in videos.items():
+        row = rows[key]
+        if not row.get("source_identity") or row.get("mapping") == "previous":
+            continue
+        entries = same_episode_files(
+            data_dir, collection, key, f["destination"], root=root, siblings=siblings, listings=listings
+        )
+        for name, entry in sorted(entries.items()):
+            path, old = Path(name), going.get(name)
+            if name in found or _path_key(path) in in_use or old and not old.get("chosen"):
+                continue
+            try:
+                identity, size = token(stamp(path)), path.stat().st_size
+            except OSError:
+                continue
+            groups, blocked = plan_occupant(data_dir, collection, key, list(videos), path, listings)
+            reason, allowed = "", True
+            if blocked:
+                reason, allowed = blocked, False
+            elif not old:
+                reason, allowed = _kept_reason(
+                    entry, set(videos), groups[0]["tier"], f.get("tier") or "unknown"
+                )
+            found[name] = {
+                "key": key,
+                "path": name,
+                "size": size,
+                "identity": identity,
+                "source_identity": row["source_identity"],
+                "plex": _path_key(path) in visible if visible else None,
+                "replaced": bool(old),
+                "selectable": allowed,
+                "reason": reason,
+                "subtitles": sorted(Path(p).name for g in groups for p in g["files"] if p != name),
+            }
+    return sorted(found.values(), key=lambda x: (x["key"], x["path"]))
+
+
+def settle_library_files(data_dir, config, collection, decisions, plan, picks):
+    """用户在预览里选了哪些旧文件由新下载的换掉。文件变了就整批不动。"""
+    current = {(i["path"], i["identity"], i["source_identity"]): i
+               for i in library_files(data_dir, config, collection, plan)}
+    chosen = {k: dict(v) for k, v in (decisions.get("replace_files") or {}).items()}
+    keys = []
+    for pick in picks:
+        item = current.get(tuple(pick.get(n) for n in ("path", "identity", "source_identity")))
+        if item is None:
+            raise MediaError("CONFLICT_CHANGED", "文件已变化，请重新生成预览后再选择")
+        if pick.get("replace") and not item["selectable"]:
+            raise MediaError("CONFLICT_BLOCKED", f"{item['key']}：{item['reason']}")
+        files = chosen.setdefault(item["source_identity"], {})
+        if pick.get("replace"):
+            files[item["path"]] = item["identity"]
+        else:
+            files.pop(item["path"], None)
+        keys.append(item["key"])
+    decisions["replace_files"] = {k: v for k, v in chosen.items() if v}
+    return list(dict.fromkeys(keys))
 
 
 def settle_subtitles(collection, decisions, action, picks):

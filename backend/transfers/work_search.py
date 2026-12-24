@@ -2,9 +2,11 @@
 
 import time
 import uuid
+from functools import partial
 
 from ..release_seasons import with_parts
 from ..selection import resolve
+from ..storage import entry_mode
 from . import search, season_pack, service, web
 from .sources import digest
 from .store import db, dumps, load
@@ -36,7 +38,7 @@ def start(library, body):
     config = {**library.config(), "data_dir": library.folder}
     owner = "draft-" + uuid.uuid4().hex
     context = with_parts(library.folder, config, {**selected, "id": owner})
-    existing = library.find_equivalent(**selected) if body.get("target") == "web" else None
+    existing = existing_order(library, selected) if body.get("target") == "web" else None
     if existing:
         web.require_archive(existing, config)
     result = search.start(library.folder, config, context, body)
@@ -64,21 +66,53 @@ def import_pack(library, body):
     payload["idempotency_key"] = "import:" + digest(dumps(payload))
     prepared = service.prepare(library.folder, config, context, payload)
     with service.submission_guard(library, config):
-        collection = library.create(**selected)
+        collection = existing_order(library, selected) or library.create(**selected)
         transfer = service.submit(
-            library.folder, config, collection, payload, search_scope=context, prepared=prepared
+            library.folder, config, collection, payload, search_scope=context, prepared=prepared,
+            hold=preview_hold(library, collection, {"policy": selected["policy"]}),
         )
     library.wake(collection["id"])
-    return {"collection_id": collection["id"], "transfer": transfer}
+    return {
+        "collection_id": collection["id"],
+        "transfer": transfer,
+        "entry": entry(library, collection["id"]),
+    }
+
+
+def requested_policy(body):
+    options = body.get("policy")
+    if options is None:
+        return {}
+    if not isinstance(options, dict) or any(not isinstance(v, bool) for v in options.values()):
+        raise TransferError("INVALID_INPUT", "下载偏好需要布尔值", 422)
+    return options
+
+
+def preview_hold(library, collection, body):
+    """请求先预览、片单自己却会自动入库时，返回登记一次性预览的函数（见 service.submit）。"""
+    if not requested_policy(body).get("preview") or collection["policy"].get("preview"):
+        return None
+    return partial(library.hold_for_preview, collection["id"])
+
+
+def entry(library, cid):
+    """提交以后这张片单实际怎样入库，随下载结果返回。"""
+    return entry_mode(library.collection(cid))
+
+
+def existing_order(library, selected):
+    """同一选集已有的片单。请求先预览而那张片单自动入库时，也加到它上面，不另建一张。"""
+    found = library.find_equivalent(**selected)
+    if not found and selected["policy"].get("preview"):
+        found = library.find_equivalent(
+            **{**selected, "policy": {**selected["policy"], "preview": False}}
+        )
+    return found
 
 
 def with_policy(selected, body):
-    if "policy" in body and body["policy"] is not None:
-        options = body["policy"]
-        if not isinstance(options, dict) or any(
-            not isinstance(v, bool) for v in options.values()
-        ):
-            raise TransferError("INVALID_INPUT", "下载偏好需要布尔值", 422)
+    options = requested_policy(body)
+    if body.get("policy") is not None:
         selected = {
             **selected,
             "policy": {
@@ -129,14 +163,19 @@ def download(library, sid, body):
     if body.get("downloader") == "115":
         payload["downloader"] = "115"
         payload["idempotency_key"] += ":115"
-    collection = library.find_equivalent(**selected)
+    collection = existing_order(library, selected)
     prepared = None
     if not collection:
         prepared = service.prepare(root, config, context, payload)
         with service.submission_guard(library, config):
             collection = library.create(**selected)
     transfer = service.submit(
-        root, config, collection, payload, search_scope=context, prepared=prepared, library=library
+        root, config, collection, payload, search_scope=context, prepared=prepared, library=library,
+        hold=preview_hold(library, collection, {"policy": selected["policy"]}),
     )
     library.wake(collection["id"])
-    return {"collection_id": collection["id"], "transfer": transfer}
+    return {
+        "collection_id": collection["id"],
+        "transfer": transfer,
+        "entry": entry(library, collection["id"]),
+    }

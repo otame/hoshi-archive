@@ -53,6 +53,28 @@ def json_optional(raw, default=None):
         return default
 
 
+def needs_preview(collection):
+    """现在入库要不要先确认：片单开了「入库前预览」，或者有下载要求了一次性预览。"""
+    return bool(
+        (collection.get("policy") or {}).get("preview")
+        or (collection.get("decisions") or {}).get("preview_once")
+    )
+
+
+def entry_mode(collection):
+    """这张片单实际生效的入库方式，下载接口和片单页都给用户看这一份。"""
+    preview = needs_preview(collection)
+    return {
+        "preview": preview,
+        "once": preview and not (collection.get("policy") or {}).get("preview"),
+    }
+
+
+def media_choices(decisions):
+    """影响整理结果的决定。一次性预览只管什么时候写入，不改变计划本身。"""
+    return {k: v for k, v in decisions.items() if k != "preview_once"}
+
+
 def owner_scope_label(work, targets):
     """Derive a stable season-level scope label that survives airing episode appends."""
     if work.get("kind") == "movie":

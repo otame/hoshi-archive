@@ -10,7 +10,7 @@ import { DownloadMethod } from "./Cloud115";
 /** 选中发行包后停在页面底部的确认栏：挑下载来源和下载方式，确认下载。 */
 export function ReleaseDock({
   chosen, origin, setOrigin, useCloud, setUseCloud, connected, webPack, assumption, setAssumption,
-  message, disabled, policy, dockRef, back, run, submit,
+  message, disabled, policy, dockRef, back, run, submit, entry,
 }: {
   chosen: Data;
   origin: string;
@@ -29,6 +29,8 @@ export function ReleaseDock({
   back: () => void;
   run: (fn: () => Promise<void>) => Promise<void>;
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
+  /** 这次怎样入库；从作品页起下载时在那边选，这里不显示。 */
+  entry?: React.ReactNode;
 }) {
   const selected = chosen.origins.find((o: Data) => o.id === origin);
   const detail = selected?.detail_url;
@@ -51,6 +53,7 @@ export function ReleaseDock({
           {["uncertain", "conflict"].includes(chosen.match_level) && (
             <small className="release-match-warning">{chosen.match_reason}，请确认后再下载</small>
           )}
+          {entry}
           <Notice tone="error">{message}</Notice>
         </div>
         <div className="release-dock-actions">

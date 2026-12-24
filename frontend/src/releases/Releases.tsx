@@ -19,7 +19,7 @@ import type {
   WorkSearchDownload,
 } from "../api/types";
 import { cloudLocked, type SearchSource } from "./releaseLabels";
-import { mergeTransfers, occupiedKeys, publishedTransfers } from "./transferModel";
+import { mergeTransfers, occupants, publishedTransfers } from "./transferModel";
 import { useTransferBatch } from "./useTransferBatch";
 import { SearchForm, SearchSources } from "./SearchForm";
 import { ReleaseList } from "./ReleaseList";
@@ -27,6 +27,7 @@ import { BaiduImport } from "./BaiduImport";
 import { ManualImport } from "./ManualImport";
 import { TransferList } from "./TransferList";
 import { ReleaseDock } from "./ReleaseDock";
+import { EntryChoice, entryReceipt } from "./EntryChoice";
 
 export default function Releases({
   collection,
@@ -75,6 +76,9 @@ export default function Releases({
     chosen.origins.some((o: Data) => o.id === origin && o.source !== "u2"));
   const [useCloud, setUseCloud] = useState(false);
   const [manualCloud, setManualCloud] = useState(false);
+  // 自动入库的片单，只让这一次下载先预览；从作品页新建时，入库方式在那边选。
+  const [previewOnce, setPreviewOnce] = useState(false);
+  const policy = selection ? selection.policy : previewOnce ? { preview: true } : undefined;
   const connected = useOpenListConnected();
   const [cloudTick, refreshCloud] = useState(0);
   const showCloud = !selection && (connected || collection.report?.transfers?.some((t: Data) => t.cloud));
@@ -205,7 +209,7 @@ export default function Releases({
   async function submitWeb(picks: WebPick[], downloader: WebDownload["downloader"] = "qb") {
     const payload: WebDownload = {
       picks, ...webOptions, downloader,
-      policy: selection?.policy,
+      policy,
     };
     if (!result) throw new Error("请先搜索 WEB 片源");
     const accepted = await api<WebAccepted>("/searches/" + result.id + "/web-download", "POST", payload);
@@ -214,11 +218,13 @@ export default function Releases({
       return;
     }
     setChosen(null);
+    setPreviewOnce(false);
     const added = new Set(accepted.transfers.map(t => t.id));
     setLocalTransfers(old => [...old.filter(t => !added.has(t.id)), ...accepted.transfers]);
     refreshCloud(n => n + 1);
-    setReceipt(movie ? "WEB 电影已提交" :
-      picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交");
+    setReceipt((movie ? "WEB 电影已提交" :
+      picks[0].target_key ? `已提交 ${picks.length} 集，正在下载到剧集库` : "WEB 整季包已提交")
+      + entryReceipt(accepted.entry));
     onChange?.();
   }
 
@@ -247,6 +253,7 @@ export default function Releases({
       go("/collections/" + accepted.collection_id);
       return;
     }
+    if (!selection && policy) payload = { ...payload, policy };
     const draft = selection && result;
     const accepted = await api(draft ? "/work-searches/" + draft.id + "/download" : prefix + "/transfers", "POST", payload);
     if (draft) {
@@ -255,7 +262,8 @@ export default function Releases({
     }
     setLocalTransfers((old) => [...old.filter((t) => t.id !== accepted.id), accepted]);
     refreshCloud(n => n + 1);
-    setReceipt("下载任务已受理 · " + accepted.title);
+    setReceipt("下载任务已受理 · " + accepted.title + entryReceipt(accepted.entry));
+    setPreviewOnce(false);
     setChosen(null);
     if (payload.magnet)
       setMagnet((current) => current.trim() === payload.magnet ? "" : current);
@@ -268,7 +276,7 @@ export default function Releases({
   const transfers = mergeTransfers(
     localTransfers, collection.report?.transfers || [], latest.data?.items || [], removed,
   );
-  const occupied = occupiedKeys(collection.report?.rows || [], draftOccupied, transfers.values());
+  const occupied = occupants(collection.report?.rows || [], draftOccupied, transfers.values());
   // 已经有文件入库的下载不给移除：入库后的源文件由清理流程处理。
   const published = publishedTransfers(collection.report?.rows || []);
   const removable = (t: Data) =>
@@ -276,6 +284,10 @@ export default function Releases({
     !["retiring", "retired"].includes(t.status) &&
     !published.has(t.id) &&
     !cloudLocked.includes(t.cloud?.phase);
+
+  const entry = !selection && collection.entry && (
+    <EntryChoice entry={collection.entry} value={previewOnce} change={setPreviewOnce} disabled={!!disabled} />
+  );
 
   return (
     <>
@@ -358,7 +370,7 @@ export default function Releases({
                   disabled={!!disabled || !validOffset(offset)} assumption={assumption} change={setAssumption}
                   choose={choose} chosen={chosen?.id} clear={() => setChosen(null)}
                   connected={connected} submit={(picks, downloader) => action.run(() => submitWeb(picks, downloader))}
-                  offset={offset} setOffset={setOffset} />
+                  offset={offset} setOffset={setOffset} entry={entry} />
               ) : result.status === "done" && <Empty>没有可下载的发布，请换个字幕组或搜索词。</Empty>
             ) : (
               <ReleaseList result={result} movie={movie} filter={filter} setFilter={setFilter} order={order} setOrder={setOrder}
@@ -375,7 +387,7 @@ export default function Releases({
           assumption={assumption} setAssumption={setAssumption}
           connected={connected} manualCloud={manualCloud} setManualCloud={setManualCloud}
           magnet={magnet} setMagnet={setMagnet} torrent={torrent} setTorrent={setTorrent} torrentInput={torrentInput}
-          disabled={!!disabled || (web && !validOffset(offset))} run={action.run} submit={submit} />
+          disabled={!!disabled || (web && !validOffset(offset))} run={action.run} submit={submit} entry={entry} />
       )}
       {(transfers.size > 0 || batchState.batchNote) && (
         <TransferList tasks={[...transfers.values()]} removable={removable} prefix={prefix}
@@ -397,7 +409,7 @@ export default function Releases({
             action.clear();
             chosenButton.current?.focus();
           }}
-          run={action.run} submit={submit} />
+          run={action.run} submit={submit} entry={entry} />
       )}
     </>
   );

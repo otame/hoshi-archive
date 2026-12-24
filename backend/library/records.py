@@ -5,12 +5,33 @@ import uuid
 
 from fastapi import HTTPException
 
+from ..db import change_stamp, library_path
 from ..settings import library_root_for, validated
-from ..storage import compute_collection_identity, compute_owner_key, dump, json_dict, json_optional
+from ..storage import (
+    compute_collection_identity,
+    compute_owner_key,
+    dump,
+    entry_mode,
+    json_dict,
+    json_optional,
+)
 
 
 def progress(total):
     return dict(total=total, downloaded=0, subtitled=0, published=0, waived=0)
+
+
+def _entered(tid, report):
+    """这个下载对上的集都已入库，也没有还等着处理的文件。"""
+    rows = [r for r in report.get("rows") or () if tid in (r.get("covering_transfers") or ())]
+    files = {v["relative"] for v in report.get("videos") or () if v.get("transfer_id") == tid}
+    return (
+        bool(rows)
+        and all(r.get("published") for r in rows)
+        and not any(
+            tid in dump(i) or i.get("relative") in files for i in report.get("issues") or ()
+        )
+    )
 
 
 class Records:
@@ -70,22 +91,30 @@ class Records:
         """按入库目录、作品与选集的唯一标识索引，含已停用但未删除的接收片单。"""
         if order not in ("created", "updated"):
             raise ValueError(order)
+        # 库里没有新的提交时，连读都不用读（见 db.change_stamp）。
+        seen = change_stamp(library_path(self.folder))
+        last, kept = self._listing
+        if seen is None or seen != last:
+            kept = self._read_listing()
+            self._listing = (seen, kept)
+        items = sorted(kept.values(), key=lambda item: item[1][order], reverse=True)
+        return {identity: dict(parsed) for _, parsed, identity in items}
+
+    def _read_listing(self):
+        """按录入顺序读出所有没删除的片单：编号 → (这一行的原始内容, 解析结果, 唯一标识)。"""
         # 在内存里排序。交给 SQLite 排，整行 JSON 会一起进临时表，片单多时每次都要写临时文件。
         rows = self.store.all("SELECT * FROM collections WHERE state<>'deleted' ORDER BY rowid")
-        rows.sort(key=lambda row: row[order], reverse=True)
         known = self._parsed
         fresh = {}
-        found = {}
         for row in rows:
             stamp = tuple(row.values())
             kept = known.get(row["id"])
             if kept is None or kept[0] != stamp:
-                kept = (stamp, self.from_row(row))
+                kept = (stamp, self.from_row(row), row["identity"])
             fresh[row["id"]] = kept
-            found[row["identity"]] = dict(kept[1])
         # 整个换掉：删掉的片单不留在内存里，同时在读的其他请求也不会看到改了一半的表。
         self._parsed = fresh
-        return found
+        return fresh
 
     @staticmethod
     def from_row(row):
@@ -111,6 +140,7 @@ class Records:
         raw_progress = report.get("progress")
         return {
             **base,
+            "entry": entry_mode(base),
             "order": row["ordering"],
             "link_source": json_optional(row["link_source"], None),
             "cancelled": bool(row["cancelled"]),
@@ -242,6 +272,55 @@ class Records:
             decisions = json_dict(run("SELECT decisions FROM collections WHERE id=?", (cid,)).scalar_one())
             decisions["web_subtitle_assumption"] = assumption
             run("UPDATE collections SET decisions=?,updated=? WHERE id=?", (dump(decisions), self.utcnow(), cid))
+
+    def hold_for_preview(self, cid, tid):
+        """这个下载要求先预览：片单自己是自动入库时，记下一次性预览，设置不变。
+
+        在下载关联提交之前调用（见 transfers.service.submit），后台看得到这个下载时
+        一定也看得到这次预览。确认并入库以后由 _end_previews 取消。"""
+        with self.guard, self.store.tx() as run:
+            row = run("SELECT policy,decisions FROM collections WHERE id=?", (cid,)).first()
+            decisions = json_dict(row[1])
+            held = decisions.get("preview_once") or []
+            if json_dict(row[0]).get("preview") or tid in held:
+                return
+            decisions["preview_once"] = [*held, tid]
+            run("UPDATE collections SET decisions=?,updated=? WHERE id=?", (dump(decisions), self.utcnow(), cid))
+            self.log(run, cid, "preview_once", "这次下载入库前先预览，片单的自动入库设置不变")
+
+    def _end_previews(self, c, batch, report):
+        """取消已经办完的一次性预览：确认的文件都进了媒体库，或者那个下载已经不在。"""
+        from ..transfers import service
+
+        if not c["decisions"].get("preview_once"):
+            return
+        # 提交下载时先记预览、再提交关联，整段都拿着 guard。等它做完再判断下载还在不在。
+        with self.guard, self.store.tx() as run:
+            row = run("SELECT decisions FROM collections WHERE id=?", (c["id"],)).first()
+            decisions = json_dict(row[0])
+            held = decisions.get("preview_once") or []
+            linked = {
+                t["id"]: t["status"]
+                for t in service.list_transfers(self.folder, self.config(), c["id"], compact=True)
+            }
+            ready = {t["id"] for t in batch.get("transfers") or () if t.get("status") == "ready"}
+            left = [
+                tid
+                for tid in held
+                if linked.get(tid) not in (None, "retiring", "retired")
+                and not (tid in ready and batch.get("plan_finished") and _entered(tid, report))
+            ]
+            if left == held:
+                return
+            if left:
+                decisions["preview_once"] = left
+            else:
+                del decisions["preview_once"]
+            run(
+                "UPDATE collections SET decisions=?,next_run=0 WHERE id=?",
+                (dump(decisions), c["id"]),
+            )
+        self.changed.set()
 
     def runnable(self, cid):
         row = self.store.one(

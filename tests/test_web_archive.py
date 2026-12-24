@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_manifest_coverage import torrent
 from test_release_seasons import season
@@ -554,6 +555,167 @@ def test_partial_fill_and_validation(app):
     assert client.post(url, json={**manual, "target_keys": ["S04E01"]}).status_code == 422
     assert client.post(url, json={**manual, "target_keys": ["S01E04"]}).status_code == 422
     assert client.post(url, json=manual).json()["tier"] == "web"
+
+
+@pytest.mark.integration
+def test_requested_preview_holds_an_automatic_order_until_confirmed(app):
+    """自动入库的片单补集和同号替换：请求先预览就都停在写入前，确认以后设置照旧。"""
+    client, lib = TestClient(app), app.state.library
+
+    def work():
+        while lib._work_once():
+            pass
+
+    def files():
+        return {
+            p.name: p.read_bytes()
+            for p in Path(lib.config()["tv_root"]).rglob("*.mkv")
+        }
+
+    def confirm(cid):
+        plan = lib.preview(cid)
+        assert lib.apply(plan["id"], plan["plan_version"])["scheduled"]
+        work()
+
+    def episode(key, **options):
+        result = find(client, {**MIKAN, "subgroup_id": "370"})
+        item = next(i for i in result["items"] if i.get("target_key") == key)
+        return submit(client, result, [pick(item)], **options)
+
+    first = episode(KEYS[0])
+    cid = first["collection_id"]
+    assert first["entry"] == {"preview": False, "once": False}
+    work()
+    before = files()
+    assert len(before) == 1
+
+    # 作品页带着「入库前预览」补一集：仍加到原片单，但不自动写入。
+    added = episode(KEYS[1], policy={"preview": True})
+    assert added["collection_id"] == cid and added["entry"] == {"preview": True, "once": True}
+    work()
+    assert files() == before
+    (listed,) = client.get("/api/collections").json()["items"]
+    assert listed["awaiting_preview"] and listed["policy"]["preview"] is False
+    confirm(cid)
+    both = files()
+    assert len(both) == 2 and lib.collection(cid)["entry"] == {"preview": False, "once": False}
+
+    # 片单页用蓝光版替换同一集。
+    replaced = client.post(
+        f"/api/collections/{cid}/transfers",
+        json={
+            "magnet": "magnet:?xt=urn:btih:" + "b" * 40,
+            "title": "[Orbit] 星轨档案 S01E01 [BDRip 1080p]",
+            "role": "episode",
+            "target_keys": KEYS[:1],
+            "tier": "bdrip",
+            "demo_recipe": "rss_ep:1:1:1",
+            "policy": {"preview": True},
+        },
+    )
+    assert replaced.status_code == 202 and replaced.json()["entry"]["once"]
+    work()
+    row = lib.collection(cid)["report"]["rows"][0]
+    assert files() == both and row["tier"] == "bdrip" and not row["published"]
+    confirm(cid)
+    assert lib.collection(cid)["report"]["rows"][0]["published"] and files() != both
+
+    # 确认只管这两次，之后照旧自动入库。
+    assert not episode(KEYS[2])["entry"]["preview"]
+    work()
+    assert len(files()) == 3
+
+
+@pytest.mark.integration
+def test_saved_numbers_keep_the_last_results_until_the_files_are_checked_again(app):
+    """整包分三次改集号：重算期间进度不归零，也不写入，保存了几个、核对到几个分开显示。"""
+    client, lib = TestClient(app), app.state.library
+    result = find(client, {**MIKAN, "subgroup_id": "382"})
+    pack = next(i for i in result["items"] if i.get("web_role") == "pack")
+    accepted = submit(client, result, [pick(pack)], policy={"preview": True})
+    cid = accepted["collection_id"]
+
+    def detail():
+        return client.get(f"/api/collections/{cid}").json()
+
+    def pass_without_review():
+        with lib.store.tx() as run:
+            run("UPDATE collections SET lease='lag',lease_until=?,next_run=-1 WHERE id=?", (lib.now() + 120, cid))
+        lib.refresh(cid, "lag")
+
+    while lib._work_once():
+        pass
+    before = detail()
+    files = [v["asset_id"] for v in before["report"]["videos"]]
+    assert len(files) == before["progress"]["downloaded"] == len(KEYS)
+    assert before["mapping_progress"] == {"saved": 0, "checked": 0, "updating": False}
+
+    # 前两个互换，再换两个，最后把剩下的一起提交。
+    swapped = [KEYS[n ^ 1] for n in range(len(KEYS))]
+    checked = 0
+    for first, last in ((0, 2), (2, 4), (4, len(KEYS))):
+        lib.decide(cid, "resequence", {"mappings": {files[n]: [swapped[n]] for n in range(first, last)}})
+        pass_without_review()
+        now = detail()
+        assert now["progress"] == before["progress"] and now["report"]["rows"] == before["report"]["rows"]
+        assert now["mapping_progress"] == {"saved": last, "checked": checked, "updating": True}
+        with pytest.raises(HTTPException) as busy:
+            lib.preview(cid)
+        assert busy.value.status_code == 409 and busy.value.headers["Retry-After"]
+        while lib._work_once():
+            pass
+        before, checked = detail(), last
+        assert before["mapping_progress"] == {"saved": last, "checked": last, "updating": False}
+        assert before["progress"]["downloaded"] == len(KEYS)
+    assert [v["keys"] for v in before["report"]["videos"]] == [[key] for key in swapped]
+    assert not list(Path(lib.config()["tv_root"]).rglob("*.mkv"))
+
+    # 下载器迟迟没有返回清单时不再等，照常说明在等什么。
+    lib.decide(cid, "resequence", {"mappings": {files[0]: []}})
+    lib.clock.advance(61)
+    pass_without_review()
+    assert "WAIT_FILES" in [i["code"] for i in detail()["report"]["issues"]]
+
+
+@pytest.mark.integration
+def test_a_corrected_number_frees_the_released_one(app):
+    """异组把第 10、11 集错编成 11、12：改正以后按实际集号判断占用，真正的第 12 集能补。"""
+    client, lib = TestClient(app), app.state.library
+
+    def episode(key, group, status=202):
+        result = find(client, {**MIKAN, "subgroup_id": group})
+        item = next(i for i in result["items"] if i.get("target_key") == key)
+        return submit(client, result, [pick(item)], status, policy={"preview": True})
+
+    def settle():
+        while lib._work_once():
+            pass
+        return lib.collection(cid)["report"]
+
+    cid = episode(KEYS[9], "370")["collection_id"]
+    for key in KEYS[10:]:
+        episode(key, "382")
+    report = settle()
+    ids = {v["keys"][0]: v["asset_id"] for v in report["videos"]}
+    refused = episode(KEYS[11], "370", 409)["detail"]["message"]
+    assert KEYS[11] in refused and "已有下载任务" in refused and "发布编号" not in refused
+
+    lib.decide(cid, "resequence", {"mappings": {ids[KEYS[10]]: [], ids[KEYS[11]]: [KEYS[10]]}})
+    settle()
+    transfers = client.get(f"/api/collections/{cid}").json()["report"]["transfers"]
+    assert [(t["target_keys"], t["effective_keys"]) for t in transfers] == [
+        ([KEYS[9]], [KEYS[9]]), ([KEYS[10]], []), ([KEYS[11]], [KEYS[10]]),
+    ]
+    refused = episode(KEYS[10], "370", 409)["detail"]["message"]
+    assert f"发布编号是 {KEYS[11]}" in refused and "移除这个下载" in refused
+
+    episode(KEYS[11], "370")
+    settle()
+    for _ in range(2):  # 反复预览也只有三个不同的成品。
+        plan = lib.preview(cid)
+        videos = [f for f in plan["files"] if f["kind"] == "video"]
+        assert sorted(f["key"] for f in videos) == KEYS[9:]
+        assert len({f["source"] for f in videos}) == 3
 
 
 @pytest.mark.integration

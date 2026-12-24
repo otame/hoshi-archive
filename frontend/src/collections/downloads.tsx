@@ -11,6 +11,7 @@ import type {
   SourceCleanupPreview,
   SourceCleanupRun,
 } from "../api/types";
+import { fontStates } from "./FontNotes";
 import { controlNames } from "./status";
 
 export function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
@@ -195,7 +196,9 @@ export function CleanupConfirm({
   const items: Data[] = preview?.items || [];
   const several = ids.length > 1;
   const ready = !!preview && preview.transfers > 0;
-  const fonts = items.reduce((n, i) => n + (i.fonts || 0), 0);
+  const packages: Data[] = items.flatMap((i) => i.font_packages || []);
+  const heldFonts = packages.filter((p) => p.status === "failed");
+  const goingFonts = packages.length - heldFonts.length;
   // One line per order and reason, so twelve episodes with the same reason read as one.
   const skipped = new Map<string, number>();
   for (const item of items) {
@@ -265,17 +268,31 @@ export function CleanupConfirm({
           </ul>
         </details>
       )}
-      {ready && fonts > 0 && (
-        <p>
-          {preview.font_root
-            ? `${fonts} 个字体文件会先收集到字体目录，再删除。`
-            : (
-              <>
-                尚未设置字体目录，{fonts} 个字体文件会保留。可在{" "}
-                <a href="#/settings?section=library&panel=roots">设置 → 目录与入库</a> 中设置。
-              </>
+      {ready && goingFonts > 0 && (
+        <p>{goingFonts} 个字体文件或字体包会先确认收进字体目录，再删除。</p>
+      )}
+      {ready && heldFonts.length > 0 && (
+        <>
+          <p className="cleanup-warn">
+            {heldFonts.length} 个字体包没能收集，会保留在下载目录
+            {!preview.font_root && (
+              <>。可在 <a href="#/settings?section=library&panel=roots">设置 → 目录与入库</a> 中设置字体目录</>
             )}
-        </p>
+            ：
+          </p>
+          <ul className="cleanup-skipped" aria-label="保留的字体包">
+            {heldFonts.map((p) => (
+              <li key={p.title + p.name}>
+                <code>{p.name}</code> · {fontStates.failed}{p.reason && "：" + p.reason}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {action.busy && (
+        <Notice>
+          正在依次核对源文件{goingFonts > 0 && "、收集字体"}、停止做种、删除文件，完成后会显示结果。
+        </Notice>
       )}
       {skippedLines.length > 0 && (
         <>

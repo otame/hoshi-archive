@@ -344,6 +344,9 @@ def metadata_row(provider, kind, raw):
         }
         orders = ["aired"] + (["dvd"] if "dvd" in types else [])
     published = str(published)
+    # 电影片长（分钟），核对没认出来的文件是不是这部电影时用。
+    runtime = raw.get("runtime") if kind == "movie" else None
+    length = {"runtime": runtime} if isinstance(runtime, int) and runtime > 0 else {}
     return dict(
         provider=provider,
         kind=kind,
@@ -360,6 +363,7 @@ def metadata_row(provider, kind, raw):
         overview=overview if isinstance(overview, str) else "",
         orders=orders,
         external_ids=ids,
+        **length,
     )
 
 
@@ -551,6 +555,7 @@ def get_episodes(config, provider, kind, source_id, order="aired"):
                 episode=None,
                 provider_episode_id=str(source_id),
                 date=work["date"],
+                **({"runtime": work["runtime"]} if work.get("runtime") else {}),
             )
         ]
 

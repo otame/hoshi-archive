@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..bd_structure import (
+    bonus_kind,
     episode_evidence,
+    in_specials_directory,
     titles_of,
 )
 from ..orders import follows_broadcast
 from ..release_groups import credited_groups, preferred_name, same_group
+from ..storage import media_choices
 from .arc_mapping import subtitle_title_conflict
 from .core import (
     MediaError,
@@ -23,6 +26,7 @@ from .core import (
     legacy_stamp,
     plex_path,
     probe,
+    runtime_matches,
     stamp,
     stamp_tokens,
     token,
@@ -46,7 +50,7 @@ from .ledger import (
     legacy_version_id,
     tier_rank,
 )
-from .movie_pack import sort_files
+from .movie_pack import describe_unmatched, sort_files
 from .mux_publish import mux_status
 from .naming import configured_naming, show_naming
 from .publish import (
@@ -68,6 +72,7 @@ from .release_assets import (
 )
 from .replace import (
     EXTRA_PREFIX,
+    external_keys,
     film_subtitles,
     is_bd,
     plan_episode,
@@ -663,6 +668,8 @@ class _PlanContext:
     arc_plans: dict = field(default_factory=dict)
     all_arc_names: dict = field(default_factory=dict)
     key_arc: dict = field(default_factory=dict)
+    # Reels the user left out: transfer -> their names. Their subtitles stay out too.
+    ignored_extras: dict = field(default_factory=dict)
 
     def replaced_by(self, key, path, dest):
         """Older versions of the episode a BD at ``path`` clears: in this and sibling
@@ -879,16 +886,44 @@ def _library_fallback(root, key, previous):
     ]
 
 
-def _mark_mapping_conflict(row, key, options):
+def _measured_length(path, config):
+    """实测片长（秒），读不出来时为 0。"""
+    try:
+        return max(0.0, float((probe(path, config).get("format") or {}).get("duration") or 0))
+    except (MediaError, OSError, TypeError, ValueError):
+        return 0.0
+
+
+def _conflict_asset(ctx, option):
+    """冲突文件的旁证：目录、文件类别、片长，以及片长对得上的特别篇。"""
+    found = {"relative": option["relative"], "asset_id": option["asset_id"]}
+    if kind := bonus_kind(option["relative"], ctx.collection["work"]):
+        found["kind"] = kind
+    if not (duration := _measured_length(option["path"], ctx.config)):
+        return found
+    found["duration_seconds"] = duration
+    specials = [
+        t["key"]
+        for t in ctx.collection["targets"]
+        if t.get("season") == 0 and runtime_matches(duration, t.get("runtime"))
+    ]
+    # 正片的片长也对得上、又不在特别篇目录里时，特别篇只是凑巧一样长，不提。
+    if specials and (
+        in_specials_directory(option["relative"])
+        or not all(runtime_matches(duration, ctx.targets[k].get("runtime")) for k in option["keys"])
+    ):
+        found["specials"] = specials[:3]
+    return found
+
+
+def _mark_mapping_conflict(ctx, row, key, options):
     row.update(downloaded=True, status="mapping_conflict")
     row["issues"].append(
         issue(
             "MAPPING_CONFLICT",
             "多个文件对应同一集，请确认或忽略其中一个",
             key=key,
-            assets=[
-                {"relative": o["relative"], "asset_id": o["asset_id"]} for o in options
-            ],
+            assets=[_conflict_asset(ctx, o) for o in options],
         )
     )
 
@@ -1000,6 +1035,31 @@ def _plan_replacement(ctx, row, ep):
     ep.doomed = {p for r in ep.replaces for p in r["files"]}
     ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
     _plan_chosen_replacement(ctx, row, ep)
+    _plan_chosen_files(ctx, row, ep)
+
+
+def _plan_chosen_files(ctx, row, ep):
+    """Clear the other files of this episode the user picked in the preview (see
+    ``conflicts.library_files``). As above, the choice names both files."""
+    picked = (ctx.decisions.get("replace_files") or {}).get(row["source_identity"]) or {}
+    if not picked or ep.retired:
+        return
+    for name, identity in sorted(picked.items()):
+        path = Path(name)
+        if name in ep.doomed or path == ep.dest or not path.is_file() or token(stamp(path)) != identity:
+            continue
+        held = external_keys(path.name, ctx.collection, path.parent.name)
+        groups, _ = plan_occupant(
+            ctx.data_dir, ctx.collection, ep.key, list(ctx.targets), path, ctx.listings
+        )
+        for group in groups:
+            # The whole file goes, so every episode in it has to come again.
+            group["sharing"] = sorted({*group["sharing"], *held})
+        if any(g["own"] for g in groups):
+            _adopt_candidate_version(ctx, row, ep)
+        ep.replaces = [*(ep.replaces or ()), *groups]
+    ep.doomed = {p for r in ep.replaces or () for p in r["files"]}
+    ep.doomed_keys = {_path_key(Path(p)) for p in ep.doomed}
 
 
 def _plan_chosen_replacement(ctx, row, ep):
@@ -1505,6 +1565,7 @@ def _plan_chosen_episode(ctx, row, ep, files, swaps):
         if ep.group_swap:
             _plan_group_swap(ctx, row, ep)
         _plan_chosen_replacement(ctx, row, ep)
+        _plan_chosen_files(ctx, row, ep)
     mux = _publishes_as_mux(ctx, ep, audio)
     prior_video = _prior_video(ep) if mux else None
     need_v2_swap, media = False, None
@@ -1584,7 +1645,7 @@ def _plan_target(ctx, key, target, options, files, swaps):
     if not options:
         return row
     if len(options) > 1:
-        _mark_mapping_conflict(row, key, options)
+        _mark_mapping_conflict(ctx, row, key, options)
         return row
     ep = _chosen_episode(
         ctx, row, key, options[0], installed, previous, v2_swap, group_swap
@@ -1732,7 +1793,7 @@ def _assemble_plan(
         "extras": extras,
         "required_bytes": sum(bytes_by_path.values()),
         "settings_stamp": settings_stamp(ctx.config, ctx.collection),
-        "decision_stamp": token(ctx.decisions),
+        "decision_stamp": token(media_choices(ctx.decisions)),
     }
     if cleanup:
         plan["extra_cleanup"] = [list(r) for r in cleanup]
@@ -1778,7 +1839,19 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         roles,
         arc_plans=arc_plans,
     )
+    on_disk = {(a.get("transfer_id"), a.get("relative")): a["path"] for a in assets}
+    unready = {i.get("relative") for i in issues if i["code"] in {"FILE_UNAVAILABLE", "PATH_ESCAPE"}}
+    describe_unmatched(
+        collection,
+        listing,
+        lambda v: v["relative"] not in unready
+        and _measured_length(Path(on_disk[v["transfer_id"], v["relative"]]), config),
+    )
     extra_videos = extra_video_ids(extras)
+    ignored = defaultdict(list)
+    for v in listing:
+        if v.get("bonus") and v["mapping"] == "manual" and not v["keys"] and not v.get("extra"):
+            ignored[v["transfer_id"]].append(Path(v["relative"]))
     indexed, videos = indexed_subtitles(
         assets,
         found,
@@ -1844,6 +1917,7 @@ def build_plan(data_dir, config, collection, assets, decisions=None):
         arc_plans=arc_plans,
         all_arc_names=all_arc_names,
         key_arc=key_arc,
+        ignored_extras=ignored,
     )
     rows, files, swaps = [], [], []
     for key, target in targets.items():

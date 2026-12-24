@@ -85,7 +85,7 @@ def find_now(request: Request, cid: str):
 def current_preview(request: Request, cid: str):
     lib = request.app.state.library
     lib.collection(cid)
-    return {"draft": pack_review.public(pack_review.latest(lib.folder, cid))}
+    return {"draft": pack_review.current(lib, cid)}
 
 
 def _password(value):

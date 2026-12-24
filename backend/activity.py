@@ -54,6 +54,7 @@ LABELS = {
     "version_chosen": "选定入库版本",
     "subtitle_chosen": "选定同名字幕",
     "extras_chosen": "处理旧版特典",
+    "preview_once": "这次先预览",
     "adopted": "从 Plex 认领",
     "catalog_sync": "海报墙更新",
     "catalog_error": "海报墙更新失败",
@@ -97,7 +98,7 @@ CATEGORIES = {
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
         "source_override", "replaced", "relocated", "group_swapped",
-        "version_chosen", "extras_chosen", "adopted",
+        "version_chosen", "extras_chosen", "adopted", "preview_once",
     },
 }
 

@@ -242,7 +242,10 @@ def test_uncollected_fonts_survive_manual_cleanup(cleaning, tmp_path, monkeypatc
 
     monkeypatch.setattr(fonts, "font_root", missing)
     preview = manual_cleanup.preview(lib, [cid])
-    assert preview["items"][0]["fonts"] == 1
+    assert preview["items"][0]["fonts"] == 1 and preview["files"] == 4
+    assert [(p["name"], p["status"]) for p in preview["items"][0]["font_packages"]] == [
+        ("Fonts/Example.ttf", "failed")
+    ]
     result = manual_cleanup.run(lib, [cid], preview["token"])
     assert not list((tmp_path / "fonts").rglob("*.ttf")) and result["files"] == 4
     assert files_in(root) == ["Fonts/Example.ttf", "keep.txt"]

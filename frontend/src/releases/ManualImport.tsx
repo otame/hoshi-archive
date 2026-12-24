@@ -9,14 +9,14 @@ import { DownloadMethod } from "./Cloud115";
 export function ManualImport({
   web, movie, draft, targets, occupied, manualKey, setManualKey, offset, setOffset, assumption, setAssumption,
   connected, manualCloud, setManualCloud, magnet, setMagnet, torrent, setTorrent, torrentInput,
-  disabled, run, submit,
+  disabled, run, submit, entry,
 }: {
   web: boolean;
   movie: boolean;
   /** 从作品页进来、片单还没建。 */
   draft: boolean;
   targets: WebTarget[];
-  occupied: Set<string>;
+  occupied: ReadonlyMap<string, string>;
   manualKey: string;
   setManualKey: (value: string) => void;
   offset: string;
@@ -34,6 +34,8 @@ export function ManualImport({
   disabled: boolean;
   run: (fn: () => Promise<void>) => Promise<void>;
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
+  /** 这次怎样入库。 */
+  entry?: React.ReactNode;
 }) {
   return (
     <section className="panel">
@@ -54,6 +56,7 @@ export function ManualImport({
         {connected && <DownloadMethod className="inline import-row" value={manualCloud}
           change={setManualCloud} hint="仅公开种子" />}
         {draft && !web && <p className="muted">按上方选择的范围整理。获取文件清单后，片单会提示可追加的季度和特别篇。</p>}
+        {entry}
         <div className="inline import-row">
           <label>
             磁力链接

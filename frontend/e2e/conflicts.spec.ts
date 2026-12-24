@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "./fixtures";
@@ -99,6 +99,59 @@ test("目标冲突时对比两个文件，单集选择或一起处理", async ({
     await checkRegion.getByRole("button", { name: "抽样解码" }).first().click();
     await expect(checkRegion).toContainText("抽样解码通过（片头/中段/片尾，非全片解码）");
     await expect(checkRegion).not.toContainText("全片解码通过");
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});
+
+test("预览列出没有自动换掉的旧文件，勾选后才移除", async ({ page, request }) => {
+  // 演示片库整个文件共用，换一部前面没有入过库的。
+  const keys = Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0"));
+  const created = await request.post("/api/collections", {
+    data: {
+      work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" },
+      keys,
+      policy: { preview: true, text_only: true },
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const path = "/api/collections/" + (await created.json()).id;
+  try {
+    const search = await (
+      await request.post(path + "/searches", { data: { sources: ["nyaa"] } })
+    ).json();
+    const pack = search.items.find((i: { type: string }) => i.type === "web");
+    await request.post(path + "/transfers", { data: { release_id: pack.id } });
+    const rows = async () => ((await (await request.get(path)).json()).report.rows || []) as
+      { status: string; destination: string }[];
+    await expect.poll(async () => (await rows()).map((r) => r.status), { timeout: 30_000 })
+      .toEqual(keys.map(() => "ready"));
+    // 同一季目录里早就放着一份别的命名的第 1 集，还带着花絮。
+    const folder = dirname((await rows())[0].destination);
+    const old = folder + "/Old Release - S01E01.mkv";
+    const reel = folder + "/Old Release - Menu.mkv";
+    mkdirSync(folder, { recursive: true });
+    for (const place of [old, reel]) writeFileSync(place, Buffer.concat([sample, Buffer.from(mark)]));
+
+    await page.goto("/#/collections/" + path.split("/").pop());
+    await page.getByRole("button", { name: "入库预览", exact: true }).click();
+    await page.getByRole("button", { name: "生成预览" }).click();
+    const others = page.getByRole("group", { name: "媒体库里的其他版本" });
+    await expect(others).toContainText(old);
+    await expect(others).not.toContainText(reel);
+    const pick = others.getByRole("checkbox");
+    await expect(pick).not.toBeChecked();
+    await pick.check();
+    await others.getByRole("button", { name: "保存选择并重新生成预览" }).click();
+    await expect(page.getByLabel("计划汇总")).toContainText("替换旧版1");
+    await expect(pick).toBeChecked();
+    // 只是选了，还没执行。
+    expect(existsSync(old)).toBe(true);
+    await page.getByRole("button", { name: "执行此计划" }).click();
+    await expect.poll(async () => (await rows()).map((r) => r.status), { timeout: 30_000 })
+      .toEqual(keys.map(() => "published"));
+    await expect.poll(() => existsSync(old)).toBe(false);
+    expect(existsSync(reel)).toBe(true);
   } finally {
     await request.delete(path).catch(() => {});
   }

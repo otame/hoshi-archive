@@ -643,6 +643,11 @@ select.reseq-to {
   gap: 8px;
   padding: 3px 0;
 }
+.plan-extras li > small {
+  display: block;
+  padding: 0 0 6px 26px;
+  overflow-wrap: anywhere;
+}
 .plan-extras li code {
   flex: 1;
   overflow-wrap: anywhere;
@@ -1189,6 +1194,55 @@ html[data-theme="dark"] .selection-bar {
 .collection-progress .counts .meter .meter-track .bar > i {
   background: color-mix(in srgb, var(--ink) 46%, transparent);
   box-shadow: none;
+}
+/* ---- 抢同一集的文件 ---- */
+.clash-files {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.clash-files li {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.clash-batch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+/* ---- 确认唯一的正片候选 ---- */
+.only-film {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.only-film dt {
+  color: var(--muted);
+}
+.only-film dd {
+  margin: 0;
+}
+/* ---- 没收集到的字体 ---- */
+.font-notes {
+  display: grid;
+  gap: 6px;
+}
+.font-notes ul {
+  max-height: 12rem;
+  margin: 0;
+  padding-left: 1.2em;
+  overflow-y: auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.font-notes .notice {
+  margin: 0;
 }
 /* ---- 自动洗版状态条 ---- */
 .upgrade-strip {

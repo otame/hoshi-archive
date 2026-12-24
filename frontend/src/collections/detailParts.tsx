@@ -167,8 +167,10 @@ export function NextStep({
                     : " 需要处理，展开该集可看原因。"), to: "targets", label: "查看逐集状态" }
             : collectionIssues.length
               ? { text: collectionIssues[0].message || "片单有待处理项，请查看目标集提示。", to: "targets", label: "查看目标集" }
-              : c.policy?.preview && ready.length && !c.staging
-                ? { text: "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
+              : c.entry?.preview && ready.length && !c.staging
+                ? { text: c.entry.once
+                    ? "这次下载选了先预览，核对后再写入媒体库。"
+                    : "已开启入库前预览，核对后再写入媒体库。", to: "plans", label: "去核对入库" }
                 : unsubbed.length
                   ? { text: name(unsubbed) + " 还缺中文对白字幕。", to: "subs", label: "去补字幕" }
                   : c.failure
@@ -184,6 +186,22 @@ export function NextStep({
       </button>
     </div>
   ) : null;
+}
+
+/** 保存了新的集号、后台还没核对完：下面的数字仍是上一次的，不是被清空了。 */
+export function MappingStrip({ progress }: { progress: CollectionDetail["mapping_progress"] }) {
+  if (!progress?.updating) return null;
+  return (
+    <div className="upgrade-strip" role="group" aria-label="集号更新">
+      <Pill tone="info">正在更新</Pill>
+      <span className="upgrade-strip-text">
+        {progress.saved
+          ? `已保存 ${progress.saved} 项集号，已核对 ${progress.checked} 项。`
+          : "已改回自动识别，正在重新核对。"}
+        核对完成前，下面显示的仍是上一次的结果。
+      </span>
+    </div>
+  );
 }
 
 // 跨盘复制在后台进行，写到第几集在这里看。能硬链接的一步就好，不会出现。

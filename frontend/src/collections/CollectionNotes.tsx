@@ -42,7 +42,8 @@ export function CollectionNotes({
           ? "，这些集无需另外下载字幕"
           : ""),
     report.source_cleanup?.message,
-    report.fonts && report.fonts.files > 0 && `${report.fonts.files} 个字体已在字体目录中`,
+    report.fonts && report.fonts.files > 0 && `${report.fonts.files} 个字体已在字体目录中` +
+      (report.fonts.duplicates ? `，另有 ${report.fonts.duplicates} 个内容重复，只留了一份` : ""),
   ].filter((note): note is string => Boolean(note));
   return (
     <>

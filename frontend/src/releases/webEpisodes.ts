@@ -21,7 +21,7 @@ function offsetSuggestion(singles: Single[], targets: WebTarget[]) {
 }
 
 export function matchEpisodes(
-  items: ReleaseItem[], targets: WebTarget[], occupied: Set<string>, offset: number,
+  items: ReleaseItem[], targets: WebTarget[], occupied: Pick<ReadonlySet<string>, "has">, offset: number,
   manual: Record<string, string>, overrides: Record<string, string>, omitted: Set<string>,
 ) {
   const singles = items.filter((item): item is Single =>

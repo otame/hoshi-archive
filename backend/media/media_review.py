@@ -445,7 +445,7 @@ def special_candidates(data_dir, config, collection, assets, available_targets):
             )
     for video in report.get("videos") or ():
         aid = video["asset_id"]
-        if aid in seen or video.get("keys") or video.get("mapping") == "manual":
+        if aid in seen or video.get("keys") or video.get("extra") or video.get("mapping") == "manual":
             continue
         if _is_special_file(video["relative"], work):
             seen.add(aid)

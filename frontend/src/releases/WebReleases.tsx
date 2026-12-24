@@ -189,10 +189,11 @@ export function SkippedReleases({ items }: { items: ReleaseItem[] }) {
 }
 
 export function WebMatches({ items, targets, occupied, disabled, assumption, change, choose, chosen, connected,
-  clear, submit, offset: offsetText, setOffset }: {
+  clear, submit, offset: offsetText, setOffset, entry }: {
   items: ReleaseItem[];
   targets: WebTarget[];
-  occupied: Set<string>;
+  /** 已经有着落的集，和占着它的是谁。 */
+  occupied: ReadonlyMap<string, string>;
   disabled: boolean;
   assumption: Assumption;
   change: (v: Assumption) => void;
@@ -203,6 +204,8 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
   submit: (picks: WebPick[], downloader: WebDownload["downloader"]) => void;
   offset: string;
   setOffset: (v: string) => void;
+  /** 这次怎样入库。 */
+  entry?: React.ReactNode;
 }) {
   const [group, setGroup] = useState("");
   const [resolution, setResolution] = useState("");
@@ -319,7 +322,7 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
           <div className="web-episode" key={key}>
             <label><input type="checkbox" checked={checked} disabled={disabled || installed || !selected}
               onChange={e => toggle(key, e.target.checked)} />{key}</label>
-            {installed ? <small>已入库或已提交</small> : (
+            {installed ? <small>{occupied.get(key)}</small> : (
               <div className="release-main">
                 {adjust === key && (
                   <EpisodeMatchSelect episode={key} label="单集发布" choices={manual}
@@ -353,6 +356,7 @@ export function WebMatches({ items, targets, occupied, disabled, assumption, cha
         <div className="web-submit">
           <WebSubtitles value={assumption} change={change} />
           {connected && <DownloadMethod value={useCloud} change={setUseCloud} hint="按集消耗配额" />}
+          {entry}
           <button className="primary" disabled={disabled || !picks.length || !!chosen}
             onClick={() => submit(picks, downloader)}>用 {downloader === "115" ? "115" : "qB"} 下载所选 {picks.length} 集</button>
         </div>

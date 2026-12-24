@@ -2588,6 +2588,7 @@ export interface components {
                 [key: string]: unknown;
             };
             download_progress: components["schemas"]["DownloadProgress"];
+            entry: components["schemas"]["EntryMode"];
             /** Failure */
             failure?: string | null;
             /**
@@ -2611,6 +2612,7 @@ export interface components {
             lifecycle: string;
             /** Link Source */
             link_source?: number | string | null;
+            mapping_progress: components["schemas"]["MappingProgress"];
             /**
              * Order
              * @description aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）
@@ -2654,6 +2656,11 @@ export interface components {
         };
         /** CollectionList */
         CollectionList: {
+            /**
+             * Collected At
+             * @description 这份列表读出来的时间；响应迟到时页面用它说明看到的是什么时候的状态
+             */
+            collected_at: string;
             /** Items */
             items: components["schemas"]["CollectionSummary"][];
         } & {
@@ -2681,6 +2688,11 @@ export interface components {
              * @description 这一季后面单独播出、还没开始收的集：不算缺片，不影响完成
              */
             later?: string[] | null;
+            /**
+             * Mapping Stamp
+             * @description 这份报告核对的是哪一版手动对应
+             */
+            mapping_stamp?: string | null;
             /** Plan Version */
             plan_version?: string | null;
             progress?: components["schemas"]["Progress"] | null;
@@ -2786,6 +2798,7 @@ export interface components {
             /** Created */
             created: string;
             download_progress: components["schemas"]["DownloadProgress"];
+            entry: components["schemas"]["EntryMode"];
             /** Failure */
             failure?: string | null;
             /** Id */
@@ -3362,6 +3375,24 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * EntryMode
+         * @description 这张片单现在怎样入库。
+         */
+        EntryMode: {
+            /**
+             * Once
+             * @description 只有这次下载先预览，片单本身仍是自动入库
+             */
+            once: boolean;
+            /**
+             * Preview
+             * @description 整理好以后等你确认预览才写入媒体库
+             */
+            preview: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * EntryPlan
          * @description 入库预览。确认时把 plan_version 原样交回。
          */
@@ -3528,12 +3559,64 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * FontPackage
+         * @description 一个字体文件或字体包有没有收集到字体目录。
+         */
+        FontPackage: {
+            /**
+             * Duplicates
+             * @description 和别的包内容相同、不重复存放的字体个数
+             */
+            duplicates: number;
+            /** Fonts */
+            fonts: number;
+            /**
+             * Reason
+             * @description 没有收集的原因
+             */
+            reason: string;
+            /**
+             * Relative
+             * @description 下载目录里的相对路径
+             */
+            relative: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "collected" | "pending" | "failed";
+            /** Transfer Id */
+            transfer_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * FontsSummary
          * @description 收集到字体目录的字体（仅实际运行模式）。
          */
         FontsSummary: {
+            /**
+             * Collected
+             * @description 已收集的字体文件和字体包个数
+             */
+            collected?: number | null;
+            /**
+             * Directory
+             * @description 字体目录用不了的原因，可用时为空
+             */
+            directory?: string | null;
+            /**
+             * Duplicates
+             * @description 内容重复、只保留一份的字体个数
+             */
+            duplicates?: number | null;
             /** Files */
             files: number;
+            /**
+             * Packages
+             * @description 没有收集的字体和字体包
+             */
+            packages?: components["schemas"]["FontPackage"][] | null;
             /** Problems */
             problems: string[];
         } & {
@@ -3659,10 +3742,25 @@ export interface components {
             /** Asset Id */
             asset_id?: string | null;
             /**
+             * Duration Seconds
+             * @description 实测片长
+             */
+            duration_seconds?: number | null;
+            /**
+             * Kind
+             * @description 按文件名看像哪一类附加视频
+             */
+            kind?: ("recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
+            /**
              * Relative
              * @description 下载目录里的相对路径
              */
             relative: string;
+            /**
+             * Specials
+             * @description 片长对得上的特别篇
+             */
+            specials?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -3672,11 +3770,11 @@ export interface components {
          *     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
          *     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
          *     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
-         *     决定旧版特典是留下还是随旧版移除。
+         *     决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。
          */
         IssueDecision: {
             /** Action */
-            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle" | "keep_extras" | "remove_extras") | null;
+            action?: ("waive" | "hard_sub" | "subtitle" | "map" | "resequence" | "replace_existing" | "keep_existing" | "replace_subtitle" | "keep_subtitle" | "keep_extras" | "remove_extras" | "replace_files") | null;
             /**
              * Candidate Id
              * @description subtitle：字幕候选 ID
@@ -3725,6 +3823,11 @@ export interface components {
              */
             relative?: string | null;
             /**
+             * Replacements
+             * @description replace_files：预览 summary.library_files 里要改动的旧文件
+             */
+            replacements?: components["schemas"]["LibraryFilePick"][] | null;
+            /**
              * Source Identity
              * @description hard_sub：确认的视频标识
              */
@@ -3739,6 +3842,71 @@ export interface components {
              * @description 页面看到的版本；给了且与当前不符时返回 409
              */
             version_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibraryFile
+         * @description 这次入库的某一集，在媒体库里的另一个文件。
+         */
+        LibraryFile: {
+            /** Identity */
+            identity: string;
+            /** Key */
+            key: string;
+            /** Path */
+            path: string;
+            /**
+             * Plex
+             * @description Plex 里看得到；没有 Plex 数据时为空
+             */
+            plex?: boolean | null;
+            /**
+             * Reason
+             * @description 没有自动换掉的原因
+             */
+            reason: string;
+            /**
+             * Replaced
+             * @description 已选择换掉
+             */
+            replaced: boolean;
+            /**
+             * Selectable
+             * @description 可以选择换掉
+             */
+            selectable: boolean;
+            /** Size */
+            size: number;
+            /**
+             * Source Identity
+             * @description 要换上的新文件
+             */
+            source_identity: string;
+            /**
+             * Subtitles
+             * @description 换掉时一起移除的字幕，特典不动
+             */
+            subtitles: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * LibraryFilePick
+         * @description 入库预览 summary.library_files 里的一个旧文件；任何一边的文件变了，这个选择就失效。
+         */
+        LibraryFilePick: {
+            /** Identity */
+            identity: string;
+            /** Path */
+            path: string;
+            /**
+             * Replace
+             * @description true 换掉，false 保留
+             */
+            replace: boolean;
+            /** Source Identity */
+            source_identity: string;
         } & {
             [key: string]: unknown;
         };
@@ -3764,6 +3932,23 @@ export interface components {
              * @description 交给下载器的时间
              */
             since: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * MappingProgress
+         * @description 手动指定的集号保存了几个、报告按其中几个核对过。
+         */
+        MappingProgress: {
+            /** Checked */
+            checked: number;
+            /** Saved */
+            saved: number;
+            /**
+             * Updating
+             * @description 正在按新的集号重新核对，报告还是上一份
+             */
+            updating: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -4165,6 +4350,41 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * PlanExtra
+         * @description 下载里的一个附加视频。
+         */
+        PlanExtra: {
+            /**
+             * Asset Id
+             * @description 改动去留时用它指名文件
+             */
+            asset_id?: string | null;
+            /** Destination */
+            destination?: string | null;
+            /**
+             * Kept
+             * @description 放进 Other；false 表示已选择忽略，下载源文件也不会自动清理
+             */
+            kept: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other";
+            /**
+             * Relative
+             * @description 下载目录里的相对路径
+             */
+            relative: string;
+            /**
+             * Subtitles
+             * @description 一起整理的字幕
+             */
+            subtitles: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * PlanReplacement
          * @description 一集的旧版换成新版：路径、音轨和字幕各有什么变化。
          */
@@ -4204,6 +4424,11 @@ export interface components {
              * @description 等你选择保留哪个文件的集
              */
             conflicts: number;
+            /**
+             * Extras
+             * @description 下载里的附加视频和去留
+             */
+            extras?: components["schemas"]["PlanExtra"][];
             /** Extras Added */
             extras_added: number;
             /**
@@ -4211,6 +4436,11 @@ export interface components {
              * @description 已入库、这次不动的正片
              */
             kept: number;
+            /**
+             * Library Files
+             * @description 同一集在媒体库里没有自动换掉的其他文件
+             */
+            library_files?: components["schemas"]["LibraryFile"][];
             /** Old Extras */
             old_extras: components["schemas"]["OldExtra"][];
             /**
@@ -4953,6 +5183,11 @@ export interface components {
              * @default false
              */
             boostable?: boolean;
+            /**
+             * Effective Keys
+             * @description 单集下载现在实际对应的集：改过集号以改过的为准，忽略的为空
+             */
+            effective_keys?: string[] | null;
             /** Id */
             id: string;
             /** @description 还没拿到文件清单时的等待情况 */
@@ -4984,7 +5219,7 @@ export interface components {
         };
         /**
          * ReportVideo
-         * @description 下载到的一个正片视频，和它现在对应的集。
+         * @description 下载到的一个视频，和它现在对应的集。附加视频也在里面，可以逐个忽略或改成某一集。
          */
         ReportVideo: {
             /**
@@ -4993,8 +5228,18 @@ export interface components {
              */
             asset_id: string;
             /**
+             * Bonus
+             * @description 按文件名归入附加视频的类别；手动忽略或改成某一集以后仍然保留
+             */
+            bonus?: ("recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
+            /**
+             * Duration Seconds
+             * @description 实测片长，仅没对上的电影文件有
+             */
+            duration_seconds?: number | null;
+            /**
              * Extra
-             * @description 手动指定为花絮，放进 Other
+             * @description 放进 Other 的附加视频，自动归入或手动指定
              */
             extra?: boolean | null;
             /**
@@ -5004,7 +5249,7 @@ export interface components {
             keys: string[];
             /**
              * Mapping
-             * @description 怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影
+             * @description 怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影，extra 表示自动归入附加视频
              */
             mapping?: string | null;
             /**
@@ -5012,6 +5257,11 @@ export interface components {
              * @description 下载目录里的相对路径
              */
             relative: string;
+            /**
+             * Segment
+             * @description 像是同一部电影拆开的一段，例如 CD1、Part 1
+             */
+            segment?: boolean | null;
             /** Transfer Id */
             transfer_id?: string | null;
         } & {
@@ -6368,7 +6618,7 @@ export interface components {
             provider_episode_id?: string | number | null;
             /**
              * Runtime
-             * @description 单集片长（分钟），元数据未提供时为空
+             * @description 单集或电影的片长（分钟），元数据未提供时为空
              */
             runtime?: number | null;
             /** Season */
@@ -6662,6 +6912,11 @@ export interface components {
             magnet?: string | null;
             /** Origin Id */
             origin_id?: string | null;
+            /**
+             * Policy
+             * @description 只看 preview：片单自动入库时，为 true 表示这次下载先预览再入库，片单设置不变
+             */
+            policy?: components["schemas"]["DownloadPolicy"] | null;
             /**
              * Public Confirmed
              * @default false
@@ -7333,6 +7588,7 @@ export interface components {
         WebAccepted: {
             /** Collection Id */
             collection_id: string;
+            entry: components["schemas"]["EntryMode"];
             /** Transfers */
             transfers: components["schemas"]["ReportTransfer"][];
         } & {
@@ -7426,6 +7682,11 @@ export interface components {
             provider: "tmdb" | "tvdb";
             /** Romanized Titles */
             romanized_titles?: string[] | null;
+            /**
+             * Runtime
+             * @description 电影片长（分钟），元数据未提供时为空
+             */
+            runtime?: number | null;
             /** Source Id */
             source_id: string | number;
             /** Title */

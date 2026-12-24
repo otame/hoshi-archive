@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from ..storage import media_choices
 from ..transfers import cloud_jobs, controls, review, service
 from ..transfers.client import (
     QBittorrent,
@@ -31,6 +32,7 @@ from .core import (
     stamp,
     token,
 )
+from .decisions import effective_keys
 from .episode_audio import collectible_audio
 from .library_roots import ensure_root
 from .publish import _path_key, same_content
@@ -159,7 +161,7 @@ def _archive_covered(folder, collection, tid, asset, plan, fonts, later=None):
             _flag("压缩包含有未整理的影音或嵌套压缩包：" + path.name)
         if suffix in FONT_SUFFIXES:
             if not same_stamp(fonts["covered"].get(str(path)), signature):
-                _flag("压缩包中的字体尚未全部收集：" + path.name)
+                _flag("压缩包中的字体尚未全部收集：" + asset["relative"])
         elif (
             suffix not in SIDECARS
             and suffix not in AUDIO_SUFFIXES
@@ -611,10 +613,10 @@ def _transfer_ready(collection, row, report, folder=None):
     if role != "episode":
         return bool(report["complete"])
     try:
-        link_keys = load(row.get("link_target_keys") or "[]")
+        link_keys = effective_keys(row, {**collection, "report": report})
     except (ValueError, TypeError):
         link_keys = []
-    if not isinstance(link_keys, list) or not link_keys:
+    if not link_keys:
         link_keys = [
             r["key"]
             for r in report.get("rows", [])
@@ -636,6 +638,21 @@ def _transfer_ready(collection, row, report, folder=None):
         and key not in blocking
         for key in link_keys
     )
+
+
+def finished_assets(folder, collection, assets, plan, report):
+    """已经可以清理下载源的那几个下载里的文件。还有东西等着写入的下载不算。"""
+    with transfer_db(folder, "live") as db:
+        rows = service.linked_rows(db, cid=collection["id"], snapshot=True)
+    waiting = {f["source"] for f in plan["files"] if f["mode"] != "existing"}
+    held = {a.get("transfer_id") for a in assets if a["path"] in waiting}
+    ready = {
+        r["id"]
+        for r in rows
+        if r["status"] == "ready" and r["id"] not in held
+        and _transfer_ready(collection, r, report, folder)
+    }
+    return [a for a in assets if a.get("transfer_id") in ready]
 
 
 def _seeding_satisfied(row, remote):
@@ -709,7 +726,7 @@ def _binding(config, row, collection):
     return token([
         current, row["info"], row["hashes"], row["tag"], row["retention_mode"],
         row["seed_hours"], row["seed_ratio"], collection["order"], collection["policy"],
-        collection["decisions"], collection["kind"], collection["library_root"],
+        media_choices(collection["decisions"]), collection["kind"], collection["library_root"],
     ])
 
 

@@ -175,3 +175,43 @@ def test_the_tracking_page_gets_its_collections_with_the_dashboard(tmp_path):
         assert mine["readiness"]["total"] == len(KEYS)
         assert mine["subscription"]["subgroup"] == "喵萌奶茶屋"
         assert "rows" not in mine["report"]
+
+
+def test_the_library_is_read_again_only_after_a_commit(tmp_path, monkeypatch):
+    """回传大文件时磁盘很忙。只有下载进度在变，列表就不该再把所有片单和账本从磁盘读一遍。"""
+    from backend.media import ledger
+    from backend.transfers.store import db as transfer_db
+
+    with TestClient(create_app(tmp_path, "demo")) as client:
+        library = client.app.state.library
+        first, second = order(library), order(library, "900022")
+        filed(client, first)
+        library.close()  # 停下后台，之后的提交都由测试发出。
+        before = get(client, "/collections")
+        reads = []
+        for owner, name in ((library, "_read_listing"), (ledger, "_read_ledger_evidence")):
+            real = getattr(owner, name)
+            monkeypatch.setattr(
+                owner, name, lambda *a, real=real, name=name: reads.append(name) or real(*a)
+            )
+
+        with transfer_db(library.folder, "demo") as db:
+            db.execute("UPDATE transfer_stats SET completed=1,total=4")
+        listed = get(client, "/collections")
+        assert reads == []
+        assert listed.json()["collected_at"] >= before.json()["collected_at"]
+        assert "read;dur=" in listed.headers["server-timing"]
+        assert "read;dur=" in get(client, "/collections/" + first).headers["server-timing"]
+
+        # 片单和入库账本各自一有提交就重新读，不会一直给旧状态。
+        reads.clear()
+        with library.store.tx() as run:
+            run("UPDATE collections SET failure='磁盘已满' WHERE id=?", (second,))
+        found = {c["id"]: c["failure"] for c in get(client, "/collections").json()["items"]}
+        assert found[second] == "磁盘已满" and reads == ["_read_listing"]
+        with ledger.database(library.folder) as db:
+            db.execute("UPDATE episode_versions SET tier='web' WHERE collection=?", (first,))
+        tiers = {c["id"]: c["source_tier"] for c in get(client, "/collections").json()["items"]}
+        old = {c["id"]: c["source_tier"] for c in before.json()["items"]}
+        assert tiers[first] != old[first]
+        assert reads == ["_read_listing", "_read_ledger_evidence"]

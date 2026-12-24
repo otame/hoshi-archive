@@ -23,7 +23,7 @@ from ..transfers.store import load
 from ..transfers.torrents import TransferError
 from . import rar
 from .cleanup import _receipt, _unlink_recorded, prune
-from .core import FONT_SUFFIXES, VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
+from .core import VIDEO_SUFFIXES, MediaError, same_stamp, stamp, token
 from .retirement import (
     _check_scope,
     _member_path,
@@ -39,7 +39,6 @@ JOURNAL = "manual-cleanup"
 # What a confirmed preview did, by its token, for a repeated request.
 RESULTS = "manual-cleanup-result"
 CONTROLS = {"pausing", "resuming", "deleting"}
-FONT_ARCHIVES = {".zip", ".7z", ".rar"}
 UNSETTLED = {"moving", "error", "missingFiles", "unknown"}
 LIMIT = 200
 DONE_MESSAGE = "已手动清理下载源文件"
@@ -86,13 +85,35 @@ def _title(library, cid):
         return None
 
 
-def _has_fonts(path):
-    from .fonts import archive_fonts
+def _label(job, path):
+    pack, path = Path(job["pack"]), Path(path)
+    return path.relative_to(pack).as_posix() if path != pack and path.is_relative_to(pack) else path.name
 
-    try:
-        return bool(archive_fonts(path))
-    except Exception:
-        return True  # An unreadable archive is kept unless its fonts can be collected.
+
+def _collect_fonts(library, config, job, *, dry_run):
+    """What becomes of this download's fonts and font packs: ``(packages, kept)``, where
+    ``kept`` has the reason for every file that must stay. The preview asks the same function
+    as the cleanup itself, so both give each pack the same answer."""
+    from .fonts import collect
+
+    assets = [
+        {"path": p, "relative": _label(job, p), "transfer_id": job["tid"]}
+        for p in sorted(job["records"])
+    ]
+    packages = collect(library.folder, config, job["owner"], assets, dry_run=dry_run)["packages"]
+    kept = {}
+    for package in packages:
+        if package["status"] != "failed":
+            continue
+        reason = "字体未能收集：" + package["reason"]
+        kept[package["path"]] = reason
+        if package["path"].lower().endswith(".rar"):
+            try:  # A volume set is of no use without its later parts.
+                volumes = rar.volume_set(Path(package["path"]))
+            except (MediaError, OSError, ValueError):
+                volumes = [p for p in job["records"] if rar.is_volume(p)]
+            kept.update({str(p): reason for p in volumes if str(p) in job["records"]})
+    return packages, kept
 
 
 def _members(config, remote, files, torrents):
@@ -251,12 +272,6 @@ def _unlinked_videos(folder, paths):
     return [p for p in videos if p not in known]
 
 
-def _label(job, path):
-    pack = Path(job["pack"])
-    path = Path(path)
-    return path.relative_to(pack).as_posix() if path != pack and path.is_relative_to(pack) else path.name
-
-
 def _published(order):
     rows = [r for r in (order["report"] or {}).get("rows") or () if isinstance(r, dict)]
     return {"done": sum(bool(r.get("published")) for r in rows), "total": len(rows)}
@@ -320,18 +335,10 @@ def _inspect(library, ids):
     for job in jobs.values():
         paths = list(job["records"])
         job["unlinked"] = _unlinked_videos(library.folder, paths)
-        job["fonts"] = [
-            p
-            for p in paths
-            if Path(p).suffix.lower() in FONT_SUFFIXES
-            or (
-                Path(p).suffix.lower() in FONT_ARCHIVES
-                and not rar.continues(p)  # read through the first volume
-                and _has_fonts(Path(p))
-            )
-        ]
+        job["fonts"], job["kept_fonts"] = _collect_fonts(library, config, job, dry_run=True)
+        job["delete"] = {p: s for p, s in job["records"].items() if p not in job["kept_fonts"]}
         job["shared"], job["linked"] = 0, set()
-        for name, sig in job["records"].items():
+        for name, sig in job["delete"].items():
             try:
                 if os.stat(name).st_nlink > 1:
                     job["shared"] += sig[2]
@@ -343,17 +350,17 @@ def _inspect(library, ids):
             [
                 ids,
                 sorted(
-                    [tid, job["hash"], sorted(job["records"].items())]
+                    [tid, job["hash"], sorted(job["records"].items()), sorted(job["kept_fonts"])]
                     for tid, job in jobs.items()
                 ),
             ]
         ),
         "transfers": len(jobs),
-        "files": sum(len(j["records"]) for j in jobs.values()),
-        "bytes": sum(sig[2] for j in jobs.values() for sig in j["records"].values()),
+        "files": sum(len(j["delete"]) for j in jobs.values()),
+        "bytes": sum(sig[2] for j in jobs.values() for sig in j["delete"].values()),
         "shared_bytes": sum(j["shared"] for j in jobs.values()),
         "free_bytes": sum(
-            sig[2] for j in jobs.values() for sig in j["records"].values()
+            sig[2] for j in jobs.values() for sig in j["delete"].values()
         ) - sum(j["shared"] for j in jobs.values()),
         "font_root": bool(config.get("font_root")),
         "items": [],
@@ -365,8 +372,8 @@ def _inspect(library, ids):
             {
                 **item,
                 "ready": len(own),
-                "files": sum(len(j["records"]) for j in own),
-                "bytes": sum(sig[2] for j in own for sig in j["records"].values()),
+                "files": sum(len(j["delete"]) for j in own),
+                "bytes": sum(sig[2] for j in own for sig in j["delete"].values()),
                 "unlinked": unlinked[:5],
                 "unlinked_count": len(unlinked),
                 "protected": [
@@ -374,11 +381,25 @@ def _inspect(library, ids):
                     for j in own
                     for p in j["unlinked"]
                 ]
+                + [
+                    {"name": _label(j, p), "bytes": j["records"][p][2], "reason": reason}
+                    for j in own
+                    for p, reason in sorted(j["kept_fonts"].items())
+                ]
                 + [{**k, "bytes": None} for j in own for k in j["kept"]],
                 "seeding": sum(j.get("seeding", False) for j in own),
                 "published": _published(orders[item["id"]]),
                 "fonts": sum(len(j["fonts"]) for j in own),
-                "kept": sum(len(j["kept"]) for j in own),
+                "font_packages": [
+                    {
+                        "name": p["relative"],
+                        "title": j["title"],
+                        **{k: p[k] for k in ("status", "reason", "fonts", "duplicates")},
+                    }
+                    for j in own
+                    for p in j["fonts"]
+                ],
+                "kept": sum(len(j["kept"]) + len(j["kept_fonts"]) for j in own),
             }
         )
     return preview, list(jobs.values())
@@ -389,20 +410,6 @@ def preview(library, raw_ids):
     with library.guard:
         result, _ = _inspect(library, ids)
     return result
-
-
-def _keep_uncollected_fonts(library, config, job):
-    """Collect fonts into the font folder. A font that could not be collected is kept."""
-    from .fonts import collect
-
-    kept = {}
-    for path in job["fonts"]:
-        asset = {"path": path, "relative": Path(path).name, "transfer_id": job["tid"]}
-        result = collect(library.folder, config, job["owner"], [asset])
-        if result["problems"]:
-            reason = result["problems"][0].split("：", 1)[-1]
-            kept[path] = "字体未能收集：" + reason
-    return kept
 
 
 def _remove_tasks(config, jobs):
@@ -545,10 +552,13 @@ def run(library, raw_ids, expected):
             raise HTTPException(409, "没有可清理的源文件")
         for job in jobs:
             job["owners"] = _owners(library.folder, mode, job["tid"])
-            fonts = _keep_uncollected_fonts(library, config, job)
+            # A pack the preview keeps stays even when it could be collected by now.
+            packages, failed = _collect_fonts(library, config, job, dry_run=False)
+            fonts = {**job["kept_fonts"], **failed}
+            job["fonts"] = packages
             job["delete"] = {p: s for p, s in job["records"].items() if p not in fonts}
             job["kept_fonts"] = [
-                {"name": Path(p).name, "reason": reason} for p, reason in fonts.items()
+                {"name": Path(p).name, "reason": reason} for p, reason in sorted(fonts.items())
             ]
             if mode == "live":
                 _receipt(

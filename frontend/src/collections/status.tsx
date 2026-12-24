@@ -61,7 +61,7 @@ function awaitsPreview(c: CollectionBase) {
   // 已经确认过，后台正在写入。
   if ("staging" in c && c.staging) return false;
   return (
-    !!c.policy?.preview &&
+    !!c.entry?.preview &&
     reportRows(c).some((r) => r.status === "ready" && !r.published)
   );
 }

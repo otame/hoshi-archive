@@ -1325,6 +1325,9 @@
           "download_progress": {
             "$ref": "#/components/schemas/DownloadProgress"
           },
+          "entry": {
+            "$ref": "#/components/schemas/EntryMode"
+          },
           "failure": {
             "anyOf": [
               {
@@ -1375,6 +1378,9 @@
               }
             ],
             "title": "Link Source"
+          },
+          "mapping_progress": {
+            "$ref": "#/components/schemas/MappingProgress"
           },
           "order": {
             "description": "aired、dvd 或 \"group:<剧集组 ID>\"（TMDB 剧集组）",
@@ -1494,6 +1500,7 @@
           "work",
           "targets",
           "policy",
+          "entry",
           "order",
           "cancelled",
           "kind",
@@ -1503,6 +1510,7 @@
           "progress",
           "download_progress",
           "readiness",
+          "mapping_progress",
           "decisions",
           "upgrade_watch",
           "subtitle_autofill",
@@ -1515,6 +1523,11 @@
       "CollectionList": {
         "additionalProperties": true,
         "properties": {
+          "collected_at": {
+            "description": "这份列表读出来的时间；响应迟到时页面用它说明看到的是什么时候的状态",
+            "title": "Collected At",
+            "type": "string"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/CollectionSummary"
@@ -1524,6 +1537,7 @@
           }
         },
         "required": [
+          "collected_at",
           "items"
         ],
         "title": "CollectionList",
@@ -1611,6 +1625,18 @@
             ],
             "description": "这一季后面单独播出、还没开始收的集：不算缺片，不影响完成",
             "title": "Later"
+          },
+          "mapping_stamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "这份报告核对的是哪一版手动对应",
+            "title": "Mapping Stamp"
           },
           "plan_version": {
             "anyOf": [
@@ -1893,6 +1919,9 @@
           "download_progress": {
             "$ref": "#/components/schemas/DownloadProgress"
           },
+          "entry": {
+            "$ref": "#/components/schemas/EntryMode"
+          },
           "failure": {
             "anyOf": [
               {
@@ -2041,6 +2070,7 @@
           "work",
           "targets",
           "policy",
+          "entry",
           "order",
           "cancelled",
           "kind",
@@ -3034,6 +3064,28 @@
         "title": "DuplicateSummary",
         "type": "object"
       },
+      "EntryMode": {
+        "additionalProperties": true,
+        "description": "这张片单现在怎样入库。",
+        "properties": {
+          "once": {
+            "description": "只有这次下载先预览，片单本身仍是自动入库",
+            "title": "Once",
+            "type": "boolean"
+          },
+          "preview": {
+            "description": "整理好以后等你确认预览才写入媒体库",
+            "title": "Preview",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preview",
+          "once"
+        ],
+        "title": "EntryMode",
+        "type": "object"
+      },
       "EntryPlan": {
         "additionalProperties": true,
         "description": "入库预览。确认时把 plan_version 原样交回。",
@@ -3478,13 +3530,118 @@
         "title": "FilmShare",
         "type": "object"
       },
+      "FontPackage": {
+        "additionalProperties": true,
+        "description": "一个字体文件或字体包有没有收集到字体目录。",
+        "properties": {
+          "duplicates": {
+            "description": "和别的包内容相同、不重复存放的字体个数",
+            "title": "Duplicates",
+            "type": "integer"
+          },
+          "fonts": {
+            "title": "Fonts",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "没有收集的原因",
+            "title": "Reason",
+            "type": "string"
+          },
+          "relative": {
+            "description": "下载目录里的相对路径",
+            "title": "Relative",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "collected",
+              "pending",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "transfer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Id"
+          }
+        },
+        "required": [
+          "relative",
+          "status",
+          "reason",
+          "fonts",
+          "duplicates"
+        ],
+        "title": "FontPackage",
+        "type": "object"
+      },
       "FontsSummary": {
         "additionalProperties": true,
         "description": "收集到字体目录的字体（仅实际运行模式）。",
         "properties": {
+          "collected": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "已收集的字体文件和字体包个数",
+            "title": "Collected"
+          },
+          "directory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "字体目录用不了的原因，可用时为空",
+            "title": "Directory"
+          },
+          "duplicates": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "内容重复、只保留一份的字体个数",
+            "title": "Duplicates"
+          },
           "files": {
             "title": "Files",
             "type": "integer"
+          },
+          "packages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FontPackage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "没有收集的字体和字体包",
+            "title": "Packages"
           },
           "problems": {
             "items": {
@@ -3794,10 +3951,59 @@
             ],
             "title": "Asset Id"
           },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "实测片长",
+            "title": "Duration Seconds"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "recap",
+                  "menu",
+                  "interview",
+                  "preview",
+                  "credits",
+                  "comic",
+                  "short",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "按文件名看像哪一类附加视频",
+            "title": "Kind"
+          },
           "relative": {
             "description": "下载目录里的相对路径",
             "title": "Relative",
             "type": "string"
+          },
+          "specials": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "片长对得上的特别篇",
+            "title": "Specials"
           }
         },
         "required": [
@@ -3808,7 +4014,7 @@
       },
       "IssueDecision": {
         "additionalProperties": true,
-        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除。",
+        "description": "处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、\nmap 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、\nreplace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、\nreplace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras\n决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。",
         "properties": {
           "action": {
             "anyOf": [
@@ -3824,7 +4030,8 @@
                   "replace_subtitle",
                   "keep_subtitle",
                   "keep_extras",
-                  "remove_extras"
+                  "remove_extras",
+                  "replace_files"
                 ],
                 "type": "string"
               },
@@ -3965,6 +4172,21 @@
             "description": "map：下载目录里的相对路径",
             "title": "Relative"
           },
+          "replacements": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LibraryFilePick"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "replace_files：预览 summary.library_files 里要改动的旧文件",
+            "title": "Replacements"
+          },
           "source_identity": {
             "anyOf": [
               {
@@ -4003,6 +4225,112 @@
           }
         },
         "title": "IssueDecision",
+        "type": "object"
+      },
+      "LibraryFile": {
+        "additionalProperties": true,
+        "description": "这次入库的某一集，在媒体库里的另一个文件。",
+        "properties": {
+          "identity": {
+            "title": "Identity",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "plex": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plex 里看得到；没有 Plex 数据时为空",
+            "title": "Plex"
+          },
+          "reason": {
+            "description": "没有自动换掉的原因",
+            "title": "Reason",
+            "type": "string"
+          },
+          "replaced": {
+            "description": "已选择换掉",
+            "title": "Replaced",
+            "type": "boolean"
+          },
+          "selectable": {
+            "description": "可以选择换掉",
+            "title": "Selectable",
+            "type": "boolean"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "source_identity": {
+            "description": "要换上的新文件",
+            "title": "Source Identity",
+            "type": "string"
+          },
+          "subtitles": {
+            "description": "换掉时一起移除的字幕，特典不动",
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "size",
+          "identity",
+          "source_identity",
+          "replaced",
+          "selectable",
+          "reason",
+          "subtitles"
+        ],
+        "title": "LibraryFile",
+        "type": "object"
+      },
+      "LibraryFilePick": {
+        "additionalProperties": true,
+        "description": "入库预览 summary.library_files 里的一个旧文件；任何一边的文件变了，这个选择就失效。",
+        "properties": {
+          "identity": {
+            "title": "Identity",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "replace": {
+            "description": "true 换掉，false 保留",
+            "title": "Replace",
+            "type": "boolean"
+          },
+          "source_identity": {
+            "title": "Source Identity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "identity",
+          "source_identity",
+          "replace"
+        ],
+        "title": "LibraryFilePick",
         "type": "object"
       },
       "ManifestWait": {
@@ -4050,6 +4378,32 @@
           "reason"
         ],
         "title": "ManifestWait",
+        "type": "object"
+      },
+      "MappingProgress": {
+        "additionalProperties": true,
+        "description": "手动指定的集号保存了几个、报告按其中几个核对过。",
+        "properties": {
+          "checked": {
+            "title": "Checked",
+            "type": "integer"
+          },
+          "saved": {
+            "title": "Saved",
+            "type": "integer"
+          },
+          "updating": {
+            "description": "正在按新的集号重新核对，报告还是上一份",
+            "title": "Updating",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "saved",
+          "checked",
+          "updating"
+        ],
+        "title": "MappingProgress",
         "type": "object"
       },
       "MatchDecision": {
@@ -4946,6 +5300,75 @@
         "title": "PlanApply",
         "type": "object"
       },
+      "PlanExtra": {
+        "additionalProperties": true,
+        "description": "下载里的一个附加视频。",
+        "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "改动去留时用它指名文件",
+            "title": "Asset Id"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination"
+          },
+          "kept": {
+            "description": "放进 Other；false 表示已选择忽略，下载源文件也不会自动清理",
+            "title": "Kept",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "recap",
+              "menu",
+              "interview",
+              "preview",
+              "credits",
+              "comic",
+              "short",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "relative": {
+            "description": "下载目录里的相对路径",
+            "title": "Relative",
+            "type": "string"
+          },
+          "subtitles": {
+            "description": "一起整理的字幕",
+            "items": {
+              "type": "string"
+            },
+            "title": "Subtitles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "relative",
+          "kind",
+          "kept",
+          "subtitles"
+        ],
+        "title": "PlanExtra",
+        "type": "object"
+      },
       "PlanReplacement": {
         "additionalProperties": true,
         "description": "一集的旧版换成新版：路径、音轨和字幕各有什么变化。",
@@ -5023,6 +5446,14 @@
             "title": "Conflicts",
             "type": "integer"
           },
+          "extras": {
+            "description": "下载里的附加视频和去留",
+            "items": {
+              "$ref": "#/components/schemas/PlanExtra"
+            },
+            "title": "Extras",
+            "type": "array"
+          },
           "extras_added": {
             "title": "Extras Added",
             "type": "integer"
@@ -5031,6 +5462,14 @@
             "description": "已入库、这次不动的正片",
             "title": "Kept",
             "type": "integer"
+          },
+          "library_files": {
+            "description": "同一集在媒体库里没有自动换掉的其他文件",
+            "items": {
+              "$ref": "#/components/schemas/LibraryFile"
+            },
+            "title": "Library Files",
+            "type": "array"
           },
           "old_extras": {
             "items": {
@@ -7040,6 +7479,21 @@
             "title": "Boostable",
             "type": "boolean"
           },
+          "effective_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "单集下载现在实际对应的集：改过集号以改过的为准，忽略的为空",
+            "title": "Effective Keys"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -7154,12 +7608,46 @@
       },
       "ReportVideo": {
         "additionalProperties": true,
-        "description": "下载到的一个正片视频，和它现在对应的集。",
+        "description": "下载到的一个视频，和它现在对应的集。附加视频也在里面，可以逐个忽略或改成某一集。",
         "properties": {
           "asset_id": {
             "description": "下载任务 ID 加相对路径，批量重排时用它指名文件",
             "title": "Asset Id",
             "type": "string"
+          },
+          "bonus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "recap",
+                  "menu",
+                  "interview",
+                  "preview",
+                  "credits",
+                  "comic",
+                  "short",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "按文件名归入附加视频的类别；手动忽略或改成某一集以后仍然保留",
+            "title": "Bonus"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "实测片长，仅没对上的电影文件有",
+            "title": "Duration Seconds"
           },
           "extra": {
             "anyOf": [
@@ -7170,7 +7658,7 @@
                 "type": "null"
               }
             ],
-            "description": "手动指定为花絮，放进 Other",
+            "description": "放进 Other 的附加视频，自动归入或手动指定",
             "title": "Extra"
           },
           "keys": {
@@ -7190,13 +7678,25 @@
                 "type": "null"
               }
             ],
-            "description": "怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影",
+            "description": "怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影，extra 表示自动归入附加视频",
             "title": "Mapping"
           },
           "relative": {
             "description": "下载目录里的相对路径",
             "title": "Relative",
             "type": "string"
+          },
+          "segment": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "像是同一部电影拆开的一段，例如 CD1、Part 1",
+            "title": "Segment"
           },
           "transfer_id": {
             "anyOf": [
@@ -10932,7 +11432,7 @@
                 "type": "null"
               }
             ],
-            "description": "单集片长（分钟），元数据未提供时为空",
+            "description": "单集或电影的片长（分钟），元数据未提供时为空",
             "title": "Runtime"
           },
           "season": {
@@ -11597,6 +12097,18 @@
               }
             ],
             "title": "Origin Id"
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DownloadPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只看 preview：片单自动入库时，为 true 表示这次下载先预览再入库，片单设置不变",
+            "title": "Policy"
           },
           "public_confirmed": {
             "default": false,
@@ -13292,6 +13804,9 @@
             "title": "Collection Id",
             "type": "string"
           },
+          "entry": {
+            "$ref": "#/components/schemas/EntryMode"
+          },
           "transfers": {
             "items": {
               "$ref": "#/components/schemas/ReportTransfer"
@@ -13302,7 +13817,8 @@
         },
         "required": [
           "collection_id",
-          "transfers"
+          "transfers",
+          "entry"
         ],
         "title": "WebAccepted",
         "type": "object"
@@ -13544,6 +14060,18 @@
               }
             ],
             "title": "Romanized Titles"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "电影片长（分钟），元数据未提供时为空",
+            "title": "Runtime"
           },
           "source_id": {
             "anyOf": [

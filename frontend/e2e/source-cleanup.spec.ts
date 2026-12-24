@@ -98,6 +98,10 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
         message: failing ? "请检查下载器中的任务状态" : message,
       });
       body.report.source_cleanup = { status: cleanup, message, files: 0, bytes: 0 };
+      body.report.fonts = {
+        files: 3, problems: [], collected: 1, duplicates: 2, directory: "字体目录不可写",
+        packages: [{ relative: "Fonts.7z", transfer_id: transfer.id, status: "failed", reason: "压缩包已损坏", fonts: 0, duplicates: 0 }],
+      };
       body.readiness.plex = plex;
       await route.fulfill({ response, json: body });
     });
@@ -117,12 +121,24 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
     await expect(page.locator(".collection-notes")).toContainText("自动清理已停止");
     await expect(page.getByRole("button", { name: "清理源文件", exact: true })).toBeVisible();
     await expect(prompt).toHaveCount(0);
+    // 没收集到的字体包写明是哪个、为什么、目录怎么了，可以就地重试。
+    const fonts = page.getByRole("group", { name: "字体收集" });
+    await expect(fonts).toContainText("字体目录不可写");
+    await expect(fonts).toContainText("Fonts.7z · 未能收集：压缩包已损坏");
+    await expect(page.locator(".collection-notes")).toContainText("3 个字体已在字体目录中，另有 2 个内容重复");
+    const retried = page.waitForRequest((r) => r.url().endsWith(id + "/retry") && r.method() === "POST");
+    await fonts.getByRole("button", { name: "重试收集字体" }).click();
+    await retried;
     // 从说明里直接看是哪些文件、为什么留着，不用先去找清理按钮。
     await page.route("**/api/source-cleanup/preview", (route) => route.fulfill({ json: {
       token: "t", transfers: 1, files: 3, bytes: 3072, shared_bytes: 2048, free_bytes: 1024, font_root: true,
       items: [{
         id, title: "样片", skipped: [], clean: 1, ready: 1, files: 3, bytes: 3072, unlinked: ["MV.mkv"],
-        unlinked_count: 1, fonts: 0, kept: 1, seeding: 0, published: { done: 1, total: 1 },
+        unlinked_count: 1, fonts: 2, kept: 1,
+        font_packages: [
+          { name: "Sub.ass.fonts.zip", title: "样片", status: "collected", reason: "", fonts: 4, duplicates: 0 },
+          { name: "Fonts.7z", title: "样片", status: "failed", reason: "压缩包已损坏", fonts: 0, duplicates: 0 },
+        ], seeding: 0, published: { done: 1, total: 1 },
         protected: [
           { name: "SPs/MV.mkv", bytes: 1024, reason: "没有入库记录" },
           { name: "别的.txt", bytes: null, reason: "不在下载清单里" },
@@ -133,6 +149,8 @@ test("自动清理中止后不再催着核对清单，有问题的下载仍会�
     const guarded = page.getByRole("group", { name: "确认清理源文件" });
     await expect(guarded).toContainText("已入库 1/1 · 待清理 1 个下载任务 · 都已停止做种 · 已清理 1 个");
     await expect(guarded).toContainText("预计释放 1 KiB");
+    await expect(guarded).toContainText("1 个字体文件或字体包会先确认收进字体目录，再删除");
+    await expect(guarded.getByRole("list", { name: "保留的字体包" })).toHaveText("Fonts.7z · 未能收集：压缩包已损坏");
     await guarded.getByText("没有入库或会保留的文件（2）").click();
     await expect(guarded.locator(".cleanup-files")).toContainText("SPs/MV.mkv 1 KiB · 没有入库记录");
     await guarded.getByRole("button", { name: "取消" }).click();

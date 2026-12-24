@@ -622,6 +622,56 @@ def plan_occupant(data_dir, collection, key, keys, dest, listings=None):
     ], ""
 
 
+def same_episode_files(data_dir, collection, key, new_dest, *, root, siblings, listings=None):
+    """Every other file in the library that holds ``key``, with the episodes it holds and
+    what kept it from being recognized: ``{path: (keys, note)}``.
+
+    Looks where a BD replacement looks, and also at what that leaves alone: files changed
+    by hand, a film whose name does not match, and what Plex found in another folder.
+    Read-only; nothing here decides that a file may go (see ``plan_occupant``)."""
+    season, new_dest = season_of(key), Path(new_dest)
+    listings = {} if listings is None else listings
+    found = {}
+
+    def add(path, keys, note=""):
+        if _path_key(path) != _path_key(new_dest) and not path.is_symlink() and path.is_file():
+            found.setdefault(str(path), (sorted(keys), note))
+
+    with database(data_dir) as db:
+        held = {}
+        marks = ",".join("?" for _ in siblings)
+        for row in db.execute(
+            f"""SELECT dest,target FROM episode_versions
+                WHERE state='installed' AND dest<>'' AND collection IN ({marks})""",
+            sorted(siblings),
+        ):
+            held.setdefault(row["dest"], set()).add(row["target"])
+        for dest, keys in held.items():
+            if key in keys:
+                add(Path(dest), keys)
+        folders = version_folders(new_dest, season, root)
+        for folder in folders:
+            for name in _listing(folder, listings):
+                path = folder / name
+                if path.suffix.lower() not in VIDEO_SUFFIXES or str(path) in held:
+                    continue
+                keys = external_keys(name, collection, folder.name)
+                if key in keys:
+                    add(path, keys)
+            if season is None:
+                for path in _film_videos(db, folder, collection, listings)[0]:
+                    add(path, [key], "文件名对不上这部电影，不能确定是同一部")
+    looked = {_path_key(f) for f in folders} | {_path_key(new_dest.parent)}
+    for name in collection.get("plex_files") or ():
+        path = Path(name)
+        if _path_key(path.parent) in looked:
+            continue
+        keys = external_keys(path.name, collection, path.parent.name)
+        if key in keys:
+            add(path, keys, "Plex 里认作同一部作品，但不在这次入库的目录里")
+    return found
+
+
 def film_subtitles(data_dir, replaced, listings=None):
     """Subtitles another tool left beside an old film that this app has registered, each
     as a group of its own. The new film can take over the old one's name, so they would

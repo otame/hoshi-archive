@@ -13,8 +13,15 @@ from .transfers.torrents import TransferError
 
 
 def _waiting(c):
+    """可以收进别的电影片单的文件：认出来的另一部电影；自己的正片还没找到时，
+    也包括没对上的文件，它可能根本不是这部电影。"""
+    videos = c["report"].get("videos") or []
+    found = c["work"].get("kind") != "movie" or any(v["keys"] for v in videos)
     return {
-        v["asset_id"]: v for v in c["report"].get("videos") or [] if v.get("mapping") == "film"
+        v["asset_id"]: v
+        for v in videos
+        if v.get("mapping") == "film"
+        or not (found or v["keys"] or v.get("extra") or v.get("mapping"))
     }
 
 
@@ -97,6 +104,11 @@ def share(library, cid, body):
                 "UPDATE collections SET decisions=?,next_run=0,updated=? WHERE id=?",
                 (dump(decisions), stamp, other["id"]),
             )
+            if _waiting(c)[ident].get("mapping") != "film":
+                # 这边没认出来的文件，收走以后就不再问是不是这部电影。
+                own = c["decisions"]
+                own.setdefault("mappings", {})[ident] = []
+                run("UPDATE collections SET decisions=? WHERE id=?", (dump(own), cid))
             run("UPDATE collections SET next_run=0,media_revision=media_revision+1 WHERE id=?", (cid,))
             library.log(run, other["id"], "map", c["work"]["title"] + " 的下载", now=stamp)
             library.log(run, cid, "map", "收进《" + other["work"]["title"] + "》", now=stamp)

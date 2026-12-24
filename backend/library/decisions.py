@@ -1,6 +1,7 @@
 """用户对片单里某一集、某个文件的决定：放行、确认硬字幕、选字幕、指定或重排集号，
 以及目标冲突时留哪个文件。"""
 
+import json
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -125,6 +126,33 @@ def _settle_subtitles(c, action, data):
     return f"{names} 选择换成新匹配的字幕，等待写入"
 
 
+def _settle_library_files(library, c, data):
+    """入库预览里选的旧文件由新下载的换掉，返回写进记录的说明。"""
+    from ..media import MediaError
+    from ..media.conflicts import settle_library_files
+
+    picks = data.get("replacements")
+    if not (isinstance(picks, list) and picks and all(isinstance(p, dict) for p in picks)):
+        raise HTTPException(422, "请选择要换掉的旧文件")
+    row = library.store.one("SELECT payload FROM plans WHERE collection_id=?", (c["id"],))
+    if not row:
+        raise HTTPException(409, "请先生成入库预览")
+    try:
+        keys = settle_library_files(
+            library.folder,
+            library._config_for(c),
+            {**c, "plex_files": library._plex_files(c)},
+            c["decisions"],
+            json.loads(row["payload"]),
+            picks,
+        )
+    except MediaError as exc:
+        raise HTTPException(409, exc.message) from exc
+    names = "、".join("电影" if k == "movie" else k for k in keys)
+    going = sum(bool(p.get("replace")) for p in picks)
+    return f"{names} 选择换掉媒体库里的 {going} 个旧文件，等待入库" if going else f"{names} 保留旧文件"
+
+
 def _settle_extras(c, action, data):
     """旧版特典里哪些留下、哪些随旧版移除，返回写进记录的说明。"""
     files = data.get("files")
@@ -173,6 +201,8 @@ class Decisions:
                 detail = _settle_conflicts(self, c, action, data)
             elif action in ("replace_subtitle", "keep_subtitle"):
                 detail = _settle_subtitles(c, action, data)
+            elif action == "replace_files":
+                detail = _settle_library_files(self, c, data)
             elif action in ("keep_extras", "remove_extras"):
                 detail = _settle_extras(c, action, data)
             elif action == "waive":
@@ -226,6 +256,7 @@ class Decisions:
                         "resequence": "map",
                         "replace_existing": "version_chosen",
                         "keep_existing": "version_chosen",
+                        "replace_files": "version_chosen",
                         "replace_subtitle": "subtitle_chosen",
                         "keep_subtitle": "subtitle_chosen",
                         "keep_extras": "extras_chosen",

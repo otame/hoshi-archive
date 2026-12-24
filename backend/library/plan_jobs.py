@@ -24,8 +24,11 @@ KEEP = 600
 class Busy(HTTPException):
     """片库正在整理，稍后再试就能成功；和片单本身的问题分开。"""
 
+    RETRY_AFTER = 5
+
     def __init__(self, detail):
-        super().__init__(409, detail)
+        detail = detail.replace("稍后再试", f"{self.RETRY_AFTER} 秒后再试")
+        super().__init__(409, detail, headers={"Retry-After": str(self.RETRY_AFTER)})
 
 
 class PlanJob:

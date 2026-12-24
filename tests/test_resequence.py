@@ -113,15 +113,20 @@ def test_resequenced_files_publish_under_the_chosen_episodes(library):  # noqa: 
     ]
 
 
+def episodes_of(item):
+    """报告里的正片。附加视频（演示包里的 NCOP）也列在 videos 里，另外核对。"""
+    return [v for v in item["report"].get("videos") or [] if not v.get("bonus")]
+
+
 def wait_for_mapping(client, cid, asset_ids, mapping, last_keys, timeout=25):
     deadline = time.monotonic() + timeout
     while True:
         item = request(client, "GET", "/collections/" + cid)
-        videos = item["report"].get("videos") or []
-        # 下载清单重新核对期间可能暂时为空。等同一批文件全部返回，再核对末集。
+        videos = episodes_of(item)
+        # 下载清单重新核对期间保留上一份结果，不能暂时变空。
+        assert [v["asset_id"] for v in videos] == asset_ids
         if (
-            [v["asset_id"] for v in videos] == asset_ids
-            and videos[-1]["mapping"] == mapping
+            videos[-1]["mapping"] == mapping
             and videos[-1]["keys"] == last_keys
         ):
             return item
@@ -138,7 +143,10 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         pack = next(i for i in search(client, cid)["items"] if i["type"] == "bdrip")
         submit(client, cid, pack)
         # 演示的 BD 包只有前十二集。
-        videos = wait_progress(client, cid, (12, 12, 12))["report"]["videos"]
+        ready = wait_progress(client, cid, (12, 12, 12))
+        videos = episodes_of(ready)
+        [reel] = [v for v in ready["report"]["videos"] if v.get("bonus")]
+        assert (reel["mapping"], reel["bonus"], reel["keys"]) == ("extra", "credits", [])
         assert [v["keys"] for v in videos] == [[key] for key in keys[:12]]
         last = videos[-1]
         assert last["mapping"] and last["mapping"] != "manual"
@@ -169,7 +177,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
             last["asset_id"]: ["S01E13"]
         }
         moved = wait_for_mapping(client, cid, every, "manual", ["S01E13"])
-        assert moved["report"]["videos"][-1]["keys"] == ["S01E13"]
+        assert episodes_of(moved)[-1]["keys"] == ["S01E13"]
         row = next(r for r in moved["report"]["rows"] if r["key"] == "S01E13")
         assert row["relative"] == last["relative"] and row["mapping"] == "manual"
         # 进度等异步记录可以先于页面刷新到达。只核对这次操作的新增记录。
@@ -185,7 +193,7 @@ def test_resequence_through_the_collection_page_action(tmp_path):
         assert resolve(files=[last["asset_id"]]).status_code == 200
         assert library_.collection(cid)["decisions"]["mappings"] == {}
         restored = wait_for_mapping(client, cid, every, last["mapping"], last["keys"])
-        videos = restored["report"]["videos"]
+        videos = episodes_of(restored)
         assert [v["keys"] for v in videos] == [[key] for key in keys[:12]]
 
         # 恢复整包自动识别后，再单独互换前两集并忽略最后一个文件。

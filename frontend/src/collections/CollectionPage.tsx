@@ -5,11 +5,13 @@ import Releases from "../releases/Releases";
 import { ArchiveScope, SeasonProgress, unresolvedPackFiles } from "./ArchiveScope";
 import Subtitles from "./Subtitles";
 import OtherFilm from "./OtherFilm";
+import { OnlyFilm } from "./OnlyFilm";
+import { FontNotes } from "./FontNotes";
 import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "../work/artwork";
 import { OrderDiff } from "./OrderDiff";
 import { listedSiblings, ownSeason, SeasonSwitch } from "./SeasonSwitch";
 import { TrackingTab } from "./TrackingTab";
-import { NextStep, StagingStrip, TrackingRecord, UpgradeStrip } from "./detailParts";
+import { MappingStrip, NextStep, StagingStrip, TrackingRecord, UpgradeStrip } from "./detailParts";
 import { scopeOf } from "./scope";
 import { reportRows } from "./status";
 import { CollectionHero } from "./CollectionHero";
@@ -101,10 +103,11 @@ export function Collection({
       (report.scope_candidates || []).some((s) => s.season === 0) ||
       (report.videos || []).some(
         (v) =>
-          v.keys.length > 1 ||
+          v.mapping !== "extra" &&
+          (v.keys.length > 1 ||
           /(?:vol(?:ume)?|dis[ck]|第\s*[0-9一二三四五六七八九十]+\s*[卷巻枚盘盤碟])/i.test(
             v.relative,
-          ),
+          )),
       ));
   const unsubbed = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
@@ -156,15 +159,16 @@ export function Collection({
         <OtherFilm collection={c} disabled={disabled} changed={change}
           send={(payload) => action.run(() => issueAction(payload))} />
       )}
+      {c.work.kind === "movie" && (
+        <OnlyFilm collection={c} rows={rows} disabled={disabled} mapping={mapping} changed={change}
+          send={(payload) => action.run(() => issueAction(payload))} />
+      )}
       <NextStep collection={c} rows={rows} open={B} />
+      <MappingStrip progress={c.mapping_progress} />
       <StagingStrip staging={c.staging} />
       <UpgradeStrip collection={c} changed={change} />
       <CollectionNotes collection={c} rows={rows} absorbed={absorbed} later={later} changed={change} />
-      {report.fonts?.problems?.map((problem: string, i: number) => (
-        <Notice key={i} tone="warn">
-          {problem}
-        </Notice>
-      ))}
+      <FontNotes collection={c} disabled={disabled} changed={change} />
       <Notice tone="error">
         {error ||
           action.message ||

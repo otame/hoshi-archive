@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from media_fixtures import _file, _run, media_library  # noqa: F401
+from media_fixtures import WORK, _file, _run, _targets, media_library  # noqa: F401
 
 from backend import film_share, media, plex_import
-from backend.media import retirement
+from backend.media import pack_review, retirement
 from backend.media.core import classify, film_matches
 from backend.media.movie_pack import sort_files
 from backend.release_titles import film_query
@@ -235,6 +235,68 @@ def test_manual_movie_match_is_visible_before_publication(lib, monkeypatch):
     final = lib.collection(cid)["report"]
     assert final["progress"]["published"] == 1 and final["complete"]
     assert Path(final["rows"][0]["destination"]).read_bytes() == b"movie"
+
+
+@pytest.mark.integration
+def test_the_only_unmatched_film_is_described_and_confirmed_by_hand(lib, monkeypatch):
+    """目录写的是副标题、文件名写的是 Movie 2：说明是哪个文件、多长，由人确认，不猜。"""
+    film = order(lib, {"provider": "tmdb", "kind": "movie", "source_id": "910002", "year": 2026,
+                       "title": "北极光 渡海之歌", "original_title": "オーロラ 渡海の歌"})
+    show = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False})
+    name = "[Orbit] Hoshi Archive - Song of Crossing [BDRip]/Hoshi Archive Movie 2 [1080p].mkv"
+    feature = _file(lib, name, b"feature", "tr", "bdrip", name.split("/")[0])
+    reel = _file(lib, name.replace("Movie 2", "Movie 2 PV"), b"pv", "tr", "bdrip", name.split("/")[0])
+    monkeypatch.setattr("backend.media.workflow.probe", lambda path, *a, **k: {
+        "streams": [{"codec_type": "video"}],
+        "format": {"duration": "6240.0" if Path(path).read_bytes() == b"feature" else "90.0"},
+    })
+
+    _, result, _, report = _run(lib, film, [feature, reel])
+    assert not result["published"] and [i["code"] for i in report["issues"]] == ["MAPPING_REQUIRED"]
+    videos = {v["relative"]: v for v in report["videos"]}
+    waiting = videos[feature["relative"]]
+    assert (waiting["keys"], waiting["duration_seconds"], waiting.get("segment")) == ([], 6240.0, None)
+    assert videos[reel["relative"]]["mapping"] == "extra"
+    # 确认以前读过的字幕预览还不知道片长。
+    subtitle = {"id": "sub", "label": "movie.chs.ass", "language": "zh-Hans", "purpose": "full",
+                "end": 6000.0, "sha256": "x", "members": []}
+    draft = pack_review.make_draft(lib, lib.collection(film["id"]), "movie.zip",
+                                   {"items": [subtitle], "issues": []})
+    assert [r["duration"] for r in draft["rows"]] == [None]
+
+    lib.decide(film["id"], "resequence", {"mappings": {waiting["asset_id"]: ["movie"]}})
+    _, result, _, report = _run(lib, film, [feature, reel])
+    assert result["published"][:1] == ["movie"] and not report["issues"]
+    assert float(report["rows"][0]["duration_seconds"]) == 6240.0
+    [row] = pack_review.current(lib, film["id"])["rows"]
+    assert float(row["duration"]) == 6240.0
+    # 文件名里的 2 不会动到同系列剧集的第 2 集。
+    assert lib.collection(show["id"])["decisions"] == {}
+
+    # CD1、CD2 是同一部电影拆开的，不能当成一部确认。
+    parts = [_file(lib, f"Film/Hoshi Archive Movie CD{n}.mkv", b"part%d" % n, "pt", "bdrip", "Film")
+             for n in (1, 2)]
+    other = order(lib, {"provider": "tmdb", "kind": "movie", "source_id": "910003", "year": 2026,
+                        "title": "北极光 极夜"})
+    *_, report = _run(lib, other, parts)
+    assert [v["segment"] for v in report["videos"]] == [True, True]
+
+
+@pytest.mark.integration
+def test_an_unmatched_file_can_go_to_the_film_it_really_is(lib, monkeypatch):
+    c = order(lib, PART2)
+    link(lib, c["id"])
+    file = _file(lib, FIRST + ".mkv", b"film", "tr", "bdrip", RELEASE)
+    cycle(lib, c, [file])
+    [offered] = film_share.options(lib, c["id"])["items"]
+    wanted = {"work": PART1, "order": "aired", "targets": TARGETS, "policy": {"preview": False}}
+    monkeypatch.setattr(film_share, "resolve", lambda *a, **k: wanted)
+    other = film_share.share(lib, c["id"], {"asset_id": offered["asset_id"], "work_ref": PART1})
+    assert lib.collection(other["id"])["decisions"]["mappings"] == {offered["asset_id"]: ["movie"]}
+    # 原来的片单还缺自己的正片，但不再追问这个文件。
+    *_, report = cycle(lib, c, [file])
+    assert not report["issues"] and not report["complete"]
+    assert film_share.options(lib, c["id"])["items"] == []
 
 
 @pytest.mark.integration

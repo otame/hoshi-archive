@@ -6,13 +6,13 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections import ChainMap
+from collections import ChainMap, OrderedDict
 from collections.abc import Mapping, Sequence
 from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from ..db import TRANSFER, TRANSFER_DEMO, connect, operations_path
+from ..db import TRANSFER, TRANSFER_DEMO, change_stamp, connect, operations_path
 from ..storage import json_dict
 from .core import token
 from .subtitles import database
@@ -645,12 +645,32 @@ def _source_proof(row) -> tuple[str, dict] | None:
     return (tid, payload) if payload else None
 
 
+#: 整个片库的入库账本：操作库路径 → (变更记号, 片单, 账本)。结果只读，各次请求共用。
+_evidence = OrderedDict()
+
+
 def load_ledger_evidence(data_dir, cids) -> _LedgerEvidence:
-    """按 400 个一批读出这些片单的被替换集、已入库版本和入库回执；操作库不存在时全空。"""
-    evidence = _LedgerEvidence({}, {}, {})
+    """读出这些片单的被替换集、已入库版本和入库回执；操作库不存在时全空。只读，不要改。
+
+    片库页每隔几秒要全部片单的账本，操作库没有新的提交时用上次读到的。"""
     ops_path = operations_path(data_dir)
     if not cids or not ops_path.is_file():
-        return evidence
+        return _LedgerEvidence({}, {}, {})
+    if len(cids) == 1:
+        return _read_ledger_evidence(data_dir, cids)
+    seen, wanted = change_stamp(ops_path), frozenset(cids)
+    last, held, evidence = _evidence.get(ops_path, (None, None, None))
+    if seen is None or seen != last or held != wanted:
+        evidence = _read_ledger_evidence(data_dir, cids)
+        _evidence[ops_path] = (seen, wanted, evidence)
+        while len(_evidence) > 4:
+            _evidence.popitem(last=False)
+    return evidence
+
+
+def _read_ledger_evidence(data_dir, cids):
+    """按 400 个一批查。"""
+    evidence = _LedgerEvidence({}, {}, {})
     with database(data_dir) as db:
         for chunk in batched(cids, 400, strict=False):
             placeholders = ",".join("?" for _ in chunk)

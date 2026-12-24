@@ -204,3 +204,70 @@ test("只补一集的片单分开写本次和整季，库里原有的集不算�
     await request.delete(path);
   }
 });
+
+test("自动入库的片单可以只让这次下载先预览，提交前后都说明生效方式", async ({ page, request }) => {
+  // 这部电影前面的用例没有入过库：演示片库是整个文件共用的。
+  const task = await (
+    await request.post("/api/collections", {
+      data: { work_ref: { provider: "tvdb", kind: "movie", source_id: "810002" }, keys: ["movie"] },
+    })
+  ).json();
+  const path = "/api/collections/" + task.id;
+  try {
+    await page.goto("/#/collections/" + task.id);
+    await page.getByRole("button", { name: "选择片源 →" }).click();
+    await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+    await page.locator(".release").first().getByRole("button", { name: "选择发行包" }).click();
+    const dock = page.getByRole("region", { name: "确认发行包" });
+    await expect(dock).toContainText("不勾选时，整理好后自动入库");
+    await dock.getByLabel("这次先预览，核对后再入库").check();
+    await dock.getByRole("button", { name: "确认下载", exact: true }).click();
+    await expect(page.getByText(/下载任务已受理.*整理好后等你核对预览，再写入媒体库/)).toBeVisible();
+    await expect
+      .poll(async () => (await (await request.get(path)).json()).report.rows?.[0]?.status, { timeout: 30_000 })
+      .toBe("ready");
+    await expect(page.getByText("这次下载选了先预览，核对后再写入媒体库。")).toBeVisible();
+    // 确认之前，媒体库里什么都没有写。
+    expect((await (await request.get(path)).json()).progress.published).toBe(0);
+    await page.getByRole("button", { name: "入库预览", exact: true }).click();
+    await page.getByRole("button", { name: "生成预览" }).click();
+    await page.getByRole("button", { name: "执行此计划" }).click();
+    await expect
+      .poll(async () => (await (await request.get(path)).json()).progress.published, { timeout: 30_000 })
+      .toBe(1);
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});
+
+test("改过集号的单集下载写明原编号和现在的集，空出来的集可以再选", async ({ page, request }) => {
+  const task = await (
+    await request.post("/api/collections", {
+      data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" }, keys: Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0")) },
+    })
+  ).json();
+  const path = "/api/collections/" + task.id;
+  const transfers = [
+    { id: "a", title: "虚构短剧 - 01", status: "ready", target_keys: ["S01E01"], effective_keys: ["S01E02"] },
+    { id: "b", title: "虚构短剧 - 03", status: "ready", target_keys: ["S01E03"], effective_keys: [] },
+  ];
+  await page.route("**" + path, async (route) => {
+    const c = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...c, report: { ...c.report, transfers } } });
+  });
+  try {
+    await page.goto("/#/collections/" + task.id);
+    await page.getByRole("button", { name: "选择片源 →" }).click();
+    const list = page.getByRole("region", { name: "下载器任务" });
+    await expect(list).toContainText("提交时是 S01E01，改后对应 S01E02。S01E01 已空出来，可以重新下载");
+    await expect(list).toContainText("提交时是 S01E03，已改为不入库，不再占用集号");
+    await page.getByRole("button", { name: "WEB 完结" }).click();
+    await page.getByText("手动导入磁力或种子", { exact: true }).click();
+    const range = page.getByLabel("导入范围");
+    await expect(range.locator("option[value=S01E01]")).toBeEnabled();
+    await expect(range.locator("option[value=S01E02]")).toBeDisabled();
+    await expect(range.locator("option[value=S01E03]")).toBeEnabled();
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});

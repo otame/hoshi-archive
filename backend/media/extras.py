@@ -33,6 +33,7 @@ from .release_assets import (
     extra_season,
     file_operation,
     other_folder,
+    same_video_name,
     sidecar_files,
 )
 from .replace import (
@@ -185,6 +186,7 @@ class _ExtrasPlanner:
         self.published_seasons = defaultdict(set)
         self.matched_subs = {p for group in ctx.indexed.values() for p in group}
         self.loose_subtitles = {}
+        self.ignored = ctx.ignored_extras
 
     def location(self, season):
         """The season's Other folder, the names taken in it, and this collection's
@@ -240,6 +242,10 @@ class _ExtrasPlanner:
             return next(iter(already))
         raise MediaError("TARGET_CONFLICT", "该附属文件已有多个入库位置，请核对媒体库")
 
+    def _of_ignored_extra(self, transfer, name):
+        """A subtitle of a reel the user left out stays out with it."""
+        return any(same_video_name(name, video) for video in self.ignored.get(transfer, ()))
+
     def loose_destination(self, folder, name, src):
         dst = folder / "Subtitles" / name
         other = self.loose_subtitles.get(_path_key(dst))
@@ -257,7 +263,9 @@ class _ExtrasPlanner:
         ``info`` (the extra's report entry) records where it goes."""
         rel = info["relative"]
         src = confined(raw, self.roots)
-        if src in self.matched_subs:
+        if src in self.matched_subs or (
+            info["type"] != "extra" and self._of_ignored_extra(asset.get("transfer_id"), src.name)
+        ):
             return []
         if str(src) in self.swept_sources:
             info.update(published=True, replaced=True)
@@ -331,7 +339,9 @@ class _ExtrasPlanner:
         member = Path(item["label"])
         origin = item["bundle_label"] + "/" + str(member.with_suffix(""))
         src = Path(item["path"])
-        if str(src) in self.swept_sources:
+        if str(src) in self.swept_sources or self._of_ignored_extra(
+            item.get("bundle_transfer"), member.name
+        ):
             return None
         name = (
             clean_segment(member.stem) + "-" + token(origin)[:8] + member.suffix.lower()

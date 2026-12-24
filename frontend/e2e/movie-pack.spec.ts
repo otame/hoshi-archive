@@ -179,3 +179,55 @@ test("电影片单能指定正片和花絮，并把另一部电影收进它的�
     await request.delete("/api/collections/" + id).catch(() => {});
   }
 });
+
+test("唯一的正片候选可以一次确认，不是这部时另选，分段不给快捷确认", async ({ page, request }) => {
+  const created = await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const id = (await created.json()).id as string;
+  const file = video("[组名] 特别篇 BD.mkv", { duration_seconds: 5400 });
+  const bonus = video("Extras/Menu.mkv", { mapping: "extra", extra: true, bonus: "menu" });
+  let videos = [file, bonus];
+  const decisions: unknown[] = [];
+  await page.route("**/api/collections/" + id, async (route) => {
+    const c = await (await route.fetch()).json();
+    const targets = [{ ...c.targets[0], runtime: 88 }];
+    await route.fulfill({ json: { ...c, targets, report: { ...c.report, videos } } });
+  });
+  await page.route("**/api/collections/" + id + "/films", (route) => route.fulfill({ json: { items: [
+    { asset_id: file.asset_id, relative: file.relative, query: "特别篇", collections: [] },
+  ] } }));
+  await page.route("**/api/issues/**", async (route) => {
+    decisions.push(route.request().postDataJSON());
+    await route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto("/#/collections/" + id);
+    const card = page.getByRole("region", { name: "确认电影正片" });
+    await expect(card).toContainText("88 分钟");
+    await expect(card).toContainText("[组名] 特别篇 BD.mkv · 90 分钟");
+    await expect(card).toContainText("另有 1 个附加视频会放进 Other");
+    await expect(card).not.toContainText("片长差得比较多");
+    await card.getByRole("button", { name: "不是这部" }).click();
+    await expect(card.getByRole("searchbox", { name: "搜索电影" })).toHaveValue("特别篇");
+    await card.getByRole("button", { name: "返回核对" }).click();
+    expect(decisions).toEqual([]);
+    await card.getByRole("button", { name: "确认就是这部电影" }).click();
+    await expect.poll(() => decisions).toEqual([
+      { action: "resequence", mappings: { [file.asset_id]: ["movie"] }, extras: [] },
+    ]);
+
+    // 片长差很多时要提醒；分段和多个候选都不给一键确认。
+    videos = [{ ...file, duration_seconds: 1500 }];
+    await page.reload();
+    await expect(card).toContainText("片长差得比较多");
+    videos = [video("Film CD1.mkv", { segment: true }), video("Film CD2.mkv", { segment: true })];
+    await expect(card).toContainText("Film CD1.mkv、Film CD2.mkv 只是一部电影的一段");
+    videos = [video("A.mkv"), video("B.mkv")];
+    await expect(card).toContainText("有 2 个文件可能是正片");
+    await expect(card.getByRole("button")).toHaveCount(0);
+  } finally {
+    await request.delete("/api/collections/" + id).catch(() => {});
+  }
+});

@@ -384,6 +384,19 @@
 .import-row input {
   width: 100%;
 }
+.entry-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-size: 14px;
+}
+.entry-choice small,
+small.entry-choice {
+  font-size: 13px;
+  color: var(--muted);
+}
 .release-dock {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

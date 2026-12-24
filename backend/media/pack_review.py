@@ -232,6 +232,21 @@ def latest(folder, cid):
         return json.loads(row[0]) if row else None
 
 
+def current(library, cid):
+    """上次的匹配预览。片长照现在的报告更新：预览以后才确认了正片时，不能沿用旧时长。"""
+    draft = latest(library.folder, cid)
+    if not draft or draft["confirmed"]:
+        return public(draft)
+    reports = {r["key"]: r for r in library.collection(cid)["report"].get("rows", [])}
+    items = {item["id"]: item for item in draft["items"]}
+    for row in draft["rows"]:
+        found = reports.get(row["key"]) or {}
+        row["duration"] = found.get("duration_seconds")
+        if row["selected"] and _too_long(items[row["selected"]], found):
+            row["selected"] = ""
+    return public(draft)
+
+
 def public(draft):
     if not draft:
         return None
