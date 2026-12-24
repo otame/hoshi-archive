@@ -156,6 +156,17 @@ export function SubtitleOptions({
   };
   return (
     <>
+    {row.subtitle_review && !row.subtitle_satisfied && (
+      <div role="group" aria-label={episodeLabel(row.key) + " 片外字幕核对"}>
+        <Notice tone="warn">
+          {`正片已有字幕「${row.subtitle_review.label}」。${row.subtitle_review.reason}。`
+            + "片外如果只是宣传或下集预告，可以确认正片完整；字幕文件不会改动。"}
+        </Notice>
+        <button disabled={disabled} onClick={() => pick(row.subtitle_review!.id)}>
+          正片字幕完整，使用这份
+        </button>
+      </div>
+    )}
     {row.subtitle_open && row.subtitle && (
       <Notice>
         {`有几份${languageName(String(row.subtitle.language))}字幕，对应的配音或地区版本不同。`
@@ -216,7 +227,8 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
     s.written_as && `写入 ${s.written_as}`,
     s.preview?.slice(0, 2).join(" / "),
   ].filter(Boolean).join(" · ");
-  const fault = s.invalid || s.warning;
+  const fault = s.invalid || s.warning ||
+    (s.converted_from && `原文件是 ${s.converted_from} 编码，已按原文转成 UTF-8`);
   return (
     <>
       {text && <small>{text}</small>}

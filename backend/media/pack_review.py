@@ -26,10 +26,12 @@ from .library_subtitles import (
     spoken_lines,
 )
 from .publish import owns_file
-from .release_assets import written_suffix
+from .release_assets import same_video_name, written_suffix
 from .season_subtitles import numbered_member, pack_script, paired_number
 from .subtitles import (
     TEXT,
+    cautions,
+    clock,
     coverage,
     coverage_text,
     database,
@@ -170,6 +172,74 @@ def _review_reason(archive, label, collection, own_bonus=False):
     if not common <= wanted:
         return "该文件的季号不属于当前片单"
     return ""
+
+
+#: 只由目录或包名里的季号得出的疑问：和库里的成品同名时，以同名为准。
+_SEASON_REASONS = (
+    "包名、目录与文件的季号不一致", "包含多个季度，文件未标明所属季", "该文件的季号不属于当前片单"
+)
+
+
+def _original_names(rows):
+    """成品入库前的文件名：``[(集, 去掉「S00E01-」前缀的文件名)]``。"""
+    return [
+        (key, Path(re.sub(r"^S\d+E\d+(?:-E?\d+)?\s*-\s*", "", Path(raw).name, flags=re.I)))
+        for key, row in rows.items()
+        if row.get("published") and (raw := row.get("destination"))
+    ]
+
+
+def _same_release_key(item, originals):
+    """和这份字幕同名的成品是哪一集；没有或不止一集时为 None。"""
+    name = PurePosixPath(str(item["label"]).replace("\\", "/")).name
+    # 「01.chs.ass」这样只有编号的名字，哪部作品都对得上，不能当依据。
+    if len(re.findall(r"[^\W\d_]", re.sub(r"\.[^.]*$|\[[^\]]*\]", "", name))) < 4:
+        return None
+    found = {key for key, video in originals if same_video_name(name, video)}
+    return found.pop() if len(found) == 1 else None
+
+
+def _prefer_same_name(item, key, row):
+    """同名的成品比目录里的季号可信：特典常按原来的季分目录，TMDB 却都放在第 0 季。"""
+    item["hint"] = key
+    if item["review_reason"] in _SEASON_REASONS:
+        seasons = "、".join(
+            f"第 {s} 季"
+            for s in sorted(set().union(*(
+                seasons_in(part) for part in PurePosixPath(item["label"].replace("\\", "/")).parts
+            )))
+        )
+        item["review_reason"] = ""
+        item["match_note"] = f"和媒体库里 {key} 的原文件同名" + (
+            f"；目录写的是{seasons}，以同名文件为准" if seasons else ""
+        )
+    try:
+        duration = float(row.get("duration_seconds") or 0)
+    except (TypeError, ValueError):
+        return
+    if duration and item.get("end", 0) < 0.5 * duration and not item["review_reason"]:
+        item["review_reason"] = (
+            f"和 {key} 的原文件同名，但字幕到 {clock(item['end'])} 就结束了，片长 {clock(duration)}"
+        )
+
+
+def _drop_regular_numbers(items, rows):
+    """特别篇片单里，只凭编号对上、片长却装不下的字幕多半是正篇：不给出集号，说明依据。"""
+    numbered = [
+        i for i in items
+        if i["hint"] and not i.get("same_name") and not i["bonus"] and not infer_keys(i["label"])[0]
+    ]
+    measured = [i for i in numbered if (rows.get(i["hint"]) or {}).get("duration_seconds")]
+    long = {i["id"]: _coverage(i, rows[i["hint"]]) for i in measured if _too_long(i, rows[i["hint"]])}
+    whole = 2 * len(long) > len(measured)
+    for item in numbered:
+        if found := long.get(item["id"]):
+            reason = f"编号对应 {item['hint']}，片长却不符（{found['text']}），像是正篇的字幕"
+        elif whole:
+            reason = "同一个包里按编号对上的特别篇片长都不符，像是正篇的字幕"
+        else:
+            continue
+        item.update(hint=None, review_reason=item["review_reason"] or reason)
 
 
 def _disallowed(item, policy):
@@ -506,6 +576,8 @@ def make_draft(library, collection, name, result):
     settled = settled_languages(pool(library.folder, collection), collection["decisions"])
     strict = (collection.get("policy") or {}).get("strict_simplified")
     known = None
+    current_rows = {r["key"]: r for r in collection["report"].get("rows", [])}
+    originals = _original_names(current_rows)
     for original in result["items"]:
         item = dict(original)
         _enrich_item_meta(item, collection.get("work"))
@@ -545,6 +617,13 @@ def make_draft(library, collection, name, result):
             )
             if conflict:
                 item["review_reason"] = conflict
+        elif not item["hint"] and not item["review_reason"] and (
+            infer_keys(item["label"])[1] == "MAPPING_CONFLICT"
+        ):
+            item["review_reason"] = "文件名里的几个集号互相矛盾，请核对后手动指定"
+        if same := _same_release_key(item, originals):
+            item["same_name"] = True
+            _prefer_same_name(item, same, current_rows[same])
         if item["hint"] and not item["review_reason"] and wanted_seasons - {0, 1, None}:
             if known is None:
                 known = _season_dialogue(collection["report"].get("rows", []))
@@ -555,6 +634,9 @@ def make_draft(library, collection, name, result):
         if item["needs_language"] and not item["review_reason"]:
             item["review_reason"] = "片单要求简体中文，请先指定这份字幕的语言"
         items.append(item)
+    if wanted_seasons == {0}:
+        _drop_regular_numbers(items, current_rows)
+    for item in items:
         if item["hint"] and not item["unavailable"] and not item["review_reason"]:
             grouped[item["hint"]].append(item)
     if not items:
@@ -572,7 +654,6 @@ def make_draft(library, collection, name, result):
     from .decisions import chosen_subtitle_id
     from .ledger import legacy_version_id
 
-    current_rows = {r["key"]: r for r in collection["report"].get("rows", [])}
     decisions = {}
     for target in collection["targets"]:
         key = target["key"]
@@ -697,6 +778,7 @@ def public(draft):
         "items": [
             {
                 "written_as": written_suffix(item, chosen=True) if item.get("path") else None,
+                "cautions": cautions(item),
             } | {
                 k: v
                 for k, v in item.items()
@@ -719,6 +801,7 @@ def public(draft):
                     "preview",
                     "hint",
                     "review_reason",
+                    "match_note",
                     "unavailable",
                     "folder",
                     "group",

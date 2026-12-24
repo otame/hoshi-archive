@@ -173,6 +173,16 @@ def test_subtitle_language_purpose_and_utf16_decoding():
     other = advertised([(1432 + 5 * i, f"还没说完的第{i}句") for i in range(4)])
     assert subtitles.overrun(other, 1421.0) == "review"
 
+    # 起止时间相同的中文播放时看不到：说明条数和位置，不改正文；0 秒处的备注不算。
+    hidden = subtitles.inspect_text("01.chs.ass", (
+        "[Events]\nFormat: Start, End, Style, Text\n"
+        "Dialogue: 0:00:00.00,0:00:00.00,Default,本字幕仅供学习\n"
+        "Dialogue: 0:00:05.00,0:00:06.00,Default,第一句\n"
+        "Dialogue: 0:38:47.40,0:38:47.40,Default,这一句看不到\n"
+    ).encode())
+    assert hidden["unshown"] == {"count": 1, "at": [2327.4]} and hidden["cues"] == 1
+    assert "1 条" in subtitles.unshown_text(hidden) and "38:47" in subtitles.unshown_text(hidden)
+
     names = ("Vivy -Fluorite Eye's Song-",)
     label = "[G] Vivy Fluorite Eye's Song [01].sc.ass"
     assert subtitles.purpose(label, names) == "unknown"

@@ -1022,6 +1022,43 @@ def test_subtitles_for_other_dubs_stay_apart_and_no_default_is_called_a_choice(l
 
 
 @pytest.mark.integration
+def test_lines_after_the_video_wait_for_a_look_instead_of_counting_as_missing(lib):
+    from backend.subtitle_autofill import missing_rows
+
+    def episode(late, style="zhengwen"):
+        lines = [(25 * i, f"港口的灯又亮了，这是第{i}句") for i in range(1, 57)]
+        lines += [(1452 + 3 * i, text) for i, text in enumerate(late)]
+        return "[Events]\nFormat: Start, End, Style, Text\n" + "".join(
+            f"Dialogue: 0:{t // 60:02}:{t % 60:02}.00,0:{t // 60:02}:{t % 60:02}.90,{style},{text}\n"
+            for t, text in lines
+        )
+
+    c = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False})
+    promo = ["下回 星港的来客", "星港文库 好评贩售中", "书籍第三卷", "敬请期待", "感谢观看"]
+    chat = ["你怎么还在这里", "我在等你", "走吧", "嗯", "一起回去"]
+    assets = []
+    for n, late in enumerate((promo, chat), 1):
+        assets.append(_file(lib, f"Hoshi Archive - 0{n}.mkv", f"ep{n}".encode(), "tr"))
+        assets.append(_file(lib, f"Hoshi Archive - 0{n}.zh.ass", episode(late), "tr"))
+    original = Path(assets[3]["path"]).read_bytes()
+    _, _, plan, _ = run_media(lib, c, assets)
+    # 出版宣传和下回预告：正片字幕直接可用。
+    assert _row(plan, "S01E01")["subtitle_satisfied"]
+    # 分不清是不是对白：给出时间范围等人看，但不算没有字幕，也不去另找一份。
+    row = _row(plan, "S01E02")
+    assert not row["subtitle_satisfied"] and row["subtitle_pending"]
+    review = row["subtitle_review"]
+    assert "24:12" in review["reason"] and "5 条" in review["reason"]
+    assert missing_rows({"report": {"rows": [{**row, "source": "x"}]}}) == []
+    lib.decide(c["id"], "subtitle", {"key": "S01E02", "candidate_id": review["id"]})
+    _, result, plan, _ = run_media(lib, c, assets)
+    row = _row(plan, "S01E02")
+    assert not result["issues"] and row["subtitle_satisfied"] and "subtitle_review" not in row
+    [written] = Path(row["destination"]).parent.glob("*S01E02*.ass")
+    assert written.read_bytes() == original
+
+
+@pytest.mark.integration
 def test_subtitles_wait_for_their_video_and_sidecars_can_be_left_out(lib, monkeypatch):
     _with_tracks(monkeypatch, ("简体中文", "ass"), ("繁體中文", "ass"))
     c = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False})

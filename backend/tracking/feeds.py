@@ -91,6 +91,14 @@ _DEMO_SUBGROUPS = (
 )
 
 
+class AddressBlocked(TransferError):
+    """域名解析到了内网、回环或保留地址，没有发出请求。"""
+
+
+class HostUnresolved(TransferError):
+    """域名现在解析不出地址。"""
+
+
 def _is_forbidden_ip(addr) -> bool:
     candidates = [addr]
     if isinstance(addr, ipaddress.IPv6Address):
@@ -123,7 +131,7 @@ def _validate_ip_text(ip_str: str) -> None:
             "UNSAFE_FEED_URL", "自定义 RSS 域名解析到无效 IP 地址", 422
         ) from None
     if _is_forbidden_ip(addr):
-        raise TransferError(
+        raise AddressBlocked(
             "UNSAFE_FEED_URL",
             "自定义 RSS 仅允许访问公网 HTTPS 地址，禁止内网、回环或保留地址",
             422,
@@ -182,11 +190,11 @@ def _resolve_safe_custom_url(url: str, *, resolver=None) -> tuple[str, str, list
         try:
             infos = resolve_fn(host, 443)
         except OSError:
-            raise TransferError(
+            raise HostUnresolved(
                 "UNSAFE_FEED_URL", "无法解析自定义 RSS 域名，请检查地址", 422
             ) from None
         if not infos:
-            raise TransferError(
+            raise HostUnresolved(
                 "UNSAFE_FEED_URL", "自定义 RSS 域名未解析到有效公网地址", 422
             )
         seen_ips: set[str] = set()

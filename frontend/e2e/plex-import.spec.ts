@@ -96,6 +96,20 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
       .poll(async () => (await find())?.progress, { timeout: 15_000 })
       .toMatchObject({ published: 2, total: 2 });
     const adopted = await find();
+
+    // 已经认领的也能重新配对：两个视频对调，片单跟着改；撤销后完全还原。
+    await panel.getByRole("button", { name: "视频与字幕配对" }).click();
+    const pairing = panel.getByRole("region", { name: "视频与字幕配对" });
+    const names = files.map((file) => path.basename(file));
+    await pairing.getByLabel(`视频 ${names[0]} 目标集号`).selectOption("S02E02");
+    await pairing.getByLabel(`视频 ${names[1]} 目标集号`).selectOption("S02E01");
+    await pairing.getByRole("button", { name: "预览双时间轴" }).click();
+    await expect(pairing).toContainText("这一季已经认领");
+    await pairing.getByRole("button", { name: /^确认应用配对/ }).click();
+    await expect(pairing).toContainText("片单里的集号、入库记录和字幕选择已一起更新");
+    files.forEach((file, n) => expect(readFileSync(file).length).toBe(sample.length + (1 - n) + 3));
+    await pairing.getByRole("button", { name: "撤销整组变更" }).click();
+    await expect(pairing).toContainText("已撤销整组变更");
     await page.getByRole("navigation", { name: "主导航" }).getByRole("link", { name: "片库" }).click();
     await expect(page.locator('a[href="#/collections/' + adopted.id + '"]').first()).toBeVisible();
     // 文件还是原来的两个，一个字节都没动。

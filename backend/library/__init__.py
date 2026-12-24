@@ -215,6 +215,8 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
 
     def organize_status(self, c):
         """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。"""
+        from ..media.adoption import adoption_state
+
         cid = c["id"]
         ws = self.work_status(cid)
         holder = ws["holder"]
@@ -262,6 +264,15 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
             stage, label = "selectable_subtitles", "分集已识别，可选字幕"
         elif downloaded > 0:
             stage, label = "ready_to_archive", "字幕已齐，可预览或入库"
+        elif not rows and (adopted := adoption_state(self.folder, c)):
+            # 认领来的作品文件已经在库里，只是还没轮到识别，不是等着下载。
+            stage = "waiting_organize"
+            label = (
+                "等待识别库存文件（正在处理其他作品）"
+                if held_by_other
+                else "库存文件已登记，等待后台识别"
+            )
+            pending_files = adopted["adopted_files"]
         else:
             stage, label = "idle", "待下载"
 

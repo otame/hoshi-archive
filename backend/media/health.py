@@ -22,7 +22,7 @@ from .library_subtitles import (
 from .plan_summary import describe_tracks
 from .publish import library_root, source_roots
 from .source_files import nearby_subtitles
-from .subtitles import LIMIT_FILE, TEXT, coverage, coverage_text, inspect_text
+from .subtitles import LIMIT_FILE, TEXT, cautions, coverage, coverage_text, inspect_text
 
 VALID_LEVELS = ("light", "sampled")
 SAMPLE_WINDOW = 3.0
@@ -255,6 +255,10 @@ def _check_subtitles(video_path, duration, roots, extra_paths=()):
                 )
             )
             continue
+        for text in cautions(info):
+            issues.append(
+                _issue("subtitle", "SUBTITLE_CAUTION", f"字幕 {sub_path.name}：{text}", detail=sub_path.name)
+            )
         if duration and duration > 0:
             past = coverage(info, duration)
             if past:

@@ -50,6 +50,7 @@ LABELS = {
     "source_override": "调整片源标注",
     "replaced": "BD 替换旧版本",
     "relocated": "调整入库位置",
+    "inventory_paired": "调整库存视频与字幕的集号",
     "group_swapped": "换成主字幕组版本",
     "version_chosen": "选定入库版本",
     "subtitle_chosen": "选定同名字幕",
@@ -98,7 +99,7 @@ CATEGORIES = {
         "progress", "cleanup", "source_cleanup", "map",
         "plex_sync", "plex_error", "plex_scan", "plex_scan_error",
         "plex_order", "plex_order_error",
-        "source_override", "replaced", "relocated", "group_swapped",
+        "source_override", "replaced", "relocated", "inventory_paired", "group_swapped",
         "version_chosen", "extras_chosen", "adopted", "preview_once", "audio_note",
     },
 }

@@ -475,6 +475,29 @@ def test_single_file_torrent_removes_only_that_file(setup):
     assert (pack / "Show S01E01.chs.srt").exists()
 
 
+def test_cleaned_downloads_are_counted_while_another_one_still_waits(setup):
+    lib, _pack, _qb, add, refresh = setup
+    cid, tid = add()
+    done = refresh(cid)["source_cleanup"]
+    assert done["status"] == "completed" and "cleaned" not in done
+    with service.db(lib.folder, "live") as conn:
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(transfers)")]
+        old = dict(conn.execute("SELECT * FROM transfers WHERE id=?", (tid,)).fetchone())
+        late = {**old, "id": "late", "status": "metadata", "hashes": '["' + "ee" * 20 + '"]', "tag": "late"}
+        conn.execute(
+            f"INSERT INTO transfers({','.join(columns)}) VALUES({','.join('?' * len(columns))})",
+            [late[name] for name in columns],
+        )
+        conn.execute(
+            "INSERT INTO links(collection,transfer_id,role) VALUES(?,'late','episode')", (cid,)
+        )
+    collection = lib.collection(cid)
+    summary = retirement.prepare(lib, lib.config(), collection, [], {}, collection["report"])
+    # 整张片单还在等，已经清掉的那一个照实列出来。
+    assert (summary["status"], summary["files"], summary["waiting"]) == ("pending", 0, 1)
+    assert summary["cleaned"] == {"transfers": 1, "files": done["files"], "bytes": done["bytes"]}
+
+
 @pytest.mark.parametrize("kind", ["known_sub", "too_large"])
 def test_archived_subtitles_need_library_receipts(setup, kind):
     import zipfile

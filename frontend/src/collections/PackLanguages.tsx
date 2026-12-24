@@ -43,6 +43,8 @@ export function ItemNote({ item, languages }: { item: Data; languages: Languages
           文件名标的是{languageName(item.language)}，对白读起来是{languageName(item.language_conflict)}
         </small>
       )}
+      {item.match_note && <small>{item.match_note}</small>}
+      {(item.cautions || []).map((text: string) => <small key={text} className="is-warn">{text}</small>)}
     </>
   );
 }

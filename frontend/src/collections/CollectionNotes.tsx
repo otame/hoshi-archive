@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Notice, type Tone } from "../components/ui";
 import type { CollectionDetail, CollectionSibling, ReportRow } from "../api/types";
+import { bytes } from "../lib/format";
 import { replacedText } from "./detailParts";
 import { CleanupConfirm } from "./downloads";
 import { isSettled, sourcesHeld } from "./status";
@@ -41,7 +42,11 @@ export function CollectionNotes({
         (localSimplified.every((r) => r.subtitle_satisfied)
           ? "，这些集无需另外下载字幕"
           : ""),
-    report.source_cleanup?.message,
+    report.source_cleanup?.cleaned
+      ? `已清理 ${report.source_cleanup.cleaned.transfers} 个下载的源文件`
+        + `（${report.source_cleanup.cleaned.files} 个文件，${bytes(report.source_cleanup.cleaned.bytes)}）。`
+        + `还有 ${report.source_cleanup.waiting} 个下载没清理：${report.source_cleanup.message}`
+      : report.source_cleanup?.message,
     report.fonts && report.fonts.files > 0 && `${report.fonts.files} 个字体已在字体目录中` +
       (report.fonts.duplicates ? `，另有 ${report.fonts.duplicates} 个内容重复，只留了一份` : ""),
   ].filter((note): note is string => Boolean(note));

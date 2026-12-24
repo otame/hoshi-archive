@@ -668,6 +668,84 @@ def test_season_pack_with_specials_is_picked_by_language_and_unlabelled_files_ca
     assert (item["language"], item["language_source"]) == ("zh-Hant", "inherited")
 
 
+def test_specials_pack_trusts_the_same_release_and_refuses_regular_numbers(tmp_path):
+    client, lib, _, _ = client_and_order(tmp_path)
+    keys = ["S00E01", "S00E02", "S00E03"]
+    work = {"provider": "tmdb", "kind": "tv", "source_id": "900001", "title": "星轨档案", "year": 2023}
+    c = lib.create(work, "aired", [
+        {"key": key, "season": 0, "episode": n, "title": f"特别篇 {n}"} for n, key in enumerate(keys, 1)
+    ], {})
+    name = "[Orbit] Hoshi Kiroku [Mini Anime {:02d}][1080p]"
+    rows = [
+        {"key": key, "published": True, "downloaded": True, "duration_seconds": length,
+         "destination": str(tmp_path / f"{key}-{name.format(n) if n < 3 else '03'}.mkv")}
+        # 第三集读不出片长，原文件名只有编号。
+        for n, (key, length) in enumerate(zip(keys, (2.5, 2.5, None), strict=True), 1)
+    ]
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": rows}), c["id"]))
+    address = f"/api/collections/{c['id']}/subtitle-packs/preview"
+
+    def preview(names, end="00:00:02,000"):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as z:
+            for i, label in enumerate(names):
+                z.writestr(label, f"1\n00:00:00,100 --> {end}\n这是第{i}份字幕。\n")
+        sent = {"file": ("特别篇.chs.zip", packed.getvalue(), "application/zip")}
+        draft = client.post(address, files=sent).json()
+        return draft["items"], [row["selected"] for row in draft["rows"]]
+
+    # 同一个集号写了两遍不是冲突；两个数不同才是，要说明并留给用户选。
+    items, picked = preview(["Hoshi - S00E01 - 第01集.chs.srt", "Hoshi - S00E02 - 第03集.chs.srt"])
+    by_label = {i["label"][:14]: i for i in items}
+    assert by_label["Hoshi - S00E01"]["hint"] == "S00E01" and not by_label["Hoshi - S00E01"]["review_reason"]
+    assert by_label["Hoshi - S00E02"]["hint"] is None
+    assert "互相矛盾" in by_label["Hoshi - S00E02"]["review_reason"]
+    assert picked[0] and not any(picked[1:])
+
+    # 压制组按原来的季分目录，成品登记在第 0 季：和成品的原文件同名就直接对上，并写明两个依据。
+    # 只有编号的名字哪部作品都对得上，不算同名。
+    items, picked = preview([*(f"字幕/S0{n}/{name.format(n)}.sc.srt" for n in (1, 2)), "字幕/S02/03.sc.srt"])
+    assert [i["hint"] for i in items[:2]] == ["S00E01", "S00E02"] and all(picked[:2])
+    assert [bool(i["review_reason"]) for i in items] == [False, False, True] and not picked[2]
+    assert "同名" in items[1]["match_note"] and "第 2 季" in items[1]["match_note"]
+
+    # 24 分钟的正篇只有编号碰巧对得上：片长不符，读不出片长的那一集也不能预选。
+    items, picked = preview([f"[Orbit] Hoshi Kiroku [{n:02d}].chs.srt" for n in (1, 2, 3)], "00:23:40,000")
+    assert not any(picked) and [i["hint"] for i in items] == [None] * 3
+    assert all("像是正篇的字幕" in i["review_reason"] for i in items)
+
+
+def test_short_utf16_subtitle_written_for_one_episode_still_counts_after_a_rescan(tmp_path):
+    client, lib, c, _ = client_and_order(tmp_path)
+    videos = library_season(lib, c, ["S01E01", "S01E02"], ".en.srt", lambda key: (
+        b"1\n00:00:00,100 --> 00:00:00,900\nHello there\n"
+    ))
+    before = {key: stamp(video) for key, video in videos.items()}
+    # 只有一句、分不出简繁也认不出用途的短篇字幕，UTF-16 编码。
+    text = "[Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:00.10,0:00:00.90,ED,晚安\n"
+    sent = client.post(
+        f"/api/collections/{c['id']}/subtitle-only",
+        files={"file": ("迷你动画 01.ass", text.encode("utf-16"), "text/plain")},
+        data={"key": "S01E01", "language": "zh-Hans"},
+    )
+    assert sent.status_code == 200, sent.text
+    written = Path(sent.json()["subtitle_path"])
+    # Plex 认不出部分 UTF-16 字幕：按原文写成 UTF-8，一个字都不变。
+    assert sent.json()["converted_from"] == "UTF-16"
+    assert written.read_bytes() == text.encode("utf-8-sig")
+    for _ in range(2):
+        _drain(lib)
+        with lib.store.tx() as run:
+            run("UPDATE collections SET next_run=0,media_revision=media_revision+1 WHERE id=?", (c["id"],))
+    _drain(lib)
+    first, second = lib.collection(c["id"])["report"]["rows"][:2]
+    assert first["subtitle_satisfied"] and first["subtitle_published"]
+    assert (first["subtitle"]["language"], first["subtitle"]["language_source"]) == ("zh-Hans", "user")
+    assert not second["subtitle_satisfied"]
+    assert {key: stamp(video) for key, video in videos.items()} == before
+
+
 def test_numbers_alone_do_not_pass_for_a_later_season(tmp_path):
     client, lib, first, _ = client_and_order(tmp_path)
 

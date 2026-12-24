@@ -64,6 +64,8 @@ export function subtitleState(r: ReportRow): { label: string; tone: Tone | "mute
   if (r.waived) return { label: "不再补字幕", tone: "muted" };
   // 文件还没来，谈不上缺字幕。
   if (!r.downloaded && !r.published) return { label: "字幕未检查", tone: "muted" };
+  // 正片有字幕，只是片尾之后还有几条要看一眼，不算缺字幕。
+  if (r.subtitle_review) return { label: "片外字幕待核对", tone: "warn" };
   // 找到了可能的字幕，只差确认语言、用途或对应关系：和一份都没找到的分开。
   if (r.subtitle_pending) return { label: "字幕待确认", tone: "warn" };
   return { label: stageLabels.subtitle, tone: r.downloaded ? "warn" : "muted" };

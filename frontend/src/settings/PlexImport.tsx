@@ -344,6 +344,12 @@ function PairingPanel({
                   </li>
                 ))}
               </ul>
+              {preview.collection_id && (
+                <Notice>
+                  这一季已经认领。确认后，片单里的集号、入库记录和字幕选择会跟着文件一起改，撤销时一起改回。
+                </Notice>
+              )}
+              {preview.watch_note && <Notice>{preview.watch_note}</Notice>}
               {preview.conflicts.length > 0 && (
                 <Notice tone="warn">{preview.conflicts.join("；")}</Notice>
               )}
@@ -920,6 +926,18 @@ export default function PlexImport({
                                   .join(" · ")
                               : unit.reason}
                           </small>
+                          {unit.status === "exists" && unit.kind === "tv" && (
+                            <span className="inline">
+                              <button
+                                type="button"
+                                className="quiet"
+                                disabled={locked}
+                                onClick={() => setActiveTool({ kind: "pairing", unit })}
+                              >
+                                视频与字幕配对
+                              </button>
+                            </span>
+                          )}
                           {unit.status === "ready" && (
                             <span className="inline">
                               {unit.kind === "tv" && (

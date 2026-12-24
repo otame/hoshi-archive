@@ -3080,6 +3080,20 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * CleanedSources
+         * @description 已经停止做种并清理完的下载，按下载去重。
+         */
+        CleanedSources: {
+            /** Bytes */
+            bytes: number;
+            /** Files */
+            files: number;
+            /** Transfers */
+            transfers: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** CloudBoostMany */
         CloudBoostMany: {
             /**
@@ -4806,6 +4820,11 @@ export interface components {
         InventoryPairingOverview: {
             /** Available Keys */
             available_keys: components["schemas"]["PairingAvailableKey"][];
+            /**
+             * Collection Id
+             * @description 这些视频登记在哪张片单；还没认领时为空
+             */
+            collection_id?: string | null;
             /** Default Order */
             default_order?: string | null;
             /** Group Has Specials */
@@ -4831,6 +4850,11 @@ export interface components {
         InventoryPairingPreview: {
             /** Can Apply */
             can_apply: boolean;
+            /**
+             * Collection Id
+             * @description 改动会同步到这张片单；还没认领时为空
+             */
+            collection_id?: string | null;
             /** Conflicts */
             conflicts: string[];
             /**
@@ -4840,6 +4864,12 @@ export interface components {
             mode: "rename_only" | "re_pair";
             /** Preview Token */
             preview_token: string;
+            /**
+             * Root
+             * @description 文件所在的媒体库目录
+             * @default
+             */
+            root?: string;
             /** Season */
             season: number;
             /** Subtitle Content Untouched */
@@ -4854,6 +4884,12 @@ export interface components {
             unit_id: string;
             /** Video Moves */
             video_moves: components["schemas"]["PairingMove"][];
+            /**
+             * Watch Note
+             * @description Plex 播放记录会怎样；没有影响时为空
+             * @default
+             */
+            watch_note?: string;
         } & {
             [key: string]: unknown;
         };
@@ -6732,7 +6768,7 @@ export interface components {
             provider: string;
             /**
              * Reason
-             * @description exists、blocked 时的说明
+             * @description exists、blocked、checking 时的说明
              */
             reason: string;
             /**
@@ -6766,10 +6802,10 @@ export interface components {
             specials_group_note?: string | null;
             /**
              * Status
-             * @description ready 可以认领，exists 片库里已经有，blocked 不能认领
+             * @description ready 可以认领，exists 片库里已经有，blocked 不能认领，checking 一次读取全部时还没核对到本机文件，核对进度见 refresh
              * @enum {string}
              */
-            status: "ready" | "exists" | "blocked";
+            status: "ready" | "exists" | "blocked" | "checking";
             /**
              * Tier
              * @description Plex 同步时判断的片源
@@ -7401,6 +7437,8 @@ export interface components {
              * @description 新字幕写好以后换下的同语言旧字幕，都是片库以前写的
              */
             subtitle_replaces?: string[] | null;
+            /** @description 正片有字幕，只是片尾之后还有几条，等用户核对；选用这份即表示正片完整 */
+            subtitle_review?: components["schemas"]["SubtitleReview"] | null;
             /** Subtitle Satisfied */
             subtitle_satisfied?: boolean | null;
             /** Tier */
@@ -8266,7 +8304,12 @@ export interface components {
         SourceCleanup: {
             /** Bytes */
             bytes: number;
-            /** Files */
+            /** @description 还有下载没清理时，已经清理完的部分 */
+            cleaned?: components["schemas"]["CleanedSources"] | null;
+            /**
+             * Files
+             * @description status 所指的那部分：全部清理完时是已清理的，否则是还在等的
+             */
             files: number;
             /** Message */
             message: string;
@@ -8275,6 +8318,11 @@ export interface components {
              * @description completed、pending、seeding、legacy 等
              */
             status: string;
+            /**
+             * Waiting
+             * @description 部分清理完时，还没清理的下载数
+             */
+            waiting?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -8819,6 +8867,11 @@ export interface components {
             /** Bitmap */
             bitmap?: boolean | null;
             /**
+             * Converted From
+             * @description 导入时按原文转成了 UTF-8，这里是原来的编码
+             */
+            converted_from?: string | null;
+            /**
              * Copies
              * @description 内容和语言都相同的几份分别在哪里
              */
@@ -9083,6 +9136,11 @@ export interface components {
         SubtitleOnlyResult: {
             /** Already Present */
             already_present: boolean;
+            /**
+             * Converted From
+             * @description 写入前按原文转成了 UTF-8，这里是原来的编码
+             */
+            converted_from?: string | null;
             /** Key */
             key: string;
             /** Language */
@@ -9160,6 +9218,26 @@ export interface components {
             last_success?: string | null;
             /** Source */
             source: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SubtitleReview
+         * @description 片外还有对白、等用户核对的那份字幕。
+         */
+        SubtitleReview: {
+            /**
+             * Id
+             * @description 候选字幕 id，确认正片完整时选用它
+             */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Reason
+             * @description 片内对白到哪、片外还有几条、从几分几秒到几分几秒
+             */
+            reason: string;
         } & {
             [key: string]: unknown;
         };

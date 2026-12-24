@@ -698,7 +698,11 @@ def episode_evidence(
                 return EpisodeEvidence(reason="MAPPING_CONFLICT")
             revision = max(revision, _parse_rev(cont_rev))
             offset = following.end()
-        if _scoped.search(masked_stem, offset) or _tagged.search(masked_stem, offset):
+        # "S00E01 - 第01集" 把同一个集号写了两遍，不是冲突；两个数不同时才分不清是哪一集。
+        if _scoped.search(masked_stem, offset) or any(
+            not m["cjk"] or m["last"] or m["absolute"] or [number(m["cjk"])] != numbers
+            for m in _tagged.finditer(masked_stem, offset)
+        ):
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         start, reason = scoped.start(), "explicit"
     else:

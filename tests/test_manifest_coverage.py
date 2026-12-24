@@ -532,6 +532,52 @@ def test_missing_metadata_is_taken_from_the_same_torrent_only(waiting, monkeypat
 
 
 @pytest.mark.integration
+def test_blocked_torrent_host_is_explained_without_touching_the_waiting_download(waiting, monkeypatch):
+    ident = "d" * 40
+    task = waiting([{"season": 1, "episode": 1}], ident=ident)
+    library = SimpleNamespace(
+        folder=task.root, config=lambda: task.config, runnable=lambda _: True,
+        download_commands=CommandLocks(),
+    )
+    monkeypatch.setattr(manifests, "QBittorrent", lambda _: task.qb)
+    page = "https://share.dmhy.org/topics/view/1_show.html"
+    listed = sources.make_item("dmhy", "Show Complete", page, "magnet:?xt=urn:btih:" + ident)
+    monkeypatch.setattr(
+        manifests, "query_source", lambda source, *_: ([listed] if source == "dmhy" else [], False)
+    )
+    body = {"html": f'<a href="//dl.dmhy.org/2026/01/01/{ident}.torrent">'}
+    monkeypatch.setattr(
+        manifests, "source_http",
+        lambda *_: SimpleNamespace(get=lambda _url: body["html"].encode()),
+    )
+    answers = {"ip": "198.18.0.7"}  # 代理的虚拟 IP，属于保留地址
+
+    def resolve_host(*_args, **_kwargs):
+        if not answers["ip"]:
+            raise OSError("no such host")
+        return [(2, 1, 6, "", (answers["ip"], 443))]
+
+    monkeypatch.setattr("backend.tracking.feeds.socket.getaddrinfo", resolve_host)
+    before = service.list_transfers(task.root, task.config, "season")
+
+    def refused():
+        with pytest.raises(TransferError) as found:
+            manifests.fetch(library, "season", task.id)
+        text = found.value.message
+        assert "自定义 RSS" not in text and "dl.dmhy.org" not in text and ident not in text
+        assert "会继续等待元数据" in text and "动漫花园" in text
+        return found.value.code, text
+
+    code, text = refused()
+    assert code == "MANIFEST_ADDRESS_BLOCKED" and "保留地址" in text and "代理" in text
+    answers["ip"] = ""
+    assert refused()[0] == "MANIFEST_SOURCE_UNAVAILABLE"
+    body["html"] = "<p>只有磁力链接</p>"
+    assert refused()[0] == "NO_MANIFEST"
+    assert service.list_transfers(task.root, task.config, "season") == before
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "case", ["unknown", "complete", "external", "legacy_confirmed"]
 )
