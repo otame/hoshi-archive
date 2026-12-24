@@ -569,6 +569,105 @@ def test_resume_during_metadata_fetch_keeps_the_body_on_hold(scheduled, monkeypa
     assert not sql(lib.folder, "live", "SELECT * FROM controlled_stops")
 
 
+def test_saved_single_episode_mapping_unblocks_unnumbered_special_and_rechecks_on_second_video(
+    scheduled,
+):
+    """H67：无数字标题的单一特别篇保存 S00E06 映射后复核通过；增加第二个视频时重新拦下。"""
+    lib, _, qb = scheduled
+    special = lib.create(
+        {"provider": "tmdb", "kind": "tv", "source_id": "99006", "title": "侦探歌剧"},
+        "aired",
+        [{"key": "S00E06", "season": 0, "episode": 6, "title": "心灵的问候"}],
+        {"preview": True, "season_pack": True},
+    )
+    service.submit(
+        lib.folder,
+        lib.config(),
+        special,
+        {"magnet": magnet("f", "Special Unnumbered"), "role": "episode", "target_keys": ["S00E06"]},
+    )
+    lib.downloads.step()
+    qb.rows = [remote_row("f", qb.added[0][1], state="stoppedDL", progress=0)]
+    qb.file_rows = [{"name": "Special_Kokoro_no_Aisatsu_BD.mkv"}]
+    lib.downloads.step()
+    # 未保存映射前：无数字标题且文件名未命中片名 -> NOT_SINGLE_EPISODE。
+    assert service.load_assets(lib.folder, lib.config(), special)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+    assert "qb.control:start" not in qb.events
+
+    # 保存唯一文件到 S00E06 的手动映射并复核 -> 校验通过并恢复下载。
+    lib.decide(
+        special["id"],
+        "map",
+        {"relative": "Special_Kokoro_no_Aisatsu_BD.mkv", "keys": ["S00E06"]},
+    )
+    refreshed = lib.collection(special["id"])
+    lib.downloads.step()
+    assert not service.load_assets(lib.folder, lib.config(), refreshed)["issues"]
+    assert qb.events.count("qb.control:start") == 1
+
+    # 增加第二个视频文件后重新要求核对，不能沿用旧的单文件映射放行。
+    qb.file_rows = [
+        {"name": "Special_Kokoro_no_Aisatsu_BD.mkv"},
+        {"name": "Another_Episode.mkv"},
+    ]
+    lib.invalidate_reviews(special["id"])
+    lib.clock.advance(30)
+    lib.downloads.step()
+    assert service.load_assets(lib.folder, lib.config(), refreshed)["issues"][0]["code"] == "NOT_SINGLE_EPISODE"
+
+
+def test_transfer_submit_invalid_combo_names_fields_and_retry_creates_one_transfer(tmp_path):
+    """H68：已指定发行与来源但附带互斥字段时 400 点出具体字段与允许组合；修正后同标识重提仅建一单。"""
+    from fastapi.testclient import TestClient
+
+    from backend.app import create_app
+
+    app = create_app(tmp_path, "demo", start_worker=False)
+    client = TestClient(app)
+    created = client.post(
+        "/api/collections",
+        json={
+            "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+            "keys": [f"S01E{n:02d}" for n in range(1, 13)],
+        },
+    ).json()
+    cid = created["id"]
+    found = client.post(f"/api/collections/{cid}/searches", json={}).json()
+    hit = next(item for item in found["items"] if item["type"] == "bdrip")
+    origin_id = hit["origins"][0]["id"]
+    idem = "h68-same-key-001"
+
+    bad = client.post(
+        f"/api/collections/{cid}/transfers",
+        headers={"Idempotency-Key": idem},
+        json={
+            "release_id": hit["id"],
+            "origin_id": origin_id,
+            "target_keys": ["S01E01", "S01E02"],
+            "subtitle_assumption": "detect",
+        },
+    )
+    assert bad.status_code == 400
+    detail = bad.json()["detail"]
+    assert "subtitle_assumption" in detail["fields"] and "release_id" in detail["fields"]
+    assert detail["allowed_combinations"]
+    assert not client.get(f"/api/collections/{cid}").json()["report"].get("transfers")
+
+    # 保留同一 release_id、origin_id 与 Idempotency-Key 去掉冲突字段重提 -> 202 且重复提交只建 1 个传输。
+    ok1 = client.post(
+        f"/api/collections/{cid}/transfers",
+        headers={"Idempotency-Key": idem},
+        json={"release_id": hit["id"], "origin_id": origin_id},
+    )
+    ok2 = client.post(
+        f"/api/collections/{cid}/transfers",
+        headers={"Idempotency-Key": idem},
+        json={"release_id": hit["id"], "origin_id": origin_id},
+    )
+    assert ok1.status_code == 202 and ok2.status_code == 202
+    assert ok1.json()["id"] == ok2.json()["id"]
+
+
 def test_resume_of_a_legacy_stopped_magnet_explains_how_to_recover(scheduled, monkeypatch):
     lib, c, qb = scheduled
     monkeypatch.setattr(controls, "QBittorrent", lambda _: qb)

@@ -223,8 +223,10 @@ class SubtitleCandidate(Shape):
     """一份可选的字幕（内封轨、同目录字幕、上传或在线获取的字幕）。"""
 
     id: str
-    label: str
+    ref: str | None = Field(None, description="指向 report.subtitle_candidates 共享池的候选 ID")
+    label: str | None = None
     name: str | None = Field(None, description="上传或下载得到的字幕文件名")
+    has_preview: bool | None = Field(None, description="是否可按需拉取预览正文")
     source: str | None = Field(None, description="embedded、sidecar、upload、opensubtitles 等")
     key: str | None = None
     language: str | list[str] | None = None
@@ -669,6 +671,10 @@ class ReleaseItem(Shape):
     )
     match_reason: str | None = None
     match_fragment: str | None = Field(None, description="标题中实际命中的作品名片段")
+    match_fields: list[str] | None = Field(None, description="影响匹配判断的具体字段")
+    release_revision: str | None = Field(None, description="修订版标记，如 v2 / rev2 / REPACK")
+    raw_episodes: list[int] | None = Field(None, description="标题解析出的原始集号列表")
+    pack_note: str | None = Field(None, description="针对特别篇或原始集号的补充核对说明")
     coverage: str | None = Field(None, description="标题标注的集数范围，如 1–24")
     estimated_targets: int | None = Field(None, description="按标题估算覆盖的目标集数")
     pack_part: PackPart | None = None
@@ -690,6 +696,24 @@ class ReleaseSource(Shape):
     has_more: bool
 
 
+class OmittedRelease(Shape):
+    id: str
+    title: str
+    type: str
+    reason: str
+    raw_episodes: list[int] = Field(default_factory=list)
+    seasons: list[int] = Field(default_factory=list)
+
+
+class CrossTypeHint(Shape):
+    other_kind: Literal["tv", "movie"]
+    related_works: list[str] = Field(default_factory=list)
+    episode_keys: list[str] = Field(default_factory=list)
+    existing_files: list[str] = Field(default_factory=list)
+    already_collected: bool = False
+    hint: str
+
+
 class ReleaseSearch(Shape):
     id: str
     target: Literal["bd", "web"]
@@ -697,6 +721,8 @@ class ReleaseSearch(Shape):
     items: list[ReleaseItem]
     sources: list[ReleaseSource]
     status: str
+    omitted: list[OmittedRelease] | None = Field(None, description="被过滤掉的候选及省略原因")
+    cross_type: CrossTypeHint | None = Field(None, description="电影与特别篇关联同一故事时的跨类型核对提示")
     occupied_keys: list[str] | None = Field(None, description="作品页搜索时，已有片单已下载或正在下载的集")
     subtitle_assumption: str | None = None
 
@@ -859,6 +885,9 @@ class CollectionReport(Shape):
     )
     videos: list[ReportVideo] | None = Field(
         None, description="下载到的全部正片视频，批量重排时从中选"
+    )
+    subtitle_candidates: dict[str, SubtitleCandidate] | None = Field(
+        None, description="跨多集共享的字幕候选池，各集通过 ref 引用以减少重复传输"
     )
     subtitles_pending: list[str] | None = None
     later: list[str] | None = Field(
@@ -1167,6 +1196,10 @@ class PlanTask(Shape):
     state: Literal["queued", "running", "done", "failed"]
     created: float
     position: int | None = Field(None, description="排在第几个，1 表示正在整理的片单之后就轮到")
+    retry_after: int | None = Field(None, description="建议的下次检查秒数")
+    held_by_other: bool | None = Field(None, description="当前是否有其他任务在占用整理资源")
+    holder_title: str | None = Field(None, description="正在占用整理资源的作品名")
+    last_progress_at: str | None = Field(None, description="本单最后一次进展时间")
     status: int | None = Field(None, description="失败时的 HTTP 状态码")
     message: str | None = Field(None, description="失败的原因")
     plan: EntryPlan | None = None
@@ -1340,6 +1373,37 @@ class AdoptionState(Shape):
     next_step: str
 
 
+class ActivePlanTaskSummary(Shape):
+    task: str
+    state: Literal["queued", "running"]
+    created: float
+    position: int = 0
+    retry_after: int | None = None
+
+
+class OrganizeProgress(Shape):
+    """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库进度及整理资源占用。"""
+
+    stage: Literal[
+        "idle",
+        "downloading",
+        "waiting_organize",
+        "identifying",
+        "selectable_subtitles",
+        "ready_to_archive",
+        "archived",
+    ]
+    stage_label: str
+    last_progress_at: str
+    pending_files: int
+    held_by_other: bool
+    holder_title: str = ""
+    holder_action: str = ""
+    retry_after: int | None = None
+    can_preview: bool = False
+    active_plan_task: ActivePlanTaskSummary | None = None
+
+
 class CollectionDetail(_CollectionBase):
     mapping_progress: MappingProgress
     adoption_state: AdoptionState | None = Field(
@@ -1347,6 +1411,9 @@ class CollectionDetail(_CollectionBase):
     )
     decisions: dict[str, Any] = Field(description="用户对这张片单的手动决定；列表接口不带")
     staging: StagingProgress | None = Field(None, description="没有等待写入的文件时为空")
+    organize_progress: OrganizeProgress | None = Field(
+        None, description="下载后整理、分集识别、字幕选择和入库阶段的实时状态"
+    )
     subscription: Subscription | None = None
     upgrade_watch: UpgradeWatch
     subtitle_autofill: SubtitleAutofill
@@ -1668,6 +1735,11 @@ class PlexImportUnit(Shape):
     reason: str = Field(description="exists、blocked 时的说明")
     root: str = Field(description="认领后片单所在的媒体库目录")
     sample_files: list[str] | None = Field(None, description="该季前几个代表文件名，便于认领前核对")
+    default_order: str | None = Field(None, description="默认播出集序标识（aired）")
+    plex_order: str | None = Field(None, description="Plex 当前为该剧选用的集序或剧集组")
+    specials_group_note: str | None = Field(
+        None, description="Plex 剧集组不含 S00 特别篇时的片名缺失提示"
+    )
 
 
 class PlexImportSkipped(Shape):
@@ -2387,6 +2459,10 @@ class InventoryPairingOverview(Shape):
     unit_id: str
     title: str
     season: int
+    default_order: str | None = None
+    plex_order: str | None = None
+    group_has_specials: bool | None = None
+    ordering_note: str | None = None
     available_keys: list[PairingAvailableKey]
     videos: list[PairingVideoItem]
     subtitles: list[PairingSubtitleItem]

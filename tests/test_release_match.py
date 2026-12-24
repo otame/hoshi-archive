@@ -249,3 +249,30 @@ def test_movie_candidates_separate_source_quality_audio_and_bonus_shorts(tmp_pat
         {"title": "[SubGroup] Moon Waltz (2026) [BDRip 1080p]", "size_bytes": 15 * 1024**2}
     )
     assert short_film[0] == "exact"
+
+    # H71：电影原版与 v2 修订版均确认片名相符并标出修订标记；续集 2、第二章与 TV 剧集作为反例不误判为补丁。
+    whisper = {
+        "id": "whisper",
+        "work": {
+            "kind": "movie",
+            "title": "黎明低语",
+            "original_title": "Kawatare",
+            "english_title": "Kawatare",
+            "year": 2023,
+            "date": "2023-05-01",
+        },
+        "policy": {"season_pack": False},
+        "targets": [{"key": "movie"}],
+    }
+    wm = Matcher(whisper)
+    orig = sources.make_item("nyaa", "[Sub] Kawatare (2023) [1080p FLAC BDRip]", "/v/1", "/d/1.torrent")
+    rev2 = sources.make_item("nyaa", "[Sub] Kawatare v2 (2023) [1080p FLAC BDRip]", "/v/2", "/d/2.torrent")
+    sequel = sources.make_item("nyaa", "[Sub] Kawatare 2 (2023) [1080p BDRip]", "/v/3", "/d/3.torrent")
+    chapter2 = sources.make_item("nyaa", "[Sub] Kawatare 第2章 (2023) [1080p BDRip]", "/v/4", "/d/4.torrent")
+    tv_ver = sources.make_item("nyaa", "[Sub] Kawatare TV S01E01 (2023) [1080p]", "/v/5", "/d/5.torrent")
+    assert wm.match(orig) == ("exact", "片名相符")
+    assert wm.match(rev2) == ("exact", "片名相符（修订版 v2）")
+    assert any("v2" in f for f in wm.match_fields(rev2))
+    assert wm.match(sequel)[0] != "exact"
+    assert wm.match(chapter2)[0] != "exact"
+    assert wm.match(tv_ver)[0] == "conflict"

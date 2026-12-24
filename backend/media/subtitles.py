@@ -264,12 +264,60 @@ def can_assign(data_dir, collection, candidate_id, key):
     if record:
         return fits_episode(json.loads(record[0]), key)
     # Embedded and adjacent tracks exist only in the scan of this particular video.
-    return any(
-        candidate.get("id") == candidate_id
-        for row in collection.get("report", {}).get("rows", [])
+    report = collection.get("report") or {}
+    if any(
+        (candidate.get("ref") or candidate.get("id")) == candidate_id
+        for row in report.get("rows", [])
         if row["key"] == key
         for candidate in row.get("candidates", [])
-    )
+    ):
+        return True
+    shared = (report.get("subtitle_candidates") or {}).get(candidate_id)
+    return bool(shared and fits_episode(shared, key))
+
+
+def candidate_preview(data_dir, collection, candidate_id, limit=12):
+    """H76：展开候选字幕时按需读取预览对白，避免把整份预览正文在每一集里重复传输。"""
+    with database(data_dir) as db:
+        record = db.execute(
+            "SELECT item FROM subtitles WHERE collection=? AND id=?",
+            (str(collection["id"]), candidate_id),
+        ).fetchone()
+    item = json.loads(record[0]) if record else None
+    if item is None:
+        report = collection.get("report") or {}
+        shared = (report.get("subtitle_candidates") or {}).get(candidate_id)
+        if isinstance(shared, dict):
+            item = shared
+        else:
+            for row in report.get("rows", []):
+                for cand in row.get("candidates", []):
+                    if (cand.get("ref") or cand.get("id")) == candidate_id:
+                        item = cand
+                        break
+                if item:
+                    break
+    if not item:
+        return None
+    lines = list(item.get("preview") or [])
+    path = item.get("path")
+    if path and Path(path).is_file():
+        try:
+            raw = Path(path).read_bytes()
+            ext = Path(path).suffix.lower()
+            if ext in TEXT:
+                text = _decode_subtitle_bytes(item.get("label") or Path(path).name, raw)
+                cues = parse_cues(ext, text)
+                lines = [c.text[:160] for c in cues[:limit] if c.text]
+        except (MediaError, OSError):
+            pass
+    return {
+        "id": candidate_id,
+        "label": item.get("label") or "",
+        "language": item.get("language") or "und",
+        "sha256": item.get("sha256") or "",
+        "preview": lines[:limit],
+    }
 
 
 _HANS = (
@@ -546,12 +594,30 @@ def parse_cues(ext, text):
     return cues
 
 
+_ASS_RES_X = re.compile(r"(?im)^\s*PlayResX\s*:\s*(\d{3,4})\s*$")
+_ASS_RES_Y = re.compile(r"(?im)^\s*PlayResY\s*:\s*(\d{3,4})\s*$")
+_PATH_LAYOUT_RE = re.compile(r"(?<![a-z0-9])(\d{3,4}\s*[x×]\s*\d{3,4})(?![a-z0-9])", re.I)
+
+
+def extract_layout(name, text=""):
+    """提取字幕版式分辨率：优先读取 ASS Script Info 中的 PlayResX×PlayResY，其次路径/文件名。"""
+    if text:
+        mx = _ASS_RES_X.search(text)
+        my = _ASS_RES_Y.search(text)
+        if mx and my:
+            return f"{int(mx.group(1))}x{int(my.group(1))}"
+    if m := _PATH_LAYOUT_RE.search(str(name or "")):
+        return re.sub(r"\s*[x×]\s*", "x", m.group(1).lower())
+    return ""
+
+
 def inspect_text(name, content, names=()):
     if not content or len(content) > LIMIT_FILE:
         raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
     text = _decode_subtitle_bytes(name, content)
     dialogue = False
     ext = Path(name).suffix.lower()
+    layout = extract_layout(name, text if ext in {".ass", ".ssa"} else "")
     # A valid SRT timecode provides no distinction between dialogue, lyrics
     # and signs. A release label, provider declaration or user can confirm it.
     cues = parse_cues(ext, text)
@@ -593,6 +659,7 @@ def inspect_text(name, content, names=()):
         "cues": len(ends),
         "preview": samples[:3],
         "language": named if read == "und" else read,
+        **({"layout": layout} if layout else {}),
         **({"language_source": "content"} if read != "und" else {}),
         **({"language_conflict": disputed} if disputed else {}),
     }
@@ -1223,6 +1290,14 @@ def import_subtitles(
                         ]
                     )
                 identifier = token(identity)[:24]
+                from ..release_groups import credited_groups
+                from ..release_titles import release_revision
+
+                rel_norm = name.replace("\\", "/")
+                parent = PurePosixPath(rel_norm).parent.as_posix()
+                folder_label = "" if parent in ("", ".") else parent
+                groups = credited_groups(rel_norm)
+                rev = release_revision(PurePosixPath(rel_norm).name, collection.get("work"))
                 item = {
                     **info,
                     **(metadata or {}),
@@ -1233,6 +1308,9 @@ def import_subtitles(
                     "source": source,
                     "sha256": sha,
                     "format": path.suffix[1:],
+                    **({"folder": folder_label} if folder_label else {}),
+                    **({"group": groups[0]} if groups else {}),
+                    **({"revision": rev} if rev else {}),
                 }
                 if source == "upload" and not item.get("key"):
                     named, _ = infer_keys(name)

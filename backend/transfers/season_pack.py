@@ -108,7 +108,66 @@ def partial_keys(title, collection):
         return []
     known = {target_key(t) for t in collection["targets"]}
     keys = [episode_key(season, n) for n in numbers]
+    if len(known) == 1 and season == 0:
+        return keys if set(keys) <= known else []
     return keys if set(keys) < known else []
+
+
+def omission_detail(title, collection):
+    """说明发行包为何被整季规则过滤，保留原始集号和季号供跨类型/特别篇核对。"""
+    verdict, cause = title_evidence(title, collection)
+    _, advertised, spans = _labels(title)
+    evidence = episode_evidence(title, work=collection.get("work"))
+    raw_episodes = []
+    if spans:
+        for a, b in spans:
+            if b - a <= 60:
+                raw_episodes.extend(range(a, b + 1))
+            else:
+                raw_episodes.extend([a, b])
+    elif evidence.numbers:
+        raw_episodes = [int(n) for n in evidence.numbers]
+    raw_episodes = sorted(dict.fromkeys(raw_episodes))
+    seasons = sorted(advertised)
+    if verdict != "incompatible":
+        return {"reason": "", "raw_episodes": raw_episodes, "seasons": seasons}
+    if cause == "season":
+        s_txt = "、".join(f"第{s}季" for s in seasons) if seasons else "其他季"
+        reason = f"标题标注为 {s_txt}，与当前所选季不符"
+    elif raw_episodes:
+        ep_txt = (
+            f"{raw_episodes[0]:02d}"
+            if len(raw_episodes) == 1
+            else f"{raw_episodes[0]:02d}–{raw_episodes[-1]:02d}"
+        )
+        reason = f"原始集号 {ep_txt} 与当前目标集号范围不一致"
+    else:
+        reason = "标题未覆盖所选目标范围"
+    return {"reason": reason, "raw_episodes": raw_episodes, "seasons": seasons}
+
+
+def special_offset_candidate(title, collection):
+    """H66：特别篇（S00）检索时，保留带有原始 OVA/SP 集号（如 05）的候选以便指定偏移或映射。"""
+    targets = collection.get("targets") or []
+    seasons = {t.get("season") for t in targets}
+    if seasons != {0}:
+        return []
+    verdict, cause = title_evidence(title, collection)
+    if verdict != "incompatible" or cause != "episodes":
+        return []
+    _, advertised, spans = _labels(title)
+    if advertised and not advertised <= {0}:
+        return []
+    evidence = episode_evidence(title, work=collection.get("work"))
+    if evidence.season is not None and evidence.season != 0:
+        return []
+    if len(spans) == 1:
+        a, b = spans[0]
+        if a <= b and b - a + 1 <= max(24, len(targets) * 2):
+            return list(range(a, b + 1))
+    if not spans and evidence.numbers:
+        return sorted(dict.fromkeys(int(n) for n in evidence.numbers))
+    return []
 
 
 def title_part(title, collection):
@@ -1177,6 +1236,26 @@ def _missing(paths, collection, release, transfer_id):
     return [key for t in collection["targets"] if (key := target_key(t)) not in covered]
 
 
+def _manual_single_key(rel, mappings, transfer_id=None):
+    """从片单保存的 decisions.mappings 读取单集确认结果（支持 transfer_id:rel 与 rel）。"""
+    if not isinstance(mappings, dict) or not mappings:
+        return None
+    val = mappings.get(f"{transfer_id}:{rel}") if transfer_id else None
+    if val is None:
+        val = mappings.get(rel)
+    if val is None:
+        return None
+    if isinstance(val, list):
+        if not val:
+            return ""
+        if len(val) == 1 and isinstance(val[0], str):
+            return val[0]
+        return tuple(str(k) for k in val)
+    if isinstance(val, str):
+        return val
+    return None
+
+
 def require_single_episode(
     paths,
     collection,
@@ -1184,10 +1263,12 @@ def require_single_episode(
     *,
     episode_offset=0,
     release="",
+    transfer_id=None,
 ):
     """Verify a single-episode RSS transfer contains exactly one main video matching target_key."""
     work = (collection or {}).get("work") or {}
     scope = (collection or {}).get("selected")
+    mappings = ((collection or {}).get("decisions") or {}).get("mappings") or {}
     match = re.fullmatch(r"S(\d+)E(\d+)", str(target_key or ""))
     want_season = int(match[1]) if match else None
     want_ep = int(match[2]) if match else None
@@ -1198,7 +1279,10 @@ def require_single_episode(
         if not is_video(rel):
             continue
         chosen = confirmed_key(scope, rel)
-        if chosen == "" or chosen is None and bonus_material(rel, want_season, work):
+        mapped = _manual_single_key(rel, mappings, transfer_id) if chosen is None else None
+        if chosen == "" or mapped == "" or (
+            chosen is None and mapped is None and bonus_material(rel, want_season, work)
+        ):
             continue
         videos.append(rel)
 
@@ -1222,6 +1306,35 @@ def require_single_episode(
         return videos[0]
 
     offset = int(episode_offset or 0)
+    mapped = _manual_single_key(videos[0], mappings, transfer_id)
+    if mapped is not None:
+        if isinstance(mapped, tuple):
+            raise TransferError(
+                "NOT_SINGLE_EPISODE",
+                f"已保存的映射包含多个集号（{'、'.join(mapped)}），无法匹配目标单集 {target_key}",
+                422,
+            )
+        if mapped != target_key:
+            raise TransferError(
+                "NOT_SINGLE_EPISODE",
+                f"已保存的映射指向 {mapped}，与目标 {target_key} 不符，请修改映射或核对目标集",
+                422,
+            )
+        file_ev = episode_evidence(
+            videos[0], "", default_season=want_season, work=work, use_release_season=False
+        )
+        if file_ev.numbers and not episode_matches(
+            file_ev, want_season, want_ep, offset, collection.get("parts")
+        ):
+            actual_season = file_ev.season if file_ev.season is not None else want_season
+            mapped_ep = int(file_ev.numbers[0]) + offset
+            raise TransferError(
+                "NOT_SINGLE_EPISODE",
+                f"文件名明确标注为 S{actual_season:02d}E{mapped_ep:02d}，与已保存映射 {target_key} 冲突，请核对文件或调整偏移",
+                422,
+            )
+        return videos[0]
+
     ev = episode_evidence(
         videos[0], release, default_season=want_season, work=work, use_release_season=False
     )

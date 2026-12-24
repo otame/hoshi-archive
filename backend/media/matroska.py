@@ -74,6 +74,44 @@ def external_segments(path, signature):
     return _verified(path, signature, tuple(dict.fromkeys(dependencies)))
 
 
+@lru_cache(maxsize=512)
+def segment_uid(path, signature):
+    """读取 MKV 自身的 SegmentUID（Info -> 0x73A4），用于核对是否被正片有序章节引用。"""
+    found = None
+    remaining = 4096
+
+    def scan(stream, end, depth=0):
+        nonlocal found, remaining
+        while stream.tell() < end and remaining > 0 and found is None:
+            remaining -= 1
+            element = _vint(stream, True)
+            if element == _CLUSTER:
+                return
+            length = _vint(stream)
+            if length is None and element != _SEGMENT:
+                raise ValueError
+            limit = end if length is None else stream.tell() + length
+            if limit > end:
+                raise ValueError
+            if element == 0x73A4 and length == 16:
+                raw = stream.read(16)
+                if len(raw) == 16:
+                    found = raw.hex()
+                    return
+            elif element in (_SEGMENT, 0x1549A966) and depth < 2:
+                scan(stream, limit, depth + 1)
+            stream.seek(limit)
+
+    try:
+        with open(path, "rb", buffering=128) as stream:
+            if stream.read(4) == bytes.fromhex("1a45dfa3"):
+                stream.seek(0)
+                scan(stream, signature[2])
+    except ValueError:
+        found = None
+    return _verified(path, signature, found)
+
+
 _TRACK_TYPE, _LANGUAGE, _LANGUAGE_BCP47 = 0x83, 0x22B59C, 0x22B59D
 _SUBTITLE_TRACK = 0x11
 

@@ -5,9 +5,12 @@
 绝不改动字幕正文内容，且将整组逆向映射保存在媒体库请求表中支持一键撤销。
 """
 
+import errno
+import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -188,6 +191,40 @@ def _preview_token(kind: str, unit_id: str, moves: list[tuple[Path, Path]]) -> s
     return token(payload)
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _move_file_safe(src: Path, dst: Path) -> None:
+    """优先原子改名；跨分区（EXDEV）时复制到目标临时文件、校验摘要后原子替换再删除源。"""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        src.rename(dst)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    part = dst.with_name(f".hoshi-xdev-{uuid.uuid4().hex[:8]}{dst.suffix}")
+    try:
+        src_hash = _file_sha256(src)
+        shutil.copy2(src, part)
+        if _file_sha256(part) != src_hash:
+            raise MediaError("REORG_VERIFY_FAILED", f"跨盘移动校验不一致，已保留原件：{src.name}")
+        os.replace(part, dst)
+        src.unlink()
+    except Exception:
+        try:
+            if part.exists():
+                part.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _execute_two_phase_moves(
     data_dir,
     root: Path,
@@ -196,17 +233,19 @@ def _execute_two_phase_moves(
     kind: str,
     unit_id: str,
     metadata: dict,
+    allowed_roots: list[Path] | None = None,
 ) -> dict:
-    """两阶段临时改名：支持循环互换，遇到外部冲突先整体中止并保留所有原件。"""
+    """两阶段临时改名：支持循环互换与跨媒体库安全移动，遇到外部冲突先整体中止并保留所有原件。"""
     if not moves:
         return {"batch_id": "", "moved": 0, "moves": []}
+    roots = [Path(r).resolve() for r in (allowed_roots or [root])]
     source_keys = {_path_key(old) for old, _ in moves}
     dest_keys: set[str] = set()
     for old, new in moves:
         if old.is_symlink() or not old.is_file():
             raise MediaError("REORG_MISSING", f"原文件不存在或不是普通文件：{old.name}")
-        confined(old, [root])
-        confined(new, [root])
+        confined(old, roots)
+        confined(new, roots)
         dk = _path_key(new)
         if dk in dest_keys:
             raise MediaError("REORG_CONFLICT", f"多个文件指向同一目标路径：{new.name}")
@@ -231,16 +270,15 @@ def _execute_two_phase_moves(
             old.rename(tmp)
             temps.append((old, tmp, new))
         for _old, tmp, new in temps:
-            new.parent.mkdir(parents=True, exist_ok=True)
-            tmp.rename(new)
+            _move_file_safe(tmp, new)
     except Exception:
         # 任何一步出错，尽最大努力把已经改到临时名的文件还原回原路径。
         for old, tmp, new in reversed(temps):
             try:
                 if tmp.exists() and not old.exists():
-                    tmp.rename(old)
+                    _move_file_safe(tmp, old)
                 elif new.exists() and not old.exists():
-                    new.rename(old)
+                    _move_file_safe(new, old)
             except OSError:
                 pass
         raise
@@ -250,6 +288,7 @@ def _execute_two_phase_moves(
         "kind": kind,
         "unit_id": unit_id,
         "root": str(root),
+        "roots": [str(r) for r in roots],
         "created": time.time(),
         "undone": False,
         "metadata": metadata,
@@ -294,7 +333,7 @@ def undo_batch(data_dir, batch_id: str) -> dict:
     record = json.loads(row["result"])
     if record.get("undone"):
         raise MediaError("UNDO_ALREADY", "这组变更已经撤销过")
-    root = Path(record["root"]).resolve()
+    roots = [Path(r).resolve() for r in (record.get("roots") or [record["root"]])]
     reverse_moves: list[tuple[Path, Path]] = []
     for item in record.get("moves") or ():
         cur = Path(item["to_path"])
@@ -307,7 +346,7 @@ def undo_batch(data_dir, batch_id: str) -> dict:
 
     source_keys = {_path_key(cur) for cur, _ in reverse_moves}
     for _, orig in reverse_moves:
-        confined(orig, [root])
+        confined(orig, roots)
         if orig.is_symlink() or (orig.exists() and _path_key(orig) not in source_keys):
             raise MediaError("UNDO_CONFLICT", f"原路径已有其他文件占用，保留现状：{orig.name}")
 
@@ -319,15 +358,14 @@ def undo_batch(data_dir, batch_id: str) -> dict:
             cur.rename(tmp)
             temps.append((cur, tmp, orig))
         for _cur, tmp, orig in temps:
-            orig.parent.mkdir(parents=True, exist_ok=True)
-            tmp.rename(orig)
+            _move_file_safe(tmp, orig)
     except Exception:
         for cur, tmp, orig in reversed(temps):
             try:
                 if tmp.exists() and not cur.exists():
-                    tmp.rename(cur)
+                    _move_file_safe(tmp, cur)
                 elif orig.exists() and not cur.exists():
-                    orig.rename(cur)
+                    _move_file_safe(orig, cur)
             except OSError:
                 pass
         raise
@@ -576,10 +614,17 @@ def apply_season_remap(importer, payload: dict) -> dict:
 def inspect_pairing(importer, unit_id: str) -> dict:
     """列出该季/特别篇里视频与外挂字幕各自的当前集号、片长、字幕尾秒与示例对白。"""
     config, unit = _find_unit(importer, unit_id)
+    plex_order = unit.get("order") or "aired"
     episodes = get_episodes(
-        config, unit["provider"], "tv", unit["source_id"], unit.get("order") or "aired"
+        config, unit["provider"], "tv", unit["source_id"], plex_order
     )
     season = int(unit["season"])
+    group_has_specials = True
+    if season == 0 and str(plex_order).startswith("group:") and not any(
+        int(e.get("season", -1)) == 0 for e in episodes
+    ):
+        group_has_specials = False
+        episodes = get_episodes(config, unit["provider"], "tv", unit["source_id"], "aired")
     ep_meta = {
         str(e["key"]): e
         for e in episodes
@@ -649,6 +694,14 @@ def inspect_pairing(importer, unit_id: str) -> dict:
         "unit_id": unit_id,
         "title": unit["title"],
         "season": season,
+        "default_order": "aired",
+        "plex_order": plex_order,
+        "group_has_specials": group_has_specials,
+        "ordering_note": (
+            ""
+            if group_has_specials
+            else "Plex 当前所选剧集组不包含特别篇（S00）；已按默认集序列出分集，播放器片名可能缺失，不切换整剧排序"
+        ),
         "available_keys": [
             {
                 "key": k,

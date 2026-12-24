@@ -345,6 +345,19 @@ function Review({
     }
     setChoices(next);
   };
+  const pickGroup = (group: Data) => {
+    const next: Record<string, string> = {};
+    const assigned = (group.assignments || {}) as Record<string, string>;
+    for (const row of draft.rows as Data[]) {
+      // 保留已在片单确认过的集；未确认的集仅填入该组无冲突分配，缺集留空不跨目录填补。
+      if (row.keep && choices[row.key]) {
+        next[row.key] = choices[row.key];
+      } else {
+        next[row.key] = assigned[row.key] || "";
+      }
+    }
+    setChoices(next);
+  };
   const seasonStats = (() => {
     const map = new Map<string, { matched: number; total: number }>();
     for (const row of draft.rows as Data[]) {
@@ -417,7 +430,14 @@ function Review({
         </p>
       )}
       {!readonly && (
-        <PackGroups draft={draft} languages={languages} setLanguages={setLanguages} pick={pick} busy={busy} />
+        <PackGroups
+          draft={draft}
+          languages={languages}
+          setLanguages={setLanguages}
+          pick={pick}
+          pickGroup={pickGroup}
+          busy={busy}
+        />
       )}
       <div className="pack-rows">
         {draft.rows.map((row: Data) => {

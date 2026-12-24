@@ -28,7 +28,18 @@ def call(function, *args, **kwargs):
         detail = {"code": exc.code, "message": exc.message}
         if exc.coverage:
             detail["coverage"] = exc.coverage
+        if exc.meta:
+            detail.update(exc.meta)
         raise HTTPException(exc.status, detail=detail) from None
+
+
+def _reject_transfer_combo(message, *, fields, allowed_combinations):
+    raise TransferError(
+        "INVALID_INPUT",
+        message,
+        400,
+        meta={"fields": fields, "allowed_combinations": allowed_combinations},
+    )
 
 
 def context(request):
@@ -209,7 +220,10 @@ def download_web(sid: str, request: Request, payload: rq.WebDownload):
 
 @router.post("/work-searches/{sid}/download", status_code=202)
 def download_from_work(sid: str, request: Request, payload: rq.WorkSearchDownload):
-    return call(work_search.download, request.app.state.library, sid, payload.raw())
+    body = {**payload.raw()}
+    if request.headers.get("idempotency-key"):
+        body["idempotency_key"] = request.headers["idempotency-key"]
+    return call(work_search.download, request.app.state.library, sid, body)
 
 
 # 种子文件仍以 torrent_base64 放在这份 JSON 里：它和幂等键、发行包选择是同一次提交，
@@ -219,7 +233,22 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
     payload = {**body.raw()}
     if request.headers.get("idempotency-key"):
         payload["idempotency_key"] = request.headers["idempotency-key"]
+    if "subtitle_assumption" in payload and payload["subtitle_assumption"] is None:
+        payload.pop("subtitle_assumption")
     if "subtitle_assumption" in payload:
+        if payload.get("release_id") or payload.get("origin_id"):
+            call(
+                _reject_transfer_combo,
+                "已指定发行包（release_id / origin_id）时不能同时传入 subtitle_assumption；"
+                "请移除 subtitle_assumption 后重提，或改用 WEB 搜索下载接口，或仅传 magnet / torrent_base64 手动导入",
+                fields=["release_id", "subtitle_assumption"],
+                allowed_combinations=[
+                    ["release_id", "origin_id", "target_keys"],
+                    ["release_id", "origin_id"],
+                    ["magnet", "subtitle_assumption"],
+                    ["torrent_base64", "subtitle_assumption"],
+                ],
+            )
         collection = with_parts(request, request.app.state.collection(cid))
         found = call(web.import_manual, request.app.state.library, collection, payload)
         return {**found["transfer"], "entry": found["entry"]}

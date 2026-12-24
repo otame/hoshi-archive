@@ -287,6 +287,98 @@ def _standalone_special_match(
     }
 
 
+def _cross_kind_story_match(
+    card: dict,
+    proposals: list[dict],
+    plex_works: list[dict],
+    by_name: dict,
+    season_sets: dict,
+    rejections: list,
+    section_tiers: dict,
+):
+    """H66：电影条目与 TV 特别篇（S00）关联同一故事时，互查两库已有文件并提示已收录。"""
+    is_movie = card.get("type") == "Movie"
+    year = str(card.get("date") or "")[:4]
+    names = {
+        fold(n)
+        for n in (card.get("title"), card.get("original_title"), *(card.get("aliases") or ()))
+        if isinstance(n, str) and len(fold(n)) >= 2
+    }
+    if not names:
+        return None
+    matched_slots: dict[tuple[int, int], list[dict]] = defaultdict(list)
+    existing_files: list[str] = []
+    episode_keys: list[str] = []
+    rep = None
+    if is_movie:
+        for work in plex_works:
+            if work.get("kind") != "tv" or _fallback_rejected(work, rejections):
+                continue
+            s0_meta = (work.get("season_ep_meta") or {}).get("0") or {}
+            s0_eps = set((work.get("seasons") or {}).get("0", ()))
+            for ep in sorted(s0_eps):
+                meta = s0_meta.get(str(ep)) or {}
+                ep_title = fold(meta.get("title") or "")
+                ep_year = str(meta.get("date") or "")[:4]
+                if not ep_title or ep_title not in names:
+                    continue
+                if year and ep_year and ep_year != year:
+                    continue
+                slot = (0, int(ep))
+                obs = _work_slot_observations(work, slot, section_tiers)
+                if not obs:
+                    continue
+                matched_slots[slot].extend(obs)
+                key = f"S00E{int(ep):02d}"
+                if key not in episode_keys:
+                    episode_keys.append(key)
+                for o in obs:
+                    if o["canon_file"] and o["canon_file"] not in existing_files:
+                        existing_files.append(o["canon_file"])
+                rep = rep or work
+    else:
+        special_targets = [
+            t
+            for t in proposals
+            if isinstance(t, dict) and t.get("type") == "tv" and t.get("season") == 0
+        ]
+        if not special_targets or not year:
+            return None
+        for name in names:
+            for work in by_name.get(("movie", name, year), ()):
+                if _fallback_rejected(work, rejections):
+                    continue
+                obs = _work_slot_observations(work, "movie", section_tiers)
+                if not obs:
+                    continue
+                matched_slots["movie"].extend(obs)
+                for o in obs:
+                    if o["canon_file"] and o["canon_file"] not in existing_files:
+                        existing_files.append(o["canon_file"])
+                rep = rep or work
+    if not matched_slots or rep is None:
+        return None
+    return {
+        "slot_obs": matched_slots,
+        "info": {
+            "standalone_title": (rep.get("titles") or [""])[0],
+            "standalone_ids": list(rep.get("ids") or ()),
+            "standalone_year": str(rep.get("year") or ""),
+            "section_title": str(rep.get("section_title") or ""),
+            "other_kind": "tv" if is_movie else "movie",
+            "episode_keys": episode_keys,
+            "existing_count": len(matched_slots),
+            "expected_count": len(matched_slots),
+            "missing_count": 0,
+            "missing_episodes": [],
+            "title_date_matched": len(matched_slots),
+            "existing_files": existing_files[:20],
+            "shared_coverage": True,
+            "preserved_main_mapping": True,
+        },
+    }
+
+
 def _section_tier(work, section_tiers):
     if not isinstance(section_tiers, dict) or not section_tiers:
         return None
@@ -531,7 +623,9 @@ def _work_multi_spans(work):
     return spans
 
 
-def _plex_ordering_compatible(work: dict, provider: str, ordering: str) -> bool:
+def _plex_ordering_compatible(
+    work: dict, provider: str, ordering: str, *, season: int | None = None
+) -> bool:
     """Verify whether a Plex show's episode ordering allows safe episode-number fallback."""
     show_ord = str(work.get("show_ordering") or "").strip().lower()
     group = metadata.group_of(ordering)
@@ -539,7 +633,10 @@ def _plex_ordering_compatible(work: dict, provider: str, ordering: str) -> bool:
         # TMDB 剧集组：Plex 这部剧选的必须正是这个剧集组，才能按集号对上。
         return provider == "tmdb" and group in show_ord
     if re.search(r"[0-9a-f]{24}", show_ord):
-        # Plex 这部剧选的是某个 TMDB 剧集组，集号不是播出集序的。
+        # H74：Plex 选用了不含特别篇的 TMDB 剧集组时，S00 仍按默认集号落盘，可按号识别但不改动整剧排序。
+        if season == 0 and provider == "tmdb" and ordering == "aired":
+            return True
+        # Plex 这部剧选的是某个 TMDB 剧集组，正片集号不是播出集序的。
         return False
     if ordering == "dvd":
         if "dvd" not in show_ord:
@@ -596,6 +693,11 @@ def _confirmed_matches(row, by_id, season_sets=None, section_tiers=None, slot_ob
             identity in work["ids"]
             and _plex_ordering_compatible(work, provider, ordering)
         )
+        specials_fallback = (
+            not same_order
+            and identity in work["ids"]
+            and _plex_ordering_compatible(work, provider, ordering, season=0)
+        )
         same_aired = ordering == "aired" and same_order
         multi_spans = _work_multi_spans(work) if same_aired else []
         s_map = season_sets.get(id(work)) if season_sets is not None else None
@@ -644,7 +746,7 @@ def _confirmed_matches(row, by_id, season_sets=None, section_tiers=None, slot_ob
                     slot_obs[target_slot].extend(
                         _work_slot_observations(work, plex_slot, section_tiers)
                     )
-            elif same_aired and canonical_slot is not None:
+            elif (same_aired or (specials_fallback and canonical_slot is not None and canonical_slot[0] == 0)) and canonical_slot is not None:
                 s_num, ep_num = canonical_slot
                 if any(
                     span_s == s_num and span_start < ep_num <= span_end
@@ -892,7 +994,7 @@ def annotate(root, config, cards, activity=None):
                     season_val = target.get("season")
                     for work in by_id.get(ref, ()):
                         if work["kind"] != "movie" and not _plex_ordering_compatible(
-                            work, "tmdb", "aired"
+                            work, "tmdb", "aired", season=season_val
                         ):
                             # Plex numbers this show by another ordering (TheTVDB), so its
                             # episode numbers say nothing about TMDB's; each episode's own
@@ -1039,6 +1141,21 @@ def annotate(root, config, cards, activity=None):
                         for st_slot, st_obs in standalone["slot_obs"].items():
                             slot_obs[st_slot].extend(st_obs)
                         card_cross_entry = standalone["info"]
+                # H66：电影与 TV S00 特别篇对应同一故事时，互查另一媒体库已有文件。
+                if not slot_obs:
+                    cross_kind = _cross_kind_story_match(
+                        card,
+                        proposals,
+                        works,
+                        by_name,
+                        season_sets,
+                        matches.rejections.get(sid, ()),
+                        section_tiers,
+                    )
+                    if cross_kind is not None:
+                        for ck_slot, ck_obs in cross_kind["slot_obs"].items():
+                            slot_obs[ck_slot].extend(ck_obs)
+                        card_cross_entry = cross_kind["info"]
                 if sid in matches.originals:
                     starts = _original_starts(card, matches.originals[sid])
             else:
@@ -1062,7 +1179,7 @@ def annotate(root, config, cards, activity=None):
                     ep_count = card.get("episode_count")
                     for work in next(iter(groups.values())):
                         if work["kind"] != "movie" and not _plex_ordering_compatible(
-                            work, "tmdb", "aired"
+                            work, "tmdb", "aired", season=1
                         ):
                             continue
                         s_map = season_sets.get(id(work))
@@ -1088,6 +1205,20 @@ def annotate(root, config, cards, activity=None):
                             slot_obs[slot].extend(
                                 _work_slot_observations(work, slot, section_tiers)
                             )
+                if not slot_obs:
+                    cross_kind = _cross_kind_story_match(
+                        card,
+                        [],
+                        works,
+                        by_name,
+                        season_sets,
+                        matches.rejections.get(sid, ()),
+                        section_tiers,
+                    )
+                    if cross_kind is not None:
+                        for ck_slot, ck_obs in cross_kind["slot_obs"].items():
+                            slot_obs[ck_slot].extend(ck_obs)
+                        card_cross_entry = cross_kind["info"]
 
             slot_tiers: dict[object, str] = {}
             slot_files: dict[object, list[tuple[str, str, str]]] = {}

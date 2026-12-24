@@ -142,7 +142,12 @@ def inspect(root, cfg, row, *, stopped=False, batch=None):
         from . import service
 
         meta = service._link_meta(row)
-        service.require_episode_manifest(service._selected_names(files), meta, row["title"])
+        service.require_episode_manifest(
+            service._selected_names(files),
+            meta,
+            row["title"],
+            transfer_id=row.get("id"),
+        )
     selected, seen = {}, set()
     for item in files:
         name = item["name"].replace("\\", "/")

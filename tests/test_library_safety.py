@@ -518,9 +518,19 @@ def test_previews_wait_in_line_once_per_order_while_the_library_is_busy(tmp_path
         urls = [f"/api/collections/{cid}/plans" for cid in (first, second)]
         waiting = [client.post(url) for url in (urls[0], urls[0], urls[1])]
         assert [r.status_code for r in waiting] == [202] * 3
+        assert waiting[0].headers.get("retry-after")
         one, again, two = (r.json() for r in waiting)
         assert one["task"] == again["task"] and (one["state"], one["position"]) == ("queued", 1)
+        assert one.get("retry_after") and one["position"] == 1
         assert two["position"] == 2 and not planned
+        # H75：整理繁忙时详情接口展示分离后的整理阶段与活动预览任务，POST /refresh 不阻塞且幂等返回 Retry-After。
+        det = client.get(f"/api/collections/{first}").json()
+        assert det["organize_progress"]["active_plan_task"]["task"] == one["task"]
+        r1 = client.post(f"/api/collections/{first}/refresh")
+        r2 = client.post(f"/api/collections/{first}/refresh")
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert r1.headers.get("retry-after") and r2.headers.get("retry-after")
+        assert not planned
         listed = client.get("/api/collections")
         assert "decisions" not in listed.json()["items"][0]
         parts = [p.split(";")[0] for p in listed.headers["server-timing"].split(", ")]

@@ -16,7 +16,7 @@ from .transfers import service
 from .transfers.store import public_transfer
 
 # 列表不画逐集明细：这几项按集、按文件或按任务展开，占了片单数据的大半，只在详情里给。
-_DETAIL_ONLY_REPORT = ("rows", "transfers", "extras", "videos")
+_DETAIL_ONLY_REPORT = ("rows", "transfers", "extras", "videos", "subtitle_candidates")
 
 
 def current_transfers(library, cfg, collection):

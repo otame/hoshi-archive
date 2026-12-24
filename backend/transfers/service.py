@@ -56,9 +56,40 @@ def prepare(root, config, collection, body, *, resolved=None, listing=False):
     """取得种子并核对。``listing`` 只为列出文件对应结果，对不上也不拦（见 inspect）。"""
     role = _role(body)
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
-    if len(forms) != 1:
-        raise TransferError("INVALID_INPUT", "选择一个发行包、磁力或种子文件")
+    if len(forms) > 1:
+        raise TransferError(
+            "INVALID_INPUT",
+            f"不能同时指定 {'、'.join(forms)}，请只保留其中一种下载来源",
+            400,
+            meta={
+                "fields": forms,
+                "allowed_combinations": [["release_id", "origin_id"], ["magnet"], ["torrent_base64"]],
+            },
+        )
+    if len(forms) == 0:
+        raise TransferError(
+            "INVALID_INPUT",
+            "选择一个发行包、磁力或种子文件",
+            400,
+            meta={
+                "fields": ["release_id", "magnet", "torrent_base64"],
+                "allowed_combinations": [["release_id", "origin_id"], ["magnet"], ["torrent_base64"]],
+            },
+        )
     is_episode = role == "episode"
+    if is_episode and body.get("confirm_season_pack") is True:
+        raise TransferError(
+            "INVALID_INPUT",
+            "单集下载（role=episode）不能同时设置 confirm_season_pack；请移除 confirm_season_pack 或改用整包下载",
+            400,
+            meta={
+                "fields": ["role", "confirm_season_pack"],
+                "allowed_combinations": [
+                    ["role=episode", "target_keys"],
+                    ["role=pack", "confirm_season_pack"],
+                ],
+            },
+        )
     target_keys = _target_keys(body)
     if is_episode and len(target_keys) != 1:
         raise TransferError("INVALID_INPUT", "单集下载任务必须指定唯一目标集号", 422)
@@ -1178,13 +1209,18 @@ def _file_issue(exc, ident, names, limit):
     return issue
 
 
-def require_episode_manifest(names, meta, release, *, collection=None):
+def require_episode_manifest(names, meta, release, *, collection=None, transfer_id=None):
     """直下和 qB 都按同一目标集核对。加速时从下载关联读取保存的分段信息。"""
     keys = meta["link_target_keys"]
     if len(keys) != 1:
         raise TransferError("NOT_SINGLE_EPISODE", "请先核对单集目标", 422)
     season_pack.require_single_episode(
-        names, collection or meta, keys[0], episode_offset=meta["episode_offset"], release=release,
+        names,
+        collection or meta,
+        keys[0],
+        episode_offset=meta["episode_offset"],
+        release=release,
+        transfer_id=transfer_id,
     )
 
 
@@ -1196,7 +1232,9 @@ def check_manifest(row, pack, files):
     ident = row["id"]
     try:
         if episode:
-            require_episode_manifest(selected, meta, row["title"], collection=pack)
+            require_episode_manifest(
+                selected, meta, row["title"], collection=pack, transfer_id=ident
+            )
         elif (pack.get("policy") or {}).get("season_pack"):
             row["manifest_names"] = selected
             confirmed = bool(row.get("pack_confirmed"))

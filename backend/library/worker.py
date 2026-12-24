@@ -281,7 +281,15 @@ class Worker:
 
         cid = c["id"]
         previous_report = c["report"]
-        with self.work:
+        title = (c.get("work") or {}).get("title") or ""
+        total_targets = len(c.get("targets") or ())
+        with self.working(
+            cid=cid,
+            action="organize",
+            title=title,
+            pending_files=total_targets,
+            timeout=None,
+        ):
             lease.check()
             try:
                 self._settle_library(c, lease)
@@ -298,7 +306,14 @@ class Worker:
                     announce=True,
                 )
                 return
+            self.update_work_progress(cid, stage="identifying", pending_files=total_targets)
             config, batch, plan, issues = self.compute(c)
+            recognized = int((plan.get("progress") or {}).get("downloaded") or 0)
+            self.update_work_progress(
+                cid,
+                stage="organizing",
+                pending_files=max(0, total_targets - recognized),
+            )
             if left := self._remapping(c, batch):
                 # 上一份报告原样保留，什么都不写。核对完成的通知会马上再唤醒一次。
                 with lease.write() as run:
@@ -476,23 +491,36 @@ class Worker:
         return True
 
     def refresh_collection(self, cid):
-        """只立即刷新当前这一张片单，避免刚认领后干等队列；已被占用时仅提前排期。"""
-        now = self.now()
-        token = uuid.uuid4().hex
-        with self.store.tx() as run:
-            updated = run(
-                """UPDATE collections SET lease=?,lease_until=?,next_run=-1
-                   WHERE id=? AND cancelled=0 AND state='active' AND lease_until<=?""",
-                (token, now + LEASE_SECONDS, cid, now),
-            )
-            if not updated.rowcount:
+        """只立即刷新当前这一张片单，避免刚认领后干等队列；已被占用或整理繁忙时立即返回并提前排期。"""
+        if not self.work.acquire(blocking=False):
+            with self.store.tx() as run:
                 run(
                     "UPDATE collections SET next_run=0 WHERE id=? AND cancelled=0 AND state='active'",
                     (cid,),
                 )
-                return False
-        self._quiet.pop(cid, None)
-        self.refresh(cid, token)
+            self.changed.set()
+            return False
+        try:
+            now = self.now()
+            token = uuid.uuid4().hex
+            with self.store.tx() as run:
+                updated = run(
+                    """UPDATE collections SET lease=?,lease_until=?,next_run=-1
+                       WHERE id=? AND cancelled=0 AND state='active' AND lease_until<=?""",
+                    (token, now + LEASE_SECONDS, cid, now),
+                )
+                if not updated.rowcount:
+                    run(
+                        "UPDATE collections SET next_run=0 WHERE id=? AND cancelled=0 AND state='active'",
+                        (cid,),
+                    )
+                    self.changed.set()
+                    return False
+            self._quiet.pop(cid, None)
+            self.refresh(cid, token)
+            return True
+        finally:
+            self.work.release()
         return True
 
     def _wake_prepared(self):

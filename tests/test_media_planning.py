@@ -1067,3 +1067,65 @@ def test_subtitles_wait_for_their_video_and_sidecars_can_be_left_out(lib, monkey
     assert all(r["subtitle"]["source"] == "embedded" for r in plan["rows"])
     lib.decide(c["id"], "attach_sidecars", {})
     assert len(_plan(lib, c, assets)["files"]) == 6
+
+
+@pytest.mark.integration
+def test_unattached_subtitle_candidates_deduplicate_across_episodes_without_merging_different_content(
+    lib, monkeypatch
+):
+    """H76：跨多集重复出现的未分集字幕候选只存入共享池一次，不合并同名不同内容，且支持按需读取预览正文。"""
+
+    from backend.media.subtitles import import_subtitles
+    from backend.media.workflow import expand_candidate
+
+    _with_tracks(monkeypatch)
+    keys = [f"S01E{n:02d}" for n in range(1, 7)]
+    c = lib.create(WORK, "aired", _targets(*keys), {"preview": True})
+    videos = [_file(lib, f"Hoshi Archive - {n:02d}.mkv", f"ep{n}".encode(), "tr") for n in range(1, 7)]
+    # 导入多份未绑定集号的字幕候选 + 两份同文件名但不同内容的版本。
+    for idx in range(1, 6):
+        import_subtitles(
+            lib.folder,
+            c,
+            f"Unattached_Pack_{idx}.chs.ass",
+            ASS.replace("你好", f"未分集对白-{idx}").encode("utf-8"),
+            source="vcb",
+            metadata={"attribution": "VCB-Studio"},
+        )
+    import_subtitles(
+        lib.folder,
+        c,
+        "SameName.chs.ass",
+        ASS.replace("你好", "版本一正文").encode("utf-8"),
+        source="vcb",
+    )
+    import_subtitles(
+        lib.folder,
+        c,
+        "SameName.chs.ass",
+        ASS.replace("你好", "版本二不同正文").encode("utf-8"),
+        source="vcb",
+    )
+
+    plan = _plan(lib, c, videos)
+    pool_map = plan.get("subtitle_candidates") or {}
+    # 7 份未分集候选在共享池里各存一份；同名不同内容的两个版本必须保持独立条目，绝不误合并。
+    assert len(pool_map) == 7
+    same_name_entries = [v for v in pool_map.values() if v.get("label") == "SameName.chs.ass"]
+    assert len(same_name_entries) == 2
+    assert len({v["sha256"] for v in same_name_entries}) == 2
+    # 每一集保留完整引用顺序，行内仅含 ref + 单集差异，不再重复完整 label/attribution/preview。
+    for row in plan["rows"]:
+        refs = [cand for cand in row["candidates"] if cand.get("ref")]
+        assert len(refs) == 7
+        for ref in refs:
+            assert "label" not in ref and "preview" not in ref
+            expanded = expand_candidate(ref, pool_map)
+            assert expanded["label"] and expanded["sha256"]
+
+    # 按需预览接口返回真实对白行。
+    any_cid = next(iter(pool_map))
+    from backend.media.subtitles import candidate_preview
+
+    prev = candidate_preview(lib.folder, {**c, "report": {"rows": plan["rows"], "subtitle_candidates": pool_map}}, any_cid)
+    assert prev and prev["id"] == any_cid and prev["preview"]

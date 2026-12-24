@@ -80,3 +80,102 @@ def test_movie_draft_rejects_tv_episode_and_finds_movie_without_tracking(tmp_pat
     web = next(item for item in result["items"] if item["type"] == "web")
     assert web["web_role"] == "pack"
     assert not client.get("/api/collections").json()["items"]
+
+
+def test_cross_type_movie_and_special_search_surfaces_omissions_and_shared_coverage(
+    tmp_path, monkeypatch
+):
+    """H66：同一故事在电影与 S00 特别篇下检索时保留原始集号或省略原因，并互查两库已有收录。"""
+    from backend import plex as plex_mod
+    from backend.catalog import plex_matches
+    from backend.transfers import demo, search, sources
+
+    movie_scope = {
+        "id": "m-ova",
+        "work": {
+            "kind": "movie",
+            "provider": "tmdb",
+            "source_id": "70001",
+            "title": "黄金秘境 OVA 支遁动物记",
+            "original_title": "Golden Tale OVA",
+            "year": 2020,
+        },
+        "policy": {"season_pack": False},
+        "targets": [{"key": "movie", "title": "黄金秘境 OVA 支遁动物记", "date": "2020-09-18"}],
+    }
+    special_scope = {
+        "id": "s-ova",
+        "work": {
+            "kind": "tv",
+            "provider": "tmdb",
+            "source_id": "70002",
+            "title": "黄金秘境",
+            "original_title": "Golden Tale",
+            "year": 2018,
+        },
+        "policy": {"season_pack": True},
+        "list_partial": True,
+        "targets": [
+            {
+                "key": "S00E58",
+                "season": 0,
+                "episode": 58,
+                "title": "黄金秘境 OVA 支遁动物记",
+                "date": "2020-09-18",
+            }
+        ],
+    }
+    raw_items = [
+        sources.make_item("dmhy", "[幻樱字幕组][Golden Tale OVA][05][BDRip 1080p]", "/v/1", "/d/1.torrent"),
+        sources.make_item("dmhy", "[Group] Golden Tale S02 [01-12][BDRip 1080p]", "/v/2", "/d/2.torrent"),
+    ]
+    monkeypatch.setattr(demo, "search", lambda *args: (raw_items if args[3] == 0 else [], False))
+
+    plex_works = [
+        {
+            "kind": "tv",
+            "ids": ["tmdb:70002"],
+            "rating_key": "501",
+            "section_key": "1",
+            "section_title": "Anime",
+            "titles": ["黄金秘境"],
+            "year": "2018",
+            "seasons": {"0": [58]},
+            "season_ep_meta": {"0": {"58": {"title": "黄金秘境 OVA 支遁动物记", "date": "2020-09-18"}}},
+            "season_ep_parts": {"0": {"58": [["/tv/Golden/S00/S00E58.mkv", "bd", "filename_bd"]]}},
+            "season_tiers": {"0": {"58": "bd"}},
+            "season_reasons": {"0": {"bd": "filename_bd"}},
+            "episode_ids": {},
+        }
+    ]
+    monkeypatch.setattr(
+        plex_mod, "snapshot", lambda *a, **kw: ({"state": "ready", "updated": 100.0}, plex_works)
+    )
+
+    sp_res = search.start(tmp_path, {"mode": "demo"}, special_scope, {"sources": ["dmhy"]})
+    # 特别篇检索保留原始集号 05 的 OVA 候选（可供指定偏移/映射），同时把 S02 记入 omitted 并写明原因。
+    assert any(i.get("raw_episodes") == [5] for i in sp_res["items"])
+    assert any("第2季" in o["reason"] for o in sp_res.get("omitted") or [])
+
+    mv_res = search.start(tmp_path, {"mode": "demo"}, movie_scope, {"sources": ["dmhy"]})
+    assert mv_res["cross_type"]["other_kind"] == "tv"
+    assert mv_res["cross_type"]["already_collected"] is True
+    assert mv_res["cross_type"]["episode_keys"] == ["S00E58"]
+    assert "/tv/Golden/S00/S00E58.mkv" in mv_res["cross_type"]["existing_files"]
+
+    # 电影海报条目检查 Plex 覆盖时也能识别到已在 TV S00E58 收录的同一故事。
+    _, marked = plex_matches.annotate(
+        tmp_path,
+        {"mode": "demo"},
+        [
+            {
+                "subject_id": 99001,
+                "type": "Movie",
+                "title": "黄金秘境 OVA 支遁动物记",
+                "original_title": "Golden Tale OVA",
+                "date": "2020-09-18",
+            }
+        ],
+    )
+    assert marked[0]["plex_downloaded"] is True
+    assert marked[0]["_cross_entry"]["episode_keys"] == ["S00E58"]

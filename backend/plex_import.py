@@ -173,6 +173,9 @@ def _plex_units(config, works):
             "rating_key": str(work.get("rating_key") or ""),
             # Plex 按剧集组排的剧，季集号是剧集组的：认领成同一个剧集组的片单。
             "order": _plex_order(work, provider, kind),
+            "default_order": "aired",
+            "plex_order": _plex_order(work, provider, kind),
+            "plex_ep_meta": (work.get("season_ep_meta") or {}),
         }
         if kind == "movie":
             slots = {None: ["movie"]}
@@ -416,6 +419,21 @@ def _public(unit):
     }
     if unit.get("sample_files"):
         data["sample_files"] = list(unit["sample_files"])
+    if unit.get("kind") == "tv":
+        data["default_order"] = unit.get("default_order") or "aired"
+        data["plex_order"] = unit.get("plex_order") or unit.get("order") or "aired"
+        if unit.get("season") == 0 and str(data["plex_order"]).startswith("group:"):
+            s0_meta = (unit.get("plex_ep_meta") or {}).get("0") or {}
+            generic = any(
+                not (m.get("title") or "").strip()
+                or re.fullmatch(r"Episode\s+\d+", str(m.get("title") or "").strip(), re.I)
+                for m in s0_meta.values()
+            ) if s0_meta else True
+            data["specials_group_note"] = (
+                "Plex 当前所选剧集组可能不包含特别篇（S00），将按默认集序识别分集，播放器片名可能缺失，不切换整剧排序"
+                if generic
+                else ""
+            )
     return data
 
 
@@ -1375,6 +1393,11 @@ class PlexImporter:
             targets = available
         else:
             targets = [t for t in available if t.get("season") == unit["season"]]
+            # H74：Plex 选用了不含 S00 的 TMDB 剧集组时，特别篇按默认 aired 集序认领，不改动整剧排序。
+            if not targets and unit["season"] == 0 and str(order).startswith("group:"):
+                order = "aired"
+                available = get_episodes(config, provider, kind, source_id, "aired")
+                targets = [t for t in available if t.get("season") == 0]
         known = {t["key"] for t in targets}
         # 片单里的集 → Plex 里的集；一般就是同一个集号。
         origin = {key: key for key in unit["paths"] if key in known}
@@ -1613,4 +1636,38 @@ def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
         return result
     except MediaError as exc:
         status_code = 409 if exc.code in {"UNDO_CONFLICT", "UNDO_CHANGED", "UNDO_ALREADY"} else 422
+        raise HTTPException(status_code, exc.message) from None
+
+
+@router.get("/plex/import/other-videos")
+def other_videos_overview(request: Request, unit_id: str = Query(..., min_length=1)):
+    """H69/H70：扫描剧集或电影 Other 目录中未被 Plex 正篇引用的视频与同名字幕。"""
+    from .media import other_extract
+
+    try:
+        return other_extract.inspect_other_videos(_importer(request), unit_id)
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post("/plex/import/other-videos/preview")
+def other_videos_preview(request: Request, payload: rq.OtherExtractPreviewRequest):
+    """H69/H70：只读预览将 Other 中的独立电影或独立剧集移入目标库，含字幕后缀规范提示。"""
+    from .media import other_extract
+
+    try:
+        return other_extract.preview_other_extract(_importer(request), payload.raw())
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post("/plex/import/other-videos/apply")
+def other_videos_apply(request: Request, payload: rq.OtherExtractApplyRequest):
+    """H69/H70：确认预览后将选中视频与外挂字幕移入目标库，原目录其余文件不变，支持撤销。"""
+    from .media import other_extract
+
+    try:
+        return other_extract.apply_other_extract(_importer(request), payload.raw())
+    except MediaError as exc:
+        status_code = 409 if exc.code in {"EXTRACT_STALE", "EXTRACT_CONFLICT", "REORG_CONFLICT"} else 422
         raise HTTPException(status_code, exc.message) from None

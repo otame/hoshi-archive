@@ -11,7 +11,7 @@ import { DetailPlaceholder, useReveal, useWorkArt, WorkBanner } from "../work/ar
 import { OrderDiff } from "./OrderDiff";
 import { listedSiblings, ownSeason, SeasonSwitch } from "./SeasonSwitch";
 import { TrackingTab } from "./TrackingTab";
-import { AdoptionStrip, MappingStrip, NextStep, StagingStrip, TrackingRecord, UpgradeStrip } from "./detailParts";
+import { AdoptionStrip, MappingStrip, NextStep, OrganizeStrip, StagingStrip, TrackingRecord, UpgradeStrip } from "./detailParts";
 import { scopeOf } from "./scope";
 import { reportRows } from "./status";
 import { CollectionHero } from "./CollectionHero";
@@ -166,6 +166,7 @@ export function Collection({
       <NextStep collection={c} rows={rows} open={B} />
       <AdoptionStrip collection={c} changed={change} />
       <MappingStrip progress={c.mapping_progress} />
+      <OrganizeStrip progress={c.organize_progress} />
       <StagingStrip staging={c.staging} />
       <UpgradeStrip collection={c} changed={change} />
       <CollectionNotes collection={c} rows={rows} absorbed={absorbed} later={later} changed={change} />

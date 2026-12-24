@@ -51,6 +51,7 @@ __all__ = [
 ]
 
 BUSY_TIMEOUT = 20
+_DEFAULT_TIMEOUT = object()
 
 
 class Library(Worker, Controls, Planning, Folders, Decisions, Records, BackgroundService):
@@ -92,6 +93,9 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         # and never wait for it while holding `guard`.
         self.guard = threading.RLock()
         self.work = threading.RLock()
+        self._work_state_lock = threading.Lock()
+        self._work_holder = None
+        self._collection_progress = {}
         self.download_commands = CommandLocks()
         self.download_events = DownloadEvents(self)
         self.downloads = Downloads(self)
@@ -148,10 +152,135 @@ class Library(Worker, Controls, Planning, Folders, Decisions, Records, Backgroun
         return self.clock.utcnow()
 
     @contextmanager
-    def working(self):
-        if not self.work.acquire(timeout=BUSY_TIMEOUT):
+    def working(self, *, cid=None, action="organize", title="", pending_files=0, timeout=_DEFAULT_TIMEOUT):
+        wait = BUSY_TIMEOUT if timeout is _DEFAULT_TIMEOUT else timeout
+        acquired = self.work.acquire() if wait is None else self.work.acquire(timeout=wait)
+        if not acquired:
             raise Busy("后台正在整理其他文件，请稍后再试")
+        prev = None
+        now_iso = self.utcnow()
+        with self._work_state_lock:
+            prev = self._work_holder
+            self._work_holder = {
+                "cid": cid,
+                "title": str(title or ""),
+                "action": str(action or "organize"),
+                "started_at": now_iso,
+                "last_progress_at": now_iso,
+                "pending_files": int(pending_files or 0),
+            }
+            if cid:
+                self._collection_progress[cid] = {
+                    "stage": "identifying" if action == "organize" else action,
+                    "last_progress_at": now_iso,
+                    "pending_files": int(pending_files or 0),
+                }
         try:
             yield
         finally:
+            with self._work_state_lock:
+                self._work_holder = prev
+                if cid and cid in self._collection_progress:
+                    self._collection_progress[cid]["last_progress_at"] = self.utcnow()
             self.work.release()
+
+    def update_work_progress(self, cid, *, stage=None, pending_files=None):
+        now_iso = self.utcnow()
+        with self._work_state_lock:
+            if self._work_holder and self._work_holder.get("cid") == cid:
+                self._work_holder["last_progress_at"] = now_iso
+                if pending_files is not None:
+                    self._work_holder["pending_files"] = int(pending_files)
+            entry = self._collection_progress.setdefault(
+                cid, {"stage": stage or "identifying", "last_progress_at": now_iso, "pending_files": 0}
+            )
+            entry["last_progress_at"] = now_iso
+            if stage is not None:
+                entry["stage"] = stage
+            if pending_files is not None:
+                entry["pending_files"] = int(pending_files)
+
+    def work_status(self, cid=None):
+        with self._work_state_lock:
+            holder = dict(self._work_holder) if self._work_holder else None
+            live = dict(self._collection_progress.get(cid) or {}) if cid else {}
+        held_by_other = bool(holder and (cid is None or holder.get("cid") != cid))
+        active_here = bool(holder and cid is not None and holder.get("cid") == cid)
+        return {
+            "holder": holder,
+            "held_by_other": held_by_other,
+            "active_here": active_here,
+            "live": live,
+        }
+
+    def organize_status(self, c):
+        """H75：分开报告下载、等待整理、识别分集、可选字幕和可入库阶段及队列占用。"""
+        cid = c["id"]
+        ws = self.work_status(cid)
+        holder = ws["holder"]
+        held_by_other = ws["held_by_other"]
+        active_here = ws["active_here"]
+        live = ws["live"]
+        report = c.get("report") or {}
+        prog = c.get("progress") or {}
+        total = int(prog.get("total") or len(c.get("targets") or ()))
+        downloaded = int(prog.get("downloaded") or 0)
+        subtitled = int(prog.get("subtitled") or 0)
+        published = int(prog.get("published") or 0)
+        waived = int(prog.get("waived") or 0)
+        dp = c.get("download_progress") or {}
+        transfers = report.get("transfers") or ()
+        finished_transfers = int(dp.get("finished") or 0) or sum(
+            1 for t in transfers if t.get("status") == "ready"
+        )
+        total_transfers = int(dp.get("count") or 0) or len(transfers)
+        rows = report.get("rows") or ()
+        subtitles_pending = list(report.get("subtitles_pending") or ())
+        unrecognized = max(0, total - downloaded) if finished_transfers > 0 else 0
+        staging = self.staging.progress(cid)
+        pending_files = (
+            int(staging["total"] - staging["done"])
+            if staging and staging.get("total")
+            else int(live.get("pending_files") or unrecognized)
+        )
+        active_task = self.plan_jobs.active_for(cid)
+
+        if report.get("complete") or (total > 0 and published >= total):
+            stage, label = "archived", "已入库"
+        elif active_here:
+            stage, label = "identifying", "正在识别分集与整理"
+        elif finished_transfers > 0 and (not rows or downloaded == 0):
+            stage = "waiting_organize"
+            label = (
+                "等待整理（其他任务正在占用整理资源）"
+                if held_by_other
+                else "文件已就绪，等待后台识别分集"
+            )
+        elif downloaded == 0 and total_transfers > 0 and finished_transfers < total_transfers:
+            stage, label = "downloading", "正在下载"
+        elif downloaded > 0 and (subtitles_pending or (subtitled + waived) < downloaded):
+            stage, label = "selectable_subtitles", "分集已识别，可选字幕"
+        elif downloaded > 0:
+            stage, label = "ready_to_archive", "字幕已齐，可预览或入库"
+        else:
+            stage, label = "idle", "待下载"
+
+        last_progress_at = live.get("last_progress_at") or c.get("updated") or ""
+        retry_after = (
+            Busy.RETRY_AFTER
+            if (held_by_other or stage in {"waiting_organize", "identifying"} or active_task)
+            else None
+        )
+        return {
+            "stage": stage,
+            "stage_label": label,
+            "last_progress_at": last_progress_at,
+            "pending_files": max(0, pending_files),
+            "held_by_other": held_by_other,
+            "holder_title": (holder.get("title") or "") if held_by_other and holder else "",
+            "holder_action": (holder.get("action") or "") if held_by_other and holder else "",
+            "retry_after": retry_after,
+            "can_preview": stage in {"selectable_subtitles", "ready_to_archive", "archived"}
+            and not held_by_other,
+            **({"active_plan_task": active_task} if active_task else {}),
+        }

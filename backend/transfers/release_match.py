@@ -12,6 +12,7 @@ from ..release_titles import (
     names_work_fragment,
     parts_in,
     published_before_airing,
+    release_revision,
     series_name,
     strip_release_groups,
     title_match_fragment,
@@ -70,6 +71,33 @@ class Matcher:
     def match(self, item):
         level, reason, _ = self.match_detail(item)
         return level, reason
+
+    def match_fields(self, item):
+        """返回影响本次匹配判断的具体字段，供界面比较原版、修订版与来源差异。"""
+        text = _text(item.get("title") or "")
+        body, group_text = strip_release_groups(
+            text, item.get("groups"), keep_names=self.raw_names
+        )
+        fields = []
+        if item.get("match_fragment"):
+            fields.append(f"片名命中：{item['match_fragment']}")
+        if rev := release_revision(body, self.work):
+            fields.append(f"修订标记：{rev}")
+        conflict, found_years, aired_years = year_conflict_detail(body, self.collection)
+        if conflict:
+            fields.append(
+                f"年份不符：{'、'.join(map(str, sorted(found_years)))} ≠ {'、'.join(map(str, sorted(aired_years)))}"
+            )
+        elif found_years:
+            fields.append(f"年份：{'、'.join(map(str, sorted(found_years)))}")
+        if self.movie:
+            if parts := parts_in(body):
+                fields.append(f"章节：第{'、'.join(map(str, sorted(parts)))}章")
+            if seasons := seasons_in(_CHAPTER.sub(" ", body)):
+                fields.append(f"季号标记：{'、'.join(f'S{s:02d}' for s in sorted(seasons))}")
+        if group_text and item.get("match_level") == "uncertain" and not item.get("match_fragment"):
+            fields.append(f"仅组名命中：{group_text}")
+        return fields
 
     def match_detail(self, item):
         primary = self._match_title(item["title"], item)
@@ -160,6 +188,9 @@ class Matcher:
                 return "possible", "章节相符，未标明完结篇", series_hit
             return "exact", "片名和章节相符", series_hit
         if exact_hit:
+            rev = release_revision(body, self.work)
+            if rev:
+                return "exact", f"片名相符（修订版 {rev}）", exact_hit
             return "exact", "片名相符", exact_hit
         if film:
             return "possible", "系列名和电影标记相符", series_hit

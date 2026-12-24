@@ -239,6 +239,39 @@ export function MappingStrip({ progress }: { progress: CollectionDetail["mapping
   );
 }
 
+/** H75：分开展示下载、等待整理、识别分集、可选字幕、可入库及整理资源占用。 */
+export function OrganizeStrip({ progress }: { progress: CollectionDetail["organize_progress"] }) {
+  if (!progress || progress.stage === "idle" || progress.stage === "archived") return null;
+  const active =
+    progress.stage === "waiting_organize" ||
+    progress.stage === "identifying" ||
+    progress.held_by_other ||
+    Boolean(progress.active_plan_task);
+  if (!active) return null;
+  const parts = [
+    progress.stage_label,
+    progress.pending_files > 0 ? `待处理 ${progress.pending_files} 项` : "",
+    progress.held_by_other
+      ? `整理资源正被${progress.holder_title ? `「${progress.holder_title}」` : "其他任务"}占用`
+      : "",
+    progress.active_plan_task
+      ? progress.active_plan_task.state === "queued"
+        ? `入库预览排队第 ${progress.active_plan_task.position} 位`
+        : "入库预览生成中"
+      : "",
+    progress.last_progress_at
+      ? `上次进展 ${new Date(progress.last_progress_at).toLocaleTimeString("zh-CN", { hour12: false })}`
+      : "",
+    progress.retry_after ? `建议 ${progress.retry_after} 秒后再查` : "",
+  ].filter(Boolean);
+  return (
+    <div className="upgrade-strip" role="status" aria-label="后台整理进度">
+      <Pill tone={progress.held_by_other ? "warn" : "info"}>整理状态</Pill>
+      <span className="upgrade-strip-text">{parts.join(" · ")}</span>
+    </div>
+  );
+}
+
 // 跨盘复制在后台进行，写到第几集在这里看。能硬链接的一步就好，不会出现。
 export function StagingStrip({ staging }: { staging: CollectionDetail["staging"] }) {
   if (!staging) return null;

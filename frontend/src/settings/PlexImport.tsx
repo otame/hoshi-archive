@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Notice } from "../components/ui";
-import { api } from "../api/client";
+import { api, type Data } from "../api/client";
 import { useAction } from "../api/load";
 import { pollTimeout } from "../lib/polling";
 import type {
@@ -380,6 +380,276 @@ function PairingPanel({
   );
 }
 
+/** H69/H70：扫描剧集或电影 Other 目录中的独立电影/独立剧集，支持预览、移动与一键撤销。 */
+function OtherExtractPanel({
+  unit,
+  onChanged,
+  onClose,
+}: {
+  unit: PlexImportUnit;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const [overview, setOverview] = useState<Data | null>(null);
+  const [rows, setRows] = useState<
+    Record<
+      string,
+      {
+        selected: boolean;
+        target_kind: "movie" | "tv";
+        provider: "tmdb" | "tvdb";
+        source_id: string;
+        target_key: string;
+        normalize_subtitle_lang: boolean;
+      }
+    >
+  >({});
+  const [preview, setPreview] = useState<Data | null>(null);
+  const [applied, setApplied] = useState<Data | null>(null);
+  const [undone, setUndone] = useState<InventoryReorgUndoResult | null>(null);
+  const action = useAction();
+
+  useEffect(() => {
+    void action.run(async () => {
+      const data = await api<Data>(
+        `/plex/import/other-videos?unit_id=${encodeURIComponent(unit.id)}`,
+      );
+      setOverview(data);
+      const init: typeof rows = {};
+      for (const c of (data.candidates as Data[]) || []) {
+        init[c.path] = {
+          selected: false,
+          target_kind: unit.kind === "movie" ? "tv" : "movie",
+          provider: "tmdb",
+          source_id: "",
+          target_key: unit.kind === "movie" ? "S01E01" : "movie",
+          normalize_subtitle_lang: true,
+        };
+      }
+      setRows(init);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unit.id]);
+
+  const selectedItems = Object.entries(rows)
+    .filter(([, cfg]) => cfg.selected && cfg.source_id.trim())
+    .map(([source_path, cfg]) => ({
+      source_path,
+      target_kind: cfg.target_kind,
+      provider: cfg.provider,
+      source_id: cfg.source_id.trim(),
+      target_key: cfg.target_kind === "movie" ? "movie" : cfg.target_key.trim(),
+      normalize_subtitle_lang: cfg.normalize_subtitle_lang,
+    }));
+
+  return (
+    <div className="panel plex-import-tool" role="region" aria-label="Other 独立影片/剧集跨库转移">
+      <div className="sectionline">
+        <h4>Other 目录独立影片 / 剧集转移 · {unitName(unit)}</h4>
+        <button type="button" className="quiet" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+      {action.message && <Notice tone="error">{action.message}</Notice>}
+      {undone && <Notice tone="ok">{undone.message}</Notice>}
+      {applied && !undone && (
+        <Notice tone="ok">
+          {applied.message}
+          {applied.batch_id && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="textbtn"
+                disabled={action.busy}
+                onClick={() =>
+                  action.run(async () => {
+                    const res = await api<InventoryReorgUndoResult>(
+                      "/plex/import/pairing/undo",
+                      "POST",
+                      { batch_id: applied.batch_id },
+                    );
+                    setUndone(res);
+                    onChanged();
+                  })
+                }
+              >
+                撤销整组移动
+              </button>
+            </>
+          )}
+        </Notice>
+      )}
+      {overview && (
+        <>
+          <p className="muted">
+            扫描到 {overview.candidates?.length || 0} 个可转入目标库的独立视频，
+            {overview.excluded?.length || 0} 个受保护附加片段（片尾/章节关联/解说版将保留原位）。
+          </p>
+          {overview.candidates?.length > 0 ? (
+            <ul className="muted">
+              {(overview.candidates as Data[]).map((c) => {
+                const cfg = rows[c.path];
+                if (!cfg) return null;
+                return (
+                  <li key={c.path}>
+                    <label className="inline">
+                      <input
+                        type="checkbox"
+                        checked={cfg.selected}
+                        onChange={(e) =>
+                          setRows((prev) => ({
+                            ...prev,
+                            [c.path]: { ...prev[c.path], selected: e.target.checked },
+                          }))
+                        }
+                      />
+                      <strong>{c.name}</strong>
+                      <span>（{fmtSeconds(c.duration)} · {c.subtitles?.length || 0} 份外挂字幕）</span>
+                    </label>
+                    {c.subtitles?.some((s: Data) => s.plex_language_warning) && (
+                      <small className="is-warn">
+                        {(c.subtitles as Data[])
+                          .map((s) => s.plex_language_warning)
+                          .filter(Boolean)
+                          .join("；")}
+                      </small>
+                    )}
+                    {cfg.selected && (
+                      <div className="inline">
+                        <select
+                          aria-label="目标类型"
+                          value={cfg.target_kind}
+                          onChange={(e) =>
+                            setRows((prev) => ({
+                              ...prev,
+                              [c.path]: {
+                                ...prev[c.path],
+                                target_kind: e.target.value as "movie" | "tv",
+                                target_key: e.target.value === "movie" ? "movie" : "S01E01",
+                              },
+                            }))
+                          }
+                        >
+                          <option value="movie">转入电影库</option>
+                          <option value="tv">转入剧集库</option>
+                        </select>
+                        <input
+                          type="text"
+                          placeholder="TMDB ID"
+                          value={cfg.source_id}
+                          onChange={(e) =>
+                            setRows((prev) => ({
+                              ...prev,
+                              [c.path]: { ...prev[c.path], source_id: e.target.value },
+                            }))
+                          }
+                        />
+                        {cfg.target_kind === "tv" && (
+                          <input
+                            type="text"
+                            placeholder="集号如 S01E01"
+                            value={cfg.target_key}
+                            onChange={(e) =>
+                              setRows((prev) => ({
+                                ...prev,
+                                [c.path]: { ...prev[c.path], target_key: e.target.value },
+                              }))
+                            }
+                          />
+                        )}
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={cfg.normalize_subtitle_lang}
+                            onChange={(e) =>
+                              setRows((prev) => ({
+                                ...prev,
+                                [c.path]: {
+                                  ...prev[c.path],
+                                  normalize_subtitle_lang: e.target.checked,
+                                },
+                              }))
+                            }
+                          />
+                          规范字幕后缀为 .zh/.chi
+                        </label>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="muted">当前条目的 Other 目录中没有待移出的独立视频。</p>
+          )}
+          {overview.excluded?.length > 0 && (
+            <details>
+              <summary>保留原位的附加片段（{overview.excluded.length}）</summary>
+              <ul className="muted">
+                {(overview.excluded as Data[]).map((ex) => (
+                  <li key={ex.path}>
+                    {ex.name} · {ex.exclude_reason}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              disabled={action.busy || selectedItems.length === 0}
+              onClick={() =>
+                action.run(async () => {
+                  const res = await api<Data>("/plex/import/other-videos/preview", "POST", {
+                    unit_id: unit.id,
+                    items: selectedItems,
+                  });
+                  setPreview(res);
+                })
+              }
+            >
+              生成跨库转移预览（{selectedItems.length}）
+            </button>
+          </div>
+          {preview && (
+            <div className="panel">
+              <p className="muted">
+                将移动 {preview.items?.length || 0} 个视频（含外挂共 {preview.moves?.length || 0} 个文件），
+                原目录其余 {preview.kept_count} 个文件保持不变，可一键撤销还原。
+              </p>
+              {preview.conflicts?.length > 0 && (
+                <Notice tone="warn">
+                  {(preview.conflicts as Data[]).map((c) => `${c.path}：${c.reason}`).join("；")}
+                </Notice>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={action.busy || !preview.can_apply}
+                onClick={() =>
+                  action.run(async () => {
+                    const res = await api<Data>("/plex/import/other-videos/apply", "POST", {
+                      unit_id: unit.id,
+                      items: selectedItems,
+                      preview_token: preview.preview_token,
+                      confirm: true,
+                    });
+                    setApplied(res);
+                    onChanged();
+                  })
+                }
+              >
+                确认移入目标库
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /** disabled：相关设置还没保存或正在保存；reason 写明为什么暂时不能认领。 */
 export default function PlexImport({
   disabled = false,
@@ -396,7 +666,7 @@ export default function PlexImport({
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [activeTool, setActiveTool] = useState<{
-    kind: "remap" | "pairing";
+    kind: "remap" | "pairing" | "other";
     unit: PlexImportUnit;
   } | null>(null);
   const action = useAction();
@@ -641,29 +911,44 @@ export default function PlexImport({
                               ? [
                                   unit.kind === "movie" ? "电影" : `${unit.count} 集`,
                                   TIER_LABELS[unit.tier],
-                                  unit.order?.startsWith("group:") ? "按 Plex 选的剧集组" : "",
+                                  unit.order?.startsWith("group:")
+                                    ? `Plex 剧集组（${unit.order}）`
+                                    : "",
+                                  unit.specials_group_note || "",
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")
                               : unit.reason}
                           </small>
-                          {unit.kind === "tv" && unit.status === "ready" && (
+                          {unit.status === "ready" && (
                             <span className="inline">
+                              {unit.kind === "tv" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="quiet"
+                                    disabled={locked}
+                                    onClick={() => setActiveTool({ kind: "remap", unit })}
+                                  >
+                                    错季改号预览
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="quiet"
+                                    disabled={locked}
+                                    onClick={() => setActiveTool({ kind: "pairing", unit })}
+                                  >
+                                    视频与字幕配对
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 className="quiet"
                                 disabled={locked}
-                                onClick={() => setActiveTool({ kind: "remap", unit })}
+                                onClick={() => setActiveTool({ kind: "other", unit })}
                               >
-                                错季改号预览
-                              </button>
-                              <button
-                                type="button"
-                                className="quiet"
-                                disabled={locked}
-                                onClick={() => setActiveTool({ kind: "pairing", unit })}
-                              >
-                                视频与字幕配对
+                                Other 独立内容转移
                               </button>
                             </span>
                           )}
@@ -684,6 +969,13 @@ export default function PlexImport({
           )}
           {activeTool?.kind === "pairing" && (
             <PairingPanel
+              unit={activeTool.unit}
+              onChanged={() => void load(false, { refresh: true })}
+              onClose={() => setActiveTool(null)}
+            />
+          )}
+          {activeTool?.kind === "other" && (
+            <OtherExtractPanel
               unit={activeTool.unit}
               onChanged={() => void load(false, { refresh: true })}
               onClose={() => setActiveTool(null)}

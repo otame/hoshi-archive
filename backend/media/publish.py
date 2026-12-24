@@ -682,6 +682,8 @@ def order_allowed(data_dir, root, collection, *, claim=False):
     work = collection["work"]
     if work["kind"] != "tv":
         return
+    own_seasons = {t.get("season") for t in collection.get("targets") or []}
+    specials_only = own_seasons == {0} and collection["order"] == "aired"
     identities = _work_identities(work)
     ordering = work["provider"] + ":" + collection["order"]
     with database(data_dir) as db:
@@ -693,6 +695,9 @@ def order_allowed(data_dir, root, collection, *, claim=False):
                 (_path_key(root), identity),
             ).fetchone()
             if existing and existing[0] != ordering:
+                # H74：剧集组不含特别篇时，S00（aired）可与同库剧集组共存且不改写整剧集序。
+                if specials_only and str(existing[0]).startswith(work["provider"] + ":group:"):
+                    continue
                 if _claim_is_stale(data_dir, db, root, identity, existing[0]):
                     if claim:
                         db.execute(
@@ -704,7 +709,7 @@ def order_allowed(data_dir, root, collection, *, claim=False):
                     "ORDER_CONFLICT",
                     "该剧在此 Plex 库已使用另一集序，请使用独立媒体库或核对映射",
                 )
-        if claim:
+        if claim and not specials_only:
             db.executemany(
                 "INSERT OR IGNORE INTO orders VALUES(?,?,?)",
                 [(_path_key(root), i, ordering) for i in identities],
