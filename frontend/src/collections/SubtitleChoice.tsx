@@ -121,6 +121,10 @@ export function SubtitleOptions({
 }) {
   if (!row.candidates?.length) return null;
   return (
+    <>
+    {row.published && (
+      <p className="muted">选用后会换下片库以前写的同语言字幕；你自己放的文件和其他语言不动。</p>
+    )}
     <ul className="sub-options" aria-label={episodeLabel(row.key) + " 的可选字幕"}>
       {row.candidates.map((s) => {
         const vague = s.language === "und" || s.language === "zh";
@@ -140,6 +144,7 @@ export function SubtitleOptions({
         );
       })}
     </ul>
+    </>
   );
 }
 

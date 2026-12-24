@@ -275,4 +275,66 @@
   gap: 8px;
 }
 
+.pack-source-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.pack-match small.is-warn,
+.pack-option small.is-warn {
+  color: var(--warn);
+}
+.pack-match code,
+.pack-match small {
+  overflow-wrap: anywhere;
+}
+.subtitle-timing table {
+  width: 100%;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.subtitle-timing th,
+.subtitle-timing td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+.timing-samples {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.timing-samples li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.timing-frames {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+}
+.timing-frames figure {
+  margin: 0;
+}
+.timing-frames img {
+  width: 100%;
+  border-radius: 8px;
+}
+.timing-frames figcaption {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+@media (max-width: 600px) {
+  .subtitle-timing table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
 } /* @layer pages */

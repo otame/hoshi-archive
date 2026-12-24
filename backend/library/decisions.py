@@ -170,7 +170,12 @@ def _settle_extras(c, action, data):
 class Decisions:
     def decide(self, cid, action, data):
         from ..media.core import source_matches, stamp, token
-        from ..media.decisions import record_hardsub, record_subtitle, record_waive
+        from ..media.decisions import (
+            record_hardsub,
+            record_subtitle,
+            record_subtitle_swap,
+            record_waive,
+        )
         from ..media.ledger import legacy_version_id
 
         with self.guard:
@@ -228,6 +233,7 @@ class Decisions:
                         raise HTTPException(422, "请选择简体、繁体或中文")
                     d.setdefault("subtitle_languages", {})[data["candidate_id"]] = spoken
                 record_subtitle(d, key, data["candidate_id"], version_id=version_id)
+                record_subtitle_swap(d, key, data["candidate_id"])
             elif (
                 action == "map"
                 and isinstance(data.get("relative"), str)

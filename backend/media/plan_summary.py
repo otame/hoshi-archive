@@ -245,6 +245,7 @@ def summarize(plan, config):
     ]
     doomed = {p for f in videos.values() for r in f.get("replaces") or () for p in r["files"]}
     doomed |= {p for e in plan.get("outside_extras") or () for p in e["files"]}
+    doomed |= {o["path"] for f in plan["files"] for o in f.get("supersedes") or ()}
     extras = [f for f in plan["files"] if f["kind"] == "extra"]
     return {
         "added": sum(

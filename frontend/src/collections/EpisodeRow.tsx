@@ -199,6 +199,15 @@ function EpisodeDetail({
             </dd>
           </>
         )}
+        {!!r.parts?.length && (
+          <>
+            <dt>分段</dt>
+            <dd>
+              {r.parts.map((p, i) => `第 ${i + 1} 段${p.satisfied ? "已有字幕" : "缺字幕"}`).join("，")}
+              。在「字幕」页给各段配字幕
+            </dd>
+          </>
+        )}
         {r.subtitle && (
           <>
             <dt>字幕</dt>

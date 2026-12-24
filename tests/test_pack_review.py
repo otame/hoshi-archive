@@ -1,16 +1,26 @@
 import base64
+import errno
 import io
 import json
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
+from test_media import MOVIE
+from test_upgrade import _drain
 
 from backend.app import create_app
-from backend.media import network, pack_review, pack_routes, pack_sources
+from backend.media import network, pack_review, pack_routes, pack_sources, publish
+from backend.media.adoption import adopt
+from backend.media.core import stamp
+from backend.media.subtitle_only import _write_sidecar
 from backend.media.subtitles import pool
 from backend.media.workflow import _collect_candidates, _select
+from backend.schemas import responses as rs
 
 pytestmark = pytest.mark.integration
 
@@ -197,6 +207,57 @@ def test_forum_failures_are_told_from_no_hits_and_fall_back_to_search(tmp_path, 
     monkeypatch.setattr(network, "_read", read)
     result = pack_sources.forum_packages(tmp_path / "search", {"work": {"title": "Shana"}})
     assert result["items"][0]["label"] == "全集SC.zip" and not result["issues"]
+
+
+def test_slow_source_is_asked_once_and_its_outcomes_are_told_apart(tmp_path, monkeypatch):
+    """字幕站很慢时：重复点击只问一次，片单照常打开；刷新才重新问，失败时说明上次什么时候成功。"""
+    client, _, c, base = client_and_order(tmp_path)
+    release, asked = Event(), []
+    page = '<title>星轨档案</title><a href="attachment.php?id=1">全集SC.zip</a>'.encode()
+
+    def slow(url, *_):
+        asked.append(url)
+        assert release.wait(10)
+        return page
+
+    def search(**extra):
+        params = {"source": "vcb", "post": "https://bbs.acgrip.com/thread-1-1-1.html", **extra}
+        response = client.get(base, params=params)
+        assert response.status_code == 200, response.text
+        rs.SubtitlePackSearch.model_validate(response.json())
+        return response
+
+    monkeypatch.setattr(network, "_read", slow)
+    with ThreadPoolExecutor(3) as pool_:
+        waiting = [pool_.submit(search) for _ in range(3)]
+        deadline = time.monotonic() + 5
+        while sum(f["waiting"] for f in network._flights.values()) < 2:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert client.get(f"/api/collections/{c['id']}").status_code == 200
+        time.sleep(0.2)
+        release.set()
+        answers = [w.result() for w in waiting]
+    assert len(asked) == 1
+    for answer in answers:
+        body = answer.json()
+        assert [i["label"] for i in body["items"]] == ["全集SC.zip"] and not body["issues"]
+        assert body["elapsed"] >= 0.2 and body["last_success"] and not body["cached"]
+        spent = dict(part.split(";dur=") for part in answer.headers["Server-Timing"].split(", "))
+        assert float(spent["source"]) >= 200 > float(spent["local"])
+
+    cached = search().json()
+    assert cached["cached"] and cached["last_success"] and len(asked) == 1
+    fresh = search(refresh=True).json()
+    assert not fresh["cached"] and len(asked) == 2
+
+    def offline(*_):
+        raise network.MediaError("SUBTITLE_TIMEOUT", "字幕站点响应超时")
+
+    monkeypatch.setattr(network, "_read", offline)
+    failed = search(refresh=True).json()
+    assert [i["code"] for i in failed["issues"]] == ["SUBTITLE_TIMEOUT"]
+    assert failed["last_success"] == fresh["last_success"]
 
 
 def test_upload_limit_and_file_name_are_checked_before_unpacking(tmp_path):
@@ -424,3 +485,148 @@ def test_subtitle_only_entry_for_s00_and_missing_plex_season(tmp_path, monkeypat
         json={"key": "S02E01", "video_path": str(outside), "draft_item_id": draft_item_id},
     )
     assert escaped.status_code == 422
+
+
+def library_season(lib, c, keys, suffix, subtitle):
+    """媒体库里已有的一季，每集旁边有一份片库写的字幕。返回 ``{集: 视频}``。"""
+    root = Path(c["library_root"])
+    season = root / "星轨档案 (2023) {tmdb-900001}" / "S01"
+    season.mkdir(parents=True)
+    videos = {key: season / f"Hoshi Kiroku - {key}.mkv" for key in keys}
+    for key, video in videos.items():
+        video.write_bytes(MOVIE.read_bytes())
+        _write_sidecar(lib.folder, root, video.with_suffix(suffix), subtitle(key))
+    entries = [{"key": key, "path": video, "tier": "bdrip"} for key, video in videos.items()]
+    adopt(lib.folder, lib._config_for(c), c, entries)
+    _drain(lib)
+    return videos
+
+
+def tv_version(key):
+    return (
+        "[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Start, End, Style, Text\n"
+        f"Dialogue: 0:00:00.10,0:00:00.90,Default,电视版{key}的简体对白\n"
+    ).encode()
+
+
+def confirm_pack(client, base, keys, **options):
+    draft = client.post(
+        base + "/preview", files=pack([f"{key}.BD.chs.srt" for key in keys])
+    ).json()
+    choices = {row["key"]: row["selected"] for row in draft["rows"] if row["selected"]}
+    assert set(choices) == set(keys)
+    body = {"id": draft["id"], "choices": choices, "overrides": [], **options}
+    assert client.post(base + "/confirm", json=body).status_code == 200
+
+
+def test_switching_a_season_keeps_one_managed_subtitle_and_every_user_file(tmp_path):
+    client, lib, c, base = client_and_order(tmp_path)
+    keys = [f"S01E{n:02d}" for n in range(1, 13)]
+    videos = library_season(lib, c, keys, ".zh.ass", tv_version)
+    for key, video in videos.items():
+        video.with_suffix(".sc.srt").write_text(
+            f"1\n00:00:00,100 --> 00:00:00,900\n用户自己放的{key}简体字幕\n", encoding="utf-8"
+        )
+    english = videos["S01E02"].with_suffix(".en.srt")
+    _write_sidecar(
+        lib.folder, Path(c["library_root"]), english,
+        b"1\n00:00:00,100 --> 00:00:00,900\nAn independent language\n",
+    )
+    before = {p: p.read_bytes() for p in videos["S01E01"].parent.iterdir()}
+    kept = {p: raw for p, raw in before.items() if p.suffixes[-2:] != [".zh", ".ass"]}
+
+    confirm_pack(client, base, keys, keep_old=["S01E12"])
+    _drain(lib)
+    after = {p: p.read_bytes() for p in videos["S01E01"].parent.rglob("*") if p.is_file()}
+    both = videos["S01E12"].with_suffix(".zh.ass")
+    # 每集只剩新选的一份；用户的 12 份、英文字幕、视频和明确要两份都留的那集不动。
+    assert after == {
+        **kept,
+        both: tv_version("S01E12"),
+        **{
+            video.with_suffix(".zh.srt"):
+                f"1\n00:00:00,100 --> 00:00:02,000\n这是第{i}份字幕。\n".encode()
+            for i, video in enumerate(videos.values())
+        },
+    }
+    # 重试不生成副本。
+    client.post(f"/api/collections/{c['id']}/retry")
+    _drain(lib)
+    assert {p for p in videos["S01E01"].parent.rglob("*") if p.is_file()} == set(after)
+
+
+def test_failed_subtitle_write_leaves_the_old_one_in_place(tmp_path, monkeypatch):
+    client, lib, c, base = client_and_order(tmp_path)
+    videos = library_season(lib, c, ["S01E01"], ".zh.ass", tv_version)
+    old = videos["S01E01"].with_suffix(".zh.ass")
+    new = videos["S01E01"].with_suffix(".zh.srt")
+    with monkeypatch.context() as full:
+        def refuse(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        full.setattr(publish, "_write", refuse)
+        confirm_pack(client, base, ["S01E01"])
+        _drain(lib)
+        assert old.read_bytes() == tv_version("S01E01") and not new.exists()
+        assert lib.collection(c["id"])["report"]["issues"]
+    client.post(f"/api/collections/{c['id']}/retry")
+    _drain(lib)
+    assert new.is_file() and not old.exists()
+
+
+def test_misordered_library_subtitles_are_listed_and_put_right_after_confirmation(tmp_path):
+    """第 010–012 集按文字排在 02 前面，库里除第 1 集外都装错了集。时长都对得上，只能看内容。"""
+    client, lib, c, base = client_and_order(tmp_path)
+    keys = [f"S01E{n:02d}" for n in range(1, 13)]
+
+    def text(n):
+        lines = (f"第{n:03d}集的第{word}句对白，出发去星港" for word in "一二三四")
+        return "\n".join(
+            f"{i + 1}\n00:00:00,{i}00 --> 00:00:00,{i}90\n{line}\n" for i, line in enumerate(lines)
+        ).encode()
+
+    names = {n: f"[Orbit] Hoshi Kiroku - 0{n}.chs.srt" for n in range(1, 13)}
+    # 文字顺序：01、010、011、012、02……09，当成第 1、2、3……集装进了媒体库。
+    wrong = sorted(names, key=lambda n: names[n].replace(".chs", ""))
+    videos = library_season(lib, c, keys, ".zh.srt", lambda key: text(wrong[keys.index(key)]))
+    before = {key: stamp(video) for key, video in videos.items()}
+
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as zipped:
+        for n, name in names.items():
+            zipped.writestr(name, text(n))
+    draft = client.post(
+        base + "/preview", files={"file": ("整季.chs.zip", result.getvalue(), "application/zip")}
+    ).json()
+    items = {item["id"]: item["hint"] for item in draft["items"]}
+    rows = {row["key"]: row for row in draft["rows"]}
+    # 第 1 集装的就是它自己，不动；其余 11 集写明现在这份其实是哪一集的，并选中正确的一份。
+    assert rows["S01E01"]["selected"] == ""
+    assert rows["S01E01"]["existing_files"][0]["content_key"] is None
+    assert {
+        key: rows[key]["existing_files"][0]["content_key"] for key in keys[1:]
+    } == {key: f"S01E{n:02d}" for key, n in zip(keys[1:], wrong[1:])}
+    choices = {key: rows[key]["selected"] for key in keys[1:]}
+    assert {key: items[aid] for key, aid in choices.items()} == {key: key for key in keys[1:]}
+    assert videos["S01E02"].with_suffix(".zh.srt").read_bytes() == text(10)  # 预览不写文件。
+
+    confirmed = client.post(
+        base + "/confirm", json={"id": draft["id"], "choices": choices, "overrides": []}
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    written = lambda: {  # noqa: E731
+        row["key"]: row.get("written") for row in client.get(base + "/preview").json()["draft"]["rows"]
+    }
+    # 匹配确认了还不算写入；第 3 集的字幕这时被用户换成了自己的，写不进去要说清。
+    assert set(written().values()) == {None, "pending"}
+    own = videos["S01E03"].with_suffix(".zh.srt")
+    own.write_text("1\n00:00:00,100 --> 00:00:00,900\n用户自己改过的字幕\n", encoding="utf-8")
+    _drain(lib)
+    states = written()
+    assert states.pop("S01E01") is None and states.pop("S01E03") == "blocked"
+    assert set(states.values()) == {"written"}
+    assert "用户自己改过" in own.read_text(encoding="utf-8")
+    for n, key in enumerate(keys, 1):
+        if n != 3:
+            assert videos[key].with_suffix(".zh.srt").read_bytes() == text(n)
+    assert {key: stamp(video) for key, video in videos.items()} == before

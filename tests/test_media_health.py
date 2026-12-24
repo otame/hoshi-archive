@@ -217,3 +217,114 @@ def test_container_decode_and_subtitle_issues_stay_strictly_separated(
     assert {i["segment"] for i in decode} == {"middle", "tail"}
     assert sub and all(i["kind"] == "subtitle" for i in sub)
     assert [i["code"] for i in sub] == ["SUBTITLE_OFFSET_BODY"]
+
+
+def _box(kind, *parts):
+    body = b"".join(parts)
+    return (8 + len(body)).to_bytes(4, "big") + kind + body
+
+
+def _mp4(path, container, video, frames=24):
+    """只有轨道表的 MP4：容器写 ``container`` 秒，视频轨的样本加起来是 ``video`` 秒。"""
+    def number(value):
+        return round(value).to_bytes(4, "big")
+
+    header = bytes(12) + number(1000) + number(container * 1000)
+    media = bytes(12) + number(1000) + number(video * 1000)
+    times = bytes(4) + number(1) + number(video * frames) + number(1000 / frames)
+    track = _box(
+        b"trak",
+        _box(b"mdia", _box(b"mdhd", media), _box(b"hdlr", bytes(8) + b"vide" + bytes(13)),
+             _box(b"minf", _box(b"stbl", _box(b"stts", times)))),
+    )
+    path.write_bytes(_box(b"ftyp", b"isom") + _box(b"moov", _box(b"mvhd", header), track)
+                     + _box(b"mdat", b"x" * 64))
+    return path
+
+
+def test_conflicting_durations_are_explained_without_calling_the_file_lost(tmp_path, monkeypatch):
+    """容器只写十几秒、轨道里却有整集的样本；正常短片和加长的首集不能被误报。"""
+    lengths = {
+        "S01E01": (2880, 2880, 2880, 24), "S01E02": (17.64, 1429, 20, 24),
+        "S01E03": (1420, 1420, 1420, 24), "S01E04": (1421, 1421, 1421, 24),
+        "S01E05": (185, 185, 185, 3), "S01E06": (20, 20, 20, 24),
+    }
+    rows, plex = [], {}
+    for key, (container, video, recorded, _) in lengths.items():
+        path = _mp4(tmp_path / f"Starport Chronicles - {key}.mp4", container, video)
+        rows.append({"key": key, "destination": str(path), "published": True})
+        plex[key] = {"seconds": recorded, "path": "/plex/" + path.name}
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    monkeypatch.setattr(health, "library_root", lambda *_: tmp_path)
+    monkeypatch.setattr(health, "source_roots", lambda *_: [])
+    monkeypatch.setattr(health, "_run_ffmpeg_window", lambda *_: pytest.fail("轻量检查不解码"))
+    monkeypatch.setattr(health, "probe", lambda path, *_, **__: {
+        "streams": [{"codec_type": "video"}],
+        "format": {"duration": str(lengths[Path(path).stem[-6:]][0])},
+    })
+    # 异常那集的字幕按视频轨的长度算没有超时。
+    (tmp_path / "Starport Chronicles - S01E02.zh.ass").write_text(
+        ASS_OFFSET.replace("0:00:15.00", "0:23:15.00"), encoding="utf-8")
+    collection = {
+        "id": 1, "report": {"rows": rows},
+        "targets": [{"key": key, "runtime": v[3]} for key, v in lengths.items()],
+    }
+    report = health.check_collection(tmp_path, {}, collection, plex=plex)
+    rs.MediaCheckReport.model_validate(report)
+    items = {i["key"]: i for i in report["items"]}
+    assert {key: i["durations"]["verdict"] for key, i in items.items()} == {
+        "S01E01": "long", "S01E02": "conflict", "S01E03": "ok",
+        "S01E04": "ok", "S01E05": "short", "S01E06": "check",
+    }
+    broken = items["S01E02"]
+    assert [(s["source"], s["seconds"], s["samples"]) for s in broken["durations"]["sources"]] == [
+        ("plex", 20, None), ("container", 17.64, None), ("video", pytest.approx(1429, abs=30), 34296),
+    ]
+    assert broken["durations"]["sources"][0]["path"].startswith("/plex/")
+    assert "不能据此认定内容缺失" in broken["durations"]["conclusion"]
+    assert "只对这一集抽样解码" in broken["durations"]["advice"]
+    assert not any(broken["issues"].values()) and not broken["needs_sample"]
+    assert {i["key"] for i in report["items"] if i["status"] != "ok"} == {"S01E02", "S01E06"}
+    assert report["counts"]["duration"] == 2
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+
+
+def test_promos_past_the_end_are_told_from_a_wrong_episode_and_an_empty_file(tmp_path, monkeypatch):
+    """片外有宣传的正确版可以用；时长相符但内容是另一集的、空文件各有各的原因。"""
+    def text(episode, *late):
+        cues = [(25 * i, f"第{episode}集第{i}句，港口的灯又亮了") for i in range(1, 57)]
+        cues += [(1450 + 8 * i, line) for i, line in enumerate(late)]
+        return "\n".join(
+            f"{n}\n00:{t // 60:02}:{t % 60:02},000 --> 00:{t // 60:02}:{t % 60:02},900\n{line}\n"
+            for n, (t, line) in enumerate(cues, 1)
+        )
+
+    contents = {
+        "S01E01": text(1, "本字幕由星港字幕组制作", "招募翻译", "欢迎关注微博", "蓝光已发售", "感谢观看"),
+        "S01E02": text(3),
+        "S01E03": text(3),
+        "S01E04": "",
+    }
+    rows = []
+    for key, content in contents.items():
+        video = tmp_path / f"Starport Chronicles - {key}.mkv"
+        video.write_bytes(b"video")
+        video.with_suffix(".zh.srt").write_text(content, encoding="utf-8")
+        rows.append({"key": key, "destination": str(video), "published": True})
+    monkeypatch.setattr(health, "library_root", lambda *_: tmp_path)
+    monkeypatch.setattr(health, "source_roots", lambda *_: [])
+    monkeypatch.setattr(health.container_check, "check", lambda _: ([], []))
+    monkeypatch.setattr(health, "probe", lambda *_, **__: {
+        "streams": [{"codec_type": "video"}], "format": {"duration": "1440"},
+    })
+    report = health.check_collection(tmp_path, {}, {"id": 1, "report": {"rows": rows}})
+    found = {
+        i["key"]: [(s["code"], s["message"]) for s in i["issues"]["subtitle"]] for i in report["items"]
+    }
+    assert {key: [code for code, _ in issues] for key, issues in found.items()} == {
+        "S01E01": ["SUBTITLE_OFFSET_TAIL"], "S01E02": ["SUBTITLE_REPEATED"],
+        "S01E03": ["SUBTITLE_REPEATED"], "S01E04": ["SUBTITLE_INVALID"],
+    }
+    playable = found["S01E01"][0][1]
+    assert "可以播放" in playable and "24:10" in playable and "24:43" in playable
+    assert "对白和 S01E03 的相同" in found["S01E02"][0][1]

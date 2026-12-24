@@ -1,5 +1,6 @@
 """Preview a package outside the live candidate pool and commit one reviewed season."""
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -13,8 +14,10 @@ from ..orders import follows_broadcast
 from ..transfers.season_pack import bonus_material, seasons_in
 from .arc_mapping import map_subtitle_pack, subtitle_title_conflict
 from .core import PASSWORD_CODES, infer_keys, source_keys, token
+from .library_subtitles import beside, by_episode, content_episode, spoken_language
+from .publish import owns_file
 from .season_subtitles import numbered_member, pack_script
-from .subtitles import database, overrun, purpose
+from .subtitles import coverage, coverage_text, database, purpose
 
 RECEIPT = "season-package-preview-v1"
 
@@ -93,12 +96,55 @@ def _disallowed(item, policy):
     return ""
 
 
-def _too_long(item, row):
+def _coverage(item, row):
     try:
         duration = float(row.get("duration_seconds") or 0)
     except (TypeError, ValueError):
-        return False
-    return overrun(item, duration) == "body"
+        return None
+    if found := coverage(item, duration):
+        found["text"] = coverage_text(found, duration)
+    return found
+
+
+def _state(item, row):
+    return (_coverage(item, row) or {}).get("state")
+
+
+def _too_long(item, row):
+    return _state(item, row) == "body"
+
+
+def _overruns(items, row):
+    """哪几份字幕在这一集里会超出片长：``{字幕: {state, text}}``。"""
+    found = ((item["id"], _coverage(item, row)) for item in items if not item["unavailable"])
+    return {i: {"state": c["state"], "text": c["text"]} for i, c in found if c}
+
+
+def _existing_files(db, items, row, episodes):
+    """媒体库里这一集旁边已有的字幕，和内容其实属于哪一集。"""
+    if not row.get("published") or not row.get("destination"):
+        return []
+    hashes = {}
+    for item in items:
+        hashes.setdefault(item["sha256"], []).append(item["id"])
+    found = []
+    for path in beside(row["destination"]):
+        lang = spoken_language(path)
+        try:
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        actual = content_episode(path, episodes)
+        found.append(
+            {
+                "name": path.name,
+                "language": lang or "und",
+                "managed": owns_file(db, path),
+                "same": hashes.get(sha, []),
+                "content_key": actual if actual != row["key"] else None,
+            }
+        )
+    return found
 
 
 def make_draft(library, collection, name, result):
@@ -168,11 +214,22 @@ def make_draft(library, collection, name, result):
         if selected_id:
             decisions[key] = selected_id
     rows = []
+    episodes = by_episode(items) if len(grouped) > 1 else {}
+    with database(library.folder) as db:
+        existing = {
+            key: _existing_files(db, items, row, episodes) for key, row in current_rows.items()
+        }
     for target in collection["targets"]:
         key = target["key"]
         current = current_rows.get(key, {})
         keep = bool(decisions.get(key) or current.get("subtitle_satisfied"))
-        candidates = [item for item in grouped[key] if not _too_long(item, current)]
+        # 片外还有对白的要人看过才选用；已经在库里的那一份不用再选一遍。
+        beside_now = existing.get(key, [])
+        present = {i for f in beside_now if not f["content_key"] for i in f["same"]}
+        candidates = [
+            item for item in grouped[key]
+            if _state(item, current) not in {"body", "review"} and item["id"] not in present
+        ]
         def rank(item):
             return (
                 {"zh-Hans": 0, "zh": 1, "zh-Hant": 2}.get(item["language"], 3),
@@ -198,6 +255,8 @@ def make_draft(library, collection, name, result):
                 "selected": selected,
                 "duration": current.get("duration_seconds"),
                 "existing": (current.get("subtitle") or {}).get("label", ""),
+                "existing_files": beside_now,
+                "overruns": _overruns(items, current),
             }
         )
     draft = {
@@ -235,13 +294,21 @@ def latest(folder, cid):
 def current(library, cid):
     """上次的匹配预览。片长照现在的报告更新：预览以后才确认了正片时，不能沿用旧时长。"""
     draft = latest(library.folder, cid)
-    if not draft or draft["confirmed"]:
-        return public(draft)
+    if not draft:
+        return None
     reports = {r["key"]: r for r in library.collection(cid)["report"].get("rows", [])}
     items = {item["id"]: item for item in draft["items"]}
+    if draft["confirmed"]:
+        for row in draft["rows"]:
+            if row["selected"]:
+                row["written"] = _written_state(
+                    draft, row["key"], row["selected"], reports.get(row["key"]) or {}
+                )
+        return public(draft)
     for row in draft["rows"]:
         found = reports.get(row["key"]) or {}
         row["duration"] = found.get("duration_seconds")
+        row["overruns"] = _overruns(draft["items"], found)
         if row["selected"] and _too_long(items[row["selected"]], found):
             row["selected"] = ""
     return public(draft)
@@ -278,7 +345,20 @@ def public(draft):
     }
 
 
-def confirm(library, cid, draft_id, choices, overrides):
+def _applied_id(draft_id, key, aid):
+    return token(["review", draft_id, key, aid])[:24]
+
+
+def _written_state(draft, key, aid, row):
+    """确认以后这份字幕走到哪一步：匹配成功不等于已经写进媒体库。"""
+    if (row.get("subtitle") or {}).get("id") != _applied_id(draft["id"], key, aid):
+        return "pending"
+    if row.get("subtitle_conflicts"):
+        return "blocked"
+    return "written" if row.get("subtitle_published") else "pending"
+
+
+def confirm(library, cid, draft_id, choices, overrides, keep_old=()):
     with library.guard:
         c = library.collection(cid)
         if c["cancelled"] or c.get("state") != "active":
@@ -297,14 +377,17 @@ def confirm(library, cid, draft_id, choices, overrides):
             not all(isinstance(i, str) for i in overrides)
             or not set(choices) <= targets
             or not set(overrides) <= choices.keys()
+            or not isinstance(keep_old, (list, tuple))
+            or not all(isinstance(i, str) for i in keep_old)
+            or not set(keep_old) <= choices.keys()
         ):
             raise HTTPException(422, "所选集数超出当前片单")
-        fingerprint = token(choices)
+        fingerprint = token([choices, sorted(keep_old)] if keep_old else choices)
         if draft["confirmed"]:
             if draft.get("applied") == fingerprint:
                 return {"confirmed": len(choices)}
             raise HTTPException(409, "此预览已确认，请重新选择字幕包")
-        from .decisions import chosen_subtitle_id, record_subtitle
+        from .decisions import chosen_subtitle_id, record_subtitle, record_subtitle_swap
         from .ledger import legacy_version_id
 
         assets = {item["id"]: item for item in draft["items"]}
@@ -328,7 +411,9 @@ def confirm(library, cid, draft_id, choices, overrides):
                 item.get("review_reason") or item["hint"] and item["hint"] != key
             ) and key not in overrides:
                 raise HTTPException(422, "字幕文件名与集号不一致，请在预览中手动指定")
-            new_id = token(["review", draft_id, key, aid])[:24]
+            if _state(item, reports.get(key, {})) == "review" and key not in overrides:
+                raise HTTPException(422, "字幕在片外还有对白，请在预览中核对后手动指定")
+            new_id = _applied_id(draft_id, key, aid)
             version_id = (reports.get(key) or {}).get("version_id") or legacy_version_id(
                 cid, key
             )
@@ -348,6 +433,7 @@ def confirm(library, cid, draft_id, choices, overrides):
             db.executemany("INSERT OR REPLACE INTO subtitles VALUES (?,?,?)", writes)
         for key, new_id in applied.items():
             record_subtitle(c["decisions"], key, new_id, version_id=versions[key])
+            record_subtitle_swap(c["decisions"], key, new_id, keep=key in keep_old)
         stamp = library.utcnow()
         with library.store.tx() as run:
             run(

@@ -186,10 +186,12 @@ def _sidecars(db, video, recorded=(), listings=None):
     """Subtitles this app wrote for one video: next to it, in ``Subs`` or in ``Subtitles``."""
     listings = {} if listings is None else listings
     found = {Path(p) for p in recorded or () if p}
-    for folder in (video.parent, video.parent / "Subs", video.parent / "Subtitles"):
-        for name in _listing(folder, listings):
-            if is_sidecar_name(video.stem, name):
-                found.add(folder / name)
+    # The other parts of a split film are recorded with it, each with its own subtitles.
+    for part in [video, *(p for p in found if p.suffix.lower() in VIDEO_SUFFIXES)]:
+        for folder in (part.parent, part.parent / "Subs", part.parent / "Subtitles"):
+            for name in _listing(folder, listings):
+                if is_sidecar_name(part.stem, name):
+                    found.add(folder / name)
     return sorted(p for p in found if p != video and owns_file(db, p))
 
 
@@ -588,7 +590,8 @@ def plan_occupant(data_dir, collection, key, keys, dest, listings=None):
                 "SELECT * FROM episode_versions WHERE state='installed' AND dest=?", (str(dest),)
             )
         ]
-        files = [dest, *_sidecars(db, dest, (), listings)]
+        recorded = [p for r in rows for p in json.loads(r["sidecars"] or "[]")]
+        files = [dest, *_sidecars(db, dest, recorded, listings)]
     owners = {str(r["collection"]) for r in rows}
     siblings = sibling_collections(data_dir, collection)
     foreign = _live_titles(data_dir, owners - siblings)

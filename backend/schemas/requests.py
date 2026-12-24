@@ -271,6 +271,25 @@ class MediaCheckRequest(JsonBody):
     )
 
 
+class MoviePartSubtitles(JsonBody):
+    """给分段电影的几段各写一份字幕。全部核对通过才写。"""
+
+    choices: SkipValidation[dict[str, str]] = Field(description="视频路径 → 字幕包预览里的字幕 ID")
+    replace: SkipValidation[bool] = Field(False, description="覆盖已有的同名字幕")
+
+
+class SubtitleTimingApply(JsonBody):
+    """确认把一份字幕整体平移，或把正片之后的对白写到选定的独立片尾旁边。"""
+
+    key: SkipValidation[str]
+    file: SkipValidation[str] = Field(description="预览里的字幕文件名")
+    identity: SkipValidation[str] = Field(description="预览时的文件标识，变了就要重新预览")
+    offset: SkipValidation[float | None] = Field(None, description="平移的秒数，正数是延后")
+    ending: SkipValidation[str | None] = Field(
+        None, description="片尾视频的路径；给了它就不平移正片字幕"
+    )
+
+
 class SubtitleInputJson(JsonBody):
     """JSON 形式的字幕操作：renew_candidate_id 重新获取授权，search_forum 搜索字幕论坛。
 
@@ -655,6 +674,9 @@ class PackConfirm(JsonBody):
     choices: SkipValidation[dict[str, str] | None] = Field(None, description="集 → 选中的字幕条目 ID")
     overrides: SkipValidation[list[str]] = Field(
         default_factory=list, description="明知与预览判断不同仍要采用的集"
+    )
+    keep_old: SkipValidation[list[str]] = Field(
+        default_factory=list, description="片库以前写入的同语言字幕也留着的集；其余的集换掉旧件"
     )
 
 

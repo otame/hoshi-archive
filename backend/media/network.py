@@ -8,9 +8,11 @@ import re
 import struct
 import threading
 import time
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
@@ -43,6 +45,62 @@ _OS_HOSTS = {"api.opensubtitles.com", "vip-api.opensubtitles.com"}
 _ORIG_REQUEST = requests.request
 UA = "AnimeBD/1.0"
 _routing = ContextVar("subtitle_network", default=None)
+_search = ContextVar("subtitle_search", default=None)
+# 正在进行的请求。同一来源的同一次查询只发一次，后到的等它的结果；等的人太多时直接请用户稍后再看，
+# 免得一个卡住的字幕站占满处理请求的线程。
+_flights = {}
+_flights_lock = threading.Lock()
+_FLIGHT_WAITERS = 4
+_FLIGHT_WAIT = 90
+
+
+class SearchClock:
+    """一次字幕搜索花在来源上的时间，以及结果是什么时候取到的。
+
+    ``fresh``：用户点了刷新，这次搜索开始之前取到的结果都不用。"""
+
+    def __init__(self, fresh=False):
+        self.started = time.time()
+        self.fresh = fresh
+        self.upstream = 0.0
+        self.oldest = None
+        self._lock = threading.Lock()
+
+    def waited(self, seconds):
+        with self._lock:
+            self.upstream += seconds
+
+    def used(self, updated):
+        with self._lock:
+            self.oldest = min(updated, self.oldest or updated)
+
+    def usable(self, updated):
+        return not self.fresh or updated >= self.started
+
+    def finish(self, folder, ident, ok):
+        """记下这次搜索的结果；失败时返回上一次成功的时间。"""
+        with database(folder) as db:
+            if ok:
+                at = self.oldest or time.time()
+                db.execute(
+                    "INSERT OR REPLACE INTO requests VALUES('__search__',?,'done','{}',?)",
+                    (ident, at),
+                )
+                return at
+            row = db.execute(
+                "SELECT updated FROM requests WHERE collection='__search__' AND id=?", (ident,)
+            ).fetchone()
+        return row["updated"] if row else None
+
+
+@contextmanager
+def search_clock(fresh=False):
+    clock = SearchClock(fresh)
+    handle = _search.set(clock)
+    try:
+        yield clock
+    finally:
+        _search.reset(handle)
 
 
 @contextmanager
@@ -157,6 +215,49 @@ def _read_response(session, url, hosts, limit, allowed_types):
 
 
 def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
+    """同一个请求只发一次。正在进行时等它的结果；计入额度的下载仍只看持久回执。"""
+    if charge:
+        return _receipt(data_dir, collection, key, run, ttl=ttl, charge=True)
+    clock = _search.get()
+    ident = (str(data_dir), str(collection["id"]), key)
+    with _flights_lock:
+        flight = _flights.get(ident)
+        leading = flight is None
+        if leading:
+            flight = _flights[ident] = {"future": Future(), "waiting": 0}
+        elif flight["waiting"] >= _FLIGHT_WAITERS:
+            raise MediaError("SUBTITLE_SEARCH_BUSY", "同一个搜索正在进行，请稍后再看结果")
+        else:
+            flight["waiting"] += 1
+    started = monotonic()
+    try:
+        if not leading:
+            try:
+                return flight["future"].result(_FLIGHT_WAIT)
+            except TimeoutError:
+                raise MediaError(
+                    "SUBTITLE_TIMEOUT", "字幕来源迟迟没有返回，请稍后重试"
+                ) from None
+        try:
+            result = _receipt(data_dir, collection, key, run, ttl=ttl)
+        except BaseException as exc:
+            flight["future"].set_exception(exc)
+            raise
+        flight["future"].set_result(result)
+        return result
+    finally:
+        with _flights_lock:
+            if leading:
+                del _flights[ident]
+            else:
+                flight["waiting"] -= 1
+        if clock and not leading:
+            clock.waited(monotonic() - started)
+            clock.used(time.time())
+
+
+def _receipt(data_dir, collection, key, run, *, ttl=None, charge=False):
+    clock = _search.get()
     ident = str(collection["id"])
     now = time.time()
     with database(data_dir) as db:
@@ -165,7 +266,13 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
             "SELECT * FROM requests WHERE collection=? AND id=?", (ident, key)
         ).fetchone()
         if row:
-            if row["state"] == "done" and (ttl is None or now - row["updated"] < ttl):
+            if (
+                row["state"] == "done"
+                and (ttl is None or now - row["updated"] < ttl)
+                and (ttl is None or clock is None or clock.usable(row["updated"]))
+            ):
+                if clock:
+                    clock.used(row["updated"])
                 return json.loads(row["result"])
             if row["state"] == "pending" and (charge or now - row["updated"] < 120):
                 raise MediaError("SUBTITLE_REQUEST_PENDING", "已提交请求，结果待核对")
@@ -176,9 +283,12 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
             "INSERT OR REPLACE INTO requests VALUES(?,?,'pending','{}',?)",
             (ident, key, now),
         )
+    started = monotonic()
     try:
         result = run()
     except (requests.RequestException, MediaError, ValueError) as exc:
+        if clock:
+            clock.waited(monotonic() - started)
         error = (
             exc
             if isinstance(exc, MediaError)
@@ -197,6 +307,9 @@ def _once(data_dir, collection, key, run, *, ttl=None, charge=False):
                     (json.dumps(error.issue()), now + delay, ident, key),
                 )
         raise error  # noqa: B904 — error 可能就是 exc 本身（原样重抛），不能 from exc
+    if clock:
+        clock.waited(monotonic() - started)
+        clock.used(time.time())
     with database(data_dir) as db:
         db.execute(
             "UPDATE requests SET state='done',result=?,updated=? WHERE collection=? AND id=?",
@@ -332,7 +445,7 @@ def _cached_forum_titles(data_dir):
     # Only title listings are reusable. Attachment receipts contain signed URLs.
     with database(data_dir) as db:
         rows = db.execute(
-            """SELECT result FROM requests WHERE collection=? AND state='done'
+            """SELECT result, updated FROM requests WHERE collection=? AND state='done'
                AND (id GLOB 'title:*' OR id GLOB 'page:*') AND updated >= ?
                ORDER BY updated DESC""",
             (_FORUM_CACHE["id"], time.time() - _FORUM_TITLE_TTL),
@@ -340,7 +453,7 @@ def _cached_forum_titles(data_dir):
         found = {}
         for row in rows:
             for item in json.loads(row["result"]):
-                found.setdefault(item["url"], item)
+                found.setdefault(item["url"], (item, row["updated"]))
         return list(found.values())
 
 
@@ -419,9 +532,13 @@ def search_forum(data_dir, collection, page=1, *, matcher=None, automatic=False)
                 "issues": [] if found() else issues,
             }
 
-        if page == 1:
-            collect(_cached_forum_titles(data_dir))
+        clock = _search.get()
+        if page == 1 and not (clock and clock.fresh):
+            cached = _cached_forum_titles(data_dir)
+            collect(item for item, _ in cached)
             if found():
+                if clock:
+                    clock.used(min(at for item, at in cached if item["url"] in matches))
                 return result()
         try:
             collect(_once(data_dir, _FORUM_CACHE, f"page:{page}", scan, ttl=3600))

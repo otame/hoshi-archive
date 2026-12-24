@@ -1,7 +1,9 @@
 """从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
 
+import io
 import time
 import unicodedata
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -9,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from backend import plex_import
-from backend.media import ledger
+from backend.media import ledger, replace
 from backend.media.subtitles import database as operations_db
 from tests.http_fixtures import serve_http
 from tests.plex_fixtures import PlexHandler, settled
@@ -437,6 +439,79 @@ def test_web_seasons_in_the_tracking_folder_wait_for_a_bd(tmp_path):
         assert {v["release_group"] for v in versions.values()} == {"LoliHouse"}
         watch = client.get(f"/api/collections/{tracked['id']}").json()["upgrade_watch"]
         assert watch["rule"] == "web"
+
+
+def test_split_movie_is_adopted_whole_and_each_part_gets_its_own_subtitle(tmp_path):
+    app, client, _, _, movies, sections = _library(tmp_path)
+    library = app.state.library
+    folder = movies / "星轨档案 剧场版 (2025)"
+    (folder / "Hoshi Kiroku Movie.mkv").unlink()
+    # 播放顺序由 Plex 给出，两段是同一个版本。
+    parts = [_video(folder / f"Hoshi Kiroku Movie - part{n}.mkv", f"part{n}") for n in (1, 2)]
+    sections[1]["movies"][0]["Media"] = [
+        {"Part": [{"exists": 1, "file": str(path)} for path in parts]}
+    ]
+
+    def subtitle(*ends):
+        return "\n".join(
+            f"{i}\n00:00:0{end - 1},100 --> 00:00:0{end},000\n这是第{i}句简体对白\n"
+            for i, end in enumerate(ends, 1)
+        )
+
+    def preview(cid, *texts):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as z:
+            for n, text in enumerate(texts, 1):
+                z.writestr(f"[Orbit] Hoshi Kiroku Movie [{n:02d}].chs.srt", text)
+        address = f"/api/collections/{cid}/subtitle-packs/preview"
+        sent = {"file": ("剧场版.chs.zip", packed.getvalue(), "application/zip")}
+        assert client.post(address, files=sent).status_code == 200
+        view = client.get(f"/api/collections/{cid}/subtitle-only").json()["movie_parts"]
+        assert [s["path"] for s in view["segments"]] == [str(p) for p in parts]
+        return view
+
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"2": "bd"})
+        before = _tree(movies)
+        job = _adopt(client, ["2:tmdb:movie:900002:movie"])
+        assert (job["imported"], job["episodes"], job["skipped"]) == (1, 1, [])
+        _drain(library)
+        assert _tree(movies) == before
+        [film] = client.get("/api/collections").json()["items"]
+        cid = film["id"]
+        assert film["report"]["subtitles_pending"] == ["movie"]
+
+        # 三份候选对两段：只列差异，不建议也不写。
+        three = preview(cid, subtitle(1), subtitle(1), subtitle(1))
+        assert "2 段" in three["note"] and "3 份" in three["note"]
+        assert [s["suggested"] for s in three["segments"]] == [None, None]
+
+        send = f"/api/collections/{cid}/subtitle-only/parts"
+        late = preview(cid, subtitle(1), subtitle(1, 8, 9))
+        choices = {s["path"]: s["suggested"] for s in late["segments"]}
+        assert late["options"][1]["fits"][str(parts[1])]["state"] == "conflict"
+        refused = client.post(send, json={"choices": choices})
+        assert refused.status_code == 422 and parts[1].name in str(refused.json()["detail"])
+        assert _tree(movies) == before  # 有一段不合适，两段都不写。
+
+        good = preview(cid, subtitle(1), subtitle(1, 1))
+        assert [(o["start"], o["end"]) for o in good["options"]] == [(0.1, 1.0)] * 2
+        choices = {s["path"]: s["suggested"] for s in good["segments"]}
+        assert client.post(send, json={"choices": choices}).status_code == 200
+        _drain(library)
+        sides = [path.with_suffix(".zh.srt") for path in parts]
+        assert [side.read_text(encoding="utf-8") for side in sides] == [subtitle(1), subtitle(1, 1)]
+        after = _tree(movies)
+        assert {path: after[path] for path in before} == before and len(after) == len(before) + 2
+        report = client.get(f"/api/collections/{cid}").json()["report"]
+        assert report["subtitles_pending"] == [] and report["complete"] is True
+        assert [p["name"] for p in report["rows"][0]["parts"]] == [p.name for p in parts]
+
+        # 以后换成一份完整的新版时，两段和各自的字幕一起换下，不会留下半部电影。
+        old = replace.plan_episode(
+            library.folder, library.collection(cid), "movie", parts[0], folder / "New.mkv", {cid}
+        )
+        assert sorted(old[0]["files"]) == sorted(map(str, [*parts, *sides]))
 
 
 def test_units_that_cannot_be_adopted_say_why(tmp_path):

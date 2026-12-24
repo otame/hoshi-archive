@@ -35,7 +35,7 @@ _works_cache_lock = threading.Lock()
 _works_cache: dict[tuple[str, str, float, str], list[dict]] = {}
 _interval = 15 * 60
 # 4: works carry their Plex rating key, and every episode's watch state is stored beside them.
-PLEX_SCHEMA_VERSION = 4
+PLEX_SCHEMA_VERSION = 5
 
 
 def _config_hash(config) -> str:

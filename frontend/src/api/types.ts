@@ -209,6 +209,16 @@ export type SubtitleOnlyResult = Model<"SubtitleOnlyResult">;
 export type SubtitleOnlyJson = JsonBodyOf<
   paths["/api/collections/{cid}/subtitle-only"]["post"]
 >;
+export type SubtitlePackSearch = Model<"SubtitlePackSearch">;
+export type MovieParts = Model<"MovieParts">;
+export type MoviePart = Model<"MoviePart">;
+export type PartOption = Model<"PartOption">;
+export type MoviePartSubtitles = Model<"MoviePartSubtitles">;
+export type SubtitleTiming = Model<"SubtitleTiming">;
+export type EndingBranch = Model<"EndingBranch">;
+export type SubtitleTimingApply = Model<"SubtitleTimingApply">;
+export type DurationCheck = Model<"DurationCheck">;
+export type DurationSource = Model<"DurationSource">;
 export type ArtworkChoice = Model<"ArtworkChoice">;
 export type StoredArtwork = Model<"StoredArtwork">;
 export type MatchDecision = Model<"MatchDecision">;

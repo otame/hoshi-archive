@@ -229,6 +229,8 @@ MODELLED = [
     ("post", "/api/collections/{cid}/archive-scope", rq.ArchiveExpansion),
     ("post", "/api/collections/{cid}/media-review/volumes", rq.VolumeConfirm),
     ("post", "/api/collections/{cid}/subtitle-only", rq.SubtitleOnlyJson),
+    ("post", "/api/collections/{cid}/subtitle-only/parts", rq.MoviePartSubtitles),
+    ("post", "/api/collections/{cid}/subtitle-timing", rq.SubtitleTimingApply),
     ("post", "/api/collections/{cid}/compare-order", rq.CompareOrderRequest),
     ("post", "/api/issues/{issue_id}/resolve", rq.IssueDecision),
     ("post", "/api/plans/{pid}/apply", rq.PlanApply),

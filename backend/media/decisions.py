@@ -71,6 +71,22 @@ def record_subtitle(decisions, key, candidate_id, *, version_id=None):
     return decisions
 
 
+def old_subtitles(decisions, key, candidate_id):
+    """确认换上这份字幕时，片库以前写入的同语言字幕怎么处理：``replace`` 换掉，``keep`` 都留着。
+    这次选择没有说明时返回 None，旧件原样不动。"""
+    swap = ((decisions or {}).get("subtitle_swaps") or {}).get(key)
+    if isinstance(swap, dict) and swap.get("id") == candidate_id:
+        return swap.get("old")
+    return None
+
+
+def record_subtitle_swap(decisions, key, candidate_id, *, keep=False):
+    decisions["subtitle_swaps"] = {
+        **(decisions.get("subtitle_swaps") or {}),
+        key: {"id": candidate_id, "old": "keep" if keep else "replace"},
+    }
+
+
 def record_hardsub(decisions, key, source_identity, *, version_id=None, file=None):
     if version_id and file:
         files = decisions.setdefault("hardsub_files", {})
