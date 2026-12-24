@@ -281,7 +281,7 @@ def siblings(library, col):
 _WEB_FIELDS = (
     "key", "tier", "revision", "release_group", "downloaded", "published", "destination",
     "subtitle_satisfied", "subtitle_published", "local_simplified", "subtitle_assumed",
-    "subtitle_assumption", "waived",
+    "subtitle_assumption", "subtitle_pending", "waived",
 )
 
 

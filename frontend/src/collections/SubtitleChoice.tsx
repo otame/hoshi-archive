@@ -109,7 +109,13 @@ export function SubtitleBatch({
   );
 }
 
-const sources: Record<string, string> = { content: "按对白识别", user: "手动指定" };
+const sources: Record<string, string> = {
+  content: "按对白识别", user: "手动指定", inherited: "沿用同一份以前确认的",
+};
+const purposes: Record<string, string> = {
+  dialogue: "对白", partial: "只有招牌或歌词", unknown: "用途待确认",
+};
+const places = { library: "媒体库", download: "下载文件", record: "片库保存的记录" } as const;
 
 /** 这一集可选的字幕。语言没标明的，选用时可以一起指定是简体还是繁体。 */
 export function SubtitleOptions({
@@ -122,16 +128,25 @@ export function SubtitleOptions({
   if (!row.candidates?.length) return null;
   return (
     <>
+    {row.subtitle_open && row.subtitle && (
+      <Notice>
+        {`有几份${languageName(String(row.subtitle.language))}字幕，对应的配音或地区版本不同。`
+          + `现在按默认顺序用「${row.subtitle.label}」，还不是你的选择，请核对后选用。`}
+      </Notice>
+    )}
+    <p className="muted">
+      「选用」决定片库认哪一份字幕，外挂的会写到视频旁边。播放时默认显示哪条由播放器设置和文件里的标记决定，片库不改。
+    </p>
     {row.published && (
       <p className="muted">选用后会换下片库以前写的同语言字幕；你自己放的文件和其他语言不动。</p>
     )}
     <ul className="sub-options" aria-label={episodeLabel(row.key) + " 的可选字幕"}>
-      {row.candidates.map((s) => {
+      {row.candidates.filter((s) => !s.same_as).map((s) => {
         const vague = s.language === "und" || s.language === "zh";
         return (
           <li key={s.id}>
             <button disabled={disabled || !!s.invalid} onClick={() => pick(s.id)}>
-              {s.label || s.name || s.id} · 选用
+              {s.label || s.name || s.id} · {row.subtitle?.id === s.id ? "正在使用" : "选用"}
             </button>
             {vague && !s.invalid && (
               <>
@@ -153,13 +168,29 @@ function CandidateNote({ candidate: s }: { candidate: SubtitleCandidate }) {
     .map(languageName)
     .join("、");
   const basis = sources[s.language_source || ""];
-  const text = [spoken && spoken + (basis ? `（${basis}）` : ""), s.preview?.slice(0, 2).join(" / ")]
-    .filter(Boolean)
-    .join(" · ");
+  const text = [
+    spoken && `语言 ${spoken}${basis ? `（${basis}）` : ""}`,
+    s.dub && `对应${s.dub}配音`,
+    s.region && `${s.region}版`,
+    s.purpose && purposes[s.purpose],
+    s.source === "embedded" && `内封${s.bitmap ? "图形" : ""}轨${s.default ? "，文件默认" : ""}`,
+    s.written_as && `写入 ${s.written_as}`,
+    s.preview?.slice(0, 2).join(" / "),
+  ].filter(Boolean).join(" · ");
   const fault = s.invalid || s.warning;
   return (
     <>
       {text && <small>{text}</small>}
+      {s.copies && s.copies.length > 1 && (
+        <small>
+          同一份内容在 {s.copies.length} 处：
+          {s.copies.map((c) => `${places[c.kind]} ${c.path}`).join("；")}
+        </small>
+      )}
+      {s.language_conflict && (
+        <small className="is-warn">对白读起来是{languageName(s.language_conflict)}，和名称不一致</small>
+      )}
+      {s.skipped && <small>已选择只保留内封字幕，这份不附带</small>}
       {fault && <small className="is-warn">{fault}</small>}
     </>
   );

@@ -272,17 +272,49 @@ def can_assign(data_dir, collection, candidate_id, key):
     )
 
 
+_HANS = (
+    r"(?:(?<![a-z])(?:zh[-_. ]?(?:hans|cn)|chs|scjp|jpsc|sc|simplified)(?![a-z])"
+    r"|简体|简中|简日|簡體|简体中文|中文[（(]简)"
+)
+_HANT = (
+    r"(?:(?<![a-z])(?:zh[-_. ]?(?:hant|tw|hk)|cht|tcjp|jptc|tc|traditional)(?![a-z])"
+    r"|繁体|繁中|繁日|繁體)"
+)
+# Older packs name the text encoding instead of the script: "01.GB.ass", "01_BIG5.ass", "GB/01.ass".
+_ENCODINGS = (("zh-Hans", r"gb(?:k|2312|18030)?"), ("zh-Hant", r"big-?5"))
+_KIND_TAG = re.compile(r"(?:forced|default|sdh|cc|full|v\d)$")
+
+
+def _tagged_script(leaf):
+    """The Chinese script a subtitle's name ends with; "" when it does not say, and "zh"
+    when it names both. The end of the name is about this file, the rest about the release."""
+    stem = re.sub(r"\.(?:ass|ssa|srt|vtt|smi|sup|sub|idx)$", "", leaf)
+    if stem == leaf:
+        return next((v for v, name in _ENCODINGS if re.fullmatch(name, leaf)), "")
+    parts = [p for p in re.split(r"[.\s\[\]()（）【】]+", stem) if p]
+    while len(parts) > 1 and _KIND_TAG.fullmatch(parts[-1]):
+        parts.pop()
+    tag = parts[-1] if parts else ""
+    if re.search(r"en[-_]gb$", tag):
+        return ""
+    found = {
+        value
+        for (value, encoding), script in zip(_ENCODINGS, (_HANS, _HANT))
+        if re.search(script, tag)
+        or re.search(rf"(?:^|[^a-z0-9]){encoding}(?![a-z0-9])", tag)
+    }
+    return "zh" if len(found) == 2 else next(iter(found), "")
+
+
 def _match_language(text):
     for pattern, value in [
+        (_HANS, "zh-Hans"),
+        (_HANT, "zh-Hant"),
         (
-            r"(?:(?<![a-z])(?:zh[-_. ]?(?:hans|cn)|chs|scjp|jpsc|sc|simplified)(?![a-z])|简体|简中|简日|簡體|简体中文|中文[（(]简)",
-            "zh-Hans",
+            r"(?<![a-z])(?:zh|zho|chi|chinese|cmn|yue|mandarin|cantonese)(?![a-z])"
+            r"|中文|汉语|漢語|普通话|普通話|(?<!中)国语|(?<!中)國語|粤语|粵語",
+            "zh",
         ),
-        (
-            r"(?:(?<![a-z])(?:zh[-_. ]?(?:hant|tw|hk)|cht|tcjp|jptc|tc|traditional)(?![a-z])|繁体|繁中|繁日|繁體)",
-            "zh-Hant",
-        ),
-        (r"(?<![a-z])(?:zh|zho|chi|chinese)(?![a-z])|中文|汉语|漢語", "zh"),
         (r"(?<![a-z])(?:eng|en|english)(?![a-z])|英文|英语", "en"),
         # A bare "jp" counts only as a language suffix ("01.jp.ass") or a folder ("JP/").
         (
@@ -302,11 +334,45 @@ def _match_language(text):
 def language(label):
     raw = str(label)
     leaf = PurePosixPath(raw.replace("\\", "/")).name
+    if tagged := _tagged_script(leaf.casefold()):
+        return tagged
     if leaf and leaf != raw:
         detected = _match_language(leaf.casefold())
         if detected != "und":
             return detected
-    return _match_language(raw.casefold())
+    detected = _match_language(raw.casefold())
+    if detected != "und":
+        return detected
+    folders = re.split(r"[\\/]", raw.casefold())[:-1]
+    return next((v for f in reversed(folders) if (v := _tagged_script(f.strip("[]()（）【】 ")))), "und")
+
+
+_DUBS = (
+    ("普通话", r"普通话|普通話|(?<!中)国语|(?<!中)國語|国配|國配|(?<![a-z])(?:mandarin|cmn)(?![a-z])"),
+    ("粤语", r"粤语|粵語|粤配|粵配|广东话|廣東話|(?<![a-z])(?:cantonese|yue)(?![a-z])"),
+    ("台湾配音", r"台配|台湾配音|台灣配音|臺灣配音"),
+)
+_REGIONS = (
+    ("香港 TVB", r"(?<![a-z])tvb(?![a-z])|翡翠台"),
+    ("香港洲立", r"洲立"),
+    ("香港", r"香港|港版|港译|港譯|(?<![a-z])(?:zh[-_](?:hant[-_])?hk|hong kong)(?![a-z])"),
+    ("台湾", r"台湾|台灣|臺灣|台版|台译|台譯|(?<![a-z])(?:zh[-_](?:hant[-_])?tw|taiwan)(?![a-z])"),
+    ("大陆", r"大陆|大陸|内地|內地|(?<![a-z])zh[-_](?:hans[-_])?cn(?![a-z])"),
+)
+
+
+def edition(label, names=()):
+    """Which dub a Chinese subtitle was made for and which region translated it, as far as
+    its label says: ``{"dub", "region"}`` without the parts it does not name. Two subtitles
+    in one script are only the same thing when these agree."""
+    text = mask_titles(unicodedata.normalize("NFKC", str(label)), names).casefold()
+    found = {}
+    for field, options in (("dub", _DUBS), ("region", _REGIONS)):
+        named = [name for name, pattern in options if re.search(pattern, text)]
+        # "香港 TVB" says more than "香港"; two dubs in one label say nothing.
+        if field == "region" and named or len(named) == 1:
+            found[field] = named[0]
+    return found
 
 
 def purpose(label, names=()):
@@ -354,20 +420,39 @@ def _converter(direction):
     return OpenCC(direction)
 
 
+# Words modern Japanese does not write, among the characters both languages have a code for.
+_CHINESE_WORDS = frozenset("你您她們这這麼很吧呢啊呀嗎吗沒哪啦")
+
+
+@lru_cache(maxsize=8192)
+def _only_chinese(char):
+    """Whether a character shows that a line without kana is Chinese and not Japanese."""
+    if char in _CHINESE_WORDS:
+        return True
+    try:
+        char.encode("cp932")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def text_language(lines):
     """Chinese and its script read from the dialogue itself, for a subtitle whose name does
-    not say; "und" without enough evidence. Japanese lines of a bilingual one don't count."""
-    chinese = japanese = script = marked = 0
+    not say; "und" without enough evidence. Japanese lines of a bilingual one don't count,
+    and neither does Japanese that happens to be written without kana."""
+    chinese = japanese = script = marked = certain = 0
     for line in lines:
         for part in re.split(r"\\[Nn]|\n", re.sub(r"\{[^}]*\}", "", line)):
             if re.search(r"[\u3040-\u30ff]", part):
-                japanese += 1
+                # Karaoke puts every syllable of a song on a line of its own.
+                japanese += len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff]", part)) >= 3
             elif len(han := re.findall(r"[\u3400-\u9fff]", part)) >= 2:
                 chinese += 1
+                certain += any(map(_only_chinese, han))
                 signs = [_script_of(c) for c in han]
                 script += sum(signs)
                 marked += sum(map(abs, signs))
-    if chinese < 20 or chinese < 0.3 * (chinese + japanese):
+    if chinese < 20 or chinese < 0.3 * (chinese + japanese) or certain < 0.1 * chinese:
         return "und"
     if marked >= 10 and abs(script) >= 0.6 * marked:
         return "zh-Hans" if script > 0 else "zh-Hant"
@@ -483,7 +568,12 @@ def inspect_text(name, content, names=()):
     if kind == "unknown" and dialogue:
         kind = "dialogue"
     named = language(name)
-    read = text_language(lines) if named in ("und", "zh") else "und"
+    read = text_language(lines)
+    # The name decides which script it is; a text that clearly reads as the other one is
+    # pointed out, not relabelled.
+    disputed = read if {named, read} == {"zh-Hans", "zh-Hant"} else None
+    if named not in ("und", "zh"):
+        read = "und"
     return {
         "purpose": kind,
         "dialogue_timeline": (
@@ -504,6 +594,7 @@ def inspect_text(name, content, names=()):
         "preview": samples[:3],
         "language": named if read == "und" else read,
         **({"language_source": "content"} if read != "und" else {}),
+        **({"language_conflict": disputed} if disputed else {}),
     }
 
 
@@ -624,6 +715,47 @@ def _sampled_tracks(path, signature, indexes, duration, exe):
     return tuple(found.items())
 
 
+def settled_languages(items, decisions):
+    """Content of the subtitles whose Chinese script the user settled: ``{sha256: language}``."""
+    corrected = (decisions or {}).get("subtitle_languages") or {}
+    found = {}
+    for item in items:
+        spoken = corrected.get(item["id"]) or item["language"]
+        settled = item["id"] in corrected or item.get("language_source") == "user"
+        if spoken in ("zh-Hans", "zh-Hant") and (settled or item.get("reviewed_for")):
+            found[item.get("sha256")] = spoken
+    return found
+
+
+def opening_lines(path, config, track=None, limit=6):
+    """The first lines of a subtitle file, or of an embedded text track, with their times."""
+    path = Path(path)
+    if track is None:
+        if path.suffix.lower() not in TEXT:
+            return []
+        ext, text = path.suffix.lower(), _decode_subtitle_bytes(path.name, path.read_bytes())
+    else:
+        # The opening of an episode is enough to tell it from the one of another season.
+        run = subprocess.run(
+            [
+                media_executable("ffmpeg", config), "-nostdin", "-v", "error",
+                "-protocol_whitelist", "file", "-t", "300", "-i", str(path.resolve()),
+                "-map", f"0:{int(track)}", "-c:s", "srt", "-f", "srt", "pipe:1",
+            ],
+            capture_output=True, timeout=60, check=False,
+        )
+        ext, text = ".srt", run.stdout.decode("utf-8", "replace")
+    found, seen = [], set()
+    for cue in sorted(parse_cues(ext, text)):
+        line = re.sub(r"<[^>]+>|\{[^}]*\}", "", cue.text).replace("\\N", " ").strip()
+        if line and line not in seen and purpose(cue.style) != "partial":
+            seen.add(line)
+            found.append({"start": round(cue.start, 2), "text": line[:100]})
+        if len(found) == limit:
+            break
+    return found
+
+
 def describe_subtitle(path, label):
     """Size, language and first lines of a subtitle file, or why it cannot be read."""
     path = Path(path)
@@ -688,7 +820,10 @@ def _safe_members(
             raise MediaError("ARCHIVE_LIMIT", "压缩包展开大小超过限制")
         ext = PurePosixPath(normalized).suffix.lower()
         if not nested and ext in {".7z", ".zip", ".rar", ".tar", ".gz"}:
-            raise MediaError("ARCHIVE_UNSAFE", "不处理嵌套压缩包")
+            raise MediaError(
+                "ARCHIVE_UNSAFE",
+                f"不处理嵌套压缩包：里面还有「{normalized}」。整个包都没有读取，内层压缩包不会自动展开",
+            )
         if not directory and ext in extensions:
             if size > limit_file:
                 raise MediaError("ARCHIVE_LIMIT", "压缩包内单个文件超过大小限制")

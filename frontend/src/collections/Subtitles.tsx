@@ -18,6 +18,7 @@ import { moment } from "../lib/format";
 import { pollInterval } from "../lib/polling";
 import { languageName } from "./ConflictChoice";
 import { MovieParts } from "./MovieParts";
+import { ItemNote, OpeningCompare, PackGroups, spokenOf, type Languages } from "./PackLanguages";
 import { SubtitleOnly } from "./SubtitleOnly";
 import { SubtitleTiming } from "./SubtitleTiming";
 import "./subtitles.css";
@@ -45,8 +46,12 @@ type Locked = { label: string; send: Send; wrong: boolean };
 /** 发出一次预览请求；password 为空时不带密码。 */
 type Send = (password: string) => Promise<Data>;
 
-function PackOption({ pack, disabled, select }: {
+type Failure = { at: string; message: string };
+
+function PackOption({ pack, failure, disabled, select }: {
   pack: Data;
+  /** 上次为什么没能预览。 */
+  failure?: Failure;
   disabled: boolean;
   select: (pack: Data) => void;
 }) {
@@ -73,8 +78,11 @@ function PackOption({ pack, disabled, select }: {
             </a>
           </small>
         )}
+        {failure && (
+          <small className="is-warn">{moment(failure.at)} 没能预览：{failure.message}</small>
+        )}
       </div>
-      <button disabled={disabled} onClick={() => select(pack)}>预览匹配</button>
+      <button disabled={disabled} onClick={() => select(pack)}>{failure ? "再试一次" : "预览匹配"}</button>
     </div>
   );
 }
@@ -101,11 +109,14 @@ function Waiting({ label, cancel }: { label: string; cancel: () => void }) {
 function Online({
   base,
   title,
+  failed,
   select,
   disabled,
 }: {
   base: string;
   title: string;
+  /** 这次打开页面以后没能预览的字幕包。 */
+  failed: Record<string, Failure>;
   select: (pack: Data) => void;
   disabled: boolean;
 }) {
@@ -204,7 +215,8 @@ function Online({
               (pack) => !Object.hasOwn(foldedMatches, pack.match_level),
             );
             const renderPack = (pack: Data) => (
-              <PackOption key={pack.url} pack={pack} disabled={disabled} select={select} />
+              <PackOption key={pack.url} pack={pack} failure={failed[pack.url] || pack.last_failure}
+                disabled={disabled} select={select} />
             );
             return (
               <section className="pack-source" key={site + query.retry}>
@@ -284,22 +296,27 @@ const writtenNames: Record<string, string> = {
 };
 
 /** 换上这份字幕以后要收走的旧件：片库以前写的、同一种语言的。用户自己的文件不算。 */
-function replacedBy(chosen: Data | undefined, row: Data): Data[] {
+function replacedBy(chosen: Data | undefined, row: Data, languages: Languages): Data[] {
   if (!chosen) return [];
+  const spoken = spokenOf(chosen, languages);
   return (row.existing_files || []).filter(
     (f: Data) =>
       f.managed && !f.same.includes(chosen.id) &&
-      (f.language === chosen.language || f.language === "zh"),
+      (f.language === spoken || (f.language === "zh" && spoken.startsWith("zh"))),
   );
 }
 
 function Review({
   draft,
+  base,
   confirm,
   busy,
 }: {
   draft: Data;
-  confirm: (choices: Record<string, string>, overrides: string[], keepOld: string[]) => void;
+  base: string;
+  confirm: (
+    choices: Record<string, string>, overrides: string[], keepOld: string[], languages: Languages,
+  ) => void;
   busy: boolean;
 }) {
   const [choices, setChoices] = useState<Record<string, string>>(() =>
@@ -307,6 +324,7 @@ function Review({
   );
   const [adjust, setAdjust] = useState<string>("");
   const [keepOld, setKeepOld] = useState<string[]>([]);
+  const [languages, setLanguages] = useState<Languages>({});
   const overrun = (row: Data, id: string): Overrun => row.overruns?.[id];
   const assignments = Object.fromEntries(
     Object.entries(choices).filter(([, v]) => v),
@@ -319,6 +337,14 @@ function Review({
       overrun(row, choices[key])?.state === "review";
   });
   const readonly = !!draft.confirmed;
+  const pick = (items: Data[]) => {
+    const next = { ...choices };
+    for (const row of draft.rows as Data[]) {
+      const item = items.find((i) => i.hint === row.key && overrun(row, i.id)?.state !== "body");
+      if (item) next[row.key] = item.id;
+    }
+    setChoices(next);
+  };
   const seasonStats = (() => {
     const map = new Map<string, { matched: number; total: number }>();
     for (const row of draft.rows as Data[]) {
@@ -341,7 +367,7 @@ function Review({
   const replacing = (draft.rows as Data[]).flatMap((row) =>
     kept.includes(row.key)
       ? []
-      : replacedBy(draft.items.find((i: Data) => i.id === choices[row.key]), row),
+      : replacedBy(draft.items.find((i: Data) => i.id === choices[row.key]), row, languages),
   );
   const states = (draft.rows as Data[]).flatMap((row) => (row.written ? [row.written] : []));
   const reviewCount = (draft.items as Data[]).filter((i) => i.review_reason && !i.unavailable).length;
@@ -390,6 +416,9 @@ function Review({
             + "你自己放的文件和其他语言都不动。要两份都留，在那一集点「调整」。"}
         </p>
       )}
+      {!readonly && (
+        <PackGroups draft={draft} languages={languages} setLanguages={setLanguages} pick={pick} busy={busy} />
+      )}
       <div className="pack-rows">
         {draft.rows.map((row: Data) => {
           const chosen = draft.items.find(
@@ -428,7 +457,10 @@ function Review({
                         <p>{chosen.preview.join(" / ")}</p>
                       </details>
                     )}
-                    {replacedBy(chosen, row).length > 0 && (
+                    {chosen && (
+                      <OpeningCompare key={chosen.id} base={base} episode={row.key} item={chosen.id} disabled={busy} />
+                    )}
+                    {replacedBy(chosen, row, languages).length > 0 && (
                       <label className="subtitle-only-toggle">
                         <input
                           type="checkbox"
@@ -439,7 +471,7 @@ function Review({
                               ? [...keepOld, row.key]
                               : keepOld.filter((key) => key !== row.key))}
                         />
-                        两份都留，不换下 {replacedBy(chosen, row).map((f) => f.name).join("、")}
+                        两份都留，不换下 {replacedBy(chosen, row, languages).map((f) => f.name).join("、")}
                       </label>
                     )}
                   </>
@@ -449,6 +481,7 @@ function Review({
                       (row.keep ? row.existing || "保留已有选择" : "尚未匹配")}
                   </span>
                 )}
+                {chosen && <ItemNote item={chosen} languages={languages} />}
                 {(overrides.includes(row.key) && (chosen?.review_reason || chosen?.hint !== row.key)) && (
                   <small>
                     已手动指定 ·{" "}
@@ -495,7 +528,9 @@ function Review({
           <button
             className="primary"
             disabled={busy || count === 0}
-            onClick={() => confirm(assignments, overrides, kept)}
+            onClick={() => confirm(assignments, overrides, kept, Object.fromEntries(
+              Object.entries(languages).filter(([id]) => Object.values(assignments).includes(id)),
+            ))}
           >
             确认匹配{count > 0 ? "（" + count + " 集）" : ""}
           </button>
@@ -643,10 +678,17 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
   const [showOnline, setShowOnline] = useState(false);
   const [locked, setLocked] = useState<Locked | null>(null);
   const [password, setPassword] = useState("");
+  const [failed, setFailed] = useState<Record<string, Failure>>({});
   const rows: Data[] = collection.report?.rows || [];
   const wanting = rows.filter(
     (r) => r.downloaded && !r.subtitle_satisfied && !r.waived && !r.conflict,
   );
+  // 找到了但还要确认的，和确实没有找到的，分开说。
+  const pending = wanting.filter((r) => r.subtitle_pending);
+  const missing = wanting.filter((r) => !r.subtitle_pending);
+  const listed = (group: Data[]) =>
+    group.slice(0, 8).map((r) => (r.key === "movie" ? "正片" : r.key)).join("、") +
+    (group.length > 8 ? "…" : "");
   const split = rows.some((r) => r.parts?.length);
   const unwritten = !!draft?.confirmed && draft.rows.some(
     (r: Data) => r.selected && r.written !== "written" && r.written !== "blocked",
@@ -680,13 +722,14 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
     collection.cancelled ||
     collection.state !== "active";
   // 在线字幕包发 JSON，上传的字幕包用 multipart 发原始文件。
-  const read = (label: string, send: Send, typed = "") =>
+  const read = (label: string, send: Send, typed = "", address = "") =>
     action.run(async () => {
       setNotice("正在解包并匹配集数…");
       try {
         const d = await send(typed);
         setDraft(d);
         setGeneration((g) => g + 1);
+        setFailed((old) => Object.fromEntries(Object.entries(old).filter(([url]) => url !== address)));
         setLocked(null);
       } catch (e) {
         if (
@@ -698,7 +741,17 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
           return;
         }
         setLocked(null);
-        throw e;
+        if (address) {
+          setFailed((old) => ({
+            ...old, [address]: { at: new Date().toISOString(), message: (e as Error).message },
+          }));
+        }
+        throw new Error(
+          `「${label}」没能预览：${(e as Error).message}。` +
+          (draft && !draft.confirmed ? `「${draft.name}」的预览和已选的集没有变，仍可确认。` : "") +
+          (address ? "同片名的其他字幕包可以在上面继续预览。" : ""),
+          { cause: e },
+        );
       } finally {
         setPassword("");
         setNotice("");
@@ -749,14 +802,11 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
           <h2>字幕补全</h2>
           <p className="muted">
             {wanting.length
-              ? "还缺 " +
-                wanting.length +
-                " 集：" +
-                wanting
-                  .slice(0, 8)
-                  .map((r) => (r.key === "movie" ? "正片" : r.key))
-                  .join("、") +
-                (wanting.length > 8 ? "…" : "")
+              ? [
+                  missing.length > 0 && `还缺 ${missing.length} 集：${listed(missing)}`,
+                  pending.length > 0 &&
+                    `${pending.length} 集找到了字幕，语言或用途待确认：${listed(pending)}。在「剧集」页那一集里核对`,
+                ].filter(Boolean).join("；")
               : "选一个字幕包，核对匹配后统一确认。"}
           </p>
         </div>
@@ -826,6 +876,7 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
           <Online
             base={base}
             title={collection.work.title}
+            failed={failed}
             disabled={disabled}
             select={(pack) =>
               read(pack.label, (password) =>
@@ -835,6 +886,7 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
                   url: pack.url,
                   ...(password ? { password } : {}),
                 } satisfies PackPreviewJson),
+                "", pack.url,
               )
             }
           />
@@ -886,14 +938,16 @@ function SeasonPacks({ collection, onChange, initialMode = "online" }: Props) {
         <Review
           key={draft.id + "-" + draft.confirmed + "-" + generation}
           draft={draft}
+          base={base}
           busy={disabled}
-          confirm={(choices, overrides, keepOld) =>
+          confirm={(choices, overrides, keepOld, languages) =>
             action.run(async () => {
               const result = await api(base + "/confirm", "POST", {
                 id: draft.id,
                 choices,
                 overrides,
                 ...(keepOld.length ? { keep_old: keepOld } : {}),
+                ...(Object.keys(languages).length ? { languages } : {}),
               } satisfies PackConfirm);
               setDraft({
                 ...draft,

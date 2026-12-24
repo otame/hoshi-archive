@@ -170,6 +170,29 @@ def test_chosen_episodes_are_checked_file_by_file_before_download(tmp_path):
 
 
 @pytest.mark.integration
+def test_listing_tells_the_packs_subtitle_claim_from_each_videos_own_files(tmp_path):
+    episodes = [f"TV/Show S01E{n:02d}.mkv" for n in range(1, 13)]
+    credit_free = [f"TV NC/Show S01E{n:02d}.mkv" for n in (1, 2)]
+    films = [f"Movies/Show Movie {n}.mkv" for n in (1, 2)]
+    covered = [*episodes, *credit_free]
+    subtitles = [p.replace(".mkv", f".{tag}.ass") for p in covered for tag in ("chs", "cht")]
+    paths = [*covered, *films, *subtitles, "Subs/readme.ass"]
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        order = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()
+        found = api.post(
+            "/api/collections/" + order["id"] + "/transfers/inspect",
+            json={"torrent_base64": torrent("Show S01 + Movie [简繁外挂]", paths, False)},
+        ).json()["subtitle_files"]
+    assert found["claim"] == "简繁、外挂"
+    videos = {v["relative"]: v for v in found["videos"]}
+    assert {tuple(videos[p]["languages"]) for p in covered} == {("zh-Hans", "zh-Hant")}
+    assert [videos[p]["bonus"] for p in credit_free] == [True, True]
+    # 标题写了「简繁」，电影自己没有外挂，不能算已齐。
+    assert [videos[p]["languages"] for p in films] == [[], []]
+    assert found["unmatched"] == ["Subs/readme.ass"]
+
+
+@pytest.mark.integration
 def test_unnumbered_and_decimal_specials_follow_the_users_choice_unless_contradicted(tmp_path):
     with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
         order = api.post(

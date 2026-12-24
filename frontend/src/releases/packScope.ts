@@ -82,6 +82,23 @@ export function coverageSummary(check: PackCoverage | PackCheck) {
   ].filter(Boolean).join(" · ");
 }
 
+/** 清单里的外挂字幕实际盖住了哪些视频。标题里的「简繁」只说明整包，不代表每个文件都有。 */
+export function subtitleSummary(found: NonNullable<PackCheck["subtitle_files"]>) {
+  const count = (list: typeof found.videos) =>
+    [...new Set(list.map(v => v.languages.length))].filter(Boolean)
+      .map(n => `${list.filter(v => v.languages.length === n).length} 个各有 ${n} 份`).join("，");
+  const main = count(found.videos.filter(v => !v.bonus));
+  const bonus = count(found.videos.filter(v => v.bonus));
+  const bare = found.videos.filter(v => !v.languages.length).length;
+  return [
+    found.claim && `标题写「${found.claim}」`,
+    main && `正片 ${main}`,
+    bonus && `附加视频和 NC 版 ${bonus}`,
+    bare > 0 && `${bare} 个视频没有外挂字幕，内封或硬字幕要下载后核实`,
+    found.unmatched.length > 0 && `${found.unmatched.length} 份字幕对不上视频`,
+  ].filter(Boolean).join("；");
+}
+
 export function keySpan(keys: string[]) {
   return keys.length > 1 ? keys[0] + "–" + keys[keys.length - 1] : keys[0];
 }

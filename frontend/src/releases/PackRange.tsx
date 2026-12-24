@@ -3,10 +3,11 @@ import { Notice } from "../components/ui";
 import { ApiError } from "../api/client";
 import { useAction } from "../api/load";
 import type { PackCheck, PackCoverage } from "../api/types";
+import { languageName } from "../collections/ConflictChoice";
 import { WebOffset } from "./WebReleases";
 import {
-  coverageSummary, fileStates, missingKeys, scopeReady, sourceNumber, targetText, unaired, wholeScope,
-  type PackScope, type ScopeTarget,
+  coverageSummary, fileStates, missingKeys, scopeReady, sourceNumber, subtitleSummary, targetText, unaired,
+  wholeScope,  type PackScope, type ScopeTarget,
 } from "./packScope";
 
 const AUTO = "auto", IGNORE = "ignore";
@@ -50,6 +51,26 @@ export function usePackScope(initial: PackScope = wholeScope, known: PackCoverag
   };
 }
 
+/** 外挂字幕逐个视频的覆盖情况，没有自己那份的列出来。 */
+function PackSubtitles({ found }: { found: NonNullable<PackCheck["subtitle_files"]> }) {
+  if (!found.videos.length) return null;
+  return (
+    <details>
+      <summary>字幕：{subtitleSummary(found)}</summary>
+      <ul className="pack-subtitles" aria-label="逐个视频的外挂字幕">
+        {found.videos.map(v => (
+          <li key={v.relative}>
+            <code>{v.relative.split(/[\\/]/).slice(-2).join("/")}</code>{" "}
+            <small>{v.languages.length
+              ? "外挂 " + v.languages.map(languageName).join("、")
+              : "没有外挂，内封或硬字幕待查"}</small>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** 清单里的每个视频：文件里写的集号、对到哪一集、对不对得上。 */
 export function PackFiles({ state, targets, disabled }: {
   state: PackScopeState;
@@ -70,6 +91,7 @@ export function PackFiles({ state, targets, disabled }: {
   return (
     <div className="pack-files">
       <p>{coverageSummary(check)}</p>
+      {"subtitle_files" in check && check.subtitle_files && <PackSubtitles found={check.subtitle_files} />}
       {suggested != null && Number(scope.offset) !== suggested && (
         <p className="inline">
           文件集号像是从 01 重新数的。

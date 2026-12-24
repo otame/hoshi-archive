@@ -247,6 +247,7 @@ def summarize(plan, config):
     doomed |= {p for e in plan.get("outside_extras") or () for p in e["files"]}
     doomed |= {o["path"] for f in plan["files"] for o in f.get("supersedes") or ()}
     extras = [f for f in plan["files"] if f["kind"] == "extra"]
+    sidecars = [{"key": r["key"], **s} for r in rows for s in r.get("sidecars") or ()]
     return {
         "added": sum(
             f.get("mode") != "existing" for k, f in videos.items() if k not in replaced
@@ -264,4 +265,10 @@ def summarize(plan, config):
         "replacements": replacements,
         "old_extras": _old_extras(plan),
         "extras": _new_extras(plan),
+        "held_subtitles": plan.get("held_subtitles") or [],
+        "sidecars": sidecars,
+        "audio_unmarked": [
+            r["key"] for r in rows if r.get("audio_unmarked") and r["key"] in videos
+        ],
+        "sidecars_skipped": bool(plan.get("sidecars_skipped")),
     }

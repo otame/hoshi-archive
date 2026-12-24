@@ -211,6 +211,14 @@ class ReportIssue(Issue):
     asset_id: str | None = None
 
 
+class SubtitleCopy(Shape):
+    """同一份字幕的一处：媒体库成品、下载文件，或片库保存的上传与下载记录。"""
+
+    kind: Literal["library", "download", "record"]
+    label: str
+    path: str
+
+
 class SubtitleCandidate(Shape):
     """一份可选的字幕（内封轨、同目录字幕、上传或在线获取的字幕）。"""
 
@@ -227,7 +235,9 @@ class SubtitleCandidate(Shape):
     preview: list[str] | None = Field(None, description="开头几句对白")
     end: float | None = Field(None, description="最后一条字幕的时间（秒）")
     language_source: str | None = Field(
-        None, description="语言的依据：content 按对白内容识别，user 由用户指定；其余来自文件名或轨道标签"
+        None,
+        description="语言的依据：content 按对白内容识别，user 由用户指定，inherited 沿用同一份字幕以前"
+        "确认的结果；其余来自文件名或轨道标签",
     )
     invalid: str | None = Field(None, description="不能用的原因，例如对白超出视频时长")
     warning: str | None = Field(None, description="可以用，但建议核对的地方，例如片尾说明超出时长")
@@ -237,6 +247,16 @@ class SubtitleCandidate(Shape):
     edition: str | None = Field(None, description="在线字幕对应的版本，BD 或 TV")
     attribution: str | None = Field(None, description="字幕的来源或作者")
     sha256: str | None = None
+    default: bool | None = Field(None, description="内封轨在文件里标成默认；播放器按它或自己的设置选轨")
+    dub: str | None = Field(None, description="名称里写明对应的配音版本，例如普通话")
+    region: str | None = Field(None, description="名称里写明的地区版本，例如香港")
+    written_as: str | None = Field(None, description="选用后写入媒体库的文件名后缀，例如 .zh.ass")
+    copies: list[SubtitleCopy] | None = Field(
+        None, description="内容和语言都相同的几份分别在哪里"
+    )
+    same_as: str | None = Field(None, description="内容和语言与另一个候选相同，列在它的 copies 里")
+    language_conflict: str | None = Field(None, description="对白读出的简繁，与名称标的不同时才有")
+    skipped: bool | None = Field(None, description="已选择只保留内封字幕，这份不附带")
 
 
 class AudioMux(Shape):
@@ -315,6 +335,13 @@ class ReportRow(Shape):
     replaces: list[ReplacedVersion] | None = Field(None, description="入库时替换的旧版本")
     duration_seconds: float | str | None = Field(None, description="ffprobe 读出的时长")
     local_simplified: bool | None = Field(None, description="视频自带可信的简体中文字幕")
+    audio_unmarked: int | None = Field(None, description="有几条音轨没标语言")
+    subtitle_pending: bool | None = Field(
+        None, description="找到了可能的中文字幕，语言、用途或对应关系还要确认；没找到时没有这一项"
+    )
+    subtitle_open: bool | None = Field(
+        None, description="另有不同配音或地区版本的同语言字幕，选中的只是默认，不代表用户的选择"
+    )
     subtitle_assumed: str | None = Field(None, description="WEB 片源按设定视为已有字幕")
     subtitle_assumption: str | None = None
     subtitle_replaces: list[str] | None = Field(
@@ -502,10 +529,27 @@ class PackCoverage(Shape):
     suggested_offset: int | None = Field(None, description="集号像是从 01 重新数时，建议的偏移")
 
 
+class VideoSubtitles(Shape):
+    """清单里一个视频自己的外挂字幕。``languages`` 为空时，内封或硬字幕要下载后才能核实。"""
+
+    relative: str
+    bonus: bool = Field(description="片头片尾、NC 版等附加视频")
+    languages: list[str] = Field(description="每份外挂字幕一项，按文件名认出的语言")
+
+
+class PackSubtitles(Shape):
+    """整包说明和逐个文件实际覆盖的字幕。"""
+
+    claim: str = Field(description="标题里关于字幕的说明，只代表整包，不代表每个文件")
+    videos: list[VideoSubtitles]
+    unmatched: list[str] = Field(description="对不上任何视频的字幕")
+
+
 class PackCheck(PackCoverage):
     title: str
     listed: bool = Field(description="有没有文件清单；磁力链接要等下载器取得")
     subtitles: int = Field(description="清单里的外挂字幕数")
+    subtitle_files: PackSubtitles | None = Field(None, description="没有文件清单时没有")
     ok: bool
     message: str
 
@@ -986,6 +1030,66 @@ class LibraryFile(Shape):
     subtitles: list[str] = Field(description="换掉时一起移除的字幕，特典不动")
 
 
+class PlexAudio(Shape):
+    language: str | None
+    label: str = Field(description="Plex 显示的名称")
+    selected: bool = Field(description="Plex 现在给这个账号选的音轨")
+
+
+class AudioNoteState(Shape):
+    language: str
+    text: str
+    stale: bool = Field(description="记备注以后视频文件变过，要重新核对")
+
+
+class AudioTrack(Shape):
+    index: int
+    language: str | None = Field(description="文件标签里的语言，没标时为空")
+    title: str
+    codec: str
+    channels: str
+    default: bool = Field(description="文件里标成默认的音轨")
+    plex: PlexAudio | None
+    note: AudioNoteState | None
+    state: Literal["unmarked", "conflict", "marked"] = Field(
+        description="unmarked 没标语言，conflict 和发布说明或 Plex 不一致"
+    )
+
+
+class AudioTracks(Shape):
+    """一集各条音轨的语言依据。片库不改写音轨。"""
+
+    key: str
+    file: str
+    duration: float
+    release: str = Field(description="下载任务的标题")
+    claims: list[str] = Field(description="发布说明里写明的音轨语言")
+    tracks: list[AudioTrack]
+    plex_message: str = Field(description="没有 Plex 识别值时的原因")
+
+
+class HeldSubtitle(Shape):
+    """所属视频还没有对应到集的字幕：等着视频，不放进 Other。"""
+
+    transfer_id: str | None = None
+    relative: str = Field(description="字幕在下载或字幕包里的相对路径")
+    video: str = Field(description="同名的视频")
+    reason: Literal["waiting", "unready", "outside"] = Field(
+        description="waiting 等待确认集号，unready 所属视频还没下载好，outside 所属视频不在这张片单里"
+    )
+
+
+class PlanSidecar(Shape):
+    """视频已有同语言内封字幕时，下载里另带的一份外挂字幕。"""
+
+    key: str
+    label: str
+    language: str
+    format: str | None = None
+    end: float | None = Field(None, description="最后一条字幕的时间（秒）")
+    embedded: str = Field(description="同语言的内封轨")
+
+
 class PlanSummary(Shape):
     """入库预览的汇总，同名和异名的替换都算在内。"""
 
@@ -1010,6 +1114,16 @@ class PlanSummary(Shape):
     library_files: list[LibraryFile] = Field(
         default_factory=list, description="同一集在媒体库里没有自动换掉的其他文件"
     )
+    held_subtitles: list[HeldSubtitle] = Field(
+        default_factory=list, description="等所属视频确认集号的字幕，这次不写入"
+    )
+    sidecars: list[PlanSidecar] = Field(
+        default_factory=list, description="与内封字幕同语言的外挂字幕"
+    )
+    audio_unmarked: list[str] = Field(
+        default_factory=list, description="这次入库的视频里，有音轨没标语言的集"
+    )
+    sidecars_skipped: bool = Field(False, description="已选择只保留内封字幕，sidecars 不写入")
 
 
 class EntryPlan(Shape):
@@ -1806,6 +1920,25 @@ class VolumeConfirmResult(Shape):
 
 
 # ---- 只补字幕入口 ----
+
+
+class OpeningLine(Shape):
+    start: float = Field(description="这句开始的时间（秒）")
+    text: str
+
+
+class OpeningSide(Shape):
+    label: str = Field(description="读的是哪份字幕")
+    lines: list[OpeningLine]
+    message: str = Field(description="读不出对白时的说明")
+
+
+class SubtitleOpening(Shape):
+    """同一集现在的字幕和候选字幕的开头几句。"""
+
+    key: str
+    current: OpeningSide
+    candidate: OpeningSide
 
 
 class SubtitlePackSearch(Shape):

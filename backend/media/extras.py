@@ -187,6 +187,7 @@ class _ExtrasPlanner:
         self.matched_subs = {p for group in ctx.indexed.values() for p in group}
         self.loose_subtitles = {}
         self.ignored = ctx.ignored_extras
+        self.held = {(h["transfer_id"], h["relative"]) for h in ctx.held_subtitles}
 
     def location(self, season):
         """The season's Other folder, the names taken in it, and this collection's
@@ -242,9 +243,13 @@ class _ExtrasPlanner:
             return next(iter(already))
         raise MediaError("TARGET_CONFLICT", "该附属文件已有多个入库位置，请核对媒体库")
 
-    def _of_ignored_extra(self, transfer, name):
-        """A subtitle of a reel the user left out stays out with it."""
-        return any(same_video_name(name, video) for video in self.ignored.get(transfer, ()))
+    def _of_unplaced_video(self, transfer, relative):
+        """A subtitle stays out with a video the user left out, or one that has no episode
+        in this collection yet."""
+        return (transfer, relative) in self.held or any(
+            same_video_name(Path(relative).name, video)
+            for video in self.ignored.get(transfer, ())
+        )
 
     def loose_destination(self, folder, name, src):
         dst = folder / "Subtitles" / name
@@ -264,7 +269,7 @@ class _ExtrasPlanner:
         rel = info["relative"]
         src = confined(raw, self.roots)
         if src in self.matched_subs or (
-            info["type"] != "extra" and self._of_ignored_extra(asset.get("transfer_id"), src.name)
+            info["type"] != "extra" and self._of_unplaced_video(asset.get("transfer_id"), rel)
         ):
             return []
         if str(src) in self.swept_sources:
@@ -339,8 +344,8 @@ class _ExtrasPlanner:
         member = Path(item["label"])
         origin = item["bundle_label"] + "/" + str(member.with_suffix(""))
         src = Path(item["path"])
-        if str(src) in self.swept_sources or self._of_ignored_extra(
-            item.get("bundle_transfer"), member.name
+        if str(src) in self.swept_sources or self._of_unplaced_video(
+            item.get("bundle_transfer"), item["label"]
         ):
             return None
         name = (
@@ -476,6 +481,32 @@ def retiring_extras(ctx, replacing):
     outside_extras = _leave_chosen(ctx, outside_extras)
     extra_doomed = extra_doomed | {p for e in outside_extras for p in e["files"]}
     return extra_doomed, extra_cleanup, outside_extras
+
+
+def held_subtitles(assets, indexed, bundles, waiting):
+    """Subtitles named after a video that has no episode in this collection yet. They wait
+    for it; in Other nobody would find them again."""
+    placed = {str(path) for group in indexed.values() for path in group}
+    loose = [
+        (a.get("transfer_id"), a.get("relative") or Path(a["path"]).name)
+        for a in assets
+        if Path(a["path"]).suffix.lower() in SIDECARS and str(a["path"]) not in placed
+    ]
+    loose += [(i.get("bundle_transfer"), i["label"]) for i in bundles.get(None, [])]
+    found = []
+    for transfer, relative in loose:
+        for video, reason in waiting.get(transfer, ()):
+            if same_video_name(Path(relative).name, video):
+                found.append(
+                    {
+                        "transfer_id": transfer,
+                        "relative": relative,
+                        "video": str(video),
+                        "reason": reason,
+                    }
+                )
+                break
+    return found
 
 
 def add_extras(ctx, assets, extras, files, issues, swept_extras, doomed, cleanup):

@@ -25,6 +25,8 @@ from ..media.core import (
     source_keys,
     special_by_title,
 )
+from ..media.release_assets import same_video_name
+from ..media.subtitles import language
 from ..release_seasons import episode_matches, named_part
 from .torrents import TransferError
 
@@ -639,6 +641,73 @@ def coverage(paths, collection, *, release="", transfer_id=None):
     if hint := _suggested_offset(files, collection["targets"], result):
         result["suggested_offset"] = hint
     return result
+
+
+_SUBTITLE_CLAIM = re.compile(
+    r"[简簡繁]{1,2}[体體中日英双雙]*(?:字幕)?|(?:内|內|外)[封挂掛嵌]|双语|雙語"
+    r"|\b(?:CHS|CHT|GB|BIG5|JPSC|JPTC)(?:\b|(?=_))",
+    re.I,
+)
+
+
+# An episode without its opening and ending credits, usually in a folder of its own.
+_CREDITLESS = re.compile(r"(?<![a-z])(?:NC(?![a-z])|creditless)|无字幕?版|無字幕?版", re.I)
+
+
+def _nearest(path, videos):
+    """The videos in the folder closest to ``path``: the NC version of an episode often has
+    the same file name in another folder."""
+    parts = PurePosixPath(path).parent.parts
+
+    def shared(video):
+        found = 0
+        for one, two in zip(parts, PurePosixPath(video).parent.parts, strict=False):
+            if one != two:
+                break
+            found += 1
+        return found
+
+    best = max(map(shared, videos))
+    return [v for v in videos if shared(v) == best]
+
+
+def subtitle_files(videos, subtitles, title, work=None):
+    """Which external subtitles in a listing belong to which video. The title's "简繁" is
+    only a claim about the package: a video without a file of its own is not covered."""
+    videos = [v for v in videos if is_video(v)]
+    numbers = defaultdict(list)
+    for video in videos:
+        evidence = episode_evidence(video, "", work=work, use_release_season=False)
+        if evidence.numbers and not bonus_material(video, None, work):
+            numbers[evidence.season, evidence.special, tuple(evidence.numbers)].append(video)
+    found, unmatched = defaultdict(list), []
+    for path in subtitles:
+        name = PurePosixPath(path)
+        options = [v for v in videos if same_video_name(name.name, PurePosixPath(v))]
+        if not options:
+            evidence = episode_evidence(
+                str(name.with_suffix(".mkv")), "", work=work, use_release_season=False
+            )
+            if evidence.numbers and not bonus_material(path, None, work):
+                options = numbers[evidence.season, evidence.special, tuple(evidence.numbers)]
+        if len(options) > 1:
+            options = _nearest(path, options)
+        if len(options) == 1:
+            found[options[0]].append(path)
+        else:
+            unmatched.append(path)
+    return {
+        "claim": "、".join(dict.fromkeys(_SUBTITLE_CLAIM.findall(title))),
+        "videos": [
+            {
+                "relative": video,
+                "bonus": bool(bonus_material(video, None, work) or _CREDITLESS.search(video)),
+                "languages": [language(path) for path in found[video]],
+            }
+            for video in videos
+        ],
+        "unmatched": unmatched,
+    }
 
 
 def _contradicts(path, key, evidence, collection):

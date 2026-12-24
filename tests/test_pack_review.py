@@ -630,3 +630,134 @@ def test_misordered_library_subtitles_are_listed_and_put_right_after_confirmatio
         if n != 3:
             assert videos[key].with_suffix(".zh.srt").read_bytes() == text(n)
     assert {key: stamp(video) for key, video in videos.items()} == before
+
+
+def test_season_pack_with_specials_is_picked_by_language_and_unlabelled_files_can_be_named(tmp_path):
+    client, lib, c, base = client_and_order(tmp_path)
+    names = [f"[Orbit] Hoshi Kiroku [{n:02d}].{tag}.srt" for n in range(1, 13) for tag in ("GB", "BIG5")]
+    upload = pack([*names, "SP/[Orbit] Hoshi Kiroku [SP01].GB.srt"], "[Orbit] Hoshi Kiroku BDRip TV SP.zip")
+    draft = client.post(base + "/preview", files=upload).json()
+    items = draft["items"]
+    counted = [(i["language"], i["bonus"], bool(i["review_reason"])) for i in items]
+    # 包名里的 SP 说的是那一份特典，24 份正片不用逐份确认。
+    assert {kind: counted.count(kind) for kind in counted} == {
+        ("zh-Hans", False, False): 12, ("zh-Hant", False, False): 12, ("zh-Hans", True, True): 1,
+    }
+    traditional = {i["hint"]: i["id"] for i in items if i["language"] == "zh-Hant"}
+    body = {"id": draft["id"], "choices": traditional, "overrides": []}
+    assert client.post(base + "/confirm", json=body).json() == {"confirmed": 12}
+
+    # 只含汉字、没有标记的一份：不猜成中文，由用户指定，写成 .zh，原始内容不变。
+    raw = "1\n00:00:00,100 --> 00:00:00,900\n緊急事態\n".encode()
+    videos = library_season(lib, c, ["S01E01"], ".zh.ass", tv_version)
+    upload = {"file": ("[Orbit] Hoshi Kiroku [01].srt", raw, "text/plain")}
+    draft = client.post(base + "/preview", files=upload).json()
+    [item] = draft["items"]
+    assert (item["language"], item["written_as"]) == ("und", ".und.srt")
+    body = {"id": draft["id"], "choices": {"S01E01": item["id"]}, "overrides": []}
+    assert client.post(
+        base + "/confirm", json={**body, "languages": {item["id"]: "ja"}}
+    ).status_code == 422
+    assert client.post(
+        base + "/confirm", json={**body, "languages": {item["id"]: "zh-Hant"}}
+    ).status_code == 200
+    _drain(lib)
+    assert videos["S01E01"].with_suffix(".zh.srt").read_bytes() == raw
+    assert len(list(videos["S01E01"].parent.glob("*.srt"))) == 1
+    [item] = client.post(base + "/preview", files=upload).json()["items"]
+    assert (item["language"], item["language_source"]) == ("zh-Hant", "inherited")
+
+
+def test_numbers_alone_do_not_pass_for_a_later_season(tmp_path):
+    client, lib, first, _ = client_and_order(tmp_path)
+
+    def text(season, n):
+        lines = (f"第{season}季第{n}集的第{word}句对白，出发去星港" for word in "一二三四")
+        return "\n".join(
+            f"{i + 1}\n00:00:00,{i}00 --> 00:00:00,{i}90\n{line}\n" for i, line in enumerate(lines)
+        ).encode()
+
+    keys = [f"S01E{n:02d}" for n in range(1, 4)]
+    videos = library_season(lib, first, keys, ".zh.srt", lambda key: text(1, int(key[-2:])))
+    targets = [
+        {"key": f"S02E{n:02d}", "season": 2, "episode": n, "title": f"第{n}集"} for n in range(1, 4)
+    ]
+    c = lib.create(first["work"], "aired", targets, {"preview": False})
+    folder = videos["S01E01"].parent.with_name("S02")
+    folder.mkdir()
+    video = folder / "Hoshi Kiroku - S02E01.mkv"
+    video.write_bytes(MOVIE.read_bytes())
+    adopt(lib.folder, lib._config_for(c), c, [{"key": "S02E01", "path": video, "tier": "bdrip"}])
+    _drain(lib)
+    base = f"/api/collections/{c['id']}/subtitle-packs"
+
+    def preview(season, name="字幕.chs.zip"):
+        result = io.BytesIO()
+        with zipfile.ZipFile(result, "w") as zipped:
+            for n in range(1, 4):
+                zipped.writestr(f"{n:02d}.chs.srt", text(season, n))
+        upload = {"file": (name, result.getvalue(), "application/zip")}
+        return client.post(base + "/preview", files=upload).json()
+
+    # 集号和片长都对得上，内容却是第一季的：说出是哪一集，一集也不预选。
+    draft = preview(1)
+    assert not any(row["selected"] for row in draft["rows"])
+    assert "S01E01" in draft["items"][0]["review_reason"]
+    # 包名没写季号、内容也没得比：同样不预选，用户核对后才能用。
+    draft = preview(2)
+    assert not any(row["selected"] for row in draft["rows"])
+    assert all(i["season_open"] and "第几季" in i["review_reason"] for i in draft["items"])
+    chosen = draft["items"][0]["id"]
+    beside = client.get(base + "/opening", params={"key": "S02E01", "item": chosen}).json()
+    rs.SubtitleOpening.model_validate(beside)
+    assert beside["candidate"]["lines"][0]["text"].startswith("第2季第1集")
+    assert not beside["current"]["lines"] and beside["current"]["message"]
+    body = {"id": draft["id"], "choices": {"S02E01": chosen}}
+    assert client.post(base + "/confirm", json=body).status_code == 422
+    assert client.post(base + "/confirm", json={**body, "overrides": ["S02E01"]}).status_code == 200
+    # 写明第二季的包照常预选，已经确认过的那一集不动。
+    draft = preview(2, "第二季.chs.zip")
+    assert [bool(row["selected"]) for row in draft["rows"]] == [False, True, True]
+    assert draft["rows"][0]["keep"]
+
+
+def test_unreadable_online_pack_keeps_the_previous_preview_and_is_remembered(tmp_path, monkeypatch):
+    from rar_builder import rar5
+
+    client, lib, _, base = client_and_order(tmp_path)
+    post = "https://bbs.acgrip.com/thread-1-1-1.html"
+    good = [f"{n:02d}.chs.srt" for n in range(1, 13)]
+    blobs = {
+        "1": ("第一版.chs.zip", archive(good)),
+        "2": ("合集.rar", rar5(("说明.txt", b"readme"), ("第一季/BD.rar", rar5(("01.chs.srt", b"x"))))),
+        "3": ("第二版.chs.zip", archive([*good[:11], "12.v2.chs.srt"])),
+    }
+    page = "<title>星轨档案</title>" + "".join(
+        f'<a href="attachment.php?aid={aid}">{name}</a>' for aid, (name, _) in blobs.items()
+    )
+
+    def read(url, *_):
+        aid = next((a for a in blobs if f"aid={a}" in url), None)
+        return blobs[aid][1] if aid else page.encode()
+
+    monkeypatch.setattr(network, "_read", read)
+    search = lambda: client.get(base, params={"source": "vcb", "post": post}).json()["items"]  # noqa: E731
+    found = {item["label"]: item for item in search()}
+    assert len(found) == 3 and not any(item.get("last_failure") for item in found.values())
+
+    def preview(name):
+        body = {"source": "vcb", "post": post, "url": found[name]["url"]}
+        return client.post(base + "/preview", json=body)
+
+    first = preview("第一版.chs.zip").json()
+    refused = preview("合集.rar")
+    assert refused.status_code == 422
+    message = refused.json()["detail"]
+    assert "第一季/BD.rar" in message and "不会自动展开" in message
+    # 上一次的预览和选择原样留着，仍然可以确认。
+    assert client.get(base + "/preview").json()["draft"] == first
+    marked = {item["label"]: item.get("last_failure") for item in search()}
+    assert marked["合集.rar"]["at"] and "第一季/BD.rar" in marked["合集.rar"]["message"]
+    assert [name for name, failure in marked.items() if not failure] == ["第一版.chs.zip", "第二版.chs.zip"]
+    second = preview("第二版.chs.zip")
+    assert second.status_code == 200 and all(row["selected"] for row in second.json()["rows"])

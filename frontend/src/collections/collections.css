@@ -422,6 +422,31 @@ button.ep-row:focus-visible {
 .sub-options small.is-warn {
   color: var(--warn);
 }
+.audio-tracks ul {
+  display: grid;
+  gap: 12px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.audio-tracks li {
+  display: grid;
+  gap: 6px;
+}
+.audio-tracks li > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.audio-tracks small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.audio-tracks audio {
+  max-width: 100%;
+  height: 36px;
+}
 .conflict-batch-line {
   display: flex;
   flex-wrap: wrap;

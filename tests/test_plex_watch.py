@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -420,3 +421,72 @@ def test_links_open_the_right_library_copy_on_the_chosen_web_app(tmp_path):
     )
     assert state["ready"] == 2
     assert state["open_url"].endswith("%2Flibrary%2Fmetadata%2F41")
+
+
+@pytest.mark.integration
+def test_audio_language_claims_are_compared_and_a_note_never_touches_the_file(connected):
+    import subprocess
+
+    from backend.media import adoption
+    from backend.media.core import media_executable
+
+    client, state, library = connected
+    keys = ("S01E07", "S01E08", "S01E09")
+    c = client.post("/api/collections", json={
+        "work_ref": {"provider": "tmdb", "kind": "tv", "source_id": "900001"},
+        "keys": [f"S01E{n:02d}" for n in range(1, 13)],
+    })
+    assert c.is_success, c.text
+    c = c.json()
+    c = library.collection(c["id"])
+    folder = Path(c["library_root"]) / "Show" / "S01"
+    folder.mkdir(parents=True)
+    videos = {}
+    for key, tag, channels in zip(keys, (None, "jpn", "eng"), (2, 2, 1), strict=True):
+        videos[key] = folder / f"Show - {key}.mkv"
+        subprocess.run(
+            [
+                media_executable("ffmpeg", library.config()), "-v", "error",
+                "-f", "lavfi", "-i", "color=s=64x36:r=5:d=2", "-f", "lavfi", "-i", "sine=d=2",
+                *(["-metadata:s:a:0", f"language={tag}"] if tag else []),
+                "-ac", str(channels), "-shortest", str(videos[key]),
+            ],
+            check=True,
+        )
+    entries = [{"key": k, "path": p, "tier": "bdrip"} for k, p in videos.items()]
+    adoption.adopt(library.folder, library._config_for(c), c, entries)
+    row = {"published": True, "downloaded": True, "subtitle_satisfied": True}
+    rows = [{**row, "key": k, "source": str(p), "destination": str(p)} for k, p in videos.items()]
+    with library.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps({"rows": rows}), c["id"]))
+    for item, key in zip(state["episodes"], keys, strict=True):
+        item["Media"] = [{"Part": [{
+            "file": f"/srv/tv/{videos[key].name}",
+            "Stream": [{"streamType": 2, "languageCode": "eng", "displayTitle": "English", "selected": True}],
+        }]}]
+    before = {p: p.read_bytes() for p in videos.values()}
+    base = f"/api/collections/{c['id']}/audio-tracks"
+
+    def track(key):
+        found = client.get(base, params={"key": key}).json()
+        [only] = found["tracks"]
+        return only
+
+    seen_as = {key: (t["language"], t["plex"]["language"], t["channels"], t["state"])
+               for key in keys for t in [track(key)]}
+    assert seen_as == {
+        "S01E07": (None, "en", "2.0", "unmarked"),
+        "S01E08": ("ja", "en", "2.0", "conflict"),
+        "S01E09": ("en", "en", "1.0", "marked"),
+    }
+    index = track("S01E07")["index"]
+    sound = client.get(base + "/clip", params={"key": "S01E07", "index": index, "at": 0.5})
+    assert sound.headers["content-type"] == "audio/wav" and sound.content[:4] == b"RIFF"
+    assert client.get(base + "/clip", params={"key": "S01E07", "index": 9}).status_code == 422
+    note = {"key": "S01E07", "index": index, "language": "ja", "text": "开头的对白是日语"}
+    assert client.post(base + "/note", json={**note, "language": "xx"}).status_code == 422
+    assert client.post(base + "/note", json=note).status_code == 200
+    kept = track("S01E07")
+    assert kept["note"] == {"language": "ja", "text": "开头的对白是日语", "stale": False}
+    assert kept["language"] is None and kept["state"] == "unmarked"
+    assert {p: p.read_bytes() for p in videos.values()} == before

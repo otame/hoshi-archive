@@ -916,3 +916,154 @@ def test_automatic_extras_can_be_left_out_or_filed_as_an_episode(lib):
     proof = retirement._proof(lib.folder, lib.collection(c["id"]), after, assets, "tr")
     kept = {a["path"] for a in assets} - set(proof["covered"])
     assert kept == {comics[1]["path"], subtitle["path"]}
+
+
+def _with_tracks(monkeypatch, *tracks):
+    streams = [
+        {"codec_type": "video"},
+        *(
+            {
+                "codec_type": "subtitle", "index": n, "codec_name": codec,
+                "tags": {"language": "chi", "title": title},
+            }
+            for n, (title, codec) in enumerate(tracks, 1)
+        ),
+    ]
+    monkeypatch.setattr(
+        workflow, "probe", lambda *a: {"streams": streams, "format": {"duration": "1440"}}
+    )
+
+
+@pytest.mark.integration
+def test_same_subtitle_in_several_places_is_one_choice_with_its_confirmed_language(lib):
+    from backend.media.subtitles import import_subtitles, pool
+
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    assets = [
+        _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr"),
+        _file(lib, "Hoshi Archive - 01.full.ass", ASS, "tr"),
+    ]
+    shifted = ASS.replace("0:00:01.00", "0:00:01.90")
+    for text in (ASS, shifted):
+        import_subtitles(lib.folder, c, "S01E01.ass", text.encode())
+    row = _row(_plan(lib, c, assets))
+    [known] = [o for o in row["candidates"] if o["source"] == "sidecar"]
+    # 同一份内容的下载文件和上传记录归在一起，时间轴不同的另列。
+    [repeat] = [o for o in row["candidates"] if o.get("same_as")]
+    assert len(row["candidates"]) == 3 and {repeat["id"], repeat["same_as"]} > {known["id"]}
+    lead = next(o for o in row["candidates"] if o["id"] == repeat["same_as"])
+    assert {copy["kind"] for copy in lead["copies"]} == {"download", "record"}
+
+    lib.decide(
+        c["id"], "subtitle", {"key": "S01E01", "candidate_id": repeat["id"], "language": "zh-Hant"}
+    )
+    _, result, plan, _ = run_media(lib, c, assets)
+    assert not result["issues"]
+    row = _row(plan)
+    assert row["subtitle"]["id"] == repeat["id"]
+    assert {copy["kind"] for copy in row["subtitle"]["copies"]} == {"library", "download", "record"}
+    # 另一处的同一份沿用这次确认的语言，不再作为没认出语言的冒出来；时间轴不同的仍待确认。
+    language = {o["id"]: (o["language"], o.get("language_source")) for o in row["candidates"]}
+    assert sorted(language.values()) == [
+        ("und", None), ("zh-Hant", "inherited"), ("zh-Hant", "user"),
+    ]
+    records = len(pool(lib.folder, c))
+    run_media(lib, c, assets)
+    assert len(pool(lib.folder, c)) == records
+    assert len(list(Path(row["destination"]).parent.rglob("*.ass"))) == 1
+
+
+@pytest.mark.integration
+def test_subtitles_for_other_dubs_stay_apart_and_no_default_is_called_a_choice(lib, monkeypatch):
+    names = ("简体（日语配音）", "简体（普通话配音）", "繁体（日语配音）", "繁体（香港 TVB）")
+    _with_tracks(monkeypatch, *((name, "ass") for name in names), ("未命名", "hdmv_pgs_subtitle"))
+    c = lib.create(WORK, "aired", _targets("S01E01"), {"preview": False})
+    video = _file(lib, "Hoshi Archive - 01.mkv", b"ep", "tr")
+    _, _, plan, _ = run_media(lib, c, [video])
+    row = _row(plan)
+    listed = [(o["label"], o["language"], o.get("dub"), o.get("region"), o["bitmap"]) for o in row["candidates"]]
+    assert listed == [
+        (names[0], "zh-Hans", None, None, False),
+        (names[1], "zh-Hans", "普通话", None, False),
+        (names[2], "zh-Hant", None, None, False),
+        (names[3], "zh-Hant", None, "香港 TVB", False),
+        ("未命名", "zh", None, None, True),
+    ]
+    lib.decide(c["id"], "subtitle", {"key": "S01E01", "candidate_id": "track:2"})
+    _, _, plan, _ = run_media(lib, c, [video])
+    assert _row(plan)["subtitle"]["id"] == "track:2" and not _row(plan).get("subtitle_open")
+
+    # 两份外挂都是繁中、对应不同地区：先选一份只是默认；换成另一份时，前一份不算旧版。
+    _with_tracks(monkeypatch)
+    c = lib.create(WORK, "aired", _targets("S01E02"), {"preview": False})
+    video = _file(lib, "Hoshi Archive - 02.mkv", b"ep2", "tr2")
+    sides = [
+        _file(lib, f"Hoshi Archive - 02.{name}.ass", ASS.replace("你好", name), "tr2")
+        for name in ("繁体 香港TVB", "繁体 台湾")
+    ]
+    _, result, plan, _ = run_media(lib, c, [video, *sides])
+    row = _row(plan, "S01E02")
+    assert not result["issues"] and row["subtitle_open"]
+    other = next(o for o in row["candidates"] if o["id"] != row["subtitle"]["id"])
+    lib.decide(c["id"], "subtitle", {"key": "S01E02", "candidate_id": other["id"]})
+    _, result, plan, _ = run_media(lib, c, [video, *sides])
+    row = _row(plan, "S01E02")
+    assert not result["issues"] and row["subtitle"]["id"] == other["id"]
+    assert not row.get("subtitle_open") and not row.get("subtitle_replaces")
+    written = {p.read_text("utf-8") for p in Path(row["destination"]).parent.rglob("*.ass")}
+    assert written == {Path(a["path"]).read_text("utf-8") for a in sides}
+
+    # 只有认不出用途和语言的图形字幕：是等确认，不是没找到。
+    _with_tracks(monkeypatch, *((f"字幕 {n}", "hdmv_pgs_subtitle") for n in range(6)))
+    c = lib.create(WORK, "aired", _targets("S01E03", "S01E04"), {"preview": False})
+    plan = _plan(lib, c, [_file(lib, "Hoshi Archive - 03.mkv", b"ep3", "tr3")])
+    assert _row(plan, "S01E03")["subtitle_pending"] and len(_row(plan, "S01E03")["candidates"]) == 6
+    assert not _row(plan, "S01E04").get("subtitle_pending")
+
+
+@pytest.mark.integration
+def test_subtitles_wait_for_their_video_and_sidecars_can_be_left_out(lib, monkeypatch):
+    _with_tracks(monkeypatch, ("简体中文", "ass"), ("繁體中文", "ass"))
+    c = lib.create(WORK, "aired", _targets("S01E01", "S01E02"), {"preview": False})
+    stems = ("Hoshi Archive - The Departure", "Hoshi Archive - The Return")
+    videos = [_file(lib, f"{stem}.mkv", stem.encode(), "tr") for stem in stems]
+    subtitles = [
+        _file(lib, f"Subs/{stem}.{tag}.ass", ASS.replace("你好", stem + tag), "tr")
+        for stem in stems for tag in ("sc", "tc")
+    ]
+    assets = [*videos, *subtitles]
+
+    def summary(plan):
+        return summarize(plan, lib._config_for(c))
+
+    def assign(*pairs):
+        for stem, key in pairs:
+            lib.decide(c["id"], "map", {"relative": f"{stem}.mkv", "keys": [key]})
+
+    plan = _plan(lib, c, assets)
+    assert len(summary(plan)["held_subtitles"]) == 4 and not plan["files"]
+    assign((stems[0], "S01E01"))
+    plan = _plan(lib, c, assets)
+    held = summary(plan)["held_subtitles"]
+    assert [(h["video"], h["reason"]) for h in held] == [(f"{stems[1]}.mkv", "waiting")] * 2
+    assert not any("Other" in Path(f["destination"]).parts for f in plan["files"])
+    assign((stems[1], "S01E02"))
+    plan = _plan(lib, c, assets)
+    found = summary(plan)
+    assert not found["held_subtitles"] and not found["sidecars_skipped"]
+    assert [(s["key"], s["language"], s["embedded"]) for s in found["sidecars"]] == [
+        (key, *pair)
+        for key in ("S01E01", "S01E02")
+        for pair in (("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"))
+    ]
+    kinds = [f["kind"] for f in plan["files"]]
+    assert (kinds.count("video"), kinds.count("subtitle")) == (2, 4)
+
+    lib.decide(c["id"], "skip_sidecars", {})
+    plan = _plan(lib, c, assets)
+    assert summary(plan)["sidecars_skipped"] and len(summary(plan)["sidecars"]) == 4
+    # 只留内封：不附带外挂，也不当成没人认领的字幕放进 Other。
+    assert [f["kind"] for f in plan["files"]] == ["video", "video"]
+    assert all(r["subtitle"]["source"] == "embedded" for r in plan["rows"])
+    lib.decide(c["id"], "attach_sidecars", {})
+    assert len(_plan(lib, c, assets)["files"]) == 6

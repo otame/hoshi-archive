@@ -215,6 +215,18 @@ def file_operation(key, kind, src, dst):
     )
 
 
+def written_suffix(item, chosen=False):
+    """What a subtitle's file name ends with in the library; the chosen Chinese one is ".zh"."""
+    lang, label = item.get("language") or "und", item.get("label", "")
+    code = {"zh-Hans": "zh", "zh-Hant": "chi", "zh": "zho"}.get(lang, lang)
+    if chosen and lang.startswith("zh"):
+        code = "zh"
+    note = ".forced" if re.search(r"forced|强制|強制", label, re.I) else ""
+    if not note and re.search(r"\b(SDH|CC)\b", label, re.I):
+        note = ".sdh"
+    return f".{code}{note}{Path(item['path']).suffix.lower()}"
+
+
 def sidecar_files(dest, key, options, chosen, kind="subtitle"):
     """Keep the preferred legacy .zh path and give every additional language its own file."""
     source = [
@@ -235,22 +247,14 @@ def sidecar_files(dest, key, options, chosen, kind="subtitle"):
         if item["id"] in seen:
             continue
         seen.add(item["id"])
-        lang = item.get("language", "und")
         label = item.get("label", "")
-        code = {"zh-Hans": "zh", "zh-Hant": "chi", "zh": "zho"}.get(lang, lang)
-        if chosen and item["id"] == chosen["id"] and lang.startswith("zh"):
-            code = "zh"
-        label_type = ".forced" if re.search(r"forced|强制|強制", label, re.I) else ""
-        if not label_type and re.search(r"\b(SDH|CC)\b", label, re.I):
-            label_type = ".sdh"
         ext = path.suffix.lower()
-        end = f".{code}{label_type}{ext}"
+        end = written_suffix(item, chosen and item["id"] == chosen["id"])
         if ext in {".idx", ".sub"}:
             # Keep a VobSub .idx/.sub pair under the exact same stem & directory.
             pair_key = (
                 str(PurePosixPath(str(label or path.name).replace("\\", "/")).with_suffix("")).casefold(),
-                code,
-                label_type,
+                end.removesuffix(ext),
             )
             if pair_key in vobsub_stems:
                 side = vobsub_stems[pair_key].with_suffix(ext)
