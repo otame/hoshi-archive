@@ -297,12 +297,14 @@ test("还在下载的片单不提供清理源文件", async ({ page }) => {
   await expect(clean.getByRole("button", { name: "清理源文件", exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "多选", exact: true }).click();
-  await expect(busy.getByRole("checkbox")).toBeDisabled();
-  await expect(clean.getByRole("checkbox")).toBeDisabled();
+  // 都能选，但只选了没有源文件的片单时不能清理。
   const bar = page.getByRole("region", { name: "多选", exact: true });
-  await bar.getByRole("button", { name: "全选" }).click();
-  await expect(bar).toContainText("已选 1 个片单");
-  await expect(done.getByRole("checkbox")).toBeChecked();
+  await busy.getByRole("checkbox").check();
+  await clean.getByRole("checkbox").check();
+  await expect(bar).toContainText("已选 2 个片单");
+  await expect(bar.getByRole("button", { name: "清理源文件" })).toBeDisabled();
+  await done.getByRole("checkbox").check();
+  await expect(bar.getByRole("button", { name: "清理源文件" })).toBeEnabled();
 });
 
 test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115 加速", async ({ page }) => {
@@ -351,10 +353,11 @@ test("连上 OpenList 后，多选可以把还在下载的片单一起交给 115
   await page.getByRole("button", { name: "多选", exact: true }).click();
   const bar = page.getByRole("region", { name: "多选", exact: true });
   for (const id of ["slow", "paused", "cancelled"]) {
-    await expect(card(page, id).getByRole("checkbox")).toBeDisabled();
+    await card(page, id).getByRole("checkbox").check();
   }
+  await expect(bar.getByRole("button", { name: "115 加速" })).toBeDisabled();
   await bar.getByRole("button", { name: "全选" }).click();
-  await expect(bar).toContainText("已选 3 个片单");
+  await expect(bar).toContainText("已选 6 个片单");
   // 两样操作各管各的：加速只发还在下载的，清理只算已下完的。
   await bar.getByRole("button", { name: "清理源文件" }).click();
   await expect(bar.getByRole("group", { name: "确认清理源文件" })).toContainText("没有可清理的源文件");
@@ -386,12 +389,11 @@ test("OpenList 暂时不可用时，片库自动重试并恢复多选和单条�
   await page.goto("/#/collections");
   expect((await failed).status()).toBe(503);
   await page.getByRole("button", { name: "多选", exact: true }).click();
-  const checkbox = card(page, "busy").getByRole("checkbox");
-  await expect(checkbox).toBeDisabled();
-  recover();
-  await expect(checkbox).toBeEnabled();
-  await checkbox.check();
+  await card(page, "busy").getByRole("checkbox").check();
   const bar = page.getByRole("region", { name: "多选", exact: true });
+  await expect(bar).toContainText("已选 1 个片单");
+  await expect(bar.getByRole("button", { name: "115 加速" })).toHaveCount(0);
+  recover();
   await expect(bar.getByRole("button", { name: "115 加速" })).toBeEnabled();
   await bar.getByRole("button", { name: "取消", exact: true }).click();
   await expect(card(page, "busy").getByRole("button", { name: "115 加速" })).toBeVisible();

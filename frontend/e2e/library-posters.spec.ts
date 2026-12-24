@@ -76,12 +76,14 @@ test("片库默认是海报墙：未就绪的排在前面说明卡在哪，可�
   await expect(page.getByRole("heading", { name: /已就绪/ })).toHaveCount(0);
   await page.getByRole("group", { name: "按观看进度筛选" }).getByRole("button", { name: /^全部/ }).click();
 
-  // 多选：海报整张可点，没有可清理源文件（演示模式也没有 115 加速）的选不了。
+  // 多选：海报整张可点；还在下载、没有源文件可清理的也能选，选了可以删除。
   await page.getByRole("button", { name: "多选", exact: true }).click();
-  await expect(page.getByLabel("选择《下到三分之一》")).toBeDisabled();
-  await page.locator(".lib-card", { hasText: "看完的整季" }).click();
-  await expect(page.getByLabel("选择《看完的整季》")).toBeChecked();
-  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 1 个片单");
+  const bar = page.getByRole("region", { name: "多选", exact: true });
+  await page.locator(".lib-card", { hasText: "下到三分之一" }).click();
+  await expect(page.getByLabel("选择《下到三分之一》")).toBeChecked();
+  await expect(bar).toContainText("已选 1 个片单");
+  await expect(bar.getByRole("button", { name: "清理源文件" })).toBeDisabled();
+  await expect(bar.getByRole("button", { name: "删除", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "退出多选" }).click();
 
   // 切到列表：还是原来那张带进度和操作的卡片；刷新后仍是列表。
@@ -181,11 +183,19 @@ test("同一部作品的几季在海报墙上是一张海报，列表里还是�
   await expect(seen.locator(".lib-watch")).toHaveText("已看完");
   await watch.getByRole("button", { name: /^全部/ }).click();
 
-  // 多选：点一张海报，这部作品里能清理的片单一起选上。
+  // 多选：点一张海报，这部作品的几张片单一起选上，删除前逐张列出是哪一季。
   await page.getByRole("button", { name: "多选", exact: true }).click();
   await page.locator(".lib-card", { hasText: "分了三季的剧" }).click();
   await expect(page.getByLabel("选择《分了三季的剧》")).toBeChecked();
-  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 2 个片单");
+  await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 3 个片单");
+  await page.getByRole("button", { name: "删除", exact: true }).click();
+  const confirm = page.getByRole("group", { name: "确认删除片单" });
+  await expect(confirm.getByRole("listitem")).toHaveText([
+    "《分了三季的剧》第 3 季",
+    "《分了三季的剧》第 2 季",
+    "《分了三季的剧》第 1 季",
+  ]);
+  await confirm.getByRole("button", { name: "取消", exact: true }).click();
   await page.locator(".lib-card", { hasText: "分了三季的剧" }).click();
   await expect(page.getByRole("region", { name: "多选", exact: true })).toContainText("已选 0 个片单");
   await page.getByRole("button", { name: "退出多选" }).click();

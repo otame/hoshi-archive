@@ -12,6 +12,7 @@ import type {
   SourceCleanupRun,
 } from "../api/types";
 import { fontStates } from "./FontNotes";
+import { scopeName, scopeOf } from "./scope";
 import { controlNames } from "./status";
 
 export function DownloadProgress({ collection: c }: { collection: CollectionBase }) {
@@ -336,6 +337,81 @@ export function CleanupConfirm({
   );
 }
 
+/** 删除一张片单，返回下载任务怎么处理的说明。 */
+async function removeCollection(id: string): Promise<string> {
+  const result = await api("/collections/" + id, "DELETE");
+  // 返回片库或后退到详情时，都不要再画出已删除的片单。
+  forgetKept("/collections");
+  forgetKept("/collections/" + id);
+  return result.note || "";
+}
+
+/** 多选删除前的确认：列出每一张片单，确认后逐个删除。 */
+export function DeleteConfirm({
+  orders,
+  action,
+  onClose,
+  onDone,
+}: {
+  orders: CollectionBase[];
+  action: ReturnType<typeof useAction>;
+  onClose: () => void;
+  /** 全部处理完：failed 是没有删成的片单和原因。 */
+  onDone: (deleted: number, failed: { order: CollectionBase; reason: string }[]) => void;
+}) {
+  // 删除期间列表会刷新，删掉的片单不再传进来；确认框一直按点下确认时的那几张来写。
+  const [running, setRunning] = useState<{ orders: CollectionBase[]; done: number } | null>(null);
+  const shown = running?.orders || orders;
+  async function run() {
+    const failed: { order: CollectionBase; reason: string }[] = [];
+    // 一张一张来：几张片单共用的下载任务，要等最后一张删除时才会从下载器移除。
+    for (const [done, order] of orders.entries()) {
+      setRunning({ orders, done });
+      try {
+        await removeCollection(order.id);
+      } catch (e) {
+        failed.push({ order, reason: (e as Error).message });
+      }
+    }
+    onDone(orders.length - failed.length, failed);
+  }
+  return (
+    <div className="delete-confirm cleanup-confirm" role="group" aria-label="确认删除片单">
+      <strong>删除选中的 {shown.length} 个片单？</strong>
+      <p>
+        星轨会从下载器移除只属于这些片单的任务，包括正在下载的任务。外部任务和未选中的片单也在用的任务会保留。媒体库和下载目录中的文件不会删除。
+      </p>
+      <div className="cleanup-files">
+        <ul aria-label="将删除的片单">
+          {shown.map((c) => (
+            <li key={c.id}>
+              《{c.work.title}》{scopeName(scopeOf(c))}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {running && action.busy && (
+        <Notice>
+          正在删除第 {running.done + 1} 个，共 {shown.length} 个。完成前请不要关闭或刷新页面。
+        </Notice>
+      )}
+      <div className="actions">
+        <button type="button" disabled={action.busy} onClick={onClose}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="danger"
+          disabled={action.busy}
+          onClick={() => action.run(run)}
+        >
+          {action.busy ? "正在删除…" : "确认删除"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function DownloadActions({
   collection: c,
   boostable,
@@ -360,20 +436,11 @@ export function DownloadActions({
     c.cancelled || c.state === "paused" || c.state === "resuming";
   async function control(name: string) {
     try {
-      const result = await api(
-        "/collections/" + c.id + (name === "delete" ? "" : "/" + name),
-        name === "delete" ? "DELETE" : "POST",
-      );
       if (name === "delete") {
-        // 返回片库或后退到详情时，都不要再画出已删除的片单。
-        forgetKept("/collections");
-        forgetKept("/collections/" + c.id);
-        removed(
-          ["已删除片单", result.note]
-            .filter(Boolean)
-            .join("。"),
-        );
+        const note = await removeCollection(c.id);
+        removed(["已删除片单", note].filter(Boolean).join("。"));
       } else {
+        await api("/collections/" + c.id + "/" + name, "POST");
         changed();
       }
     } catch (error) {

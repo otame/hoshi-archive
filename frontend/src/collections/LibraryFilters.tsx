@@ -40,7 +40,7 @@ export function LibraryFilters({
     sourceCountBase,
     tally,
   } = filters;
-  const { selecting, setSelecting, stopSelecting } = selection;
+  const { selecting, setSelecting, stopSelecting, removal } = selection;
   return (
     <div className="collections-filters">
       {kinds.size > 1 && (
@@ -119,6 +119,7 @@ export function LibraryFilters({
         <button
           type="button"
           aria-pressed={selecting}
+          disabled={removal.busy}
           onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
         >
           <Icon name={selecting ? "close" : "check"} size={15} />
