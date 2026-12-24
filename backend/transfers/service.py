@@ -137,14 +137,39 @@ def prepare(root, config, collection, body, *, resolved=None, listing=False):
                 release=title,
             )
     else:
+        if (collection.get("work") or {}).get("kind") == "movie" and p.raw:
+            if not p.video_paths and p.audio_paths and not p.archive_paths:
+                raise TransferError(
+                    "NO_VIDEO_IN_PACK",
+                    f"该种子仅含 {len(p.audio_paths)} 个音频文件（原声或主题曲），不含电影正片",
+                    422,
+                )
+            if not p.video_paths and p.archive_paths:
+                raise TransferError(
+                    "UNVERIFIED_ARCHIVE",
+                    "该种子为未解压压缩包，无法核实是否包含正片，请先检查文件清单",
+                    422,
+                )
         if source == "manual":
             if body.get("tier") == "web" and not selected:
                 collection = season_pack.web_scope(collection, title, episode_offset)
-            check_title(title)
+            if not (
+                p.raw
+                and not selected
+                and season_pack.title_evidence(title, collection) == ("incompatible", "episodes")
+                and season_pack.manifest_status(p.video_paths, collection, release=title) == "season"
+            ):
+                check_title(title)
         elif not selected and season_pack.status(p.name, collection) == "incompatible":
-            raise TransferError(
-                "NOT_SEASON_PACK", "种子名称标明的季或集数未覆盖所选整季", 422
-            )
+            # 种子根名称只标错集号写法、但实际清单已完整覆盖本季时，以清单为准；明确写错季号的仍拦截。
+            if not (
+                p.raw
+                and season_pack.title_evidence(p.name, collection) != ("incompatible", "season")
+                and season_pack.manifest_status(p.video_paths, collection, release=title) == "season"
+            ):
+                raise TransferError(
+                    "NOT_SEASON_PACK", "种子名称标明的季或集数未覆盖所选整季", 422
+                )
         if p.raw:
             season_pack.require_manifest(
                 p.video_paths, collection, submitting=True, release=title
@@ -160,19 +185,31 @@ def prepare(root, config, collection, body, *, resolved=None, listing=False):
 
 def inspect(root, config, collection, body, *, resolved=None):
     """提交之前列出种子里的文件各对应哪一集。磁力没有清单，要等下载器取得以后再核对。"""
-    if "selected" not in (scope := season_pack.requested(collection, body)):
+    movie = (collection.get("work") or {}).get("kind") == "movie"
+    if movie:
+        scope = season_pack.select(collection, ["movie"], 0, body.get("files"))
+    elif "selected" not in (scope := season_pack.requested(collection, body)):
         scope = season_pack.select(collection)
     payload, _, _, title, _ = prepare(root, config, scope, body, resolved=resolved, listing=True)
+    title_status, title_note = season_pack.title_summary(title, collection)
     result = {
         "title": title, "listed": bool(payload.raw), "subtitles": len(payload.subtitle_paths),
         "ok": False,
+        **({"title_status": title_status, "title_note": title_note} if title_note else {}),
     }
     if not payload.raw:
         return {
             **result, "keys": scope["selected"]["keys"], "offset": scope["selected"]["offset"],
-            "files": [], "missing": [],
+            "files": [], "missing": [], "already_published": [], "bonus_files": [],
             "message": "磁力链接没有文件清单。下载器取得清单后会先停住，核对通过再开始下载",
         }
+    if movie:
+        found = season_pack.movie_coverage(payload, scope, release=title)
+        if payload.video_paths:
+            result["subtitle_files"] = season_pack.subtitle_files(
+                payload.video_paths, payload.subtitle_paths, title, scope.get("work")
+            )
+        return {**result, **found}
     found = season_pack.coverage(payload.video_paths, scope, release=title)
     ok = season_pack.settled(found)
     result["subtitle_files"] = season_pack.subtitle_files(

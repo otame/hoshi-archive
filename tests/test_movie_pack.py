@@ -424,3 +424,62 @@ def test_four_films_sharing_one_candidate_keep_single_download_task(lib):
         plan, _, _, report = cycle(lib, c, assets)
         assert plan["rows"][0]["relative"].endswith(f"{en} [BDRip 1080p].mkv")
         assert not report["issues"] and report["complete"] is True
+
+
+@pytest.mark.integration
+def test_nine_file_movie_pack_separates_bonus_reels_and_keeps_one_feature_target(lib):
+    # H53：9 文件发行包（正片/舞台问候/观影礼仪各 3 编码），礼仪与舞台问候归入 Other 且不占正片目标。
+    c = order(
+        lib,
+        {
+            "provider": "tmdb",
+            "kind": "movie",
+            "source_id": "910053",
+            "year": 2026,
+            "title": "月光圆舞曲",
+            "english_title": "Moon Waltz",
+        },
+    )
+    release = "[Orbit] Moon Waltz [BDRip 1080p]"
+    files = [
+        ("Moon Waltz [1080p HEVC].mkv", 8000),
+        ("Moon Waltz [1080p AVC].mkv", 9000),
+        ("Moon Waltz [1080p AV1].mkv", 7000),
+        ("Moon Waltz 舞台问候 [1080p HEVC].mkv", 2000),
+        ("Moon Waltz 舞台问候 [1080p AVC].mkv", 2200),
+        ("Moon Waltz 舞台问候 [1080p AV1].mkv", 1800),
+        ("Moon Waltz 观影礼仪短片 [1080p HEVC].mkv", 600),
+        ("Moon Waltz 观影礼仪短片 [1080p AVC].mkv", 700),
+        ("Moon Waltz 观影礼仪短片 [1080p AV1].mkv", 500),
+    ]
+    assets = [
+        _file(lib, f"MoonWaltz/{name}", b"v".ljust(size, b"."), "tr9", "bdrip", release)
+        for name, size in files
+    ]
+    plan, _, _, report = cycle(lib, c, assets)
+    bonus_videos = [v for v in report["videos"] if v.get("bonus")]
+    assert len(bonus_videos) == 6
+    assert {v["bonus"] for v in bonus_videos} == {"manner", "greeting"}
+    # 正片只占唯一目标 movie，3 种编码互为备选并产生单一冲突供用户挑选。
+    conflicts = [i for i in report["issues"] if i["code"] == "MAPPING_CONFLICT"]
+    assert len(conflicts) == 1 and conflicts[0]["key"] == "movie"
+    assert len(conflicts[0]["assets"]) == 3
+    # 选中 HEVC 编码、忽略其余 2 种编码并排除其中 1 个礼仪短片后，正片正常入库，保留的 5 个短片进 Other。
+    lib.decide(
+        c["id"],
+        "resequence",
+        {
+            "mappings": {
+                "tr9:MoonWaltz/Moon Waltz [1080p HEVC].mkv": ["movie"],
+                "tr9:MoonWaltz/Moon Waltz [1080p AVC].mkv": [],
+                "tr9:MoonWaltz/Moon Waltz [1080p AV1].mkv": [],
+                "tr9:MoonWaltz/Moon Waltz 观影礼仪短片 [1080p AV1].mkv": [],
+            }
+        },
+    )
+    plan, result, _, report = _run(lib, c, assets)
+    assert result["published"] == ["movie"]
+    assert len(plan["rows"]) == 1 and plan["rows"][0]["relative"].endswith("HEVC].mkv")
+    other_dir = Path(plan["rows"][0]["destination"]).parent / "Other"
+    kept_bonus = sorted(p.name for p in other_dir.iterdir())
+    assert len(kept_bonus) == 5 and all("观影礼仪短片 [1080p AV1]" not in n for n in kept_bonus)

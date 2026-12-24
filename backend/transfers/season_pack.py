@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from ..bd_structure import NUMERAL as _numeral
 from ..bd_structure import SEASON_RANGE as _season_range
 from ..bd_structure import (
+    bonus_kind,
     bonus_material,
     episode_evidence,
     episode_title_conflicts,
@@ -168,6 +169,22 @@ def web_scope(collection, title, offset=0):
     return {**collection, "pack_part": part}
 
 
+_paired_range = re.compile(
+    r"(?<![a-z0-9])(\d{1,3})\s*\(\s*(\d{1,4})\s*\)\s*[-–~～至到]\s*(\d{1,3})\s*\(\s*(\d{1,4})\s*\)(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def _dual_span(spans):
+    """两段等长的起止集号（如 01–24 与 73–96）视为同一季的季内编号与累计编号。"""
+    if len(spans) != 2:
+        return None
+    (a1, b1), (a2, b2) = sorted(spans)
+    if a1 < b1 and a2 > a1 and (b1 - a1) == (b2 - a2):
+        return (a1, b1), (a2, b2)
+    return None
+
+
 def _labels(title):
     """The title without season ranges, dates, bit depths, resolutions and volume
     ranges, with the seasons and the episode ranges it names."""
@@ -182,7 +199,17 @@ def _labels(title):
         flags=re.IGNORECASE,
     )
     name = _volumes.sub(" ", name)
-    spans = [(int(a), int(b)) for a, b in _range.findall(name) if int(a) <= int(b)]
+    spans = []
+    for a1, a2, b1, b2 in _paired_range.findall(name):
+        lo1, hi1 = sorted((int(a1), int(a2)))
+        lo2, hi2 = sorted((int(b1), int(b2)))
+        if lo1 <= lo2:
+            spans.append((lo1, lo2))
+        if hi1 <= hi2:
+            spans.append((hi1, hi2))
+    if spans:
+        name = _paired_range.sub(" ", name)
+    spans.extend((int(a), int(b)) for a, b in _range.findall(name) if int(a) <= int(b))
     return name, advertised, spans
 
 
@@ -271,7 +298,14 @@ def _whole_evidence(title, collection):
         elif _single.search(_range.sub(" ", plain)) and not _range.search(plain):
             return "incompatible", "episodes"
         return "review", "ambiguous"
-    if len(spans) > 1 or len(advertised) > 1:
+    if len(advertised) > 1:
+        return "review", "ambiguous"
+    if len(spans) > 1:
+        if dual := _dual_span(spans):
+            first, last = dual[0]
+            if all(first <= ep <= last for ep in episodes):
+                exact = first == min(episodes) and last == max(episodes)
+                return "season", "episodes" if exact else "wider"
         return "review", "ambiguous"
     if spans:
         first, last = spans[0]
@@ -281,10 +315,25 @@ def _whole_evidence(title, collection):
             # 「wider」：范围盖住了这一季，但比这一季多（可能是同名的另一部或带了特典）。
             exact = first == min(episodes) and last == max(episodes)
             return "season", "episodes" if exact else "wider"
+        # 续季只标累计集号（如 S04 [73-96]）时交由文件清单核对，不凭标题直接拒收。
+        if (
+            advertised
+            and advertised == seasons
+            and min(seasons) > 1
+            and first > max(episodes)
+            and (last - first + 1) == len(episodes)
+        ):
+            return "review", "ambiguous"
         # Some independent cours restart local numbering within their metadata season.
         if (
-            collection.get("link_source")
-            and not advertised
+            (
+                collection.get("link_source") and not advertised
+                or (
+                    min(episodes) > 1
+                    and (not advertised or advertised <= seasons)
+                    and re.search(r"(?<![a-z0-9])(?:part|cour)[ ._-]*\d|第\s*[1-9一二三四]\s*(?:クール|部分)", name, re.I)
+                )
+            )
             and first == 1
             and last >= len(episodes)
         ):
@@ -303,9 +352,59 @@ def _whole_evidence(title, collection):
     return ("season", "complete") if _complete.search(name) else ("review", "vague")
 
 
+def title_summary(title, collection):
+    """将标题推断单独归纳，与文件清单核对分开展示。"""
+    if (collection.get("work") or {}).get("kind") == "movie":
+        return None, ""
+    verdict, cause = title_evidence(title, collection)
+    if verdict is None:
+        return None, ""
+    _, advertised, spans = _labels(title)
+    dual = _dual_span(spans)
+    if dual:
+        (a1, b1), (a2, b2) = dual
+        span_text = f"第 {a1:02d}–{b1:02d} 集（累计 {a2}–{b2}）"
+    elif spans:
+        span_text = "、".join(f"第 {a:02d}–{b:02d} 集" for a, b in spans)
+    else:
+        span_text = ""
+    if verdict == "season":
+        if span_text:
+            return verdict, f"标题判断：覆盖 {span_text}，以下以文件清单为准"
+        return verdict, "标题判断：像是整季合集，以下以文件清单为准"
+    if verdict == "review":
+        if span_text:
+            return verdict, f"标题判断：解析到 {span_text}（需核对清单），以下以文件清单为准"
+        return verdict, "标题判断：未标明集数范围，以下以文件清单为准"
+    detail = []
+    if advertised:
+        detail.append("季号第 " + "、".join(map(str, sorted(advertised))) + " 季")
+    if span_text:
+        detail.append("集数 " + span_text)
+    extra = f"（解析为{'、'.join(detail)}）" if detail else ""
+    return verdict, f"标题判断：与所选范围不符{extra}，以下以文件清单为准"
+
+
 def require(title, collection):
-    disposition = status(title, collection)
+    disposition, cause = title_evidence(title, collection)
     if disposition == "incompatible":
+        _, advertised, spans = _labels(title)
+        seasons = {t["season"] for t in collection["targets"]}
+        episodes = {t["episode"] for t in collection["targets"]}
+        if cause == "season" and advertised and seasons:
+            raise TransferError(
+                "NOT_SEASON_PACK",
+                f"该发行包标注为第 {'、'.join(map(str, sorted(advertised)))} 季，"
+                f"与所选第 {'、'.join(map(str, sorted(seasons)))} 季不符",
+                422,
+            )
+        if spans and len(seasons) == 1 and episodes:
+            parsed = "、".join(f"第 {a}–{b} 集" for a, b in spans)
+            raise TransferError(
+                "NOT_SEASON_PACK",
+                f"该发行包标注的集数范围（{parsed}）与所选范围（第 {min(episodes)}–{max(episodes)} 集）不符",
+                422,
+            )
         raise TransferError(
             "NOT_SEASON_PACK", "该发行包标注的季或集数未覆盖所选整季", 422
         )
@@ -444,6 +543,7 @@ def _coverage(paths, collection, release, specials=False, transfer_id=None):
     season = collection["targets"][0]["season"]
     covered, relative, special = set(), set(), set()
     unknown = False
+    running_pairs = []
     # "S2 [01]-[12]" after "S1 [01]-[12]" can be the second half of one long season.
     continued = season_continuations(paths, collection, release)
     for path in paths:
@@ -478,13 +578,19 @@ def _coverage(paths, collection, release, specials=False, transfer_id=None):
         if target != season:
             continue
         if evidence.numbers:
-            covered.update(n + offset for n in evidence.numbers)
+            mapped = [n + offset for n in evidence.numbers]
+            if len(mapped) == 1 and len(evidence.running) == 1:
+                running_pairs.append((mapped[0], evidence.running[0]))
+            covered.update(mapped)
             if evidence.season is None:
                 relative.update(evidence.numbers)
                 if evidence.special:
                     special.update(evidence.numbers)
         else:
             unknown = True
+    if bad := _inconsistent_running(running_pairs):
+        covered -= bad
+        unknown = True
     if season == 0 and relative:
         # 只收特别篇时，「01–13」多半是正篇：光有数字、又超出特别篇集数的不算特别篇。
         wanted = {t["episode"] for t in collection["targets"]}
@@ -586,6 +692,31 @@ def requested(collection, body):
     return select(collection, keys, offset, files)
 
 
+def _inconsistent_running(pairs):
+    """同一季带双编号的文件，累计号与季内集号的差值必须固定；返回差值不一致的集号。"""
+    if len(pairs) < 2:
+        return set()
+    counts = defaultdict(int)
+    for local, total in pairs:
+        counts[total - local] += 1
+    if len(counts) <= 1:
+        return set()
+    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    # 若最高频差值不唯一，无法判定哪边正确，全部标为冲突。
+    if ranked[0][1] == ranked[1][1]:
+        return {local for local, _ in pairs}
+    consensus = ranked[0][0]
+    return {local for local, total in pairs if total - local != consensus}
+
+
+def _published_keys(collection):
+    return {
+        row["key"]
+        for row in (collection.get("report") or {}).get("rows") or ()
+        if row.get("published") and row.get("key")
+    }
+
+
 def coverage(paths, collection, *, release="", transfer_id=None):
     """逐个文件列出对应哪一集，以及所选范围缺哪些集。入库时按同一套规则对集。
 
@@ -621,6 +752,7 @@ def coverage(paths, collection, *, release="", transfer_id=None):
             state = "match" if set(keys) <= wanted else "outside"
         row = {
             "relative": path, "keys": keys, "state": state, "numbers": list(evidence.numbers),
+            "running": list(evidence.running),
             "season": evidence.season, "special": evidence.special,
             "recap": evidence.is_decimal_or_recap, "confirmed": reason in ("manual", "confirmed"),
         }
@@ -628,19 +760,190 @@ def coverage(paths, collection, *, release="", transfer_id=None):
         if state == "match":
             for key in keys:
                 holders[key].append(row)
+    # 校验同季双编号（如 01(73)–24(96)）差值是否固定，差值突变的标为 conflict。
+    by_season = defaultdict(list)
+    for row in files:
+        if (
+            row["state"] == "match"
+            and not row["confirmed"]
+            and len(row["keys"]) == 1
+            and len(row["running"]) == 1
+            and (m := re.fullmatch(r"S(\d+)E(\d+)", row["keys"][0]))
+        ):
+            by_season[int(m[1])].append((int(m[2]), row["running"][0], row))
+    for entries in by_season.values():
+        bad = _inconsistent_running([(ep, run) for ep, run, _ in entries])
+        if bad:
+            for ep, _, row in entries:
+                if ep in bad:
+                    row["state"] = "conflict"
+                    key = row["keys"][0]
+                    if key in holders and row in holders[key]:
+                        holders[key].remove(row)
+                        if not holders[key]:
+                            holders.pop(key)
     for rows in holders.values():
         if len(rows) > 1:
             for row in rows:
                 row["state"] = "duplicate"
+    published = _published_keys(collection)
+    already_published = sorted(
+        {
+            k
+            for f in files
+            if f["state"] in ("match", "outside", "duplicate")
+            for k in f["keys"]
+            if k in published
+        }
+    )
     result = {
         "keys": scope["keys"],
         "offset": scope.get("offset") or 0,
         "files": files,
         "missing": [key for key in scope["keys"] if key not in holders],
+        "already_published": already_published,
+        "bonus_files": [],
     }
     if hint := _suggested_offset(files, collection["targets"], result):
         result["suggested_offset"] = hint
     return result
+
+
+_ENCODING_RES = re.compile(r"(?<!\d)(2160|1080|720|480)[pi](?![a-z0-9])", re.I)
+_ENCODING_CODEC = re.compile(r"(?<![a-z0-9])(AV1|HEVC|AVC|x265|x264|H\.?265|H\.?264)(?![a-z0-9])", re.I)
+_ENCODING_DEPTH = re.compile(r"(?<![a-z0-9])(10|8|12)[- ]?bit|Hi10P|Ma10p(?![a-z0-9])", re.I)
+_ENCODING_AUDIO = re.compile(r"(?<![a-z0-9])(FLAC|AAC|Opus|DTS(?:-HD)?|AC3|EAC3|TrueHD|LPCM)(?![a-z0-9])", re.I)
+_GROUP_STRIP = re.compile(
+    r"[\[【(（][^\]】)）]*(?:\d{3,4}[pi]|hevc|avc|av1|[xh]\.?26[45]|flac|aac|opus|dts|ac3|10[- ]?bit|"
+    r"8[- ]?bit|hi10p|ma10p|bdrip|web[- ]?(?:dl|rip)|[a-f0-9]{8})[^\]】)）]*[\]】)）]"
+    r"|(?<![a-z0-9])(?:\d{3,4}[pi]|hevc|avc|av1|[xh]\.?26[45]|flac|aac|opus|dts|ac3|10[- ]?bit|"
+    r"8[- ]?bit|hi10p|ma10p|bdrip|web[- ]?(?:dl|rip))(?![a-z0-9])",
+    re.I,
+)
+
+
+def _encoding_label(path):
+    name = PurePosixPath(str(path).replace("\\", "/")).stem
+    parts = []
+    for pat in (_ENCODING_RES, _ENCODING_CODEC, _ENCODING_DEPTH, _ENCODING_AUDIO):
+        if m := pat.search(name):
+            parts.append(m.group(0))
+    return " · ".join(dict.fromkeys(parts)) or None
+
+
+def _content_group(path):
+    stem = PurePosixPath(unicodedata.normalize("NFKC", str(path)).replace("\\", "/")).stem
+    cleaned = _GROUP_STRIP.sub(" ", stem)
+    cleaned = re.sub(r"[\s._-]+", " ", cleaned).strip(" -_.")
+    return cleaned or stem
+
+
+def movie_coverage(payload, collection, *, release=""):
+    """电影发行包清单核对：区分纯音频、压缩包、正片多编码备选与礼仪/舞台问候等附加短片。"""
+    scope = collection.get("selected") or {"keys": ["movie"], "offset": 0, "files": {}}
+    work = collection.get("work") or {}
+    sizes = dict(payload.file_sizes)
+    base = {
+        "keys": ["movie"],
+        "offset": 0,
+        "files": [],
+        "missing": ["movie"],
+        "already_published": [],
+        "bonus_files": [],
+    }
+    if not payload.video_paths:
+        if payload.audio_paths and not payload.archive_paths:
+            return {
+                **base,
+                "content_kind": "audio",
+                "ok": False,
+                "message": f"文件清单仅含 {len(payload.audio_paths)} 个音频文件（原声或主题曲），不含正片视频",
+            }
+        if payload.archive_paths:
+            return {
+                **base,
+                "content_kind": "archive",
+                "ok": False,
+                "message": f"文件清单仅含 {len(payload.archive_paths)} 个未解压压缩包，内容待核实",
+            }
+        return {
+            **base,
+            "content_kind": "empty",
+            "ok": False,
+            "message": "文件清单中没有可识别的视频文件",
+        }
+
+    files, bonus_files, active = [], [], []
+    for path in payload.video_paths:
+        chosen = confirmed_key(scope, path)
+        encoding = _encoding_label(path)
+        group = _content_group(path)
+        size = sizes.get(path)
+        if chosen is None and bonus_material(path, None, work):
+            bonus_files.append(
+                {
+                    "relative": path,
+                    "kind": bonus_kind(path, work) or "other",
+                    "group": group,
+                    "encoding": encoding,
+                    "size_bytes": size,
+                }
+            )
+            continue
+        if chosen == "":
+            state, keys = "ignored", []
+        else:
+            state, keys = "match", ["movie"]
+        row = {
+            "relative": path,
+            "keys": keys,
+            "state": state,
+            "numbers": [],
+            "running": [],
+            "season": None,
+            "special": False,
+            "recap": False,
+            "confirmed": chosen is not None,
+            "encoding": encoding,
+            "size_bytes": size,
+            "variant_group": group,
+        }
+        files.append(row)
+        if state == "match":
+            active.append(row)
+
+    if len(active) > 1:
+        for row in active:
+            row["state"] = "duplicate"
+        msg = f"正片有 {len(active)} 种编码备选，请保留 1 个编码并排除其余版本"
+        return {
+            **base,
+            "content_kind": "video",
+            "files": files,
+            "bonus_files": bonus_files,
+            "missing": [],
+            "ok": False,
+            "message": msg,
+        }
+    if not active:
+        return {
+            **base,
+            "content_kind": "video",
+            "files": files,
+            "bonus_files": bonus_files,
+            "missing": ["movie"],
+            "ok": False,
+            "message": "清单里没有可用的电影正片（其余均为附加短片或已排除）",
+        }
+    return {
+        **base,
+        "content_kind": "video",
+        "files": files,
+        "bonus_files": bonus_files,
+        "missing": [],
+        "ok": True,
+        "message": "",
+    }
 
 
 _SUBTITLE_CLAIM = re.compile(
@@ -755,6 +1058,8 @@ def describe(result):
     if unknown := [f for f in files if f["state"] == "unknown"]:
         recap = "（含小数集或总集篇）" if any(f["recap"] for f in unknown) else ""
         notes.append(f"{len(unknown)} 个文件认不出是哪一集{recap}")
+    if result.get("already_published"):
+        notes.append(f"其中 {_names(result['already_published'])} 已在媒体库中，属于重复内容")
     if result.get("suggested_offset"):
         notes.append(f"集号像是从 01 重新数的，可把集号偏移设为 {result['suggested_offset']}")
     return "，".join(notes)

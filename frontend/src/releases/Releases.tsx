@@ -448,7 +448,7 @@ export default function Releases({
             chosenButton.current?.focus();
           }}
           run={action.run} submit={submit} entry={entry}
-          range={movie ? undefined : { state: dockScope, targets, occupied, inspect }} />
+          range={{ state: dockScope, targets, occupied, inspect, fixed: movie }} />
       )}
     </>
   );

@@ -29,6 +29,12 @@ _CONTAINER_SUBFOLDER_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+_CAM_RE = re.compile(
+    r"(?<![a-z0-9])(?:hd[- .]?cam|cam[- .]?rip|hd[- .]?ts|telesync|telecine|ts[- .]?rip|tc[- .]?rip)(?![a-z0-9])"
+    r"|[\[【(]\s*cam\s*[\]】)]"
+    r"|枪版|槍版|抢先版|搶先版|屏摄|屏攝|盗摄|盜攝|偷拍|影院拍摄|影院拍攝",
+    re.IGNORECASE,
+)
 _DISC_RE = re.compile(
     r"(?<![a-z0-9])(?:BDMV|BD[- .]?ISO|Blu[- .]?ray\s*ISO)(?![a-z0-9])|原[盤盘]",
     re.IGNORECASE,
@@ -411,6 +417,9 @@ def classify_release_source_evidence(text) -> tuple[str, str]:
     if not clean:
         return "unknown", "none"
     body = _strip_leading_group(clean)
+    # 0. Cam / telesync rips never count as BD or official WEB even if tagged 1080p or FLAC.
+    if _CAM_RE.search(body):
+        return "unknown", "none"
     # 1. Explicit strong markers (safe for RSS filtering, v2 swap gating, and workflow tiering).
     if _DISC_RE.search(body) or (
         _BLU_RAY_TOKEN_RE.search(body) and _ISO_TOKEN_RE.search(body)

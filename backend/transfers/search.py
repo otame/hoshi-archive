@@ -5,9 +5,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
+from ..bd_structure import seasons_in
 from ..catalog import metadata
 from ..catalog.common import CatalogError
 from ..release_groups import preferred_name
+from ..release_titles import published_before_airing, year_conflicts
 from . import demo, release_match, season_pack, u2, web
 from .sources import SOURCES, dmhy_keyword, merge_items, mikan_items, query_source
 from .store import db, dumps, load
@@ -467,7 +469,7 @@ def get(root, config, ident, collection=None):
     plans = load(search["queries"])
     is_web = isinstance(plans, dict) and plans.get("_target") == "web"
     found = merge_items([x for r in rows for x in load(r["items"])])
-    priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "web": 4}
+    priorities = {"bdrip": 0, "remux": 1, "unknown": 2, "disc": 3, "web": 4, "cam": 5, "audio": 6}
     targets = (collection or {}).get("targets", [])
     work = (collection or {}).get("work") or {}
     movie = work.get("kind") == "movie"
@@ -500,28 +502,48 @@ def get(root, config, ident, collection=None):
         found = [item for item in found if item["pack_status"] != "incompatible"]
 
     def estimated_coverage(i):
-        span = i.get("coverage")
-        coverage = 0
-        if span:
-            a, b = map(int, span.split("–"))
-            title_s = re.search(r"\bS(\d{1,2})\b", i["title"], re.I)
-            seasons = {t.get("season") for t in targets}
-            if len(seasons) > 1 and not title_s:
-                # A bare range alone does not also cover the same numbers in
-                # every other season or in the specials.
-                regular = seasons - {0}
-                if len(regular) != 1:
-                    return 0
-                seasons = regular
-            coverage = sum(
+        if not targets or movie:
+            return 0
+        if i.get("match_level") == "conflict":
+            return 0
+        if collection and not i.get("pack_part"):
+            if published_before_airing(i, collection) or year_conflicts(i["title"], collection):
+                return 0
+        if part := i.get("pack_part"):
+            return sum(
                 1
                 for t in targets
                 if isinstance(t.get("episode"), int)
-                and t.get("season") in seasons
-                and a <= t["episode"] <= b
-                and (not title_s or int(title_s[1]) == t.get("season"))
+                and part["first"] <= t["episode"] <= part["last"]
             )
-        return coverage
+        spans = season_pack.episode_spans(i["title"])
+        if dual := season_pack._dual_span(spans):
+            spans = [dual[0]]
+        if not spans and (span := i.get("coverage")):
+            a, b = map(int, span.split("–"))
+            spans = [(a, b)]
+        if len(spans) != 1:
+            return 0
+        a, b = spans[0]
+        if not i.get("coverage"):
+            i["coverage"] = f"{a}–{b}"
+        title_seasons = seasons_in(i["title"])
+        seasons = {t.get("season") for t in targets}
+        if len(seasons) > 1 and not title_seasons:
+            # A bare range alone does not also cover the same numbers in
+            # every other season or in the specials.
+            regular = seasons - {0}
+            if len(regular) != 1:
+                return 0
+            seasons = regular
+        return sum(
+            1
+            for t in targets
+            if isinstance(t.get("episode"), int)
+            and t.get("season") in seasons
+            and a <= t["episode"] <= b
+            and (not title_seasons or t.get("season") in title_seasons)
+        )
 
     group = preferred_name(config.get("release_group", ""))
     matcher = None
@@ -534,7 +556,10 @@ def get(root, config, ident, collection=None):
     preferred = "web" if is_web else config.get("release_type", "bdrip")
     for item in found:
         if matcher:
-            item["match_level"], item["match_reason"] = matcher.match(item)
+            level, reason, fragment = matcher.match_detail(item)
+            item["match_level"], item["match_reason"] = level, reason
+            if fragment:
+                item["match_fragment"] = fragment
         item["estimated_targets"] = estimated_coverage(item)
         item["preference_matches"] = [
             label
@@ -555,6 +580,7 @@ def get(root, config, ident, collection=None):
         return (
             ({"pack": 0, "episode": 1}.get(i.get("web_role"), 2) if is_web else 0),
             i.get("pack_status") == "partial",
+            i["type"] in ("cam", "audio"),
             release_match.ORDER.get(i.get("match_level"), 0),
             i.get("pack_status") == "review",
             -i["estimated_targets"],

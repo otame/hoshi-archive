@@ -33,12 +33,13 @@ export function ReleaseDock({
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
   /** 这次怎样入库；从作品页起下载时在那边选，这里不显示。 */
   entry?: React.ReactNode;
-  /** 这次收哪几集；电影没有。 */
+  /** 这次收哪几集；电影用于核对清单内容与多编码。 */
   range?: {
     state: PackScopeState;
     targets: ScopeTarget[];
     occupied: ReadonlyMap<string, string>;
     inspect: (source: { release_id: string; origin_id: string }) => Promise<PackCheck>;
+    fixed?: boolean;
   };
 }) {
   const scoped = !!range && isScoped(range.state.scope);
@@ -63,8 +64,15 @@ export function ReleaseDock({
           {["uncertain", "conflict"].includes(chosen.match_level) && (
             <small className="release-match-warning">{chosen.match_reason}，请确认后再下载</small>
           )}
+          {chosen.type === "cam" && (
+            <small className="release-match-warning">影院拍摄版本，非正式网络版或影碟版，请确认后再下载</small>
+          )}
+          {chosen.type === "audio" && (
+            <small className="release-match-warning">原声或主题曲音频包，不含电影正片，请确认后再下载</small>
+          )}
           {range && (
             <PackRange targets={range.targets} occupied={range.occupied} state={range.state} disabled={disabled}
+              fixed={range.fixed}
               inspect={() => range.inspect({ release_id: chosen.id, origin_id: origin })} />
           )}
           {entry}

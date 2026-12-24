@@ -182,7 +182,7 @@ class Progress(Shape):
 
 
 BonusKind = Literal[
-    "recap", "menu", "interview", "preview", "credits", "comic", "short", "other"
+    "manner", "greeting", "recap", "menu", "interview", "preview", "credits", "comic", "short", "other"
 ]
 
 
@@ -513,10 +513,24 @@ class PackFile(Shape):
     keys: list[str]
     state: Literal["match", "outside", "duplicate", "unknown", "conflict", "ignored"]
     numbers: list[int] = Field(description="文件名里写的集号")
+    running: list[int] = Field(default_factory=list, description="与季内集号并列的累计集号，例如 01(73) 中的 73")
     season: int | None = Field(description="文件名里写的季号")
     special: bool = Field(description="集号来自 SP、OVA 这类标记")
     recap: bool = Field(description="小数集或总集篇")
     confirmed: bool = Field(description="由用户定下的")
+    encoding: str | None = Field(None, description="从文件名读出的分辨率、编码或音轨摘要")
+    size_bytes: int | None = Field(None, description="种子清单记录的文件字节数")
+    variant_group: str | None = Field(None, description="去掉编码标记后的内容分组名")
+
+
+class PackBonus(Shape):
+    """电影清单里的观影礼仪、舞台问候、预告等附加短片，不参与正片覆盖率计算。"""
+
+    relative: str
+    kind: BonusKind
+    group: str = Field(description="按内容分组的名称")
+    encoding: str | None = None
+    size_bytes: int | None = None
 
 
 class PackCoverage(Shape):
@@ -527,6 +541,8 @@ class PackCoverage(Shape):
     files: list[PackFile]
     missing: list[str]
     suggested_offset: int | None = Field(None, description="集号像是从 01 重新数时，建议的偏移")
+    already_published: list[str] = Field(default_factory=list, description="清单文件覆盖到的、已在媒体库里的集")
+    bonus_files: list[PackBonus] = Field(default_factory=list, description="不计入正片覆盖率的附加短片")
 
 
 class VideoSubtitles(Shape):
@@ -550,6 +566,11 @@ class PackCheck(PackCoverage):
     listed: bool = Field(description="有没有文件清单；磁力链接要等下载器取得")
     subtitles: int = Field(description="清单里的外挂字幕数")
     subtitle_files: PackSubtitles | None = Field(None, description="没有文件清单时没有")
+    content_kind: Literal["video", "audio", "archive", "empty"] | None = Field(
+        None, description="电影清单内容类型：正片视频、纯音频原声、未解压压缩包或空清单"
+    )
+    title_status: str | None = Field(None, description="仅按发行标题作出的判断，与文件清单分开")
+    title_note: str | None = Field(None, description="仅按发行标题得出的说明")
     ok: bool
     message: str
 
@@ -647,6 +668,9 @@ class ReleaseItem(Shape):
         None, description="BD 和 WEB 电影搜索的作品匹配程度，与整季覆盖检查相互独立"
     )
     match_reason: str | None = None
+    match_fragment: str | None = Field(None, description="标题中实际命中的作品名片段")
+    coverage: str | None = Field(None, description="标题标注的集数范围，如 1–24")
+    estimated_targets: int | None = Field(None, description="按标题估算覆盖的目标集数")
     pack_part: PackPart | None = None
     partial_keys: list[str] | None = Field(None, description="pack_status 为 partial 时，标题写明的几集")
     pack_options: list[PackPart] | None = Field(None, description="本地编号的合集可按偏移选择的分段")

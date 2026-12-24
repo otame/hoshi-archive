@@ -9,7 +9,11 @@ import { keySpan } from "./packScope";
 import { orders, sourceNames, typeNames } from "./releaseLabels";
 
 type Choose = (item: Data, button: HTMLButtonElement) => void;
-const movieTypeNames: Record<string, string> = { ...typeNames, web: "WEB" };
+const movieTypeNames: Record<string, string> = { ...typeNames, web: "正式 WEB" };
+const foldedSourceTypes: Record<string, string> = {
+  cam: "影院拍摄，未达到影碟目标",
+  audio: "原声或音乐，不含正片",
+};
 
 function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
   item: Data;
@@ -53,6 +57,7 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
         <small>
           {[
             r.match_reason,
+            r.match_fragment && `命中「${r.match_fragment}」`,
             !movie && r.coverage &&
               "预计覆盖 " +
                 r.coverage +
@@ -120,7 +125,12 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
   });
   const compare = orders[order];
   if (compare) candidates.sort(compare);
-  const recommended = candidates.filter(r => !r.match_level || !Object.hasOwn(foldedMatches, r.match_level));
+  const foldLowSource = !webMovie && (filter === "all" || filter === "bd");
+  const recommended = candidates.filter(r =>
+    (!r.match_level || !Object.hasOwn(foldedMatches, r.match_level))
+    && (!foldLowSource || !Object.hasOwn(foldedSourceTypes, r.type)),
+  );
+  const bdFoldedCam = !webMovie && filter === "bd" ? items.filter(r => r.type === "cam") : [];
   const renderRelease = (item: Data) => (
     <ReleaseRow key={item.id} item={item} movie={movie} selected={chosen?.id === item.id}
       disabled={!!disabled} choose={choose} />
@@ -194,11 +204,29 @@ export function ReleaseList({ result, movie, filter, setFilter, order, setOrder,
     )}
     {recommended.map(renderRelease)}
     {Object.entries(foldedMatches).map(([level, label]) => {
-      const rows = candidates.filter(r => r.match_level === level);
+      const rows = candidates.filter(
+        r => r.match_level === level && (!foldLowSource || !Object.hasOwn(foldedSourceTypes, r.type)),
+      );
       return rows.length > 0 && (
         <details className="release-fold" key={result.id + level}
           onToggle={event => {
             if (!event.currentTarget.open && chosen?.match_level === level) setChosen(null);
+          }}>
+          <summary>
+            {label}（{rows.length}）
+          </summary>
+          {rows.map(renderRelease)}
+        </details>
+      );
+    })}
+    {foldLowSource && Object.entries(foldedSourceTypes).map(([kind, label]) => {
+      const rows = filter === "bd" && kind === "cam"
+        ? bdFoldedCam
+        : candidates.filter(r => r.type === kind);
+      return rows.length > 0 && (
+        <details className="release-fold" key={result.id + ":type:" + kind}
+          onToggle={event => {
+            if (!event.currentTarget.open && chosen?.type === kind) setChosen(null);
           }}>
           <summary>
             {label}（{rows.length}）

@@ -42,3 +42,67 @@ test("BD 只折叠低相关结果，展开后能核对原因和选择发行包",
   await page.getByRole("combobox", { name: "片源类型" }).selectOption("remux");
   await expect(page.locator(".release-fold")).toHaveCount(0);
 });
+
+test("电影搜索区分影院拍摄、原声和命中片段，并可核对多编码与礼仪短片清单", async ({ page }) => {
+  await page.goto("/#/work/tmdb/movie/900002");
+  await page.route("**/api/work-searches", async route => {
+    const reply = await route.fetch();
+    const result = await reply.json();
+    const bd = result.items.find((row: { type: string }) => row.type === "bdrip");
+    const items = [
+      { ...bd, id: "bd-ok", title: "[Orbit] 星轨档案 (2026) 1080p BDRip FLAC", match_level: "exact", match_reason: "片名相符", match_fragment: "星轨档案" },
+      { ...bd, id: "cam-hd", title: "[Sub] 星轨档案 (2026) 1080p HDCAM", type: "cam", match_level: "exact", match_reason: "片名相符", match_fragment: "星轨档案", seeders: 300 },
+      { ...bd, id: "ost", title: "[Hi-Res] 星轨档案 主題歌 [FLAC]", type: "audio", match_level: "conflict", match_reason: "标注为主题曲或原声音乐，不含正片视频" },
+    ];
+    await route.fulfill({ response: reply, json: { ...result, items } });
+  });
+  await page.route("**/api/work-transfers/inspect", async route => {
+    await route.fulfill({
+      json: {
+        title: "[Orbit] 星轨档案 (2026) 1080p BDRip FLAC",
+        listed: true,
+        subtitles: 0,
+        content_kind: "video",
+        keys: ["movie"],
+        offset: 0,
+        missing: [],
+        already_published: [],
+        ok: false,
+        message: "正片有 2 种编码备选，请保留 1 个编码并排除其余版本",
+        files: [
+          { relative: "星轨档案 [1080p HEVC FLAC].mkv", keys: ["movie"], state: "duplicate", numbers: [], running: [], season: null, special: false, recap: false, confirmed: false, encoding: "1080p · HEVC · FLAC", size_bytes: 700_000_000 },
+          { relative: "星轨档案 [1080p AVC FLAC].mkv", keys: ["movie"], state: "duplicate", numbers: [], running: [], season: null, special: false, recap: false, confirmed: false, encoding: "1080p · AVC · FLAC", size_bytes: 820_000_000 },
+        ],
+        bonus_files: [
+          { relative: "星轨档案 观影礼仪短片 [1080p HEVC].mkv", kind: "manner", group: "观影礼仪短片", encoding: "1080p · HEVC", size_bytes: 13_000_000 },
+          { relative: "星轨档案 舞台问候 [1080p HEVC].mkv", kind: "greeting", group: "舞台问候", encoding: "1080p · HEVC", size_bytes: 95_000_000 },
+        ],
+      },
+    });
+  });
+
+  await page.getByRole("button", { name: "搜索片源", exact: true }).click();
+  const rows = page.locator(".release:visible");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("命中「星轨档案」");
+  await expect(rows.first()).toContainText("BDRip");
+  // BD 目标下，1080p HDCAM 折叠在下方而不是混进 BD 候选。
+  const camFold = page.locator("summary").filter({ hasText: "影院拍摄，未达到影碟目标" });
+  await expect(camFold).toBeVisible();
+  await camFold.click();
+  const camRow = page.locator(".release:visible").filter({ hasText: "HDCAM" });
+  await expect(camRow).toContainText("高度匹配");
+  await expect(camRow).toContainText("影院拍摄");
+  await camRow.getByRole("button", { name: "选择发行包" }).click();
+  await expect(page.getByRole("region", { name: "确认发行包" })).toContainText("影院拍摄版本");
+
+  // 切回正片 BD，点「核对文件清单」可看到编码备选和独立的观影礼仪/舞台问候短片。
+  await rows.first().getByRole("button", { name: "选择发行包" }).click();
+  const dock = page.getByRole("region", { name: "确认发行包" });
+  await dock.getByRole("button", { name: "核对文件清单" }).click();
+  await expect(dock).toContainText("正片有 2 种编码备选");
+  await expect(dock).toContainText("附加短片 2 个（不计入正片覆盖）");
+  await dock.locator("summary").filter({ hasText: "附加短片 · 2 个" }).click();
+  await expect(dock).toContainText("观影礼仪");
+  await expect(dock).toContainText("舞台问候");
+});

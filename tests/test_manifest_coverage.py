@@ -612,3 +612,109 @@ def test_raw_torrent_first_add_and_review(tmp_path, monkeypatch, case):
         )
     else:
         assert report["transfers"][0]["status"] == "downloading"
+
+
+@pytest.mark.integration
+def test_dual_numbered_season_manifest_and_drift_check(tmp_path):
+    from backend.transfers import season_pack
+
+    s4 = {
+        "work": {"kind": "tv", "title": "Slime Tale", "aliases": []},
+        "policy": {"season_pack": True},
+        "targets": [{"key": f"S04E{n:02d}", "season": 4, "episode": n} for n in range(1, 25)],
+    }
+    title = "[SubGroup] Slime Tale S04 01-24 (73-96) [BDRip 1080p]"
+    assert season_pack.status(title, s4) == "season"
+    paths = [f"[SubGroup] Slime Tale S04 - {n:02d}({72 + n}) [1080p].mkv" for n in range(1, 25)]
+    inspected = service.inspect(
+        tmp_path, {"mode": "demo"}, s4, {"torrent_base64": torrent(title, paths, False)}
+    )
+    assert inspected["ok"] and inspected["missing"] == []
+    assert "01–24" in (inspected.get("title_note") or "") and "73–96" in inspected["title_note"]
+    assert inspected["files"][0]["keys"] == ["S04E01"] and inspected["files"][0]["running"] == [73]
+    assert inspected["files"][-1]["keys"] == ["S04E24"] and inspected["files"][-1]["running"] == [96]
+
+    # 缺第 12 集时明确列出目标缺口。
+    short = service.inspect(
+        tmp_path,
+        {"mode": "demo"},
+        s4,
+        {"torrent_base64": torrent(title, paths[:11] + paths[12:], False)},
+    )
+    assert not short["ok"] and short["missing"] == ["S04E12"]
+    # 累计号差值突变（12 对应 99 而非 84）标为冲突并阻止通过。
+    drifted = paths[:11] + ["[SubGroup] Slime Tale S04 - 12(99) [1080p].mkv"] + paths[12:]
+    bad = service.inspect(
+        tmp_path, {"mode": "demo"}, s4, {"torrent_base64": torrent(title, drifted, False)}
+    )
+    assert not bad["ok"] and bad["missing"] == ["S04E12"]
+    assert any(f["relative"].endswith("12(99) [1080p].mkv") and f["state"] == "conflict" for f in bad["files"])
+    # 完整 12 集的第二季（S02E01..E12）一次识别全部文件。
+    s2 = {
+        "work": {"kind": "tv", "title": "Slime Tale", "aliases": []},
+        "policy": {"season_pack": True},
+        "targets": [{"key": f"S02E{n:02d}", "season": 2, "episode": n} for n in range(1, 13)],
+    }
+    s2_paths = [f"[SubGroup] Slime Tale S02E{n:02d} [1080p].mkv" for n in range(1, 13)]
+    s2_res = service.inspect(
+        tmp_path, {"mode": "demo"}, s2, {"torrent_base64": torrent("Slime Tale S02 [01-12]", s2_paths, False)}
+    )
+    assert s2_res["ok"] and len(s2_res["files"]) == 12
+
+
+@pytest.mark.integration
+def test_movie_manifest_rejects_audio_or_archive_and_groups_encoding_variants(tmp_path):
+    movie_ref = {"provider": "tmdb", "kind": "movie", "source_id": "900002"}
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        order = api.post("/api/collections", json={"work_ref": movie_ref, "keys": ["movie"]}).json()
+        base = "/api/collections/" + order["id"] + "/transfers"
+
+        # 纯音频清单（4 首 / 1 首 FLAC）不能作为电影正片提交。
+        for tracks in ([f"0{i} Theme.flac" for i in range(1, 5)], ["Theme Song.flac"]):
+            body = {"torrent_base64": torrent("Moon Waltz 主題歌 [FLAC]", tracks, False)}
+            check = api.post(base + "/inspect", json=body).json()
+            assert check["content_kind"] == "audio" and not check["ok"]
+            refused = api.post(base, json=body)
+            assert refused.status_code == 422 and refused.json()["detail"]["code"] == "NO_VIDEO_IN_PACK"
+
+        # 未解压压缩包提示待核且不直接提交。
+        arc_body = {"torrent_base64": torrent("Moon Waltz 主题曲.zip", ["Theme.zip"], False)}
+        arc_check = api.post(base + "/inspect", json=arc_body).json()
+        assert arc_check["content_kind"] == "archive" and not arc_check["ok"]
+        assert api.post(base, json=arc_body).status_code == 422
+
+        # 9 文件电影包：正片 3 种编码互为备选，舞台问候与观影礼仪各 3 份归入附加短片，不计入正片覆盖。
+        nine = [
+            "Moon Waltz [1080p HEVC FLAC].mkv",
+            "Moon Waltz [1080p AVC FLAC].mkv",
+            "Moon Waltz [1080p AV1 Opus].mkv",
+            "Moon Waltz 舞台问候 [1080p HEVC].mkv",
+            "Moon Waltz 舞台问候 [1080p AVC].mkv",
+            "Moon Waltz 舞台问候 [1080p AV1].mkv",
+            "Moon Waltz 观影礼仪短片 [1080p HEVC].mkv",
+            "Moon Waltz 观影礼仪短片 [1080p AVC].mkv",
+            "Moon Waltz 观影礼仪短片 [1080p AV1].mkv",
+        ]
+        pack_body = {"torrent_base64": torrent("Moon Waltz [BDRip 1080p]", nine, False)}
+        pack_check = api.post(base + "/inspect", json=pack_body).json()
+        assert pack_check["content_kind"] == "video" and not pack_check["ok"]
+        assert len(pack_check["files"]) == 3 and all(f["state"] == "duplicate" for f in pack_check["files"])
+        assert len(pack_check["bonus_files"]) == 6
+        assert {b["kind"] for b in pack_check["bonus_files"]} == {"manner", "greeting"}
+        picked = api.post(
+            base + "/inspect",
+            json={
+                **pack_body,
+                "files": {
+                    "Moon Waltz [1080p HEVC FLAC].mkv": "movie",
+                    "Moon Waltz [1080p AVC FLAC].mkv": "",
+                    "Moon Waltz [1080p AV1 Opus].mkv": "",
+                },
+            },
+        ).json()
+        assert picked["ok"] and picked["missing"] == []
+
+        # 带 FLAC 音轨的正片 MKV 仍可正常核对并提交。
+        flac_mkv = {"torrent_base64": torrent("Moon Waltz [BDRip 1080p FLAC]", ["Moon Waltz [1080p HEVC FLAC].mkv"], False)}
+        assert api.post(base + "/inspect", json=flac_mkv).json()["ok"]
+        assert api.post(base, json=flac_mkv).status_code == 202

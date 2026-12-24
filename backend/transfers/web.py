@@ -4,15 +4,30 @@ import re
 from pathlib import Path
 
 from ..activity import TRANSFER_STATES
-from ..bd_structure import bonus_material, episode_evidence, mask_titles, seasons_in, titles_of
+from ..bd_structure import (
+    bonus_material,
+    episode_evidence,
+    episode_title_conflicts,
+    mask_titles,
+    season_fragments,
+    seasons_in,
+    titles_of,
+)
 from ..media.core import special_by_title
 from ..media.decisions import effective_keys
 from ..media.ledger import classify_release_source
 from ..release_seasons import named_part, part_offset
-from ..release_titles import CHAPTER, film_marked, other_chapter, plain_text
+from ..release_titles import (
+    CHAPTER,
+    film_marked,
+    other_chapter,
+    plain_text,
+    published_before_target,
+    year_conflict_detail,
+)
 from ..settings import library_root_for
 from . import season_pack
-from .sources import classify, digest, merge_items
+from .sources import classify, digest, is_audio_release, is_cam_release, merge_items
 from .store import db, dumps, load
 from .torrents import TransferError
 
@@ -152,7 +167,24 @@ def _special(title, collection):
     return {"web_role": "pack", "pack_status": "review", "type": "web"}
 
 
-def analyze(item, collection, offset=0):
+def _date_conflict(item, collection, *, target_key=None, pack=False):
+    """检查标题年份或发布日期是否与所选目标播出年份冲突。"""
+    conflict, found, aired = year_conflict_detail(item.get("title", ""), collection)
+    if conflict:
+        f_txt = "、".join(map(str, sorted(found)))
+        a_txt = "、".join(map(str, sorted(aired)))
+        return f"年份冲突（标题年份 {f_txt} 与目标播出年份 {a_txt} 不符）"
+    before, pub_day, air_day = published_before_target(
+        item, collection, target_key=target_key, pack=pack
+    )
+    if before:
+        if pub_day[:4] != air_day[:4]:
+            return f"年份冲突（发布于 {pub_day}，早于目标播出日期 {air_day}）"
+        return f"发布日期（{pub_day}）早于目标播出日期（{air_day}）"
+    return None
+
+
+def analyze(item, collection, offset=0, *, check_work=True):
     """搜索预览和提交下载按同一规则核对电影或剧集。"""
     from ..tracking.rules import evaluate_item, is_batch_title
 
@@ -160,6 +192,10 @@ def analyze(item, collection, offset=0):
     movie = collection["work"]["kind"] == "movie"
     # 同一种子合并后，WEB 标记可能只在另一站的标题里，明确冲突也不能被合并掉。
     titles = [title, *item.get("_titles", [])] if movie else [title]
+    if item.get("type") == "cam" or any(is_cam_release(t) for t in titles):
+        return {"skip_reason": "影院拍摄版本，非正式网络版"}
+    if item.get("type") == "audio" or any(is_audio_release(t) for t in titles):
+        return {"skip_reason": "主题曲或原声音乐，不含正片视频"}
     if item.get("type") in ("bdrip", "remux", "disc") or any(_is_bd(t) for t in titles):
         return {"skip_reason": "蓝光或原盘"}
     if movie:
@@ -184,7 +220,12 @@ def analyze(item, collection, offset=0):
     part = scope.get("pack_part")
     if is_batch_title(title) or status == "season":
         if status == "incompatible" or (pointed and not named and parts):
+            _, frags = season_fragments(title)
+            if frags and status == "incompatible":
+                return {"skip_reason": f"季号不符（标题含「{'、'.join(frags)}」，当前为第 {season} 季）"}
             return {"skip_reason": "未覆盖所选季"}
+        if not part and (reason := _date_conflict(item, collection, pack=True)):
+            return {"skip_reason": reason}
         result = {"web_role": "pack", "pack_status": status, "type": "web"}
         if part:
             result["pack_part"] = {k: part.get(k) for k in ("first", "last", "label")}
@@ -201,17 +242,30 @@ def analyze(item, collection, offset=0):
         and not film_marked(title)
         and episode_evidence(title, work=collection["work"]).reason == "MAPPING_REQUIRED"
     ):
+        if reason := _date_conflict(item, collection, pack=True):
+            return {"skip_reason": reason}
         return {"web_role": "pack", "pack_status": status, "type": "web"}
     if decision["verdict"] in ("submit", "skipped_out_of_scope", "skipped_before_start"):
+        if check_work and item.get("sources") != ["mikan"]:
+            ev_check = episode_evidence(title, work=collection["work"])
+            if episode_title_conflicts(collection["work"], ev_check.title_prefix, title):
+                return {"skip_reason": "标题与目标作品名不符"}
         raw = parsed["raw_episode"]
         if named or parsed["season"] != season:
             part = named or next((p for p in parts if p.get("label") == parsed["season"]), None)
             delta = part_offset([raw], part) if part else None
             if delta is None:
+                _, frags = season_fragments(title)
+                if frags:
+                    return {
+                        "skip_reason": f"季号不符（标题含「{'、'.join(frags)}」，当前为第 {season} 季）"
+                    }
                 return {"skip_reason": "季号或分段集号不符"}
             key = next(
                 (t["key"] for t in collection["targets"] if t["episode"] == raw + delta), None
             )
+            if reason := _date_conflict(item, collection, target_key=key):
+                return {"skip_reason": reason}
             return {
                 "web_role": "episode",
                 "type": "web",
@@ -221,14 +275,22 @@ def analyze(item, collection, offset=0):
                 "target_key": key,
             }
         if not pointed:
+            key = parsed["target_key"] if decision["verdict"] == "submit" else None
+            if reason := _date_conflict(item, collection, target_key=key):
+                return {"skip_reason": reason}
             return {
                 "web_role": "episode",
                 "type": "web",
                 "raw_episode": parsed["raw_episode"],
                 "revision": parsed["revision"],
-                "target_key": parsed["target_key"] if decision["verdict"] == "submit" else None,
+                "target_key": key,
             }
-    return {"skip_reason": "季号不符" if parsed["season"] is not None else decision["reason"]}
+    if parsed["season"] is not None:
+        _, frags = season_fragments(title)
+        if frags:
+            return {"skip_reason": f"季号不符（标题含「{'、'.join(frags)}」，当前为第 {season} 季）"}
+        return {"skip_reason": "季号不符"}
+    return {"skip_reason": decision["reason"]}
 
 
 def preview(item, collection):
@@ -375,7 +437,7 @@ def _submit(library, context, body, choices):
 
             if is_batch_title(title):
                 invalid("单集导入不接受合集，请核对磁力或种子")
-            parsed = analyze({"title": title}, context, payload["episode_offset"])
+            parsed = analyze({"title": title}, context, payload["episode_offset"], check_work=False)
             if "fixed_offset" in parsed:
                 payload["episode_offset"] = parsed["fixed_offset"]
             if (

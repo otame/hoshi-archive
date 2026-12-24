@@ -2,6 +2,8 @@ import type { PlanExtra, ReportVideo } from "../api/types";
 
 /** 附加视频的类别，按文件名认出来的。 */
 export const extraKinds: Record<PlanExtra["kind"], string> = {
+  manner: "观影礼仪",
+  greeting: "舞台问候",
   recap: "总集篇",
   menu: "菜单",
   interview: "访谈",

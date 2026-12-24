@@ -13,6 +13,7 @@ from .bd_structure import (
     titles_of,
     work_names,
 )
+from .release_groups import credited_groups, group_members, preferred_name
 from .release_seasons import air_date
 
 _BRACKETS = re.compile(r"\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）")
@@ -20,6 +21,7 @@ _BILINGUAL = re.compile(r"\s*[/／|｜]\s*")
 # 出现这些之后的内容都是技术参数，不再当作名字看。
 _HARD_TECH = re.compile(
     r"(?<![a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|4k|uhd|bd[- .]?(?:rip|remux|box)|blu[- .]?ray|"
+    r"hd[- .]?cam|cam[- .]?rip|hd[- .]?ts|telesync|telecine|"
     r"remux|hevc|avc|av1|[xh][. ]?26[45]|flac|aac|ac3|dts|opus|(?:8|10|12)[- ]?bit|hi10p|"
     r"ma10p|ma444)(?![a-z0-9])",
     re.IGNORECASE,
@@ -234,12 +236,93 @@ def _segments(title):
                 yield part
 
 
-def names_work(title, work, *, patterns=None):
-    """标题里是否有一段正好是这部作品的名字（后面只跟季号、集数或技术标记）。"""
+_TRAILING_GROUP = re.compile(
+    r"((?:\]|\)|(?<![a-z\d])(?:BDRip|BluRay|HEVC|AV1|[xh]\.?26[45]|\d{3,4}p))[\s_]*)[-–][\s_]*([\w.-]+?)(?=(?:\.mkv|\.mp4)?$)",
+    re.IGNORECASE,
+)
+
+
+def strip_release_groups(title, groups=None, *, keep_names=()):
+    """把标题里的字幕组/压制组署名从作品名部分拆出来，返回 ``(正文, 组名片段)``。
+
+    不改动原标题或 ``groups`` 列表（字幕组筛选仍照常工作）；如果括号里本身就是作品名，
+    保留在正文里。
+    """
+    text = plain_text(title)
+    keep = {fold_title(n) for n in keep_names if n}
+    credits = list(groups) if groups else credited_groups(text)
+    known = set()
+    for credit in credits:
+        known.update(group_members(credit))
+        if norm := preferred_name(credit):
+            known.add(norm)
+    known.discard("")
+    if not known:
+        return text, ""
+    removed = []
+
+    def is_group_tag(content):
+        inner = re.sub(r"[,，]\s*rev\d*$", "", content.strip(), flags=re.IGNORECASE)
+        if not inner or fold_title(inner) in keep:
+            return False
+        members = group_members(inner)
+        return bool(members) and members <= known
+
+    def repl(match):
+        content = next(p for p in match.groups() if p is not None)
+        if is_group_tag(content):
+            removed.append(content.strip())
+            return " "
+        return match.group(0)
+
+    body = _BRACKETS.sub(repl, text)
+    if suffix := _TRAILING_GROUP.search(body):
+        if preferred_name(suffix[2]) in known and fold_title(suffix[2]) not in keep:
+            removed.append(suffix[2].strip())
+            body = body[: suffix.start()] + suffix[1] + body[suffix.end() :]
+    return " ".join(body.split()), " / ".join(dict.fromkeys(removed))
+
+
+def _is_latin_token(word):
+    return all(ord(c) < 0x2E80 for c in word)
+
+
+def title_match_fragment(text, candidates):
+    """在 ``text`` 中查找候选片名并返回命中的原文片段。
+
+    纯拉丁/短英文片名要求完整单词边界，避免把 ``SKY`` 误命中在 ``Skyline``
+    之类的词里。
+    """
+    clean = plain_text(text)
+    if not clean:
+        return None
+    ordered = sorted(
+        (str(c) for c in candidates if isinstance(c, str) and c.strip()),
+        key=lambda s: len(fold_title(s)),
+        reverse=True,
+    )
+    for cand in ordered:
+        words = _words(cand)
+        joined = "".join(words)
+        if len(joined) < 2:
+            continue
+        start_b = r"(?<![a-z0-9])" if _is_latin_token(words[0][0]) else ""
+        end_b = r"(?![a-z0-9])" if _is_latin_token(words[-1][-1]) else ""
+        pat = re.compile(
+            start_b + r"[\W_]*".join(map(re.escape, words)) + end_b,
+            re.IGNORECASE,
+        )
+        if match := pat.search(clean):
+            return match.group(0).strip()
+    return None
+
+
+def names_work_fragment(title, work, *, patterns=None):
+    """标题里是否有一段正好是这部作品的名字；命中时返回原文片段，否则为 None。"""
     if patterns is None:
         patterns = name_patterns(work)
     if not patterns:
-        return False
+        return None
     movie = (work or {}).get("kind") == "movie"
     for part in _segments(title):
         variants = [part]
@@ -254,8 +337,13 @@ def names_work(title, work, *, patterns=None):
                 if movie:
                     tail = _MOVIE_TAIL.sub(" ", tail)
                 if _neutral(tail):
-                    return True
-    return False
+                    return match.group(0).strip()
+    return None
+
+
+def names_work(title, work, *, patterns=None):
+    """标题里是否有一段正好是这部作品的名字（后面只跟季号、集数或技术标记）。"""
+    return names_work_fragment(title, work, patterns=patterns) is not None
 
 
 def _air_years(collection):
@@ -279,14 +367,19 @@ def title_years(title, collection):
     return {int(y) for y in _YEAR.findall(text)}
 
 
-def year_conflicts(title, collection):
-    """标题里写了年份，但和这一季的播出年份对不上（多半是同名的另一部）。"""
+def year_conflict_detail(title, collection):
+    """返回 ``(是否年份冲突, 标题年份集合, 目标播出年份集合)``。"""
     aired = _air_years(collection)
     found = title_years(title, collection)
     if not aired or not found:
-        return False
+        return False, found, aired
     low, high = min(aired) - 1, max(aired) + 3
-    return not any(low <= year <= high for year in found)
+    return not any(low <= year <= high for year in found), found, aired
+
+
+def year_conflicts(title, collection):
+    """标题里写了年份，但和这一季的播出年份对不上（多半是同名的另一部）。"""
+    return year_conflict_detail(title, collection)[0]
 
 
 def _last_aired(collection):
@@ -297,16 +390,39 @@ def _last_aired(collection):
     return max(filter(None, days), default=None) or air_date((collection.get("work") or {}).get("date"))
 
 
-def published_before_airing(item, collection):
-    """发行包发布时，片单里最后一集还没播出。不知道发布时间或播出日期时不判断。"""
+def _first_aired(collection, target_key=None):
+    """单集或整季最早的播出日。"""
+    targets = collection.get("targets") or []
+    if target_key:
+        for t in targets:
+            if t.get("key") == target_key:
+                day = air_date(t.get("date") or t.get("air_date"))
+                if day is not None:
+                    return day
+    days = [
+        d for t in targets if (d := air_date(t.get("date") or t.get("air_date"))) is not None
+    ]
+    return min(days) if days else air_date((collection.get("work") or {}).get("date"))
+
+
+def published_before_target(item, collection, target_key=None, *, pack=False):
+    """发布时间早于目标集或所选季的播出日期：返回 ``(冲突, 发布日期字符串, 播出日期字符串)``。"""
     try:
         published = datetime.fromisoformat(str(item.get("published") or ""))
     except ValueError:
-        return False
+        return False, "", ""
     if published.tzinfo:
         published = published.astimezone(UTC)
-    aired = _last_aired(collection)
-    return aired is not None and published.date() < aired - _AIRING_SLACK
+    aired = _last_aired(collection) if pack else _first_aired(collection, target_key)
+    if aired is None:
+        return False, "", ""
+    pub_day = published.date()
+    return pub_day < aired - _AIRING_SLACK, pub_day.isoformat(), aired.isoformat()
+
+
+def published_before_airing(item, collection):
+    """发行包发布时，片单里最后一集还没播出。不知道发布时间或播出日期时不判断。"""
+    return published_before_target(item, collection, pack=True)[0]
 
 
 # 另一个剪辑或放映版本：不是同一部片子的旧版，不能互相替换。

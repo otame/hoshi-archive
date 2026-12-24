@@ -7,10 +7,12 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
-from ..media.core import VIDEO_SUFFIXES
+from ..media.core import AUDIO_SUFFIXES, VIDEO_SUFFIXES
 
 _VIDEO_SUFFIX_BYTES = tuple(ext.encode("ascii") for ext in VIDEO_SUFFIXES)
 _SUBTITLE_SUFFIX_BYTES = (b".ass", b".ssa", b".srt", b".vtt", b".sup")
+_AUDIO_SUFFIX_BYTES = tuple(ext.encode("ascii") for ext in sorted(AUDIO_SUFFIXES))
+_ARCHIVE_SUFFIX_BYTES = (b".zip", b".rar", b".7z")
 
 
 class TransferError(ValueError):
@@ -36,6 +38,9 @@ class Payload:
     managed_seeding: bool = False
     subtitle_paths: tuple[str, ...] = ()
     total_bytes: int = 0
+    audio_paths: tuple[str, ...] = ()
+    archive_paths: tuple[str, ...] = ()
+    file_sizes: tuple[tuple[str, int], ...] = ()
 
 
 def magnet_payload(uri):
@@ -66,42 +71,56 @@ def magnet_payload(uri):
     )
 
 
-def _member_paths(info, suffixes):
-    def v2_paths(tree, prefix=()):
+def _all_entries(info):
+    def v2_entries(tree, prefix=()):
         for name, branch in tree.items():
             if not isinstance(name, bytes) or not isinstance(branch, dict):
                 continue
-            if b"" in branch:
-                yield (*prefix, name)
+            leaf = branch.get(b"")
+            if isinstance(leaf, dict):
+                length = leaf.get(b"length")
+                yield (*prefix, name), length if isinstance(length, int) else 0
             elif name:
-                yield from v2_paths(branch, (*prefix, name))
+                yield from v2_entries(branch, (*prefix, name))
 
     if isinstance(info.get(b"files"), list):
-        paths = (
-            f.get(b"path.utf-8") or f.get(b"path")
+        entries = (
+            (
+                f.get(b"path.utf-8") or f.get(b"path"),
+                f.get(b"length") if isinstance(f.get(b"length"), int) else 0,
+            )
             for f in info[b"files"]
             if isinstance(f, dict)
         )
     elif isinstance(info.get(b"file tree"), dict):
-        paths = v2_paths(info[b"file tree"])
+        entries = v2_entries(info[b"file tree"])
     else:
-        paths = [(info.get(b"name.utf-8") or info.get(b"name"),)]
+        length = info.get(b"length")
+        entries = [
+            (
+                (info.get(b"name.utf-8") or info.get(b"name"),),
+                length if isinstance(length, int) else 0,
+            )
+        ]
     found = []
     path_bytes = 0
-    for path in paths:
+    for path, size in entries:
         if (
             not isinstance(path, (list, tuple))
             or not path
             or not all(isinstance(part, bytes) for part in path)
         ):
             continue
-        if path[-1].lower().endswith(suffixes):
-            length = sum(len(part) + 1 for part in path)
-            path_bytes += length
-            if length > 4096 or path_bytes > 16 * 1024 * 1024:
-                raise ValueError
-            found.append("/".join(part.decode("utf-8", "replace") for part in path))
-    return tuple(found)
+        length = sum(len(part) + 1 for part in path)
+        path_bytes += length
+        if length > 4096 or path_bytes > 16 * 1024 * 1024:
+            raise ValueError
+        found.append((path[-1].lower(), "/".join(part.decode("utf-8", "replace") for part in path), size))
+    return found
+
+
+def _member_paths(info, suffixes):
+    return tuple(rel for leaf, rel, _ in _all_entries(info) if leaf.endswith(suffixes))
 
 
 def video_paths(info):
@@ -184,14 +203,23 @@ def torrent_payload(raw, force_private=False):
         name = info.get(b"name.utf-8", info.get(b"name", b"")).decode(
             "utf-8", "replace"
         )[:255]
+        entries = _all_entries(info)
+        videos = tuple(rel for leaf, rel, _ in entries if leaf.endswith(_VIDEO_SUFFIX_BYTES))
+        subtitles = tuple(rel for leaf, rel, _ in entries if leaf.endswith(_SUBTITLE_SUFFIX_BYTES))
+        audios = tuple(rel for leaf, rel, _ in entries if leaf.endswith(_AUDIO_SUFFIX_BYTES))
+        archives = tuple(rel for leaf, rel, _ in entries if leaf.endswith(_ARCHIVE_SUFFIX_BYTES))
+        sizes = tuple((rel, size) for _, rel, size in entries if size > 0)
         return Payload(
             tuple(ids),
             bool(force_private or info.get(b"private")),
             name or "手动种子",
             raw=raw,
-            video_paths=video_paths(info),
-            subtitle_paths=_member_paths(info, _SUBTITLE_SUFFIX_BYTES),
+            video_paths=videos,
+            subtitle_paths=subtitles,
             total_bytes=_total_bytes(info),
+            audio_paths=audios,
+            archive_paths=archives,
+            file_sizes=sizes,
         )
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
         raise TransferError(
