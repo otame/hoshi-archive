@@ -272,7 +272,9 @@ test("手动磁力和原始种子无需额外勾选即可提交", async ({ page,
   await page.getByRole("button", { name: "选择片源 →" }).click();
   await page.getByText("手动导入磁力或种子", { exact: true }).click();
   const form = page.locator("details").filter({ hasText: "手动导入磁力或种子" });
-  await expect(form.getByRole("checkbox")).toHaveCount(0);
+  // 唯一的勾选项是可选的「这次先预览」，默认不勾，也不挡提交。
+  await expect(form.getByRole("checkbox")).toHaveCount(1);
+  await expect(form.getByLabel("这次先预览，核对后再入库")).not.toBeChecked();
   const magnet = "magnet:?xt=urn:btih:" + "a".repeat(40);
   await form.getByLabel("磁力链接").fill(magnet);
   await form.getByRole("button", { name: "提交磁力" }).click();

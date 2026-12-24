@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 from ..activity import log_changes
-from ..storage import dump, fingerprint
+from ..storage import dump, fingerprint, needs_preview
 from .planning import LEASE_SECONDS, Interrupted
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
@@ -74,7 +74,7 @@ class Worker:
         cid = c["id"]
         staging = False
         proceed = lease.current if lease else lambda: self.runnable(cid)
-        preview_only = bool(c["policy"].get("preview"))
+        preview_only = needs_preview(c)
         order_conflict = any(i.get("code") == "ORDER_CONFLICT" for i in issues)
         stager = Stager(self.folder, config, c, self.staging)
         writing = not order_conflict and (not preview_only or self._approved(cid, plan, issues))
@@ -106,9 +106,10 @@ class Worker:
         if proceed():
             stager.settle()
         report, done = self._record(c, batch, plan, issues)
+        batch["plan_finished"] = not staging and approval.finished(plan)
         if config["mode"] == "live":
-            from ..media.fonts import collect
-            from ..media.retirement import prepare, restore_report
+            from ..media.fonts import collect, report_summary
+            from ..media.retirement import finished_assets, prepare, restore_report
 
             assets = batch.get("assets", [])
             restore_report(self.folder, cid, report)
@@ -121,13 +122,18 @@ class Worker:
             fonts = None
             if not proceed():
                 raise Interrupted
-            if not order_conflict and (report["complete"] or not preview_only):
-                fonts = collect(self.folder, config, c, assets)
-                if fonts["covered"] or fonts["problems"]:
-                    report["fonts"] = {
-                        "files": len(fonts["outputs"]),
-                        "problems": fonts["problems"],
-                    }
+            if not order_conflict:
+                ready = assets
+                if preview_only and not report["complete"]:
+                    # 需要预览的片单还没收齐时，只收已经确认入库的那几个下载里的字体：
+                    # 清理下载源按单个下载判断，字体也要跟着，否则清理一直说字体没收集。
+                    ready = finished_assets(self.folder, c, assets, plan, report)
+                fonts = collect(self.folder, config, c, ready)
+                if fonts["packages"]:
+                    # 已清理的下载收集过的字体也算在内（见 restore_report）。
+                    kept = (report.get("fonts") or {}).get("files", 0)
+                    report["fonts"] = report_summary(fonts)
+                    report["fonts"]["files"] = max(kept, report["fonts"]["files"])
                 if fonts["added"]:
                     self.record_activity(
                         "fonts", f"已收集 {fonts['added']} 个字体到字体目录", cid
@@ -166,7 +172,7 @@ class Worker:
         # writes nothing until the user confirms.
         if (
             not missing
-            or c["policy"].get("preview")
+            or needs_preview(c)
             or any(
                 t.get("status") not in {"ready", "retiring", "retired"}
                 for t in batch.get("transfers") or ()
@@ -293,6 +299,11 @@ class Worker:
                 )
                 return
             config, batch, plan, issues = self.compute(c)
+            if left := self._remapping(c, batch):
+                # 上一份报告原样保留，什么都不写。核对完成的通知会马上再唤醒一次。
+                with lease.write() as run:
+                    run("UPDATE collections SET failure=NULL,next_run=? WHERE id=?", (self.now() + left, cid))
+                return
             report, done = self._publish_ready(c, config, batch, plan, issues, lease=lease)
             lease.check()
             filled = self._fill_from_plex(c, batch, report, lease=lease)
@@ -309,6 +320,7 @@ class Worker:
             )
             next_run = self._next_media_run(c, batch, report, done, quiet, filled)
             self._save_refresh(c, config, lease, report, previous_report, next_lifecycle, next_run, quiet)
+            self._end_previews(c, batch, report)
             self.online.wake_event.set()
         if batch.get("verify_local"):
             from ..transfers import cloud_jobs
@@ -328,7 +340,7 @@ class Worker:
 
         self._resume_relocation(c)
         lease.check()
-        preview_only = bool(c["policy"].get("preview"))
+        preview_only = needs_preview(c)
         config = self._config_for(c)
         # Check the volume first: on an unmounted library every published file
         # looks missing, and the last verified report must not be overwritten.
@@ -394,7 +406,7 @@ class Worker:
             delay = 1800
         elif done and not states:
             delay = SETTLED_REFRESH
-        elif not done and batch.get("assets") and not c["policy"].get("preview"):
+        elif not done and batch.get("assets") and not needs_preview(c):
             delay = 60
         else:
             delay = 300

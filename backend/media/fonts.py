@@ -253,11 +253,75 @@ _verified = OrderedDict()
 _verified_lock = threading.Lock()
 
 
+def _check_members(path):
+    """收集前先看清单：展开后的大小、路径安全和空字体，不解压任何内容。返回字体个数。"""
+    limits = dict(limit_file=LIMIT_FONT, limit_total=LIMIT_TOTAL, nested=True)
+    if path.suffix.lower() == ".rar":
+        entries = rar.listing(path)
+        chosen, sizes = _safe_members(entries, FONT_SUFFIXES, **limits), {e[0]: e[1] for e in entries}
+    elif path.suffix.lower() == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            members = zip_members(archive, FONT_SUFFIXES, **limits)
+        chosen, sizes = list(members), {name: m.file_size for name, m in members.items()}
+    else:
+        import py7zr
+
+        with py7zr.SevenZipFile(path) as archive:
+            check_7z_bounds(archive, LIMIT_TOTAL)
+            chosen = seven_zip_members(archive, FONT_SUFFIXES, **limits)
+            sizes = {m.filename: m.uncompressed for m in archive.files}
+    for name in chosen:
+        if sizes[name] == 0:
+            raise MediaError("FONT_INVALID", f"字体文件为空：{name}")
+    return len(chosen)
+
+
+def _free_space(root):
+    """字体目录所在卷的剩余空间；目录还没建好时看它的上级。"""
+    while not root.exists() and root != root.parent:
+        root = root.parent
+    return shutil.disk_usage(root).free
+
+
+class _FontFolder:
+    """字体目录在一次收集里只核对一次；用不了时，每个字体包都按同一个原因保留。"""
+
+    def __init__(self, data_dir, config, roots, register):
+        self.data_dir, self.config, self.roots, self.register = data_dir, config, roots, register
+        self.root = self.error = None
+
+    def get(self):
+        if self.error:
+            raise self.error
+        if self.root is None:
+            try:
+                self.root = self._open()
+            except MediaError as exc:
+                self.error = exc
+                raise
+        return self.root
+
+    def _open(self):
+        root = font_root(self.config)
+        for other in filter(None, self.roots):
+            base = Path(other).resolve()
+            if root.is_relative_to(base) or base.is_relative_to(root):
+                raise MediaError("FONT_ROOT", "字体目录不能与下载目录或映射目录互相包含")
+        ensure_root(
+            self.data_dir, root, demo=self.config.get("mode") == "demo", register=self.register
+        )
+        return root
+
+
 def collect(data_dir, config, collection, assets, *, dry_run=False):
-    """Copy every font of these assets. Sources that could not be handled are simply absent."""
-    covered, outputs, problems, added = {}, {}, [], 0
+    """Copy every font of these assets. Sources that could not be handled are simply absent.
+
+    ``packages`` says what became of each font file or pack: ``collected``, ``pending`` (a dry
+    run found nothing against collecting it) or ``failed`` with the reason. The worker, the
+    cleanup preview and the cleanup itself all read it, so they cannot disagree."""
+    covered, outputs, packages, added = {}, {}, [], 0
     roots = source_roots(data_dir, config)
-    root = None
+    folder = _FontFolder(data_dir, config, roots, register=not dry_run)
     for asset in assets:
         relative = asset.get("relative") or Path(asset["path"]).name
         suffix = Path(asset["path"]).suffix.lower()
@@ -265,36 +329,32 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
             continue
         if rar.continues(asset["path"]):
             continue  # its fonts are read through the first volume
+        package = {
+            "relative": relative,
+            "path": str(asset["path"]),
+            "transfer_id": asset.get("transfer_id"),
+            "status": "failed",
+            "reason": "",
+            "fonts": 0,
+            "duplicates": 0,
+        }
         try:
             path = confined(asset["path"], roots)
             signature = stamp(path)
             if suffix in ARCHIVES and not archive_fonts(path):
                 continue
-            if root is None:
-                candidate_root = font_root(config)
-                for other in filter(None, roots):
-                    base = Path(other).resolve()
-                    if candidate_root.is_relative_to(base) or base.is_relative_to(
-                        candidate_root
-                    ):
-                        raise MediaError(
-                            "FONT_ROOT", "字体目录不能与下载目录或映射目录互相包含"
-                        )
-                ensure_root(
-                    data_dir,
-                    candidate_root,
-                    demo=config.get("mode") == "demo",
-                    register=not dry_run,
-                )
-                root = candidate_root
+            packages.append(package)
+            root = folder.get()
             files = _current(data_dir, collection["id"], path, signature, root)
             if files is None:
-                if dry_run:
-                    problems.append(f"{relative}：字体尚未收集（仅预览）")
-                    continue
-                free = shutil.disk_usage(root).free
-                if free < signature[2] * (4 if suffix in ARCHIVES else 1) + 64 * 1024**2:
+                count = _check_members(path) if suffix in ARCHIVES else 1
+                if not signature[2]:
+                    raise MediaError("FONT_INVALID", f"字体文件为空：{path.name}")
+                if _free_space(root) < signature[2] * (4 if suffix in ARCHIVES else 1) + 64 * 1024**2:
                     raise MediaError("NO_SPACE", "字体目录所在卷空间不足")
+                if dry_run:
+                    package.update(status="pending", fonts=count, reason="字体尚未收集（仅预览）")
+                    continue
                 if suffix in ARCHIVES:
                     files, newly_added = _from_archive(data_dir, root, path)
                 else:
@@ -306,12 +366,43 @@ def collect(data_dir, config, collection, assets, *, dry_run=False):
                 _receipt(data_dir, collection["id"], _receipt_id(path, signature), files, "done")
                 added += newly_added
             covered[str(path)] = signature
+            package.update(
+                status="collected",
+                fonts=len(files),
+                duplicates=sum(name in outputs for name in files.values()),
+            )
             for name in files.values():
                 outputs[name] = stamp(Path(name))
         except MediaError as exc:
-            problems.append(f"{relative}：{exc.message}")
+            package["reason"] = exc.message
         except Exception as exc:
             # Corrupt or encrypted archives raise library-specific errors. The source
             # stays uncovered, so it is reported and never removed.
-            problems.append(f"{relative}：字体读取失败（{type(exc).__name__}）")
-    return {"covered": covered, "outputs": outputs, "problems": problems, "added": added}
+            package["reason"] = f"字体读取失败（{type(exc).__name__}）"
+        if package["status"] == "failed" and package not in packages:
+            packages.append(package)
+    return {
+        "covered": covered,
+        "outputs": outputs,
+        "problems": [f"{p['relative']}：{p['reason']}" for p in packages if p["reason"]],
+        "packages": packages,
+        "directory": folder.error.message if folder.error else "",
+        "added": added,
+    }
+
+
+def report_summary(result):
+    """片单报告里的字体一栏：收集了多少，哪些包没收集、为什么。"""
+    packages = result["packages"]
+    return {
+        "files": len(result["outputs"]),
+        "problems": result["problems"],
+        "packages": [
+            {k: p[k] for k in ("relative", "transfer_id", "status", "reason", "fonts", "duplicates")}
+            for p in packages
+            if p["status"] != "collected"
+        ],
+        "collected": sum(p["status"] == "collected" for p in packages),
+        "duplicates": sum(p["duplicates"] for p in packages),
+        "directory": result["directory"],
+    }

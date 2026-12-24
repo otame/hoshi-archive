@@ -89,3 +89,20 @@ test("海报墙更新进度在后台停止追问，切回前台立刻续上", as
     .poll(() => seen.length, { timeout: 4000 })
     .toBeGreaterThan(whileHidden + 1);
 });
+
+test("片库读取迟迟没有回来时说明看到的是什么时候的状态", async ({ page }) => {
+  let slow = false;
+  await page.route("**/api/collections", async (route) => {
+    if (slow) return; // 一直不回应
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), collected_at: "2026-10-01T08:30:00+08:00" } });
+  });
+  await page.clock.install();
+  await page.goto("/#/collections");
+  await expect(page.getByRole("heading", { name: "片库" }).first()).toBeVisible();
+  const note = page.getByText(/片库读取较慢，现在显示的是 .+ 的状态/);
+  await expect(note).toHaveCount(0);
+  slow = true;
+  await page.clock.fastForward(13_000);
+  await expect(note).toBeVisible();
+});

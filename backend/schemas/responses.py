@@ -159,6 +159,7 @@ class Work(Shape):
     external_ids: dict[str, str] | None = Field(
         None, description="其他元数据库里的 ID，例如 tvdb、imdb、tmdb"
     )
+    runtime: int | None = Field(None, description="电影片长（分钟），元数据未提供时为空")
 
 
 class Target(Shape):
@@ -167,7 +168,7 @@ class Target(Shape):
     episode: int | None = None
     title: str | None = None
     date: str | None = None
-    runtime: int | None = Field(None, description="单集片长（分钟），元数据未提供时为空")
+    runtime: int | None = Field(None, description="单集或电影的片长（分钟），元数据未提供时为空")
     provider_episode_id: str | int | None = None
     fixture_content: str | None = Field(None, description="仅演示数据：用来比对集序的内容标记")
 
@@ -180,9 +181,17 @@ class Progress(Shape):
     waived: int | None = None
 
 
+BonusKind = Literal[
+    "recap", "menu", "interview", "preview", "credits", "comic", "short", "other"
+]
+
+
 class IssueAsset(Shape):
     relative: str = Field(description="下载目录里的相对路径")
     asset_id: str | None = None
+    kind: BonusKind | None = Field(None, description="按文件名看像哪一类附加视频")
+    duration_seconds: float | None = Field(None, description="实测片长")
+    specials: list[str] | None = Field(None, description="片长对得上的特别篇")
 
 
 class Issue(SettingsLocation):
@@ -452,6 +461,9 @@ class ReportTransfer(Shape):
     progress: float | None = None
     verified_keys: list[str] | None = Field(None, description="核实过包含的集")
     target_keys: list[str] | None = Field(None, description="单集下载指定的目标集")
+    effective_keys: list[str] | None = Field(
+        None, description="单集下载现在实际对应的集：改过集号以改过的为准，忽略的为空"
+    )
     boostable: bool = Field(False, description="可发起 115 加速，实际执行时还会核对 qB 状态")
     manifest_wait: ManifestWait | None = Field(None, description="还没拿到文件清单时的等待情况")
 
@@ -479,9 +491,17 @@ class TransferBoost(Shape):
     skipped: list[BoostSkipped]
 
 
+class EntryMode(Shape):
+    """这张片单现在怎样入库。"""
+
+    preview: bool = Field(description="整理好以后等你确认预览才写入媒体库")
+    once: bool = Field(description="只有这次下载先预览，片单本身仍是自动入库")
+
+
 class WebAccepted(Shape):
     collection_id: str
     transfers: list[ReportTransfer]
+    entry: EntryMode
 
 
 class ReleaseOrigin(Shape):
@@ -543,16 +563,22 @@ class ReleaseSearch(Shape):
 
 
 class ReportVideo(Shape):
-    """下载到的一个正片视频，和它现在对应的集。"""
+    """下载到的一个视频，和它现在对应的集。附加视频也在里面，可以逐个忽略或改成某一集。"""
 
     relative: str = Field(description="下载目录里的相对路径")
     asset_id: str = Field(description="下载任务 ID 加相对路径，批量重排时用它指名文件")
     transfer_id: str | None = None
     keys: list[str] = Field(description="现在对应的集；没对上或已忽略时为空")
     mapping: str | None = Field(
-        None, description="怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影"
+        None, description="怎么对上的；manual 表示手动指定，film 表示是同一个下载里的另一部电影，"
+        "extra 表示自动归入附加视频"
     )
-    extra: bool | None = Field(None, description="手动指定为花絮，放进 Other")
+    extra: bool | None = Field(None, description="放进 Other 的附加视频，自动归入或手动指定")
+    bonus: BonusKind | None = Field(
+        None, description="按文件名归入附加视频的类别；手动忽略或改成某一集以后仍然保留"
+    )
+    duration_seconds: float | None = Field(None, description="实测片长，仅没对上的电影文件有")
+    segment: bool | None = Field(None, description="像是同一部电影拆开的一段，例如 CD1、Part 1")
 
 
 class ReportExtra(Shape):
@@ -579,11 +605,26 @@ class SourceCleanup(Shape):
     bytes: int
 
 
+class FontPackage(Shape):
+    """一个字体文件或字体包有没有收集到字体目录。"""
+
+    relative: str = Field(description="下载目录里的相对路径")
+    transfer_id: str | None = None
+    status: Literal["collected", "pending", "failed"]
+    reason: str = Field(description="没有收集的原因")
+    fonts: int
+    duplicates: int = Field(description="和别的包内容相同、不重复存放的字体个数")
+
+
 class FontsSummary(Shape):
     """收集到字体目录的字体（仅实际运行模式）。"""
 
     files: int
     problems: list[str]
+    packages: list[FontPackage] | None = Field(None, description="没有收集的字体和字体包")
+    collected: int | None = Field(None, description="已收集的字体文件和字体包个数")
+    duplicates: int | None = Field(None, description="内容重复、只保留一份的字体个数")
+    directory: str | None = Field(None, description="字体目录用不了的原因，可用时为空")
 
 
 class ScopeCandidate(Shape):
@@ -654,11 +695,20 @@ class ArcMappingEntry(Shape):
     paused_keys: list[str] = Field(default_factory=list, description="被暂停的目标集号")
 
 
+class MappingProgress(Shape):
+    """手动指定的集号保存了几个、报告按其中几个核对过。"""
+
+    saved: int
+    checked: int
+    updating: bool = Field(description="正在按新的集号重新核对，报告还是上一份")
+
+
 class CollectionReport(Shape):
     """后台最近一次检查的结果；新建的片单在第一次检查前是空对象。"""
 
     complete: bool | None = None
     plan_version: str | None = None
+    mapping_stamp: str | None = Field(None, description="这份报告核对的是哪一版手动对应")
     progress: Progress | None = None
     rows: list[ReportRow] | None = None
     issues: list[ReportIssue] | None = None
@@ -764,6 +814,7 @@ class _CollectionBase(Shape):
     work: Work
     targets: list[Target]
     policy: dict[str, bool]
+    entry: EntryMode
     order: str = Field(description='aired、dvd 或 "group:<剧集组 ID>"（TMDB 剧集组）')
     link_source: int | str | None = None
     cancelled: bool
@@ -838,6 +889,32 @@ class OldExtra(Shape):
     kept: bool = Field(description="已选择保留在媒体库")
 
 
+class PlanExtra(Shape):
+    """下载里的一个附加视频。"""
+
+    relative: str = Field(description="下载目录里的相对路径")
+    asset_id: str | None = Field(None, description="改动去留时用它指名文件")
+    kind: BonusKind
+    kept: bool = Field(description="放进 Other；false 表示已选择忽略，下载源文件也不会自动清理")
+    destination: str | None = None
+    subtitles: list[str] = Field(description="一起整理的字幕")
+
+
+class LibraryFile(Shape):
+    """这次入库的某一集，在媒体库里的另一个文件。"""
+
+    key: str
+    path: str
+    size: int
+    identity: str
+    source_identity: str = Field(description="要换上的新文件")
+    plex: bool | None = Field(None, description="Plex 里看得到；没有 Plex 数据时为空")
+    replaced: bool = Field(description="已选择换掉")
+    selectable: bool = Field(description="可以选择换掉")
+    reason: str = Field(description="没有自动换掉的原因")
+    subtitles: list[str] = Field(description="换掉时一起移除的字幕，特典不动")
+
+
 class PlanSummary(Shape):
     """入库预览的汇总，同名和异名的替换都算在内。"""
 
@@ -858,6 +935,10 @@ class PlanSummary(Shape):
     )
     replacements: list[PlanReplacement]
     old_extras: list[OldExtra]
+    extras: list[PlanExtra] = Field(default_factory=list, description="下载里的附加视频和去留")
+    library_files: list[LibraryFile] = Field(
+        default_factory=list, description="同一集在媒体库里没有自动换掉的其他文件"
+    )
 
 
 class EntryPlan(Shape):
@@ -883,6 +964,7 @@ class PlanTask(Shape):
 
 
 class CollectionList(Shape):
+    collected_at: str = Field(description="这份列表读出来的时间；响应迟到时页面用它说明看到的是什么时候的状态")
     items: list[CollectionSummary]
 
 
@@ -1038,6 +1120,7 @@ class StagingProgress(Shape):
 
 
 class CollectionDetail(_CollectionBase):
+    mapping_progress: MappingProgress
     decisions: dict[str, Any] = Field(description="用户对这张片单的手动决定；列表接口不带")
     staging: StagingProgress | None = Field(None, description="没有等待写入的文件时为空")
     subscription: Subscription | None = None

@@ -1,5 +1,8 @@
 """Version-scoped subtitle, waiver, and hardsub decisions with legacy read compatibility."""
 
+import json
+
+from .core import token
 from .ledger import is_legacy_version_id
 
 
@@ -196,6 +199,59 @@ def record_mappings(decisions, chosen, extras=()):
         kept = decisions.get("extra_assets") or []
         decisions["extra_assets"] = [*kept, *(n for n in extras if n not in kept)]
     return decisions
+
+
+def mapping_stamp(decisions):
+    """现在这份手动对应的版本；报告里记着它核对的是哪一版。"""
+    return token([decisions.get("mappings") or {}, sorted(decisions.get("extra_assets") or ())])
+
+
+def mapping_progress(collection):
+    """手动对应保存了几个文件、报告已经按其中几个核对过。保存以后要重新核对下载清单，
+    核对完成之前报告还是上一份。"""
+    decisions, report = collection["decisions"], collection["report"]
+    mappings = decisions.get("mappings") or {}
+    extras = set(decisions.get("extra_assets") or ())
+    saved = checked = 0
+    for video in report.get("videos") or ():
+        name = next((n for n in (video["asset_id"], video["relative"]) if n in mappings), None)
+        if name is None:
+            continue
+        saved += 1
+        checked += (
+            video.get("mapping") == "manual"
+            and list(video["keys"]) == _as_list(mappings[name])
+            and bool(video.get("extra")) == (video["asset_id"] in extras)
+        )
+    known = report.get("mapping_stamp")
+    updating = bool(known) and known != mapping_stamp(decisions)
+    return {"saved": saved, "checked": checked if updating else saved, "updating": updating}
+
+
+def _as_list(keys):
+    return [keys] if isinstance(keys, str) else list(keys)
+
+
+def effective_keys(row, collection):
+    """单集下载现在实际对应哪几集。下载时按发布编号登记，之后改过集号就以改过的为准，
+    忽略或放进 Other 的不占任何一集。"""
+    linked = json.loads(row.get("link_target_keys") or "[]")
+    mappings = (collection.get("decisions") or {}).get("mappings") or {}
+    prefix = f"{row['id']}:"
+    videos = {
+        v["asset_id"]: v
+        for v in (collection.get("report") or {}).get("videos") or ()
+        if v.get("transfer_id") == row["id"] and v.get("mapping") != "extra"
+    }
+    if not videos:
+        # 下载还没核对，或者源文件已经清理：只有按任务记下的改动能确定属于它。
+        moved = [k for name, keys in mappings.items() if name.startswith(prefix) for k in _as_list(keys)]
+        return sorted(set(moved)) or linked
+    found = set()
+    for name, video in videos.items():
+        chosen = mappings.get(name, mappings.get(video["relative"]))
+        found.update(_as_list(chosen) if chosen is not None else video["keys"] or linked)
+    return sorted(found)
 
 
 def clear_mappings(decisions, names):

@@ -215,16 +215,20 @@ def create_transfer(cid: str, request: Request, body: rq.TransferSubmit):
         payload["idempotency_key"] = request.headers["idempotency-key"]
     if "subtitle_assumption" in payload:
         collection = with_parts(request, request.app.state.collection(cid))
-        return call(web.import_manual, request.app.state.library, collection, payload)["transfer"]
+        found = call(web.import_manual, request.app.state.library, collection, payload)
+        return {**found["transfer"], "entry": found["entry"]}
+    library = getattr(request.app.state, "library", None)
+    collection = with_parts(request, request.app.state.collection(cid))
     row = call(
         service.submit,
         *context(request),
-        with_parts(request, request.app.state.collection(cid)),
+        collection,
         payload,
-        library=getattr(request.app.state, "library", None),
+        library=library,
+        hold=call(work_search.preview_hold, library, collection, payload) if library else None,
     )
     request.app.state.wake_collection(cid)
-    return row
+    return {**row, "entry": work_search.entry(library, cid)} if library else row
 
 
 @router.get("/collections/{cid}/transfers")

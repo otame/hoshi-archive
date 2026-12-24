@@ -14,7 +14,8 @@ export function unresolvedPackFiles(c: CollectionDetail) {
   const active = new Set(c.report?.transfers?.filter((t) =>
     !["retiring", "retired"].includes(t.status) && t.target_keys == null).map((t) => t.id));
   return (c.report?.videos || []).filter((v) =>
-    v.transfer_id && active.has(v.transfer_id) && !v.keys.length && v.mapping !== "manual");
+    v.transfer_id && active.has(v.transfer_id) && !v.keys.length &&
+    v.mapping !== "manual" && v.mapping !== "extra");
 }
 
 export function SeasonProgress({ collection: c, rows }: { collection: CollectionDetail; rows: ReportRow[] }) {

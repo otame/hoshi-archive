@@ -1,6 +1,8 @@
 import { useAction } from "../api/load";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { Notice } from "../components/ui";
+import { BonusVideos } from "./BonusVideos";
+import { isBonus } from "./extraKinds";
 import Resequence from "./Resequence";
 import type { MappingUpdate } from "./useCollectionDetail";
 
@@ -28,19 +30,27 @@ export function MappingFix({
   setMapKeys: (keys: string) => void;
 }) {
   const report = c.report || {};
+  const videos = report.videos || [];
   const action = useAction();
   const single = mapping?.payload.action === "map" && mapping.payload.relative === rel;
   return (
-    <details>
+    <details id="mapping-fix">
       <summary>修正文件与目标集的对应</summary>
       <h4 className="map-title">
         {c.work.kind === "movie" ? "正片和花絮" : "整包按顺序重排"}
       </h4>
       <Resequence
-        videos={report.videos || []}
+        videos={videos.filter((v) => !isBonus(v))}
         transfers={report.transfers || []}
         targets={c.targets}
         rows={rows}
+        disabled={disabled}
+        mapping={mapping}
+        send={(payload) => action.run(() => issueAction(payload))}
+      />
+      <BonusVideos
+        videos={videos}
+        targets={c.targets}
         disabled={disabled}
         mapping={mapping}
         send={(payload) => action.run(() => issueAction(payload))}

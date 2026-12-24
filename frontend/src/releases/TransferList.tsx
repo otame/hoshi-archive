@@ -4,6 +4,7 @@ import { useAction } from "../api/load";
 import { Cloud115Transfer } from "./Cloud115";
 import type { ManifestWait, SeasonManifestConfirm, TransferReconcile } from "../api/types";
 import { sourceNames, states, stateTones } from "./releaseLabels";
+import { heldKeys } from "./transferModel";
 import type { TransferBatchState } from "./useTransferBatch";
 
 /** 还没拿到文件清单的下载：等了多久、试过几次、卡在哪里。清单到了会自动接着处理。 */
@@ -19,6 +20,17 @@ function manifestText(wait: ManifestWait): string {
       : ""),
     wait.reason,
   ].filter(Boolean).join(" · ");
+}
+
+/** 单集下载改过集号时，说明发布时是哪一集、现在算哪一集；没改过就不用说。 */
+function renumbered(task: Data): string {
+  const asked: string[] = task.target_keys || [], held = heldKeys(task);
+  if (!asked.length || asked.join() === held.join()) return "";
+  const freed = asked.filter(key => !held.includes(key));
+  return held.length
+    ? `提交时是 ${asked.join("、")}，改后对应 ${held.join("、")}` +
+      (freed.length ? `。${freed.join("、")} 已空出来，可以重新下载` : "")
+    : `提交时是 ${asked.join("、")}，已改为不入库，不再占用集号`;
 }
 
 /** 移除下错的下载：删掉 qB 里的任务和已经下载的文件，片单里不再列出它。 */
@@ -135,6 +147,7 @@ export function TransferList({
             </span>
           </div>}
           {(t.cloud?.kind !== "direct" || t.cloud?.message !== t.message) && t.message && <small>{t.message}</small>}
+          {renumbered(t) && <small>{renumbered(t)}</small>}
           {t.manifest_wait && <small>{manifestText(t.manifest_wait)}</small>}
           <Cloud115Transfer task={t} disabled={busy || picking} connected={connected}
             onAction={command => run(async () => {

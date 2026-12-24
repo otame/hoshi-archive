@@ -190,6 +190,41 @@ def _season_counts(rows, arc_mappings):
     ], len(paused_keys)
 
 
+def _new_extras(plan):
+    """下载里的附加视频：保留的放在哪里、带哪些字幕，忽略的有哪几个。"""
+    videos = {(v.get("transfer_id"), v["relative"]): v for v in plan.get("videos") or ()}
+    keys = {f["destination"]: f["key"] for f in plan["files"] if f["kind"] == "extra"}
+    subtitles = {}
+    for f in plan["files"]:
+        if f["kind"] == "extra_subtitle":
+            subtitles.setdefault(f["key"], []).append(Path(f["destination"]).name)
+    found = [
+        {
+            "relative": x["relative"],
+            "asset_id": (videos.get((x.get("transfer_id"), x["relative"])) or {}).get("asset_id"),
+            "kind": (videos.get((x.get("transfer_id"), x["relative"])) or {}).get("bonus") or "other",
+            "kept": True,
+            "destination": x.get("destination"),
+            "subtitles": subtitles.get(keys.get(x.get("destination")), []),
+        }
+        for x in plan.get("extras") or ()
+        if x.get("type") == "extra" and not x.get("replaced")
+    ]
+    found += [
+        {
+            "relative": v["relative"],
+            "asset_id": v["asset_id"],
+            "kind": v["bonus"],
+            "kept": False,
+            "destination": None,
+            "subtitles": [],
+        }
+        for v in plan.get("videos") or ()
+        if v.get("bonus") and v["mapping"] == "manual" and not v["keys"] and not v.get("extra")
+    ]
+    return sorted(found, key=lambda x: x["relative"])
+
+
 def summarize(plan, config):
     videos, companions = {}, {}
     for f in plan["files"]:
@@ -227,4 +262,5 @@ def summarize(plan, config):
         "arc_mappings": arc_mappings,
         "replacements": replacements,
         "old_extras": _old_extras(plan),
+        "extras": _new_extras(plan),
     }

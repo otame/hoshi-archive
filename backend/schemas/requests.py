@@ -168,12 +168,21 @@ class ConflictPick(Shape):
     existing_identity: str = Field(description="媒体库里现有文件的标识")
 
 
+class LibraryFilePick(Shape):
+    """入库预览 summary.library_files 里的一个旧文件；任何一边的文件变了，这个选择就失效。"""
+
+    path: str
+    identity: str
+    source_identity: str
+    replace: bool = Field(description="true 换掉，false 保留")
+
+
 class IssueDecision(JsonBody):
     """处理片单问题。waive 放行字幕要求、hard_sub 确认硬字幕、subtitle 选定字幕候选、
     map 指定文件对应的集号、resequence 把一组文件依次对到连续的集上、
     replace_existing 用新下载的文件换掉媒体库里占着位置的文件、keep_existing 保留现有文件、
     replace_subtitle 和 keep_subtitle 对同名字幕做同样的选择、keep_extras 和 remove_extras
-    决定旧版特典是留下还是随旧版移除。"""
+    决定旧版特典是留下还是随旧版移除、replace_files 选择预览里列出的哪些旧文件由新下载的换掉。"""
 
     action: SkipValidation[
         Literal[
@@ -188,6 +197,7 @@ class IssueDecision(JsonBody):
             "keep_subtitle",
             "keep_extras",
             "remove_extras",
+            "replace_files",
         ]
         | None
     ] = None
@@ -226,6 +236,9 @@ class IssueDecision(JsonBody):
         description="replace_existing、keep_existing、replace_subtitle、keep_subtitle："
         "要处理的冲突；任何一处的文件有变化时"
         "整批返回 409",
+    )
+    replacements: SkipValidation[list[LibraryFilePick] | None] = Field(
+        None, description="replace_files：预览 summary.library_files 里要改动的旧文件"
     )
 
 
@@ -530,6 +543,10 @@ class TransferSubmit(JsonBody):
     qb_category: SkipValidation[str] = ""
     idempotency_key: SkipValidation[str | None] = None
     confirm_season_pack: SkipValidation[bool | None] = None
+    policy: SkipValidation[DownloadPolicy | None] = Field(
+        None,
+        description="只看 preview：片单自动入库时，为 true 表示这次下载先预览再入库，片单设置不变",
+    )
     demo_recipe: SkipValidation[str | None] = Field(None, description="仅演示模式")
 
 

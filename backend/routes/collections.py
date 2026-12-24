@@ -60,6 +60,7 @@ class Timing:
 def collections(request: Request):
     timing = Timing(request)
     library = request.app.state.library
+    collected = library.utcnow()
     cols = library.listed()
     timing.mark("read")
     items = listing.entries(library, request.app.state.mode, cols)
@@ -73,7 +74,7 @@ def collections(request: Request):
     timing.mark("assemble")
     # 直接给 JSONResponse：返回 dict 时 FastAPI 会用 jsonable_encoder 逐个字段递归一遍，
     # 片单一多，这一步比查库和组装加起来还慢。这里的值本来就都是 JSON 原生类型。
-    return timing.json({"items": items})
+    return timing.json({"collected_at": collected, "items": items})
 
 
 @router.post("/collections/{cid}/pause")
@@ -150,13 +151,16 @@ def create_collection(request: Request, payload: rq.CollectionCreate):
 
 @router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
 def detail(request: Request, cid: str):
+    from ..media.decisions import mapping_progress
     from ..media.ledger import collection_source_tiers
     from ..tracking.service import get_subscription
 
+    timing = Timing(request)
     library = request.app.state.library
     mode = request.app.state.mode
     upgrade_scanner = request.app.state.upgrade_scanner
     c = library.collection(cid)
+    timing.mark("read")
     cfg = library.config()
     transfers = listing.current_transfers(library, cfg, c)
     if transfers or "transfers" in c["report"]:
@@ -167,6 +171,7 @@ def detail(request: Request, cid: str):
     ).get(cid)
     c["subscription"] = get_subscription(library, cid, include_items=False)
     readiness.annotate(library.folder, cfg, [c], mode=mode, activity=library.record_activity)
+    c["mapping_progress"] = mapping_progress(c)
     c["upgrade_watch"] = upgrade_scanner.describe(c)
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
@@ -178,7 +183,8 @@ def detail(request: Request, cid: str):
             (cid,),
         )
     ]
-    return JSONResponse(c)
+    timing.mark("assemble")
+    return timing.json(c)
 
 
 @router.get("/collections/{cid}/archive-scope", responses=returns(rs.ArchiveOptions))

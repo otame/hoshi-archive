@@ -6,16 +6,19 @@ import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from ..settings import known_media_roots
-from ..storage import dump, fingerprint, json_dict
+from ..storage import dump, fingerprint, json_dict, needs_preview
 from .plan_jobs import Busy
 
 log = logging.getLogger(__package__)  # 日志来源保持「backend.library」
 LEASE_SECONDS = 120
+#: 改过集号以后，最多等这么久的重新核对；期间保留上一份结果。
+REMAP_GRACE = 60
 
 
 class Interrupted(Exception):
@@ -255,6 +258,8 @@ class Planning:
         return {key for key, number in numbers.items() if number in later}
 
     def _record(self, c, batch, plan, issues):
+        from ..media.decisions import mapping_stamp
+
         issues = [*issues, *self.online.issues(c, plan["rows"]), *plan.get("issues", [])]
         for row in plan["rows"]:
             for item in row.get("issues", []):
@@ -276,6 +281,7 @@ class Planning:
             issues=list(unique.values()),
             transfers=batch.get("transfers", []),
             plan_version=plan["plan_version"],
+            mapping_stamp=mapping_stamp(c["decisions"]),
         )
         for transfer in report["transfers"]:
             transfer["verified_keys"] = [
@@ -350,11 +356,23 @@ class Planning:
                 },
                 [],
             )
-        config, _, plan, issues = self.compute(c)
+        config, batch, plan, issues = self.compute(c)
+        if self._remapping(c, batch):
+            raise Busy("新的集号已保存，正在重新核对下载文件，请稍后再试")
         return config, plan, issues
+
+    def _remapping(self, c, batch):
+        """刚改过集号，下载清单还没按新的对应核对完：这时算出来的计划缺文件，不能拿来
+        入库，也不该把已有的进度换成 0。核对迟迟没有完成的照常报告等待的原因。"""
+        if not batch.get("rechecking") or not c["report"].get("rows"):
+            return 0
+        changed = datetime.fromisoformat(c["updated"]).timestamp()
+        left = changed + REMAP_GRACE - self.now()
+        return left if 0 < left <= REMAP_GRACE else 0
 
     def preview(self, cid, *, started=None):
         """生成入库预览。拿到片库、真正开始时调用 ``started``。"""
+        from ..media.conflicts import library_files
         from ..media.plan_summary import summarize
 
         with self.working(), self._media_session(cid) as (c, lease):
@@ -369,7 +387,11 @@ class Planning:
                     (pid, cid, plan["plan_version"], dump(plan)),
                 )
             if not plan.get("layout_changes"):
-                plan = {**plan, "summary": summarize(plan, config)}
+                summary = summarize(plan, config)
+                summary["library_files"] = library_files(
+                    self.folder, config, {**c, "plex_files": self._plex_files(c)}, plan
+                )
+                plan = {**plan, "summary": summary}
             return {**plan, "id": pid, "issues": [*plan.get("issues", []), *issues]}
 
     def apply(self, pid, version):
@@ -396,7 +418,7 @@ class Planning:
                 layout = migrate_layout(self.folder, config, c, apply=True)
                 self.wake(cid, lease=lease)
                 return {"scheduled": False, "renamed": layout["count"]}
-            if c["policy"].get("preview"):
+            if needs_preview(c):
                 approval.confirm(self.folder, cid, plan)
             try:
                 self.wake(cid, lease=lease)

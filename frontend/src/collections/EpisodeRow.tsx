@@ -4,6 +4,7 @@ import type { useAction } from "../api/load";
 import { Icon } from "../components/icons";
 import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
+import { duration, extraKinds } from "./extraKinds";
 import { BdStep, rowState, subtitleState, tierBadge } from "./detailParts";
 import { SubtitleChoice, SubtitleOptions } from "./SubtitleChoice";
 import { stageLabels } from "../components/readiness";
@@ -137,9 +138,16 @@ function EpisodeDetail({
     <div className="ep-detail">
       {/* 同名字幕的说明写在下面的对比里，不重复提示。 */}
       {r.issues?.filter((i) => !(i.code === "TARGET_CONFLICT" && r.subtitle_conflicts?.length)).map((i, n) => (
-        <Notice key={n} tone="warn">
-          {i.message}
-        </Notice>
+        <React.Fragment key={n}>
+          <Notice tone="warn">{i.message}</Notice>
+          {i.code === "MAPPING_CONFLICT" && (
+            <ClashingFiles
+              issue={i}
+              disabled={disabled}
+              send={(payload) => action.run(() => issueAction(payload))}
+            />
+          )}
+        </React.Fragment>
       ))}
       {r.subtitle_conflicts?.map((s) => (
         <SubtitleChoice
@@ -252,5 +260,51 @@ function EpisodeDetail({
         </div>
       )}
     </div>
+  );
+}
+
+// 几个文件抢同一集：把各自的目录、类别、片长和片长相近的特别篇摆出来，直接决定哪个不是这一集。
+function ClashingFiles({
+  issue,
+  disabled,
+  send,
+}: {
+  issue: NonNullable<ReportRow["issues"]>[number];
+  disabled: boolean;
+  send: (payload: IssueDecision) => void;
+}) {
+  const settle = (id: string, keys: string[], extra = false) =>
+    send({ action: "resequence", mappings: { [id]: keys }, extras: extra ? [id] : [] });
+  return (
+    <ul className="clash-files" aria-label="对应同一集的文件">
+      {issue.assets?.map((a) => {
+        const at = a.relative.lastIndexOf("/");
+        const id = a.asset_id;
+        return (
+          <li key={id || a.relative}>
+            <code>{a.relative.slice(at + 1)}</code>
+            <small className="muted">
+              {[
+                at > 0 ? "目录 " + a.relative.slice(0, at) : "",
+                a.kind ? "看起来是" + extraKinds[a.kind] : "",
+                a.duration_seconds ? "片长 " + duration(a.duration_seconds) : "",
+                a.specials?.length ? "片长与 " + a.specials.join("、") + " 相近" : "",
+              ].filter(Boolean).join(" · ")}
+            </small>
+            {id && (
+              <div className="actions">
+                {a.specials?.map((key) => (
+                  <button key={key} disabled={disabled} onClick={() => settle(id, [key])}>
+                    改成 {key}
+                  </button>
+                ))}
+                <button disabled={disabled} onClick={() => settle(id, [], true)}>放进 Other</button>
+                <button disabled={disabled} onClick={() => settle(id, [])}>忽略</button>
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

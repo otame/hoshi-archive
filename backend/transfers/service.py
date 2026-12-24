@@ -195,7 +195,8 @@ def submission_guard(library, config, collection=None):
         yield
 
 
-def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_batch=None, library=None):
+def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_batch=None, library=None, hold=None):
+    """登记一个下载。``hold(任务编号)`` 在关联提交之前调用，用来先记下一次性预览。"""
     if c.get("cancelled") or c.get("state", "active") != "active":
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
     role = _role(body)
@@ -217,6 +218,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
         known = None
     if known:
         with submission_guard(library, config, c):
+            if hold and known["status"] != "retired":
+                hold(known["id"])
             return _replay(root, mode, request, known)
     if body.get("downloader", "qb") not in ("qb", "115"):
         raise TransferError("INVALID_INPUT", "不支持的下载器")
@@ -251,6 +254,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
         if known:
             _require_same_signature(known, request.signature)
             if not (replacing_retired and known["status"] == "retired"):
+                if hold and known["status"] != "retired":
+                    hold(known["id"])
                 return public_transfer(known)
             conn.execute(
                 "DELETE FROM intents WHERE collection=? AND key=?",
@@ -276,6 +281,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
             if direct:
                 cloud_jobs.create(conn, ident, "direct", checked)
         _link_transfer(conn, request, ident, client, p.hashes, options)
+        if hold:
+            hold(ident)
         row = conn.execute("SELECT * FROM transfers WHERE id=?", (ident,)).fetchone()
     return public_transfer(row)
 
@@ -1057,6 +1064,7 @@ def _snapshot_assets(root, config, row, collection):
     if not row["fingerprint"] or row["fingerprint"] != review_fingerprint(config, row, collection):
         row["review_issue"] = None
         if status == "ready":
+            row["rechecking"] = bool(row["fingerprint"] and row["version"])
             raise TransferError("WAIT_FILES", "等待核对下载器文件清单")
         return [], None
     files = load(row["manifest"])
@@ -1116,6 +1124,8 @@ def load_assets(root, config, collection):
     }
     if verify_local:
         batch["verify_local"] = verify_local
+    if any(r.get("rechecking") for r in rows):
+        batch["rechecking"] = True  # 清单核对过，选集或映射变了要再核一遍。
     manifests = {
         (r["id"], r["title"]): r["manifest_names"]
         for r in rows if r.get("manifest_names")

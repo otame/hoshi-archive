@@ -8,8 +8,10 @@ import json
 
 from . import readiness
 from .media import approval
+from .media.decisions import effective_keys
 from .media.ledger import collection_source_tiers
 from .settings import known_media_roots
+from .storage import needs_preview
 from .transfers import service
 from .transfers.store import public_transfer
 
@@ -25,6 +27,8 @@ def current_transfers(library, cfg, collection):
     for row in rows:
         task = public_transfer(row)
         previous = reported.get(task["id"], {})
+        if "target_keys" in task:
+            task["effective_keys"] = effective_keys(row, collection)
         if "verified_keys" in previous:
             task["verified_keys"] = previous["verified_keys"]
         if task["status"] == "ready" and previous.get("status") == "waiting_files":
@@ -34,8 +38,8 @@ def current_transfers(library, cfg, collection):
 
 
 def _awaiting_preview(col):
-    """开了「入库前预览」、有整理好但还没放进媒体库的集：要有人来核对。"""
-    if not (col.get("policy") or {}).get("preview"):
+    """入库前要预览、有整理好但还没放进媒体库的集：要有人来核对。"""
+    if not needs_preview(col):
         return False
     rows = (col.get("report") or {}).get("rows") or []
     return any(
@@ -208,45 +212,40 @@ def scope(targets):
     return {"seasons": seasons, "first_episode": first, "last_episode": last}
 
 
+def _work_owner(work):
+    return work.get("provider"), work.get("kind"), str(work.get("source_id"))
+
+
 def siblings(library, col):
     """同一部作品的全部片单（含这一张），按季排好；只有这一张时为空。
 
     片单按季建，片库的海报墙把同一部作品的几季合成一张海报，片单页就靠这个在几季之间切换。
     已经并进收藏片单的追更片单（见 merged_into()）也在里面，带着并进了哪张：界面不把它
-    当成单独的一季。只读编号、类型、目标集这几列，只有并进去的追更片单再读一次 report 数
-    换掉了几集：片单页每隔几秒读一次，不为它把整个片库解析一遍。
+    当成单独的一季。并进去的追更片单另外数出换掉了几集。
     """
     work = col["work"]
-    rows = library.store.all(
-        "SELECT id,created,kind,ordering,targets,cancelled,state FROM collections "
-        "WHERE state<>'deleted' "
-        "AND json_extract(work,'$.provider')=? AND json_extract(work,'$.kind')=? "
-        "AND CAST(json_extract(work,'$.source_id') AS TEXT)=?",
-        (work["provider"], work["kind"], str(work["source_id"])),
+    owner = _work_owner(work)
+    # 和片库列表共用解析好的片单：直接查库要翻遍每一行，片单多、磁盘忙时要等好几秒。
+    cols = sorted(
+        (c for c in library.listed() if _work_owner(c["work"]) == owner), key=lambda c: c["created"]
     )
-    if len(rows) < 2:
+    if len(cols) < 2:
         return []
-    found = []
-    for row in rows:
-        try:
-            targets = json.loads(row["targets"] or "[]")
-        except ValueError:
-            targets = []
-        if not isinstance(targets, list):
-            targets = []
-        found.append(
-            {
-                "id": row["id"],
-                "kind": row["kind"],
-                "order": row["ordering"] or "aired",
-                "created": row["created"],
-                "work": work,
-                "targets": targets,
-                "cancelled": bool(row["cancelled"]),
-                "state": row["state"],
-                **scope(targets),
-            }
-        )
+    reports = {c["id"]: c["report"] for c in cols}
+    found = [
+        {
+            "id": c["id"],
+            "kind": c["kind"],
+            "order": c["order"] or "aired",
+            "created": c["created"],
+            "work": work,
+            "targets": c["targets"],
+            "cancelled": c["cancelled"],
+            "state": c["state"],
+            **scope(c["targets"]),
+        }
+        for c in cols
+    ]
     marks = ",".join("?" for _ in found)
     followed = following(
         library.store.all(
@@ -261,7 +260,7 @@ def siblings(library, col):
         # 并进去的追更片单：几集已经换成 BD、哪几集在库里还是 WEB 版。BD 那一页的
         # 逐集状态里，这几集照 WEB 版本身的片源、字幕和入库情况显示，不算缺片。
         item["replaced"], item["web_episodes"] = (
-            _web_record(library, item["id"]) if item["merged_into"] else (None, None)
+            _web_record(reports[item["id"]]) if item["merged_into"] else (None, None)
         )
 
     def position(item):
@@ -286,14 +285,9 @@ _WEB_FIELDS = (
 )
 
 
-def _web_record(library, cid):
+def _web_record(report):
     """追更片单的 (换成 BD 的集数, 还是 WEB 版、在库里的那几集)，按集号排。"""
-    row = library.store.one("SELECT report FROM collections WHERE id=?", (cid,))
-    try:
-        report = json.loads(row["report"] or "{}") if row else {}
-    except ValueError:
-        report = {}
-    rows = report.get("rows") if isinstance(report, dict) else None
+    rows = report.get("rows")
     rows = [r for r in rows or () if isinstance(r, dict)]
     # 用户手动选了另一个 WEB 版的集也算被换掉，但那不是 BD。
     replaced = sum(

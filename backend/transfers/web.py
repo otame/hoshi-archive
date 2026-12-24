@@ -3,7 +3,9 @@
 import re
 from pathlib import Path
 
+from ..activity import TRANSFER_STATES
 from ..bd_structure import bonus_material, episode_evidence, seasons_in
+from ..media.decisions import effective_keys
 from ..media.ledger import classify_release_source
 from ..release_seasons import named_part, part_offset
 from ..release_titles import CHAPTER, film_marked, other_chapter, plain_text
@@ -37,19 +39,40 @@ def require_archive(collection, config):
 
 
 def occupied(library, collection):
-    """已入库或在途的目标集及其种子。重试相同的下载仍走幂等逻辑。"""
+    """已入库或在途的目标集：{集号: 占用它的下载}，只靠媒体库里的文件占用时列表为空。
+
+    按改过集号以后实际对应的集算，不按下载时的发布编号算（见 effective_keys）。
+    """
     from . import service
 
     keys = {
-        row["key"]: set() for row in collection["report"].get("rows", []) if row.get("published")
+        row["key"]: [] for row in collection["report"].get("rows", []) if row.get("published")
     }
     for row in service.list_transfers(library.folder, library.config(), collection["id"]):
         if row["link_role"] != "episode" or row["status"] == "rejected":
             continue
-        for key in load(row["link_target_keys"] or "[]"):
+        for key in effective_keys(row, collection):
             if row["status"] != "retired" or key in keys:
-                keys.setdefault(key, set()).update(load(row["hashes"]))
+                keys.setdefault(key, []).append(row)
     return keys
+
+
+def _require_free(key, holders, hashes):
+    """同一集已有别的下载或成品时，说清楚是谁占着、怎样才能再下。"""
+    if holders is None or any(not set(hashes).isdisjoint(load(row["hashes"])) for row in holders):
+        return  # 没人占用，或者就是同一个种子的重复提交。
+    active = [row for row in holders if row["status"] != "retired"]
+    if not active:
+        message = f"{key} 已经在媒体库里，请重新选择缺集"
+    else:
+        row = active[0]
+        released = load(row["link_target_keys"] or "[]")
+        moved = f"，发布编号是 {'、'.join(released)}" if released != [key] else ""
+        message = (
+            f"{key} 已有下载任务「{row['title']}」（{TRANSFER_STATES.get(row['status'], '处理中')}{moved}）。"
+            "它不是这一集时，先在片单里改正它的集号，否则等它入库，或移除这个下载"
+        )
+    raise TransferError("DUPLICATE", message, 409)
 
 
 def _is_bd(title):
@@ -311,20 +334,20 @@ def _submit(library, context, body, choices):
 
     with service.submission_guard(library, config):
         if draft:
-            collection = library.find_equivalent(**selected) or library.create(**selected)
+            collection = work_search.existing_order(library, selected) or library.create(**selected)
         else:
             collection = library.collection(context["id"])
             if collection["targets"] != context["targets"]:
                 invalid("片单范围已变化，请重新搜索")
         require_archive(collection, library.config())
+        hold = work_search.preview_hold(
+            library, collection, {"policy": selected["policy"]} if draft else body
+        )
         if prepared[0][0]["role"] == "episode":
             existing = occupied(library, collection)
             for payload, data in prepared:
                 key = payload["target_keys"][0]
-                if key in existing and existing[key].isdisjoint(data[0].hashes):
-                    raise TransferError(
-                        "DUPLICATE", f"{key} 已入库或已有下载任务，请重新选择缺集", 409
-                    )
+                _require_free(key, existing.get(key), data[0].hashes)
             # 同一批单集在一个下载库事务中登记。任何一集冲突都不会留下半批任务。
             with db(root, config["mode"]) as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -337,6 +360,7 @@ def _submit(library, context, body, choices):
                         search_scope=context,
                         prepared=data,
                         episode_batch=conn,
+                        hold=hold,
                     )
                     for payload, data in prepared
                 ]
@@ -346,13 +370,13 @@ def _submit(library, context, body, choices):
             payload, data = prepared[0]
             tasks = [
                 service.submit(
-                    root, config, collection, payload, search_scope=context, prepared=data
+                    root, config, collection, payload, search_scope=context, prepared=data, hold=hold
                 )
             ]
         cid = collection["id"]
         library.set_web_subtitles(cid, assumption)
         library.wake(cid)
-    return {"collection_id": cid, "transfers": tasks}
+    return {"collection_id": cid, "transfers": tasks, "entry": work_search.entry(library, cid)}
 
 
 def download(library, sid, context, body):
@@ -380,4 +404,8 @@ def import_manual(library, context, body):
         invalid("请选择发行包或单集")
     payload["idempotency_key"] = "web-import:" + digest(dumps(payload))
     result = _submit(library, context, body, [(payload, None)])
-    return {"collection_id": result["collection_id"], "transfer": result["transfers"][0]}
+    return {
+        "collection_id": result["collection_id"],
+        "transfer": result["transfers"][0],
+        "entry": result["entry"],
+    }

@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..bd_structure import (
+    bonus_kind,
     episode_evidence,
     has_decimal_episode,
     in_specials_directory,
@@ -404,6 +405,25 @@ def _prepare_arc_plans(assets, collection, decisions, roots, roles):
     return plans
 
 
+def _bonus(category, role, rel, collection):
+    """按文件名会归入附加视频的，记下它是哪一类；手动改动以后仍列在附加视频里。"""
+    if category != "extra" and role != "extra":
+        return {}
+    return {"bonus": bonus_kind(rel, collection["work"]) or "other"}
+
+
+def _automatic_extra(rel, ident, transfer, bonus):
+    return {
+        "relative": rel,
+        "asset_id": ident,
+        "transfer_id": transfer,
+        "keys": [],
+        "mapping": "extra",
+        "extra": True,
+        **bonus,
+    }
+
+
 def source_entries(
     data_dir,
     config,
@@ -451,9 +471,11 @@ def source_entries(
                     "keys": [],
                     "mapping": "manual",
                     "extra": True,
+                    **_bonus(category, role, rel, collection),
                 }
             )
             continue
+        bonus = _bonus(category, role, rel, collection)
         if manual and category == "extra":
             category = "video"  # The user's own assignment outranks the file name.
         elif role == "extra":
@@ -462,6 +484,9 @@ def source_entries(
             extras.append(
                 {"relative": rel, "type": category, "transfer_id": a.get("transfer_id")}
             )
+            if category == "extra":
+                # 自动归入 Other 的也列出来，可以逐个忽略或改成某一集。
+                listing.append(_automatic_extra(rel, asset_id, a.get("transfer_id"), bonus))
             issues.extend(
                 _non_video_issues(data_dir, collection, roots, a, rel, category, assets)
             )
@@ -472,6 +497,7 @@ def source_entries(
             "transfer_id": a.get("transfer_id"),
             "keys": [],
             "mapping": "manual" if manual else None,
+            **bonus,
         }
         listing.append(listed)
         if role == "film":
@@ -574,9 +600,11 @@ def source_entries(
                 extras.append(
                     {"relative": problem["relative"], "type": "extra", "transfer_id": transfer}
                 )
-                listing[:] = [
-                    video for video in listing if video["asset_id"] != problem["asset_id"]
-                ]
+                rel, ident = problem["relative"], problem["asset_id"]
+                kept = _automatic_extra(
+                    rel, ident, transfer, _bonus("extra", None, rel, collection)
+                )
+                listing[:] = [kept if v["asset_id"] == ident else v for v in listing]
             else:
                 issues.append(problem)
     return found, issues, extras

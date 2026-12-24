@@ -1,5 +1,6 @@
 """文件识别、冲突处理与媒体入库计划。"""
 
+import json
 import os
 from pathlib import Path
 
@@ -9,8 +10,9 @@ from media_fixtures import ASS, WORK, _run, _targets, media_library  # noqa: F40
 from media_fixtures import _file as media_file
 from media_fixtures import _run as run_media
 
-from backend.media import publish, source_files, workflow
+from backend.media import publish, retirement, source_files, workflow
 from backend.media.core import MediaError
+from backend.media.plan_summary import summarize
 
 SHOW = {"kind": "tv", "title": "Show"}
 
@@ -225,8 +227,16 @@ def test_two_files_for_one_episode_conflict(lib):
             "message": "多个文件对应同一集，请确认或忽略其中一个",
             "key": "S01E01",
             "assets": [
-                {"relative": a["relative"], "asset_id": "tr_a:" + a["relative"]},
-                {"relative": b["relative"], "asset_id": "tr_b:" + b["relative"]},
+                {
+                    "relative": a["relative"],
+                    "asset_id": "tr_a:" + a["relative"],
+                    "duration_seconds": 1440.0,
+                },
+                {
+                    "relative": b["relative"],
+                    "asset_id": "tr_b:" + b["relative"],
+                    "duration_seconds": 1440.0,
+                },
             ],
         }
     ]
@@ -852,3 +862,57 @@ def test_arc_subtitle_title_conflict_pauses_only_that_episode_until_confirmed(li
     assert resolved["summary"]["paused"] == 0
     assert len([f for f in resolved["files"] if f["kind"] == "video"]) == 52
     assert len([f for f in resolved["files"] if f["kind"] == "subtitle"]) == 52
+
+
+@pytest.mark.integration
+def test_automatic_extras_can_be_left_out_or_filed_as_an_episode(lib):
+    c = lib.create(WORK, "aired", _targets("S01E01", "S01E02", "S00E01"), {"preview": False})
+    root = "Hoshi Archive S01 [BDRip]/"
+    episodes = [
+        _file(lib, f"{root}Hoshi Archive - {n:02d}.mkv", f"episode {n}".encode(), "tr", "bdrip")
+        for n in (1, 2)
+    ]
+    comics = [
+        _file(lib, f"{root}Manga/Hoshi Archive [{n:02d}].mkv", f"comic {n}".encode(), "tr", "bdrip")
+        for n in (1, 2)
+    ]
+    subtitle = _file(lib, f"{root}Manga/Hoshi Archive [02].sc.ass", ASS, "tr", "bdrip")
+    recap = _file(lib, f"{root}SPs/Hoshi Archive Recap Digest PV.mkv", b"recap", "tr", "bdrip")
+    assets = [*episodes, *comics, subtitle, recap]
+
+    # 漫画短片同样编 01、02，正片照常对上，不报冲突；每个附加视频都列得出来。
+    plan = _plan(lib, c, assets)
+    assert not plan["issues"]
+    assert [_row(plan, f"S01E0{n}")["relative"] for n in (1, 2)] == [a["relative"] for a in episodes]
+    found = {v["relative"]: v for v in plan["videos"] if v.get("bonus")}
+    assert {r: (v["bonus"], v["mapping"], v["keys"]) for r, v in found.items()} == {
+        comics[0]["relative"]: ("comic", "extra", []),
+        comics[1]["relative"]: ("comic", "extra", []),
+        recap["relative"]: ("recap", "extra", []),
+    }
+    listed = {x["relative"]: x for x in summarize(plan, lib._config_for(c))["extras"]}
+    assert all(x["kept"] and x["destination"] for x in listed.values())
+    assert len(listed[comics[1]["relative"]]["subtitles"]) == 1
+
+    report, _ = lib._record(lib.collection(c["id"]), {"transfers": []}, plan, [])
+    with lib.store.tx() as run:
+        run("UPDATE collections SET report=? WHERE id=?", (json.dumps(report), c["id"]))
+
+    # 忽略一个只少那一个和它的字幕；另一个改成特别篇；其余不变。
+    ident = {rel: v["asset_id"] for rel, v in found.items()}
+    lib.decide(
+        c["id"],
+        "resequence",
+        {"mappings": {ident[comics[1]["relative"]]: [], ident[recap["relative"]]: ["S00E01"]}},
+    )
+    plan, result, after, _ = _run(lib, c, assets)
+    assert not result["issues"] and sorted(result["published"]) == ["S00E01", "S01E01", "S01E02"]
+    home = Path(_row(after, "S01E01")["destination"]).parent
+    assert [p.read_bytes() for p in (home / "Other").rglob("*") if p.is_file()] == [b"comic 1"]
+    assert Path(_row(after, "S00E01")["destination"]).read_bytes() == b"recap"
+    listed = {x["relative"]: x["kept"] for x in summarize(after, lib._config_for(c))["extras"]}
+    assert listed == {comics[0]["relative"]: True, comics[1]["relative"]: False}
+    # 忽略的文件没有入库，不能当作已核验的下载源去清理。
+    proof = retirement._proof(lib.folder, lib.collection(c["id"]), after, assets, "tr")
+    kept = {a["path"] for a in assets} - set(proof["covered"])
+    assert kept == {comics[1]["path"], subtitle["path"]}

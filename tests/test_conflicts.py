@@ -335,3 +335,70 @@ def test_replacement_comparison_surfaces_fps_channels_and_subtitles(lib, monkeyp
     assert rep["tracks"]["fps"] == 23.976
     assert rep["tracks"]["audio_channels"] == ["5.1"]
     assert rep["tracks"]["subtitle_languages"] == ["zh-Hans", "ja"]
+
+
+def test_old_files_left_in_place_are_listed_and_replaced_one_by_one(lib):
+    """外部整理的 MP4 整季：新文件没有识别为 BD，不会自动换掉，预览里要列出来由人选。"""
+    c = _order(lib, "S01E01", "S01E02")
+    assets = [_web(lib, k) for k in ("S01E01", "S01E02")]
+    cfg = lib._config_for(c)
+    plan = workflow.build_plan(lib.folder, cfg, c, assets)
+    season = Path(plan["rows"][0]["destination"]).parent
+    season.mkdir(parents=True)
+    old = [season / f"[Old] Hoshi Archive - {k}.mp4" for k in ("S01E01", "S01E02")]
+    for path in old:
+        path.write_bytes(b"old " + path.name.encode())
+    subtitles = [p.with_suffix(".zh-Hans.ass") for p in old]
+    for path in subtitles:
+        path.write_text(ASS, encoding="utf-8")
+    extra = season / "Other" / "NCOP1.mkv"
+    extra.parent.mkdir()
+    extra.write_bytes(b"old extra")
+
+    def listed():
+        preview = lib.preview(c["id"])
+        items = preview["summary"]["library_files"]
+        rs.PlanSummary.model_validate(preview["summary"])
+        return {i["key"]: i for i in items}
+
+    def choose(item, replace=True):
+        names = ("path", "identity", "source_identity")
+        pick = {**{n: item[n] for n in names}, "replace": replace}
+        return lib.decide(c["id"], "replace_files", {"replacements": [pick]})
+
+    lib.compute = _computed(lib, c, assets)
+    with pytest.raises(HTTPException) as refused:
+        choose({"path": str(old[0]), "identity": "x", "source_identity": "y"})
+    assert refused.value.status_code == 409  # 还没有预览可选。
+    before = listed()
+    assert [before[k]["path"] for k in sorted(before)] == [str(p) for p in old]
+    assert all(not i["replaced"] and i["selectable"] and "BD" in i["reason"] for i in before.values())
+    assert before["S01E01"]["subtitles"] == [subtitles[0].name]
+
+    # 选过以后文件又变了：整批不动，重新预览再选。
+    old[0].write_bytes(b"changed after the preview")
+    with pytest.raises(HTTPException) as refused:
+        choose(before["S01E01"])
+    assert refused.value.status_code == 409
+    choose(listed()["S01E01"])
+    after = listed()
+    assert (after["S01E01"]["replaced"], after["S01E02"]["replaced"]) == (True, False)
+    assert old[0].exists()  # 只是预览，还没有写入。
+
+    _, result, _, _ = _run(lib, c, assets)
+    assert sorted(result["published"]) == ["S01E01", "S01E02"] and not result["issues"]
+    assert not old[0].exists() and not subtitles[0].exists()
+    assert old[1].exists() and subtitles[1].exists() and extra.read_bytes() == b"old extra"
+
+
+def _computed(lib, c, assets):
+    """预览用的整理结果，下载清单换成测试给的文件。"""
+
+    def compute(collection):
+        cfg = lib._config_for(collection)
+        plan = workflow.build_plan(
+            lib.folder, cfg, collection, assets, collection["decisions"]
+        )
+        return cfg, {"transfers": [], "assets": assets}, plan, []
+
+    return compute

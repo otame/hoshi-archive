@@ -17,15 +17,22 @@ export function mergeTransfers(local: Data[], reported: Data[], latest: Data[], 
   return transfers;
 }
 
-/** 已经有着落的目标集：入库了的、作品页草稿里占着的、还有效的下载认领了的。 */
-export function occupiedKeys(rows: Data[], draft: string[], transfers: Iterable<Data>) {
-  const occupied = new Set<string>(rows.filter((row: Data) => row.published).map((row: Data) => row.key));
-  for (const key of draft) occupied.add(key);
+/** 单集下载现在实际占着的集：改过集号以改过的为准，不再占着原来那一集。 */
+export function heldKeys(task: Data): string[] {
+  return task.effective_keys ?? task.target_keys ?? [];
+}
+
+/** 已经有着落的目标集，和占着它的是谁：入库了的、作品页草稿里占着的、还有效的下载认领了的。 */
+export function occupants(rows: Data[], draft: string[], transfers: Iterable<Data>) {
+  const held = new Map<string, string>();
+  for (const key of draft) held.set(key, "已入库或已提交");
   for (const task of transfers) {
     if (!["rejected", "retired"].includes(task.status))
-      for (const key of task.target_keys || []) occupied.add(key);
+      for (const key of heldKeys(task))
+        held.set(key, `已由「${task.title}」占用，移除那个下载或改掉它的集号后可以重新选`);
   }
-  return occupied;
+  for (const row of rows) if (row.published) held.set(row.key, "已入库");
+  return held;
 }
 
 /** 已经有文件入库的下载。 */

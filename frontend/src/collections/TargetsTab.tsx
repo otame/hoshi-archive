@@ -58,6 +58,17 @@ export function TargetsTab({
   const undecided = rows.filter((r) => r.conflict && !conflicts.chosen[r.source_identity || ""]);
   const sameName = rows.filter((r) =>
     r.subtitle_conflicts?.some((s) => !conflicts.chosen[s.source_identity]));
+  // 一批文件都对不上，多半是整包编号不同：先给整包重排，不用逐集点开改。
+  const clashing = c.work.kind === "tv"
+    ? rows.filter((r) => r.status === "mapping_conflict" || r.status === "mapping_required").length +
+      (report.issues || []).filter((i) => !i.key && i.code === "MAPPING_REQUIRED").length
+    : 0;
+  const resequence = () => {
+    const form = document.getElementById("mapping-fix") as HTMLDetailsElement | null;
+    if (!form) return;
+    form.open = true;
+    form.scrollIntoView({ block: "start" });
+  };
   // Plex 里原本就有的集不用再选片源。
   const had = new Set(c.readiness?.episodes?.filter((e) => e.stage === "library").map((e) => e.key));
   return (
@@ -95,6 +106,14 @@ export function TargetsTab({
         document.getElementById("archive-scope")?.scrollIntoView({ block: "center" })}>
         核对 {unassigned.length} 个未匹配文件，可跨季指定特别篇 ↑
       </button>}
+      {clashing > 2 && !c.mapping_progress?.updating && (
+        <Notice tone="warn">
+          <span className="clash-batch">
+            {clashing} 处集号有冲突或没对上。如果是整包的编号不一样，可以按顺序一次排好，不用逐个改。
+            <button disabled={disabled} onClick={resequence}>整包按顺序排</button>
+          </span>
+        </Notice>
+      )}
       {report.issues
         ?.filter((i) => !i.key && i.code !== "OTHER_FILM" && !(i.asset_id && unassigned.includes(i.asset_id)
           && (i.code === "MAPPING_REQUIRED" || i.code === "MAPPING_CONFLICT")))

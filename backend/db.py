@@ -39,6 +39,7 @@ backend/media 等模块还会用 :func:`readonly_library` 只读 library.sqlite3
 （Storage 启动时、:func:`migrate_schema` 建库或升级时），这里不重复设置。
 """
 
+import itertools
 import os
 import sqlite3
 import threading
@@ -263,6 +264,50 @@ def _put_back(idle, key, conn, ident):
         for old, _ in dropped:
             with suppress(Exception):
                 old.close()
+
+
+# --- 数据库有没有变过 ----------------------------------------------------------
+
+_watched = OrderedDict()  # 路径 → (连接, 文件身份, 第几个连接)
+_watch_lock = threading.Lock()
+_watch_serial = itertools.count()
+
+
+def change_stamp(path):
+    """数据库内容的变更记号：两次相同，说明中间没有任何提交，上次读到的内容仍然有效。
+
+    用 ``PRAGMA data_version``，只看内存里的 WAL 索引，不读数据页。片库页每隔几秒把所有
+    片单读一遍，回传大文件时这些页常被挤出系统缓存，每次都要等磁盘。记号来自专用的只读
+    连接，应用自己的写入也算「别的连接」。先取记号再读内容，读取期间的提交会在下次发现。
+    取不到时返回 None，调用方照常重新读取。
+    """
+    key = os.path.abspath(path)
+    with _watch_lock:
+        ident = _identity(key)
+        conn, known, serial = _watched.get(key, (None, None, None))
+        try:
+            if ident is None or conn is None or known != ident:
+                _drop_watch(key)
+                if ident is None:
+                    return None
+                conn = connect(key, readonly=True, timeout=1, check_same_thread=False)
+                # 新连接的计数从头算起，和旧记号没有可比性。
+                serial = next(_watch_serial)
+                _watched[key] = (conn, ident, serial)
+            _watched.move_to_end(key)
+            while len(_watched) > _IDLE_FILES:
+                _drop_watch(next(iter(_watched)))
+            return serial, conn.execute("PRAGMA data_version").fetchone()[0]
+        except sqlite3.Error:
+            _drop_watch(key)
+            return None
+
+
+def _drop_watch(key):
+    conn = _watched.pop(key, (None,))[0]
+    if conn is not None:
+        with suppress(sqlite3.Error):
+            conn.close()
 
 
 # --- 辅助库的结构迁移（PRAGMA user_version）------------------------------------

@@ -21,7 +21,7 @@ from ..settings import (
     validate_safe_regex,
 )
 from ..settings_ui import settings_path
-from ..storage import compute_owner_key, dump
+from ..storage import compute_owner_key, dump, needs_preview
 from ..transfers import service as transfer_service
 from ..transfers.torrents import TransferError
 from .feeds import (
@@ -1132,7 +1132,7 @@ def _has_collection_fault(c: dict) -> bool:
         for i in (report.get("issues") or [])
     ):
         return True
-    if (c.get("policy") or {}).get("preview") and any(
+    if needs_preview(c) and any(
         r.get("status") == "ready" and not r.get("published")
         for r in (report.get("rows") or [])
     ):

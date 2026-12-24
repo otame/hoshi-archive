@@ -99,6 +99,12 @@ export function PlansTab({
             <PlanOverview
               summary={plan.summary}
               disabled={disabled}
+              settle={(payload) =>
+                action.run(async () => {
+                  await issueAction(payload);
+                  await preview.create();
+                })
+              }
               settleExtras={(keep, remove) =>
                 action.run(async () => {
                   if (keep.length) await issueAction({ action: "keep_extras", files: keep });

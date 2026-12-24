@@ -37,6 +37,23 @@ function ScopeReminder({ orders }: { orders: CollectionBase[] }) {
   );
 }
 
+/** 列表迟迟没有更新时，说明看到的是什么时候的状态。 */
+function StaleNote({ collected }: { collected?: string }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (!collected) return;
+    const timer = window.setTimeout(() => setLate(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [collected]);
+  if (!late || !collected) return null;
+  return (
+    <Notice tone="warn">
+      片库读取较慢，现在显示的是 {new Date(collected).toLocaleTimeString("zh-CN", { hour12: false })} 的状态，读到新的会自动更新。
+    </Notice>
+  );
+}
+
 export function Collections({ search }: { search: string }) {
   const [tick, T] = useState(0);
   const [receipt, setReceipt] = useState(
@@ -80,6 +97,7 @@ export function Collections({ search }: { search: string }) {
         <LibraryFilters filters={filters} selection={selection} all={all} />
       )}
       <Notice tone={error ? "error" : receiptTone}>{error || receipt}</Notice>
+      <StaleNote collected={data?.collected_at} />
       {!selecting && reviews.length > 0 && (
         <ScopeReminder key={reviews.map((c) => c.id + ":" + scopePending(c)).join(",")} orders={reviews} />
       )}

@@ -1,9 +1,10 @@
 import { useState } from "react";
-import type { PlanSummary } from "../api/types";
+import type { IssueDecision, PlanSummary } from "../api/types";
 import { bytes } from "../lib/format";
 import { episodeLabel } from "../components/readiness";
 import { ArcMappingList, SeasonBreakdown } from "./ArcMappings";
 import { languageName } from "./ConflictChoice";
+import { extraKinds } from "./extraKinds";
 
 function fileName(path: string) {
   return path.split(/[\\/]/).pop() || path;
@@ -34,11 +35,14 @@ export function PlanOverview({
   summary: s,
   disabled,
   settleExtras,
+  settle,
 }: {
   summary: PlanSummary;
   disabled: boolean;
   /** 改动过的旧版特典：要留下的和要随旧版移除的，都是完整路径。 */
   settleExtras: (keep: string[], remove: string[]) => void;
+  /** 保存一个决定，再按它重新生成预览。 */
+  settle: (payload: IssueDecision) => void;
 }) {
   return (
     <>
@@ -57,6 +61,22 @@ export function PlanOverview({
       </dl>
       {s.seasons && s.seasons.length > 1 && <SeasonBreakdown seasons={s.seasons} />}
       {s.arc_mappings && s.arc_mappings.length > 0 && <ArcMappingList arcs={s.arc_mappings} />}
+      {!!s.library_files?.length && (
+        <LibraryFiles
+          key={JSON.stringify(s.library_files.map((x) => [x.path, x.identity, x.replaced]))}
+          files={s.library_files}
+          disabled={disabled}
+          settle={settle}
+        />
+      )}
+      {!!s.extras?.length && (
+        <NewExtras
+          key={JSON.stringify(s.extras.map((x) => [x.relative, x.kept]))}
+          extras={s.extras}
+          disabled={disabled}
+          settle={settle}
+        />
+      )}
       {s.old_extras.length > 0 && (
         <OldExtras
           // 重新生成预览以后，勾选从新的计划算起。
@@ -157,6 +177,148 @@ function OldExtras({
       {keep.length + remove.length > 0 && (
         <button className="primary" disabled={disabled} onClick={() => settle(keep, remove)}>
           保存去留并重新生成预览
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 这几集在媒体库里还有别的文件，没有自动换掉：说明原因，由用户逐个选。 */
+function LibraryFiles({
+  files,
+  disabled,
+  settle,
+}: {
+  files: NonNullable<PlanSummary["library_files"]>;
+  disabled: boolean;
+  settle: (payload: IssueDecision) => void;
+}) {
+  const [going, setGoing] = useState(() => new Set(files.filter((x) => x.replaced).map((x) => x.path)));
+  const changed = files.filter((x) => x.replaced !== going.has(x.path));
+  const toggle = (path: string) => {
+    const next = new Set(going);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setGoing(next);
+  };
+  return (
+    <div className="plan-extras" role="group" aria-label="媒体库里的其他版本">
+      <strong>这几集在媒体库里还有 {files.length} 个别的文件</strong>
+      <p className="muted">
+        默认保留，入库后会同时有两个版本。勾选要换掉的，新文件入库后再移除它和它的字幕，特典不动。
+      </p>
+      <ul>
+        {files.map((x) => (
+          <li key={x.key + x.path}>
+            <label title={x.path}>
+              <input
+                type="checkbox"
+                aria-label={"换掉 " + fileName(x.path)}
+                checked={going.has(x.path)}
+                disabled={disabled || !x.selectable}
+                onChange={() => toggle(x.path)}
+              />
+              <b>{episodeLabel(x.key)}</b>
+              <code>{x.path}</code>
+              {x.plex != null && <span className="tag">{x.plex ? "Plex 可见" : "Plex 里没有"}</span>}
+              <span className="muted">{bytes(x.size)}</span>
+            </label>
+            <small className="muted">
+              {[
+                x.reason,
+                x.subtitles.length > 0 && "换掉时一起移除字幕 " + x.subtitles.map(fileName).join("、"),
+              ].filter(Boolean).join("；")}
+            </small>
+          </li>
+        ))}
+      </ul>
+      {changed.length > 0 && (
+        <button
+          className="primary"
+          disabled={disabled}
+          onClick={() =>
+            settle({
+              action: "replace_files",
+              replacements: changed.map((x) => ({
+                path: x.path,
+                identity: x.identity,
+                source_identity: x.source_identity,
+                replace: going.has(x.path),
+              })),
+            })
+          }
+        >
+          保存选择并重新生成预览
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 下载里的附加视频：放到哪里、带哪些字幕，不想要的可以在入库前取消。 */
+function NewExtras({
+  extras,
+  disabled,
+  settle,
+}: {
+  extras: NonNullable<PlanSummary["extras"]>;
+  disabled: boolean;
+  settle: (payload: IssueDecision) => void;
+}) {
+  const [kept, setKept] = useState(() => new Set(extras.filter((x) => x.kept).map((x) => x.relative)));
+  const changed = extras.filter((x) => x.asset_id && x.kept !== kept.has(x.relative));
+  const ignored = extras.filter((x) => !kept.has(x.relative)).length;
+  const toggle = (name: string) => {
+    const next = new Set(kept);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setKept(next);
+  };
+  return (
+    <div className="plan-extras" role="group" aria-label="附加视频的去留">
+      <strong>下载里有 {extras.length} 个附加视频</strong>
+      <p className="muted">
+        勾选的放进 Other。要改成某一集，到「目标集 → 修正文件与目标集的对应」里选。
+        {ignored > 0 && "忽略的文件不入库，它所在的下载源也不会自动清理。"}
+      </p>
+      <ul>
+        {extras.map((x) => (
+          <li key={x.asset_id || x.relative}>
+            <label title={x.relative}>
+              <input
+                type="checkbox"
+                aria-label={"保留 " + fileName(x.relative)}
+                checked={kept.has(x.relative)}
+                disabled={disabled || !x.asset_id}
+                onChange={() => toggle(x.relative)}
+              />
+              <code>{x.relative}</code>
+              <span className="tag">{extraKinds[x.kind]}</span>
+            </label>
+            {(x.destination || x.subtitles.length > 0) && (
+              <small className="muted">
+                {[
+                  x.destination && "→ " + x.destination,
+                  x.subtitles.length > 0 && "字幕 " + x.subtitles.join("、"),
+                ].filter(Boolean).join("；")}
+              </small>
+            )}
+          </li>
+        ))}
+      </ul>
+      {changed.length > 0 && (
+        <button
+          className="primary"
+          disabled={disabled}
+          onClick={() =>
+            settle({
+              action: "resequence",
+              mappings: Object.fromEntries(changed.map((x) => [x.asset_id as string, []])),
+              extras: changed.filter((x) => kept.has(x.relative)).map((x) => x.asset_id as string),
+            })
+          }
+        >
+          保存附加视频的去留并重新生成预览
         </button>
       )}
     </div>

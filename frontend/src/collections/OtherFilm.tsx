@@ -11,7 +11,7 @@ import type {
 } from "../api/types";
 
 type Choice = { provider: string; source_id: string; title: string; year?: number | null };
-type Received = { id: string; title: string };
+export type Received = { id: string; title: string };
 
 // 在元数据站里找那部电影；第一次用文件名里的片名搜。
 function FilmSearch({
@@ -65,7 +65,7 @@ function FilmSearch({
   );
 }
 
-function Film({
+export function Film({
   film,
   collection: c,
   disabled,

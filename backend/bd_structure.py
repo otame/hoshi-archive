@@ -50,11 +50,77 @@ _extra = re.compile(
     r"ノン(?:クレジット|テロップ)(?:op|ed|[・\s]*(?:オープニング|エンディング))|"
     r"(?:^|[\W_])(?:NCOP|NCED|OP|ED|PV|CM|MV|menu|trailers?|samples?|previews?|"
     r"creditless|opening|ending|interviews?|commentary|announcements?|teasers?|promo|tokuten|特典映像|映像特典|"
-    r"特典|花絮|特報|番宣|予告|预告|預告|片头|片頭|片尾|マナー(?:講座|ムービー)|舞台(?:挨拶|あいさつ))"
+    r"特典|花絮|特報|番宣|予告|预告|預告|菜单|菜單|选单|選單|メニュー|"
+    r"(?:无字幕|無字幕)?(?:片头|片頭|片尾)|(?:无字幕|無字幕)[ ._-]*(?:op|ed)|"
+    r"マナー(?:講座|ムービー)|舞台(?:挨拶|あいさつ))"
     # "NCOP映像", "予告編": Japanese names join the kind of reel to its label.
     r"(?:映像|動画|ムービー|[編篇集])?(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
 )
+# 漫画短片（Motion Comic、有声漫画）带着和正片一样的 01、02，不是正片的集。
+_COMIC = (
+    r"(?:manga|(?:motion|voice|video|digital)[ ._-]*comics?|"
+    r"(?:动态|動態|有声|有聲)?(?:漫画|漫畫)|まんが|マンガ|(?:(?:モーション|ボイス)[・ ]?)?コミック)"
+    r"(?:[ ._-]*(?:movies?|videos?|specials?|shorts?|映像|動画|动画|短片|[编編]))?"
+)
+_comic = re.compile(
+    rf"(?:^|[\W_]){_COMIC}(?:[ ._-]*(?:第\s*)?\d+[话話集]?)?(?:v\d+)?(?=$|[\W_])", re.IGNORECASE
+)
+# 目录名只有「漫画」和季、卷、碟片这类说明时才算漫画目录；发行包的总目录常顺带写着附送漫画。
+_comic_directory = re.compile(
+    rf"(?:(?:bd|dvd|sps?|bonus|extras?|特典|tv|s(?:eason)?[ ._-]*\d+|vol(?:ume)?[ ._-]*\d+|\d+)[\W_]*)*"
+    rf"(?:{_COMIC}|comics?)(?:[\W_]*(?:s(?:eason)?[ ._-]*\d+|vol(?:ume)?[ ._-]*\d+|\d+))*",
+    re.IGNORECASE,
+)
+_leading_group = re.compile(r"^\s*[\[【]([^\]】]*)[\]】](?=.*[^\W\d_])")
+
+
+def _comic_reel(parts, names):
+    """文件名自己标着漫画，或者放在专门的漫画目录里。发布组名字里的 Manga 不算。"""
+    folded = [unicodedata.normalize("NFKC", str(p)) for p in parts]
+    if any(
+        _comic_directory.fullmatch(mask_titles(p, names).strip("[]()【】 _-.")) for p in folded[:-1]
+    ):
+        return True
+    stem = re.sub(r"\.[a-z0-9]{2,4}$", "", folded[-1], flags=re.IGNORECASE)
+    group = _leading_group.match(stem)
+    if group and not re.fullmatch(rf"\s*{_COMIC}[\s\d_.-]*", group[1], re.IGNORECASE):
+        stem = stem[group.end() :]
+    stem = mask_titles(stem, names)
+    if episode := _scoped.search(stem) or _numbered_title.search(stem):
+        # 集号后面接着的是这一集的标题：「S01E05 - The Manga Artist」是正片。
+        tail = stem[episode.end() :]
+        details = _release_details.search(tail)
+        words = re.findall(r"[^\W\d_]+", _comic.sub(" ", tail[: details.start()] if details else tail))
+        if any(w.casefold() not in _qualifiers for w in words):
+            stem = stem[: episode.end()] + (tail[details.start() :] if details else "")
+    return bool(_comic.search(stem))
+
+
+_KINDS = (
+    ("recap", r"总集|總集|総集|回顾|回顧|振り返り|(?<![a-z])(?:recap|digest)(?![a-z])"),
+    ("menu", r"菜单|菜單|选单|選單|メニュー|(?<![a-z])menu(?![a-z])"),
+    ("interview", r"访谈|訪談|インタビュー|座谈|座談|(?<![a-z])(?:interviews?|commentary|talk|IV(?=\d))"),
+    ("preview", r"予告|预告|預告|特報|番宣|(?<![a-z])(?:PV|CM|trailers?|teasers?|previews?|promo)(?![a-z])"),
+    ("credits", r"片头|片頭|片尾|オープニング|エンディング|"
+                r"(?<![a-z])(?:NC)?(?:OP|ED)(?![a-z])|(?<![a-z])(?:creditless|opening|ending)(?![a-z])"),
+)
+
+
+def bonus_kind(label, work=None):
+    """附加视频大致是什么，给用户挑着保留或忽略：recap、menu、interview、preview、credits、
+    comic（漫画短片）、short（独立短剧）；看不出来时为 None。"""
+    names = titles_of(work)
+    parts = PurePosixPath(str(label).replace("\\", "/")).parts
+    if _comic_reel(parts, names):
+        return "comic"
+    text = unicodedata.normalize("NFKC", mask_titles("/".join(parts[-2:]), names))
+    for kind, pattern in _KINDS:
+        if re.search(pattern, text, re.IGNORECASE):
+            return kind
+    return "short" if in_shorts_directory(label) else None
+
+
 _special = re.compile(
     r"(?:^|[\W_])(?:SPs?|TVSP|OVA|OAD)(?:[ ._-]*\d+)?(?=$|[\W_])", re.IGNORECASE
 )
@@ -164,6 +230,10 @@ def bonus_material(label, season, work=None):
         for k in ("title", "original_title", "english_title")
         if (work or {}).get(k)
     )
+    if _comic_reel(PurePosixPath(str(label).replace("\\", "/")).parts, names):
+        # 元数据站把漫画短片列成特别篇、文件名又写明 S00Exx 时，按那一集收。
+        numbered = _scoped.search(PurePosixPath(str(label).replace("\\", "/")).name)
+        return not (season == 0 and numbered and numbered[1] and int(numbered[1]) == 0)
     # Release roots and archive names often advertise the *contents*: "TV + SP".
     # Only a member's own designation or a dedicated child folder identifies it as a bonus.
     parts = PurePosixPath(str(label).replace("\\", "/")).parts

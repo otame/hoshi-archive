@@ -1,8 +1,11 @@
 """The cloud worker streams files outside Library.guard. Never block normal BT polling."""
 
 import hashlib
+import logging
 import os
 import time
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -16,9 +19,37 @@ from .openlist import fail, retry
 from .store import db, dumps, load
 from .torrents import TransferError
 
+log = logging.getLogger(__name__)
+
 
 class Interrupted(Exception):
     pass
+
+
+class Pace:
+    """回传一个文件的时间花在哪：排队、网络、读写本地文件、数据库、等锁。片库页变慢时，
+    和 /collections 的 Server-Timing 对着看，就知道是不是互相在等。"""
+
+    def __init__(self, queued):
+        self.spent = Counter(queue=max(0.0, queued))
+        self.started = time.monotonic()
+
+    @contextmanager
+    def on(self, part):
+        begun = time.monotonic()
+        try:
+            yield
+        finally:
+            self.spent[part] += time.monotonic() - begun
+
+    def report(self, size):
+        total = time.monotonic() - self.started
+        spent = self.spent
+        network = max(0.0, total - spent["disk"] - spent["database"] - spent["lock"])
+        log.info(
+            "115 回传 %.1f MiB：排队 %.1f 秒，下载 %.1f 秒，读写文件 %.1f 秒，数据库 %.1f 秒，等锁 %.1f 秒",
+            size / 2**20, spent["queue"], network, spent["disk"], spent["database"], spent["lock"],
+        )
 
 
 class CloudWorker(BackgroundService):
@@ -30,6 +61,7 @@ class CloudWorker(BackgroundService):
         self.library = library
         self.root = library.folder
         self._next_cleanup = 0
+        self.pace = Pace(0)
 
     def _cleanup(self):
         # Include previously completed jobs and boosts that qB overtook. This
@@ -156,9 +188,12 @@ class CloudWorker(BackgroundService):
             self.library.wake(job["collection"])
 
     def _move(self, job, **changes):
+        waiting = time.monotonic()
         with command(self.library, job["transfer_id"]), self.library.guard:
-            self._alive(job)
-            update(self.root, job["transfer_id"], attempts=0, **changes)
+            self.pace.spent["lock"] += time.monotonic() - waiting
+            with self.pace.on("database"):
+                self._alive(job)
+                update(self.root, job["transfer_id"], attempts=0, **changes)
         self._wake(job)
 
     def _handover(self, job, files=None):
@@ -341,6 +376,7 @@ class CloudWorker(BackgroundService):
             self._alive(job)
             path = local_path(job, "files/" + item.get("target", item["name"]))
             if not item.get("stamp") or not path.is_file() or stamp(path) != item["stamp"]:
+                self.pace = Pace(time.time() - job["due"] if job["due"] else 0)
                 self._download(client, job, item, path, done)
                 item["stamp"] = stamp(path)
                 self._move(
@@ -354,6 +390,7 @@ class CloudWorker(BackgroundService):
                     controls.record_size(
                         self.root, "live", row["id"], done + item["size"], job["total"]
                     )
+                self.pace.report(item["size"])
                 # Give other cloud jobs a turn between files.
                 return
             done += item["size"]
@@ -376,8 +413,11 @@ class CloudWorker(BackgroundService):
         last = time.monotonic()
         if source.exists():
             with source.open("rb") as fp:
-                while chunk := fp.read(2**20):
-                    digest.update(chunk)
+                while True:
+                    with self.pace.on("disk"):
+                        if not (chunk := fp.read(2**20)):
+                            break
+                        digest.update(chunk)
                     offset += len(chunk)
                     if time.monotonic() - last > 1:
                         self._alive(job)
@@ -399,24 +439,27 @@ class CloudWorker(BackgroundService):
                         continue
                     if offset + len(chunk) > size:
                         fail("115 回传超出预期文件大小")
-                    fp.write(chunk)
-                    digest.update(chunk)
+                    with self.pace.on("disk"):
+                        fp.write(chunk)
+                        digest.update(chunk)
                     offset += len(chunk)
                     if time.monotonic() - last > 1:
-                        self._alive(job)
-                        update(
-                            self.root,
-                            job["transfer_id"],
-                            done=done + offset,
-                            message="正在从 115 回传至本地",
-                        )
-                        if job["kind"] == "direct":
-                            controls.record_size(
-                                self.root, "live", job["transfer_id"], done + offset, job["total"]
+                        with self.pace.on("database"):
+                            self._alive(job)
+                            update(
+                                self.root,
+                                job["transfer_id"],
+                                done=done + offset,
+                                message="正在从 115 回传至本地",
                             )
+                            if job["kind"] == "direct":
+                                controls.record_size(
+                                    self.root, "live", job["transfer_id"], done + offset, job["total"]
+                                )
                         last = time.monotonic()
-            fp.flush()
-            os.fsync(fp.fileno())
+            with self.pace.on("disk"):
+                fp.flush()
+                os.fsync(fp.fileno())
         self._alive(job)
         if offset < size:
             retry()

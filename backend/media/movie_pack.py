@@ -158,3 +158,25 @@ def _sort_transfer(collection, members, decisions, neighbours):
     for ident in foreign:
         roles.pop(ident, None)
     return roles, foreign | claimed
+
+
+_SEGMENT = re.compile(r"(?:^|[\W_])(?:cd|dis[ck]|dvd|pt)[ ._-]*\d+(?=$|[\W_])")
+
+
+def describe_unmatched(collection, listing, length):
+    """给还没对上的电影文件补上实测片长和分段标记，供用户核对是不是这部电影。
+
+    只补说明，不改对应：文件名里的数字不能说明是哪一部。``length(文件)`` 返回秒数，
+    读不出来时为 0。"""
+    if (collection.get("work") or {}).get("kind") != "movie":
+        return
+    waiting = [v for v in listing if not v["keys"] and v["mapping"] is None]
+    outline = [re.sub(r"\d+", "#", _label(v["relative"])) for v in waiting]
+    for video, name in zip(waiting, outline, strict=True):
+        if duration := length(video):
+            video["duration_seconds"] = duration
+        # "Film CD1"，或者几个文件除了数字都一样："Film Part 1"、"Film Part 2"。
+        if _SEGMENT.search(PurePosixPath(_label(video["relative"])).name) or (
+            outline.count(name) > 1 and re.search(r"(?:part|vol(?:ume)?)[ ._-]*#", name)
+        ):
+            video["segment"] = True
