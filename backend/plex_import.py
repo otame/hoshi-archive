@@ -123,15 +123,16 @@ def _local(config, plex_file, mounts=()):
     return candidates[0]
 
 
-def _home(roots, kind, path):
-    try:
-        resolved = path.resolve()
-    except OSError:
-        return None
-    for root, root_kind, collection_kind in roots:
-        if root_kind == kind and resolved.is_relative_to(Path(root).resolve()):
+def _home(roots, kind, resolved):
+    """``resolved`` 在哪个媒体库目录里。``roots`` 见 ``_resolved_roots``。"""
+    for base, root, root_kind, collection_kind in roots:
+        if root_kind == kind and resolved.is_relative_to(base):
             return root, collection_kind
     return None
+
+
+def _resolved_roots(roots):
+    return [(Path(root).resolve(), root, kind, collection) for root, kind, collection in roots]
 
 
 def _unit_id(section, provider, kind, source_id, season):
@@ -348,7 +349,7 @@ def _assess(unit, config, roots, existing, mounts=()):
             else "Plex 没有给出文件路径，等下一次同步后再试"
         )
         return result
-    paths, homes = {}, set()
+    paths, homes, bases = {}, set(), _resolved_roots(roots)
     for key, slot in slots.items():
         path = _local(config, slot["files"][0], mounts)
         if path.is_symlink() or not path.is_file():
@@ -356,8 +357,13 @@ def _assess(unit, config, roots, existing, mounts=()):
             return result
         # Plex 用折叠大小写的 Windows 路径去重。认领时恢复磁盘上的实际拼写，
         # 否则发行组、同名字幕和后续替换用的文件名会与原件不同。
-        paths[key] = path.resolve() if path.drive else path
-        homes.add(_home(roots, unit["kind"], path))
+        # 网络盘上每次解析路径都要来回，一个文件只解析一次。
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = None
+        paths[key] = resolved if path.drive and resolved else path
+        homes.add(resolved and _home(bases, unit["kind"], resolved))
     if None in homes or len(homes) != 1:
         result["reason"] = f"文件不在星轨的媒体库目录里，请核对{settings_path('tv_root')}中的目录"
         return result
@@ -394,6 +400,25 @@ def _assess(unit, config, roots, existing, mounts=()):
         status="ready", root=root, collection_kind=collection_kind, paths=paths
     )
     return result
+
+
+def _known_units(units, previous):
+    """不查磁盘能给出的清单：上次核对过、文件没变的沿用结果，其余标成还在核对。"""
+    checked = {u["id"]: u for u in previous}
+    return [
+        prev
+        if (prev := checked.get(u["id"])) and prev["slots"] == u["slots"]
+        else {
+            **u,
+            "status": "checking",
+            "reason": "正在核对本机路径",
+            "root": "",
+            "collection_kind": "",
+            "count": len(u["slots"]),
+            "tier": summarize_tier([s["tier"] for s in u["slots"].values()]) or "unknown",
+        }
+        for u in units
+    ]
 
 
 def _public(unit):
@@ -823,6 +848,23 @@ class PlexImporter:
         units = _sort_units([_assess(u, config, roots, existing, mounts) for u in found])
         return status, units, mounts
 
+    def unit(self, config, unit_id, *, registered=False):
+        """只核对这一个单位，不为它把整个 Plex 清单的文件都查一遍；找不到时为 None。
+
+        ``registered``：片库里登记过的也给出本机路径（状态仍是 exists）。
+        """
+        _, found, mounts = self._plex(config)
+        raw = next((u for u in found if u["id"] == unit_id), None)
+        if raw is None:
+            return None
+        roots = _roots(config)
+        assessed = _assess(raw, config, roots, _collections(self.library), mounts)
+        if registered and assessed["status"] == "exists":
+            located = _assess(raw, config, roots, {}, mounts)
+            if located.get("paths"):
+                return {**located, "status": "exists", "reason": assessed["reason"]}
+        return assessed
+
     def _store_snapshot(
         self,
         *,
@@ -832,6 +874,7 @@ class PlexImporter:
         mounts,
         timings: dict,
         complete: bool,
+        whole: bool = False,
     ) -> dict:
         snap = {
             "snapshot_id": "snap-" + uuid.uuid4().hex[:12],
@@ -846,6 +889,7 @@ class PlexImporter:
             "mounts": mounts,
             "timings": timings,
             "complete": complete,
+            "whole": whole,
         }
         if "settings" in plex_status:
             snap["plex"]["settings"] = plex_status["settings"]
@@ -1015,7 +1059,12 @@ class PlexImporter:
             cached is not None
             and cached["cfg_sig"] == cfg_sig
             and not refresh
-            and (cached["complete"] or not has_query)
+            and (
+                cached["complete"]
+                # 全量清单还在后台核对路径：先给已知的，核对完换成完整的快照。
+                or cached["whole"] and page_size <= 0 and not has_query
+                and self._refresh_progress()["state"] == "running"
+            )
         )
         # 检查片库集合是否新增/删除或 Plex 快照版本更新（不触发慢网络同步）。
         if use_cached and not has_query:
@@ -1137,7 +1186,13 @@ class PlexImporter:
                 if _matches_query(u, q) and (not section or u["section_key"] == section)
             ]
             page_raw, pagination = self._paginate_by_work(matched_raw, page, page_size)
-            assessed_page = [_assess(u, config, roots, existing, mounts) for u in page_raw]
+            # 一次要全部时不在请求里逐个查磁盘：几千个文件在网络盘上要等很久。
+            whole = page_size <= 0 and not has_query
+            if whole:
+                same = cached is not None and cached["complete"] and cached["cfg_sig"] == cfg_sig
+                assessed_page = _known_units(page_raw, cached["units"] if same else ())
+            else:
+                assessed_page = [_assess(u, config, roots, existing, mounts) for u in page_raw]
             if status_filter:
                 assessed_page = [u for u in assessed_page if u["status"] == status_filter]
             path_check_ms = round((time.perf_counter() - t_path) * 1000, 1)
@@ -1162,6 +1217,7 @@ class PlexImporter:
                     mounts=mounts,
                     timings=timings,
                     complete=False,
+                    whole=whole and not section and not status_filter,
                 )
                 snap_id = partial["snapshot_id"]
                 snap_updated = partial["updated"]
@@ -1282,7 +1338,8 @@ class PlexImporter:
                 }
             for unit in chosen:
                 prev = snap_by_id.get(unit["id"])
-                if prev is not None and (
+                # 还没核对过路径的没有可比的旧状态，以刚才的核对为准。
+                if prev is not None and prev.get("status") != "checking" and (
                     prev.get("status") != unit.get("status")
                     or prev.get("count") != unit.get("count")
                     or {k: str(v) for k, v in (prev.get("paths") or {}).items()}
@@ -1630,12 +1687,16 @@ def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
     body = payload.raw()
     try:
         result = inventory_reorg.undo_batch(
-            request.app.state.library.folder, str(body.get("batch_id") or "")
+            request.app.state.library, str(body.get("batch_id") or "")
         )
         _importer(request).invalidate_snapshot()
         return result
     except MediaError as exc:
-        status_code = 409 if exc.code in {"UNDO_CONFLICT", "UNDO_CHANGED", "UNDO_ALREADY"} else 422
+        status_code = (
+            409
+            if exc.code in {"UNDO_CONFLICT", "UNDO_CHANGED", "UNDO_ALREADY", "PAIRING_CONFLICT"}
+            else 422
+        )
         raise HTTPException(status_code, exc.message) from None
 
 

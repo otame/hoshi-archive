@@ -1,6 +1,7 @@
 """从 Plex 认领已有作品：建片单、把现有文件登记进台账，磁盘上的文件一个都不动。"""
 
 import io
+import threading
 import time
 import unicodedata
 import zipfile
@@ -503,6 +504,11 @@ def test_split_movie_is_adopted_whole_and_each_part_gets_its_own_subtitle(tmp_pa
 
         good = preview(cid, subtitle(1), subtitle(1, 1))
         assert [(o["start"], o["end"]) for o in good["options"]] == [(0.1, 1.0)] * 2
+        # 有一条起止时间相同的中文：照样可以用，但要在这一段上说明。
+        blink = "3\n00:00:00,500 --> 00:00:00,500\n这句看不到\n"
+        noted = preview(cid, subtitle(1), subtitle(1) + "\n" + blink)["options"][1]["fits"][str(parts[1])]
+        assert noted["state"] == "warn" and "1 条中文字幕的显示时长为 0" in noted["text"]
+        good = preview(cid, subtitle(1), subtitle(1, 1))
         choices = {s["path"]: s["suggested"] for s in good["segments"]}
         assert client.post(send, json={"choices": choices}).status_code == 200
         _drain(library)
@@ -1005,6 +1011,12 @@ def test_adoption_distinguishes_created_from_recognized_and_refreshes_single_ite
         assert first["adoption_state"]["collection_created"] is True
         assert first["adoption_state"]["inventory_recognized"] is False
         assert first["adoption_state"]["phase"] == "scanning"
+        # 文件已经在库里，不能说成「待下载」；别的作品占着后台时也一样。
+        assert first["organize_progress"]["stage"] == "waiting_organize"
+        assert "库存文件" in first["organize_progress"]["stage_label"]
+        with app.state.library.working(cid="other", title="另一部作品"):
+            queued = client.get(f"/api/collections/{cid}").json()["organize_progress"]
+        assert "库存文件" in queued["stage_label"] and queued["holder_title"] == "另一部作品"
         assert second["id"] == cid
         assert len(client.get("/api/collections").json()["items"]) == 1
 
@@ -1227,6 +1239,165 @@ def test_s00_adoption_and_separate_video_subtitle_pairing_with_undo(tmp_path, mo
         assert s2.read_bytes() == s2_bytes
 
 
+def _adopted_specials(tmp_path, monkeypatch):
+    """已经认领的两集特别篇：两个视频放反了，字幕的集号是对的。S00E03 在片单里，库里没有。"""
+    from backend.media import inventory_reorg
+
+    app, client, _ = _app(tmp_path)
+    library = app.state.library
+    tv = Path(library.config()["tv_root"])
+    s00 = tv / "星轨档案 (2023) {tmdb-900001}" / "S00"
+    videos = [_video(s00 / f"Orbit - S00E0{n}.mkv", f"special-{n}") for n in (1, 2)]
+    subs = [s00 / f"Orbit - S00E0{n}.zh.ass" for n in (1, 2)]
+    for n, sub in enumerate(subs, 1):
+        sub.write_text(
+            "[Events]\nFormat: Start, End, Style, Text\n"
+            f"Dialogue: 0:00:00.10,0:00:00.90,Default,第{n}集标题\n", encoding="utf-8",
+        )
+    episodes = [
+        {"key": f"S00E0{n}", "season": 0, "episode": n, "title": f"特别篇 {n}", "date": "2024-01-01"}
+        for n in (1, 2, 3)
+    ]
+    for module in (inventory_reorg, plex_import):
+        monkeypatch.setattr(module, "get_episodes", lambda *a, **kw: episodes)
+    sections = [{
+        "key": "1", "type": "show", "title": "Anime", "locations": [str(tv)],
+        "shows": [_show("1", "星轨档案", "900001")],
+        "episodes": [_episode("1", 0, n, video) for n, video in enumerate(videos, 1)],
+    }]
+    return app, client, videos, subs, sections
+
+
+def _swap_videos(client, uid, videos, subs):
+    body = {
+        "unit_id": uid, "mode": "re_pair",
+        "video_assignments": {str(videos[0]): "S00E02", str(videos[1]): "S00E01"},
+        "subtitle_assignments": {str(subs[0]): "S00E01", str(subs[1]): "S00E02"},
+    }
+    return body, client.post("/api/plex/import/pairing/preview", json=body).json()
+
+
+def test_adopted_specials_are_paired_again_together_with_their_records_and_can_be_undone(
+    tmp_path, monkeypatch
+):
+    app, client, videos, subs, sections = _adopted_specials(tmp_path, monkeypatch)
+    library, uid = app.state.library, "1:tmdb:tv:900001:0"
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"}, plex_scan=False)
+        assert _adopt(client, [uid])["imported"] == 1
+        _drain(library)
+        [cid] = [c["id"] for c in client.get("/api/collections").json()["items"]]
+        rows = {r["key"]: r for r in library.collection(cid)["report"]["rows"]}
+        # 选过第 1 集的字幕；第 1 集那个视频（内容其实是第 2 集）标过不再补字幕。
+        chosen = rows["S00E01"]["candidates"][0]["id"]
+        library.decide(cid, "subtitle", {"key": "S00E01", "candidate_id": chosen, "language": "zh-Hant"})
+        library.decide(cid, "waive", {"key": "S00E01"})
+        _drain(library)
+        contents = {p: p.read_bytes() for p in (*videos, *subs)}
+        versions = ledger.active_versions(library.folder, cid)
+        decided = library.collection(cid)["decisions"]
+        assert _units(client)[uid]["status"] == "exists"
+
+        # 只核对这一季，不为它重扫整个清单；预览不改任何东西。
+        monkeypatch.setattr(app.state.plex_importer, "scan", lambda *a, **kw: pytest.fail("重扫了整个清单"))
+        body, preview = _swap_videos(client, uid, videos, subs)
+        assert preview["can_apply"] and preview["collection_id"] == cid and not preview["conflicts"]
+        assert {p: p.read_bytes() for p in contents} == contents
+        applied = client.post(
+            "/api/plex/import/pairing/apply",
+            json={**body, "preview_token": preview["preview_token"], "confirm": True},
+        )
+        assert applied.status_code == 200, applied.text
+        assert videos[0].read_bytes() == contents[videos[1]] and videos[1].read_bytes() == contents[videos[0]]
+        assert [s.read_bytes() for s in subs] == [contents[s] for s in subs]
+
+        def by_content(found):
+            return {contents_of[v["id"]]: (k, v["dest"], v["tier"]) for k, v in found.items()}
+
+        contents_of = {v["id"]: k for k, v in versions.items()}
+        swapped = ledger.active_versions(library.folder, cid)
+        # 版本跟着视频走，编号不变；登记的路径就是现在的路径，清单里认得出是片库自己的文件。
+        assert by_content(swapped) == {
+            "S00E01": ("S00E02", str(videos[1]), "bdrip"), "S00E02": ("S00E01", str(videos[0]), "bdrip"),
+        }
+        with operations_db(library.folder) as db:
+            published = {r["target"]: r["dest"] for r in db.execute("SELECT * FROM published")}
+            assert published == {"S00E01": str(videos[0]), "S00E02": str(videos[1])}
+            assert all(replace.owns_file(db, p) for p in videos)
+        decisions = library.collection(cid)["decisions"]
+        # 不再补字幕跟着视频到第 2 集；字幕没换集号，选择留在第 1 集，换成现在那个视频的版本。
+        assert list(decisions["waivers_v2"].items())[-1] == ("S00E02", [versions["S00E01"]["id"]])
+        assert decisions["subtitles_v2"]["S00E01"] == {versions["S00E02"]["id"]: chosen}
+        assert decisions["subtitle_languages"] == {chosen: "zh-Hant"}
+        _drain(library)
+        after = {r["key"]: r for r in library.collection(cid)["report"]["rows"]}
+        assert [after[k]["published"] for k in ("S00E01", "S00E02")] == [True, True]
+        assert after["S00E01"]["subtitle"]["id"] == chosen and after["S00E02"]["waived"]
+        assert not after["S00E01"]["waived"]
+        assert videos[0].read_bytes() == contents[videos[1]]
+
+        undone = client.post(
+            "/api/plex/import/pairing/undo", json={"batch_id": applied.json()["batch_id"]}
+        )
+        assert undone.status_code == 200, undone.text
+        assert {p: p.read_bytes() for p in contents} == contents
+        assert by_content(ledger.active_versions(library.folder, cid)) == by_content(versions)
+        restored = library.collection(cid)["decisions"]
+        assert restored["subtitles_v2"]["S00E01"] == decided["subtitles_v2"]["S00E01"]
+        assert restored["waivers_v2"]["S00E01"] == decided["waivers_v2"]["S00E01"]
+        assert not restored["waivers_v2"].get("S00E02")
+
+
+def test_pairing_adopted_files_stops_before_or_rolls_back_when_records_cannot_follow(
+    tmp_path, monkeypatch
+):
+    from backend.media import pairing_ledger
+
+    app, client, videos, subs, sections = _adopted_specials(tmp_path, monkeypatch)
+    library, uid = app.state.library, "1:tmdb:tv:900001:0"
+    with fake_plex(sections) as base:
+        _connect(client, base, plex_section_tiers={"1": "bd"}, plex_scan=False)
+        _adopt(client, [uid])
+        _drain(library)
+        [cid] = [c["id"] for c in client.get("/api/collections").json()["items"]]
+
+        def state():
+            with operations_db(library.folder) as db:
+                ledgers = [
+                    [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY 1,2")]
+                    for table in ("published", "writes", "episode_versions")
+                ]
+            return ledgers, library.collection(cid)["decisions"], {
+                p: p.read_bytes() for p in (*videos, *subs)
+            }
+
+        before = state()
+        body, preview = _swap_videos(client, uid, videos, subs)
+        token = {"preview_token": preview["preview_token"], "confirm": True}
+
+        # 台账写到一半失败：文件和记录一起回到原样。
+        def broken(*_args):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pairing_ledger, "_follow", broken)
+            with pytest.raises(OSError):
+                client.post("/api/plex/import/pairing/apply", json={**body, **token})
+        assert state() == before
+        assert not [p for p in videos[0].parent.iterdir() if p.name.startswith(".hoshi-")]
+
+        # 登记以后被改动过的文件核实不了，不改名。
+        videos[0].write_bytes(videos[0].read_bytes() + b"\x00")
+        changed = state()
+        body, preview = _swap_videos(client, uid, videos, subs)
+        assert not preview["can_apply"] and "改动过" in "".join(preview["conflicts"])
+        refused = client.post(
+            "/api/plex/import/pairing/apply",
+            json={**body, "preview_token": preview["preview_token"], "confirm": True},
+        )
+        assert refused.status_code == 409 and state() == changed
+
+
 def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_stale_snapshot(
     tmp_path, monkeypatch
 ):
@@ -1283,6 +1454,27 @@ def test_adoption_overview_paginates_caches_searches_when_plex_slow_and_rejects_
                 cfg_hash,
             ),
         )
+
+    # 首次就要全部条目：先给已知的，路径在后台核对，请求里一个文件都不查；核对完再读就是完整结果。
+    assess, checked_here = plex_import._assess, []
+
+    def assessed(*args):
+        checked_here.append(threading.current_thread().name)
+        return assess(*args)
+
+    monkeypatch.setattr(plex_import, "_assess", assessed)
+    everything = {"page_size": 0}
+    known = client.get("/api/plex/import", params=everything).json()
+    assert len(known["units"]) == 2600 and {u["status"] for u in known["units"]} == {"checking"}
+    deadline = time_mod.time() + 20
+    while app.state.plex_importer._refresh_progress()["state"] == "running" and time_mod.time() < deadline:
+        time_mod.sleep(0.05)
+    full = client.get("/api/plex/import", params=everything).json()
+    assert full["from_cache"] is True
+    assert [u["status"] for u in full["units"]].count("ready") == 1
+    assert "checking" not in {u["status"] for u in full["units"]}
+    assert set(checked_here) == {"plex-import-refresh"}
+    app.state.plex_importer.invalidate_snapshot()
 
     # 首次打开按作品分页快速返回，带 snapshot_id、更新时间与四阶段耗时。
     first = client.get("/api/plex/import", params={"page": 1, "page_size": 25}).json()

@@ -44,7 +44,7 @@ CLOSING = 40
 _AFTERWORD = re.compile(
     r"[发發]售|[蓝藍]光|blu-?ray|(?<![a-z])(?:bd|dvd|staff|www)(?![a-z])|初回|特典|售[价價]|定[价價]"
     r"|出版|[单單]行本|漫[画畫]|原作|小[说說]|官[网網方]|[预預]告|敬[请請]|好[评評]|字幕[组組社]|翻[译譯]"
-    r"|校[对對]|[时時][间間]?[轴軸]|招募|[制製]作",
+    r"|校[对對]|[时時][间間]?[轴軸]|招募|[制製]作|文[库庫]|[书書]籍|下回|下一?[集话話]|次回",
     re.I,
 )
 # How much of an episode is read to tell what an unlabelled embedded track contains.
@@ -539,15 +539,37 @@ def _subtitle_encodings(name, content):
         yield from ("gb18030", "big5")
 
 
-def _decode_subtitle_bytes(name, content):
+def _decoded(name, content):
     for enc in _subtitle_encodings(name, content):
         try:
             text = content.decode(enc)
             if "\x00" not in text:
-                return text
+                return text, enc
         except UnicodeError:
             pass
     raise MediaError("SUBTITLE_INVALID", "无法解码字幕文本")
+
+
+def _decode_subtitle_bytes(name, content):
+    return _decoded(name, content)[0]
+
+
+def as_utf8(name, content):
+    """``(写入用的字节, 原编码)``。Plex 认不出部分 UTF-16 字幕，按原文转成带 BOM 的 UTF-8；
+    对白和时间轴有一处对不上就保持原样。其他编码要靠猜，不转，原编码为空。"""
+    ext = Path(name).suffix.lower()
+    if ext not in TEXT:
+        return content, ""
+    try:
+        text, enc = _decoded(name, content)
+        if not enc.startswith("utf-16"):
+            return content, ""
+        converted = text.encode("utf-8-sig")
+        if parse_cues(ext, _decode_subtitle_bytes(name, converted)) != parse_cues(ext, text):
+            return content, ""
+    except (MediaError, UnicodeError, ValueError):
+        return content, ""
+    return converted, "UTF-16"
 
 
 class Cue(NamedTuple):
@@ -562,7 +584,21 @@ def _ass_fields(line, fields):
 
 
 def parse_cues(ext, text):
-    """Every timed, non-empty line of a decoded subtitle, in file order."""
+    """Every timed, non-empty line of a decoded subtitle that is shown at all, in file order."""
+    return [c for c in _events(ext, text) if c.end > c.start]
+
+
+def _unshown(events):
+    """中文对白里结束不晚于开始的几条，播放时不会出现。0 秒处的多是字幕组的备注，不算。"""
+    starts = sorted(
+        c.start for c in events
+        if c.end <= c.start and c.start > 0
+        and re.search(r"[\u3400-\u9fff]", re.sub(r"\{[^}]*\}", "", c.text))
+    )
+    return {"count": len(starts), "at": starts[:5]} if starts else None
+
+
+def _events(ext, text):
     cues = []
     if ext == ".srt":
         for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
@@ -571,7 +607,7 @@ def parse_cues(ext, text):
                 block,
                 re.S,
             )
-            if m and _seconds(m[2]) > _seconds(m[1]):
+            if m:
                 cues.append(Cue(_seconds(m[1]), _seconds(m[2]), m[3]))
     elif ext in {".ass", ".ssa"}:
         in_events, fields = False, ASS_FIELDS
@@ -589,7 +625,7 @@ def parse_cues(ext, text):
                     start, end = _seconds(value["start"]), _seconds(value["end"])
                 except (ValueError, KeyError):
                     continue
-                if end > start and value.get("text", "").strip():
+                if value.get("text", "").strip():
                     cues.append(Cue(start, end, value["text"], value.get("style", "")))
     return cues
 
@@ -614,16 +650,19 @@ def extract_layout(name, text=""):
 def inspect_text(name, content, names=()):
     if not content or len(content) > LIMIT_FILE:
         raise MediaError("SUBTITLE_INVALID", "字幕为空或超过单文件大小限制")
-    text = _decode_subtitle_bytes(name, content)
+    text, encoding = _decoded(name, content)
     dialogue = False
     ext = Path(name).suffix.lower()
     layout = extract_layout(name, text if ext in {".ass", ".ssa"} else "")
     # A valid SRT timecode provides no distinction between dialogue, lyrics
     # and signs. A release label, provider declaration or user can confirm it.
-    cues = parse_cues(ext, text)
+    events = _events(ext, text)
+    cues = [c for c in events if c.end > c.start]
+    unshown = _unshown(events)
     for cue in cues:
         if cue.style and purpose(cue.style) != "partial" and re.search(
-            r"default|dialog|正文|字幕|对白|對白|日字|中字|chs|cht|main", cue.style, re.I
+            r"default|dialog|正文|字幕|对白|對白|日字|中字|chs|cht|main"
+            r"|zheng_?wen|zimu|duibai", cue.style, re.I
         ):
             dialogue = True
     ends, lines = [c.end for c in cues], [c.text for c in cues]
@@ -659,6 +698,8 @@ def inspect_text(name, content, names=()):
         "cues": len(ends),
         "preview": samples[:3],
         "language": named if read == "und" else read,
+        **({"unshown": unshown} if unshown else {}),
+        **({"encoding": "UTF-16"} if encoding.startswith("utf-16") else {}),
         **({"layout": layout} if layout else {}),
         **({"language_source": "content"} if read != "und" else {}),
         **({"language_conflict": disputed} if disputed else {}),
@@ -669,6 +710,28 @@ def clock(seconds):
     minutes, secs = divmod(max(0, int(round(float(seconds)))), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def unshown_text(info):
+    """播放时不会出现的那几条对白，说明条数和时间；没有时为空。"""
+    found = info.get("unshown")
+    if not found:
+        return ""
+    at = "、".join(map(clock, found["at"])) + ("等处" if found["count"] > len(found["at"]) else "")
+    return f"有 {found['count']} 条中文字幕的显示时长为 0，播放时可能看不到（{at}）"
+
+
+def cautions(info):
+    """不影响选用、但值得看一眼的地方。"""
+    return [
+        text for text in (
+            unshown_text(info),
+            "这份字幕是 UTF-16 编码，Plex 可能认不出；用「只补字幕」重新写入会按原文转成 UTF-8"
+            if info.get("encoding") == "UTF-16" else "",
+            f"原文件是 {info['converted_from']} 编码，已按原文转成 UTF-8，对白和时间不变"
+            if info.get("converted_from") else "",
+        ) if text
+    ]
 
 
 @lru_cache(maxsize=2048)
@@ -1254,6 +1317,9 @@ def import_subtitles(
             for name, blob in members:
                 ext = Path(name).suffix.lower()
                 info = {"language": language(name), "purpose": purpose(name, names)}
+                blob, original = as_utf8(name, blob)
+                if original:
+                    info["converted_from"] = original
                 if ext in TEXT:
                     try:
                         info.update(inspect_text(name, blob, names))

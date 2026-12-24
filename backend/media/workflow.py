@@ -88,6 +88,7 @@ from .replace import (
 from .source_files import bundled_subtitles, nearby_subtitles, source_entries
 from .subtitles import (
     allowed,
+    cautions,
     coverage,
     coverage_text,
     database,
@@ -297,16 +298,21 @@ def _collect_candidates(
     except (KeyError, ValueError):
         duration = 0
     for item in options:
+        notes = cautions(item)
+        if notes:
+            item["warning"] = "；".join(notes)
         past = coverage(item, duration)
         if not past:
             continue
-        where = coverage_text(past, duration)
+        where = "；".join([coverage_text(past, duration), *notes])
         if past["state"] == "body":
             item["invalid"] = "字幕时间轴超出视频：" + where
         elif past["state"] == "tail":
             item["warning"] = "对白都在片内，可以使用。超出的像是片尾说明或宣传：" + where
         else:
             item["warning"] = "有对白可能超出片长，核对后再选用：" + where
+            # 除了片外这几条，别的都对得上：只差用户确认正片完整，不是没有字幕。
+            item["past_end"] = bool(item.get("trusted") and not item.get("needs_assignment"))
             item["trusted"] = False
             item["needs_assignment"] = item["id"] != selected_sub
     if collection.get("work", {}).get("kind") == "tv":
@@ -1530,7 +1536,22 @@ def _keeps_hardsub(ctx, ep):
 
 
 # Candidate fields only planning needs.
-_INTERNAL = {"path", "tail", "closing", "cues"}
+_INTERNAL = {"path", "tail", "closing", "cues", "past_end", "unshown", "encoding"}
+
+
+def _past_the_end(options):
+    """本来可以直接用、只因为片外还有几条而等人核对的中文字幕。"""
+    found = [
+        o for o in options
+        if o.get("past_end")
+        and not o.get("invalid")
+        and not o.get("title_conflict")
+        and o["purpose"] != "partial"
+        and o["language"].startswith("zh")
+        and o["source"] in {"embedded", "sidecar", "bundled"}
+    ]
+    order = {"zh-Hans": 0, "zh-Hant": 1}
+    return min(found, key=lambda o: order.get(o["language"], 2), default=None)
 
 
 def _plan_subtitles(ctx, row, ep, media):
@@ -1611,6 +1632,10 @@ def _plan_subtitles(ctx, row, ep, media):
         for o in options
     ):
         row["subtitle_pending"] = True
+        if beyond := _past_the_end(options):
+            row["subtitle_review"] = {
+                "id": beyond["id"], "label": beyond.get("label") or "", "reason": beyond["warning"]
+            }
     return _Subtitles(options, chosen, assumption, implicit_web_sub)
 
 

@@ -259,6 +259,15 @@ class SubtitleCandidate(Shape):
     same_as: str | None = Field(None, description="内容和语言与另一个候选相同，列在它的 copies 里")
     language_conflict: str | None = Field(None, description="对白读出的简繁，与名称标的不同时才有")
     skipped: bool | None = Field(None, description="已选择只保留内封字幕，这份不附带")
+    converted_from: str | None = Field(None, description="导入时按原文转成了 UTF-8，这里是原来的编码")
+
+
+class SubtitleReview(Shape):
+    """片外还有对白、等用户核对的那份字幕。"""
+
+    id: str = Field(description="候选字幕 id，确认正片完整时选用它")
+    label: str
+    reason: str = Field(description="片内对白到哪、片外还有几条、从几分几秒到几分几秒")
 
 
 class AudioMux(Shape):
@@ -340,6 +349,9 @@ class ReportRow(Shape):
     audio_unmarked: int | None = Field(None, description="有几条音轨没标语言")
     subtitle_pending: bool | None = Field(
         None, description="找到了可能的中文字幕，语言、用途或对应关系还要确认；没找到时没有这一项"
+    )
+    subtitle_review: SubtitleReview | None = Field(
+        None, description="正片有字幕，只是片尾之后还有几条，等用户核对；选用这份即表示正片完整"
     )
     subtitle_open: bool | None = Field(
         None, description="另有不同配音或地区版本的同语言字幕，选中的只是默认，不代表用户的选择"
@@ -761,13 +773,23 @@ class ReportExtra(Shape):
     audio_mux: AudioMux | None = None
 
 
+class CleanedSources(Shape):
+    """已经停止做种并清理完的下载，按下载去重。"""
+
+    transfers: int
+    files: int
+    bytes: int
+
+
 class SourceCleanup(Shape):
     """入库后清理下载源文件的结果（仅实际运行模式）。"""
 
     status: str = Field(description="completed、pending、seeding、legacy 等")
     message: str
-    files: int
+    files: int = Field(description="status 所指的那部分：全部清理完时是已清理的，否则是还在等的")
     bytes: int
+    cleaned: CleanedSources | None = Field(None, description="还有下载没清理时，已经清理完的部分")
+    waiting: int | None = Field(None, description="部分清理完时，还没清理的下载数")
 
 
 class FontPackage(Shape):
@@ -1729,10 +1751,11 @@ class PlexImportUnit(Shape):
     )
     count: int = Field(description="Plex 里这一季有几集；电影为 1")
     tier: SourceTier = Field(description="Plex 同步时判断的片源")
-    status: Literal["ready", "exists", "blocked"] = Field(
-        description="ready 可以认领，exists 片库里已经有，blocked 不能认领"
+    status: Literal["ready", "exists", "blocked", "checking"] = Field(
+        description="ready 可以认领，exists 片库里已经有，blocked 不能认领，checking 一次读取全部时"
+        "还没核对到本机文件，核对进度见 refresh"
     )
-    reason: str = Field(description="exists、blocked 时的说明")
+    reason: str = Field(description="exists、blocked、checking 时的说明")
     root: str = Field(description="认领后片单所在的媒体库目录")
     sample_files: list[str] | None = Field(None, description="该季前几个代表文件名，便于认领前核对")
     default_order: str | None = Field(None, description="默认播出集序标识（aired）")
@@ -2279,6 +2302,7 @@ class SubtitleOnlyResult(Shape):
     replaced: bool
     removed: list[str] = Field(description="一起换下的同语言旧字幕，都是片库以前写的")
     already_present: bool
+    converted_from: str | None = Field(None, description="写入前按原文转成了 UTF-8，这里是原来的编码")
 
 
 # ---- H18：按集重新关联成品 & 移除下载前后保留预览 ----
@@ -2457,6 +2481,7 @@ class PairingSubtitleItem(Shape):
 
 class InventoryPairingOverview(Shape):
     unit_id: str
+    collection_id: str | None = Field(None, description="这些视频登记在哪张片单；还没认领时为空")
     title: str
     season: int
     default_order: str | None = None
@@ -2495,6 +2520,9 @@ class PairingTimeline(Shape):
 
 class InventoryPairingPreview(Shape):
     unit_id: str
+    collection_id: str | None = Field(None, description="改动会同步到这张片单；还没认领时为空")
+    watch_note: str = Field("", description="Plex 播放记录会怎样；没有影响时为空")
+    root: str = Field("", description="文件所在的媒体库目录")
     title: str
     season: int
     mode: Literal["rename_only", "re_pair"]

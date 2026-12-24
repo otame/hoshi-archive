@@ -600,6 +600,49 @@ test("字幕包按语言整批选择并指定语言，季别没确认时对比�
   }
 });
 
+test("片尾之后还有几条的字幕单独提示，看过以后确认正片完整", async ({ page, request }) => {
+  const collection = await (await request.post("/api/collections", {
+    data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },
+  })).json();
+  const path = "/api/collections/" + collection.id;
+  const reason = "有对白可能超出片长，核对后再选用：片内对白到 24:05，片长 24:06，另有 11 条在片外（24:22–24:49）";
+  const row = {
+    key: "movie", status: "published", downloaded: true, published: true, subtitle_satisfied: false,
+    subtitle_pending: true, source: "/movies/Orbit.mkv", issues: [],
+    subtitle_review: { id: "sidecar:1", label: "Orbit.zh.ass", reason },
+    candidates: [{
+      id: "sidecar:1", label: "Orbit.zh.ass", source: "sidecar", language: "zh-Hans", purpose: "dialogue",
+      needs_assignment: true, warning: reason,
+    }],
+  };
+  await page.route("**" + path, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    return route.fulfill({ response, json: { ...body, report: { ...body.report, rows: [row] } } });
+  });
+  const decisions: unknown[] = [];
+  await page.route("**/api/issues/**", (route) => {
+    decisions.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  try {
+    await page.goto("/#/collections/" + collection.id);
+    const episode = page.getByRole("button", { name: /^电影/ });
+    await expect(episode).toContainText("片外字幕待核对");
+    await episode.click();
+    const review = page.getByRole("group", { name: /片外字幕核对$/ });
+    await expect(review).toContainText("24:22–24:49");
+    await expect(review).toContainText("字幕文件不会改动");
+    await review.getByRole("button", { name: "正片字幕完整，使用这份" }).click();
+    await expect.poll(() => decisions).toEqual([
+      { action: "subtitle", key: "movie", candidate_id: "sidecar:1" },
+    ]);
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});
+
 test("逐集列出字幕的语言、配音和所在位置，入库预览里决定外挂去留并试听没标语言的音轨", async ({ page, request }) => {
   const collection = await (await request.post("/api/collections", {
     data: { work_ref: { provider: "tmdb", kind: "movie", source_id: "900002" }, keys: ["movie"] },

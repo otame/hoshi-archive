@@ -19,6 +19,7 @@ from .torrents import Payload, TransferError, torrent_payload
 _NAMES = {"nyaa": "Nyaa", "dmhy": "动漫花园", "mikan": "蜜柑", "manual": "上传的种子"}
 _TORRENT_LINK = re.compile(r"""["']((?:https?:)?//dl\.dmhy\.org/[^"'\s<>]+\.torrent)["']""")
 _QUERIED = ("dmhy", "nyaa")
+_WAITING = "原来的下载任务没有改动，会继续等待元数据。也可以在来源页下载种子文件，用「改用种子文件」交给这个任务"
 
 
 def fetch(library, cid, tid, encoded=None):
@@ -97,7 +98,7 @@ def _require_same(payload, hashes):
 
 def _same_release(root, config, row, hashes):
     """同一标识在各站的发布里，取第一份能校验的种子。"""
-    failure, tried, queried = None, set(), []
+    failures, tried, queried = [], set(), []
     known = _saved(root, config, hashes)
     for stage in (lambda: known, lambda: _query(config, row, hashes, queried)):
         for origin in stage():
@@ -109,14 +110,40 @@ def _same_release(root, config, row, hashes):
                 _require_same(payload, hashes)
                 return origin["source"], payload
             except TransferError as exc:
-                if failure is None or exc.code == "HASH_CONFLICT":
-                    failure = exc
-    if failure is not None:
-        raise failure
-    if queried:
-        raise queried[0]
-    raise TransferError(
-        "NO_MANIFEST", "其他来源没有找到同一个种子。可以在来源页下载种子文件，用「改用种子文件」交给这个任务", 404
+                if exc.code in ("HASH_CONFLICT", "PRIVATE_SOURCE"):
+                    raise
+                failures.append(_explained(origin["source"], exc))
+    if not failures:
+        failures = [("MANIFEST_SOURCE_UNAVAILABLE", exc.message, exc.status) for exc in queried]
+    if not failures:
+        failures = [("NO_MANIFEST", "其他来源没有找到同一个种子", 404)]
+    code, _, status = failures[0]
+    reasons = "；".join(dict.fromkeys(text for _, text, _ in failures))
+    raise TransferError(code, f"没有取到文件清单：{reasons}。{_WAITING}", status)
+
+
+def _explained(source, exc):
+    """一个来源取不到种子的原因。这里没有用到订阅，不能照搬自定义 RSS 的提示；也不带出地址。"""
+    from ..tracking.feeds import AddressBlocked, HostUnresolved
+
+    name = _NAMES.get(source, source)
+    if isinstance(exc, AddressBlocked):
+        return (
+            "MANIFEST_ADDRESS_BLOCKED",
+            f"{name}的种子下载域名在本机解析到了内网或保留地址，被安全检查拦下，没有连接。"
+            "多半是代理的虚拟 IP 或 DNS 造成的，请检查这台机器的域名解析",
+            422,
+        )
+    if isinstance(exc, HostUnresolved):
+        return "MANIFEST_SOURCE_UNAVAILABLE", f"{name}的种子下载域名现在解析不出地址", 503
+    if exc.code == "UNSAFE_FEED_URL":
+        return "MANIFEST_SOURCE_UNSUPPORTED", f"{name}给出的种子地址不在允许的官方域名内，没有使用", 422
+    if exc.code in ("NO_MANIFEST", "INVALID_TORRENT"):
+        return exc.code, exc.message if name in exc.message else f"{name}：{exc.message}", exc.status
+    return (
+        "MANIFEST_SOURCE_UNAVAILABLE",
+        exc.message if name in exc.message else f"{name}的种子现在取不到：{exc.message}",
+        exc.status,
     )
 
 

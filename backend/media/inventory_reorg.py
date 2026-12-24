@@ -13,13 +13,16 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import plex
 from ..catalog.metadata import get_episodes
+from . import pairing_ledger
 from .core import MediaError, confined, probe, stamp, token
 from .publish import _path_key
 from .release_assets import SIDECARS
+from .subtitle_only import request_scan
 from .subtitles import LIMIT_FILE, _decode_subtitle_bytes, database, language, parse_cues
 
 _UNDO_COLLECTION = "_inventory_reorg"
@@ -225,6 +228,36 @@ def _move_file_safe(src: Path, dst: Path) -> None:
         raise
 
 
+def _swap_files(moves: list[tuple[Path, Path]], label: str, finish) -> None:
+    """先全部改成临时名，再各就各位，最后由 ``finish`` 保存记录；任何一步出错都还原原路径。"""
+    temps: list[tuple[Path, Path, Path]] = []
+    try:
+        for idx, (old, new) in enumerate(moves):
+            tmp = old.with_name(f".hoshi-{label}-{idx}{old.suffix}")
+            if tmp.exists() or tmp.is_symlink():
+                raise MediaError("REORG_CONFLICT", f"暂存名冲突，保留原件：{tmp.name}")
+            old.rename(tmp)
+            temps.append((old, tmp, new))
+        for _old, tmp, new in temps:
+            _move_file_safe(tmp, new)
+        finish()
+    except BaseException:
+        # 已经就位的先退回临时名：互换时原路径可能正被另一个文件占着。
+        for _old, tmp, new in reversed(temps):
+            try:
+                if not tmp.exists() and new.exists():
+                    _move_file_safe(new, tmp)
+            except OSError:
+                pass
+        for old, tmp, _new in reversed(temps):
+            try:
+                if tmp.exists() and not old.exists():
+                    _move_file_safe(tmp, old)
+            except OSError:
+                pass
+        raise
+
+
 def _execute_two_phase_moves(
     data_dir,
     root: Path,
@@ -234,8 +267,12 @@ def _execute_two_phase_moves(
     unit_id: str,
     metadata: dict,
     allowed_roots: list[Path] | None = None,
+    record=None,
 ) -> dict:
-    """两阶段临时改名：支持循环互换与跨媒体库安全移动，遇到外部冲突先整体中止并保留所有原件。"""
+    """两阶段临时改名：支持循环互换与跨媒体库安全移动，遇到外部冲突先整体中止并保留所有原件。
+
+    ``record(db)`` 在保存撤销记录的同一次事务里改写台账；它失败时文件也放回原处。
+    """
     if not moves:
         return {"batch_id": "", "moved": 0, "moves": []}
     roots = [Path(r).resolve() for r in (allowed_roots or [root])]
@@ -261,57 +298,41 @@ def _execute_two_phase_moves(
         return {"batch_id": "", "moved": 0, "moves": []}
 
     batch_id = "reorg-" + uuid.uuid4().hex[:12]
-    temps: list[tuple[Path, Path, Path]] = []
-    try:
-        for idx, (old, new) in enumerate(effective):
-            tmp = old.with_name(f".hoshi-reorg-{batch_id}-{idx}{old.suffix}")
-            if tmp.exists() or tmp.is_symlink():
-                raise MediaError("REORG_CONFLICT", f"暂存名冲突，保留原件：{tmp.name}")
-            old.rename(tmp)
-            temps.append((old, tmp, new))
-        for _old, tmp, new in temps:
-            _move_file_safe(tmp, new)
-    except Exception:
-        # 任何一步出错，尽最大努力把已经改到临时名的文件还原回原路径。
-        for old, tmp, new in reversed(temps):
-            try:
-                if tmp.exists() and not old.exists():
-                    _move_file_safe(tmp, old)
-                elif new.exists() and not old.exists():
-                    _move_file_safe(new, old)
-            except OSError:
-                pass
-        raise
 
-    record = {
-        "batch_id": batch_id,
-        "kind": kind,
-        "unit_id": unit_id,
-        "root": str(root),
-        "roots": [str(r) for r in roots],
-        "created": time.time(),
-        "undone": False,
-        "metadata": metadata,
-        "moves": [
-            {
-                "from_path": str(old),
-                "to_path": str(new),
-                "after_stamp": stamp(new),
-            }
-            for old, new in effective
-        ],
-    }
-    with database(data_dir) as db:
-        db.execute(
-            "INSERT OR REPLACE INTO requests(collection, id, state, result, updated) "
-            "VALUES(?, ?, 'done', ?, ?)",
-            (
-                _UNDO_COLLECTION,
-                batch_id,
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-                time.time(),
-            ),
-        )
+    def finish():
+        saved = {
+            "batch_id": batch_id,
+            "kind": kind,
+            "unit_id": unit_id,
+            "root": str(root),
+            "roots": [str(r) for r in roots],
+            "created": time.time(),
+            "undone": False,
+            "metadata": metadata,
+            "moves": [
+                {
+                    "from_path": str(old),
+                    "to_path": str(new),
+                    "after_stamp": stamp(new),
+                }
+                for old, new in effective
+            ],
+        }
+        with database(data_dir) as db:
+            if record:
+                record(db)
+            db.execute(
+                "INSERT OR REPLACE INTO requests(collection, id, state, result, updated) "
+                "VALUES(?, ?, 'done', ?, ?)",
+                (
+                    _UNDO_COLLECTION,
+                    batch_id,
+                    json.dumps(saved, ensure_ascii=False, separators=(",", ":")),
+                    time.time(),
+                ),
+            )
+
+    _swap_files(effective, batch_id, finish)
     return {
         "batch_id": batch_id,
         "moved": len(effective),
@@ -319,8 +340,12 @@ def _execute_two_phase_moves(
     }
 
 
-def undo_batch(data_dir, batch_id: str) -> dict:
-    """撤销整组改名/配对变更，还原全部视频与字幕原路径；文件已被外部改动时拒绝覆盖。"""
+def undo_batch(library, batch_id: str) -> dict:
+    """撤销整组改名/配对变更，还原全部视频与字幕原路径；文件已被外部改动时拒绝覆盖。
+
+    文件现在登记在片单里时，片单的集号、台账和字幕选择一起改回去。
+    """
+    data_dir = library.folder
     if not isinstance(batch_id, str) or not batch_id.strip():
         raise MediaError("UNDO_INVALID", "缺少批次编号 batch_id")
     with database(data_dir) as db:
@@ -350,38 +375,40 @@ def undo_batch(data_dir, batch_id: str) -> dict:
         if orig.is_symlink() or (orig.exists() and _path_key(orig) not in source_keys):
             raise MediaError("UNDO_CONFLICT", f"原路径已有其他文件占用，保留现状：{orig.name}")
 
-    undo_id = "undo-" + uuid.uuid4().hex[:10]
-    temps: list[tuple[Path, Path, Path]] = []
-    try:
-        for idx, (cur, orig) in enumerate(reverse_moves):
-            tmp = cur.with_name(f".hoshi-{undo_id}-{idx}{cur.suffix}")
-            cur.rename(tmp)
-            temps.append((cur, tmp, orig))
-        for _cur, tmp, orig in temps:
-            _move_file_safe(tmp, orig)
-    except Exception:
-        for cur, tmp, orig in reversed(temps):
-            try:
-                if tmp.exists() and not cur.exists():
-                    _move_file_safe(tmp, cur)
-                elif orig.exists() and not cur.exists():
-                    _move_file_safe(orig, cur)
-            except OSError:
-                pass
-        raise
-
-    record["undone"] = True
-    record["undone_at"] = time.time()
-    with database(data_dir) as db:
-        db.execute(
-            "UPDATE requests SET result=?, updated=? WHERE collection=? AND id=?",
-            (
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-                time.time(),
-                _UNDO_COLLECTION,
-                batch_id.strip(),
-            ),
+    undone_moves = [
+        pairing_ledger.Move(
+            Path(m["from_path"]), Path(m["to_path"]), m["from_key"], m["to_key"], m["video"]
+        ).reversed()
+        for m in (record.get("metadata") or {}).get("files") or ()
+    ]
+    cid = pairing_ledger.owner(
+        data_dir, [cur for cur, _ in reverse_moves] + [m.old for m in undone_moves if m.video]
+    )
+    if cid and not undone_moves:
+        raise MediaError(
+            "UNDO_CONFLICT", "这些文件后来登记到了片单里，不能再整组撤销，已保持现状"
         )
+
+    def finish():
+        record["undone"] = True
+        record["undone_at"] = time.time()
+        with database(data_dir) as db:
+            if cid:
+                pairing_ledger.rewrite(library, db, cid, undone_moves)
+            db.execute(
+                "UPDATE requests SET result=?, updated=? WHERE collection=? AND id=?",
+                (
+                    json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                    time.time(),
+                    _UNDO_COLLECTION,
+                    batch_id.strip(),
+                ),
+            )
+
+    with _holding(library, cid, undone_moves):
+        _swap_files(reverse_moves, "undo-" + uuid.uuid4().hex[:10], finish)
+    if undone_moves:
+        request_scan(library, roots[0], reverse_moves[0][1])
     return {
         "batch_id": batch_id.strip(),
         "restored": len(reverse_moves),
@@ -395,10 +422,25 @@ def undo_batch(data_dir, batch_id: str) -> dict:
 # ---- H43：错季改号预览与执行 ----
 
 
-def _find_unit(importer, unit_id: str) -> tuple[dict, dict]:
+@contextmanager
+def _holding(library, cid, moves):
+    """改登记过的文件时占住后台整理，并在占住之后再核对一遍；没登记的文件不需要。"""
+    if not cid:
+        yield
+        return
+    title = library.collection(cid)["work"].get("title", "")
+    with library.working(cid=cid, action="pairing", title=title), library.guard:
+        if found := pairing_ledger.problems(library, cid, moves):
+            raise MediaError("PAIRING_CONFLICT", "没有改动文件：" + "；".join(found))
+        for m in moves:
+            m.before = stamp(m.old)
+        yield
+
+
+def _find_unit(importer, unit_id: str, *, registered=False) -> tuple[dict, dict]:
+    """``registered``：片库里已经登记过的季也可以，由调用方核对并同步登记。"""
     config = importer.config()
-    _, units, _ = importer.scan(config)
-    unit = next((u for u in units if u["id"] == unit_id), None)
+    unit = importer.unit(config, unit_id, registered=registered)
     if unit is None:
         raise MediaError("UNIT_NOT_FOUND", "在当前 Plex 清单里找不到该条目，请先刷新清单")
     if unit["kind"] != "tv" or unit["season"] is None:
@@ -613,7 +655,11 @@ def apply_season_remap(importer, payload: dict) -> dict:
 
 def inspect_pairing(importer, unit_id: str) -> dict:
     """列出该季/特别篇里视频与外挂字幕各自的当前集号、片长、字幕尾秒与示例对白。"""
-    config, unit = _find_unit(importer, unit_id)
+    return _inspect_pairing(importer, *_find_unit(importer, unit_id, registered=True))
+
+
+def _inspect_pairing(importer, config, unit) -> dict:
+    unit_id = unit["id"]
     plex_order = unit.get("order") or "aired"
     episodes = get_episodes(
         config, unit["provider"], "tv", unit["source_id"], plex_order
@@ -692,6 +738,7 @@ def inspect_pairing(importer, unit_id: str) -> dict:
     available_keys = sorted(set(unit["paths"]) | set(ep_meta))
     return {
         "unit_id": unit_id,
+        "collection_id": pairing_ledger.owner(importer.library.folder, unit["paths"].values()),
         "title": unit["title"],
         "season": season,
         "default_order": "aired",
@@ -715,6 +762,16 @@ def inspect_pairing(importer, unit_id: str) -> dict:
     }
 
 
+def _ledger_moves(video_moves, subtitle_moves):
+    return [
+        pairing_ledger.Move(
+            Path(m["from_path"]), Path(m["to_path"]), m["from_key"], m["to_key"], video
+        )
+        for video, items in ((True, video_moves), (False, subtitle_moves))
+        for m in items
+    ]
+
+
 def preview_pairing(importer, payload: dict) -> dict:
     """预览「只改名」或「视频与字幕分别重新配对」，提前展示双时间轴并检测路径冲突。"""
     unit_id = str(payload.get("unit_id") or "")
@@ -722,8 +779,9 @@ def preview_pairing(importer, payload: dict) -> dict:
     if mode not in {"rename_only", "re_pair"}:
         raise MediaError("PAIRING_MODE", "模式仅支持 rename_only（只改名）或 re_pair（重新配对）")
 
-    inspected = inspect_pairing(importer, unit_id)
-    _, unit = _find_unit(importer, unit_id)
+    config, unit = _find_unit(importer, unit_id, registered=True)
+    inspected = _inspect_pairing(importer, config, unit)
+    cid = inspected["collection_id"]
     root = Path(unit["root"]).resolve()
 
     video_by_path = {_path_key(Path(v["path"])): v for v in inspected["videos"]}
@@ -819,6 +877,14 @@ def preview_pairing(importer, payload: dict) -> dict:
         if new.is_symlink() or (new.exists() and dk not in source_pks):
             conflicts.append(f"目标路径已存在无关文件，已保护原件：{new.name}")
 
+    if cid:
+        conflicts += [
+            text for text in pairing_ledger.problems(importer.library, cid, _ledger_moves(
+                video_moves, subtitle_moves
+            ))
+            if text not in conflicts
+        ]
+
     # 组装双时间轴对照（每个目标集的视频时长 vs 配对字幕的结束时间与对白样本）。
     subs_by_target: dict[str, list[dict]] = {}
     for pk, s in sub_by_path.items():
@@ -854,8 +920,16 @@ def preview_pairing(importer, payload: dict) -> dict:
         )
 
     effective_moves = [(o, n) for o, n in all_moves if _path_key(o) != _path_key(n)]
+    watched = _watched_count_for_season(importer.library.folder, config, unit)
     return {
         "unit_id": unit_id,
+        "collection_id": cid,
+        "watch_note": (
+            f"这一季在 Plex 里有 {watched} 集已看。Plex 按集号保存观看记录，视频换了集号以后，"
+            "已看标记仍留在原来的集号上，星轨不会改写"
+            if watched and any(v["from_key"] != v["to_key"] for v in video_moves)
+            else ""
+        ),
         "title": inspected["title"],
         "season": inspected["season"],
         "mode": mode,
@@ -865,6 +939,7 @@ def preview_pairing(importer, payload: dict) -> dict:
         "conflicts": conflicts,
         "can_apply": not conflicts and bool(effective_moves),
         "subtitle_content_untouched": True,
+        "root": str(root),
         "preview_token": _preview_token("pairing:" + mode, unit_id, all_moves),
     }
 
@@ -882,21 +957,35 @@ def apply_pairing(importer, payload: dict) -> dict:
     if not preview["can_apply"]:
         raise MediaError("PAIRING_CONFLICT", "存在路径冲突或没有变更项，已保留全部原件")
 
-    _, unit = _find_unit(importer, preview["unit_id"])
-    root = Path(unit["root"]).resolve()
-    moves = [
-        (Path(item["from_path"]), Path(item["to_path"]))
-        for item in (*preview["video_moves"], *preview["subtitle_moves"])
-    ]
-    result = _execute_two_phase_moves(
-        importer.library.folder,
-        root,
-        moves,
-        kind="pairing",
-        unit_id=preview["unit_id"],
-        metadata={"mode": preview["mode"], "season": preview["season"]},
-    )
+    library, cid = importer.library, preview["collection_id"]
+    root = Path(preview["root"])
+    files = _ledger_moves(preview["video_moves"], preview["subtitle_moves"])
+    moves = [(m.old, m.new) for m in files]
+    with _holding(library, cid, files):
+        if _preview_token("pairing:" + preview["mode"], preview["unit_id"], moves) != expected_token:
+            raise MediaError("PAIRING_STALE", "文件自预览后已变化，请重新预览后再确认")
+        result = _execute_two_phase_moves(
+            library.folder,
+            root,
+            moves,
+            kind="pairing",
+            unit_id=preview["unit_id"],
+            metadata={
+                "mode": preview["mode"],
+                "season": preview["season"],
+                "files": [
+                    {
+                        "from_path": str(m.old), "to_path": str(m.new),
+                        "from_key": m.from_key, "to_key": m.to_key, "video": m.video,
+                    }
+                    for m in files
+                ],
+            },
+            record=(lambda db: pairing_ledger.rewrite(library, db, cid, files)) if cid else None,
+        )
     importer.invalidate_snapshot()
+    library.changed.set()
+    request_scan(library, root, files[0].new)
     return {
         **result,
         "mode": preview["mode"],
@@ -904,5 +993,6 @@ def apply_pairing(importer, payload: dict) -> dict:
         "subtitle_content_untouched": True,
         "message": (
             f"已完成 {result['moved']} 个文件的改名与配对（字幕正文未做任何改动，可随时撤销整组变更）"
+            + ("，片单里的集号、入库记录和字幕选择已一起更新" if cid else "")
         ),
     }

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from .. import catalog, plex
 from ..catalog.plex_matches import _build_or_get_index
 from ..readiness import _identities
+from ..storage import dump
 from . import movie_parts, pack_review
 from .core import (
     VIDEO_SUFFIXES,
@@ -25,6 +26,8 @@ from .core import (
     stamp,
     token,
 )
+from .decisions import record_subtitle
+from .ledger import active_version, legacy_version_id
 from .library_subtitles import superseded
 from .naming import show_naming
 from .publish import (
@@ -38,6 +41,7 @@ from .release_assets import SIDECARS, same_video_name
 from .subtitles import (
     LIMIT_FILE,
     TEXT,
+    as_utf8,
     database,
     inspect_text,
     language,
@@ -357,7 +361,15 @@ def _resolve_video(library, config, c, root, key, explicit_path, overview):
 
 
 def _load_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, candidate_id=None):
-    """返回 ``(原始字节, 文件名, 检查结果 dict)``。"""
+    """返回 ``(写入用的字节, 文件名, 检查结果 dict)``；UTF-16 的已按原文转成 UTF-8。"""
+    raw, name, meta = _read_subtitle_source(
+        library, cid, c, upload=upload, draft_item_id=draft_item_id, candidate_id=candidate_id
+    )
+    raw, original = as_utf8(name, raw)
+    return raw, name, {**meta, "converted_from": original or meta.get("converted_from")}
+
+
+def _read_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, candidate_id=None):
     if upload is not None:
         name = Path(upload.filename).name
         ext = Path(name).suffix.lower()
@@ -408,6 +420,7 @@ def _load_subtitle_source(library, cid, c, *, upload=None, draft_item_id=None, c
         "cues": item.get("cues") or 0,
         "closing": item.get("closing"),
         "path": item.get("path"),
+        "converted_from": item.get("converted_from"),
     }
     return raw, name, meta
 
@@ -448,6 +461,33 @@ def _write_sidecar(data_dir, root, dest, raw, *, replace=False):
             (_path_key(dest), str(dest), signature),
         )
     return replaced, False
+
+
+def _remember_choice(library, c, root, key, video, dest, lang):
+    """把这次选定的字幕记到这一集上：对白太短的字幕认不出用途，重新扫描后仍要算数。
+
+    只在这个视频就是片单登记的成品、报告也按成品核对时才记；下载源还在时，候选里没有
+    媒体库旁边的这份文件。返回更新后的决定，不用记时为 None。
+    """
+    if not str(lang).startswith("zh") or not any(t["key"] == key for t in c["targets"]):
+        return None
+    with database(library.folder) as db:
+        published = db.execute(
+            "SELECT dest FROM published WHERE collection=? AND target=?", (str(c["id"]), key)
+        ).fetchone()
+        installed = active_version(db, str(c["id"]), key)
+    if not published or _path_key(Path(published["dest"])) != _path_key(video):
+        return None
+    row = next((r for r in c["report"].get("rows") or () if r.get("key") == key), None) or {}
+    if row.get("source") and _path_key(Path(row["source"])) != _path_key(video):
+        return None
+    chosen = "sidecar:" + token(str(confined(dest, [root])))[:20]
+    decisions = {
+        **c["decisions"],
+        "subtitle_languages": {**(c["decisions"].get("subtitle_languages") or {}), chosen: lang},
+    }
+    version = installed["id"] if installed else legacy_version_id(c["id"], key)
+    return record_subtitle(decisions, key, chosen, version_id=version)
 
 
 def request_scan(library, root, video):
@@ -525,6 +565,7 @@ def apply_subtitle_only(
             removed = [p.name for p in drop_superseded(library.folder, root, dest, old)]
         # 确认目标视频完好无损，写审计日志。
         in_targets = any(t["key"] == key for t in c["targets"])
+        decisions = _remember_choice(library, c, root, key, video, dest, lang)
         stamp_now = library.utcnow()
         with library.store.tx() as run:
             library.log(
@@ -535,6 +576,8 @@ def apply_subtitle_only(
                 + (f"，换下 {'、'.join(removed)}" if removed else ""),
                 now=stamp_now,
             )
+            if decisions is not None:
+                run("UPDATE collections SET decisions=? WHERE id=?", (dump(decisions), cid))
             if in_targets:
                 run(
                     "UPDATE collections SET media_revision=media_revision+1,next_run=0,updated=? WHERE id=?",
@@ -553,4 +596,5 @@ def apply_subtitle_only(
         "replaced": replaced,
         "removed": removed,
         "already_present": already_present,
+        "converted_from": meta.get("converted_from"),
     }

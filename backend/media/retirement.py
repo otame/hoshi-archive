@@ -788,9 +788,12 @@ def prepare(library, config, collection, assets, plan, report, fonts=None, lease
         manual = {r[0] for r in db.execute(
             "SELECT id FROM requests WHERE collection='source-schedule' AND state='manual'"
         )}
-    results = []
+    results, counted = [], set()
     for row in rows:
         tid = row["id"]
+        if tid in counted:
+            continue
+        counted.add(tid)
         try:
             if row["status"] == "retired":
                 results.append(retired_result(library.folder, tid))
@@ -1067,6 +1070,15 @@ def summarize(results):
     )
     summary["files"] = sum(r["files"] for r in counted)
     summary["bytes"] = sum(r["bytes"] for r in counted)
+    done = [r for r in results if r["status"] == "completed"]
+    if done and len(done) < len(results):
+        # 分批入库时，先清理完的那几个下载单独列出来，不和还在等的混成一个 0。
+        summary["cleaned"] = {
+            "transfers": len(done),
+            "files": sum(r["files"] for r in done),
+            "bytes": sum(r["bytes"] for r in done),
+        }
+        summary["waiting"] = len(results) - len(done)
     return summary
 
 

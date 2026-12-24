@@ -56,8 +56,7 @@ def _sha256(path: Path) -> str:
 def _find_any_unit(importer, unit_id: str) -> tuple[dict, dict]:
     """查找任意 Plex 认领单位（剧集或电影），不限于 TV。"""
     config = importer.config()
-    _, units, _ = importer.scan(config)
-    unit = next((u for u in units if u.get("id") == unit_id), None)
+    unit = importer.unit(config, unit_id)
     if not unit:
         raise MediaError("UNIT_NOT_FOUND", "找不到要查看的 Plex 作品条目，请刷新认领清单")
     if not unit.get("paths") or not unit.get("root"):

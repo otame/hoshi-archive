@@ -94,12 +94,15 @@ def _tier(value):
 
 def missing_rows(collection):
     """有视频、还缺字幕、也没标「不再为此集补字幕」的集。目标冲突的集还没定下留哪个文件，
-    视频也没检查过，不算。"""
+    视频也没检查过，不算；已经有对得上的字幕、只等核对片外那几条的也不算。"""
     return [
         r
         for r in (collection.get("report") or {}).get("rows") or []
         if r.get("source")
-        and not (r.get("subtitle_satisfied") or r.get("waived") or r.get("conflict"))
+        and not (
+            r.get("subtitle_satisfied") or r.get("waived") or r.get("conflict")
+            or r.get("subtitle_review")
+        )
     ]
 
 

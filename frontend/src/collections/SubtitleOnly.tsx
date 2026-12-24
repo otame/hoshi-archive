@@ -317,6 +317,8 @@ export function SubtitleOnly({
               ? `同内容字幕已存在：${result.subtitle_relative}`
               : `已为 ${result.key} 补写字幕：${result.subtitle_relative}（视频保持原样）${
                   result.removed.length ? `，换下 ${result.removed.join("、")}` : ""}`}
+            {result.converted_from
+              && `。原文件是 ${result.converted_from} 编码，已按原文转成 UTF-8，对白和时间不变`}
           </Notice>
         )}
         <div className="actions">

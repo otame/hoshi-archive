@@ -20,6 +20,7 @@ from .subtitles import (
     inspect_text,
     parse_cues,
     purpose,
+    unshown_text,
 )
 
 STACKED = re.compile(r"[ ._-](?:pt|part|cd|dis[ck])[ ._-]?(\d{1,2})$", re.IGNORECASE)
@@ -70,14 +71,16 @@ def fit(info, found, duration):
     """这份字幕放到这一段上合不合适：``(ok / warn / conflict, 说明)``。"""
     if found["invalid"]:
         return "conflict", found["invalid"]
+    state, notes = "ok", [unshown_text(info)]
     if not duration:
-        return "warn", "读不出这一段的片长，没有核对时长"
-    past = coverage(info, duration)
-    if past:
-        return "conflict" if past["state"] == "body" else "warn", coverage_text(past, duration)
-    if found["end"] < 0.7 * duration:
-        return "warn", f"字幕到 {clock(found['end'])} 就结束了，这一段有 {clock(duration)}"
-    return "ok", ""
+        notes.insert(0, "读不出这一段的片长，没有核对时长")
+    elif past := coverage(info, duration):
+        state = "conflict" if past["state"] == "body" else "ok"
+        notes.insert(0, coverage_text(past, duration))
+    elif found["end"] < 0.7 * duration:
+        notes.insert(0, f"字幕到 {clock(found['end'])} 就结束了，这一段有 {clock(duration)}")
+    text = "；".join(filter(None, notes))
+    return "warn" if state == "ok" and text else state, text
 
 
 def describe(path, config):
