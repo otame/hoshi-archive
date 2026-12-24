@@ -12,7 +12,7 @@ import "./work.css";
 import { activeSubject, airingOf, Carry, defaultSeason, seasonTable } from "./seasonChoice";
 import { useWorkData } from "./useWorkData";
 import { WorkMenu } from "./WorkMenu";
-import { MultiSeasonPick, SeasonPick } from "./SeasonPick";
+import { MultiSeasonPick, SeasonPick, SpecialPick } from "./SeasonPick";
 import { SeasonEpisodes, SeasonPolicy, SeasonToggles } from "./SeasonToggles";
 import { SeasonOverlap } from "./SeasonOverlap";
 import { WorkMethod } from "./WorkMethod";
@@ -63,6 +63,8 @@ function SeasonSourcePage({
   const [sourceMode, setSourceMode] = useState<"rss" | "season" | null>(null);
   const [batch, setBatch] = useState<number[] | null>(null);
   const multi = sourceMode === "season" ? batch : null;
+  // 特别篇各自独立，可以只下其中几集；null 是全部。
+  const [someSpecials, setSomeSpecials] = useState<string[] | null>(null);
   const [preview, setPreview] = useState(false),
     [strict, setStrict] = useState(false),
     [text, setText] = useState(false);
@@ -82,9 +84,12 @@ function SeasonSourcePage({
   const { sameOrder, incoming, verified, partial, staleScope, defaultChoice, seasonHint } =
     defaultSeason({ data, items, seasons, forSeason, groupOrder, order, carry, query, subject });
   const picked = chosen ?? defaultChoice;
+  const specials = kind !== "movie" && !multi && picked === "0" && sourceMode !== "rss" ? forSeason(0) : [];
   const keys =
     kind === "movie"
       ? ["movie"]
+      : specials.length && someSpecials
+        ? specials.filter((k) => someSpecials.includes(k))
       : multi
         ? seasons.filter((s) => multi.includes(s)).flatMap(forSeason)
         : picked === "mapped"
@@ -248,6 +253,13 @@ function SeasonSourcePage({
                   policyCount={policyCount}
                 />
               </div>
+              {specials.length > 1 && (
+                <SpecialPick
+                  specials={items.filter((t) => specials.includes(t.key))}
+                  keys={keys}
+                  change={(next) => setSomeSpecials(next.length === specials.length ? null : next)}
+                />
+              )}
               {showEpisodes && season.length > 1 && <SeasonEpisodes season={season} />}
               {showPolicy && (
                 <SeasonPolicy

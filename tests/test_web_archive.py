@@ -337,6 +337,59 @@ def test_unnumbered_web_pack_requires_full_manifest(app, monkeypatch):
 
 
 @pytest.mark.integration
+def test_web_specials_are_downloaded_alone_and_never_take_regular_episodes(app, monkeypatch):
+    titles = {
+        "pack": "[Orbit] Hoshi Kiroku OVA [01-02] [WEB-DL 1080p][CHS]",
+        "single": "[Orbit] Hoshi Kiroku SP02 [WEB-DL 1080p][CHS]",
+        "regular": "[Orbit] Hoshi Kiroku [01-13] [WEB-DL 1080p][CHS]",
+        "mixed": "[Orbit] Hoshi Kiroku TV [01-13]+SP [WEB-DL 1080p][CHS]",
+        "named": "[Orbit] Hoshi Kiroku SP Anniversary [WEB-DL 1080p][CHS]",
+    }
+    releases = [
+        sources.make_item("mikan", title, f"/Home/Episode/{n}", f"/Download/{n}.torrent")
+        for n, title in enumerate(titles.values(), 1)
+    ]
+    monkeypatch.setattr(demo, "web_search", lambda *args: (releases, False))
+    client, lib = TestClient(app), app.state.library
+    mixed = {**SELECTION, **MIKAN, "keys": ["S00E01", "S00E02", *KEYS], "target": "web"}
+    refused = client.post("/api/work-searches", json=mixed)
+    assert refused.status_code == 422 and "分开选" in refused.json()["detail"]["message"]
+
+    result = find(client, {**MIKAN, "keys": ["S00E01", "S00E02"]})
+    items = {name: next(i for i in result["items"] if i["title"] == t) for name, t in titles.items()}
+    assert items["pack"]["pack_status"] == "season"
+    assert items["single"]["target_key"] == "S00E02"
+    assert items["regular"]["skip_reason"] and items["mixed"]["skip_reason"]
+    paths = [f"[{n:02d}].mkv" for n in range(1, 14)]
+    monkeypatch.setattr(
+        feeds, "fetch_torrent_bytes", lambda *args: base64.b64decode(torrent("Pack", paths, False))
+    )
+    # 标题写特别篇，清单却是正篇的 01–13：前两集不能当成特别篇。
+    rejected = submit(client, result, [pick(items["pack"])], 422)
+    assert rejected["detail"]["code"] == "NOT_SEASON_PACK"
+    assert not lib.store.one("SELECT 1 FROM collections")
+    paths[:] = ["SP01.mkv", "SP02.mkv"]
+    accepted = submit(client, result, [pick(items["pack"])])
+    order = lib.collection(accepted["collection_id"])
+    assert [t["key"] for t in order["targets"]] == ["S00E01", "S00E02"]
+
+    # 只有标题没有编号的单个特别篇：看过文件后指定是哪一集，不要求凑齐全部特别篇。
+    assert client.delete(f"/api/collections/{order['id']}").is_success
+    result = find(client, {**MIKAN, "keys": ["S00E01", "S00E02"]})
+    named = pick(next(i for i in result["items"] if i["title"] == titles["named"]))
+    paths[:] = ["SP Anniversary.mkv"]
+    body = {k: named[k] for k in ("release_id", "origin_id")} | {"target_keys": ["S00E02"]}
+    url = f"/api/work-searches/{result['id']}/download"
+    unclear = client.post(url, json=body)
+    assert unclear.status_code == 422
+    assert unclear.json()["detail"]["coverage"]["files"][0]["state"] == "unknown"
+    accepted = client.post(url, json={**body, "files": {paths[0]: "S00E02"}})
+    assert accepted.is_success, accepted.text
+    task, = client.get(f"/api/collections/{accepted.json()['collection_id']}/transfers").json()["items"]
+    assert task["selected_keys"] == ["S00E02"]
+
+
+@pytest.mark.integration
 def test_web_movie_download_publishes_one_feature_and_reuses_the_archive(app):
     client, lib = TestClient(app), app.state.library
     result = find(client, {**MOVIE, **MIKAN, "sources": ["nyaa", "dmhy", "mikan"]})
@@ -555,6 +608,21 @@ def test_partial_fill_and_validation(app):
     assert client.post(url, json={**manual, "target_keys": ["S04E01"]}).status_code == 422
     assert client.post(url, json={**manual, "target_keys": ["S01E04"]}).status_code == 422
     assert client.post(url, json=manual).json()["tier"] == "web"
+
+    # 只补几集的整包不能悄悄换掉已入库或正在下载的集。确认替换后，入库前先停下预览。
+    def fill(keys, name="Show S01", **options):
+        paths = [f"Show {key}.mkv" for key in keys]
+        body = {"torrent_base64": torrent(name, paths, False), "target_keys": keys, **options}
+        return client.post(url, json=body)
+
+    busy = fill([KEYS[1], KEYS[4]], replace_published=True)
+    assert busy.status_code == 409 and busy.json()["detail"]["code"] == "DUPLICATE"
+    published = fill([KEYS[0], KEYS[4]])
+    assert published.status_code == 409 and published.json()["detail"]["code"] == "TARGET_PUBLISHED"
+    assert not lib.collection(cid)["decisions"].get("preview_once")
+    assert fill([KEYS[4], KEYS[5]]).status_code == 202
+    assert fill([KEYS[0], KEYS[6]], "Show S01 v2", replace_published=True).status_code == 202
+    assert lib.collection(cid)["decisions"]["preview_once"]
 
 
 @pytest.mark.integration

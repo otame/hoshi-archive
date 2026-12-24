@@ -861,6 +861,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/transfers/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Inspect Transfer
+         * @description 下载之前核对种子里的文件各是哪一集，不创建任务。
+         */
+        post: operations["inspect_transfer_api_collections__cid__transfers_inspect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/transfers/remove": {
         parameters: {
             query?: never;
@@ -909,6 +929,26 @@ export interface paths {
         put?: never;
         /** Confirm Season Manifest */
         post: operations["confirm_season_manifest_api_collections__cid__transfers__tid__confirm_season_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/transfers/{tid}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch Manifest
+         * @description 等不到种子元数据时，从同一发行的其他入口取文件清单，交给下载器里原来的任务。
+         */
+        post: operations["fetch_manifest_api_collections__cid__transfers__tid__manifest_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1849,6 +1889,23 @@ export interface paths {
         put?: never;
         /** Import From Work */
         post: operations["import_from_work_api_work_transfers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/work-transfers/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inspect From Work */
+        post: operations["inspect_from_work_api_work_transfers_inspect_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3910,6 +3967,29 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ManifestFetch */
+        ManifestFetch: {
+            /**
+             * Torrent Base64
+             * @description 改用自己找到的原始种子；省略时从同一发行的其他入口查找
+             */
+            torrent_base64?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ManifestFetched */
+        ManifestFetched: {
+            /** Message */
+            message: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Source */
+            source: string;
+            /** Videos */
+            videos: number;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * ManifestWait
          * @description 下载在等文件清单：清单核对通过后按原来的下载继续。
@@ -4236,6 +4316,40 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** PackCheck */
+        PackCheck: {
+            /** Files */
+            files: components["schemas"]["PackFile"][];
+            /** Keys */
+            keys: string[];
+            /**
+             * Listed
+             * @description 有没有文件清单；磁力链接要等下载器取得
+             */
+            listed: boolean;
+            /** Message */
+            message: string;
+            /** Missing */
+            missing: string[];
+            /** Offset */
+            offset: number;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Subtitles
+             * @description 清单里的外挂字幕数
+             */
+            subtitles: number;
+            /**
+             * Suggested Offset
+             * @description 集号像是从 01 重新数时，建议的偏移
+             */
+            suggested_offset?: number | null;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** PackConfirm */
         PackConfirm: {
             /**
@@ -4255,6 +4369,69 @@ export interface components {
              * @description 明知与预览判断不同仍要采用的集
              */
             overrides?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PackCoverage
+         * @description 清单和所选范围的对应：哪些集有文件，还缺哪几集。
+         */
+        PackCoverage: {
+            /** Files */
+            files: components["schemas"]["PackFile"][];
+            /** Keys */
+            keys: string[];
+            /** Missing */
+            missing: string[];
+            /** Offset */
+            offset: number;
+            /**
+             * Suggested Offset
+             * @description 集号像是从 01 重新数时，建议的偏移
+             */
+            suggested_offset?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * PackFile
+         * @description 清单里的一个视频和它对应的集。
+         */
+        PackFile: {
+            /**
+             * Confirmed
+             * @description 由用户定下的
+             */
+            confirmed: boolean;
+            /** Keys */
+            keys: string[];
+            /**
+             * Numbers
+             * @description 文件名里写的集号
+             */
+            numbers: number[];
+            /**
+             * Recap
+             * @description 小数集或总集篇
+             */
+            recap: boolean;
+            /** Relative */
+            relative: string;
+            /**
+             * Season
+             * @description 文件名里写的季号
+             */
+            season: number | null;
+            /**
+             * Special
+             * @description 集号来自 SP、OVA 这类标记
+             */
+            special: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "match" | "outside" | "duplicate" | "unknown" | "conflict" | "ignored";
         } & {
             [key: string]: unknown;
         };
@@ -4840,6 +5017,11 @@ export interface components {
             pack_part?: components["schemas"]["PackPart"] | null;
             /** Pack Status */
             pack_status?: string | null;
+            /**
+             * Partial Keys
+             * @description pack_status 为 partial 时，标题写明的几集
+             */
+            partial_keys?: string[] | null;
             /** Published */
             published?: string | null;
             /** Raw Episode */
@@ -5183,6 +5365,8 @@ export interface components {
              * @default false
              */
             boostable?: boolean;
+            /** @description 清单没通过核对时，逐个文件的对应结果 */
+            coverage?: components["schemas"]["PackCoverage"] | null;
             /**
              * Effective Keys
              * @description 单集下载现在实际对应的集：改过集号以改过的为准，忽略的为空
@@ -5196,6 +5380,11 @@ export interface components {
             message?: string | null;
             /** Progress */
             progress?: number | null;
+            /**
+             * Selected Keys
+             * @description 整包下载只收这几集
+             */
+            selected_keys?: string[] | null;
             /** Source */
             source?: string | null;
             /** Status */
@@ -5427,9 +5616,26 @@ export interface components {
         SeasonManifestConfirm: {
             /**
              * Confirm Season Pack
-             * @description 必须为 true：核对文件后确认整季覆盖
+             * @description 必须为 true：核对过文件
              */
             confirm_season_pack?: boolean | null;
+            /**
+             * Episode Offset
+             * @description 目标集号减去发布集号
+             */
+            episode_offset?: number | null;
+            /**
+             * Files
+             * @description 逐个文件定下的集号，空字符串表示不入库
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Target Keys
+             * @description 只收这几集，其余保持原样；省略时确认覆盖整季
+             */
+            target_keys?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -6906,6 +7112,13 @@ export interface components {
              * @description 种子的文件名；页面随种子一起发送，服务端不使用
              */
             filename?: string | null;
+            /**
+             * Files
+             * @description 逐个文件定下的集号，空字符串表示不入库
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
             /** Idempotency Key */
             idempotency_key?: string | null;
             /** Magnet */
@@ -6931,6 +7144,12 @@ export interface components {
             release_group?: string | null;
             /** Release Id */
             release_id?: string | null;
+            /**
+             * Replace Published
+             * @description 指定的集已经入库时也下载，入库前先预览
+             * @default false
+             */
+            replace_published?: boolean;
             /**
              * Retention Mode
              * @default retire_on_publish
@@ -6964,7 +7183,7 @@ export interface components {
             subtitle_assumption?: ("hardsub_zh_hans" | "hardsub_zh_hant" | "detect") | null;
             /**
              * Target Keys
-             * @description role=episode 时必须恰好一集
+             * @description role=episode 时必须恰好一集；整包下载时只收这几集，省略则按整张片单核对
              */
             target_keys?: string[] | null;
             /**
@@ -7713,6 +7932,13 @@ export interface components {
              */
             episode_offset?: number;
             /**
+             * Files
+             * @description 逐个文件定下的集号，空字符串表示不入库
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
+            /**
              * Keys
              * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
              */
@@ -7741,6 +7967,93 @@ export interface components {
              * @enum {string}
              */
             role?: "pack" | "episode";
+            /**
+             * Subject Id
+             * @description 从海报墙进来时的 Bangumi 条目 ID
+             */
+            subject_id?: number | string | null;
+            /** Subtitle Assumption */
+            subtitle_assumption?: ("hardsub_zh_hans" | "hardsub_zh_hant" | "detect") | null;
+            /** Target Keys */
+            target_keys?: string[] | null;
+            /**
+             * Targets
+             * @description keys 的旧名
+             */
+            targets?: string[] | null;
+            /** Torrent Base64 */
+            torrent_base64?: string | null;
+            /**
+             * Work
+             * @description work_ref 的旧名
+             */
+            work?: components["schemas"]["WorkRef"] | null;
+            /**
+             * Work Ref
+             * @description 作品；旧客户端用 work
+             */
+            work_ref?: components["schemas"]["WorkRef"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * WorkInspect
+         * @description 建片单之前核对文件清单：给搜索编号和选中的发行包，或者磁力、种子。
+         */
+        WorkInspect: {
+            /**
+             * Downloader
+             * @default qb
+             * @enum {string}
+             */
+            downloader?: "qb" | "115";
+            /**
+             * Episode Offset
+             * @default 0
+             */
+            episode_offset?: number;
+            /**
+             * Files
+             * @description 逐个文件定下的集号，空字符串表示不入库
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Keys
+             * @description 电影填 movie，剧集填集号（如 S01E01）。BD 可选多个整季，WEB 和追番可选单季或海报条目已核实的播出季
+             */
+            keys?: string[] | null;
+            /** Magnet */
+            magnet?: string | null;
+            /**
+             * Order
+             * @description 集序：aired；dvd 只用于 TheTVDB 剧集；"group:<剧集组 ID>" 是 TMDB 剧集的剧集组
+             * @default aired
+             */
+            order?: string;
+            /** Origin Id */
+            origin_id?: string | null;
+            /**
+             * Policy
+             * @description 下载偏好
+             */
+            policy?: components["schemas"]["DownloadPolicy"] | null;
+            /**
+             * Public Confirmed
+             * @default false
+             */
+            public_confirmed?: boolean;
+            /** Release Id */
+            release_id?: string | null;
+            /**
+             * Role
+             * @default pack
+             * @enum {string}
+             */
+            role?: "pack" | "episode";
+            /** Search Id */
+            search_id?: string | null;
             /**
              * Subject Id
              * @description 从海报墙进来时的 Bangumi 条目 ID
@@ -7806,12 +8119,30 @@ export interface components {
              * @enum {string}
              */
             downloader?: "qb" | "115";
+            /**
+             * Episode Offset
+             * @description 目标集号减去发布集号
+             * @default 0
+             */
+            episode_offset?: number;
+            /**
+             * Files
+             * @description 逐个文件定下的集号，空字符串表示不入库
+             */
+            files?: {
+                [key: string]: string;
+            } | null;
             /** Origin Id */
             origin_id?: string | null;
             /** Policy */
             policy?: components["schemas"]["DownloadPolicy"] | null;
             /** Release Id */
             release_id?: string | null;
+            /**
+             * Target Keys
+             * @description 这次只收哪几集；省略时收所选的全部
+             */
+            target_keys?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -9971,6 +10302,41 @@ export interface operations {
             };
         };
     };
+    inspect_transfer_api_collections__cid__transfers_inspect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferSubmit"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackCheck"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     remove_transfers_api_collections__cid__transfers_remove_post: {
         parameters: {
             query?: never;
@@ -10061,6 +10427,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    fetch_manifest_api_collections__cid__transfers__tid__manifest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManifestFetch"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManifestFetched"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -12017,6 +12419,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    inspect_from_work_api_work_transfers_inspect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkInspect"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackCheck"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

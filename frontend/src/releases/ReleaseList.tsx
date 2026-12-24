@@ -5,6 +5,7 @@ import { bytes } from "../lib/format";
 import { Icon } from "../components/icons";
 import { foldedMatches, matchLabels } from "../lib/searchMatch";
 import { partLabel, SkippedReleases } from "./WebReleases";
+import { keySpan } from "./packScope";
 import { orders, sourceNames, typeNames } from "./releaseLabels";
 
 type Choose = (item: Data, button: HTMLButtonElement) => void;
@@ -39,7 +40,8 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
             r.bit_depth && r.bit_depth + "bit",
             r.pack_part
               ? partLabel(r.pack_part)
-              : r.pack_status === "season" && "整季包",
+              : r.pack_status === "season" ? "整季包"
+                : r.pack_status === "partial" && r.partial_keys && "只含 " + keySpan(r.partial_keys),
           ]
             .filter(Boolean)
             .map((t, idx) => (
@@ -58,6 +60,7 @@ function ReleaseRow({ item: r, movie, selected, disabled, choose }: {
                 r.estimated_targets +
                 " 个目标集）",
             r.pack_status === "review" && "将按文件清单核对集数",
+            r.pack_status === "partial" && "不够整季，选中后只收这几集",
             r.sources
               .map((s: string) => sourceNames[s] || s)
               .join(" / "),

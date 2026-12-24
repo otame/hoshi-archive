@@ -36,8 +36,8 @@ export const states: Record<string, string> = {
   demo_manual: "仅记录",
   bound: "已绑定",
   blocked: "待处理",
-  pack_review: "整季文件待核对",
-  pack_incomplete: "正片未覆盖整季",
+  pack_review: "文件清单待核对",
+  pack_incomplete: "清单里缺集",
 };
 
 export const stateTones: Record<string, Tone | "muted"> = {

@@ -55,6 +55,10 @@ def resolve(library, body, *, archive=False):
             # One Bangumi card may describe just a cour of the combined archive.
             if set(mapped) != keys:
                 link_source = None
+        elif seasons == {0}:
+            # 特别篇各自独立，可以只选其中几集。
+            if mapped and set(mapped) != keys:
+                link_source = None
         elif len(seasons) != 1 or keys != season_keys:
             if not mapped or set(mapped) != keys:
                 raise HTTPException(

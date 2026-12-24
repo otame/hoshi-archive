@@ -1,16 +1,20 @@
 import base64
+from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
+from test_media import MOVIE, SRT
 from test_transfers import bencode
 
 from backend.app import create_app
+from backend.media import apply_plan, build_plan
 from backend.selection import resolve
-from backend.transfers import service
+from backend.transfers import manifests, service, sources
 from backend.transfers.client import QBittorrent
+from backend.transfers.commands import CommandLocks
 from backend.transfers.store import db, dumps, load
-from backend.transfers.torrents import torrent_payload
+from backend.transfers.torrents import TransferError, torrent_payload
 from tests.transfer_fixtures import advance_downloads
 
 REF = {"provider": "tmdb", "kind": "tv", "source_id": "900001"}
@@ -111,6 +115,112 @@ def test_verified_split_cour_uses_local_numbering_only_after_review(tmp_path):
             api.post(endpoint, json={**body, "confirm_season_pack": True}).status_code
             == 422
         )
+
+
+@pytest.mark.integration
+def test_chosen_episodes_are_checked_file_by_file_before_download(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        order = api.post("/api/collections", json={"work_ref": REF, "keys": KEYS}).json()
+        endpoint = "/api/collections/" + order["id"] + "/transfers"
+
+        def check(paths, keys, **options):
+            body = {"torrent_base64": torrent("Show S01", paths, False), "target_keys": keys, **options}
+            listed = api.post(endpoint + "/inspect", json=body)
+            assert listed.is_success, listed.text
+            return listed.json(), body
+
+        paths = [
+            "Show S01E02.mkv", "Show S01E03.mkv", "Show S01E04.mkv", "Show S01E04 alternate.mkv",
+            "Show S01E06.mkv", "Show S01E05.5.mkv", "Show S02E01.mkv", "Show S01E02.chs.ass",
+        ]
+        wrong, body = check(paths, KEYS[1:6])
+        assert not wrong["ok"] and wrong["missing"] == ["S01E05"] and wrong["subtitles"] == 1
+        assert [f["state"] for f in wrong["files"]] == [
+            "match", "match", "duplicate", "duplicate", "match", "unknown", "outside",
+        ]
+        refused = api.post(endpoint, json=body)
+        assert refused.status_code == 422
+        assert refused.json()["detail"]["coverage"]["missing"] == ["S01E05"]
+        # 定过集号也不能把小数集当正片，勾选确认同样不能越过缺集。
+        forced, body = check(
+            paths, KEYS[1:6], confirm_season_pack=True,
+            files={"Show S01E05.5.mkv": "S01E05", "Show S02E01.mkv": "", "Show S01E04 alternate.mkv": ""},
+        )
+        assert [f["relative"] for f in forced["files"] if f["state"] == "conflict"] == ["Show S01E05.5.mkv"]
+        assert api.post(endpoint, json=body).status_code == 422
+        assert api.get(endpoint).json()["items"] == []
+
+        fits, body = check(
+            [f"Show S01E{n:02d}.mkv" for n in range(2, 8)], KEYS[1:6], files={"Show S01E07.mkv": ""}
+        )
+        assert fits["ok"], fits
+        assert api.post(endpoint, json=body).status_code == 202
+        task, = api.get(endpoint).json()["items"]
+        assert task["selected_keys"] == KEYS[1:6]
+
+        # 后半季从 01 重新数：先提示偏移，设好以后只报真正缺的那一集。
+        later = [f"Show [{n:02d}].mkv" for n in range(1, 7)]
+        plain, _ = check(later, KEYS[6:])
+        assert not plain["ok"] and plain["suggested_offset"] == 6
+        shifted, body = check(later, KEYS[6:], episode_offset=6)
+        assert shifted["ok"] and [f["keys"] for f in shifted["files"]] == [[k] for k in KEYS[6:]]
+        short, _ = check(later[:2] + later[3:], KEYS[6:], episode_offset=6)
+        assert not short["ok"] and short["missing"] == ["S01E09"]
+        assert api.post(endpoint, json=body).status_code == 202
+
+
+@pytest.mark.integration
+def test_unnumbered_and_decimal_specials_follow_the_users_choice_unless_contradicted(tmp_path):
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        order = api.post(
+            "/api/collections", json={"work_ref": REF, "keys": ["S00E01", "S00E02"]}
+        ).json()
+        title = next(t["title"] for t in order["targets"] if t["key"] == "S00E01")
+        endpoint = "/api/collections/" + order["id"] + "/transfers"
+
+        def submit(paths, **files):
+            return api.post(endpoint, json={
+                "torrent_base64": torrent("Show SP", paths, False), "target_keys": ["S00E02"],
+                "files": {paths[0]: "S00E02"} if files.get("chosen", True) else None,
+            })
+
+        # 只有 SP 字样或小数集号时不猜，要用户指定；片名或正片集号对不上的，指定了也不收。
+        assert submit(["Show SP 1080p.mkv"], chosen=False).status_code == 422
+        for wrong in ([f"{title}.mkv"], ["Show S01E12.mkv"], ["Show SP.mkv", "Show SP v2.mkv"]):
+            refused = submit(wrong)
+            assert refused.status_code == 422, wrong
+            assert refused.json()["detail"]["coverage"]["files"], wrong
+        assert api.get(endpoint).json()["items"] == []
+        assert submit(["Show SP 1080p.mkv"]).status_code == 202
+        assert api.get(endpoint).json()["items"][0]["selected_keys"] == ["S00E02"]
+        assert submit(["Show [24.5].mkv"]).status_code == 409, "已有下载占用这一集"
+
+
+@pytest.mark.integration
+def test_restarted_numbers_and_their_subtitles_publish_on_the_chosen_episodes(tmp_path):
+    downloads = tmp_path / "downloads"
+    config = {"mode": "demo", "download_root": str(downloads), "tv_root": str(tmp_path / "TV")}
+    order = {
+        "id": "later", "order": "aired", "policy": {"season_pack": True},
+        "work": {"kind": "tv", "title": "Demo Show", "provider": "tmdb", "source_id": "900001", "year": 2024},
+        "targets": [{"season": 1, "episode": n, "key": f"S01E{n:02d}"} for n in range(1, 15)],
+    }
+    scope = {"keys": ["S01E13", "S01E14"], "offset": 12, "files": {"[03].mkv": ""}}
+    assets = []
+    for name in ("[01].mkv", "[02].mkv", "[03].mkv", "[01].chs.srt", "[02].chs.srt"):
+        path = downloads / "Demo Show" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(SRT if name.endswith("srt") else MOVIE.read_bytes())
+        assets.append({
+            "relative": f"Demo Show/{name}", "path": str(path), "transfer_id": "pack",
+            "release": "Demo Show Part 2", "selected": scope,
+        })
+    plan = build_plan(tmp_path, config, order, assets)
+    assert not plan["issues"], plan["issues"]
+    assert not apply_plan(tmp_path, config, order, plan)["issues"]
+    done = build_plan(tmp_path, config, order, assets)
+    rows = {r["key"]: r for r in done["rows"] if r["published"]}
+    assert set(rows) == set(scope["keys"]) and all(r["subtitle"] for r in rows.values())
 
 
 @pytest.mark.integration
@@ -296,6 +406,106 @@ def test_uncertain_delayed_pack_requires_confirmation_and_missing_cannot_be_over
         == "pack_incomplete"
     )
     assert q.calls == ["stop", "start", "stop"]
+
+
+@pytest.fixture
+def waiting(tmp_path, monkeypatch):
+    """一个等过元数据的整季任务，``files`` 给出下载器随后列出的文件。"""
+    config = {"mode": "live", "qb_url": "http://127.0.0.1:19876"}
+
+    def start(targets, title="Show Complete", ident="c" * 40):
+        q, root = FakeDownloader(), tmp_path / title / ident
+        monkeypatch.setattr(service, "QBittorrent", lambda _: q)
+        scope = {"id": "season", "targets": targets, "policy": {"season_pack": True}}
+        magnet = f"magnet:?xt=urn:btih:{ident}&dn=" + title.replace(" ", "+")
+        task = service.submit(root, config, scope, {"magnet": magnet})
+        advance_downloads(root, config, scope)
+
+        def files(names):
+            q.rows[0]["state"] = "stoppedDL"
+            q.paths = [(name, 1) for name in names]
+            return advance_downloads(root, config, scope)["transfers"][0]
+
+        def confirm(**body):
+            service.confirm_manifest(root, config, scope, task["id"], body)
+            return advance_downloads(root, config, scope)["transfers"][0]
+
+        return SimpleNamespace(
+            id=task["id"], files=files, confirm=confirm, qb=q, root=root, config=config
+        )
+
+    return start
+
+
+@pytest.mark.integration
+def test_incomplete_pack_continues_with_the_episodes_it_has(waiting):
+    task = waiting([{"season": 1, "episode": n} for n in (1, 2, 3)])
+    held = task.files(["Show/Show S01E01.mkv", "Show/Show S01E03.mkv"])
+    assert held["status"] == "pack_incomplete" and held["coverage"]["missing"] == ["S01E02"]
+    with pytest.raises(TransferError, match="缺 S01E02"):
+        task.confirm(target_keys=["S01E01", "S01E02"], files={"Show/Show S01E03.mkv": ""})
+    assert task.qb.calls == []
+    resumed = task.confirm(target_keys=["S01E01", "S01E03"])
+    assert resumed["selected_keys"] == ["S01E01", "S01E03"]
+    assert not resumed.get("coverage") and task.qb.calls == ["start"]
+
+
+@pytest.mark.integration
+def test_single_target_and_single_file_need_only_one_confirmation(waiting):
+    # 两个同名文件分不出是哪一个，要由用户指定。
+    target, same = [{"season": 0, "episode": 1}], ["Show/A/Show.mkv", "Show/B/Show.mkv"]
+    task = waiting(target, "Show SP")
+    assert task.files(same)["status"] == "pack_review"
+    with pytest.raises(TransferError) as unclear:
+        task.confirm()
+    assert [f["relative"] for f in unclear.value.coverage["files"]] == same
+    assert task.qb.calls == []
+
+    task = waiting(target, "Show TVSP")
+    assert task.files(["Show/Show TVSP.mkv"])["status"] == "pack_review"
+    settled = task.confirm()
+    assert settled["selected_keys"] == ["S00E01"] and task.qb.calls == ["start"]
+    with db(task.root, "live") as conn:
+        saved = load(conn.execute("SELECT selection FROM season_pack_links").fetchone()[0])
+    assert saved["selected"]["files"] == {"Show/Show TVSP.mkv": "S00E01"}
+
+
+@pytest.mark.integration
+def test_missing_metadata_is_taken_from_the_same_torrent_only(waiting, monkeypatch):
+    raw = torrent("Show Complete", ["Show S01E01.mkv", "Show S01E02.mkv"], False)
+    other = torrent("Show Complete", ["Show S01E01.mkv", "Show S01E02 v2.mkv"], False)
+    ident = torrent_payload(base64.b64decode(raw)).hashes[0]
+    task = waiting([{"season": 1, "episode": n} for n in (1, 2)], ident=ident)
+    library = SimpleNamespace(
+        folder=task.root, config=lambda: task.config, runnable=lambda _: True,
+        download_commands=CommandLocks(),
+    )
+    sent = []
+    monkeypatch.setattr(task.qb, "add", lambda payload, tag: sent.append((payload.raw, tag)))
+    monkeypatch.setattr(manifests, "QBittorrent", lambda _: task.qb)
+    with pytest.raises(TransferError) as changed:
+        manifests.fetch(library, "season", task.id, other)
+    assert changed.value.code == "HASH_CONFLICT" and not sent
+
+    listed = sources.make_item(
+        "nyaa", "Show Complete", "https://nyaa.si/view/1", "magnet:?xt=urn:btih:" + ident
+    )
+    monkeypatch.setattr(
+        manifests, "query_source", lambda source, *_: ([listed] if source == "nyaa" else [], False)
+    )
+    served = [base64.b64decode(other), base64.b64decode(raw)]
+    monkeypatch.setattr(
+        manifests, "source_http", lambda *_: SimpleNamespace(get=lambda link: served.pop(0))
+    )
+    with pytest.raises(TransferError) as changed:
+        manifests.fetch(library, "season", task.id)
+    assert changed.value.code == "HASH_CONFLICT" and not sent
+    found = manifests.fetch(library, "season", task.id)
+    assert (found["source"], found["videos"]) == ("nyaa", 2)
+    row, = service.list_transfers(task.root, task.config, "season")
+    assert row["id"] == task.id and sent == [(base64.b64decode(raw), row["tag"])]
+    with pytest.raises(TransferError, match="没有在等文件清单"):
+        manifests.fetch(library, "season", task.id)
 
 
 @pytest.mark.integration

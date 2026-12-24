@@ -1,15 +1,17 @@
 import type React from "react";
 import { file64 } from "../lib/format";
-import type { TransferSubmit, WorkSearchDownload } from "../api/types";
+import type { PackCheck, TransferSubmit, WorkSearchDownload } from "../api/types";
 import { WebOffset, WebSubtitles, type Assumption } from "./WebReleases";
 import type { WebTarget } from "./webEpisodes";
 import { DownloadMethod } from "./Cloud115";
+import { PackRange, type PackScopeState } from "./PackRange";
+import { scopeReady } from "./packScope";
 
 /** 手动导入磁力或种子。WEB 可指定字幕假设，剧集可指定导入范围和集号偏移。 */
 export function ManualImport({
   web, movie, draft, targets, occupied, manualKey, setManualKey, offset, setOffset, assumption, setAssumption,
   connected, manualCloud, setManualCloud, magnet, setMagnet, torrent, setTorrent, torrentInput,
-  disabled, run, submit, entry,
+  disabled, run, submit, entry, scope, inspect,
 }: {
   web: boolean;
   movie: boolean;
@@ -36,7 +38,14 @@ export function ManualImport({
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
   /** 这次怎样入库。 */
   entry?: React.ReactNode;
+  scope: PackScopeState;
+  inspect: (source: { magnet: string } | { torrent_base64: string }) => Promise<PackCheck>;
 }) {
+  const blocked = disabled || (!movie && !scopeReady(scope.scope));
+  async function torrentData() {
+    if (torrent!.size > 16 * 1024 * 1024) throw new Error("种子最大为 16 MiB");
+    return { torrent_base64: await file64(torrent!) };
+  }
   return (
     <section className="panel">
       <details>
@@ -44,7 +53,7 @@ export function ManualImport({
         {web && <div className="inline import-row">
           {!movie && <>
             <label>导入范围
-              <select value={manualKey} onChange={e => { setManualKey(e.target.value); setManualCloud(false); }}>
+              <select value={manualKey} onChange={e => { setManualKey(e.target.value); setManualCloud(false); scope.reset(); }}>
                 <option value="">整季包</option>
                 {targets.map(t => <option key={t.key} value={t.key} disabled={occupied.has(t.key)}>单集 · {t.key}</option>)}
               </select>
@@ -66,11 +75,12 @@ export function ManualImport({
               value={magnet}
               onChange={(e) => {
                 setMagnet(e.target.value);
+                scope.show(null);
               }}
             />
           </label>
           <button
-            disabled={disabled || !magnet.trim()}
+            disabled={blocked || !magnet.trim()}
             onClick={() =>
               run(() =>
                 submit({
@@ -91,26 +101,26 @@ export function ManualImport({
               accept=".torrent,application/x-bittorrent"
               onChange={(e) => {
                 setTorrent(e.target.files?.[0] || null);
+                scope.show(null);
               }}
             />
           </label>
           <button
-            disabled={disabled || !torrent}
+            disabled={blocked || !torrent}
             onClick={() =>
               torrent &&
-              run(async () => {
-                if (torrent.size > 16 * 1024 * 1024)
-                  throw new Error("种子最大为 16 MiB");
-                await submit({
-                  torrent_base64: await file64(torrent),
-                  filename: torrent.name,
-                });
-              })
+              run(async () => submit({ ...await torrentData(), filename: torrent.name }))
             }
           >
             提交原始种子
           </button>
         </div>
+        {!movie && (
+          <PackRange targets={web && manualKey ? targets.filter(t => t.key === manualKey) : targets}
+            occupied={occupied} state={scope} fixed={web} disabled={disabled}
+            inspect={torrent ? async () => inspect(await torrentData())
+              : magnet.trim() ? () => inspect({ magnet: magnet.trim() }) : null} />
+        )}
       </details>
     </section>
   );

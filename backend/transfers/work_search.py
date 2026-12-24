@@ -61,6 +61,7 @@ def import_pack(library, body):
     if "subtitle_assumption" in body:
         return web.import_manual(library, context, body)
     payload = {k: body[k] for k in ("magnet", "torrent_base64") if body.get(k)}
+    payload.update(_scope(body))
     if body.get("downloader") == "115":
         payload.update(downloader="115", public_confirmed=body.get("public_confirmed") is True)
     payload["idempotency_key"] = "import:" + digest(dumps(payload))
@@ -77,6 +78,26 @@ def import_pack(library, body):
         "transfer": transfer,
         "entry": entry(library, collection["id"]),
     }
+
+
+def _scope(body):
+    """这次只收哪几集、集号偏移和逐个文件的对应（见 season_pack.requested）。"""
+    return {
+        k: body[k] for k in ("target_keys", "episode_offset", "files", "replace_published") if body.get(k)
+    }
+
+
+def inspect(library, body):
+    """建片单之前核对种子里的文件：搜索结果给搜索编号，手动导入给磁力或种子。"""
+    config = library.config()
+    if sid := body.get("search_id"):
+        owner = owner_id(library.folder, config, sid)
+        if not owner.startswith("draft-"):
+            raise TransferError("NOT_FOUND", "作品片源搜索已失效，请重新搜索", 404)
+        context = search_owner(library, config, owner)
+    else:
+        context = with_parts(library.folder, config, resolve(library, body, archive=True))
+    return service.inspect(library.folder, config, context, body)
 
 
 def requested_policy(body):
@@ -153,12 +174,16 @@ def download(library, sid, body):
     confirmed = body.get("confirm_season_pack")
     context = with_parts(root, config, {**selected, "id": scope_id})
     selected.pop("parts", None)
-    season_pack.require(item["title"], context)
+    scope = _scope(body)
+    if "selected" not in season_pack.requested(context, scope):
+        season_pack.require(item["title"], context)
     payload = {
         "release_id": release,
         "origin_id": origin,
-        "idempotency_key": f"release:{release}:{origin}",
+        "idempotency_key": "scoped:" + digest(dumps([release, origin, scope])) if scope
+        else f"release:{release}:{origin}",
         "confirm_season_pack": confirmed is True,
+        **scope,
     }
     if body.get("downloader") == "115":
         payload["downloader"] = "115"

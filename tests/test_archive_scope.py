@@ -495,6 +495,32 @@ def test_raw_manifest_review_and_dismissal(tmp_path):
 
 
 @pytest.mark.integration
+def test_an_identified_first_episode_outside_the_segment_can_join_alone(tmp_path):
+    """分段从第 7 集起，包里还有第 6 集：只补这一集，不必追加整季。"""
+    with TestClient(create_app(tmp_path, "demo", start_worker=False)) as api:
+        library = api.app.state.library
+        c = api.post(
+            "/api/collections", json={"work_ref": REF, "subject_id": 3304, "keys": KEYS[6:]}
+        ).json()
+        url = f"/api/collections/{c['id']}"
+        paths = [k + ".mkv" for k in KEYS[5:]]
+        assert api.post(
+            url + "/transfers", json={"torrent_base64": torrent("Show S01", paths, False)}
+        ).is_success
+        assert library._work_once()
+        preview = api.get(url + "/archive-scope").json()
+        extra, = (f for group in preview["items"] for f in group["files"])
+        assert (extra["relative"], extra["season"], extra["keys"]) == ("S01E06.mkv", 1, ["S01E06"])
+        assert api.post(url + "/archive-scope", json={
+            "token": preview["token"], "review": {extra["asset_id"]: "S01E06"},
+        }).is_success
+        assert library._work_once()
+        c = library.collection(c["id"])
+        assert [t["key"] for t in c["targets"]] == KEYS[5:]
+        assert len(c["report"]["transfers"]) == 1 and not c["report"].get("scope_candidates")
+
+
+@pytest.mark.integration
 def test_specials_cross_check_title_date_runtime_and_never_occupy_regular(tmp_path, monkeypatch):
     """未确认特别篇显式停在待核状态、绝不占用正片 S01+ 集号；候选匹配交叉核对标题、播出日期和片长。"""
     from backend import catalog

@@ -64,6 +64,10 @@ def test_whole_season_and_verified_cour_are_accepted_from_both_new_entry_points(
         assert client.post(
             route, json={"work_ref": REF, "sources": ["nyaa"], "keys": KEYS}
         ).is_success
+        # 特别篇互相独立，可以只收其中一集。正片仍要整季。
+        assert client.post(
+            route, json={"work_ref": REF, "sources": ["nyaa"], "keys": ["S00E02"]}
+        ).is_success
         assert client.post(
             route,
             json={

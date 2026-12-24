@@ -2,15 +2,17 @@ import type React from "react";
 import { Notice } from "../components/ui";
 import type { Data } from "../api/client";
 import { bytes } from "../lib/format";
-import type { TransferSubmit, WorkSearchDownload } from "../api/types";
+import type { PackCheck, TransferSubmit, WorkSearchDownload } from "../api/types";
 import { partLabel, WebSubtitles, type Assumption } from "./WebReleases";
 import { sourceNames } from "./releaseLabels";
 import { DownloadMethod } from "./Cloud115";
+import { PackRange, type PackScopeState } from "./PackRange";
+import { isScoped, scopeReady, type ScopeTarget } from "./packScope";
 
 /** 选中发行包后停在页面底部的确认栏：挑下载来源和下载方式，确认下载。 */
 export function ReleaseDock({
   chosen, origin, setOrigin, useCloud, setUseCloud, connected, webPack, assumption, setAssumption,
-  message, disabled, policy, dockRef, back, run, submit, entry,
+  message, disabled, policy, dockRef, back, run, submit, entry, range,
 }: {
   chosen: Data;
   origin: string;
@@ -31,7 +33,15 @@ export function ReleaseDock({
   submit: (payload: TransferSubmit & WorkSearchDownload) => Promise<void>;
   /** 这次怎样入库；从作品页起下载时在那边选，这里不显示。 */
   entry?: React.ReactNode;
+  /** 这次收哪几集；电影没有。 */
+  range?: {
+    state: PackScopeState;
+    targets: ScopeTarget[];
+    occupied: ReadonlyMap<string, string>;
+    inspect: (source: { release_id: string; origin_id: string }) => Promise<PackCheck>;
+  };
 }) {
+  const scoped = !!range && isScoped(range.state.scope);
   const selected = chosen.origins.find((o: Data) => o.id === origin);
   const detail = selected?.detail_url;
   const canUseCloud = connected && selected && selected.source !== "u2";
@@ -53,11 +63,15 @@ export function ReleaseDock({
           {["uncertain", "conflict"].includes(chosen.match_level) && (
             <small className="release-match-warning">{chosen.match_reason}，请确认后再下载</small>
           )}
+          {range && (
+            <PackRange targets={range.targets} occupied={range.occupied} state={range.state} disabled={disabled}
+              inspect={() => range.inspect({ release_id: chosen.id, origin_id: origin })} />
+          )}
           {entry}
           <Notice tone="error">{message}</Notice>
         </div>
         <div className="release-dock-actions">
-          {webPack && <WebSubtitles value={assumption} change={setAssumption} />}
+          {webPack && !scoped && <WebSubtitles value={assumption} change={setAssumption} />}
           <label>
             下载来源
             <select
@@ -92,7 +106,7 @@ export function ReleaseDock({
           </button>
           <button
             className="primary"
-            disabled={disabled}
+            disabled={disabled || (!!range && !scopeReady(range.state.scope))}
             onClick={() =>
               run(() =>
                 submit({
@@ -105,7 +119,7 @@ export function ReleaseDock({
               )
             }
           >
-            确认下载
+            {range?.state.scope.limited ? `下载这 ${range.state.scope.keys.length} 集` : "确认下载"}
           </button>
         </div>
       </section>

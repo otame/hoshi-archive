@@ -27,7 +27,7 @@ def current_transfers(library, cfg, collection):
     for row in rows:
         task = public_transfer(row)
         previous = reported.get(task["id"], {})
-        if "target_keys" in task:
+        if "target_keys" in task or "selected_keys" in task:
             task["effective_keys"] = effective_keys(row, collection)
         if "verified_keys" in previous:
             task["verified_keys"] = previous["verified_keys"]

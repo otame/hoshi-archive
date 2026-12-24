@@ -6,6 +6,7 @@ import math
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -51,7 +52,8 @@ def client_key(config):
     )
 
 
-def prepare(root, config, collection, body, *, resolved=None):
+def prepare(root, config, collection, body, *, resolved=None, listing=False):
+    """取得种子并核对。``listing`` 只为列出文件对应结果，对不上也不拦（见 inspect）。"""
     role = _role(body)
     forms = [k for k in ("release_id", "magnet", "torrent_base64") if body.get(k)]
     if len(forms) != 1:
@@ -70,6 +72,15 @@ def prepare(root, config, collection, body, *, resolved=None):
     if isinstance(raw_offset, bool) or not isinstance(raw_offset, int):
         raise TransferError("INVALID_INPUT", "集号偏移需要整数", 422)
     episode_offset = int(raw_offset)
+    collection = season_pack.requested(collection, body)
+    selected = not is_episode and "selected" in collection
+
+    def check_title(name):
+        if selected:
+            season_pack.require_release(name, collection)
+        elif not listing:
+            season_pack.require(name, collection)
+
     recipe = ""
     if forms[0] == "release_id":
         item, o = resolved or search.resolve_item(
@@ -79,9 +90,9 @@ def prepare(root, config, collection, body, *, resolved=None):
         if source == "u2" and body.get("downloader") == "115":
             raise TransferError("CLOUD115", "U2 不支持 115 下载，请使用 qBittorrent", 409)
         if not is_episode:
-            if body.get("tier") == "web":
+            if body.get("tier") == "web" and not selected:
                 collection = season_pack.web_scope(collection, item["title"], episode_offset)
-            season_pack.require(item["title"], collection)
+            check_title(item["title"])
         if source == "u2":
             p = torrent_payload(u2.download(root, config, link), force_private=True)
         elif link.startswith("magnet:"):
@@ -114,6 +125,8 @@ def prepare(root, config, collection, body, *, resolved=None):
         title = str(body.get("title") or "").strip() or p.name
     if config.get("mode") == "demo" and body.get("demo_recipe"):
         recipe = str(body["demo_recipe"])
+    if listing:
+        return p, source, None, title, recipe
     if is_episode:
         if p.raw and len(target_keys) == 1:
             season_pack.require_single_episode(
@@ -125,10 +138,10 @@ def prepare(root, config, collection, body, *, resolved=None):
             )
     else:
         if source == "manual":
-            if body.get("tier") == "web":
+            if body.get("tier") == "web" and not selected:
                 collection = season_pack.web_scope(collection, title, episode_offset)
-            season_pack.require(title, collection)
-        elif season_pack.status(p.name, collection) == "incompatible":
+            check_title(title)
+        elif not selected and season_pack.status(p.name, collection) == "incompatible":
             raise TransferError(
                 "NOT_SEASON_PACK", "种子名称标明的季或集数未覆盖所选整季", 422
             )
@@ -143,6 +156,23 @@ def prepare(root, config, collection, body, *, resolved=None):
             tier=body.get("tier"),
         )
     return p, source, scope, title, recipe
+
+
+def inspect(root, config, collection, body, *, resolved=None):
+    """提交之前列出种子里的文件各对应哪一集。磁力没有清单，要等下载器取得以后再核对。"""
+    if "selected" not in (scope := season_pack.requested(collection, body)):
+        scope = season_pack.select(collection)
+    payload, _, _, title, _ = prepare(root, config, scope, body, resolved=resolved, listing=True)
+    result = {"title": title, "listed": bool(payload.raw), "subtitles": payload.subtitles, "ok": False}
+    if not payload.raw:
+        return {
+            **result, "keys": scope["selected"]["keys"], "offset": scope["selected"]["offset"],
+            "files": [], "missing": [],
+            "message": "磁力链接没有文件清单。下载器取得清单后会先停住，核对通过再开始下载",
+        }
+    found = season_pack.coverage(payload.video_paths, scope, release=title)
+    ok = season_pack.settled(found)
+    return {**result, **found, "ok": ok, "message": "" if ok else season_pack.describe(found)}
 
 
 class _Request(NamedTuple):
@@ -201,12 +231,13 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
         raise TransferError("INACTIVE", "请先恢复片单再添加任务", 409)
     role = _role(body)
     mode = config.get("mode", "demo")
+    context = season_pack.requested(search_scope or c, body)
     request = _Request(
         cid=c["id"],
         role=role,
         key=_idempotency_key(body),
         signature=_request_signature(body),
-        context=search_scope or c,
+        context=context,
         confirmed=body.get("confirm_season_pack") is True,
     )
     with (nullcontext(episode_batch) if episode_batch else db(root, mode)) as conn:
@@ -238,6 +269,8 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
             raise TransferError("INVALID_INPUT", "保种任务请使用 qB")
     transaction = nullcontext(episode_batch) if episode_batch else db(root, mode)
     with submission_guard(library, config, c), transaction as conn:
+        if role == "pack" and "selected" in context and library is not None:
+            hold = _require_unclaimed(library, c["id"], context, p.hashes, body, hold)
         if not episode_batch:
             conn.execute("BEGIN IMMEDIATE")
         matches = _identity_matches(conn, client, p.hashes)
@@ -285,6 +318,43 @@ def submit(root, config, c, body, search_scope=None, prepared=None, *, episode_b
             hold(ident)
         row = conn.execute("SELECT * FROM transfers WHERE id=?", (ident,)).fetchone()
     return public_transfer(row)
+
+
+def _require_unclaimed(library, cid, context, hashes, body, hold):
+    """只收几集的下载不能悄悄换掉别的下载或已入库的文件；确认要换时，入库前先预览。"""
+    current = library.collection(cid)
+    keys = context["selected"]["keys"]
+    published = {r["key"] for r in current["report"].get("rows", []) if r.get("published")}
+    taken = web.occupied(library, current)
+    for transfer in current["report"].get("transfers") or ():
+        # 还在下载的整季包，清单里已经核对出这几集。
+        if transfer["status"] in ("retired", "rejected") or "target_keys" in transfer:
+            continue
+        for key in set(transfer.get("verified_keys") or ()) & set(keys):
+            with db(library.folder, library.config()["mode"]) as conn:
+                row = conn.execute(
+                    "SELECT * FROM transfers WHERE id=?", (transfer["id"],)
+                ).fetchone()
+            if row and row["status"] not in ("retired", "rejected"):
+                taken.setdefault(key, []).append({**dict(row), "link_target_keys": "[]"})
+    held = []
+    for key in keys:
+        holders = taken.get(key)
+        if holders is None:
+            continue
+        if key not in published and any(row["status"] != "retired" for row in holders):
+            web.require_free(key, holders, hashes)
+        else:
+            held.append(key)
+    if not held:
+        return hold
+    if body.get("replace_published") is not True:
+        raise TransferError(
+            "TARGET_PUBLISHED",
+            f"{'、'.join(held)} 已经在媒体库里。要换成这个版本，请勾选「替换已入库的集」，入库前会先预览",
+            409,
+        )
+    return hold or partial(library.hold_for_preview, cid)
 
 
 def _role(body):
@@ -372,8 +442,11 @@ def _recheck_season_pack(known, context):
         if known["raw"]
         else magnet_payload(known["magnet"])
     )
-    season_pack.require(known["title"], context)
-    if season_pack.status(p.name, context) == "incompatible":
+    if "selected" in context:
+        season_pack.require_release(known["title"], context)
+    else:
+        season_pack.require(known["title"], context)
+    if "selected" not in context and season_pack.status(p.name, context) == "incompatible":
         raise TransferError("NOT_SEASON_PACK", "种子名称未覆盖所选整季", 422)
     if p.raw:
         season_pack.require_manifest(
@@ -595,7 +668,9 @@ def _link_transfer(conn, request, ident, client, hashes, options):
             options.episode_offset,
         ),
     )
-    if request.wants_pack_link() or (request.role == "episode" and request.context.get("parts")):
+    if request.wants_pack_link() or (
+        request.role == "episode" and (request.context.get("parts") or "selected" in request.context)
+    ):
         _save_pack_link(conn, request.cid, ident, request.context, request.confirmed)
     if request.key:
         conn.execute(
@@ -604,7 +679,8 @@ def _link_transfer(conn, request, ident, client, hashes, options):
         )
 
 
-def _save_pack_link(conn, cid, tid, collection, confirmed):
+def _save_pack_link(conn, cid, tid, collection, confirmed, *, replace=False):
+    """记下核对范围。同一个种子重复提交时保留原来的范围，``replace`` 才改成新的。"""
     scope = {
         "policy": {"season_pack": True},
         "targets": [
@@ -624,6 +700,23 @@ def _save_pack_link(conn, cid, tid, collection, confirmed):
         ).fetchone()
         if saved and load(saved["selection"]).get("pack_part") != scope["pack_part"]:
             raise TransferError("DUPLICATE", "这个种子已关联其他分段，请先核对原任务", 409)
+    if collection.get("selected"):
+        scope["selected"] = collection["selected"]
+        saved = conn.execute(
+            "SELECT selection FROM season_pack_links WHERE collection=? AND transfer_id=?", (cid, tid)
+        ).fetchone()
+        if saved and not replace and load(saved["selection"]).get("selected") != scope["selected"]:
+            raise TransferError(
+                "DUPLICATE", "这个种子已经在这张片单里，请在「下载器任务」里核对它的文件", 409
+            )
+    if replace:
+        conn.execute(
+            """INSERT INTO season_pack_links VALUES(?,?,?,?)
+               ON CONFLICT(collection,transfer_id) DO UPDATE SET
+               selection=excluded.selection,confirmed=excluded.confirmed""",
+            (cid, tid, dumps(scope), int(confirmed)),
+        )
+        return
     conn.execute(
         """INSERT INTO season_pack_links VALUES(?,?,?,?)
            ON CONFLICT(collection,transfer_id) DO UPDATE SET confirmed=MAX(confirmed,excluded.confirmed)""",
@@ -756,7 +849,17 @@ def share(root, mode, cid, ident, target):
         )
 
 
-def confirm_manifest(root, config, collection, ident):
+def _known_names(row, snapshot):
+    """已经取得的正片文件名：先看下载器给的清单，还没有时看提交的种子。"""
+    files = load(snapshot["manifest"] or "[]") if snapshot else []
+    if files:
+        return _selected_names(files)
+    return list(torrent_payload(bytes(row["raw"])).video_paths) if row["raw"] else None
+
+
+def confirm_manifest(root, config, collection, ident, body=None):
+    """确认清单。只确认整季覆盖，或者同时定下只收哪几集、哪个文件是哪一集。"""
+    body = body or {}
     if collection.get("state", "active") != "active" or collection.get("cancelled"):
         raise TransferError("INACTIVE", "请先恢复片单", 409)
     row = next(
@@ -765,11 +868,50 @@ def confirm_manifest(root, config, collection, ident):
     )
     if not row:
         raise TransferError("NOT_FOUND", "片单中未找到此种子", 404)
+    if row["status"] in ("retiring", "retired"):
+        raise TransferError("RETIRED", "该种子已经进入入库后清理流程", 409)
     scope = load(row["pack_selection"]) if row["pack_selection"] else collection
-    if not (scope.get("policy") or {}).get("season_pack"):
+    if row["link_role"] == "pack" and not (scope.get("policy") or {}).get("season_pack"):
         raise TransferError("NO_SEASON_SELECTION", "此任务没有整季核对项", 422)
     with db(root, config["mode"]) as conn:
-        _save_pack_link(conn, collection["id"], ident, scope, True)
+        snapshot = conn.execute(
+            "SELECT manifest FROM transfer_observations WHERE transfer_id=?", (ident,)
+        ).fetchone()
+    names = _known_names(row, snapshot)
+    # 逐个文件定过的以这次为准；没给集号时沿用原来的范围，也可以改收片单里的其他集。
+    pack = {k: v for k, v in _pack_scope(row, collection).items() if k != "selected"}
+    before = load(row["pack_selection"] or "{}").get("selected") or {}
+    pack["targets"] = pack.pop("library_targets", None) or pack["targets"]
+    keys, files = body.get("target_keys"), body.get("files")
+    if row["link_role"] == "episode":
+        keys = load(row["link_target_keys"])
+    if not keys and not files and names and not before:
+        if only := season_pack.sole_feature(names, pack, transfer_id=ident):
+            files = {only: season_pack.target_key(pack["targets"][0])}
+        elif len(pack["targets"]) == 1:
+            files = {}
+    if not keys and files is None and not before:
+        with db(root, config["mode"]) as conn:
+            _save_pack_link(conn, collection["id"], ident, scope, True)
+        return
+    if names is None:
+        raise TransferError("WAIT_FILES", "还没有取得文件清单，取得以后再核对", 409)
+    offset = body.get("episode_offset")
+    chosen = season_pack.requested(pack, {
+        "target_keys": keys or before.get("keys") or [season_pack.target_key(t) for t in pack["targets"]],
+        "episode_offset": before.get("offset") or 0 if offset is None else offset,
+        "files": before.get("files") or {} if files is None else files,
+    })
+    season_pack.require_selected(names, chosen, release=row["title"], transfer_id=ident)
+    if row["pack_selection"]:
+        chosen["link_source"] = scope.get("link_source")
+    with db(root, config["mode"]) as conn:
+        _save_pack_link(conn, collection["id"], ident, chosen, True, replace=True)
+        if row["link_role"] == "pack":
+            conn.execute(
+                "UPDATE links SET target_keys=?,episode_offset=? WHERE collection=? AND transfer_id=?",
+                (dumps(chosen["selected"]["keys"]), chosen["selected"]["offset"], collection["id"], ident),
+            )
 
 
 def _issue(code, msg, ident=None, *, field=None):
@@ -808,8 +950,11 @@ def _link_meta(row):
     try:
         scope = load(row.get("pack_selection") or "{}")
         parts = scope.get("parts")
+        selected = scope.get("selected")
     except (ValueError, TypeError, AttributeError):
-        parts = None
+        parts = selected = None
+    if selected:
+        meta["selected"] = selected
     if parts:
         meta["parts"] = parts
         if scope.get("pack_part"):
@@ -844,6 +989,7 @@ def _pack_scope(row, collection):
         pack["targets"] = [
             targets.get((t["season"], t["episode"]), t) for t in pack["targets"]
         ]
+        pack["library_targets"] = (collection or {}).get("targets") or pack["targets"]
     return pack
 
 
@@ -978,12 +1124,15 @@ def _selected_names(files):
 
 def _file_issue(exc, ident, names, limit):
     """文件清单未通过核对时的问题，附上视频文件名供手动对应集号。"""
-    return {
+    issue = {
         **_issue(exc.code, exc.message, ident, field=exc.field),
         "assets": [{"relative": name} for name in names if season_pack.is_video(name)][
             :limit
         ],
     }
+    if exc.coverage:
+        issue["coverage"] = {**exc.coverage, "files": exc.coverage["files"][:limit]}
+    return issue
 
 
 def require_episode_manifest(names, meta, release, *, collection=None):
@@ -1040,6 +1189,11 @@ def review_fingerprint(config, row, collection):
     ], sort_keys=True))
 
 
+def _reported(row):
+    # 逐个文件的对应随下载任务给出（见 store.public_transfer），报告里不重复一份。
+    return {k: v for k, v in load(row["review_issue"]).items() if k != "coverage"}
+
+
 def _snapshot_assets(root, config, row, collection):
     ident = row["id"]
     direct = row["client"] == cloud_jobs.DIRECT
@@ -1054,7 +1208,7 @@ def _snapshot_assets(root, config, row, collection):
     if status == "blocked" and row["message"] == CLEANUP_STOPPED:
         return [], None  # 和保留源文件的片单一样，不影响已入库的成品。
     if direct and status == "blocked" and row["review_issue"] and row["fingerprint"] == review_fingerprint(config, row, collection):
-        return [], load(row["review_issue"])
+        return [], _reported(row)
     if status in ("uncertain", "rejected", "conflict", "blocked"):
         code = {
             "uncertain": "SUBMISSION_UNCERTAIN", "rejected": "CLIENT_REJECTED",
@@ -1073,7 +1227,7 @@ def _snapshot_assets(root, config, row, collection):
     ):
         row["manifest_names"] = _selected_names(files)
     if row["review_issue"]:
-        return [], load(row["review_issue"])
+        return [], _reported(row)
     if status != "ready":
         return [], None
     if direct:
@@ -1130,6 +1284,8 @@ def load_assets(root, config, collection):
         (r["id"], r["title"]): r["manifest_names"]
         for r in rows if r.get("manifest_names")
     }
+    if limited := {r["id"] for r in rows if "selected" in _link_meta(r)}:
+        batch["limited_packs"] = limited  # 只收指定几集，其余文件已经由用户定过。
     if manifests:
         batch["pack_manifests"] = manifests
         # Before the files arrive there are no assets to carry the saved scope.

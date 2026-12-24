@@ -10,13 +10,16 @@ from urllib.parse import parse_qs, urlsplit
 from ..media.core import VIDEO_SUFFIXES
 
 _VIDEO_SUFFIX_BYTES = tuple(ext.encode("ascii") for ext in VIDEO_SUFFIXES)
+_SUBTITLE_SUFFIX_BYTES = (b".ass", b".ssa", b".srt", b".vtt", b".sup")
 
 
 class TransferError(ValueError):
-    def __init__(self, code, message, status=400, *, field=None):
+    def __init__(self, code, message, status=400, *, field=None, coverage=None):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
         self.field = field
+        # 文件清单没通过核对时，逐个文件的对应结果（见 season_pack.coverage）。
+        self.coverage = coverage
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,8 @@ class Payload:
     start_stopped: bool = False
     category: str = ""
     managed_seeding: bool = False
+    subtitles: int = 0
+    total_bytes: int = 0
 
 
 def magnet_payload(uri):
@@ -61,7 +66,7 @@ def magnet_payload(uri):
     )
 
 
-def video_paths(info):
+def _member_paths(info, suffixes):
     def v2_paths(tree, prefix=()):
         for name, branch in tree.items():
             if not isinstance(name, bytes) or not isinstance(branch, dict):
@@ -81,7 +86,7 @@ def video_paths(info):
         paths = v2_paths(info[b"file tree"])
     else:
         paths = [(info.get(b"name.utf-8") or info.get(b"name"),)]
-    videos = []
+    found = []
     path_bytes = 0
     for path in paths:
         if (
@@ -90,13 +95,34 @@ def video_paths(info):
             or not all(isinstance(part, bytes) for part in path)
         ):
             continue
-        if path[-1].lower().endswith(_VIDEO_SUFFIX_BYTES):
+        if path[-1].lower().endswith(suffixes):
             length = sum(len(part) + 1 for part in path)
             path_bytes += length
             if length > 4096 or path_bytes > 16 * 1024 * 1024:
                 raise ValueError
-            videos.append("/".join(part.decode("utf-8", "replace") for part in path))
-    return tuple(videos)
+            found.append("/".join(part.decode("utf-8", "replace") for part in path))
+    return tuple(found)
+
+
+def video_paths(info):
+    return _member_paths(info, _VIDEO_SUFFIX_BYTES)
+
+
+def _total_bytes(info):
+    """种子里全部文件的大小；写法不认识时为 0。"""
+    def v2_sizes(tree):
+        for branch in tree.values():
+            if isinstance(branch, dict):
+                leaf = branch.get(b"")
+                yield from [leaf.get(b"length")] if isinstance(leaf, dict) else v2_sizes(branch)
+
+    if isinstance(info.get(b"files"), list):
+        sizes = [f.get(b"length") for f in info[b"files"] if isinstance(f, dict)]
+    elif isinstance(info.get(b"file tree"), dict):
+        sizes = list(v2_sizes(info[b"file tree"]))
+    else:
+        sizes = [info.get(b"length")]
+    return sum(n for n in sizes if isinstance(n, int))
 
 
 def torrent_payload(raw, force_private=False):
@@ -164,6 +190,8 @@ def torrent_payload(raw, force_private=False):
             name or "手动种子",
             raw=raw,
             video_paths=video_paths(info),
+            subtitles=len(_member_paths(info, _SUBTITLE_SUFFIX_BYTES)),
+            total_bytes=_total_bytes(info),
         )
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
         raise TransferError(

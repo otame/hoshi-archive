@@ -494,6 +494,9 @@ def get(root, config, ident, collection=None):
                 }
             if item["type"] == "web" and item["pack_status"] == "season":
                 item["web_role"] = "pack"
+            if item["pack_status"] == "incompatible" and collection.get("list_partial"):
+                if keys := season_pack.partial_keys(item["title"], collection):
+                    item.update(pack_status="partial", partial_keys=keys)
         found = [item for item in found if item["pack_status"] != "incompatible"]
 
     def estimated_coverage(i):
@@ -551,6 +554,7 @@ def get(root, config, ident, collection=None):
         labels = i["preference_matches"]
         return (
             ({"pack": 0, "episode": 1}.get(i.get("web_role"), 2) if is_web else 0),
+            i.get("pack_status") == "partial",
             release_match.ORDER.get(i.get("match_level"), 0),
             i.get("pack_status") == "review",
             -i["estimated_targets"],

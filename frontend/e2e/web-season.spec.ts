@@ -279,3 +279,18 @@ test("剧场版默认 BD，可切到 WEB 下载电影正片并按所选字幕入
   await expect(page.getByLabel("导入范围")).toHaveCount(0);
   await expect(page.getByLabel("合集偏移")).toHaveCount(0);
 });
+
+test("特别篇可以只选一集，并单独用 WEB 检索", async ({ page }) => {
+  await page.goto("/#/work/tmdb/tv/900001");
+  await page.getByRole("button", { name: /^整季下载/ }).click();
+  await page.getByLabel("下载季", { exact: true }).selectOption("0");
+  const specials = page.getByRole("group", { name: "下载哪几集特别篇" });
+  await expect(specials).toContainText("已选 2/2 集");
+  await specials.getByRole("checkbox", { name: /^S00E01/ }).uncheck();
+  await expect(page.locator(".season-facts")).toContainText("已选 1 集");
+  await page.getByRole("button", { name: "WEB 完结" }).click();
+  const request = page.waitForRequest((r) => r.url().endsWith("/api/work-searches") && r.method() === "POST");
+  await page.getByRole("button", { name: "搜索", exact: false }).first().click();
+  expect((await request).postDataJSON()).toMatchObject({ target: "web", keys: ["S00E02"] });
+  expect((await (await request).response())!.ok()).toBeTruthy();
+});

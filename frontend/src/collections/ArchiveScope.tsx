@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import { useAction, useLoad } from "../api/load";
+import { unaired } from "../releases/packScope";
 import type { ArchiveExpansion, ArchiveOptions, CollectionDetail, ReportRow } from "../api/types";
 
 function label(season: number) {
@@ -80,6 +81,12 @@ function Editor({ collection: c, changed, options, close }: Props & {
   const extras = Object.values(review).filter((v) => v === "extra").length;
   const conflicts = new Set(keys.filter((k, i) => keys.indexOf(k) !== i || occupied.has(k)));
   const additions = options.items.flatMap((s) => s.targets.filter((t) => picked.includes(s.season) || keys.includes(t.key)));
+  // 按这次选择追加以后，范围里的集各是什么状态。
+  const published = new Set((c.report?.rows || []).filter((r) => r.published).map((r) => r.key));
+  const result = [...c.targets, ...additions];
+  const present = result.filter((t) => published.has(t.key)).length;
+  const waiting = result.filter((t) => !published.has(t.key) && (occupied.has(t.key) || keys.includes(t.key))).length;
+  const upcoming = result.filter((t) => !occupied.has(t.key) && !keys.includes(t.key) && unaired(t)).length;
   const submit = (dismiss: boolean) => action.run(async () => {
     const body: ArchiveExpansion = dismiss
       ? { token: options.token, dismiss: true }
@@ -163,6 +170,9 @@ function Editor({ collection: c, changed, options, close }: Props & {
           </label>
         </div>
       ))}
+      <p className="scope-totals" role="status">
+        追加后共 {result.length} 集：已入库 {present} · 待入库 {waiting} · 未播 {upcoming} · 缺片 {result.length - present - waiting - upcoming}
+      </p>
       <Notice tone="error">{action.message || (conflicts.size > 0 && "目标集重复或已占用，请核对 " + [...conflicts].join("、"))}</Notice>
       <div className="actions">
         <button className="primary" disabled={action.busy || (!picked.length && !Object.keys(review).length) || !!conflicts.size}
@@ -192,7 +202,7 @@ export function ArchiveScope({ collection: c, changed }: Props) {
     <section className="panel archive-scope" id="archive-scope">
       <div className="sectionline">
         <div>
-          <b>{pending.length ? "发现可能属于其他季度或特别篇的视频" : count ? "核对文件与目标集" : "入库范围"}</b>
+          <b>{pending.length ? "发现不在当前范围里的视频" : count ? "核对文件与目标集" : "入库范围"}</b>
           {count > 0 && <p className="muted">共 {count} 个文件待核对，确认前保留下载源文件。</p>}
         </div>
         <button onClick={() => expand(!expanded)}>

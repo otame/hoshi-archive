@@ -449,6 +449,44 @@ class ManifestWait(Shape):
     reason: str
 
 
+class PackFile(Shape):
+    """清单里的一个视频和它对应的集。"""
+
+    relative: str
+    keys: list[str]
+    state: Literal["match", "outside", "duplicate", "unknown", "conflict", "ignored"]
+    numbers: list[int] = Field(description="文件名里写的集号")
+    season: int | None = Field(description="文件名里写的季号")
+    special: bool = Field(description="集号来自 SP、OVA 这类标记")
+    recap: bool = Field(description="小数集或总集篇")
+    confirmed: bool = Field(description="由用户定下的")
+
+
+class PackCoverage(Shape):
+    """清单和所选范围的对应：哪些集有文件，还缺哪几集。"""
+
+    keys: list[str]
+    offset: int
+    files: list[PackFile]
+    missing: list[str]
+    suggested_offset: int | None = Field(None, description="集号像是从 01 重新数时，建议的偏移")
+
+
+class PackCheck(PackCoverage):
+    title: str
+    listed: bool = Field(description="有没有文件清单；磁力链接要等下载器取得")
+    subtitles: int = Field(description="清单里的外挂字幕数")
+    ok: bool
+    message: str
+
+
+class ManifestFetched(Shape):
+    source: str
+    videos: int
+    size_bytes: int
+    message: str
+
+
 class ReportTransfer(Shape):
     """片单里的一个下载任务（检查时的快照）。"""
 
@@ -464,6 +502,8 @@ class ReportTransfer(Shape):
     effective_keys: list[str] | None = Field(
         None, description="单集下载现在实际对应的集：改过集号以改过的为准，忽略的为空"
     )
+    selected_keys: list[str] | None = Field(None, description="整包下载只收这几集")
+    coverage: PackCoverage | None = Field(None, description="清单没通过核对时，逐个文件的对应结果")
     boostable: bool = Field(False, description="可发起 115 加速，实际执行时还会核对 qB 状态")
     manifest_wait: ManifestWait | None = Field(None, description="还没拿到文件清单时的等待情况")
 
@@ -534,6 +574,7 @@ class ReleaseItem(Shape):
     )
     match_reason: str | None = None
     pack_part: PackPart | None = None
+    partial_keys: list[str] | None = Field(None, description="pack_status 为 partial 时，标题写明的几集")
     pack_options: list[PackPart] | None = Field(None, description="本地编号的合集可按偏移选择的分段")
     fixed_offset: int | None = Field(None, description="标题明确指向某段时已核实的集号偏移")
     web_role: Literal["pack", "episode"] | None = None

@@ -271,3 +271,127 @@ test("改过集号的单集下载写明原编号和现在的集，空出来的�
     await request.delete(path).catch(() => {});
   }
 });
+
+test("只收其中几集：先核对清单，缺集和多出来的文件定好以后才提交", async ({ page, request }) => {
+  const keys = Array.from({ length: 12 }, (_, i) => "S01E" + String(i + 1).padStart(2, "0"));
+  const task = await (
+    await request.post("/api/collections", {
+      data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" }, keys, policy: { preview: true } },
+    })
+  ).json();
+  const path = "/api/collections/" + task.id;
+  const torrent = (name: string, names: string[]) => ({
+    name: name + ".torrent", mimeType: "application/x-bittorrent",
+    buffer: Buffer.from("d4:infod5:filesl" +
+      names.map((n) => "d6:lengthi1e4:pathl" + n.length + ":" + n + "ee").join("") +
+      "e4:name" + name.length + ":" + name + "6:pieces20:abcdefghijklmnopqrstee"),
+  });
+  try {
+    await page.goto("/#/collections/" + task.id);
+    await page.getByRole("button", { name: "选择片源 →" }).click();
+    await page.getByText("手动导入磁力或种子", { exact: true }).click();
+    const panel = page.locator("details").filter({ hasText: "手动导入磁力或种子" });
+    const upload = panel.getByLabel("原始种子", { exact: true });
+    await upload.setInputFiles(torrent("Pack A", ["S01E09.mkv", "S01E10.mkv", "S01E12.mkv"]));
+    // 按整张片单提交时写明缺哪些集，不创建任务。
+    await panel.getByRole("button", { name: "提交原始种子" }).click();
+    await expect(page.locator(".releases").getByText(/未覆盖所选整季：缺 S01E01、/)).toBeVisible();
+    await expect(panel).toContainText("已对应 3 集");
+    await panel.getByLabel("下载范围").selectOption({ label: "只收其中几集" });
+    for (const key of ["S01E10", "S01E11", "S01E12"])
+      await panel.getByRole("checkbox", { name: new RegExp("^" + key) }).check();
+    await panel.getByRole("button", { name: "核对文件清单" }).click();
+    await expect(panel).toContainText("所选 3 集，已对应 2 集 · 缺 S01E11");
+    await expect(panel.getByRole("listitem").filter({ hasText: "S01E09" })).toContainText("不在所选的集里");
+    await panel.getByRole("checkbox", { name: /^S01E11/ }).uncheck();
+    await panel.getByRole("button", { name: "重新核对" }).click();
+    await panel.getByRole("button", { name: "其余 1 个文件都不入库" }).click();
+    await panel.getByRole("button", { name: "重新核对" }).click();
+    await expect(panel).toContainText("文件和所选的集都对得上");
+    await panel.getByRole("button", { name: "提交原始种子" }).click();
+    const list = page.getByRole("region", { name: "下载器任务" });
+    await expect(list).toContainText("只收 S01E10、S01E12");
+
+    // 后半季从 01 重新数：按提示设好偏移。
+    await upload.setInputFiles(torrent("Pack B", ["[01].mkv", "[02].mkv", "[03].mkv"]));
+    await panel.getByLabel("下载范围").selectOption({ label: "只收其中几集" });
+    for (const key of ["S01E04", "S01E05", "S01E06"])
+      await panel.getByRole("checkbox", { name: new RegExp("^" + key) }).check();
+    await panel.getByRole("button", { name: "核对文件清单" }).click();
+    await panel.getByRole("button", { name: "偏移 +3" }).click();
+    await expect(panel.getByLabel("集号偏移")).toHaveValue("3");
+    await panel.getByRole("button", { name: "重新核对" }).click();
+    await expect(panel).toContainText("文件和所选的集都对得上");
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});
+
+test("清单缺集时可以只收现有的集，单个特别篇只确认一次，等不到清单可以重新获取", async ({ page, request }) => {
+  const task = await (
+    await request.post("/api/collections", {
+      data: { work_ref: { provider: "tmdb", kind: "tv", source_id: "900001" }, keys: ["S00E01"] },
+    })
+  ).json();
+  const path = "/api/collections/" + task.id;
+  const file = (relative: string, key: string | null) => ({
+    relative, keys: key ? [key] : [], state: key ? "match" : "unknown", numbers: key ? [1] : [],
+    season: null, special: false, recap: false, confirmed: false,
+  });
+  const review = {
+    id: "a", title: "虚构短剧 TVSP", source: "nyaa", status: "pack_review", message: "请核对文件",
+    coverage: { keys: ["S00E01"], offset: 0, missing: ["S00E01"], files: [file("虚构短剧/虚构短剧 TVSP.mkv", null)] },
+  };
+  let transfers: object[] = [review];
+  let targets: object[] | null = null;
+  await page.route("**" + path, async (route) => {
+    const c = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...c, ...(targets && { targets }), report: { ...c.report, transfers } } });
+  });
+  const confirmed: object[] = [];
+  await page.route("**" + path + "/transfers/*/confirm-season", async (route) => {
+    confirmed.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true } });
+  });
+  const list = page.getByRole("region", { name: "下载器任务" });
+  const open = async () => {
+    await page.goto("/#/collections/" + task.id);
+    await page.reload();
+    await page.getByRole("button", { name: "选择片源 →" }).click();
+  };
+  try {
+    await open();
+    await expect(list).toContainText("虚构短剧 TVSP.mkv → S00E01");
+    await list.getByRole("button", { name: "确认就是 S00E01" }).click();
+    await expect.poll(() => confirmed).toEqual([
+      { confirm_season_pack: true, files: { "虚构短剧/虚构短剧 TVSP.mkv": "S00E01" } },
+    ]);
+
+    targets = [1, 2, 3].map((n) => ({ key: "S01E0" + n, season: 1, episode: n, title: "第 " + n + " 集", date: "2020-01-0" + n }));
+    transfers = [{
+      ...review, status: "pack_incomplete", message: "缺 S01E02",
+      coverage: {
+        keys: ["S01E01", "S01E02", "S01E03"], offset: 0, missing: ["S01E02"],
+        files: [file("S01E01.mkv", "S01E01"), file("S01E03.mkv", "S01E03")],
+      },
+    }];
+    await open();
+    await expect(list).toContainText("清单里缺集");
+    await expect(list).toContainText("缺 S01E02");
+    await list.getByRole("button", { name: "已核对，收这 2 集" }).click();
+    await expect.poll(() => confirmed.at(-1)).toEqual({
+      confirm_season_pack: true, target_keys: ["S01E01", "S01E03"], episode_offset: 0,
+    });
+
+    transfers = [{ ...review, status: "metadata", coverage: undefined, manifest_wait: { since: null, attempts: 0, reason: "" } }];
+    await page.route("**" + path + "/transfers/a/manifest", (route) => route.fulfill({
+      status: 409, json: { detail: { code: "HASH_CONFLICT", message: "这个种子和正在等待的任务不是同一个，没有使用" } },
+    }));
+    await open();
+    await list.getByRole("button", { name: "重新获取文件清单" }).click();
+    await expect(list).toContainText("不是同一个，没有使用");
+    await expect(list.getByLabel("改用种子文件")).toBeEnabled();
+  } finally {
+    await request.delete(path).catch(() => {});
+  }
+});

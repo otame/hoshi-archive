@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import defaultdict
 from pathlib import PurePosixPath
 
 from ..bd_structure import NUMERAL as _numeral
@@ -14,7 +15,16 @@ from ..bd_structure import (
     seasons_in,
 )
 from ..media.arc_mapping import plan_transfer_arcs
-from ..media.core import VIDEO_SUFFIXES, classify, episode_key, season_continuations, source_keys
+from ..media.core import (
+    VIDEO_SUFFIXES,
+    classify,
+    confirmed_key,
+    episode_key,
+    scoped_keys,
+    season_continuations,
+    source_keys,
+    special_by_title,
+)
 from ..release_seasons import episode_matches, named_part
 from .torrents import TransferError
 
@@ -75,6 +85,29 @@ def title_evidence(title, collection):
     return verdict
 
 
+def partial_keys(title, collection):
+    """标题写明只有所选范围里的几集时（「[14-18]」「S01E03」），返回是哪几集。"""
+    _, advertised, spans = _labels(title)
+    seasons = {t["season"] for t in collection["targets"]}
+    regular = seasons - {0}
+    evidence = episode_evidence(title, work=collection.get("work"))
+    if evidence.special or evidence.season == 0:
+        season = 0
+    elif len(advertised or regular) == 1:
+        season = next(iter(advertised or regular))
+    else:
+        return []
+    if len(spans) == 1:
+        numbers = range(spans[0][0], spans[0][1] + 1)
+    elif not spans and len(evidence.numbers) == 1:
+        numbers = evidence.numbers
+    else:
+        return []
+    known = {target_key(t) for t in collection["targets"]}
+    keys = [episode_key(season, n) for n in numbers]
+    return keys if set(keys) < known else []
+
+
 def title_part(title, collection):
     """The part of the season this title covers on its own, or None when the title is
     about the whole season (or about nothing that was selected)."""
@@ -94,6 +127,8 @@ def web_scope(collection, title, offset=0):
         return collection
     targets = collection["targets"]
     season = targets[0]["season"]
+    if season == 0:
+        return collection  # 特别篇没有分段。
     wanted = {t["episode"] for t in targets}
     parts = collection.get("parts") or []
     first, last = min(wanted), max(wanted)
@@ -147,6 +182,10 @@ def _labels(title):
     name = _volumes.sub(" ", name)
     spans = [(int(a), int(b)) for a, b in _range.findall(name) if int(a) <= int(b)]
     return name, advertised, spans
+
+
+def episode_spans(title):
+    return _labels(title)[2]
 
 
 def has_episodes(title, *, allow_chapter_numbers=True):
@@ -300,7 +339,20 @@ def _combined(collection):
 
 
 def _combined_status(paths, collection, release, transfer_id):
-    """Validate full season/episode pairs with the same mapper used at publication."""
+    wanted = {episode_key(t["season"], t["episode"]) for t in collection["targets"]}
+    covered, ambiguous = _combined_coverage(paths, collection, release, transfer_id)
+    missing = wanted - covered
+    if not missing:
+        return "season"
+    if all(key.startswith("S00") for key in missing):
+        # Never count a regular E01 as S00E01. Let the regular episodes publish
+        # while unmatched specials remain outstanding in the library report.
+        return "specials_pending"
+    return "review" if ambiguous else "incompatible"
+
+
+def _combined_coverage(paths, collection, release, transfer_id):
+    """Match full season/episode pairs with the same mapper used at publication."""
     work = collection.get("work") or {"kind": "tv"}
     scope = {**collection, "work": work}
     wanted = {episode_key(t["season"], t["episode"]) for t in collection["targets"]}
@@ -355,14 +407,7 @@ def _combined_status(paths, collection, release, transfer_id):
                 ambiguous = True
         if set(keys) <= wanted:
             covered.update(keys)
-    missing = wanted - covered
-    if not missing:
-        return "season"
-    if all(key.startswith("S00") for key in missing):
-        # Never count a regular E01 as S00E01. Let the regular episodes publish
-        # while unmatched specials remain outstanding in the library report.
-        return "specials_pending"
-    return "review" if ambiguous else "incompatible"
+    return covered, ambiguous
 
 
 def needs_specials(paths, collection, *, release="", transfer_id=None):
@@ -395,7 +440,7 @@ def _coverage(paths, collection, release, specials=False, transfer_id=None):
     """``(集号, 从 01 数起的集号, 有没有认不出集号的正片)``：文件对上了所选季的哪几集。"""
     mappings = (collection.get("decisions") or {}).get("mappings") or {}
     season = collection["targets"][0]["season"]
-    covered, relative = set(), set()
+    covered, relative, special = set(), set(), set()
     unknown = False
     # "S2 [01]-[12]" after "S1 [01]-[12]" can be the second half of one long season.
     continued = season_continuations(paths, collection, release)
@@ -434,8 +479,16 @@ def _coverage(paths, collection, release, specials=False, transfer_id=None):
             covered.update(n + offset for n in evidence.numbers)
             if evidence.season is None:
                 relative.update(evidence.numbers)
+                if evidence.special:
+                    special.update(evidence.numbers)
         else:
             unknown = True
+    if season == 0 and relative:
+        # 只收特别篇时，「01–13」多半是正篇：光有数字、又超出特别篇集数的不算特别篇。
+        wanted = {t["episode"] for t in collection["targets"]}
+        bare = relative - special
+        if bare - wanted:
+            covered, relative = covered - bare, relative - bare
     return covered, relative, unknown
 
 
@@ -480,6 +533,223 @@ def _manifest_status(paths, collection, release, specials=False, transfer_id=Non
     return "review" if unknown else "incompatible"
 
 
+def select(collection, keys=None, offset=0, files=None):
+    """把核对范围缩到这次选定的几集。``files`` 是逐个文件定下的集号，空字符串表示不入库。
+
+    整季核对看的是整张片单；补一集、补几集、或者集号从 01 重新数的后半季，只看选定的集。
+    """
+    known = {target_key(t): t for t in collection["targets"]}
+    keys = list(dict.fromkeys(keys or known))
+    files = dict(files or {})
+    if not set(keys) <= known.keys():
+        raise TransferError("INVALID_INPUT", "所选的集不在这张片单里，请重新选择", 422)
+    if not all(
+        isinstance(name, str) and name and isinstance(key, str) and (not key or key in keys)
+        for name, key in files.items()
+    ):
+        raise TransferError("INVALID_INPUT", "文件只能对应所选的集，或者标为不入库", 422)
+    order = {key: place for place, key in enumerate(known)}
+    keys.sort(key=order.get)
+    return {
+        **{k: v for k, v in collection.items() if k != "pack_part"},
+        "targets": [known[key] for key in keys],
+        "library_targets": collection.get("library_targets") or collection["targets"],
+        "selected": {"keys": keys, "offset": offset, "files": files},
+    }
+
+
+def target_key(target):
+    return target.get("key") or episode_key(target["season"], target["episode"])
+
+
+def requested(collection, body):
+    """按请求里的集号、偏移和文件对应缩小范围；没有这些的整季下载原样返回。"""
+    keys, offset, files = body.get("target_keys"), body.get("episode_offset") or 0, body.get("files")
+    if body.get("role") == "episode":
+        wanted = files  # 单集下载本来就只有一集，用户定过文件时才需要记下来。
+    else:
+        wanted = keys or files or (offset and body.get("tier") != "web")
+    if (
+        not wanted
+        or "selected" in collection
+        or (collection.get("work") or {}).get("kind") == "movie"
+    ):
+        return collection
+    if keys is not None and not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
+        raise TransferError("INVALID_INPUT", "所选的集无效，请重新选择", 422)
+    if files is not None and not isinstance(files, dict) or len(files or {}) > 2000:
+        raise TransferError("INVALID_INPUT", "文件与集号的对应无效", 422)
+    if isinstance(offset, bool) or not isinstance(offset, int) or abs(offset) > 999:
+        raise TransferError("INVALID_INPUT", "集号偏移须为 -999 到 999 之间的整数", 422)
+    return select(collection, keys, offset, files)
+
+
+def coverage(paths, collection, *, release="", transfer_id=None):
+    """逐个文件列出对应哪一集，以及所选范围缺哪些集。入库时按同一套规则对集。
+
+    ``state``：match 对上了；outside 是没选的集；duplicate 有别的文件也是这一集；unknown
+    认不出；conflict 与文件名里的证据矛盾；ignored 用户定为不入库。
+    """
+    whole = {**collection, "targets": collection.get("library_targets") or collection["targets"]}
+    scope = collection.get("selected") or {
+        "keys": [target_key(t) for t in collection["targets"]], "offset": 0, "files": {}
+    }
+    wanted, work = set(scope["keys"]), collection.get("work")
+    mappings = (collection.get("decisions") or {}).get("mappings") or {}
+    regular = {t["season"] for t in collection["targets"]} - {0}
+    bonus_season = 0 if any(key.startswith("S00") for key in wanted) else next(iter(regular), None)
+    files, holders = [], defaultdict(list)
+    for path in paths:
+        if not is_video(path):
+            continue
+        assigned = mappings.get(f"{transfer_id}:{path}", mappings.get(path))
+        chosen = confirmed_key(scope, path)
+        if assigned is None and chosen is None and bonus_material(path, bonus_season, work):
+            continue
+        evidence = episode_evidence(path, release, work=work, use_release_season=False)
+        if assigned is not None:
+            keys, reason = [assigned] if isinstance(assigned, str) else list(assigned), "manual"
+        else:
+            keys, reason = scoped_keys(path, scope, whole, release=release)
+        if not keys:
+            state = "ignored" if reason in ("manual", "confirmed") else "unknown"
+        elif reason == "confirmed" and _contradicts(path, chosen, evidence, whole):
+            state = "conflict"
+        else:
+            state = "match" if set(keys) <= wanted else "outside"
+        row = {
+            "relative": path, "keys": keys, "state": state, "numbers": list(evidence.numbers),
+            "season": evidence.season, "special": evidence.special,
+            "recap": evidence.is_decimal_or_recap, "confirmed": reason in ("manual", "confirmed"),
+        }
+        files.append(row)
+        if state == "match":
+            for key in keys:
+                holders[key].append(row)
+    for rows in holders.values():
+        if len(rows) > 1:
+            for row in rows:
+                row["state"] = "duplicate"
+    result = {
+        "keys": scope["keys"],
+        "offset": scope.get("offset") or 0,
+        "files": files,
+        "missing": [key for key in scope["keys"] if key not in holders],
+    }
+    if hint := _suggested_offset(files, collection["targets"], result):
+        result["suggested_offset"] = hint
+    return result
+
+
+def _contradicts(path, key, evidence, collection):
+    """用户定的集号和文件名明写的内容矛盾：小数集或总集篇定成了正篇，写明是正篇某一集的
+    定成了特别篇，或者片名是另一部特别篇。"""
+    if not key.startswith("S00"):
+        return evidence.is_decimal_or_recap
+    if evidence.season and evidence.numbers and not evidence.special:
+        return True
+    titled = special_by_title(path, collection["targets"], collection.get("work") or {})
+    return bool(titled) and key not in titled
+
+
+def _suggested_offset(files, targets, result):
+    """发布集号从 01 重新数、所选却是后半季时，建议的集号偏移。"""
+    numbers = {n for f in files if not f["special"] and f["season"] != 0 for n in f["numbers"]}
+    episodes = {t["episode"] for t in targets}
+    first = min(episodes)
+    if (
+        not result["missing"] or not numbers or min(numbers) != 1 or first == 1
+        or len({t["season"] for t in targets}) != 1 or targets[0]["season"] == 0
+        or episodes != set(range(first, max(episodes) + 1)) or max(numbers) > len(episodes)
+        or result["offset"] == first - 1
+    ):
+        return None
+    return first - 1
+
+
+def describe(result):
+    """核对没通过的原因，写明是哪几集、哪几个文件。"""
+    files = result["files"]
+    notes = []
+    if result["missing"]:
+        notes.append("缺 " + _names(result["missing"]))
+    doubled = sorted({k for f in files if f["state"] == "duplicate" for k in f["keys"]})
+    if doubled:
+        notes.append(_names(doubled) + " 有不止一个文件")
+    outside = sorted({k for f in files if f["state"] == "outside" for k in f["keys"]})
+    if outside:
+        notes.append("文件里还有没选的 " + _names(outside))
+    if clash := [f for f in files if f["state"] == "conflict"]:
+        notes.append(
+            "、".join(f"「{PurePosixPath(f['relative']).name}」与 {_names(f['keys'])} 不符" for f in clash[:3])
+        )
+    if unknown := [f for f in files if f["state"] == "unknown"]:
+        recap = "（含小数集或总集篇）" if any(f["recap"] for f in unknown) else ""
+        notes.append(f"{len(unknown)} 个文件认不出是哪一集{recap}")
+    if result.get("suggested_offset"):
+        notes.append(f"集号像是从 01 重新数的，可把集号偏移设为 {result['suggested_offset']}")
+    return "，".join(notes)
+
+
+def _names(keys):
+    return "、".join(keys[:8]) + (f" 等 {len(keys)} 集" if len(keys) > 8 else "")
+
+
+def settled(result):
+    """所选的每一集都恰好有一个文件，其余文件都已经定为不入库。"""
+    return not result["missing"] and all(f["state"] in ("match", "ignored") for f in result["files"])
+
+
+def require_selected(paths, collection, *, release="", transfer_id=None):
+    """按选定的几集核对清单：缺集、重复、多出来或认不出的文件，都要先由用户定下来。"""
+    result = coverage(paths, collection, release=release, transfer_id=transfer_id)
+    if settled(result):
+        return result
+    lacking = result["missing"] and all(
+        f["state"] in ("match", "ignored", "outside") for f in result["files"]
+    )
+    raise TransferError(
+        "NOT_SEASON_PACK" if lacking else "CHECK_SEASON_PACK",
+        "文件清单与所选的集对不上：" + describe(result),
+        422,
+        coverage=result,
+    )
+
+
+def require_release(title, collection):
+    """选定几集时，只拦标题明写着别的季的发行包；是哪几集由文件清单说了算。"""
+    if any(key.startswith("S00") for key in collection["selected"]["keys"]):
+        return
+    seasons = {t["season"] for t in collection["targets"]}
+    named = seasons_in(unicodedata.normalize("NFKC", title or ""))
+    labels = {p.get("label") for p in collection.get("parts") or ()}
+    if named and not named & (seasons | labels) and not collection["selected"]["offset"]:
+        raise TransferError(
+            "NOT_SEASON_PACK",
+            "发行包标题写的是第 " + "、".join(map(str, sorted(named))) + " 季，和所选的集不符",
+            422,
+        )
+
+
+def sole_feature(paths, collection, *, transfer_id=None):
+    """目标和清单各只有一项时返回那个文件：确认覆盖和指定集号是同一件事，不必问两次。"""
+    if len(collection["targets"]) != 1:
+        return None
+    files = coverage(paths, collection, transfer_id=transfer_id)["files"]
+    return files[0]["relative"] if len(files) == 1 else None
+
+
+def _hand_mapped(result, collection):
+    """清单里的正片都由用户逐个指定了集号，就按指定的几集收，不再要求覆盖整季。"""
+    known = {target_key(t) for t in collection["targets"]}
+    kept = [f for f in result["files"] if f["keys"]]
+    return (
+        bool(kept)
+        and all(f["confirmed"] and set(f["keys"]) <= known for f in kept)
+        and all(f["state"] in ("match", "ignored") for f in result["files"])
+    )
+
+
 def require_manifest(
     paths,
     collection,
@@ -489,21 +759,48 @@ def require_manifest(
     release="",
     transfer_id=None,
 ):
+    paths = list(paths)
+    if collection.get("selected"):
+        require_selected(paths, collection, release=release, transfer_id=transfer_id)
+        return
     disposition = manifest_status(
         paths, collection, release=release, transfer_id=transfer_id
     )
+    if disposition != "incompatible" and (disposition != "review" or submitting or confirmed is True):
+        return
+    result = coverage(paths, collection, release=release, transfer_id=transfer_id)
+    if _hand_mapped(result, collection):
+        return
     if disposition == "incompatible":
+        result["missing"] = _missing(paths, collection, release, transfer_id) or result["missing"]
         raise TransferError(
-            "NOT_SEASON_PACK", "种子正片文件清单未覆盖所选整季，请选择其他发行包", 422
+            "NOT_SEASON_PACK",
+            "种子正片文件清单未覆盖所选整季：" + describe(result) + "。可以只收清单里有的集，或选择其他发行包",
+            422,
+            coverage=result,
         )
     # Once the task exists, unresolved filenames can be inspected against its
     # actual metadata. A vague release title alone never requires a declaration.
-    if disposition == "review" and not submitting and confirmed is not True:
-        raise TransferError(
-            "CHECK_SEASON_PACK",
-            "文件清单的集号或分季方式需要核对，请查看来源并确认覆盖整季",
-            422,
-        )
+    raise TransferError(
+        "CHECK_SEASON_PACK",
+        "文件清单的集号或分季方式需要核对，请查看来源并确认覆盖整季"
+        if len(collection["targets"]) > 1
+        else "请核对清单里的文件是不是 " + target_key(collection["targets"][0]),
+        422,
+        coverage=result,
+    )
+
+
+def _missing(paths, collection, release, transfer_id):
+    if _combined(collection):
+        covered = _combined_coverage(paths, collection, release, transfer_id)[0]
+    else:
+        season = collection["targets"][0]["season"]
+        covered = {
+            episode_key(season, n)
+            for n in _coverage(paths, collection, release, transfer_id=transfer_id)[0]
+        }
+    return [key for t in collection["targets"] if (key := target_key(t)) not in covered]
 
 
 def require_single_episode(
@@ -516,6 +813,7 @@ def require_single_episode(
 ):
     """Verify a single-episode RSS transfer contains exactly one main video matching target_key."""
     work = (collection or {}).get("work") or {}
+    scope = (collection or {}).get("selected")
     match = re.fullmatch(r"S(\d+)E(\d+)", str(target_key or ""))
     want_season = int(match[1]) if match else None
     want_ep = int(match[2]) if match else None
@@ -525,7 +823,8 @@ def require_single_episode(
         rel = str(PurePosixPath(unicodedata.normalize("NFKC", str(raw)).replace("\\", "/")))
         if not is_video(rel):
             continue
-        if bonus_material(rel, want_season, work):
+        chosen = confirmed_key(scope, rel)
+        if chosen == "" or chosen is None and bonus_material(rel, want_season, work):
             continue
         videos.append(rel)
 
@@ -541,6 +840,11 @@ def require_single_episode(
         )
 
     if want_season is None or want_ep is None:
+        return videos[0]
+    if scope and confirmed_key(scope, videos[0]) == target_key:
+        # 用户看过文件名、标题和日期后定的；和文件名明写的内容矛盾时仍然拦下。
+        if collection.get("targets"):
+            require_selected(paths, collection, release=release)
         return videos[0]
 
     offset = int(episode_offset or 0)
@@ -566,6 +870,18 @@ def require_single_episode(
             )
         return videos[0]
 
+    if want_season == 0:
+        # 特别篇常常只写片名：文件名或发行标题里的片名唯一对上这一集也算。
+        specials = collection.get("targets") or []
+        titled = special_by_title(videos[0], specials, work) or special_by_title(
+            str(release).replace("/", " "), specials, work
+        )
+        if titled:
+            if titled == [target_key]:
+                return videos[0]
+            raise TransferError(
+                "NOT_SINGLE_EPISODE", f"片名对应的是 {titled[0]}，与目标 {target_key} 不符", 422
+            )
     # Unnumbered single video file: require the torrent release title to prove target_key.
     rel_ev = episode_evidence(release, "", default_season=want_season, work=work)
     if episode_matches(rel_ev, want_season, want_ep, offset, collection.get("parts")):
