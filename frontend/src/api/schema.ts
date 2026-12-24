@@ -526,6 +526,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/edition-compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Edition Compare Get
+         * @description H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。
+         */
+        get: operations["edition_compare_get_api_collections__cid__edition_compare_get"];
+        put?: never;
+        /**
+         * Edition Compare Post
+         * @description H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。
+         */
+        post: operations["edition_compare_post_api_collections__cid__edition_compare_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/episodes/{key}/relink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Episode Relink Overview
+         * @description 按集检查更换容器后的新成品候选，展示原路径、新路径与音视频字幕差异。
+         */
+        get: operations["episode_relink_overview_api_collections__cid__episodes__key__relink_get"];
+        put?: never;
+        /**
+         * Episode Relink Apply
+         * @description 确认同作品同集与内容一致后更新单集成品登记，并可单独确认画面字幕。
+         */
+        post: operations["episode_relink_apply_api_collections__cid__episodes__key__relink_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/films": {
         parameters: {
             query?: never;
@@ -672,6 +720,26 @@ export interface paths {
         get: operations["preview_task_api_collections__cid__plans__task__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/collections/{cid}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Collection
+         * @description 仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。
+         */
+        post: operations["refresh_collection_api_collections__cid__refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1136,6 +1204,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collections/{cid}/transfers/{tid}/removal-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Transfer Removal
+         * @description 移除下载前列明云端（115/OpenList）与本地各自保留或移除的文件。
+         */
+        get: operations["preview_transfer_removal_api_collections__cid__transfers__tid__removal_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/collections/{cid}/upgrade": {
         parameters: {
             query?: never;
@@ -1386,7 +1474,7 @@ export interface paths {
         };
         /**
          * Overview
-         * @description Plex 里可以认领的作品清单，以及上一批认领的进度。
+         * @description Plex 里可以认领的作品清单（按作品分页、优先返回带更新时间的最近快照），以及认领进度。
          */
         get: operations["overview_api_plex_import_get"];
         put?: never;
@@ -1412,6 +1500,146 @@ export interface paths {
         get: operations["job_api_plex_import_job_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/pairing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pairing Overview
+         * @description H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。
+         */
+        get: operations["pairing_overview_api_plex_import_pairing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/pairing/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pairing Apply
+         * @description H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。
+         */
+        post: operations["pairing_apply_api_plex_import_pairing_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/pairing/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pairing Preview
+         * @description H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。
+         */
+        post: operations["pairing_preview_api_plex_import_pairing_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/pairing/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pairing Undo
+         * @description H44：撤销整组改名/配对变更，还原全部文件到原路径。
+         */
+        post: operations["pairing_undo_api_plex_import_pairing_undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Overview
+         * @description 在后台刷新完整认领快照，并单列进度与各阶段耗时。
+         */
+        post: operations["refresh_overview_api_plex_import_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/season-remap/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Season Remap Apply
+         * @description H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。
+         */
+        post: operations["season_remap_apply_api_plex_import_season_remap_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plex/import/season-remap/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Season Remap Preview
+         * @description H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。
+         */
+        post: operations["season_remap_preview_api_plex_import_season_remap_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2185,6 +2413,31 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * AdoptionState
+         * @description H24：区分「已建立片单」与「库存文件已识别」。
+         */
+        AdoptionState: {
+            /** Adopted Files */
+            adopted_files: number;
+            /** Collection Created */
+            collection_created: boolean;
+            /** Inventory Recognized */
+            inventory_recognized: boolean;
+            /** Message */
+            message: string;
+            /** Next Step */
+            next_step: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "scanning" | "ready";
+            /** Recognized Files */
+            recognized_files: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** AiredItem */
         AiredItem: {
             /** Collection Id */
@@ -2880,6 +3133,8 @@ export interface components {
         };
         /** CollectionDetail */
         CollectionDetail: {
+            /** @description 认领片单的扫描与库存识别状态；非认领片单为空 */
+            adoption_state?: components["schemas"]["AdoptionState"] | null;
             /** Cancelled */
             cancelled: boolean;
             /** Control Note */
@@ -3722,6 +3977,212 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** EditionAvailableTransfer */
+        EditionAvailableTransfer: {
+            /** File Count */
+            file_count: number;
+            /** Tier */
+            tier: string;
+            /** Title */
+            title: string;
+            /** Transfer Id */
+            transfer_id: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionCompareReport */
+        EditionCompareReport: {
+            /** Advisory */
+            advisory: string;
+            /** Advisory Only */
+            advisory_only: boolean;
+            /**
+             * Auto Action
+             * @constant
+             */
+            auto_action: "none";
+            /** Available Transfers */
+            available_transfers: components["schemas"]["EditionAvailableTransfer"][];
+            /** Collection Id */
+            collection_id: string;
+            /** Episodes */
+            episodes: components["schemas"]["EditionEpisodeRow"][];
+            /** Mismatched Files */
+            mismatched_files: components["schemas"]["EditionFileComparison"][];
+            /** Offset Applied */
+            offset_applied: number;
+            /** Read Only */
+            read_only: boolean;
+            /** Release Title */
+            release_title: string;
+            summary: components["schemas"]["EditionCompareSummary"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EditionCompareRequest
+         * @description H48：版本特征与发行清单只读比对。
+         */
+        EditionCompareRequest: {
+            /**
+             * Episode Offset
+             * @description 跨季/跨分段集号偏移量，例如发行 01–25 对应库内 26–50 时填 25
+             */
+            episode_offset?: number | null;
+            /**
+             * Manifest
+             * @description 手动提供的发行清单条目 [{name, size}]
+             */
+            manifest?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Release Title
+             * @description 发行清单名称（可选）
+             */
+            release_title?: string | null;
+            /**
+             * Transfer Id
+             * @description 选用片单内已有下载任务的清单
+             */
+            transfer_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionCompareSummary */
+        EditionCompareSummary: {
+            /** Filename Vs Container Mismatches */
+            filename_vs_container_mismatches: number;
+            /** Likely Same Edition */
+            likely_same_edition: boolean;
+            /** Matched Files */
+            matched_files: number;
+            /** Matched Subtitles */
+            matched_subtitles: number;
+            /** Matched Videos */
+            matched_videos: number;
+            /** Mismatched Count */
+            mismatched_count: number;
+            /** Total Compared Files */
+            total_compared_files: number;
+            /** Total Episodes */
+            total_episodes: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionContainerTracks */
+        EditionContainerTracks: {
+            /** Audio */
+            audio: string[];
+            /** Audio Codecs */
+            audio_codecs: string[];
+            /** Embedded Subtitles */
+            embedded_subtitles: string[];
+            /** Exists */
+            exists: boolean;
+            /** External Subtitles */
+            external_subtitles: components["schemas"]["EditionExternalSubtitle"][];
+            /** Probe Error */
+            probe_error?: string | null;
+            /** Size */
+            size: number;
+            /** Video */
+            video: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionEpisodeRow */
+        EditionEpisodeRow: {
+            container_tracks: components["schemas"]["EditionContainerTracks"];
+            /** Episode */
+            episode?: number | null;
+            filename_tags: components["schemas"]["EditionFilenameTags"];
+            /** Key */
+            key: string;
+            /** Ledger History */
+            ledger_history: components["schemas"]["EditionHistoryEntry"][];
+            /** Manifest Episode */
+            manifest_episode?: number | null;
+            /** Manifest Files */
+            manifest_files: components["schemas"]["EditionFileComparison"][];
+            /** Path */
+            path: string;
+            /** Tag Mismatch Reasons */
+            tag_mismatch_reasons: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionExternalSubtitle */
+        EditionExternalSubtitle: {
+            /** Language */
+            language: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Size */
+            size: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionFileComparison */
+        EditionFileComparison: {
+            /** Key */
+            key?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "video" | "subtitle";
+            /** Local Name */
+            local_name: string;
+            /** Local Path */
+            local_path: string;
+            /** Local Size */
+            local_size?: number | null;
+            /** Manifest Episode */
+            manifest_episode?: number | null;
+            /** Manifest Name */
+            manifest_name: string;
+            /** Manifest Size */
+            manifest_size?: number | null;
+            /** Matched */
+            matched: boolean;
+            /** Reason */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionFilenameTags */
+        EditionFilenameTags: {
+            /** Audio Tags */
+            audio_tags: string[];
+            /** Release Group */
+            release_group: string;
+            /** Source Tier */
+            source_tier: string;
+            /** Subtitle Tags */
+            subtitle_tags: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** EditionHistoryEntry */
+        EditionHistoryEntry: {
+            /** Release Group */
+            release_group: string;
+            /** Source */
+            source: string;
+            /** State */
+            state: string;
+            /** Tier */
+            tier: string;
+            /** Transfer Id */
+            transfer_id: string;
+            /** Transfer Title */
+            transfer_title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * EndingBranch
          * @description 一段独立片尾，和正片之后的对白换算到它上面的时间。
@@ -3802,6 +4263,70 @@ export interface components {
             stage: "waiting" | "downloading" | "organizing" | "subtitle" | "plex" | "library" | "ready";
             /** Watched */
             watched: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * EpisodeRelinkApply
+         * @description H18：确认同作品、同集号且内容一致后，将单集登记更新到更换容器后的新成品。
+         */
+        EpisodeRelinkApply: {
+            /**
+             * Confirm Hardsub
+             * @description 单独确认新成品带有画面字幕
+             * @default false
+             */
+            confirm_hardsub?: boolean;
+            /**
+             * Confirm Same Content
+             * @description 确认新成品与本集内容一致（必须为 true）
+             * @default false
+             */
+            confirm_same_content?: boolean;
+            /**
+             * Path
+             * @description 新成品在媒体库中的绝对路径
+             */
+            path?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EpisodeRelinkOverview */
+        EpisodeRelinkOverview: {
+            /** Candidates */
+            candidates: components["schemas"]["RelinkCandidate"][];
+            /** Collection Id */
+            collection_id: string;
+            current: components["schemas"]["RelinkCurrentInfo"];
+            /** Key */
+            key: string;
+            /** Message */
+            message: string;
+            /** Multiple Candidates */
+            multiple_candidates: boolean;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** EpisodeRelinkResult */
+        EpisodeRelinkResult: {
+            /** Collection Id */
+            collection_id: string;
+            /** Hardsub Confirmed */
+            hardsub_confirmed: boolean;
+            /** Kept Candidates */
+            kept_candidates: string[];
+            /** Key */
+            key: string;
+            /** Message */
+            message: string;
+            /** New Path */
+            new_path: string;
+            /** Old Path */
+            old_path: string;
+            /** Version Id */
+            version_id: string;
         } & {
             [key: string]: unknown;
         };
@@ -4084,6 +4609,168 @@ export interface components {
         Interval: {
             /** Days */
             days: number;
+        };
+        /**
+         * InventoryPairingApplyRequest
+         * @description H44：确认双时间轴预览后执行视频与字幕改名/配对。
+         */
+        InventoryPairingApplyRequest: {
+            /**
+             * Confirm
+             * @default false
+             */
+            confirm?: boolean;
+            /**
+             * Mode
+             * @description rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对
+             * @default re_pair
+             */
+            mode?: ("rename_only" | "re_pair") | null;
+            /** Preview Token */
+            preview_token?: string | null;
+            /**
+             * Subtitle Assignments
+             * @description 字幕路径或文件名 → 目标集号（如 S00E01）
+             */
+            subtitle_assignments?: {
+                [key: string]: string;
+            } | null;
+            /** Unit Id */
+            unit_id?: string | null;
+            /**
+             * Video Assignments
+             * @description 视频路径或文件名 → 目标集号（如 S00E01）
+             */
+            video_assignments?: {
+                [key: string]: string;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** InventoryPairingApplyResult */
+        InventoryPairingApplyResult: {
+            /** Batch Id */
+            batch_id: string;
+            /** Message */
+            message: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "rename_only" | "re_pair";
+            /** Moved */
+            moved: number;
+            /** Moves */
+            moves: components["schemas"]["ReorgMove"][];
+            /** Subtitle Content Untouched */
+            subtitle_content_untouched: boolean;
+            /** Timelines */
+            timelines: components["schemas"]["PairingTimeline"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** InventoryPairingOverview */
+        InventoryPairingOverview: {
+            /** Available Keys */
+            available_keys: components["schemas"]["PairingAvailableKey"][];
+            /** Season */
+            season: number;
+            /** Subtitles */
+            subtitles: components["schemas"]["PairingSubtitleItem"][];
+            /** Title */
+            title: string;
+            /** Unit Id */
+            unit_id: string;
+            /** Videos */
+            videos: components["schemas"]["PairingVideoItem"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** InventoryPairingPreview */
+        InventoryPairingPreview: {
+            /** Can Apply */
+            can_apply: boolean;
+            /** Conflicts */
+            conflicts: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "rename_only" | "re_pair";
+            /** Preview Token */
+            preview_token: string;
+            /** Season */
+            season: number;
+            /** Subtitle Content Untouched */
+            subtitle_content_untouched: boolean;
+            /** Subtitle Moves */
+            subtitle_moves: components["schemas"]["PairingMove"][];
+            /** Timelines */
+            timelines: components["schemas"]["PairingTimeline"][];
+            /** Title */
+            title: string;
+            /** Unit Id */
+            unit_id: string;
+            /** Video Moves */
+            video_moves: components["schemas"]["PairingMove"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * InventoryPairingPreviewRequest
+         * @description H44：特别篇/剧集视频与字幕分开改名或重新配对预览。
+         */
+        InventoryPairingPreviewRequest: {
+            /**
+             * Mode
+             * @description rename_only 仅改名，re_pair 视频与字幕分别指定集号并重新配对
+             * @default re_pair
+             */
+            mode?: ("rename_only" | "re_pair") | null;
+            /**
+             * Subtitle Assignments
+             * @description 字幕路径或文件名 → 目标集号（如 S00E01）
+             */
+            subtitle_assignments?: {
+                [key: string]: string;
+            } | null;
+            /** Unit Id */
+            unit_id?: string | null;
+            /**
+             * Video Assignments
+             * @description 视频路径或文件名 → 目标集号（如 S00E01）
+             */
+            video_assignments?: {
+                [key: string]: string;
+            } | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * InventoryReorgUndoRequest
+         * @description H44：撤销整组改名或配对变更。
+         */
+        InventoryReorgUndoRequest: {
+            /**
+             * Batch Id
+             * @description 应用变更返回的批次编号
+             */
+            batch_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** InventoryReorgUndoResult */
+        InventoryReorgUndoResult: {
+            /** Batch Id */
+            batch_id: string;
+            /** Message */
+            message: string;
+            /** Moves */
+            moves: components["schemas"]["ReorgMove"][];
+            /** Restored */
+            restored: number;
+        } & {
+            [key: string]: unknown;
         };
         /**
          * Issue
@@ -5019,6 +5706,114 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** PairingAvailableKey */
+        PairingAvailableKey: {
+            /** Date */
+            date: string;
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PairingDialogueSample */
+        PairingDialogueSample: {
+            /** End */
+            end: number;
+            /** Start */
+            start: number;
+            /** Text */
+            text: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PairingMove */
+        PairingMove: {
+            /** Changed */
+            changed: boolean;
+            /** From Key */
+            from_key: string;
+            /** From Path */
+            from_path: string;
+            /** Language */
+            language?: string | null;
+            /** To Key */
+            to_key: string;
+            /** To Path */
+            to_path: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PairingSubtitleItem */
+        PairingSubtitleItem: {
+            /** Current Key */
+            current_key: string;
+            /** End Seconds */
+            end_seconds?: number | null;
+            /** Language */
+            language: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Sample Lines */
+            sample_lines: components["schemas"]["PairingDialogueSample"][];
+            /** Size */
+            size: number;
+            /** Video Name */
+            video_name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PairingTimeline */
+        PairingTimeline: {
+            /** Duration Diff */
+            duration_diff?: number | null;
+            /** Fits Video */
+            fits_video?: boolean | null;
+            /** Key */
+            key: string;
+            /** Sample Lines */
+            sample_lines: components["schemas"]["PairingDialogueSample"][];
+            /** Subtitle End Seconds */
+            subtitle_end_seconds?: number | null;
+            /** Subtitle From Key */
+            subtitle_from_key: string;
+            /** Subtitle Name */
+            subtitle_name: string;
+            /** Subtitles Count */
+            subtitles_count: number;
+            /** Title */
+            title: string;
+            /** Video Duration */
+            video_duration?: number | null;
+            /** Video From Key */
+            video_from_key: string;
+            /** Video Name */
+            video_name: string;
+            /** Video Target Name */
+            video_target_name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PairingVideoItem */
+        PairingVideoItem: {
+            /** Current Key */
+            current_key: string;
+            /** Duration */
+            duration?: number | null;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Plex Path */
+            plex_path: string;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * ParsedFeedTitle
          * @description 从条目标题解析出的集号等信息；解析到哪一步就有哪些值，读不出的旧记录是空对象。
@@ -5390,11 +6185,36 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** PlexImportCreated */
+        PlexImportCreated: {
+            /** Episodes */
+            episodes: number;
+            /** Id */
+            id: string;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "scanning" | "ready";
+            /** Season */
+            season: number | null;
+            /** Title */
+            title: string;
+            /** Unit Id */
+            unit_id: string;
+        } & {
+            [key: string]: unknown;
+        };
         /**
          * PlexImportJob
          * @description 一批认领的进度。还没有认领过时只有 state=idle。
          */
         PlexImportJob: {
+            /**
+             * Collections
+             * @description 这一批新建的片单及其识别阶段
+             */
+            collections?: components["schemas"]["PlexImportCreated"][] | null;
             /**
              * Done
              * @description 已经处理完多少个
@@ -5434,11 +6254,32 @@ export interface components {
         };
         /**
          * PlexImportOverview
-         * @description 从 Plex 认领的清单（GET /api/plex/import）。
+         * @description 从 Plex 认领的清单（GET /api/plex/import），支持按作品分页、最近快照与分阶段耗时。
          */
         PlexImportOverview: {
+            /**
+             * From Cache
+             * @description 本次响应是否优先返回最近快照
+             * @default false
+             */
+            from_cache?: boolean;
             job: components["schemas"]["PlexImportJob"];
+            pagination: components["schemas"]["PlexImportPagination"];
             plex: components["schemas"]["PlexImportPlex"];
+            refresh: components["schemas"]["PlexImportRefresh"];
+            /**
+             * Snapshot Id
+             * @description 当前快照编号，提交认领时用于拦截过期快照
+             * @default
+             */
+            snapshot_id?: string;
+            /**
+             * Snapshot Updated
+             * @description 最近一次快照生成时间（Unix 秒）
+             * @default 0
+             */
+            snapshot_updated?: number;
+            timings: components["schemas"]["PlexImportTimings"];
             /** Units */
             units: components["schemas"]["PlexImportUnit"][];
             /**
@@ -5446,6 +6287,23 @@ export interface components {
              * @description 自动洗版是否开启：开启时认领后会按规则开始找新版本
              */
             upgrade_enabled: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportPagination */
+        PlexImportPagination: {
+            /** Has More */
+            has_more: boolean;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total Pages */
+            total_pages: number;
+            /** Total Units */
+            total_units: number;
+            /** Total Works */
+            total_works: number;
         } & {
             [key: string]: unknown;
         };
@@ -5463,6 +6321,30 @@ export interface components {
             syncing?: boolean | null;
             /** Updated */
             updated?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportRefresh */
+        PlexImportRefresh: {
+            /** Checked */
+            checked: number;
+            /** Finished */
+            finished: number;
+            /** Stage */
+            stage: string;
+            /** Started */
+            started: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "idle" | "running" | "ready" | "error";
+            /** Timings */
+            timings: {
+                [key: string]: unknown;
+            };
+            /** Total */
+            total: number;
         } & {
             [key: string]: unknown;
         };
@@ -5491,12 +6373,49 @@ export interface components {
              * @description 要认领的单位 ID，取自 GET /api/plex/import 的 units[].id
              */
             ids?: string[] | null;
+            /**
+             * Snapshot Id
+             * @description 清单快照编号；若已过期或目标文件变化则拒绝提交，禁止旧快照授权覆盖
+             */
+            snapshot_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** PlexImportTimings */
+        PlexImportTimings: {
+            /**
+             * Assemble Ms
+             * @default 0
+             */
+            assemble_ms?: number;
+            /** From Cache */
+            from_cache?: boolean | null;
+            /**
+             * Path Check Ms
+             * @default 0
+             */
+            path_check_ms?: number;
+            /**
+             * Plex Ms
+             * @default 0
+             */
+            plex_ms?: number;
+            /**
+             * Queue Ms
+             * @default 0
+             */
+            queue_ms?: number;
+            /**
+             * Total Ms
+             * @default 0
+             */
+            total_ms?: number;
         } & {
             [key: string]: unknown;
         };
         /**
          * PlexImportUnit
-         * @description Plex 里可以认领的一个单位：剧集的一季，或一部电影。
+         * @description Plex 里可以认领的一个单位：剧集的一季（含 S00 特别篇），或一部电影。
          */
         PlexImportUnit: {
             /**
@@ -5532,8 +6451,13 @@ export interface components {
              */
             root: string;
             /**
+             * Sample Files
+             * @description 该季前几个代表文件名，便于认领前核对
+             */
+            sample_files?: string[] | null;
+            /**
              * Season
-             * @description 第几季；电影为 null
+             * @description 第几季（0 为 S00 特别篇）；电影为 null
              */
             season: number | null;
             /** Section Key */
@@ -5810,6 +6734,80 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RelinkCandidate */
+        RelinkCandidate: {
+            /** Audio */
+            audio: string[];
+            /** Container */
+            container: string;
+            /** Container Changed */
+            container_changed: boolean;
+            /** Duration */
+            duration?: number | null;
+            /** Exists */
+            exists: boolean;
+            /** Name */
+            name: string;
+            /** Needs Hardsub Confirm */
+            needs_hardsub_confirm: boolean;
+            /** Path */
+            path: string;
+            /** Probe Error */
+            probe_error?: string | null;
+            /** Release Group */
+            release_group: string;
+            /** Resolution */
+            resolution: string;
+            /** Size */
+            size: number;
+            /** Subtitle Languages */
+            subtitle_languages: string[];
+            /** Subtitles */
+            subtitles: string[];
+            /** Tier */
+            tier: string;
+            /** Via Plex */
+            via_plex: boolean;
+            /** Video */
+            video: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RelinkCurrentInfo */
+        RelinkCurrentInfo: {
+            /** Audio */
+            audio: string[];
+            /** Container */
+            container: string;
+            /** Duration */
+            duration?: number | null;
+            /** Exists */
+            exists: boolean;
+            /** Hardsub Confirmed */
+            hardsub_confirmed: boolean;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Probe Error */
+            probe_error?: string | null;
+            /** Resolution */
+            resolution: string;
+            /** Size */
+            size: number;
+            /** Subtitle Languages */
+            subtitle_languages: string[];
+            /** Subtitles */
+            subtitles: string[];
+            /** Tier */
+            tier: string;
+            /** Version Id */
+            version_id?: string | null;
+            /** Video */
+            video: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** RemovalSkipped */
         RemovalSkipped: {
             /** Code */
@@ -5818,6 +6816,15 @@ export interface components {
             id: string;
             /** Reason */
             reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReorgMove */
+        ReorgMove: {
+            /** From Path */
+            from_path: string;
+            /** To Path */
+            to_path: string;
         } & {
             [key: string]: unknown;
         };
@@ -6399,6 +7406,182 @@ export interface components {
              * @description 已匹配到待入库或已入库视频的集数
              */
             videos: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SeasonRemapApplyRequest
+         * @description H43：确认错季改号预览后执行改名。
+         */
+        SeasonRemapApplyRequest: {
+            /**
+             * Confirm
+             * @description 明确确认执行改号（必须为 true）
+             * @default false
+             */
+            confirm?: boolean;
+            /**
+             * Preview Token
+             * @description 错季改号预览返回的令牌
+             */
+            preview_token?: string | null;
+            /** Target Season */
+            target_season?: number | null;
+            /** Unit Id */
+            unit_id?: string | null;
+            /**
+             * Watch Policy
+             * @default keep_on_old_season
+             */
+            watch_policy?: ("keep_on_old_season" | "manual_in_plex" | "recheck_after_scan") | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapApplyResult */
+        SeasonRemapApplyResult: {
+            /** Batch Id */
+            batch_id: string;
+            /** Kept Others Count */
+            kept_others_count: number;
+            /** Message */
+            message: string;
+            /** Moved */
+            moved: number;
+            /** Moves */
+            moves: components["schemas"]["ReorgMove"][];
+            /** Plex Season */
+            plex_season: number;
+            /** Source Missing */
+            source_missing: string[];
+            /** Target Missing */
+            target_missing: string[];
+            /** Target Season */
+            target_season: number;
+            watch_history: components["schemas"]["SeasonRemapWatchHistory"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapOther */
+        SeasonRemapOther: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Reason */
+            reason: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapPreview */
+        SeasonRemapPreview: {
+            /** Can Apply */
+            can_apply: boolean;
+            /** Conflicts */
+            conflicts: string[];
+            /** Kept Others */
+            kept_others: components["schemas"]["SeasonRemapOther"][];
+            /** Plex Season */
+            plex_season: number;
+            /** Preview Token */
+            preview_token: string;
+            /** Sample Filenames */
+            sample_filenames: string[];
+            /** Source Missing */
+            source_missing: string[];
+            /** Source Season Date */
+            source_season_date: string;
+            /** Subtitles */
+            subtitles: components["schemas"]["SeasonRemapSubtitle"][];
+            /** Target Missing */
+            target_missing: string[];
+            /** Target Season */
+            target_season: number;
+            /** Target Season Date */
+            target_season_date: string;
+            /** Target Season Title */
+            target_season_title: string;
+            /** Title */
+            title: string;
+            /** Unit Id */
+            unit_id: string;
+            /** Videos */
+            videos: components["schemas"]["SeasonRemapVideo"][];
+            watch_history: components["schemas"]["SeasonRemapWatchHistory"];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SeasonRemapPreviewRequest
+         * @description H43：错季改号只读预览请求。
+         */
+        SeasonRemapPreviewRequest: {
+            /**
+             * Target Season
+             * @description 改号后的目标季号
+             */
+            target_season?: number | null;
+            /**
+             * Unit Id
+             * @description Plex 认领单位 ID
+             */
+            unit_id?: string | null;
+            /**
+             * Watch Policy
+             * @description 原季播放记录处理方式
+             * @default keep_on_old_season
+             */
+            watch_policy?: ("keep_on_old_season" | "manual_in_plex" | "recheck_after_scan") | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapSubtitle */
+        SeasonRemapSubtitle: {
+            /** Conflict */
+            conflict: string;
+            /** From Key */
+            from_key: string;
+            /** From Path */
+            from_path: string;
+            /** Language */
+            language: string;
+            /** To Key */
+            to_key: string;
+            /** To Path */
+            to_path: string;
+            /** Video Name */
+            video_name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapVideo */
+        SeasonRemapVideo: {
+            /** Conflict */
+            conflict: string;
+            /** Date */
+            date: string;
+            /** From Key */
+            from_key: string;
+            /** From Path */
+            from_path: string;
+            /** Title */
+            title: string;
+            /** To Key */
+            to_key: string;
+            /** To Path */
+            to_path: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SeasonRemapWatchHistory */
+        SeasonRemapWatchHistory: {
+            /** Note */
+            note: string;
+            /** Policy */
+            policy: string;
+            /** Summary */
+            summary: string;
+            /** Watched Count */
+            watched_count: number;
         } & {
             [key: string]: unknown;
         };
@@ -8105,6 +9288,29 @@ export interface components {
             removed: string[];
             /** Skipped */
             skipped: components["schemas"]["RemovalSkipped"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferRemovalPreview */
+        TransferRemovalPreview: {
+            /** Blocked Reason */
+            blocked_reason: string;
+            /** Can Remove */
+            can_remove: boolean;
+            /** Cloud Kept */
+            cloud_kept: string[];
+            /** Cloud Removed */
+            cloud_removed: string[];
+            /** Local Kept */
+            local_kept: string[];
+            /** Local Removed */
+            local_removed: string[];
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
+            /** Transfer Id */
+            transfer_id: string;
         } & {
             [key: string]: unknown;
         };
@@ -10444,6 +11650,143 @@ export interface operations {
             };
         };
     };
+    edition_compare_get_api_collections__cid__edition_compare_get: {
+        parameters: {
+            query?: {
+                transfer_id?: string | null;
+                episode_offset?: number | null;
+            };
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditionCompareReport"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    edition_compare_post_api_collections__cid__edition_compare_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EditionCompareRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditionCompareReport"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    episode_relink_overview_api_collections__cid__episodes__key__relink_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeRelinkOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    episode_relink_apply_api_collections__cid__episodes__key__relink_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EpisodeRelinkApply"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeRelinkResult"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     other_films_api_collections__cid__films_get: {
         parameters: {
             query?: never;
@@ -10732,6 +12075,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanTask"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    refresh_collection_api_collections__cid__refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollectionDetail"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */
@@ -11872,6 +13246,38 @@ export interface operations {
             };
         };
     };
+    preview_transfer_removal_api_collections__cid__transfers__tid__removal_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cid: string;
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferRemovalPreview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     configure_api_collections__cid__upgrade_put: {
         parameters: {
             query?: never;
@@ -12459,7 +13865,14 @@ export interface operations {
     };
     overview_api_plex_import_get: {
         parameters: {
-            query?: never;
+            query?: {
+                page?: number;
+                page_size?: number;
+                q?: string;
+                section?: string;
+                status?: string;
+                refresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12535,6 +13948,231 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlexImportJob"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    pairing_overview_api_plex_import_pairing_get: {
+        parameters: {
+            query: {
+                unit_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryPairingOverview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    pairing_apply_api_plex_import_pairing_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryPairingApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryPairingApplyResult"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    pairing_preview_api_plex_import_pairing_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryPairingPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryPairingPreview"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    pairing_undo_api_plex_import_pairing_undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InventoryReorgUndoRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InventoryReorgUndoResult"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    refresh_overview_api_plex_import_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexImportRefresh"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    season_remap_apply_api_plex_import_season_remap_apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeasonRemapApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonRemapApplyResult"];
+                };
+            };
+            /** @description 参数或请求体有误，detail 是中文说明 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    season_remap_preview_api_plex_import_season_remap_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeasonRemapPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonRemapPreview"];
                 };
             };
             /** @description 参数或请求体有误，detail 是中文说明 */

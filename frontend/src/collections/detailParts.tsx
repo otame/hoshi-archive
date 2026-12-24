@@ -190,6 +190,39 @@ export function NextStep({
   ) : null;
 }
 
+/** 认领片单的扫描状态：区分「已建立片单」与「库存文件已识别」，提供仅刷新当前条目入口。 */
+export function AdoptionStrip({
+  collection: c,
+  changed,
+}: {
+  collection: CollectionDetail;
+  changed: () => void;
+}) {
+  const info = c.adoption_state;
+  const action = useAction();
+  if (!info || info.phase === "ready") return null;
+  return (
+    <div className="upgrade-strip" role="group" aria-label="库存认领扫描">
+      <Pill tone="info">已建立片单 · 待识别库存</Pill>
+      <span className="upgrade-strip-text">
+        {info.message}（{info.next_step}）
+      </span>
+      <button
+        type="button"
+        disabled={action.busy}
+        onClick={() =>
+          action.run(async () => {
+            await api("/collections/" + c.id + "/refresh", "POST");
+            changed();
+          })
+        }
+      >
+        {action.busy ? "正在刷新…" : "仅刷新当前条目"}
+      </button>
+    </div>
+  );
+}
+
 /** 保存了新的集号、后台还没核对完：下面的数字仍是上一次的，不是被清空了。 */
 export function MappingStrip({ progress }: { progress: CollectionDetail["mapping_progress"] }) {
   if (!progress?.updating) return null;

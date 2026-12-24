@@ -73,10 +73,14 @@ test("把 Plex 里已有的一季认领进片库，文件保持原样", async ({
     await page.getByRole("button", { name: "撤销更改" }).click();
     await view.click();
     await expect(panel.getByText("已选 1 / 1")).toBeVisible();
+    await expect(panel.getByPlaceholder("单项检索（Plex 慢时仍可用）")).toBeVisible();
+    await expect(panel.getByText(/排队.*Plex.*路径核对.*组装/)).toBeVisible();
     await panel.getByRole("button", { name: "展开" }).click();
     await expect(panel.getByRole("checkbox", { name: "星轨档案 · 第 2 季" })).toBeChecked();
+    await expect(panel.getByRole("button", { name: "错季改号预览" })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "视频与字幕配对" })).toBeVisible();
     await panel.getByRole("button", { name: "认领所选（1）" }).click();
-    await expect(panel.getByText("认领了 1 张片单、2 集，已经在片库里。")).toBeVisible();
+    await expect(panel.getByText(/认领了 1 张片单、2 集，已经在片库里/)).toBeVisible();
     // 认领完，清单上这一季变成「已在片库」，不能再选。
     await expect(panel.getByText("片库里已经有这一季")).toBeVisible();
     await expect(panel.getByRole("button", { name: "认领所选（0）" })).toBeDisabled();

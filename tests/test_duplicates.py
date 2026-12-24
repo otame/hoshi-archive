@@ -369,3 +369,117 @@ def test_duplicates_api_endpoint_is_read_only_and_leaves_files_untouched(tmp_pat
         assert file_a.read_bytes() == payload and file_b.read_bytes() == payload
     finally:
         app.state.library.close()
+
+
+def test_edition_compare_separates_tags_tracks_history_and_cross_season_manifest(
+    tmp_path, monkeypatch
+):
+    """H48：文件名标 WEB/AAC/SRT 但实际为 FLAC 且与 BD 清单（01-25 对库内 26-50）75 处吻合；改 1 字幕只标该文件且不自动覆盖。"""
+    from backend.media import adoption, edition_compare
+
+    app = create_app(tmp_path / "state", "demo", start_worker=False)
+    try:
+        client = TestClient(app)
+        library = app.state.library
+        targets = [
+            {
+                "key": f"S01E{ep:02d}",
+                "season": 1,
+                "episode": ep,
+                "title": f"边境篇第{ep}话",
+                "date": f"2024-10-{(ep - 25):02d}" if ep <= 50 else "2024-11-01",
+            }
+            for ep in range(26, 51)
+        ]
+        work = {
+            "provider": "tmdb",
+            "kind": "tv",
+            "source_id": "900088",
+            "title": "星尘边境",
+            "original_title": "Stardust Frontier",
+            "year": 2024,
+        }
+        col = library.create(work, "aired", targets, {"preview": False, "season_pack": True})
+        cid = col["id"]
+        season_dir = Path(col["library_root"]) / "星尘边境" / "S01"
+        season_dir.mkdir(parents=True, exist_ok=True)
+
+        entries = []
+        manifest = []
+        sub_paths = {}
+        for idx, ep in enumerate(range(26, 51), 1):
+            vid = season_dir / f"[WebGroup] Stardust Frontier - S01E{ep:02d} [WebRip 1080p AAC 2xSRT].mkv"
+            v_bytes = b"V" * (2000 + idx * 17)
+            vid.write_bytes(v_bytes)
+            chs = season_dir / f"[WebGroup] Stardust Frontier - S01E{ep:02d} [WebRip 1080p AAC 2xSRT].zh-Hans.srt"
+            cht = season_dir / f"[WebGroup] Stardust Frontier - S01E{ep:02d} [WebRip 1080p AAC 2xSRT].zh-Hant.srt"
+            chs_bytes = f"1\n00:00:01,000 --> 00:00:02,000\n简体第{idx}话\n".encode()
+            cht_bytes = f"1\n00:00:01,000 --> 00:00:02,000\n繁體第{idx}話!\n".encode()
+            chs.write_bytes(chs_bytes)
+            cht.write_bytes(cht_bytes)
+            sub_paths[(ep, "chs")] = chs
+            entries.append(
+                {
+                    "key": f"S01E{ep:02d}",
+                    "path": vid,
+                    "tier": "bdrip",
+                    "release_group": "BDGroup",
+                }
+            )
+            manifest.extend(
+                [
+                    {"name": f"[BDGroup] Stardust Frontier S2 - {idx:02d} [BDRip 1080p FLAC].mkv", "size": len(v_bytes)},
+                    {"name": f"[BDGroup] Stardust Frontier S2 - {idx:02d}.chs.srt", "size": len(chs_bytes)},
+                    {"name": f"[BDGroup] Stardust Frontier S2 - {idx:02d}.cht.srt", "size": len(cht_bytes)},
+                ]
+            )
+        adoption.adopt(library.folder, library._config_for(col), col, entries)
+
+        monkeypatch.setattr(
+            edition_compare,
+            "probe",
+            lambda p, cfg: {
+                "streams": [
+                    {"codec_type": "video", "height": 1080, "codec_name": "hevc"},
+                    {"codec_type": "audio", "codec_name": "flac", "channels": 2, "tags": {"language": "jpn"}},
+                ]
+            },
+        )
+        res = client.post(
+            f"/api/collections/{cid}/edition-compare",
+            json={"manifest": manifest, "release_title": "BDGroup S2 01-25"},
+        )
+        assert res.status_code == 200, res.text
+        report = res.json()
+        rs.EditionCompareReport.model_validate(report)
+        assert report["read_only"] is True and report["auto_action"] == "none"
+        assert report["offset_applied"] == 25
+        assert report["summary"]["total_compared_files"] == 75
+        assert report["summary"]["matched_files"] == 75
+        assert report["summary"]["matched_videos"] == 25
+        assert report["summary"]["matched_subtitles"] == 50
+        assert report["summary"]["mismatched_count"] == 0
+        assert report["summary"]["filename_vs_container_mismatches"] == 25
+        assert report["summary"]["likely_same_edition"] is True
+        ep26 = report["episodes"][0]
+        assert ep26["filename_tags"]["source_tier"] == "web"
+        assert "AAC" in ep26["filename_tags"]["audio_tags"]
+        assert "FLAC" in ep26["container_tracks"]["audio_codecs"]
+        assert ep26["ledger_history"][0]["tier"] == "bdrip"
+
+        # 改变其中 1 份字幕的大小：只标出这 1 个文件，且不自动覆盖或删除任何文件。
+        mutated = sub_paths[(30, "chs")]
+        before_bytes = mutated.read_bytes() + b"extra-diff"
+        mutated.write_bytes(before_bytes)
+        res2 = client.post(
+            f"/api/collections/{cid}/edition-compare",
+            json={"manifest": manifest, "episode_offset": 25},
+        ).json()
+        assert res2["summary"]["matched_files"] == 74
+        assert res2["summary"]["mismatched_count"] == 1
+        assert len(res2["mismatched_files"]) == 1
+        assert res2["mismatched_files"][0]["key"] == "S01E30"
+        assert res2["mismatched_files"][0]["local_name"] == mutated.name
+        assert mutated.read_bytes() == before_bytes
+    finally:
+        app.state.library.close()

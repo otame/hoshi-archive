@@ -141,6 +141,11 @@ def episodes(
             root, config, provider, kind, source_id, order, items, activity_fn, lib_obj
         )
     group = metadata.group_of(order)
+    renumbering = (
+        matching.work_episode_renumbering(root, config, provider, kind, source_id, items)
+        if kind == "tv"
+        else []
+    )
     return {
         "work": work,
         "orders": work["orders"],
@@ -155,6 +160,7 @@ def episodes(
         "mapping_notice": mapping_notice,
         "subject_library": subject_library,
         "linked_subjects": linked_subjects,
+        "episode_renumbering": renumbering,
     }
 
 

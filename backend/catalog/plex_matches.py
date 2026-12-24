@@ -110,6 +110,183 @@ def _guid_bridge(work, episodes, season: int, start, end) -> dict:
     return bridged
 
 
+def detect_renumbered_episodes(
+    work: dict, episodes: list[dict], provider: str = "tmdb"
+) -> list[dict]:
+    """H58：比对 Plex 单集 GUID 现用集号与元数据提供方当前集号，识别改号与旧号被新内容占用。"""
+    positions = work.get("episode_ids") or {}
+    if not positions or not episodes:
+        return []
+    by_ep_id = {
+        str(e["provider_episode_id"]): e
+        for e in episodes
+        if isinstance(e, dict) and e.get("provider_episode_id")
+    }
+    by_slot = {
+        (int(e["season"]), int(e["episode"])): e
+        for e in episodes
+        if isinstance(e, dict)
+        and e.get("season") is not None
+        and e.get("episode") is not None
+    }
+    prefix = provider + ":"
+    found: list[dict] = []
+    for guid, pos in sorted(positions.items()):
+        if not str(guid).startswith(prefix) or not isinstance(pos, (list, tuple)) or len(pos) < 2:
+            continue
+        ep_id = str(guid).split(":", 1)[1]
+        current = by_ep_id.get(ep_id)
+        if not current or current.get("season") is None or current.get("episode") is None:
+            continue
+        plex_slot = (int(pos[0]), int(pos[1]))
+        provider_slot = (int(current["season"]), int(current["episode"]))
+        if plex_slot == provider_slot:
+            continue
+        occupying = by_slot.get(plex_slot)
+        occ_id = str(occupying.get("provider_episode_id") or "") if occupying else ""
+        ep_parts = ((work.get("season_ep_parts") or {}).get(str(plex_slot[0])) or {}).get(
+            str(plex_slot[1])
+        ) or []
+        plex_file = str(ep_parts[0][0]) if ep_parts and ep_parts[0] else ""
+        found.append(
+            {
+                "provider": provider,
+                "provider_episode_id": ep_id,
+                "plex_key": f"S{plex_slot[0]:02d}E{plex_slot[1]:02d}",
+                "plex_slot": plex_slot,
+                "provider_key": str(current.get("key") or f"S{provider_slot[0]:02d}E{provider_slot[1]:02d}"),
+                "provider_slot": provider_slot,
+                "provider_title": str(current.get("title") or ""),
+                "provider_date": str(current.get("date") or ""),
+                "occupying_episode_id": occ_id,
+                "occupying_title": str(occupying.get("title") or "") if occupying else "",
+                "occupying_date": str(occupying.get("date") or "") if occupying else "",
+                "occupied_by_new_content": bool(occupying and occ_id and occ_id != ep_id),
+                "plex_file": plex_file,
+                "requires_confirmation": True,
+            }
+        )
+    return found
+
+
+def _public_renumbering(entries: list[dict]) -> list[dict]:
+    return [
+        {k: v for k, v in item.items() if k not in ("plex_slot", "provider_slot")}
+        for item in entries
+    ]
+
+
+def _standalone_special_match(
+    card: dict,
+    proposals: list[dict],
+    by_name: dict,
+    season_sets: dict,
+    rejections: list,
+    section_tiers: dict,
+):
+    """H57：主系列特别篇映射在主系列缺文件或存在同名独立短剧时，按精确片名+首播年查找独立条目。
+
+    严格要求规范化片名与首播年同时匹配，绝不把同日同系列的其他短片误认或自动去重。
+    """
+    if card.get("type") == "Movie":
+        return None
+    special_targets = [
+        t
+        for t in proposals
+        if isinstance(t, dict) and t.get("type") == "tv" and t.get("season") == 0
+    ]
+    if not special_targets:
+        return None
+    main_ids = {f"tmdb:{t['id']}" for t in special_targets if t.get("id") is not None}
+    year = str(card.get("date") or "")[:4]
+    if not year:
+        return None
+    names = [
+        n
+        for n in (card.get("title"), card.get("original_title"), *(card.get("aliases") or ()))
+        if n
+    ]
+    candidates = {}
+    for name in names:
+        for work in by_name.get(("tv", fold(name), year), ()):
+            work_ids = set(work.get("ids") or ())
+            if work_ids & main_ids:
+                continue
+            if _fallback_rejected(work, rejections):
+                continue
+            candidates[id(work)] = work
+    if not candidates:
+        return None
+    groups: dict[object, list[dict]] = defaultdict(list)
+    for work in candidates.values():
+        ext_ids = tuple(sorted(work.get("ids") or ()))
+        gkey = ("ids", ext_ids) if ext_ids else ("anon", id(work))
+        groups[gkey].append(work)
+    if len(groups) != 1:
+        return None
+
+    standalone_works = next(iter(groups.values()))
+    expected_count = card.get("episode_count")
+    if not isinstance(expected_count, int) or expected_count <= 0:
+        span = 0
+        for t in special_targets:
+            if t.get("episode") is not None:
+                s = int(t["episode"])
+                e = int(t.get("episodeEnd") or s)
+                span += max(0, e - s + 1)
+        expected_count = span or None
+
+    matched_slots: dict[tuple[int, int], list[dict]] = defaultdict(list)
+    existing_files: list[str] = []
+    title_date_matched = 0
+    for work in standalone_works:
+        s_map = season_sets.get(id(work))
+        s1_eps = sorted(
+            s_map.get("1") if s_map is not None else set((work.get("seasons") or {}).get("1", ()))
+        )
+        if expected_count and s1_eps:
+            s1_eps = [e for e in s1_eps if 1 <= e <= expected_count]
+        ep_meta = (work.get("season_ep_meta") or {}).get("1") or {}
+        for ep in s1_eps:
+            slot = (1, int(ep))
+            obs = _work_slot_observations(work, slot, section_tiers)
+            matched_slots[slot].extend(obs)
+            for o in obs:
+                if o["canon_file"] and o["canon_file"] not in existing_files:
+                    existing_files.append(o["canon_file"])
+            meta_row = ep_meta.get(str(ep))
+            if meta_row and (meta_row.get("title") or meta_row.get("date")):
+                title_date_matched += 1
+
+    if not matched_slots:
+        return None
+
+    present_nums = {ep for _, ep in matched_slots}
+    missing = (
+        [f"S01E{ep:02d}" for ep in range(1, expected_count + 1) if ep not in present_nums]
+        if expected_count
+        else []
+    )
+    rep = standalone_works[0]
+    return {
+        "slot_obs": matched_slots,
+        "info": {
+            "standalone_title": (rep.get("titles") or [""])[0],
+            "standalone_ids": list(rep.get("ids") or ()),
+            "standalone_year": str(rep.get("year") or ""),
+            "section_title": str(rep.get("section_title") or ""),
+            "existing_count": len(matched_slots),
+            "expected_count": expected_count or len(matched_slots),
+            "missing_count": len(missing),
+            "missing_episodes": missing,
+            "title_date_matched": title_date_matched,
+            "existing_files": existing_files[:20],
+            "shared_coverage": True,
+            "preserved_main_mapping": True,
+        },
+    }
+
+
 def _section_tier(work, section_tiers):
     if not isinstance(section_tiers, dict) or not section_tiers:
         return None
@@ -669,9 +846,15 @@ def annotate(root, config, cards, activity=None):
         def tmdb_episodes(tmdb_id):
             """TMDB's cached episode list for a series; a missing or stale one is fetched later."""
             if tmdb_id not in episode_lists:
-                episodes, updated = _cached_tmdb_episodes(conn, cred_hash, tmdb_id)
-                if episodes is None or time.time() - updated > _EPISODES_STALE:
-                    to_warm.add(tmdb_id)
+                if ns == "demo":
+                    try:
+                        episodes = metadata.get_episodes(config, "tmdb", "tv", str(tmdb_id), "aired")
+                    except CatalogError:
+                        episodes = None
+                else:
+                    episodes, updated = _cached_tmdb_episodes(conn, cred_hash, tmdb_id)
+                    if episodes is None or time.time() - updated > _EPISODES_STALE:
+                        to_warm.add(tmdb_id)
                 episode_lists[tmdb_id] = episodes
             return episode_lists[tmdb_id]
 
@@ -679,6 +862,9 @@ def annotate(root, config, cards, activity=None):
         for card in cards:
             sid = card["subject_id"]
             slot_obs: dict[object, list[dict]] = defaultdict(list)
+            card_cross_entry = None
+            card_renumbering: list[dict] = []
+            seen_renum: set[tuple[str, str, str]] = set()
             # Where this Bangumi entry begins in each Plex season, so that its episode
             # 1 can be found again (a second cour starts at S01E13, not S01E01).
             starts: dict[int, int] = {}
@@ -775,12 +961,84 @@ def annotate(root, config, cards, activity=None):
                                 continue
                         if work["kind"] != "movie":
                             begins(season_val, eff_start)
-                        for slot in _matches(
-                            work, season_val, eff_start, eff_end, s_map
+                        # H58：当 Plex 携带单集 TMDB GUID 且已缓存分集表时，先按单集 ID 对照，
+                        # 避免旧集号被新内容占用后误算覆盖或重复计数。
+                        renumbered = []
+                        episodes_for_work = None
+                        if (
+                            work["kind"] != "movie"
+                            and season_val is not None
+                            and work.get("episode_ids")
                         ):
-                            slot_obs[slot].extend(
-                                _work_slot_observations(work, slot, section_tiers)
+                            episodes_for_work = tmdb_episodes(str(target["id"]))
+                            if episodes_for_work:
+                                renumbered = detect_renumbered_episodes(
+                                    work, episodes_for_work, "tmdb"
+                                )
+                        if renumbered and episodes_for_work:
+                            s_num = int(season_val)
+                            bridged = _guid_bridge(
+                                work, episodes_for_work, s_num, eff_start, eff_end
                             )
+                            blocked_plex_slots = {
+                                item["plex_slot"]
+                                for item in renumbered
+                                if item["occupied_by_new_content"]
+                            }
+                            for item in renumbered:
+                                target_in_range = (
+                                    (
+                                        item["plex_slot"][0] == s_num
+                                        and (eff_start is None or eff_start <= item["plex_slot"][1] <= (eff_end or eff_start))
+                                    )
+                                    or (
+                                        item["provider_slot"][0] == s_num
+                                        and (eff_start is None or eff_start <= item["provider_slot"][1] <= (eff_end or eff_start))
+                                    )
+                                )
+                                if target_in_range:
+                                    rkey = (
+                                        item["provider_episode_id"],
+                                        item["plex_key"],
+                                        item["provider_key"],
+                                    )
+                                    if rkey not in seen_renum:
+                                        seen_renum.add(rkey)
+                                        card_renumbering.append(item)
+                            for tmdb_slot, plex_slot in bridged.items():
+                                slot_obs[tmdb_slot].extend(
+                                    _work_slot_observations(work, plex_slot, section_tiers)
+                                )
+                            # 仅对未被单集 GUID 改号占用的槽位保留按号回退。
+                            for slot in _matches(
+                                work, season_val, eff_start, eff_end, s_map
+                            ):
+                                if slot in bridged or slot in blocked_plex_slots:
+                                    continue
+                                slot_obs[slot].extend(
+                                    _work_slot_observations(work, slot, section_tiers)
+                                )
+                        else:
+                            for slot in _matches(
+                                work, season_val, eff_start, eff_end, s_map
+                            ):
+                                slot_obs[slot].extend(
+                                    _work_slot_observations(work, slot, section_tiers)
+                                )
+                # H57：同名独立短剧在 Plex 已有独立条目时，与主系列特别篇映射共享覆盖状态。
+                if not slot_obs:
+                    standalone = _standalone_special_match(
+                        card,
+                        proposals,
+                        by_name,
+                        season_sets,
+                        matches.rejections.get(sid, ()),
+                        section_tiers,
+                    )
+                    if standalone is not None:
+                        for st_slot, st_obs in standalone["slot_obs"].items():
+                            slot_obs[st_slot].extend(st_obs)
+                        card_cross_entry = standalone["info"]
                 if sid in matches.originals:
                     starts = _original_starts(card, matches.originals[sid])
             else:
@@ -877,6 +1135,12 @@ def annotate(root, config, cards, activity=None):
                     "_plex_ids": plex_ids,
                     "_plex_watched_slots": watched_slots,
                     "_plex_starts": starts,
+                    **({"_cross_entry": card_cross_entry} if card_cross_entry else {}),
+                    **(
+                        {"_episode_renumbering": _public_renumbering(card_renumbering)}
+                        if card_renumbering
+                        else {}
+                    ),
                 }
             )
     _warm_tmdb_episodes(config, to_warm)

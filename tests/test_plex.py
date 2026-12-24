@@ -351,3 +351,223 @@ def test_title_fallback_requires_unique_work_type_year_and_local_first_season(
         )
         == 0
     )
+
+
+def test_standalone_short_series_shares_coverage_without_deduping_same_day_sibling(
+    tmp_path, monkeypatch
+):
+    """H57：同名独立短剧与主系列特别篇映射并列展示并共享覆盖，缺 1 集只报 1 集待核，同日其他短片不自动去重。"""
+    from backend.catalog import matching, metadata
+    from backend.catalog.common import compact, db_at
+
+    root = tmp_path / "state"
+    cfg = {"mode": "live", "data_dir": root, "plex_url": "http://plex.local", "plex_token": "tok"}
+    short_card = {
+        "subject_id": 926644,
+        "title": "勇者短剧 迷你篇",
+        "original_title": "Hero Mini Shorts",
+        "date": "2021-04-09",
+        "type": "TV",
+        "episode_count": 12,
+        "aliases": [],
+    }
+    sibling_short = {
+        "subject_id": 926645,
+        "title": "勇者短剧 另一支特典",
+        "original_title": "Hero Another Omake",
+        "date": "2021-04-09",
+        "type": "TV",
+        "episode_count": 1,
+        "aliases": [],
+    }
+    with db_at(root) as con:
+        con.execute(
+            "INSERT OR REPLACE INTO community VALUES(?,?)",
+            (
+                short_card["subject_id"],
+                compact({"targets": [{"type": "tv", "id": 71493, "season": 0, "episode": 8, "episodeEnd": 19}]}),
+            ),
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO community VALUES(?,?)",
+            (
+                sibling_short["subject_id"],
+                compact({"targets": [{"type": "tv", "id": 71493, "season": 0, "episode": 20, "episodeEnd": 20}]}),
+            ),
+        )
+
+    def make_standalone(eps):
+        return {
+            "kind": "tv",
+            "section_key": "1",
+            "section_title": "Anime",
+            "section_locations": ["/media/tv"],
+            "ids": ["tmdb:117786"],
+            "titles": ["勇者短剧 迷你篇", "Hero Mini Shorts"],
+            "year": "2021",
+            "seasons": {"1": eps},
+            "episode_ids": {},
+            "rating_key": "900",
+            "season_ep_parts": {
+                "1": {str(e): [[f"/media/tv/Hero Mini/S01/Mini - S01E{e:02d}.mkv", "bd", "filename_bd"]] for e in eps}
+            },
+            "season_ep_meta": {
+                "1": {str(e): {"title": f"小剧场第{e}话", "date": f"2021-04-{e:02d}"} for e in eps}
+            },
+        }
+
+    all_12 = [make_standalone(list(range(1, 13)))]
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "updated": 10.0}, all_12))
+    _, marked = annotate(root, cfg, [short_card, sibling_short])
+    by_sid = {c["subject_id"]: c for c in marked}
+    assert by_sid[926644]["plex_downloaded"] is True
+    assert by_sid[926644]["plex_count"] == 12
+    assert by_sid[926644]["_cross_entry"]["missing_count"] == 0
+    # 同日同系列的其他短片绝不自动去重。
+    assert by_sid[926645]["plex_downloaded"] is False
+    assert by_sid[926645]["plex_count"] == 0
+
+    # 匹配页并列列出主系列特别篇与独立短剧（保留原归类，展示文件与标题日期相符集数）。
+    monkeypatch.setattr(matching.discovery, "subject", lambda *a, **kw: short_card)
+    monkeypatch.setattr(
+        metadata,
+        "get_work",
+        lambda _cfg, prov, kind, sid: {
+            "provider": prov,
+            "kind": kind,
+            "source_id": str(sid),
+            "title": "勇者主系列" if str(sid) == "71493" else "勇者短剧 迷你篇",
+            "original_title": "Hero Main" if str(sid) == "71493" else "Hero Mini Shorts",
+            "year": "2014" if str(sid) == "71493" else "2021",
+            "date": "2014-10-16" if str(sid) == "71493" else "2021-04-09",
+            "orders": ["aired"],
+        },
+    )
+    monkeypatch.setattr(
+        metadata,
+        "get_episodes",
+        lambda _cfg, prov, kind, sid, order: (
+            [
+                {"key": f"S00E{7 + i:02d}", "season": 0, "episode": 7 + i, "title": f"小剧场第{i}话", "date": f"2021-04-{i:02d}", "provider_episode_id": f"m-{i}"}
+                for i in range(1, 13)
+            ]
+            if str(sid) == "71493"
+            else [
+                {"key": f"S01E{i:02d}", "season": 1, "episode": i, "title": f"小剧场第{i}话", "date": f"2021-04-{i:02d}", "provider_episode_id": f"s-{i}"}
+                for i in range(1, 13)
+            ]
+        ),
+    )
+    listed = matching.choices(root, cfg, short_card["subject_id"], "tmdb", "aired")
+    work_ids = [item["work"]["source_id"] for item in listed["items"]]
+    assert "71493" in work_ids and "117786" in work_ids
+    standalone_item = next(i for i in listed["items"] if i["work"]["source_id"] == "117786")
+    assert standalone_item["cross_entry"]["existing_count"] == 12
+    assert standalone_item["cross_entry"]["title_date_matched"] == 12
+
+    # 移去其中 1 个测试文件后只报 1 集待核。
+    only_11 = [make_standalone([e for e in range(1, 13) if e != 5])]
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "updated": 20.0}, only_11))
+    _, marked_11 = annotate(root, cfg, [short_card])
+    assert marked_11[0]["plex_count"] == 11
+    assert marked_11[0]["_cross_entry"]["missing_count"] == 1
+    assert marked_11[0]["_cross_entry"]["missing_episodes"] == ["S01E05"]
+
+
+def test_renumbered_episode_id_prevents_old_slot_overwrite_and_silent_rename(
+    tmp_path, monkeypatch
+):
+    """H58：单集由 E02 改为 E04 且 E02 分配给新内容时，原有文件只计一次于 E04、现行 E02 单独核查且禁止按旧号覆盖或静默改名。"""
+    from backend.catalog import matching, metadata
+    from backend.catalog.common import compact, db_at
+    from backend.catalog.plex_matches import _credential_hash
+    from backend.media.workflow import build_plan
+
+    root = tmp_path / "state"
+    cfg = {"mode": "live", "data_dir": root, "plex_url": "http://plex.local", "plex_token": "tok"}
+    episodes = [
+        {"key": "S00E02", "season": 0, "episode": 2, "title": "新特别篇", "date": "2023-10-01", "provider_episode_id": "8157020"},
+        {"key": "S00E04", "season": 0, "episode": 4, "title": "旧番外篇", "date": "2021-10-01", "provider_episode_id": "3406894"},
+    ]
+    old_file = tmp_path / "lib" / "机甲战记" / "S00" / "Mecha - S00E02.mkv"
+    old_file.parent.mkdir(parents=True, exist_ok=True)
+    old_bytes = b"original-ep-3406894-bytes"
+    old_file.write_bytes(old_bytes)
+
+    plex_work = {
+        "kind": "tv",
+        "section_key": "1",
+        "section_title": "Anime",
+        "section_locations": [str(tmp_path / "lib")],
+        "ids": ["tmdb:77777"],
+        "titles": ["机甲战记"],
+        "year": "2021",
+        "seasons": {"0": [2]},
+        "episode_ids": {"tmdb:3406894": [0, 2]},
+        "rating_key": "501",
+        "season_ep_parts": {"0": {"2": [[str(old_file), "bd", "filename_bd"]]}},
+    }
+    card_e04 = {"subject_id": 919448, "title": "旧番外篇", "original_title": "Old Batt", "date": "2021-10-01", "type": "OVA", "episode_count": 1}
+    card_e02_new = {"subject_id": 919449, "title": "新特别篇", "original_title": "New Spec", "date": "2023-10-01", "type": "OVA", "episode_count": 1}
+    with db_at(root) as con:
+        con.execute(
+            "INSERT OR REPLACE INTO metadata_cache VALUES(?,?,?,?)",
+            (_credential_hash(cfg), compact(["episodes", "tmdb", "tv", "77777", "aired"]), compact(episodes), 9e9),
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO community VALUES(?,?)",
+            (919448, compact({"targets": [{"type": "tv", "id": 77777, "season": 0, "episode": 4, "episodeEnd": 4}]})),
+        )
+        con.execute(
+            "INSERT OR REPLACE INTO community VALUES(?,?)",
+            (919449, compact({"targets": [{"type": "tv", "id": 77777, "season": 0, "episode": 2, "episodeEnd": 2}]})),
+        )
+
+    monkeypatch.setattr(plex, "snapshot", lambda *a, **kw: ({"state": "ready", "updated": 30.0}, [plex_work]))
+    _, marked = annotate(root, cfg, [card_e04, card_e02_new])
+    by_sid = {c["subject_id"]: c for c in marked}
+    # 原有 3406894 文件只计一次于 E04；现行 E02（8157020）不误判已入库，留待单独核查。
+    assert by_sid[919448]["plex_downloaded"] is True and by_sid[919448]["plex_count"] == 1
+    assert by_sid[919449]["plex_downloaded"] is False and by_sid[919449]["plex_count"] == 0
+    renum = by_sid[919448]["_episode_renumbering"][0]
+    assert (renum["plex_key"], renum["provider_key"], renum["provider_episode_id"]) == ("S00E02", "S00E04", "3406894")
+    assert renum["occupying_episode_id"] == "8157020" and renum["occupied_by_new_content"] is True
+
+    # 匹配页同时展示 Plex 现用集号、提供方当前集号及单集 ID，且旧号被占用时进入待核对（不自动预选）。
+    monkeypatch.setattr(matching.discovery, "subject", lambda *a, **kw: card_e02_new)
+    monkeypatch.setattr(
+        metadata,
+        "get_work",
+        lambda _cfg, prov, kind, sid: {"provider": prov, "kind": kind, "source_id": str(sid), "title": "机甲战记", "original_title": "Mecha", "year": "2021", "date": "2021-10-01", "orders": ["aired"]},
+    )
+    monkeypatch.setattr(metadata, "get_episodes", lambda *a, **kw: episodes)
+    res = matching.choices(root, cfg, 919449, "tmdb", "aired")
+    item = res["items"][0]
+    assert item["status"] == "review" and item["preselected_keys"] == []
+    assert item["episode_renumbering"][0]["plex_key"] == "S00E02"
+    assert item["episode_renumbering"][0]["provider_key"] == "S00E04"
+    assert item["episode_renumbering"][0]["provider_episode_id"] == "3406894"
+
+    # 入库规划保护：针对现行 S00E02（8157020）的新下载文件，禁止按旧集号覆盖或静默改名。
+    dl_file = tmp_path / "dl" / "New Special - S00E02.mkv"
+    dl_file.parent.mkdir(parents=True, exist_ok=True)
+    dl_file.write_bytes(b"new-ep-8157020-bytes")
+    collection = {
+        "id": "col-h58",
+        "work": {"provider": "tmdb", "kind": "tv", "source_id": "77777", "title": "机甲战记", "year": 2021},
+        "order": "aired",
+        "targets": [episodes[0]],
+        "policy": {"preview": False, "text_only": True},
+        "library_root": str(tmp_path / "lib"),
+        "decisions": {},
+    }
+    plan = build_plan(
+        root,
+        {**cfg, "tv_root": str(tmp_path / "lib"), "download_root": str(tmp_path / "dl")},
+        collection,
+        [{"path": str(dl_file), "relative": dl_file.name, "transfer_id": "t1", "tier": "bdrip"}],
+        {"mappings": {f"t1:{dl_file.name}": ["S00E02"]}},
+    )
+    assert any(i["code"] == "EPISODE_ID_CONFLICT" for i in plan["issues"])
+    assert not any(f.get("kind") == "video" for f in plan["files"])
+    assert old_file.is_file() and old_file.read_bytes() == old_bytes

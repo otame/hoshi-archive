@@ -3,15 +3,381 @@ import { Notice } from "../components/ui";
 import { api } from "../api/client";
 import { useAction } from "../api/load";
 import { pollTimeout } from "../lib/polling";
-import type { PlexImportJob, PlexImportOverview, PlexImportUnit } from "../api/types";
+import type {
+  InventoryPairingApplyResult,
+  InventoryPairingOverview,
+  InventoryPairingPreview,
+  InventoryReorgUndoResult,
+  PlexImportJob,
+  PlexImportOverview,
+  PlexImportRefresh,
+  PlexImportUnit,
+  SeasonRemapApplyResult,
+  SeasonRemapPreview,
+} from "../api/types";
 
-// 把 Plex 里早就有的作品收进片库：每一季（或一部电影）建一张片单，现有文件原样登记，
-// 不移动、不改名。清单要读整份 Plex 索引，所以点了才加载。
+// 把 Plex 里早就有的作品收进片库：每一季（含 S00 特别篇）或一部电影建一张片单，
+// 支持按作品分页、优先返回带更新时间的最近快照、刷新时单列进度与各阶段耗时，
+// 以及错季改号预览（H43）和特别篇视频/字幕分开改名配对与整组撤销（H44）。
 
 const TIER_LABELS: Record<string, string> = { bd: "BD", web: "WEB", mixed: "BD+WEB" };
 
 function unitName(unit: { title: string; season: number | null }) {
-  return unit.season ? `${unit.title} · 第 ${unit.season} 季` : unit.title;
+  if (unit.season === 0) return `${unit.title} · 特别篇（S00）`;
+  return unit.season != null ? `${unit.title} · 第 ${unit.season} 季` : unit.title;
+}
+
+function fmtSeconds(value: number | null | undefined): string {
+  if (value == null) return "未知";
+  const mins = Math.floor(value / 60);
+  const secs = Math.round(value % 60);
+  return `${mins}分${String(secs).padStart(2, "0")}秒（${Math.round(value)}s）`;
+}
+
+function fmtUpdated(ts: number | undefined): string {
+  if (!ts) return "";
+  return new Date(ts * 1000).toLocaleTimeString("zh-CN", {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+/** H43：错季改号预览与确认面板。 */
+function SeasonRemapPanel({
+  unit,
+  onApplied,
+  onClose,
+}: {
+  unit: PlexImportUnit;
+  onApplied: () => void;
+  onClose: () => void;
+}) {
+  const [targetSeason, setTargetSeason] = useState(String((unit.season ?? 1) + 1));
+  const [watchPolicy, setWatchPolicy] = useState<
+    "keep_on_old_season" | "manual_in_plex" | "recheck_after_scan"
+  >("keep_on_old_season");
+  const [preview, setPreview] = useState<SeasonRemapPreview | null>(null);
+  const [result, setResult] = useState<SeasonRemapApplyResult | null>(null);
+  const action = useAction();
+
+  return (
+    <div className="plex-import-tool" role="region" aria-label="错季改号预览">
+      <div className="inline">
+        <strong>错季改号预览：{unitName(unit)}</strong>
+        <label>
+          目标季号
+          <input
+            type="number"
+            min={0}
+            value={targetSeason}
+            onChange={(e) => {
+              setTargetSeason(e.target.value);
+              setPreview(null);
+            }}
+          />
+        </label>
+        <label>
+          原播放记录处理
+          <select
+            value={watchPolicy}
+            onChange={(e) =>
+              setWatchPolicy(
+                e.target.value as
+                  | "keep_on_old_season"
+                  | "manual_in_plex"
+                  | "recheck_after_scan",
+              )
+            }
+          >
+            <option value="keep_on_old_season">保留原季播放记录</option>
+            <option value="manual_in_plex">Plex 刷新后手动核对</option>
+            <option value="recheck_after_scan">重扫后核对缺集进度</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={action.busy}
+          onClick={() =>
+            action.run(async () => {
+              setResult(null);
+              setPreview(
+                await api<SeasonRemapPreview>("/plex/import/season-remap/preview", "POST", {
+                  unit_id: unit.id,
+                  target_season: Number(targetSeason),
+                  watch_policy: watchPolicy,
+                }),
+              );
+            })
+          }
+        >
+          {action.busy ? "生成预览…" : "生成错季预览"}
+        </button>
+        <button type="button" className="quiet" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+      <Notice tone="error">{action.message}</Notice>
+      {result && <Notice tone="ok">{result.message}</Notice>}
+      {preview && (
+        <div className="plex-import-preview">
+          <p>
+            Plex 第 {preview.plex_season} 季（{preview.source_season_date || "日期未定"}）→ 目标第{" "}
+            {preview.target_season} 季（{preview.target_season_title || "目标季"}，
+            {preview.target_season_date || "日期未定"}）
+          </p>
+          <p className="muted">
+            视频 {preview.videos.length} 个 · 同名字幕 {preview.subtitles.length} 份 · 原季保留
+            Other/附加文件 {preview.kept_others.length} 个（不动）· 目标季剩余缺集{" "}
+            {preview.target_missing.length} 集 · 原季待补缺集 {preview.source_missing.length} 集
+          </p>
+          <p className="muted">
+            原播放记录：{preview.watch_history.note}（{preview.watch_history.summary}）
+          </p>
+          {preview.conflicts.length > 0 && (
+            <Notice tone="warn">{preview.conflicts.join("；")}</Notice>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={action.busy || !preview.can_apply}
+              onClick={() =>
+                action.run(async () => {
+                  const done = await api<SeasonRemapApplyResult>(
+                    "/plex/import/season-remap/apply",
+                    "POST",
+                    {
+                      unit_id: unit.id,
+                      target_season: preview.target_season,
+                      watch_policy: watchPolicy,
+                      preview_token: preview.preview_token,
+                      confirm: true,
+                    },
+                  );
+                  setResult(done);
+                  onApplied();
+                })
+              }
+            >
+              确认执行错季改号（原季 Other 保持不动）
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** H44：特别篇/剧集视频与字幕分开改名及重新配对，支持双时间轴预览与整组撤销。 */
+function PairingPanel({
+  unit,
+  onChanged,
+  onClose,
+}: {
+  unit: PlexImportUnit;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
+  const [info, setInfo] = useState<InventoryPairingOverview | null>(null);
+  const [mode, setMode] = useState<"rename_only" | "re_pair">("re_pair");
+  const [videoMap, setVideoMap] = useState<Record<string, string>>({});
+  const [subMap, setSubMap] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<InventoryPairingPreview | null>(null);
+  const [applied, setApplied] = useState<InventoryPairingApplyResult | null>(null);
+  const [undoMsg, setUndoMsg] = useState("");
+  const action = useAction();
+
+  useEffect(() => {
+    void action.run(async () => {
+      const data = await api<InventoryPairingOverview>(
+        `/plex/import/pairing?unit_id=${encodeURIComponent(unit.id)}`,
+      );
+      setInfo(data);
+      setVideoMap(Object.fromEntries(data.videos.map((v) => [v.path, v.current_key])));
+      setSubMap(Object.fromEntries(data.subtitles.map((s) => [s.path, s.current_key])));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unit.id]);
+
+  return (
+    <div className="plex-import-tool" role="region" aria-label="视频与字幕配对">
+      <div className="inline">
+        <strong>视频与字幕分开纠正：{unitName(unit)}</strong>
+        <label>
+          方式
+          <select
+            value={mode}
+            onChange={(e) => {
+              setMode(e.target.value as "rename_only" | "re_pair");
+              setPreview(null);
+            }}
+          >
+            <option value="re_pair">重新配对并改名（不改字幕正文）</option>
+            <option value="rename_only">仅改名（保留原字幕主干）</option>
+          </select>
+        </label>
+        <button type="button" className="quiet" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+      <Notice tone="error">{action.message}</Notice>
+      {applied && <Notice tone="ok">{applied.message}</Notice>}
+      {undoMsg && <Notice tone="info">{undoMsg}</Notice>}
+      {info && (
+        <>
+          <div className="pairing-columns">
+            <div>
+              <b>视频文件（独立指定集号）</b>
+              <ul>
+                {info.videos.map((v) => (
+                  <li key={v.path}>
+                    <code>{v.name}</code>{" "}
+                    <small className="muted">片长 {fmtSeconds(v.duration)}</small>
+                    <select
+                      aria-label={`视频 ${v.name} 目标集号`}
+                      value={videoMap[v.path] || v.current_key}
+                      onChange={(e) => {
+                        setVideoMap((old) => ({ ...old, [v.path]: e.target.value }));
+                        setPreview(null);
+                      }}
+                    >
+                      {info.available_keys.map((k) => (
+                        <option key={k.key} value={k.key}>
+                          {k.key}
+                          {k.title ? ` · ${k.title}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <b>外挂字幕（独立指定集号）</b>
+              <ul>
+                {info.subtitles.map((s) => (
+                  <li key={s.path}>
+                    <code>{s.name}</code>{" "}
+                    <small className="muted">
+                      尾秒 {fmtSeconds(s.end_seconds)} · {s.language}
+                    </small>
+                    <select
+                      aria-label={`字幕 ${s.name} 目标集号`}
+                      value={subMap[s.path] || s.current_key}
+                      onChange={(e) => {
+                        setSubMap((old) => ({ ...old, [s.path]: e.target.value }));
+                        setPreview(null);
+                      }}
+                    >
+                      {info.available_keys.map((k) => (
+                        <option key={k.key} value={k.key}>
+                          {k.key}
+                          {k.title ? ` · ${k.title}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={action.busy}
+              onClick={() =>
+                action.run(async () => {
+                  setApplied(null);
+                  setUndoMsg("");
+                  setPreview(
+                    await api<InventoryPairingPreview>("/plex/import/pairing/preview", "POST", {
+                      unit_id: unit.id,
+                      mode,
+                      video_assignments: videoMap,
+                      subtitle_assignments: subMap,
+                    }),
+                  );
+                })
+              }
+            >
+              预览双时间轴
+            </button>
+            {applied?.batch_id && (
+              <button
+                type="button"
+                disabled={action.busy}
+                onClick={() =>
+                  action.run(async () => {
+                    const undone = await api<InventoryReorgUndoResult>(
+                      "/plex/import/pairing/undo",
+                      "POST",
+                      { batch_id: applied.batch_id },
+                    );
+                    setUndoMsg(undone.message);
+                    setApplied(null);
+                    onChanged();
+                  })
+                }
+              >
+                撤销整组变更
+              </button>
+            )}
+          </div>
+          {preview && (
+            <div className="plex-import-preview">
+              <b>双时间轴对照预览（不改动字幕正文）</b>
+              <ul>
+                {preview.timelines.map((t) => (
+                  <li key={t.key}>
+                    <strong>{t.key}</strong>
+                    {t.title ? ` · ${t.title}` : ""}：视频 {t.video_name || "无"}（
+                    {fmtSeconds(t.video_duration)}） ↔ 字幕 {t.subtitle_name || "无"}（尾秒{" "}
+                    {fmtSeconds(t.subtitle_end_seconds)}）
+                    {t.sample_lines.length > 0 && (
+                      <small className="muted">
+                        {" "}
+                        · 对白样本：{t.sample_lines[0].start}s「{t.sample_lines[0].text}」
+                      </small>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {preview.conflicts.length > 0 && (
+                <Notice tone="warn">{preview.conflicts.join("；")}</Notice>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={action.busy || !preview.can_apply}
+                onClick={() =>
+                  action.run(async () => {
+                    const res = await api<InventoryPairingApplyResult>(
+                      "/plex/import/pairing/apply",
+                      "POST",
+                      {
+                        unit_id: unit.id,
+                        mode,
+                        video_assignments: videoMap,
+                        subtitle_assignments: subMap,
+                        preview_token: preview.preview_token,
+                        confirm: true,
+                      },
+                    );
+                    setApplied(res);
+                    onChanged();
+                  })
+                }
+              >
+                确认应用配对（保留原件防冲突，可整组撤销）
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 /** disabled：相关设置还没保存或正在保存；reason 写明为什么暂时不能认领。 */
@@ -27,18 +393,37 @@ export default function PlexImport({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [hold, setHold] = useState(false);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [activeTool, setActiveTool] = useState<{
+    kind: "remap" | "pairing";
+    unit: PlexImportUnit;
+  } | null>(null);
   const action = useAction();
 
-  const load = useCallback(async (select: boolean) => {
-    const next = await api<PlexImportOverview>("/plex/import");
-    setData(next);
-    setJob(next.job);
-    const ready = next.units.filter((u) => u.status === "ready").map((u) => u.id);
-    // 第一次打开默认全选；认领完重新读清单时，只留下还能认领的那些。
-    setPicked((old) => new Set(select ? ready : ready.filter((id) => old.has(id))));
-  }, []);
+  const load = useCallback(
+    async (
+      select: boolean,
+      opts?: { page?: number; q?: string; refresh?: boolean },
+    ) => {
+      const nextPage = opts?.page ?? page;
+      const nextQ = opts?.q ?? query;
+      const qs = new URLSearchParams({ page: String(nextPage), page_size: "50" });
+      if (nextQ.trim()) qs.set("q", nextQ.trim());
+      if (opts?.refresh) qs.set("refresh", "true");
+      const next = await api<PlexImportOverview>(`/plex/import?${qs.toString()}`);
+      setData(next);
+      setJob(next.job);
+      setPage(next.pagination.page);
+      const ready = next.units.filter((u) => u.status === "ready").map((u) => u.id);
+      // 第一次打开默认全选当前页可认领项；刷新或翻页时保留已选且仍可认领的。
+      setPicked((old) => new Set(select ? ready : ready.filter((id) => old.has(id))));
+    },
+    [page, query],
+  );
 
   const running = job?.state === "running";
+  const refreshing = data?.refresh?.state === "running";
   useEffect(() => {
     if (!running) return;
     return pollTimeout(async () => {
@@ -46,16 +431,26 @@ export default function PlexImport({
         const next = await api<PlexImportJob>("/plex/import/job");
         if (next.state === "running") setJob(next);
         else {
-          // 认领结束：片库多了片单，清单上对应的条目要变成「已在片库」。
           await load(false);
           setJob(next);
           window.dispatchEvent(new Event("plex-library-changed"));
         }
       } catch {
-        setJob((old) => (old ? { ...old } : old)); // 网络抖动：过一会儿再问。
+        setJob((old) => (old ? { ...old } : old));
       }
     }, 1000);
   }, [running, job, load]);
+
+  useEffect(() => {
+    if (!refreshing) return;
+    return pollTimeout(async () => {
+      try {
+        await load(false);
+      } catch {
+        // 下次轮询重试。
+      }
+    }, 1200);
+  }, [refreshing, load]);
 
   const groups = useMemo(() => {
     const found = new Map<string, { key: string; title: string; units: PlexImportUnit[] }>();
@@ -84,25 +479,83 @@ export default function PlexImport({
 
   const locked = disabled || action.busy || running;
   const skipped = job?.state === "done" ? (job.skipped ?? []) : [];
+  const created = job?.state === "done" ? (job.collections ?? []) : [];
+  const timings = data?.timings;
 
   return (
     <div className="plex-import" role="group" aria-label="从 Plex 认领">
       <p>
-        给 Plex 里已经有的每一季、每部电影建一张片单，现有文件原样登记：不移动、不改名、不删除。
-        收进片库之后，它们才会出现在片库里，也才参与自动洗版。
+        给 Plex 里已经有的每一季（含 S00 特别篇）、每部电影建一张片单，现有文件原样登记：
+        不移动、不改名、不删除。优先展示最近快照并按作品分页，提交前自动重新核对文件。
       </p>
       {action.message && <Notice tone="error">{action.message}</Notice>}
       {reason && <small className="settings-blocked">{reason}</small>}
       {!data && (
-        <button type="button" disabled={locked} onClick={() => action.run(() => load(true))}>
+        <button type="button" disabled={locked} onClick={() => action.run(() => load(true, { page: 1 }))}>
           {action.busy ? "正在读取…" : "查看可以认领的作品"}
         </button>
+      )}
+      {data && (
+        <div className="plex-import-bar">
+          <div className="inline">
+            <input
+              type="search"
+              aria-label="按片名或编号检索认领清单"
+              placeholder="单项检索（Plex 慢时仍可用）"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  void action.run(() => load(false, { page: 1, q: query }));
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => action.run(() => load(false, { page: 1, q: query }))}
+            >
+              检索
+            </button>
+            <button
+              type="button"
+              className="quiet"
+              disabled={locked}
+              onClick={() =>
+                action.run(async () => {
+                  await api<PlexImportRefresh>("/plex/import/refresh", "POST");
+                  await load(false, { page: 1 });
+                })
+              }
+            >
+              {refreshing
+                ? `刷新快照中（${data.refresh.checked}/${data.refresh.total || "…"}）`
+                : "后台刷新快照"}
+            </button>
+          </div>
+          {(data.snapshot_updated ?? 0) > 0 && (
+            <small className="muted">
+              {data.from_cache ? "已优先返回最近快照" : "已更新快照"}（
+              {fmtUpdated(data.snapshot_updated)}）
+              {timings &&
+                ` · 排队 ${timings.queue_ms}ms / Plex ${timings.plex_ms}ms / 路径核对 ${timings.path_check_ms}ms / 组装 ${timings.assemble_ms}ms`}
+            </small>
+          )}
+          {refreshing && (
+            <Notice tone="info">
+              正在刷新完整认领快照：阶段 {data.refresh.stage}，已核对 {data.refresh.checked} /{" "}
+              {data.refresh.total || "…"} 项。
+            </Notice>
+          )}
+        </div>
       )}
       {data && data.plex.state !== "ready" && (
         <Notice tone="info">{data.plex.message || "Plex 媒体库还没有同步好，同步完成后再来。"}</Notice>
       )}
       {data && data.plex.state === "ready" && groups.length === 0 && (
-        <Notice tone="info">Plex 里没有可以认领的作品。</Notice>
+        <Notice tone="info">
+          {query.trim() ? "没有找到匹配的认领条目。" : "Plex 里没有可以认领的作品。"}
+        </Notice>
       )}
       {data && groups.length > 0 && (
         <>
@@ -188,13 +641,32 @@ export default function PlexImport({
                               ? [
                                   unit.kind === "movie" ? "电影" : `${unit.count} 集`,
                                   TIER_LABELS[unit.tier],
-                                  // Plex 里这部剧按 TMDB 剧集组排集：认领成同一个剧集组的片单。
                                   unit.order?.startsWith("group:") ? "按 Plex 选的剧集组" : "",
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")
                               : unit.reason}
                           </small>
+                          {unit.kind === "tv" && unit.status === "ready" && (
+                            <span className="inline">
+                              <button
+                                type="button"
+                                className="quiet"
+                                disabled={locked}
+                                onClick={() => setActiveTool({ kind: "remap", unit })}
+                              >
+                                错季改号预览
+                              </button>
+                              <button
+                                type="button"
+                                className="quiet"
+                                disabled={locked}
+                                onClick={() => setActiveTool({ kind: "pairing", unit })}
+                              >
+                                视频与字幕配对
+                              </button>
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -203,6 +675,44 @@ export default function PlexImport({
               );
             })}
           </ul>
+          {activeTool?.kind === "remap" && (
+            <SeasonRemapPanel
+              unit={activeTool.unit}
+              onApplied={() => void load(false, { refresh: true })}
+              onClose={() => setActiveTool(null)}
+            />
+          )}
+          {activeTool?.kind === "pairing" && (
+            <PairingPanel
+              unit={activeTool.unit}
+              onChanged={() => void load(false, { refresh: true })}
+              onClose={() => setActiveTool(null)}
+            />
+          )}
+          {data.pagination.total_pages > 1 && (
+            <div className="inline plex-import-paging" aria-label="认领清单分页">
+              <button
+                type="button"
+                className="quiet"
+                disabled={locked || data.pagination.page <= 1}
+                onClick={() => action.run(() => load(false, { page: data.pagination.page - 1 }))}
+              >
+                上一页
+              </button>
+              <small>
+                第 {data.pagination.page} / {data.pagination.total_pages} 页（共{" "}
+                {data.pagination.total_works} 部作品 · {data.pagination.total_units} 个单位）
+              </small>
+              <button
+                type="button"
+                className="quiet"
+                disabled={locked || !data.pagination.has_more}
+                onClick={() => action.run(() => load(false, { page: data.pagination.page + 1 }))}
+              >
+                下一页
+              </button>
+            </div>
+          )}
           <div className="plex-import-actions">
             <button
               type="button"
@@ -213,6 +723,7 @@ export default function PlexImport({
                     await api<PlexImportJob>("/plex/import", "POST", {
                       ids: [...picked],
                       hold_upgrade: Boolean(data.upgrade_enabled && hold),
+                      snapshot_id: data.snapshot_id || undefined,
                     }),
                   );
                 })
@@ -226,7 +737,7 @@ export default function PlexImport({
               type="button"
               className="quiet"
               disabled={locked}
-              onClick={() => action.run(() => load(false))}
+              onClick={() => action.run(() => load(false, { refresh: true }))}
             >
               刷新清单
             </button>
@@ -237,10 +748,23 @@ export default function PlexImport({
         <div className="plex-import-result">
           <Notice tone={job.imported ? "ok" : "info"}>
             {job.imported
-              ? `认领了 ${job.imported} 张片单、${job.episodes ?? 0} 集，已经在片库里。`
+              ? `认领了 ${job.imported} 张片单、${job.episodes ?? 0} 集，已经在片库里（库存文件正在后台识别，无需重复认领）。`
               : "这一批没有认领任何作品。"}
             {skipped.length > 0 && ` 跳过 ${skipped.length} 个：`}
           </Notice>
+          {created.length > 0 && (
+            <ul className="plex-import-created">
+              {created.map((item) => (
+                <li key={item.id}>
+                  <a href={`#/collections/${item.id}`}>{unitName(item)}</a>
+                  <small className="muted">
+                    {" "}
+                    · 已建立片单（{item.episodes} 集，可进入详情查看或刷新）
+                  </small>
+                </li>
+              ))}
+            </ul>
+          )}
           {skipped.length > 0 && (
             <ul className="plex-import-skipped">
               {skipped.map((item) => (

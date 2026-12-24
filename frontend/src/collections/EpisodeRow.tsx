@@ -1,8 +1,15 @@
-import React from "react";
+import React, { useState } from "react";
 import { Notice, Pill } from "../components/ui";
-import type { useAction } from "../api/load";
+import { api } from "../api/client";
+import { useAction } from "../api/load";
 import { Icon } from "../components/icons";
-import type { CollectionDetail, IssueDecision, ReportRow } from "../api/types";
+import type {
+  CollectionDetail,
+  EpisodeRelinkOverview,
+  EpisodeRelinkResult,
+  IssueDecision,
+  ReportRow,
+} from "../api/types";
 import { AudioTracks } from "./AudioTracks";
 import { ConflictChoice, type useConflictChoices } from "./ConflictChoice";
 import { duration, extraKinds } from "./extraKinds";
@@ -249,6 +256,14 @@ function EpisodeDetail({
           )
         }
       />
+      <EpisodeRelink
+        collection={collection}
+        episodeKey={r.key}
+        disabled={disabled}
+        onRelinked={() => {
+          window.dispatchEvent(new Event("plex-library-changed"));
+        }}
+      />
       {!r.subtitle_satisfied && r.downloaded && (
         <div className="actions">
           <button
@@ -281,6 +296,157 @@ function EpisodeDetail({
         </div>
       )}
     </div>
+  );
+}
+
+/** H18：更换容器或手动换片后按集重新关联新成品，先核对差异并单独确认画面字幕。 */
+function EpisodeRelink({
+  collection,
+  episodeKey,
+  disabled,
+  onRelinked,
+}: {
+  collection: string;
+  episodeKey: string;
+  disabled: boolean;
+  onRelinked: () => void;
+}) {
+  const [data, setData] = useState<EpisodeRelinkOverview | null>(null);
+  const [picked, setPicked] = useState("");
+  const [confirmSame, setConfirmSame] = useState(false);
+  const [confirmHardsub, setConfirmHardsub] = useState(false);
+  const [doneMsg, setDoneMsg] = useState("");
+  const action = useAction();
+
+  async function inspect() {
+    setDoneMsg("");
+    const res = await api<EpisodeRelinkOverview>(
+      `/collections/${collection}/episodes/${encodeURIComponent(episodeKey)}/relink`,
+    );
+    setData(res);
+    setPicked(res.candidates.length === 1 ? res.candidates[0].path : "");
+    setConfirmSame(false);
+    setConfirmHardsub(false);
+  }
+
+  return (
+    <details
+      onToggle={(e) => {
+        if ((e.currentTarget as HTMLDetailsElement).open && !data) {
+          void action.run(inspect);
+        }
+      }}
+    >
+      <summary>按集重新关联成品（更换容器）</summary>
+      <div className="relink-box">
+        <Notice tone="error">{action.message}</Notice>
+        {doneMsg && <Notice tone="ok">{doneMsg}</Notice>}
+        {data && (
+          <>
+            <p className="muted">{data.message}</p>
+            <dl>
+              <dt>原登记路径</dt>
+              <dd>
+                <code>{data.current.path || "无"}</code>
+                {data.current.path && (
+                  <small className="muted">
+                    {" "}
+                    · {data.current.exists ? "文件仍在" : "文件已不在原路径"}
+                    {data.current.resolution ? ` · ${data.current.resolution}` : ""}
+                    {data.current.duration != null ? ` · ${duration(data.current.duration)}` : ""}
+                    {data.current.audio.length ? ` · 音轨 ${data.current.audio.join("、")}` : ""}
+                  </small>
+                )}
+              </dd>
+            </dl>
+            {data.candidates.length > 0 && (
+              <ul className="relink-candidates" aria-label="可重新关联的成品候选">
+                {data.candidates.map((cand) => (
+                  <li key={cand.path}>
+                    <label>
+                      <input
+                        type="radio"
+                        name={`relink-${collection}-${episodeKey}`}
+                        checked={picked === cand.path}
+                        disabled={disabled || action.busy}
+                        onChange={() => setPicked(cand.path)}
+                      />
+                      <code>{cand.path}</code>
+                    </label>
+                    <small className="muted">
+                      {[
+                        cand.container ? cand.container.toUpperCase() : "",
+                        cand.resolution,
+                        cand.duration != null ? duration(cand.duration) : "",
+                        cand.audio.length ? "音轨：" + cand.audio.join("、") : "",
+                        cand.subtitles.length ? "内封字幕：" + cand.subtitles.join("、") : "无内封字幕",
+                        cand.via_plex ? "Plex 可见" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {data.candidates.length > 0 && (
+              <div className="relink-confirm">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmSame}
+                    disabled={disabled || action.busy}
+                    onChange={(e) => setConfirmSame(e.target.checked)}
+                  />
+                  <span>确认同作品、同集号且与本集内容一致（多个候选时会保留其余文件）</span>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmHardsub}
+                    disabled={disabled || action.busy}
+                    onChange={(e) => setConfirmHardsub(e.target.checked)}
+                  />
+                  <span>单独确认此新成品带有画面字幕（硬字幕）</span>
+                </label>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={disabled || action.busy || !picked || !confirmSame}
+                    onClick={() =>
+                      action.run(async () => {
+                        const res = await api<EpisodeRelinkResult>(
+                          `/collections/${collection}/episodes/${encodeURIComponent(episodeKey)}/relink`,
+                          "POST",
+                          {
+                            path: picked,
+                            confirm_same_content: confirmSame,
+                            confirm_hardsub: confirmHardsub,
+                          },
+                        );
+                        setDoneMsg(res.message);
+                        onRelinked();
+                      })
+                    }
+                  >
+                    确认更新登记
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet"
+                    disabled={disabled || action.busy}
+                    onClick={() => action.run(inspect)}
+                  >
+                    重新检查候选
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </details>
   );
 }
 

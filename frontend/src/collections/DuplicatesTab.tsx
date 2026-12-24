@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Notice } from "../components/ui";
-import { useLoad } from "../api/load";
+import { api } from "../api/client";
+import { useAction, useLoad } from "../api/load";
 import { bytes } from "../lib/format";
 import { episodeLabel } from "../components/readiness";
 import type {
@@ -8,6 +9,7 @@ import type {
   DuplicateAudit,
   DuplicateFile,
   DuplicateGroup,
+  EditionCompareReport,
 } from "../api/types";
 
 const KIND_LABELS: Record<DuplicateGroup["kind"], { label: string; tone: string }> = {
@@ -133,6 +135,140 @@ function DuplicateGroupCard({ group: g }: { group: DuplicateGroup }) {
   );
 }
 
+/** H48：版本特征与发行清单只读核对，分开展示文件名标注、容器实际轨道、历史来源与发行清单比对。 */
+function EditionCompareSection({ collection: c }: { collection: CollectionDetail }) {
+  const [transferId, setTransferId] = useState("");
+  const [offsetText, setOffsetText] = useState("");
+  const [report, setReport] = useState<EditionCompareReport | null>(null);
+  const action = useAction();
+
+  async function runCompare() {
+    const body: Record<string, unknown> = {};
+    if (transferId) body.transfer_id = transferId;
+    if (offsetText.trim() !== "") {
+      const parsed = Number(offsetText.trim());
+      if (!Number.isInteger(parsed)) {
+        throw new Error("跨季集号偏移量需要整数，例如 25");
+      }
+      body.episode_offset = parsed;
+    }
+    setReport(
+      await api<EditionCompareReport>(
+        `/collections/${c.id}/edition-compare`,
+        "POST",
+        body,
+      ),
+    );
+  }
+
+  return (
+    <section className="panel edition-compare" aria-label="版本特征与发行清单核对">
+      <div className="dup-head">
+        <div>
+          <h3>版本特征与发行清单核对（只读）</h3>
+          <p className="muted">
+            分开列出文件名标注、容器实际轨道、历史入库来源与发行清单字节大小比对。
+            大小相符仅作提示，绝不自动覆盖或删除任何文件。
+          </p>
+        </div>
+        <div className="inline">
+          {report && report.available_transfers.length > 0 && (
+            <label>
+              发行清单
+              <select value={transferId} onChange={(e) => setTransferId(e.target.value)}>
+                <option value="">自动选用片单内清单</option>
+                {report.available_transfers.map((t) => (
+                  <option key={t.transfer_id} value={t.transfer_id}>
+                    {t.title}（{t.file_count} 件）
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label>
+            跨季偏移（可选）
+            <input
+              type="number"
+              placeholder="如 25"
+              value={offsetText}
+              onChange={(e) => setOffsetText(e.target.value)}
+            />
+          </label>
+          <button type="button" disabled={action.busy} onClick={() => action.run(runCompare)}>
+            {action.busy ? "核对中…" : "核对版本特征"}
+          </button>
+        </div>
+      </div>
+      <Notice tone="error">{action.message}</Notice>
+      {report && (
+        <>
+          <Notice tone={report.summary.mismatched_count > 0 ? "warn" : "info"}>
+            {report.advisory}
+          </Notice>
+          <dl className="plan-counts" aria-label="版本核对汇总">
+            <Count label="已核对文件" value={report.summary.total_compared_files} />
+            <Count label="大小吻合" value={report.summary.matched_files} />
+            <Count
+              label="大小不符"
+              value={report.summary.mismatched_count}
+              warn={report.summary.mismatched_count > 0}
+            />
+            <Count
+              label="命名/轨道不一致"
+              value={report.summary.filename_vs_container_mismatches}
+              warn={report.summary.filename_vs_container_mismatches > 0}
+            />
+            <Count label="集号偏移" value={report.offset_applied} />
+          </dl>
+          {report.mismatched_files.length > 0 && (
+            <div className="dup-blockers" role="note" aria-label="大小不符文件">
+              <strong>仅以下文件大小与发行清单不一致</strong>
+              <ul>
+                {report.mismatched_files.map((item, idx) => (
+                  <li key={`${item.key}-${item.local_name}-${idx}`}>
+                    <b>{item.key}</b> · <code>{item.local_name || item.manifest_name}</code> —{" "}
+                    {item.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <ul className="dup-files">
+            {report.episodes.map((ep) => (
+              <li key={ep.key} className="dup-file">
+                <div className="dup-file-head">
+                  <strong>
+                    {episodeLabel(ep.key)}
+                    {ep.manifest_episode != null ? ` ← 发行 #${ep.manifest_episode}` : ""}
+                  </strong>
+                  <code>{ep.path || "尚未入库"}</code>
+                </div>
+                <div className="dup-meta">
+                  文件名标注：{ep.filename_tags.source_tier.toUpperCase()}
+                  {ep.filename_tags.audio_tags.length > 0 &&
+                    ` / ${ep.filename_tags.audio_tags.join("、")}`}
+                  {ep.filename_tags.subtitle_tags.length > 0 &&
+                    ` / ${ep.filename_tags.subtitle_tags.join("、")}`}
+                  {" · "}
+                  容器实际轨道：
+                  {ep.container_tracks.audio.length > 0
+                    ? ep.container_tracks.audio.join("、")
+                    : ep.container_tracks.probe_error || "无"}
+                  {ep.ledger_history.length > 0 &&
+                    ` · 历史来源：${ep.ledger_history.map((h) => h.tier.toUpperCase()).join(" → ")}`}
+                </div>
+                {ep.tag_mismatch_reasons.length > 0 && (
+                  <div className="dup-meta is-warn">{ep.tag_mismatch_reasons.join("；")}</div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
 /** 片单页的「重复版本」只读检查清单，与「清理源文件」完全分离，不提供任何删除操作。 */
 export function DuplicatesTab({ collection: c }: { collection: CollectionDetail }) {
   const [tick, setTick] = useState(0);
@@ -142,43 +278,46 @@ export function DuplicatesTab({ collection: c }: { collection: CollectionDetail 
   );
   const s = data?.summary;
   return (
-    <section className="panel dup-panel" aria-label="重复版本检查">
-      <div className="dup-head">
-        <div>
-          <h2>重复版本检查</h2>
-          <p className="muted">
-            按作品与季集跨命名扫描媒体库与 Plex 路径，区分硬链接、重复副本和多版本。
-            本页仅为只读检查清单，不会删除或改动任何文件。
-          </p>
+    <>
+      <section className="panel dup-panel" aria-label="重复版本检查">
+        <div className="dup-head">
+          <div>
+            <h2>重复版本检查</h2>
+            <p className="muted">
+              按作品与季集跨命名扫描媒体库与 Plex 路径，区分硬链接、重复副本和多版本。
+              本页仅为只读检查清单，不会删除或改动任何文件。
+            </p>
+          </div>
+          <button disabled={loading} onClick={() => setTick((n) => n + 1)}>
+            {loading ? "检查中…" : "重新检查"}
+          </button>
         </div>
-        <button disabled={loading} onClick={() => setTick((n) => n + 1)}>
-          {loading ? "检查中…" : "重新检查"}
-        </button>
-      </div>
-      <Notice tone="error">{error}</Notice>
-      {loading && !data && <p className="muted">正在扫描同集路径与文件特征…</p>}
-      {data && s && (
-        <>
-          <dl className="plan-counts" aria-label="查重汇总">
-            <Count label="扫描集数" value={s.scanned_episodes} />
-            <Count label="发现分组" value={s.groups} warn={s.groups > 0} />
-            <Count label="硬链接" value={s.hardlink_groups} />
-            <Count label="重复副本" value={s.duplicate_groups} warn={s.duplicate_groups > 0} />
-            <Count label="多版本" value={s.version_groups} warn={s.version_groups > 0} />
-            <Count label="预计可释放" value={bytes(s.reclaimable_bytes)} />
-            <Count label="存在阻断" value={s.blocked_groups} warn={s.blocked_groups > 0} />
-          </dl>
-          {data.groups.length === 0 ? (
-            <p className="muted">未发现同一集存在多个文件或跨命名重复。</p>
-          ) : (
-            <div className="dup-list">
-              {data.groups.map((g) => (
-                <DuplicateGroupCard key={g.key} group={g} />
-              ))}
-            </div>
-          )}
-        </>
-      )}
-    </section>
+        <Notice tone="error">{error}</Notice>
+        {loading && !data && <p className="muted">正在扫描同集路径与文件特征…</p>}
+        {data && s && (
+          <>
+            <dl className="plan-counts" aria-label="查重汇总">
+              <Count label="扫描集数" value={s.scanned_episodes} />
+              <Count label="发现分组" value={s.groups} warn={s.groups > 0} />
+              <Count label="硬链接" value={s.hardlink_groups} />
+              <Count label="重复副本" value={s.duplicate_groups} warn={s.duplicate_groups > 0} />
+              <Count label="多版本" value={s.version_groups} warn={s.version_groups > 0} />
+              <Count label="预计可释放" value={bytes(s.reclaimable_bytes)} />
+              <Count label="存在阻断" value={s.blocked_groups} warn={s.blocked_groups > 0} />
+            </dl>
+            {data.groups.length === 0 ? (
+              <p className="muted">未发现同一集存在多个文件或跨命名重复。</p>
+            ) : (
+              <div className="dup-list">
+                {data.groups.map((g) => (
+                  <DuplicateGroupCard key={g.key} group={g} />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+      <EditionCompareSection collection={c} />
+    </>
   );
 }

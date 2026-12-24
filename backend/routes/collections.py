@@ -155,8 +155,8 @@ def create_collection(request: Request, payload: rq.CollectionCreate):
     return library.create(**resolve(library, payload.raw(), archive=True))
 
 
-@router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
-def detail(request: Request, cid: str):
+def _detail_payload(request: Request, cid: str):
+    from ..media.adoption import adoption_state
     from ..media.decisions import mapping_progress
     from ..media.ledger import collection_source_tiers
     from ..tracking.service import get_subscription
@@ -178,6 +178,7 @@ def detail(request: Request, cid: str):
     c["subscription"] = get_subscription(library, cid, include_items=False)
     readiness.annotate(library.folder, cfg, [c], mode=mode, activity=library.record_activity)
     c["mapping_progress"] = mapping_progress(c)
+    c["adoption_state"] = adoption_state(library.folder, c)
     c["upgrade_watch"] = upgrade_scanner.describe(c)
     c["subtitle_autofill"] = request.app.state.subtitle_autofill.describe(c)
     c["siblings"] = listing.siblings(library, c)
@@ -190,7 +191,89 @@ def detail(request: Request, cid: str):
         )
     ]
     timing.mark("assemble")
+    return timing, c
+
+
+@router.get("/collections/{cid}", responses=returns(rs.CollectionDetail))
+def detail(request: Request, cid: str):
+    timing, c = _detail_payload(request, cid)
     return timing.json(c)
+
+
+@router.post("/collections/{cid}/refresh", responses=returns(rs.CollectionDetail))
+def refresh_collection(request: Request, cid: str):
+    """仅刷新当前这一张片单（不重新认领或建新片单），用于刚认领后立即识别库存文件。"""
+    library = request.app.state.library
+    c = library.collection(cid)
+    if not c["cancelled"] and c["state"] == "active":
+        library.refresh_collection(cid)
+    timing, refreshed = _detail_payload(request, cid)
+    return timing.json(refreshed)
+
+
+@router.get(
+    "/collections/{cid}/episodes/{key}/relink",
+    responses=returns(rs.EpisodeRelinkOverview),
+)
+def episode_relink_overview(request: Request, cid: str, key: str):
+    """按集检查更换容器后的新成品候选，展示原路径、新路径与音视频字幕差异。"""
+    from ..media import adoption
+    from ..media.core import MediaError
+    from ..plex_import import episode_plex_files
+
+    library = request.app.state.library
+    c = library.collection(cid)
+    try:
+        plex_files = episode_plex_files(library, c, key)
+        return adoption.relink_candidates(
+            library.folder, library._config_for(c), c, key, plex_files=plex_files
+        )
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post(
+    "/collections/{cid}/episodes/{key}/relink",
+    responses=returns(rs.EpisodeRelinkResult),
+)
+def episode_relink_apply(
+    request: Request, cid: str, key: str, payload: rq.EpisodeRelinkApply
+):
+    """确认同作品同集与内容一致后更新单集成品登记，并可单独确认画面字幕。"""
+    from ..media import adoption
+    from ..media.core import MediaError
+    from ..plex_import import episode_plex_files
+    from ..storage import dump
+
+    library = request.app.state.library
+    body = payload.raw()
+    with library.guard:
+        c = library.collection(cid)
+        try:
+            plex_files = episode_plex_files(library, c, key)
+            result = adoption.relink_episode(
+                library.folder,
+                library._config_for(c),
+                c,
+                key,
+                body.get("path") or "",
+                confirm_same_content=body.get("confirm_same_content") is True,
+                confirm_hardsub=body.get("confirm_hardsub") is True,
+                plex_files=plex_files,
+            )
+        except MediaError as exc:
+            status = 409 if exc.code in {"RELINK_TAKEN", "RELINK_MISMATCH"} else 422
+            raise HTTPException(status, exc.message) from None
+        stamp = library.utcnow()
+        with library.store.tx() as run:
+            run(
+                "UPDATE collections SET decisions=?,next_run=0,media_revision=media_revision+1,updated=? WHERE id=?",
+                (dump(result["decisions"]), stamp, cid),
+            )
+            library.log(run, cid, "relinked", result["message"], now=stamp)
+    library.changed.set()
+    library.refresh_collection(cid)
+    return {k: v for k, v in result.items() if k != "decisions"}
 
 
 @router.get("/collections/{cid}/archive-scope", responses=returns(rs.ArchiveOptions))
@@ -490,6 +573,47 @@ def duplicates(request: Request, cid: str):
 
     library = request.app.state.library
     return inspect_collection(library, cid)
+
+
+@router.get("/collections/{cid}/edition-compare", responses=returns(rs.EditionCompareReport))
+def edition_compare_get(
+    request: Request,
+    cid: str,
+    transfer_id: str | None = None,
+    episode_offset: int | None = None,
+):
+    """H48：分开展示文件名标注、容器实际轨道、历史来源与发行清单大小核对（严格只读）。"""
+    from ..media.edition_compare import compare_collection
+
+    return compare_collection(
+        request.app.state.library,
+        cid,
+        transfer_id=transfer_id,
+        episode_offset=episode_offset,
+    )
+
+
+@router.post("/collections/{cid}/edition-compare", responses=returns(rs.EditionCompareReport))
+def edition_compare_post(
+    request: Request,
+    cid: str,
+    payload: Annotated[rq.EditionCompareRequest, Body(default_factory=rq.EditionCompareRequest)],
+):
+    """H48：按提供的发行清单与跨季偏移核对库内视频与字幕大小（仅提示，绝不自动覆盖或删除）。"""
+    from ..media.edition_compare import compare_collection
+
+    body = payload.raw()
+    raw_offset = body.get("episode_offset")
+    if raw_offset is not None and (isinstance(raw_offset, bool) or not isinstance(raw_offset, int)):
+        raise HTTPException(422, "集号偏移量必须为整数")
+    return compare_collection(
+        request.app.state.library,
+        cid,
+        manifest=body.get("manifest"),
+        transfer_id=body.get("transfer_id") or None,
+        episode_offset=raw_offset,
+        release_title=body.get("release_title") or None,
+    )
 
 
 @router.post("/collections/{cid}/media-check", responses=returns(rs.MediaCheckReport))

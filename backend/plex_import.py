@@ -29,10 +29,11 @@ import logging
 import re
 import threading
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from . import plex
 from .catalog.common import CatalogError
@@ -169,6 +170,7 @@ def _plex_units(config, works):
             "source_id": source_id,
             "title": title,
             "year": str(work.get("year") or ""),
+            "rating_key": str(work.get("rating_key") or ""),
             # Plex 按剧集组排的剧，季集号是剧集组的：认领成同一个剧集组的片单。
             "order": _plex_order(work, provider, kind),
         }
@@ -181,7 +183,7 @@ def _plex_units(config, works):
                     season = int(raw_season)
                 except (TypeError, ValueError):
                     continue
-                if season >= 1:
+                if season >= 0:
                     slots[season] = [(season, int(ep)) for ep in episodes or ()]
         for season, wanted in slots.items():
             # 没有编号的条目各算各的，只为了在清单里说明为什么不能认领。
@@ -327,7 +329,11 @@ def _assess(unit, config, roots, existing, mounts=()):
         result["reason"] = "Plex 条目没有 TMDB 或 TVDB 编号"
         return result
     ref = (unit["provider"], unit["kind"], unit["source_id"])
-    already = "片库里已经有这一季" if unit["season"] else "片库里已经有这部电影"
+    already = (
+        "片库里已经有这一季特别篇"
+        if unit["season"] == 0
+        else ("片库里已经有这一季" if unit["season"] is not None else "片库里已经有这部电影")
+    )
     if _taken(existing, ref, None).intersection(slots):
         result.update(status="exists", reason=already)
         return result
@@ -376,6 +382,11 @@ def _assess(unit, config, roots, existing, mounts=()):
     ):
         result.update(status="exists", reason=already)
         return result
+    result["sample_files"] = [
+        Path(slot["files"][0]).name
+        for _, slot in sorted(slots.items())[:3]
+        if slot.get("files")
+    ]
     result.update(
         status="ready", root=root, collection_kind=collection_kind, paths=paths
     )
@@ -383,7 +394,7 @@ def _assess(unit, config, roots, existing, mounts=()):
 
 
 def _public(unit):
-    return {
+    data = {
         key: unit[key]
         for key in (
             "id",
@@ -403,6 +414,9 @@ def _public(unit):
             "root",
         )
     }
+    if unit.get("sample_files"):
+        data["sample_files"] = list(unit["sample_files"])
+    return data
 
 
 def _entry_tier(slot_tier, path, roots):
@@ -496,6 +510,40 @@ def work_files(library, collection):
         files = _one_per_folder(items)
     mounts = plex.library_mounts(config, works) if files else ()
     paths = (_local(config, name, mounts) for name in files)
+    return sorted({str(p.resolve() if p.drive else p) for p in paths if p.is_file()})
+
+
+def episode_plex_files(library, collection, key: str) -> list[str]:
+    """Plex 报告的这部作品某一集（或电影）在本机上的路径，供更换容器后按集重新关联使用。"""
+    config = {**library.config(), "data_dir": library.folder}
+    if not config.get("plex_url"):
+        return []
+    status, works = plex.snapshot(
+        library.folder,
+        config,
+        with_works=True,
+        cached_only=True,
+        activity=library.record_activity,
+    )
+    if status.get("state") != "ready":
+        return []
+    work = collection.get("work") or {}
+    items = _plex_items(status, works, work)
+    if not items:
+        return []
+    if work.get("kind") == "movie" or key == "movie":
+        slot = "movie"
+    else:
+        m = re.fullmatch(r"S(\d+)E(\d+)", str(key))
+        if not m:
+            return []
+        slot = (int(m[1]), int(m[2]))
+    tiers = config.get("plex_section_tiers") or {}
+    raw = [name for name, _, _ in _plex_files(items, slot, tiers)]
+    if not raw:
+        return []
+    mounts = plex.library_mounts(config, works)
+    paths = (_local(config, name, mounts) for name in raw)
     return sorted({str(p.resolve() if p.drive else p) for p in paths if p.is_file()})
 
 
@@ -656,8 +704,48 @@ def fill(library, collection, keys):
     return sorted(adopt(library.folder, config, collection, entries)), reason
 
 
+_SYNC_ASSESS_LIMIT = 200
+_DEFAULT_PAGE_SIZE = 50
+
+
+def _work_group_key(unit: dict) -> tuple:
+    """按作品分页的分组键：同一作品的不同季留在同一页。"""
+    return (
+        unit.get("section_key") or "",
+        unit.get("provider") or "",
+        unit.get("kind") or "",
+        unit.get("source_id") or unit.get("title") or unit.get("id") or "",
+    )
+
+
+def _matches_query(unit: dict, q: str) -> bool:
+    if not q:
+        return True
+    needle = q.strip().casefold()
+    if not needle:
+        return True
+    return (
+        needle in str(unit.get("title") or "").casefold()
+        or needle in str(unit.get("source_id") or "").casefold()
+        or needle in str(unit.get("section_title") or "").casefold()
+        or needle in str(unit.get("id") or "").casefold()
+    )
+
+
+def _sort_units(units: list[dict]) -> list[dict]:
+    return sorted(
+        units,
+        key=lambda u: (
+            u.get("section_title") or "",
+            u.get("title") or "",
+            -1 if u.get("season") is None else u["season"],
+            u.get("id") or "",
+        ),
+    )
+
+
 class PlexImporter:
-    """扫描 Plex 快照、在后台线程里逐个认领。一次只跑一批。"""
+    """扫描 Plex 快照、按作品分页并缓存最近快照，在后台线程里逐个认领。一次只跑一批。"""
 
     def __init__(self, library, scanner=None):
         self.library = library
@@ -665,71 +753,526 @@ class PlexImporter:
         self.lock = threading.Lock()
         self.thread = None
         self.job = {"state": "idle"}
+        self._snapshot: dict | None = None
+        self._refresh_thread = None
+        self._refresh_state: dict = {
+            "state": "idle",
+            "stage": "idle",
+            "checked": 0,
+            "total": 0,
+            "started": 0.0,
+            "finished": 0.0,
+            "timings": {},
+        }
 
-    # ---- 清单 ----
+    # ---- 清单与快照（H47） ----
 
     def config(self):
         return {**self.library.config(), "data_dir": self.library.folder}
 
-    def _plex(self, config):
+    def invalidate_snapshot(self):
+        with self.lock:
+            self._snapshot = None
+
+    def _plex(self, config, *, cached_only=False):
         status, works = plex.snapshot(
             self.library.folder,
             config,
             with_works=True,
+            cached_only=cached_only,
             activity=self.library.record_activity,
         )
         if status.get("state") != "ready":
             return status, [], []
         return status, _plex_units(config, works), plex.library_mounts(config, works)
 
-    def scan(self, config=None):
+    def _config_sig(self, config: dict) -> tuple:
+        return (
+            str(config.get("plex_url") or ""),
+            str(config.get("tv_root") or ""),
+            str(config.get("tracking_root") or ""),
+            str(config.get("movie_root") or ""),
+            str(config.get("plex_tracking_root") or ""),
+            json.dumps(config.get("plex_section_tiers") or {}, sort_keys=True),
+        )
+
+    def scan(self, config=None, *, cached_only=False):
         """``(Plex 状态, 认领单位, Plex 与本机的路径对照)``。"""
         config = config or self.config()
-        status, found, mounts = self._plex(config)
+        status, found, mounts = self._plex(config, cached_only=cached_only)
         roots = _roots(config)
         existing = _collections(self.library)
-        units = [_assess(u, config, roots, existing, mounts) for u in found]
-        units.sort(
-            key=lambda u: (u["section_title"], u["title"], u["season"] or 0, u["id"])
-        )
+        units = _sort_units([_assess(u, config, roots, existing, mounts) for u in found])
         return status, units, mounts
 
-    def overview(self):
+    def _store_snapshot(
+        self,
+        *,
+        plex_status: dict,
+        cfg_sig: tuple,
+        units: list[dict],
+        mounts,
+        timings: dict,
+        complete: bool,
+    ) -> dict:
+        snap = {
+            "snapshot_id": "snap-" + uuid.uuid4().hex[:12],
+            "updated": time.time(),
+            "plex_updated": float(plex_status.get("updated") or 0),
+            "plex": {
+                k: plex_status.get(k)
+                for k in ("state", "message", "syncing", "updated")
+            },
+            "cfg_sig": cfg_sig,
+            "units": units,
+            "mounts": mounts,
+            "timings": timings,
+            "complete": complete,
+        }
+        if "settings" in plex_status:
+            snap["plex"]["settings"] = plex_status["settings"]
+        with self.lock:
+            self._snapshot = snap
+        return snap
+
+    def _refresh_progress(self) -> dict:
+        with self.lock:
+            return self._refresh_progress_locked()
+
+    def _refresh_progress_locked(self) -> dict:
+        return {
+            **self._refresh_state,
+            "timings": dict(self._refresh_state.get("timings") or {}),
+        }
+
+    def start_refresh(self, config=None) -> dict:
+        """在后台刷新完整认领快照，记录排队、Plex 查询、路径核对、结果组装四阶段耗时。"""
+        config = config or self.config()
+        queued_at = time.perf_counter()
+        with self.lock:
+            if self._refresh_state.get("state") == "running":
+                return self._refresh_progress_locked()
+            self._refresh_state = {
+                "state": "running",
+                "stage": "queue",
+                "checked": 0,
+                "total": 0,
+                "started": time.time(),
+                "finished": 0.0,
+                "timings": {},
+            }
+            self._refresh_thread = threading.Thread(
+                target=self._run_refresh,
+                args=(config, queued_at),
+                daemon=True,
+                name="plex-import-refresh",
+            )
+            self._refresh_thread.start()
+            return self._refresh_progress_locked()
+
+    def _run_refresh(self, config: dict, queued_at: float):
+        started = time.perf_counter()
+        queue_ms = round((started - queued_at) * 1000, 1)
+        try:
+            with self.lock:
+                self._refresh_state["stage"] = "plex"
+            t0 = time.perf_counter()
+            status, found, mounts = self._plex(config, cached_only=True)
+            if status.get("state") != "ready":
+                status, found, mounts = self._plex(config, cached_only=False)
+            plex_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+            with self.lock:
+                self._refresh_state["stage"] = "paths"
+                self._refresh_state["total"] = len(found)
+            t1 = time.perf_counter()
+            roots = _roots(config)
+            existing = _collections(self.library)
+            assessed = []
+            for idx, unit in enumerate(found, 1):
+                assessed.append(_assess(unit, config, roots, existing, mounts))
+                if idx % 25 == 0 or idx == len(found):
+                    with self.lock:
+                        self._refresh_state["checked"] = idx
+            path_check_ms = round((time.perf_counter() - t1) * 1000, 1)
+
+            with self.lock:
+                self._refresh_state["stage"] = "assemble"
+            t2 = time.perf_counter()
+            units = _sort_units(assessed)
+            assemble_ms = round((time.perf_counter() - t2) * 1000, 1)
+            timings = {
+                "queue_ms": queue_ms,
+                "plex_ms": plex_ms,
+                "path_check_ms": path_check_ms,
+                "assemble_ms": assemble_ms,
+                "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
+            }
+            self._store_snapshot(
+                plex_status=status,
+                cfg_sig=self._config_sig(config),
+                units=units,
+                mounts=mounts,
+                timings=timings,
+                complete=True,
+            )
+            with self.lock:
+                self._refresh_state.update(
+                    state="ready",
+                    stage="done",
+                    checked=len(units),
+                    total=len(units),
+                    finished=time.time(),
+                    timings=timings,
+                )
+        except Exception:
+            log.exception("刷新 Plex 认领清单失败")
+            with self.lock:
+                self._refresh_state.update(
+                    state="error",
+                    stage="done",
+                    finished=time.time(),
+                )
+
+    def _paginate_by_work(
+        self, units: list[dict], page: int, page_size: int
+    ) -> tuple[list[dict], dict]:
+        groups: list[tuple[tuple, list[dict]]] = []
+        by_key: dict[tuple, list[dict]] = {}
+        for u in units:
+            gk = _work_group_key(u)
+            bucket = by_key.get(gk)
+            if bucket is None:
+                bucket = []
+                by_key[gk] = bucket
+                groups.append((gk, bucket))
+            bucket.append(u)
+        total_works = len(groups)
+        total_units = len(units)
+        if page_size <= 0:
+            return units, {
+                "page": 1,
+                "page_size": total_works or _DEFAULT_PAGE_SIZE,
+                "total_works": total_works,
+                "total_units": total_units,
+                "total_pages": 1,
+                "has_more": False,
+            }
+        total_pages = max(1, (total_works + page_size - 1) // page_size)
+        current_page = min(max(1, page), total_pages)
+        start = (current_page - 1) * page_size
+        page_groups = groups[start : start + page_size]
+        page_units = [u for _, bucket in page_groups for u in bucket]
+        return page_units, {
+            "page": current_page,
+            "page_size": page_size,
+            "total_works": total_works,
+            "total_units": total_units,
+            "total_pages": total_pages,
+            "has_more": current_page < total_pages,
+        }
+
+    def overview(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = _DEFAULT_PAGE_SIZE,
+        q: str = "",
+        section: str = "",
+        status_filter: str = "",
+        refresh: bool = False,
+        queue_started: float | None = None,
+    ):
+        t_enter = time.perf_counter()
+        queue_ms = round((t_enter - queue_started) * 1000, 1) if queue_started else 0.0
         config = self.config()
-        status, units, _ = self.scan(config)
+        cfg_sig = self._config_sig(config)
+        has_query = bool((q or "").strip())
+
+        with self.lock:
+            cached = self._snapshot
+
+        # 优先返回最近快照：第二次打开、翻页或 Plex 慢时单项检索直接命中，不阻塞整表重扫。
+        use_cached = (
+            cached is not None
+            and cached["cfg_sig"] == cfg_sig
+            and not refresh
+            and (cached["complete"] or not has_query)
+        )
+        # 检查片库集合是否新增/删除或 Plex 快照版本更新（不触发慢网络同步）。
+        if use_cached and not has_query:
+            plex_peek, _ = plex.snapshot(
+                self.library.folder, config, with_works=False, cached_only=True
+            )
+            if plex_peek.get("state") == "ready" and float(plex_peek.get("updated") or 0) != cached["plex_updated"]:
+                use_cached = False
+            elif len(cached["units"]) <= _SYNC_ASSESS_LIMIT:
+                # 小型库每次直接轻查片单变化以保持实时性。
+                use_cached = False
+
+        if use_cached:
+            t_asm = time.perf_counter()
+            filtered = [
+                u
+                for u in cached["units"]
+                if _matches_query(u, q)
+                and (not section or u["section_key"] == section)
+                and (not status_filter or u["status"] == status_filter)
+            ]
+            page_units, pagination = self._paginate_by_work(filtered, page, page_size)
+            assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
+            timings = {
+                **cached["timings"],
+                "queue_ms": queue_ms,
+                "assemble_ms": assemble_ms,
+                "from_cache": True,
+            }
+            return {
+                "plex": cached["plex"],
+                "upgrade_enabled": upgrade_rules.enabled(config),
+                "units": [_public(u) for u in page_units],
+                "job": self.status(),
+                "snapshot_id": cached["snapshot_id"],
+                "snapshot_updated": cached["updated"],
+                "from_cache": True,
+                "pagination": pagination,
+                "timings": timings,
+                "refresh": self._refresh_progress(),
+            }
+
+        # 单项检索在 Plex 慢/同步中时仍直接读本地缓存快照，避免卡死。
+        t_plex = time.perf_counter()
+        status, raw_units, mounts = self._plex(config, cached_only=has_query)
+        if not has_query and status.get("state") != "ready" and not status.get("syncing"):
+            status, raw_units, mounts = self._plex(config, cached_only=False)
+        plex_ms = round((time.perf_counter() - t_plex) * 1000, 1)
         summary = {k: status.get(k) for k in ("state", "message", "syncing", "updated")}
         if "settings" in status:
             summary["settings"] = status["settings"]
+
+        if status.get("state") != "ready":
+            # Plex 尚未就绪或较慢，若仍有旧快照且在单项检索，则返回旧快照（标记 stale）供浏览，提交时仍严格拦截。
+            if cached is not None and cached["cfg_sig"] == cfg_sig:
+                filtered = [
+                    u
+                    for u in cached["units"]
+                    if _matches_query(u, q)
+                    and (not section or u["section_key"] == section)
+                    and (not status_filter or u["status"] == status_filter)
+                ]
+                page_units, pagination = self._paginate_by_work(filtered, page, page_size)
+                return {
+                    "plex": summary,
+                    "upgrade_enabled": upgrade_rules.enabled(config),
+                    "units": [_public(u) for u in page_units],
+                    "job": self.status(),
+                    "snapshot_id": cached["snapshot_id"],
+                    "snapshot_updated": cached["updated"],
+                    "from_cache": True,
+                    "pagination": pagination,
+                    "timings": {
+                        "queue_ms": queue_ms,
+                        "plex_ms": plex_ms,
+                        "path_check_ms": 0.0,
+                        "assemble_ms": 0.0,
+                        "total_ms": round(queue_ms + plex_ms, 1),
+                    },
+                    "refresh": self._refresh_progress(),
+                }
+            return {
+                "plex": summary,
+                "upgrade_enabled": upgrade_rules.enabled(config),
+                "units": [],
+                "job": self.status(),
+                "snapshot_id": "",
+                "snapshot_updated": 0.0,
+                "from_cache": False,
+                "pagination": {
+                    "page": 1,
+                    "page_size": page_size,
+                    "total_works": 0,
+                    "total_units": 0,
+                    "total_pages": 1,
+                    "has_more": False,
+                },
+                "timings": {
+                    "queue_ms": queue_ms,
+                    "plex_ms": plex_ms,
+                    "path_check_ms": 0.0,
+                    "assemble_ms": 0.0,
+                    "total_ms": round(queue_ms + plex_ms, 1),
+                },
+                "refresh": self._refresh_progress(),
+            }
+
+        raw_sorted = _sort_units(raw_units)
+        roots = _roots(config)
+        existing = _collections(self.library)
+
+        # 大库首次打开或单项检索：先只对当前筛选/分页命中的作品做磁盘核对，毫秒级返回；
+        # 非检索的大库同时在后台异步跑完整快照并单列进度。
+        t_path = time.perf_counter()
+        if has_query or len(raw_sorted) > _SYNC_ASSESS_LIMIT:
+            matched_raw = [
+                u
+                for u in raw_sorted
+                if _matches_query(u, q) and (not section or u["section_key"] == section)
+            ]
+            page_raw, pagination = self._paginate_by_work(matched_raw, page, page_size)
+            assessed_page = [_assess(u, config, roots, existing, mounts) for u in page_raw]
+            if status_filter:
+                assessed_page = [u for u in assessed_page if u["status"] == status_filter]
+            path_check_ms = round((time.perf_counter() - t_path) * 1000, 1)
+            t_asm = time.perf_counter()
+            public_units = [_public(u) for u in assessed_page]
+            assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
+            timings = {
+                "queue_ms": queue_ms,
+                "plex_ms": plex_ms,
+                "path_check_ms": path_check_ms,
+                "assemble_ms": assemble_ms,
+                "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
+            }
+            snap_id = cached["snapshot_id"] if (cached and cached["cfg_sig"] == cfg_sig) else ""
+            snap_updated = cached["updated"] if (cached and cached["cfg_sig"] == cfg_sig) else 0.0
+            if not has_query:
+                # 首次大库打开：先存一个当前页的可用快照并立即启动后台全量刷新。
+                partial = self._store_snapshot(
+                    plex_status=status,
+                    cfg_sig=cfg_sig,
+                    units=assessed_page,
+                    mounts=mounts,
+                    timings=timings,
+                    complete=False,
+                )
+                snap_id = partial["snapshot_id"]
+                snap_updated = partial["updated"]
+                if refresh or cached is None or cached["cfg_sig"] != cfg_sig or not cached["complete"]:
+                    self.start_refresh(config)
+            return {
+                "plex": summary,
+                "upgrade_enabled": upgrade_rules.enabled(config),
+                "units": public_units,
+                "job": self.status(),
+                "snapshot_id": snap_id,
+                "snapshot_updated": snap_updated,
+                "from_cache": False,
+                "pagination": pagination,
+                "timings": timings,
+                "refresh": self._refresh_progress(),
+            }
+
+        assessed_all = [_assess(u, config, roots, existing, mounts) for u in raw_sorted]
+        path_check_ms = round((time.perf_counter() - t_path) * 1000, 1)
+        t_asm = time.perf_counter()
+        filtered = [
+            u
+            for u in assessed_all
+            if _matches_query(u, q)
+            and (not section or u["section_key"] == section)
+            and (not status_filter or u["status"] == status_filter)
+        ]
+        page_units, pagination = self._paginate_by_work(filtered, page, page_size)
+        public_units = [_public(u) for u in page_units]
+        assemble_ms = round((time.perf_counter() - t_asm) * 1000, 1)
+        timings = {
+            "queue_ms": queue_ms,
+            "plex_ms": plex_ms,
+            "path_check_ms": path_check_ms,
+            "assemble_ms": assemble_ms,
+            "total_ms": round(queue_ms + plex_ms + path_check_ms + assemble_ms, 1),
+        }
+        snap = self._store_snapshot(
+            plex_status=status,
+            cfg_sig=cfg_sig,
+            units=assessed_all,
+            mounts=mounts,
+            timings=timings,
+            complete=True,
+        )
         return {
             "plex": summary,
             "upgrade_enabled": upgrade_rules.enabled(config),
-            "units": [_public(u) for u in units],
+            "units": public_units,
             "job": self.status(),
+            "snapshot_id": snap["snapshot_id"],
+            "snapshot_updated": snap["updated"],
+            "from_cache": False,
+            "pagination": pagination,
+            "timings": timings,
+            "refresh": self._refresh_progress(),
         }
 
     def status(self):
         with self.lock:
-            return {**self.job, "skipped": list(self.job.get("skipped", ()))}
+            return {
+                **self.job,
+                "skipped": list(self.job.get("skipped", ())),
+                "collections": list(self.job.get("collections", ())),
+            }
 
     # ---- 认领 ----
 
-    def start(self, ids, hold_upgrade=False):
+    def start(self, ids, hold_upgrade=False, snapshot_id=None):
         if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
             raise HTTPException(422, "请先选择要认领的作品")
         if hold_upgrade not in (None, True, False):
             raise HTTPException(422, "hold_upgrade 需要布尔值")
         config = self.config()
-        status, units, mounts = self.scan(config)
+        # H47：旧快照不得授权覆盖。如果带了 snapshot_id，先校验是否是当前有效快照，
+        # 且无论是否带 snapshot_id，提交前都对所选条目重新核对磁盘文件与片库状态。
+        if snapshot_id is not None:
+            with self.lock:
+                current_snap = self._snapshot
+            if (
+                current_snap is None
+                or str(snapshot_id) != current_snap["snapshot_id"]
+                or current_snap["cfg_sig"] != self._config_sig(config)
+            ):
+                raise HTTPException(
+                    409, "清单快照已过期，请刷新清单重新核对文件后再认领"
+                )
+        status, raw_units, mounts = self._plex(config, cached_only=False)
         if status.get("state") != "ready":
             message = status.get("message") or "Plex 媒体库还没有同步好"
             if status.get("state") in {"unconfigured", "error"}:
                 raise SettingsError(message, "plex_url", status_code=409)
             raise HTTPException(409, message)
-        by_id = {u["id"]: u for u in units}
-        unknown = [i for i in ids if i not in by_id]
+        if snapshot_id is not None:
+            with self.lock:
+                current_snap = self._snapshot
+            if current_snap is not None and float(status.get("updated") or 0) != current_snap["plex_updated"]:
+                raise HTTPException(
+                    409, "Plex 媒体库自上次快照后已更新，请刷新清单重新核对后再认领"
+                )
+        raw_by_id = {u["id"]: u for u in raw_units}
+        unknown = [i for i in ids if i not in raw_by_id]
         if unknown:
             raise HTTPException(409, "Plex 媒体库已经变化，请刷新清单后重新选择")
-        chosen = [by_id[i] for i in dict.fromkeys(ids)]
+        roots = _roots(config)
+        existing = _collections(self.library)
+        chosen = [
+            _assess(raw_by_id[i], config, roots, existing, mounts)
+            for i in dict.fromkeys(ids)
+        ]
+        # 如果带了 snapshot_id，核对所选条目的最新文件状态是否仍与快照一致，防止旧快照授权覆盖。
+        if snapshot_id is not None:
+            with self.lock:
+                snap_by_id = {
+                    u["id"]: u
+                    for u in ((self._snapshot or {}).get("units") or ())
+                }
+            for unit in chosen:
+                prev = snap_by_id.get(unit["id"])
+                if prev is not None and (
+                    prev.get("status") != unit.get("status")
+                    or prev.get("count") != unit.get("count")
+                    or {k: str(v) for k, v in (prev.get("paths") or {}).items()}
+                    != {k: str(v) for k, v in (unit.get("paths") or {}).items()}
+                ):
+                    raise HTTPException(
+                        409, "所选作品的文件或片库状态自快照后已变化，请刷新清单重新核对后再认领"
+                    )
         with self.lock:
             if self.job.get("state") == "running":
                 raise HTTPException(409, "上一批认领还在进行")
@@ -740,6 +1283,7 @@ class PlexImporter:
                 "imported": 0,
                 "episodes": 0,
                 "skipped": [],
+                "collections": [],
                 "started": time.time(),
                 "finished": 0,
             }
@@ -752,7 +1296,7 @@ class PlexImporter:
             self.thread.start()
         return self.status()
 
-    def _note(self, unit, reason=None, episodes=0):
+    def _note(self, unit, reason=None, episodes=0, collection_id=None):
         with self.lock:
             self.job["done"] += 1
             if reason:
@@ -767,6 +1311,17 @@ class PlexImporter:
             else:
                 self.job["imported"] += 1
                 self.job["episodes"] += episodes
+                if collection_id:
+                    self.job["collections"].append(
+                        {
+                            "id": collection_id,
+                            "unit_id": unit["id"],
+                            "title": unit["title"],
+                            "season": unit["season"],
+                            "episodes": episodes,
+                            "phase": "scanning",
+                        }
+                    )
 
     def _run(self, chosen, hold_upgrade=False, mounts=()):
         # BD 先认领：同一季在两个库里各有一份时，留下 BD 那一份。
@@ -774,8 +1329,8 @@ class PlexImporter:
         try:
             for unit in chosen:
                 try:
-                    episodes = self._adopt_unit(unit, hold_upgrade, mounts)
-                    self._note(unit, episodes=episodes)
+                    episodes, cid = self._adopt_unit(unit, hold_upgrade, mounts)
+                    self._note(unit, episodes=episodes, collection_id=cid)
                 except (MediaError, CatalogError, HTTPException) as exc:
                     reason = (
                         getattr(exc, "message", None)
@@ -787,6 +1342,7 @@ class PlexImporter:
                     log.exception("认领 Plex 条目失败：%s", type(exc).__name__)
                     self._note(unit, reason="认领时出错，详见服务日志")
         finally:
+            self.invalidate_snapshot()
             with self.lock:
                 job = self.job
                 job.update(state="done", finished=time.time())
@@ -804,7 +1360,7 @@ class PlexImporter:
             self.library.changed.set()
 
     def _adopt_unit(self, found, hold_upgrade=False, mounts=()):
-        """认领一个单位，返回登记的集数。不能认领时抛出说明原因的异常。"""
+        """认领一个单位，返回 ``(登记的集数, 新建片单 ID)``。不能认领时抛出说明原因的异常。"""
         library = self.library
         config = self.config()
         # 每个单位都重新判断一遍：前面认领的片单、这期间手动建的片单都要算进去。
@@ -910,7 +1466,7 @@ class PlexImporter:
                 # 还在片库锁里：洗版扫描看到这张片单之前就标好「这部不洗」。
                 self.scanner.set_disabled(cid, True)
         library.changed.set()
-        return len(versions)
+        return len(versions), cid
 
 
 def _importer(request):
@@ -918,9 +1474,31 @@ def _importer(request):
 
 
 @router.get("/plex/import", responses=returns(rs.PlexImportOverview))
-def overview(request: Request):
-    """Plex 里可以认领的作品清单，以及上一批认领的进度。"""
-    return _importer(request).overview()
+def overview(
+    request: Request,
+    page: int = Query(1, ge=1, le=10000),
+    page_size: int = Query(_DEFAULT_PAGE_SIZE, ge=0, le=500),
+    q: str = "",
+    section: str = "",
+    status: str = "",
+    refresh: bool = False,
+):
+    """Plex 里可以认领的作品清单（按作品分页、优先返回带更新时间的最近快照），以及认领进度。"""
+    return _importer(request).overview(
+        page=page,
+        page_size=page_size,
+        q=q,
+        section=section,
+        status_filter=status,
+        refresh=refresh,
+        queue_started=getattr(request.state, "received", None),
+    )
+
+
+@router.post("/plex/import/refresh", status_code=202, responses={202: {"model": rs.PlexImportRefresh}})
+def refresh_overview(request: Request):
+    """在后台刷新完整认领快照，并单列进度与各阶段耗时。"""
+    return _importer(request).start_refresh()
 
 
 @router.get("/plex/import/job", responses=returns(rs.PlexImportJob))
@@ -936,4 +1514,103 @@ def job(request: Request):
 )
 def start(request: Request, payload: rq.PlexImportStart):
     body = payload.raw()
-    return _importer(request).start(body.get("ids"), body.get("hold_upgrade"))
+    return _importer(request).start(
+        body.get("ids"),
+        body.get("hold_upgrade"),
+        snapshot_id=body.get("snapshot_id"),
+    )
+
+
+@router.post(
+    "/plex/import/season-remap/preview",
+    responses=returns(rs.SeasonRemapPreview),
+)
+def season_remap_preview(request: Request, payload: rq.SeasonRemapPreviewRequest):
+    """H43：错季改号只读预览（视频、同名字幕、原季保留的 Other、缺集与原播放记录说明）。"""
+    from .media import inventory_reorg
+
+    body = payload.raw()
+    try:
+        return inventory_reorg.preview_season_remap(
+            _importer(request),
+            str(body.get("unit_id") or ""),
+            body.get("target_season"),
+            watch_policy=str(body.get("watch_policy") or "keep_on_old_season"),
+        )
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post(
+    "/plex/import/season-remap/apply",
+    responses=returns(rs.SeasonRemapApplyResult),
+)
+def season_remap_apply(request: Request, payload: rq.SeasonRemapApplyRequest):
+    """H43：确认预览后执行错季改号，原季 Other / 附加文件保持不动。"""
+    from .media import inventory_reorg
+
+    try:
+        return inventory_reorg.apply_season_remap(_importer(request), payload.raw())
+    except MediaError as exc:
+        status_code = 409 if exc.code in {"REMAP_STALE", "REMAP_CONFLICT", "REORG_CONFLICT"} else 422
+        raise HTTPException(status_code, exc.message) from None
+
+
+@router.get("/plex/import/pairing", responses=returns(rs.InventoryPairingOverview))
+def pairing_overview(request: Request, unit_id: str = Query(..., min_length=1)):
+    """H44：分别列出该季/特别篇的视频与外挂字幕及其集号、片长和字幕时间轴摘要。"""
+    from .media import inventory_reorg
+
+    try:
+        return inventory_reorg.inspect_pairing(_importer(request), unit_id)
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post(
+    "/plex/import/pairing/preview",
+    responses=returns(rs.InventoryPairingPreview),
+)
+def pairing_preview(request: Request, payload: rq.InventoryPairingPreviewRequest):
+    """H44：预览只改名或重新配对后的双时间轴与冲突情况，不改动任何文件。"""
+    from .media import inventory_reorg
+
+    try:
+        return inventory_reorg.preview_pairing(_importer(request), payload.raw())
+    except MediaError as exc:
+        raise HTTPException(422, exc.message) from None
+
+
+@router.post(
+    "/plex/import/pairing/apply",
+    responses=returns(rs.InventoryPairingApplyResult),
+)
+def pairing_apply(request: Request, payload: rq.InventoryPairingApplyRequest):
+    """H44：确认后执行视频与字幕的改名/重新配对，不改字幕正文，返回批次号供撤销。"""
+    from .media import inventory_reorg
+
+    try:
+        return inventory_reorg.apply_pairing(_importer(request), payload.raw())
+    except MediaError as exc:
+        status_code = 409 if exc.code in {"PAIRING_STALE", "PAIRING_CONFLICT", "REORG_CONFLICT"} else 422
+        raise HTTPException(status_code, exc.message) from None
+
+
+@router.post(
+    "/plex/import/pairing/undo",
+    responses=returns(rs.InventoryReorgUndoResult),
+)
+def pairing_undo(request: Request, payload: rq.InventoryReorgUndoRequest):
+    """H44：撤销整组改名/配对变更，还原全部文件到原路径。"""
+    from .media import inventory_reorg
+
+    body = payload.raw()
+    try:
+        result = inventory_reorg.undo_batch(
+            request.app.state.library.folder, str(body.get("batch_id") or "")
+        )
+        _importer(request).invalidate_snapshot()
+        return result
+    except MediaError as exc:
+        status_code = 409 if exc.code in {"UNDO_CONFLICT", "UNDO_CHANGED", "UNDO_ALREADY"} else 422
+        raise HTTPException(status_code, exc.message) from None

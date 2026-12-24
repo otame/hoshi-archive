@@ -475,6 +475,26 @@ class Worker:
         self.refresh(cid, token)
         return True
 
+    def refresh_collection(self, cid):
+        """只立即刷新当前这一张片单，避免刚认领后干等队列；已被占用时仅提前排期。"""
+        now = self.now()
+        token = uuid.uuid4().hex
+        with self.store.tx() as run:
+            updated = run(
+                """UPDATE collections SET lease=?,lease_until=?,next_run=-1
+                   WHERE id=? AND cancelled=0 AND state='active' AND lease_until<=?""",
+                (token, now + LEASE_SECONDS, cid, now),
+            )
+            if not updated.rowcount:
+                run(
+                    "UPDATE collections SET next_run=0 WHERE id=? AND cancelled=0 AND state='active'",
+                    (cid,),
+                )
+                return False
+        self._quiet.pop(cid, None)
+        self.refresh(cid, token)
+        return True
+
     def _wake_prepared(self):
         """唤醒等暂存文件的片单。通知先落盘，交付后才删掉：文件写好时片单可能正在整理，
         结束时会改写排期，所以等租约放开再唤醒。不推进输入版本，用户手里的预览仍然有效。"""
