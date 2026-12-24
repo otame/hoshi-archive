@@ -7,12 +7,20 @@ from functools import lru_cache
 from pathlib import PurePosixPath
 
 NUMERAL = r"[0-9零〇一壱二弐貳贰两兩三参參四五六七八九十百]{1,8}"
+_ordinal_season = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", re.IGNORECASE
+)
 _season = re.compile(
-    rf"(?<![a-z0-9])s(?:eason[ ._-]*)?(\d{{1,2}})(?=e\d|[^a-z0-9]|$)|第\s*({NUMERAL})\s*(?:季|期|シリーズ)",
+    rf"(?<![a-z0-9])s(?:eason(?:[ ._]+|-(?!\s))?)?(\d{{1,2}})(?=e\d|[^a-z0-9]|$)"
+    rf"|第\s*({NUMERAL})\s*(?:季|期|シリーズ)",
     re.IGNORECASE,
 )
 SEASON_RANGE = re.compile(
-    r"(?<![a-z0-9])(?:s|seasons?\s+)(\d{1,2})\s*[-–~]\s*(?:s)?(\d{1,2})(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:"
+    r"(?:s|seasons?\s+)(\d{1,2})\s*[-–~～]\s*(?:s|season[ ._-]*)(\d{1,2})"
+    r"|seasons\s+(\d{1,2})\s*[-–~～]\s*(\d{1,2})"
+    r"|(?:s|season[ ._-]*)(\d{1,2})(?:\s*[~～]\s*|[-–])(\d{1,2})(?!\s*[-–~～]\s*\d|v\d)"
+    r")(?![a-z0-9])",
     re.IGNORECASE,
 )
 
@@ -33,17 +41,37 @@ def number(label):
     return total + int(pending or "0")
 
 
+def season_fragments(text):
+    """Return ``(seasons, fragments)`` parsed from ``text``, keeping matched snippets."""
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    seasons = set()
+    fragments = []
+    masked = raw
+    for match in _ordinal_season.finditer(raw):
+        seasons.add(int(match[1]))
+        fragments.append(match[0])
+    if fragments:
+        masked = _ordinal_season.sub(lambda m: " " * len(m[0]), masked)
+    range_spans = []
+    for match in SEASON_RANGE.finditer(masked):
+        nums = [int(g) for g in match.groups() if g is not None]
+        if len(nums) == 2 and nums[0] <= nums[1]:
+            seasons.update(range(nums[0], nums[1] + 1))
+            fragments.append(match[0])
+            range_spans.append(match.span())
+    if range_spans:
+        chars = list(masked)
+        for start, end in range_spans:
+            chars[start:end] = [" "] * (end - start)
+        masked = "".join(chars)
+    for match in _season.finditer(masked):
+        seasons.add(number(match[1] or match[2]))
+        fragments.append(match[0])
+    return seasons, list(dict.fromkeys(fragments))
+
+
 def seasons_in(text):
-    seasons = {number(a or b) for a, b in _season.findall(text)}
-    seasons.update(
-        int(n)
-        for n in re.findall(
-            r"\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", text, re.IGNORECASE
-        )
-    )
-    for first, last in SEASON_RANGE.findall(text):
-        seasons.update(range(int(first), int(last) + 1))
-    return seasons
+    return season_fragments(text)[0]
 
 
 _extra = re.compile(
@@ -52,9 +80,12 @@ _extra = re.compile(
     r"creditless|opening|ending|interviews?|commentary|announcements?|teasers?|promo|tokuten|特典映像|映像特典|"
     r"特典|花絮|特報|番宣|予告|预告|預告|菜单|菜單|选单|選單|メニュー|"
     r"(?:无字幕|無字幕)?(?:片头|片頭|片尾)|(?:无字幕|無字幕)[ ._-]*(?:op|ed)|"
-    r"マナー(?:講座|ムービー)|舞台(?:挨拶|あいさつ))"
-    # "NCOP映像", "予告編": Japanese names join the kind of reel to its label.
-    r"(?:映像|動画|ムービー|[編篇集])?(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
+    r"マナー(?:講座|ムービー)|舞台(?:挨拶|あいさつ)|"
+    r"观影礼仪|觀影禮儀|映前礼仪|映前禮儀|礼仪短片|禮儀短片|礼仪映像|禮儀映像|礼仪动画|禮儀動畫|"
+    r"(?:cinema|theater|theatre|movie)?[ ._-]*(?:manner|etiquette)(?:[ ._-]*(?:movies?|videos?|shorts?|clips?|cms?|pvs?|spots?))?|"
+    r"舞台问候|舞台問候|舞台致辞|舞台致辭|映后见面会|映後見面會|首映礼|首映禮|stage[ ._-]*greetings?)"
+    # "NCOP映像", "予告編", "观影礼仪短片": CJK names join the kind of reel to its label.
+    r"(?:映像|動画|ムービー|短片|动画|動畫|视频|視頻|讲座|講座|[編篇集])?(?:[ ._-]*\d+[a-z]?)?(?:v\d+)?(?=$|[\W_])",
     re.IGNORECASE,
 )
 # 漫画短片（Motion Comic、有声漫画）带着和正片一样的 01、02，不是正片的集。
@@ -98,6 +129,10 @@ def _comic_reel(parts, names):
 
 
 _KINDS = (
+    ("manner", r"观影礼仪|觀影禮儀|映前礼仪|映前禮儀|礼仪短片|禮儀短片|礼仪映像|禮儀映像|礼仪动画|禮儀動畫|"
+               r"マナー(?:講座|ムービー)|(?<![a-z])(?:manner|etiquette)(?![a-z])"),
+    ("greeting", r"舞台问候|舞台問候|舞台致辞|舞台致辭|映后见面会|映後見面會|首映礼|首映禮|"
+                 r"舞台(?:挨拶|あいさつ)|(?<![a-z])stage[ ._-]*greetings?(?![a-z])"),
     ("recap", r"总集|總集|総集|回顾|回顧|振り返り|(?<![a-z])(?:recap|digest)(?![a-z])"),
     ("menu", r"菜单|菜單|选单|選單|メニュー|(?<![a-z])menu(?![a-z])"),
     ("interview", r"访谈|訪談|インタビュー|座谈|座談|(?<![a-z])(?:interviews?|commentary|talk|IV(?=\d))"),
@@ -373,15 +408,20 @@ _continuation = re.compile(
     re.IGNORECASE,
 )
 _tagged = re.compile(
-    rf"(?<![^\W_])(?:ep(?:isode)?|e|\#)[ ._-]*(?P<ep>\d{{1,3}})(?:v(?P<ep_rev>\d{{1,2}}))?(?![^\W_]|\.\d)"
+    rf"(?<![^\W_])(?:ep(?:isode)?|e|\#)[ ._-]*(?P<ep>\d{{1,3}})(?:v(?P<ep_rev>\d{{1,2}}))?"
+    r"(?:\s*\(\s*(?P<ep_abs>\d{1,4})\s*\)(?:v(?P<ep_abs_rev>\d{1,2}))?)?(?![^\W_]|\.\d)"
     rf"|第\s*(?P<cjk>{NUMERAL})\s*[集話话回](?:\s*v(?P<cjk_rev>\d{{1,2}}))?"
     # "[09(57)]": the season's episode with the running number since season 1.
     r"|[\[【]\s*(?P<bracket>\d{1,3})(?:v(?P<bracket_rev>\d{1,2}))?"
     r"(?:\s*\(\s*(?P<absolute>\d{1,4})\s*\)(?:v(?P<absolute_rev>\d{1,2}))?)?"
     r"(?:\s*[-–~～]\s*(?P<last>\d{1,3})(?:v(?P<last_rev>\d{1,2}))?)?(?:\s*(?:end|fin|完))?\s*[\]】]"
-    r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v(?P<bare_rev>\d{1,2}))?(?=$|[ _\[(【]|\.(?!\d))",
+    r"|(?:^|\s[-–]\s+)(?P<bare>\d{1,3})(?:v(?P<bare_rev>\d{1,2}))?"
+    r"(?:\s*\(\s*(?P<bare_abs>\d{1,4})\s*\)(?:v(?P<bare_abs_rev>\d{1,2}))?)?(?=$|[ _\[(【]|\.(?!\d))"
+    r"|(?<=[\s_])(?P<pair>\d{1,3})(?:v(?P<pair_rev>\d{1,2}))?"
+    r"\((?P<pair_abs>\d{1,4})\)(?:v(?P<pair_abs_rev>\d{1,2}))?(?=$|[\s_\[(【]|\.(?!\d))",
     re.IGNORECASE,
 )
+_scoped_running = re.compile(r"\s*\(\s*(\d{1,4})\s*\)(?:v(\d{1,2}))?(?=$|[\s_\[(【]|\.(?!\d))", re.IGNORECASE)
 _special_episode = re.compile(
     r"(?<![^\W_])(?:ova|oad|sp|tvsp)[ ._-]*(\d{1,3})(?:v(\d{1,2}))?(?:\s*[-–~～]\s*(\d{1,3})(?:v(\d{1,2}))?)?(?![^\W_]|\.\d)",
     re.IGNORECASE,
@@ -577,7 +617,12 @@ def _plain_episode(stem, aliases, release):
     # Parenthesized technical fields can be preceded by another numeric token
     # (e.g. "Vol. 01"). Require the complete prefix to name this actual work.
     base = _season.sub(" ", title).strip(" ._-")
-    if fold_title(base) in aliases or _sequel_season(aliases, title):
+    base_no_year = re.sub(r"\s*[\(\[（](?:19[5-9]\d|20\d{2})[\)\]）]\s*$", "", base).strip(" ._-")
+    if (
+        fold_title(base) in aliases
+        or (base_no_year and fold_title(base_no_year) in aliases)
+        or _sequel_season(aliases, title)
+    ):
         return match
     return (
         match if base and _release_alias(aliases, fold_title(base), release) else None
@@ -589,29 +634,56 @@ def _parse_rev(*values):
     return max(1, max(revs)) if revs else 1
 
 
+def _is_year_token(value):
+    return 1950 <= value <= 2099
+
+
+def _split_relative(relative, names):
+    """Split a path into NFKC-normalized segments without breaking work titles like '1/2'."""
+    raw = str(relative or "").replace("\\", "/")
+    protected = raw
+    if names:
+        pattern = _title_pattern(tuple(names))
+        if pattern:
+            protected = pattern.sub(lambda m: m[0].replace("/", "\x00"), protected)
+    protected = re.sub(r"(?<!\d)\d/\d(?=\s|$|[\]）)_-])", lambda m: m[0].replace("/", "\x00"), protected)
+    if not _known_ext.search(raw):
+        protected = re.sub(r"\s+/\s+", lambda m: m[0].replace("/", "\x00"), protected)
+    parts = [
+        unicodedata.normalize("NFKC", seg.replace("\x00", "/"))
+        for seg in protected.split("/")
+        if seg and seg != "."
+    ]
+    return parts or [""]
+
+
 def episode_evidence(
     relative, release="", default_season=None, *, work=None, use_release_season=True
 ):
-    path = PurePosixPath(
-        unicodedata.normalize("NFKC", str(relative)).replace("\\", "/")
-    )
+    names = titles_of(work)
+    parts = _split_relative(relative, names)
     # Strip only a known media/subtitle extension. Dots in titles and decimal episode
     # labels like "Show - 07.5 [1080p]" must remain intact.
-    leaf = path.name
+    leaf = parts[-1]
     ext_match = _known_ext.search(leaf)
     raw_stem = leaf[: ext_match.start()] if ext_match else leaf
     stem = _technical.sub(lambda m: " " * len(m[0]), raw_stem)
-    names = titles_of(work)
     masked_stem = mask_titles(stem, names) if names else stem
     aliases = {fold_title(n) for n in work_names(work or {}) if n}
     revision, running, special = 1, (), False
-    scoped = _scoped.search(stem)
+    scoped = _scoped.search(masked_stem)
     if scoped:
         season = int(scoped[1] or scoped[2])
         numbers = [int(scoped[3])]
         revision = _parse_rev(scoped[4])
         offset = scoped.end()
-        while following := _continuation.match(stem, offset):
+        if run_match := _scoped_running.match(masked_stem, offset):
+            cand = int(run_match[1])
+            if not _is_year_token(cand) and cand >= numbers[0]:
+                running = (cand,)
+                revision = max(revision, _parse_rev(run_match[2]))
+                offset = run_match.end()
+        while following := _continuation.match(masked_stem, offset):
             sep, next_season, _, n, cont_rev = following.groups()
             end = int(n)
             if (next_season and int(next_season) != season) or not numbers[
@@ -626,11 +698,24 @@ def episode_evidence(
                 return EpisodeEvidence(reason="MAPPING_CONFLICT")
             revision = max(revision, _parse_rev(cont_rev))
             offset = following.end()
-        if _scoped.search(stem, offset) or _tagged.search(stem, offset):
+        if _scoped.search(masked_stem, offset) or _tagged.search(masked_stem, offset):
             return EpisodeEvidence(reason="MAPPING_CONFLICT")
         start, reason = scoped.start(), "explicit"
     else:
-        matches = list(_tagged.finditer(stem))
+        matches = list(_tagged.finditer(masked_stem))
+        if matches:
+            # Drop tight 'pair' false positives like '720(2024)' or '10(2024)'.
+            matches = [
+                m
+                for m in matches
+                if not (
+                    m["pair"]
+                    and (
+                        m["pair"] in {"360", "480", "540", "576", "720"}
+                        or _is_year_token(int(m["pair_abs"]))
+                    )
+                )
+            ]
         if matches and matches[0].start() == 0 and matches[0]["bare"]:
             # A numeric title prefix such as "91 Days" or "86" is not an episode.
             initial = matches[0]["bare"]
@@ -655,31 +740,35 @@ def episode_evidence(
         if matches:
             match = matches[0]
             first = number(
-                next(match[k] for k in ("ep", "cjk", "bracket", "bare") if match[k])
+                next(match[k] for k in ("ep", "cjk", "bracket", "bare", "pair") if match[k])
             )
-            if match["absolute"]:
+            abs_raw = match["absolute"] or match["ep_abs"] or match["bare_abs"] or match["pair_abs"]
+            if abs_raw and not _is_year_token(int(abs_raw)):
                 if match["last"]:
                     # Never guess what a range like "[09(57)-10]" covers.
                     return EpisodeEvidence()
-                # "[09(57)]" and "[57(09)]" both pair the season's episode with the
-                # running number since season one, and the running number is never
-                # the smaller of the two.
-                first, total = sorted((first, int(match["absolute"])))
+                # "[09(57)]", "- 01(73)", "01(73)" and "[57(09)]" pair the season's episode
+                # with the running number since season one; the running number is never smaller.
+                first, total = sorted((first, int(abs_raw)))
                 running = (total,)
             last = int(match["last"] or first)
             revision = _parse_rev(
                 match["ep_rev"],
+                match["ep_abs_rev"],
                 match["cjk_rev"],
                 match["bracket_rev"],
                 match["absolute_rev"],
                 match["last_rev"],
                 match["bare_rev"],
+                match["bare_abs_rev"],
+                match["pair_rev"],
+                match["pair_abs_rev"],
             )
         elif match := _plain_episode(stem, aliases, release):
             first = last = int(match[1])
             revision = _parse_rev(match[2])
         else:
-            specials = list(_special_episode.finditer(stem))
+            specials = list(_special_episode.finditer(masked_stem))
             if len(specials) > 1:
                 return EpisodeEvidence(reason="MAPPING_CONFLICT")
             if not specials:
@@ -701,7 +790,7 @@ def episode_evidence(
     if revision == 1 and (rev_tag := _standalone_rev.search(stem[start:])):
         revision = _parse_rev(rev_tag[1])
 
-    scopes = [s for part in (*path.parts[:-1], stem) if (s := seasons_in(part))]
+    scopes = [s for part in (*parts[:-1], stem) if (s := seasons_in(part))]
     if use_release_season and release and (s := seasons_in(release)):
         scopes.append(s)
     if work:
@@ -710,7 +799,7 @@ def episode_evidence(
             for k in ("title", "original_title", "english_title")
             if work.get(k)
         }
-        for part in (*path.parts[:-1], stem[:start]):
+        for part in (*parts[:-1], stem[:start]):
             if sequel := _sequel_season(aliases, part, primary_titles):
                 scopes.append({sequel})
     if season is not None:

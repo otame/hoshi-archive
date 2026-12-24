@@ -165,3 +165,87 @@ def test_mirrors_can_supply_missing_title_without_rewriting_the_download(
     assert item["title"] == short + " [BDRip]"
     assert len(item["origins"]) == 2 and "_titles" not in item
     assert rules.reject_reason(item, SCOPE)
+
+
+def test_short_title_ignores_subgroup_name_while_subgroup_filter_still_works():
+    # H49：短英文片名不能命中字幕组名；含片名和中文名的混合包继续提示核对剧集与电影；字幕组筛选保留。
+    short_movie = {
+        "id": "sky",
+        "work": {
+            "kind": "movie",
+            "title": "SKY",
+            "original_title": "SKY",
+            "english_title": "SKY",
+            "aliases": ["青空"],
+            "year": 2005,
+        },
+        "policy": {"season_pack": False},
+        "targets": [{"key": "movie"}],
+    }
+    matcher = Matcher(short_movie)
+    group_decoys = [
+        f"[Skyline-Subs] Concert Hall Movie {i} [BDRip 1080p]" for i in range(1, 6)
+    ] + [
+        f"[Skyline&LoliHouse] Blade Chronicle Movie {i} [BDRip 1080p]" for i in range(1, 5)
+    ]
+    for title in group_decoys:
+        item = sources.make_item("dmhy", title, "/topics/view/1", "/download/1.torrent")
+        assert item["groups"] and any("Skyline" in g for g in item["groups"])
+        level, reason, fragment = matcher.match_detail(item)
+        assert level == "uncertain" and "系列名和电影标记相符" not in reason
+        assert "字幕组" in reason and fragment is None
+    mixed = sources.make_item(
+        "dmhy", "[VCB-Studio] SKY / 青空 [TV + Movie][BDRip 1080p]", "/topics/view/9", "/download/9.torrent"
+    )
+    level, reason, fragment = matcher.match_detail(mixed)
+    assert level == "possible" and "剧集和电影" in reason and fragment in {"SKY", "青空"}
+
+
+def test_movie_candidates_separate_source_quality_audio_and_bonus_shorts(tmp_path, monkeypatch):
+    # H51/H52/H53：片名置信度与片源类型分开；1080p HDCAM 不满足 BD 目标；主题曲音频和礼仪短片不当正片首选。
+    movie_scope = {
+        "id": "waltz",
+        "work": {
+            "kind": "movie",
+            "title": "Moon Waltz",
+            "original_title": "ムーンワルツ",
+            "english_title": "Moon Waltz",
+            "aliases": ["月光圆舞曲"],
+            "year": 2026,
+            "date": "2026-02-01",
+        },
+        "policy": {"season_pack": False},
+        "targets": [{"key": "movie"}],
+    }
+    samples = [
+        ("[SubGroup] Moon Waltz (2026) 1080p HDCAM", "cam", "exact", 100),
+        ("[SubGroup] Moon Waltz (2026) CAMRIP", "cam", "exact", 90),
+        ("[SubGroup] Moon Waltz (2026) 1080p WEB-DL", "web", "exact", 40),
+        ("[SubGroup] Moon Waltz (2026) 1080p BDRip FLAC", "bdrip", "exact", 20),
+        ("[Hi-Res] 劇場版 Moon Waltz 主題歌「Starlight」 / Singer [FLAC]", "audio", "conflict", 80),
+        ("[SubGroup] 劇場版 Moon Waltz 观影礼仪短片 [1080p]", "unknown", "conflict", 70),
+        ("[SubGroup] 劇場版 Moon Waltz 舞台问候 [1080p]", "unknown", "conflict", 60),
+    ]
+
+    def fake_search(collection, source, query, page):
+        if page:
+            return [], False
+        return [
+            sources.make_item(source, title, f"/view/{idx}", f"/download/{idx}.torrent", seeds=seeds)
+            for idx, (title, _, _, seeds) in enumerate(samples, 1)
+        ], False
+
+    monkeypatch.setattr(demo, "search", fake_search)
+    out = search.start(tmp_path, {"mode": "demo"}, movie_scope, {"sources": ["nyaa"]})
+    by_title = {item["title"]: item for item in out["items"]}
+    for title, exp_type, exp_level, _ in samples:
+        got = by_title[title]
+        assert got["type"] == exp_type and got["match_level"] == exp_level, (title, got)
+    # BDRip 和 WEB 排在 HDCAM / CAMRIP / 主题曲 / 观影礼仪之前。
+    top_types = [item["type"] for item in out["items"][:2]]
+    assert top_types == ["bdrip", "web"]
+    # 短篇电影仅体积小而不带礼仪/花絮标记时，不被误判为附加短片。
+    short_film = Matcher(movie_scope).match(
+        {"title": "[SubGroup] Moon Waltz (2026) [BDRip 1080p]", "size_bytes": 15 * 1024**2}
+    )
+    assert short_film[0] == "exact"

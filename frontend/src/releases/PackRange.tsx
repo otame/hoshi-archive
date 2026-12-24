@@ -4,6 +4,8 @@ import { ApiError } from "../api/client";
 import { useAction } from "../api/load";
 import type { PackCheck, PackCoverage } from "../api/types";
 import { languageName } from "../collections/ConflictChoice";
+import { extraKinds } from "../collections/extraKinds";
+import { bytes } from "../lib/format";
 import { WebOffset } from "./WebReleases";
 import {
   coverageSummary, fileStates, missingKeys, scopeReady, sourceNumber, subtitleSummary, targetText, unaired,
@@ -79,17 +81,30 @@ export function PackFiles({ state, targets, disabled }: {
 }) {
   const { scope, check, stale, change } = state;
   if (!check) return null;
+  const movie = targets.length === 1 && targets[0].key === "movie";
   const rest = check.files.filter(f =>
     ["outside", "unknown"].includes(f.state) && scope.files[f.relative] === undefined);
   const suggested = check.suggested_offset;
+  const bonusFiles = check.bonus_files || [];
   function assign(path: string, value: string) {
     const files = { ...scope.files };
     if (value === AUTO) delete files[path];
     else files[path] = value === IGNORE ? "" : value;
     change({ files });
   }
+  function keepOnlyMovie(keepPath: string) {
+    if (!check) return;
+    const files = { ...scope.files };
+    for (const f of check.files) {
+      files[f.relative] = f.relative === keepPath ? "movie" : "";
+    }
+    change({ files });
+  }
   return (
     <div className="pack-files">
+      {"title_note" in check && check.title_note && (
+        <p className="muted">{check.title_note}</p>
+      )}
       <p>{coverageSummary(check)}</p>
       {"subtitle_files" in check && check.subtitle_files && <PackSubtitles found={check.subtitle_files} />}
       {suggested != null && Number(scope.offset) !== suggested && (
@@ -109,21 +124,44 @@ export function PackFiles({ state, targets, disabled }: {
         {check.files.map(f => {
           const chosen = scope.files[f.relative];
           const name = f.relative.split(/[\\/]/).slice(-2).join("/");
+          const meta = [sourceNumber(f), f.size_bytes ? bytes(f.size_bytes) : ""].filter(Boolean).join(" · ");
           return (
             <div role="listitem" className="pack-file" key={f.relative}>
-              <span title={f.relative}><code>{name}</code><small>{sourceNumber(f)}</small></span>
-              <select aria-label={f.relative + " 对应集号"} disabled={disabled}
-                value={chosen === undefined ? AUTO : chosen || IGNORE}
-                onChange={e => assign(f.relative, e.target.value)}>
-                <option value={AUTO}>{f.keys.length && !f.confirmed ? "按文件名 · " + f.keys.join("、") : "按文件名"}</option>
-                {targets.map(t => <option key={t.key} value={t.key}>{targetText(t)}</option>)}
-                <option value={IGNORE}>不入库</option>
-              </select>
+              <span title={f.relative}><code>{name}</code><small>{meta}</small></span>
+              {movie && f.state === "duplicate" ? (
+                <button type="button" disabled={disabled} onClick={() => keepOnlyMovie(f.relative)}>
+                  只保留此编码
+                </button>
+              ) : (
+                <select aria-label={f.relative + " 对应集号"} disabled={disabled}
+                  value={chosen === undefined ? AUTO : chosen || IGNORE}
+                  onChange={e => assign(f.relative, e.target.value)}>
+                  <option value={AUTO}>{f.keys.length && !f.confirmed ? "按文件名 · " + f.keys.join("、") : "按文件名"}</option>
+                  {targets.map(t => <option key={t.key} value={t.key}>{targetText(t)}</option>)}
+                  <option value={IGNORE}>不入库</option>
+                </select>
+              )}
               <small className={stale ? "" : "is-" + f.state}>{stale ? "待重新核对" : fileStates[f.state]}</small>
             </div>
           );
         })}
       </div>}
+      {bonusFiles.length > 0 && (
+        <details>
+          <summary>附加短片 · {bonusFiles.length} 个（不计入正片覆盖，入库后可放进 Other 或排除）</summary>
+          <ul className="pack-subtitles" aria-label="电影附加短片">
+            {bonusFiles.map(b => (
+              <li key={b.relative}>
+                <code>{b.relative.split(/[\\/]/).slice(-2).join("/")}</code>{" "}
+                <small>
+                  {[extraKinds[b.kind] || b.kind, b.encoding, b.size_bytes ? bytes(b.size_bytes) : ""]
+                    .filter(Boolean).join(" · ")}
+                </small>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

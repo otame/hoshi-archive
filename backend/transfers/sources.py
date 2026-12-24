@@ -74,8 +74,52 @@ def timestamp(text):
     return date.replace(tzinfo=date.tzinfo or UTC).isoformat()
 
 
+_CAM_RE = re.compile(
+    r"(?<![a-z0-9])(?:hd[- .]?cam|cam[- .]?rip|hd[- .]?ts|telesync|telecine|ts[- .]?rip|tc[- .]?rip)(?![a-z0-9])"
+    r"|[\[【(]\s*cam\s*[\]】)]"
+    r"|枪版|槍版|抢先版|搶先版|屏摄|屏攝|盗摄|盜攝|偷拍|影院拍摄|影院拍攝",
+    re.IGNORECASE,
+)
+_VIDEO_HINT_RE = re.compile(
+    r"(?<![a-z0-9])(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|4k|uhd|bd[- .]?(?:rip|remux|mv|iso)|blu[- .]?ray|"
+    r"remux|web[- .]?(?:dl|rip)|tvrip|hevc|avc|av1|[xh]\.?26[45]|hi10p|ma10p|ma444|mkv|mp4|m4v)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_AUDIO_EXPLICIT_RE = re.compile(
+    r"主題歌|主题歌|主题曲|主題曲|片头曲|片頭曲|片尾曲|插曲|印象曲|角色歌|"
+    r"原声带|原聲帶|原声集|原聲集|サウンドトラック|イメージソング|キャラクターソング|"
+    r"(?<![a-z0-9])(?:ost|original\s+soundtrack|soundtrack|theme\s+songs?|(?:op|ed)\s*single|"
+    r"character\s+songs?|maxi\s+single|vocal\s+album|image\s+album|drama\s+cd|"
+    r"hi[- .]?res(?:\s+audio)?|mp3|320k|alac|dsd|"
+    r"\d{2}bit/\d{2,3}(?:\.\d)?khz|\d{2,3}(?:\.\d)?khz/\d{2}bit)(?![a-z0-9])"
+    r"|\.flac(?=$|[\s\]】)）])",
+    re.IGNORECASE,
+)
+_ARCHIVE_TAIL_RE = re.compile(r"\.(?:zip|rar|7z)(?=$|[\s\]】)）])", re.IGNORECASE)
+
+
+def is_cam_release(title):
+    return bool(_CAM_RE.search(str(title or "").replace("_", " ")))
+
+
+def is_audio_release(title):
+    clean = str(title or "").replace("_", " ")
+    if _VIDEO_HINT_RE.search(clean):
+        return False
+    return bool(_AUDIO_EXPLICIT_RE.search(clean))
+
+
+def is_archive_release(title):
+    clean = str(title or "").replace("_", " ")
+    return bool(_ARCHIVE_TAIL_RE.search(clean)) and not _VIDEO_HINT_RE.search(clean)
+
+
 def classify(title):
     title = title.replace("_", " ")
+    if _CAM_RE.search(title):
+        return "cam"
+    if not _VIDEO_HINT_RE.search(title) and _AUDIO_EXPLICIT_RE.search(title):
+        return "audio"
     blu_ray = re.search(r"(?<![a-z\d])(?:BD|Blu[- .]?ray)(?![a-z\d])", title, re.I)
     if re.search(r"BD(?:MV|[- .]?ISO)|Blu[- ]?ray\s*ISO|原[盤盘]", title, re.I) or (
         blu_ray and re.search(r"\bISO\b", title, re.I)
@@ -181,7 +225,8 @@ def make_item(
     groups = credited_groups(title)
     resolution = re.search(r"(?<!\d)(2160|1080|720|480)[pPiI]", title)
     span = re.search(
-        r"(?i)(?:\[|\bE)(\d{1,3})\s*[-~～]\s*(?:E)?(\d{1,3})(?:\]|\b)", title
+        r"(?i)(?:[\[【(]|\b(?:S\d{1,2})?E)(\d{1,3})\s*[-–~～至到]\s*(?:(?:S\d{1,2})?E)?(\d{1,3})(?=[\]】)]|\b)",
+        title,
     )
     coverage = (str(int(span[1])) + "–" + str(int(span[2]))) if span else None
     return {

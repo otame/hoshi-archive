@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.bd_structure import bonus_kind, episode_evidence
+from backend.bd_structure import bonus_kind, episode_evidence, season_fragments, seasons_in
 from backend.media.core import classify, season_continuations, source_keys
 from backend.media.release_assets import association, extra_season
 from backend.transfers.season_pack import manifest_status
@@ -131,6 +131,17 @@ def test_only_contiguous_ranges_and_running_pairs_are_read():
         evidence = episode_evidence(f"[Group] Show S2 {label}[1080p].mkv")
         assert (evidence.season, evidence.numbers, evidence.running) == (2, (1,), (13,))
     assert episode_evidence("[Group] Show [09(57)-10].mkv").numbers == ()
+    # 双编号也常见于无方括号的「- 01(73)」「01(73)」「S04E01(73)」；年份「(2024)」不能算累计集号。
+    for name in (
+        "[SubGroup] Slime Tale S04 - 01(73) [1080p].mkv",
+        "[SubGroup] Slime Tale S04 - 73(01) [1080p].mkv",
+        "[SubGroup] Slime Tale S04 01(73) [1080p].mkv",
+        "[SubGroup] Slime Tale S04E01(73) [1080p].mkv",
+    ):
+        ev = episode_evidence(name)
+        assert (ev.season, ev.numbers, ev.running) == (4, (1,), (73,)), name
+    ev_year = episode_evidence("[SubGroup] Slime Tale S04 - 01 (2024) [1080p].mkv")
+    assert (ev_year.season, ev_year.numbers, ev_year.running) == (4, (1,), ())
 
 
 def test_numbered_sequel_titles_and_numeric_work_names():
@@ -461,3 +472,40 @@ def test_specials_beside_a_season_need_a_label_or_their_exact_title():
     c = yabai_order(specials=(1,))
     c["targets"][0]["title"] = "The Event"
     assert source_keys(f"SPs/{YABAI} [The Event].mkv", c) == (["S00E01"], "special_title")
+
+
+def test_season_dash_and_ordinal_season_do_not_corrupt_episode_numbers():
+    # 「S2 - 03」和「3rd Season - 01..12」中的连字符是集号分隔，不能误读成跨季范围或第 1 季。
+    for ep in range(1, 13):
+        s2_ev = episode_evidence(f"[SubGroup] Star Runner S2 - {ep:02d} [1080p].mkv")
+        assert (s2_ev.season, s2_ev.numbers) == (2, (ep,)), ep
+        s3_ev = episode_evidence(f"[SubGroup] Vending Bot 3rd Season - {ep:02d} [1080p].mkv")
+        assert (s3_ev.season, s3_ev.numbers) == (3, (ep,)), ep
+    assert season_fragments("[SubGroup] Star Runner S1 - 03 [1080p]") == ({1}, ["S1"])
+    assert season_fragments("[SubGroup] Vending Bot 3rd Season - 04 [1080p]") == ({3}, ["3rd Season"])
+    # 真正的跨季范围仍照常解析。
+    assert seasons_in("[Group] Show S1-S3 [BDRip]") == {1, 2, 3}
+    assert seasons_in("[Group] Show S01-02 [BDRip]") == {1, 2}
+    assert seasons_in("[Group] Show Seasons 1-3 [BDRip]") == {1, 2, 3}
+
+
+def test_numeric_fraction_and_year_in_work_title_do_not_split_episodes():
+    work = {
+        "kind": "tv",
+        "title": "Koma 1/2",
+        "original_title": "コマ½",
+        "english_title": "Koma 1/2",
+        "aliases": ["Koma 1/2 (2024)"],
+    }
+    for title in (
+        "[SubGroup] Koma 1/2 (2024) - 25 [1080p].mkv",
+        "[SubGroup] Koma ½ (2024) - 25 [1080p].mkv",
+        "[SubGroup] Koma 1／2 (2024) - 25 [1080p].mkv",
+        "[SubGroup] [Koma 1/2 (2024)][25][1080p].mkv",
+        "[SubGroup] Koma 1/2 (2024) 25 [1080p].mkv",
+    ):
+        ev = episode_evidence(title, default_season=1, work=work)
+        assert (ev.season, ev.numbers) == (1, (25,)), title
+    # 真实目录里的数字文件夹不被当成分数吞掉。
+    ev_dir = episode_evidence("Season 1/01.mkv", work={"kind": "tv", "title": "Other"})
+    assert (ev_dir.season, ev_dir.numbers) == (1, (1,))

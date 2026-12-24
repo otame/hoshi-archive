@@ -941,3 +941,157 @@ def test_mikan_full_table_and_allowlist(monkeypatch):
             {"release_id": b["id"]},
             resolved=(b, {**b["origins"][0], "_download": "https://127.0.0.1/evil.torrent"}),
         )
+
+
+def test_web_search_rejects_year_conflicts_and_other_works_while_keeping_valid_sequels():
+    # H21：第 5 季（2022 播）搜索中，14 条第 3 季（2017 播，带副标题）全部提示年份冲突。
+    s5 = {
+        "work": {"kind": "tv", "title": "Pedal Road", "aliases": ["Pedal Road Limit Break"]},
+        "policy": {"season_pack": True},
+        "targets": [
+            {"key": f"S05E{i:02d}", "season": 5, "episode": i, "date": f"2022-10-{i:02d}"}
+            for i in range(1, 15)
+        ],
+    }
+    for ep in range(1, 15):
+        old_s3 = web.analyze(
+            {
+                "title": f"[SubGroup] Pedal Road New Generation - {ep:02d} [1080p]",
+                "published": f"2017-01-{ep:02d}T12:00:00Z",
+            },
+            s5,
+        )
+        assert "web_role" not in old_s3 and "年份冲突" in old_s3["skip_reason"], old_s3
+
+    # H30：S2 - 01..12 与 3rd Season - 01..12 全部指向指定季；第一季、合集、总集篇和其他作品均被排除。
+    s2 = {
+        "work": {"kind": "tv", "title": "Star Runner", "aliases": []},
+        "policy": {"season_pack": True},
+        "targets": [
+            {"key": f"S02E{i:02d}", "season": 2, "episode": i, "date": f"2026-04-{i:02d}"}
+            for i in range(1, 13)
+        ],
+    }
+    for ep in range(1, 13):
+        hit = web.analyze({"title": f"[SubGroup] Star Runner S2 - {ep:02d} [1080p]"}, s2)
+        assert hit.get("web_role") == "episode" and hit.get("target_key") == f"S02E{ep:02d}", hit
+    s3 = {
+        "work": {"kind": "tv", "title": "Vending Bot", "aliases": []},
+        "policy": {"season_pack": True},
+        "targets": [
+            {"key": f"S03E{i:02d}", "season": 3, "episode": i, "date": f"2026-07-{i:02d}"}
+            for i in range(1, 13)
+        ],
+    }
+    for ep in range(1, 13):
+        hit = web.analyze({"title": f"[SubGroup] Vending Bot 3rd Season - {ep:02d} [1080p]"}, s3)
+        assert hit.get("web_role") == "episode" and hit.get("target_key") == f"S03E{ep:02d}", hit
+    wrong_s1 = web.analyze({"title": "[SubGroup] Star Runner S1 - 03 [1080p]"}, s2)
+    assert "web_role" not in wrong_s1 and "S1" in wrong_s1["skip_reason"]
+    assert "web_role" not in web.analyze({"title": "[SubGroup] Star Runner S2 - 03 总集篇 [1080p]"}, s2)
+    assert "web_role" not in web.analyze({"title": "[SubGroup] Unrelated Show S2 - 03 [1080p]"}, s2)
+    batch_s2 = web.analyze({"title": "[SubGroup] Star Runner S2 [01-12 合集] [1080p]"}, s2)
+    assert batch_s2.get("web_role") == "pack"
+
+    # H38：含「1/2」和「2024」的 25–36 集正确对应且不产生第 1、2 集，旧版（1989）被年份冲突排除。
+    half = {
+        "work": {"kind": "tv", "title": "Koma 1/2", "original_title": "コマ½", "aliases": ["Koma 1/2 (2024)"]},
+        "policy": {"season_pack": True},
+        "targets": [
+            {
+                "key": f"S01E{i:02d}",
+                "season": 1,
+                "episode": i,
+                "date": f"2024-10-{i:02d}" if i <= 12 else (f"2025-10-{i - 12:02d}" if i <= 24 else f"2026-10-{i - 24:02d}"),
+            }
+            for i in range(1, 37)
+        ],
+    }
+    got_keys = []
+    for ep in range(25, 37):
+        res = web.analyze(
+            {
+                "title": f"[SubGroup] Koma 1/2 (2024) - {ep:02d} [1080p]",
+                "published": f"2026-10-{ep - 24:02d}T12:00:00Z",
+            },
+            half,
+        )
+        assert res.get("web_role") == "episode" and res.get("target_key") == f"S01E{ep:02d}", res
+        got_keys.append(res["target_key"])
+        season_pack.require_single_episode(
+            [f"[SubGroup] Koma 1/2 (2024) - {ep:02d} [1080p].mkv"],
+            half,
+            f"S01E{ep:02d}",
+            release=f"[SubGroup] Koma 1/2 (2024) - {ep:02d} [1080p]",
+        )
+    assert "S01E01" not in got_keys and "S01E02" not in got_keys
+    old_half = web.analyze(
+        {"title": "[OldGroup] Koma 1/2 (1989) - 25 [1080p]", "published": "2020-01-01T00:00:00Z"},
+        half,
+    )
+    assert "web_role" not in old_half and "年份冲突" in old_half["skip_reason"]
+
+
+def test_part2_pack_with_full_season_files_reports_published_first_half_overlap(tmp_path, monkeypatch):
+    # H21：最终季搜索中 2021 旧版估为 0，2026 新包估为 12；标题写 Part 2 但实际含 24 集时提示前半重复。
+    targets = [
+        {"key": f"S03E{i:02d}", "season": 3, "episode": i, "date": f"2024-12-{i:02d}"}
+        for i in range(1, 13)
+    ] + [
+        {"key": f"S03E{i:02d}", "season": 3, "episode": i, "date": f"2026-03-{i - 12:02d}"}
+        for i in range(13, 25)
+    ]
+    scope = {
+        "id": "final-s3",
+        "work": {"kind": "tv", "title": "Wild Stage", "aliases": []},
+        "policy": {"season_pack": True},
+        "targets": targets[12:],  # 只选后半 13–24 集
+        "report": {"rows": [{"key": f"S03E{i:02d}", "published": True} for i in range(1, 13)]},
+    }
+
+    def fake_search(collection, source, query, page):
+        if page:
+            return [], False
+        return [
+            sources.make_item(
+                source,
+                "[OldGroup] Wild Stage S03 (2021) [13-24] [BDRip 1080p]",
+                "/view/1",
+                "/download/1.torrent",
+                published="2021-06-01T00:00:00Z",
+                seeds=50,
+            ),
+            sources.make_item(
+                source,
+                "[NewGroup] Wild Stage Final Season S03 (2026) (13-24) [BDRip 1080p]",
+                "/view/2",
+                "/download/2.torrent",
+                published="2026-04-01T00:00:00Z",
+                seeds=10,
+            ),
+        ], False
+
+    monkeypatch.setattr(demo, "search", fake_search)
+    res = search.start(tmp_path, {"mode": "demo"}, scope, {"sources": ["nyaa"]})
+    by_title = {item["title"]: item for item in res["items"]}
+    old_item = by_title["[OldGroup] Wild Stage S03 (2021) [13-24] [BDRip 1080p]"]
+    new_item = by_title["[NewGroup] Wild Stage Final Season S03 (2026) (13-24) [BDRip 1080p]"]
+    assert old_item["estimated_targets"] == 0 and "年份" in old_item["match_reason"]
+    assert new_item["estimated_targets"] == 12
+    assert res["items"][0]["id"] == new_item["id"]
+
+    # 季号明确但集号范围不符时，422 列出被解析的起止集和差异。
+    with pytest.raises(TransferError, match=r"第 1–6 集.*第 13–24 集"):
+        season_pack.require("[Group] Wild Stage S03 [01-06] [BDRip]", scope)
+
+    # 标题写 Part 2 但包内实际有 24 集（含已入库的前 12 集）时，清单核对标出前半重复，避免重复下载。
+    full_24 = [f"[NewGroup] Wild Stage S03E{i:02d}.mkv" for i in range(1, 25)]
+    check = service.inspect(
+        tmp_path,
+        {"mode": "demo"},
+        scope,
+        {"torrent_base64": torrent("[NewGroup] Wild Stage S03 Part 2", full_24, False)},
+    )
+    assert not check["ok"]
+    assert check["already_published"] == [f"S03E{i:02d}" for i in range(1, 13)]
+    assert "已在媒体库" in check["message"]

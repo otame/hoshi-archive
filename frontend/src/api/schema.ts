@@ -4152,7 +4152,7 @@ export interface components {
              * Kind
              * @description 按文件名看像哪一类附加视频
              */
-            kind?: ("recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
+            kind?: ("manner" | "greeting" | "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
             /**
              * Relative
              * @description 下载目录里的相对路径
@@ -4776,8 +4776,47 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * PackBonus
+         * @description 电影清单里的观影礼仪、舞台问候、预告等附加短片，不参与正片覆盖率计算。
+         */
+        PackBonus: {
+            /** Encoding */
+            encoding?: string | null;
+            /**
+             * Group
+             * @description 按内容分组的名称
+             */
+            group: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "manner" | "greeting" | "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other";
+            /** Relative */
+            relative: string;
+            /** Size Bytes */
+            size_bytes?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** PackCheck */
         PackCheck: {
+            /**
+             * Already Published
+             * @description 清单文件覆盖到的、已在媒体库里的集
+             */
+            already_published?: string[];
+            /**
+             * Bonus Files
+             * @description 不计入正片覆盖率的附加短片
+             */
+            bonus_files?: components["schemas"]["PackBonus"][];
+            /**
+             * Content Kind
+             * @description 电影清单内容类型：正片视频、纯音频原声、未解压压缩包或空清单
+             */
+            content_kind?: ("video" | "audio" | "archive" | "empty") | null;
             /** Files */
             files: components["schemas"]["PackFile"][];
             /** Keys */
@@ -4809,6 +4848,16 @@ export interface components {
             suggested_offset?: number | null;
             /** Title */
             title: string;
+            /**
+             * Title Note
+             * @description 仅按发行标题得出的说明
+             */
+            title_note?: string | null;
+            /**
+             * Title Status
+             * @description 仅按发行标题作出的判断，与文件清单分开
+             */
+            title_status?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -4851,6 +4900,16 @@ export interface components {
          * @description 清单和所选范围的对应：哪些集有文件，还缺哪几集。
          */
         PackCoverage: {
+            /**
+             * Already Published
+             * @description 清单文件覆盖到的、已在媒体库里的集
+             */
+            already_published?: string[];
+            /**
+             * Bonus Files
+             * @description 不计入正片覆盖率的附加短片
+             */
+            bonus_files?: components["schemas"]["PackBonus"][];
             /** Files */
             files: components["schemas"]["PackFile"][];
             /** Keys */
@@ -4877,6 +4936,11 @@ export interface components {
              * @description 由用户定下的
              */
             confirmed: boolean;
+            /**
+             * Encoding
+             * @description 从文件名读出的分辨率、编码或音轨摘要
+             */
+            encoding?: string | null;
             /** Keys */
             keys: string[];
             /**
@@ -4892,10 +4956,20 @@ export interface components {
             /** Relative */
             relative: string;
             /**
+             * Running
+             * @description 与季内集号并列的累计集号，例如 01(73) 中的 73
+             */
+            running?: number[];
+            /**
              * Season
              * @description 文件名里写的季号
              */
             season: number | null;
+            /**
+             * Size Bytes
+             * @description 种子清单记录的文件字节数
+             */
+            size_bytes?: number | null;
             /**
              * Special
              * @description 集号来自 SP、OVA 这类标记
@@ -4906,6 +4980,11 @@ export interface components {
              * @enum {string}
              */
             state: "match" | "outside" | "duplicate" | "unknown" | "conflict" | "ignored";
+            /**
+             * Variant Group
+             * @description 去掉编码标记后的内容分组名
+             */
+            variant_group?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -5097,7 +5176,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other";
+            kind: "manner" | "greeting" | "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other";
             /**
              * Relative
              * @description 下载目录里的相对路径
@@ -5604,6 +5683,16 @@ export interface components {
         /** ReleaseItem */
         ReleaseItem: {
             /**
+             * Coverage
+             * @description 标题标注的集数范围，如 1–24
+             */
+            coverage?: string | null;
+            /**
+             * Estimated Targets
+             * @description 按标题估算覆盖的目标集数
+             */
+            estimated_targets?: number | null;
+            /**
              * Fixed Offset
              * @description 标题明确指向某段时已核实的集号偏移
              */
@@ -5614,6 +5703,11 @@ export interface components {
             groups: string[];
             /** Id */
             id: string;
+            /**
+             * Match Fragment
+             * @description 标题中实际命中的作品名片段
+             */
+            match_fragment?: string | null;
             /**
              * Match Level
              * @description BD 和 WEB 电影搜索的作品匹配程度，与整季覆盖检查相互独立
@@ -6059,7 +6153,7 @@ export interface components {
              * Bonus
              * @description 按文件名归入附加视频的类别；手动忽略或改成某一集以后仍然保留
              */
-            bonus?: ("recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
+            bonus?: ("manner" | "greeting" | "recap" | "menu" | "interview" | "preview" | "credits" | "comic" | "short" | "other") | null;
             /**
              * Duration Seconds
              * @description 实测片长，仅没对上的电影文件有

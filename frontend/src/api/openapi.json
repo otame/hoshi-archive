@@ -4352,6 +4352,8 @@
             "anyOf": [
               {
                 "enum": [
+                  "manner",
+                  "greeting",
                   "recap",
                   "menu",
                   "interview",
@@ -5721,9 +5723,103 @@
         "title": "OtherFilms",
         "type": "object"
       },
+      "PackBonus": {
+        "additionalProperties": true,
+        "description": "电影清单里的观影礼仪、舞台问候、预告等附加短片，不参与正片覆盖率计算。",
+        "properties": {
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoding"
+          },
+          "group": {
+            "description": "按内容分组的名称",
+            "title": "Group",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "manner",
+              "greeting",
+              "recap",
+              "menu",
+              "interview",
+              "preview",
+              "credits",
+              "comic",
+              "short",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "relative": {
+            "title": "Relative",
+            "type": "string"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "required": [
+          "relative",
+          "kind",
+          "group"
+        ],
+        "title": "PackBonus",
+        "type": "object"
+      },
       "PackCheck": {
         "additionalProperties": true,
         "properties": {
+          "already_published": {
+            "description": "清单文件覆盖到的、已在媒体库里的集",
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Published",
+            "type": "array"
+          },
+          "bonus_files": {
+            "description": "不计入正片覆盖率的附加短片",
+            "items": {
+              "$ref": "#/components/schemas/PackBonus"
+            },
+            "title": "Bonus Files",
+            "type": "array"
+          },
+          "content_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "video",
+                  "audio",
+                  "archive",
+                  "empty"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "电影清单内容类型：正片视频、纯音频原声、未解压压缩包或空清单",
+            "title": "Content Kind"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/PackFile"
@@ -5793,6 +5889,30 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "title_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "仅按发行标题得出的说明",
+            "title": "Title Note"
+          },
+          "title_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "仅按发行标题作出的判断，与文件清单分开",
+            "title": "Title Status"
           }
         },
         "required": [
@@ -5883,6 +6003,22 @@
         "additionalProperties": true,
         "description": "清单和所选范围的对应：哪些集有文件，还缺哪几集。",
         "properties": {
+          "already_published": {
+            "description": "清单文件覆盖到的、已在媒体库里的集",
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Published",
+            "type": "array"
+          },
+          "bonus_files": {
+            "description": "不计入正片覆盖率的附加短片",
+            "items": {
+              "$ref": "#/components/schemas/PackBonus"
+            },
+            "title": "Bonus Files",
+            "type": "array"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/PackFile"
@@ -5939,6 +6075,18 @@
             "title": "Confirmed",
             "type": "boolean"
           },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "从文件名读出的分辨率、编码或音轨摘要",
+            "title": "Encoding"
+          },
           "keys": {
             "items": {
               "type": "string"
@@ -5963,6 +6111,14 @@
             "title": "Relative",
             "type": "string"
           },
+          "running": {
+            "description": "与季内集号并列的累计集号，例如 01(73) 中的 73",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Running",
+            "type": "array"
+          },
           "season": {
             "anyOf": [
               {
@@ -5974,6 +6130,18 @@
             ],
             "description": "文件名里写的季号",
             "title": "Season"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "种子清单记录的文件字节数",
+            "title": "Size Bytes"
           },
           "special": {
             "description": "集号来自 SP、OVA 这类标记",
@@ -5991,6 +6159,18 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "variant_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "去掉编码标记后的内容分组名",
+            "title": "Variant Group"
           }
         },
         "required": [
@@ -6413,6 +6593,8 @@
           },
           "kind": {
             "enum": [
+              "manner",
+              "greeting",
               "recap",
               "menu",
               "interview",
@@ -7529,6 +7711,30 @@
       "ReleaseItem": {
         "additionalProperties": true,
         "properties": {
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "标题标注的集数范围，如 1–24",
+            "title": "Coverage"
+          },
+          "estimated_targets": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "按标题估算覆盖的目标集数",
+            "title": "Estimated Targets"
+          },
           "fixed_offset": {
             "anyOf": [
               {
@@ -7562,6 +7768,18 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "match_fragment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "标题中实际命中的作品名片段",
+            "title": "Match Fragment"
           },
           "match_level": {
             "anyOf": [
@@ -8922,6 +9140,8 @@
             "anyOf": [
               {
                 "enum": [
+                  "manner",
+                  "greeting",
                   "recap",
                   "menu",
                   "interview",

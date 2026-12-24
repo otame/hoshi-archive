@@ -61,9 +61,12 @@ export const fileStates: Record<PackFile["state"], string> = {
 
 export function sourceNumber(file: PackFile) {
   if (file.recap) return "小数集或总集篇";
-  if (!file.numbers.length) return "没有集号";
+  if (!file.numbers.length) {
+    return file.encoding || "没有集号";
+  }
   const numbers = file.numbers.map(n => String(n).padStart(2, "0")).join("、");
-  return (file.special ? "SP " : file.season != null ? "第 " + file.season + " 季 " : "") + numbers;
+  const running = file.running?.length ? `（累计 ${file.running.join("、")}）` : "";
+  return (file.special ? "SP " : file.season != null ? "第 " + file.season + " 季 " : "") + numbers + running;
 }
 
 /** 目标和正片各只有一项时，确认这一个文件就够了。 */
@@ -74,10 +77,19 @@ export function soleMatch(coverage: PackCoverage | null | undefined, targets: Sc
 }
 
 export function coverageSummary(check: PackCoverage | PackCheck) {
+  const movie = check.keys.length === 1 && check.keys[0] === "movie";
   const matched = check.keys.length - check.missing.length;
+  const bonusCount = check.bonus_files?.length || 0;
+  const publishedCount = check.already_published?.length || 0;
   return [
-    `所选 ${check.keys.length} 集，已对应 ${matched} 集`,
-    check.missing.length > 0 && "缺 " + check.missing.join("、"),
+    movie
+      ? check.files.length > 1
+        ? `正片候选 ${check.files.length} 个（互为编码备选）`
+        : matched > 0 ? "正片已对应" : "未找到正片"
+      : `所选 ${check.keys.length} 集，已对应 ${matched} 集`,
+    !movie && check.missing.length > 0 && "缺 " + check.missing.join("、"),
+    publishedCount > 0 && `其中 ${publishedCount} 集已在媒体库（重复）`,
+    bonusCount > 0 && `附加短片 ${bonusCount} 个（不计入正片覆盖）`,
     "subtitles" in check && check.subtitles > 0 && `外挂字幕 ${check.subtitles} 个`,
   ].filter(Boolean).join(" · ");
 }

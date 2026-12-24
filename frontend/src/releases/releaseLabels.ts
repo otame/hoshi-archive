@@ -17,7 +17,9 @@ export const typeNames: Record<string, string> = {
   remux: "BD Remux",
   disc: "原盘",
   web: "WEB / TV",
-  unknown: "来源未标明",
+  cam: "影院拍摄",
+  audio: "原声 / 音乐",
+  unknown: "来源待核",
 };
 export const states: Record<string, string> = {
   queued: "待提交",
